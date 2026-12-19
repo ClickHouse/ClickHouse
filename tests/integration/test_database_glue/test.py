@@ -1680,6 +1680,57 @@ def test_insert_cleans_files_after_glue_rejection(started_cluster, operation, ac
         node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
 
 
+def test_snapshot_ref_version_hint_follows_glue_commit(started_cluster):
+    node = started_cluster.instances["node1"]
+    proxy = started_cluster.get_container_id("sts.us-east-1.amazonaws.com")
+    suffix = uuid.uuid4().hex
+    db_name = f"glue_ref_{suffix}"
+    namespace = f"refs_{suffix}"
+    table_name = f"t_{suffix}"
+    table_ref = f"{db_name}.`{namespace}.{table_name}`"
+    settings = {"allow_insert_into_iceberg": 1, "allow_experimental_iceberg_snapshot_refs": 1}
+    glue = boto3.client(
+        "glue", region_name="us-east-1", endpoint_url=get_glue_local_url(started_cluster)
+    )
+
+    def committed_file():
+        table = glue.get_table(DatabaseName=namespace, Name=table_name)["Table"]
+        return table["Parameters"]["metadata_location"].rsplit("/", 1)[1]
+
+    def version_hint():
+        with started_cluster.minio_client.get_object(
+            "warehouse-glue", f"{table_name}/metadata/version-hint.text"
+        ) as response:
+            return response.read().decode()
+
+    create_clickhouse_glue_database(started_cluster, node, db_name, url=GLUE_FAULT_PROXY_URL)
+    try:
+        create_clickhouse_glue_table(
+            started_cluster, node, namespace, table_name, "(x Int64)",
+            additional_settings={"iceberg_use_version_hint": 1}, catalog_name=db_name,
+        )
+        node.query(f"INSERT INTO {table_ref} VALUES (1)", settings=settings)
+        base = committed_file()
+        assert version_hint() == base
+
+        started_cluster.exec_in_container(
+            proxy,
+            ["curl", "--fail", "-s", "-X", "POST", f"http://localhost:8081/reject_update_table/{namespace}"],
+        )
+        create_ref = f"ALTER TABLE {table_ref} EXECUTE create_snapshot_ref(name = 'probe')"
+        error = node.query_and_get_error(create_ref, settings=settings)
+        assert "ICEBERG_COMMIT_REJECTED" in error and "Injected UpdateTable rejection" in error, error
+        assert committed_file() == base
+        assert version_hint() == base
+
+        node.query(create_ref, settings=settings)
+        current = committed_file()
+        assert current != base
+        assert version_hint() == current
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
+
+
 @pytest.mark.parametrize("operation", ["mutation", "compaction"])
 def test_preserves_files_after_truncated_glue_response(started_cluster, operation):
     node = started_cluster.instances["node1"]

@@ -10503,6 +10503,11 @@ Query Iceberg table using the snapshot that was current at a specific timestamp.
 Query Iceberg table using the specific snapshot id.
 )", 0, \
         {"25.4", 0, 0, "New setting."}) \
+    DECLARE(String, iceberg_ref, "", R"(
+Read an Iceberg branch or tag by name.
+Cannot be used with writes, `iceberg_snapshot_id` or `iceberg_timestamp_ms`.
+)", 0, \
+        {"27.1", "", "", "New setting."}) \
     DECLARE_WITH_ALIAS(Bool, allow_geo_types_in_iceberg, false, R"(
 Allow parsing Iceberg `geometry` and `geography` field types as ClickHouse `Geometry` (Variant) type.
 )", 0, allow_experimental_geo_types_in_iceberg, \
@@ -12416,6 +12421,11 @@ Allow to execute the Iceberg command `ALTER TABLE ... EXECUTE expire_snapshots`.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_expire_snapshots, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_expire_snapshots`."}, \
         {"26.3", false, false, "New setting."}) \
+    DECLARE(Bool, allow_experimental_iceberg_snapshot_refs, false, R"(
+Allow `ALTER TABLE ... EXECUTE create_snapshot_ref` and `ALTER TABLE ... EXECUTE drop_snapshot_ref` for Iceberg tables.
+On standalone tables, run both commands without `iceberg_metadata_file_path` so the table follows new metadata versions.
+)", EXPERIMENTAL | FEATURE_GATE, \
+        {"27.1", false, false, "New setting."}) \
     DECLARE(Bool, write_full_path_in_iceberg_metadata, false, R"(
 Write full paths (including s3://) into iceberg metadata files. Tables created in a `DataLakeCatalog` database always get full paths.
 )", EXPERIMENTAL, \

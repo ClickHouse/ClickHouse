@@ -1,0 +1,18 @@
+truncate_with_ref
+BAD_ARGUMENTS
+delete_with_ref
+BAD_ARGUMENTS
+update_with_ref
+BAD_ARGUMENTS
+drop_partition_with_ref
+BAD_ARGUMENTS
+add_column_with_ref
+BAD_ARGUMENTS
+expire_with_ref
+BAD_ARGUMENTS
+main
+x	v
+1	42
+branch
+x	v
+1	42

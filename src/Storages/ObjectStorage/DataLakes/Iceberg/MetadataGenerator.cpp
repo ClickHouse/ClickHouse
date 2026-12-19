@@ -142,7 +142,7 @@ void assignIdAndAppendSchema(Poco::JSON::Object::Ptr & metadata, Poco::JSON::Arr
 
 void appendToMetadataLog(Poco::JSON::Object::Ptr metadata_object, const String & metadata_file, Int64 timestamp, std::optional<UInt64> max_entries)
 {
-    if (!metadata_object->has(Iceberg::f_metadata_log))
+    if (metadata_object->isNull(Iceberg::f_metadata_log))
         metadata_object->set(Iceberg::f_metadata_log, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
     auto metadata_log = metadata_object->getArray(Iceberg::f_metadata_log);
 

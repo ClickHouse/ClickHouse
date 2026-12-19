@@ -728,7 +728,7 @@ ExpireSnapshotsResult expireSnapshots(
     {
         FileNamesGenerator filename_generator(
             persistent_table_components.path_resolver.getTableLocation(),
-            /* use_uuid_in_metadata */ catalog != nullptr,
+            catalog != nullptr,
             CompressionMethod::None,
             write_format);
         auto log = getLogger("IcebergExpireSnapshots");
@@ -744,7 +744,7 @@ ExpireSnapshotsResult expireSnapshots(
             persistent_table_components.table_uuid,
             persistent_table_components.metadata_compression_method);
 
-        filename_generator.setVersion(last_version + 1);
+        filename_generator.setBaseMetadata(last_version, metadata_path);
         filename_generator.setCompressionMethod(compression_method);
 
         auto metadata = deepCopy(getMetadataJSONObject(

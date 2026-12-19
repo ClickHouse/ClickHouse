@@ -2506,6 +2506,118 @@ Poco::JSON::Object::Ptr RestCatalog::removeSnapshots(
     return response_object->getObject("metadata");
 }
 
+Poco::JSON::Object::Ptr RestCatalog::setSnapshotRef(
+    const String & namespace_name,
+    const String & table_name,
+    Poco::JSON::Object::Ptr base_metadata,
+    const String & ref_name,
+    const String & type,
+    Int64 snapshot_id,
+    std::optional<Int64> expected_main_snapshot_id) const
+{
+    Poco::JSON::Object::Ptr update = new Poco::JSON::Object;
+    update->set("action", "set-snapshot-ref");
+    update->set("ref-name", ref_name);
+    update->set("type", type);
+    update->set("snapshot-id", snapshot_id);
+    return commitSnapshotRef(namespace_name, table_name, *base_metadata, update, std::nullopt, expected_main_snapshot_id);
+}
+
+Poco::JSON::Object::Ptr RestCatalog::removeSnapshotRef(
+    const String & namespace_name,
+    const String & table_name,
+    Poco::JSON::Object::Ptr base_metadata,
+    const String & ref_name) const
+{
+    std::optional<Int64> current_id;
+    if (auto refs = base_metadata->getObject("refs"); refs && refs->has(ref_name))
+        current_id = refs->getObject(ref_name)->getValue<Int64>("snapshot-id");
+
+    Poco::JSON::Object::Ptr update = new Poco::JSON::Object;
+    update->set("action", "remove-snapshot-ref");
+    update->set("ref-name", ref_name);
+    return commitSnapshotRef(namespace_name, table_name, *base_metadata, update, current_id, std::nullopt);
+}
+
+Poco::JSON::Object::Ptr RestCatalog::commitSnapshotRef(
+    const String & namespace_name,
+    const String & table_name,
+    const Poco::JSON::Object & base_metadata,
+    const Poco::JSON::Object::Ptr & update,
+    std::optional<Int64> expected_ref_snapshot_id,
+    std::optional<Int64> expected_main_snapshot_id) const
+{
+    const auto state_snapshot = state.get();
+    const auto endpoint = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT
+                           / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string();
+
+    Poco::JSON::Object::Ptr identifier = new Poco::JSON::Object;
+    identifier->set("name", table_name);
+    identifier->set("namespace", namespaceToJSON(namespace_name));
+
+    Poco::JSON::Array::Ptr requirements = new Poco::JSON::Array;
+    if (base_metadata.has("table-uuid"))
+    {
+        Poco::JSON::Object::Ptr requirement = new Poco::JSON::Object;
+        requirement->set("type", "assert-table-uuid");
+        requirement->set("uuid", base_metadata.getValue<String>("table-uuid"));
+        requirements->add(requirement);
+    }
+
+    auto assert_ref = [&](const String & name, std::optional<Int64> snapshot_id)
+    {
+        Poco::JSON::Object::Ptr requirement = new Poco::JSON::Object;
+        requirement->set("type", "assert-ref-snapshot-id");
+        requirement->set("ref", name);
+        /// An explicit null asserts that the reference does not exist.
+        requirement->set("snapshot-id", snapshot_id ? Poco::Dynamic::Var(*snapshot_id) : Poco::Dynamic::Var());
+        requirements->add(requirement);
+    };
+    if (expected_main_snapshot_id)
+        assert_ref("main", expected_main_snapshot_id);
+    assert_ref(update->getValue<String>("ref-name"), expected_ref_snapshot_id);
+
+    Poco::JSON::Array::Ptr updates = new Poco::JSON::Array;
+    updates->add(update);
+    Poco::JSON::Object::Ptr request_body = new Poco::JSON::Object;
+    request_body->set("identifier", identifier);
+    request_body->set("requirements", requirements);
+    request_body->set("updates", updates);
+
+    const auto action = update->getValue<String>("action");
+    String response;
+    try
+    {
+        response = sendRequest(
+            *state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ false);
+    }
+    catch (const DB::HTTPException & ex)
+    {
+        if (ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_CONFLICT)
+        {
+            LOG_DEBUG(log, "{} conflict for {}/{}: {}", action, namespace_name, table_name, ex.displayText());
+            return nullptr;
+        }
+        if (ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_UNAUTHORIZED
+            || ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_FORBIDDEN)
+            throw;
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Iceberg catalog commit of {} failed for table {}.{}: {}",
+            action, namespace_name, table_name, ex.displayText());
+    }
+
+    Poco::JSON::Parser parser;
+    auto response_object = parser.parse(response).extract<Poco::JSON::Object::Ptr>();
+    auto metadata = response_object ? response_object->getObject("metadata") : Poco::JSON::Object::Ptr{};
+    if (!metadata)
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Iceberg catalog response to {} for table {}.{} has no metadata object",
+            action, namespace_name, table_name);
+    return metadata;
+}
+
 bool RestCatalog::updateSchema(
     const String & namespace_name,
     const String & table_name,

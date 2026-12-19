@@ -341,6 +341,23 @@ public:
         const std::vector<Int64> & snapshot_ids,
         const std::vector<String> & ref_names) const;
 
+    /// Return `nullptr` on conflict. Assert `main` only when the caller omitted `snapshot_id`.
+    [[nodiscard]] virtual Poco::JSON::Object::Ptr setSnapshotRef(
+        const String & namespace_name,
+        const String & table_name,
+        Poco::JSON::Object::Ptr base_metadata,
+        const String & ref_name,
+        const String & type,
+        Int64 snapshot_id,
+        std::optional<Int64> expected_main_snapshot_id) const;
+
+    /// Return `nullptr` if the reference changed since the read.
+    [[nodiscard]] virtual Poco::JSON::Object::Ptr removeSnapshotRef(
+        const String & namespace_name,
+        const String & table_name,
+        Poco::JSON::Object::Ptr base_metadata,
+        const String & ref_name) const;
+
     /// Drop table from catalog.
     virtual void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const;
 
@@ -349,6 +366,9 @@ public:
     /// So the REST catalog is transactional.
     /// The Glue catalog does not support such operation.
     [[nodiscard]] virtual bool isTransactional() const { return false; }
+
+    /// Can `updateMetadata` publish a client-written metadata file?
+    [[nodiscard]] virtual bool canPublishRewrittenMetadata() const { return false; }
 
     virtual CredentialsRefreshCallback getCredentialsConfigurationCallback(
         const DB::StorageID & /*storage_id*/, const TableMetadata & /*table_metadata*/)

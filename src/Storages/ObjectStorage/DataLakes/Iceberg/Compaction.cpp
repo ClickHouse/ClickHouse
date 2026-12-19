@@ -226,7 +226,8 @@ static Plan getPlan(
         persistent_table_components.metadata_compression_method,
         /* force_fetch_latest_metadata */ true,
         /* ignore_metadata_pointer_overrides */ true);
-    plan.generator.setVersion(metadata_version + 1);
+    plan.generator.setBaseMetadata(metadata_version, metadata_file_path);
+    plan.generator.setCompressionMethod(getCompressionMethodFromMetadataFile(metadata_file_path));
 
     /// The codec of the file being read is described by its name, and it is not necessarily the
     /// codec this table object was opened with or the one new metadata is written with.
@@ -576,6 +577,7 @@ static void writeDataFiles(
 
 static bool writeConsolidatedManifestFile(
     int metadata_version,
+    const String & metadata_file_path,
     Poco::JSON::Object::Ptr metadata_object,
     const String & base_catalog_metadata_location,
     const PersistentTableComponents & persistent_table_components,
@@ -721,10 +723,10 @@ static bool writeConsolidatedManifestFile(
     // Create file name generator for new metadata files
     FileNamesGenerator generator(
         path_resolver.getTableLocation(),
-        /* use_uuid_in_metadata */ catalog != nullptr,
+        catalog != nullptr,
         compression_method,
         write_format);
-    generator.setVersion(metadata_version + 1);
+    generator.setBaseMetadata(metadata_version, metadata_file_path);
 
     MetadataGenerator metadata_generator(metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
     auto generated_metadata_info = generator.generateMetadataPathWithInfo();
@@ -1323,6 +1325,7 @@ void compactIcebergManifests(
 
         if (writeConsolidatedManifestFile(
                 metadata_version,
+                metadata_file_path,
                 metadata_object,
                 base_catalog_metadata_location,
                 persistent_table_components,
@@ -1330,7 +1333,7 @@ void compactIcebergManifests(
                 context_,
                 sample_block_,
                 write_format,
-                persistent_table_components.metadata_compression_method,
+                getCompressionMethodFromMetadataFile(metadata_file_path),
                 data_lake_settings,
                 catalog,
                 table_id))
@@ -1373,6 +1376,17 @@ void compactIcebergTable(
         persistent_table_components.metadata_compression_method);
     if (plan.need_optimize)
     {
+        /// Compaction rebuilds only `main` and deletes the files backing other refs.
+        if (const auto refs = plan.initial_metadata_object->getObject(f_refs))
+        {
+            for (const auto & [name, _] : *refs)
+                if (name != f_main)
+                    throw Exception(
+                        ErrorCodes::NOT_IMPLEMENTED,
+                        "Iceberg compaction would drop snapshot reference '{}'. Drop the reference before OPTIMIZE.",
+                        name);
+        }
+
         /// Every data file is rewritten under the default partition spec, so its partition tuple must have that spec's arity.
         const auto default_spec_id = plan.initial_metadata_object->getValue<Int32>(Iceberg::f_default_spec_id);
         Poco::JSON::Array::Ptr default_spec_fields;

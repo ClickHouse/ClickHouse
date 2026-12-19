@@ -26,6 +26,7 @@
 #include <iterator>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -474,7 +475,31 @@ public:
                 std::lock_guard lock(counters->commit_bodies_mutex);
                 counters->commit_bodies.push_back(std::move(request_body));
             }
-            writeJSON(response, "{}");
+            writeJSON(response, R"({"metadata":{}})");
+            return;
+        }
+
+        if (path == "/v1/namespaces/namespace/tables/null_metadata_table")
+        {
+            writeJSON(response, R"({"metadata":null})");
+            return;
+        }
+
+        if (path == "/v1/namespaces/namespace/tables/conflict_table")
+        {
+            writeError(
+                response,
+                Poco::Net::HTTPResponse::HTTP_CONFLICT,
+                R"({"error":{"message":"Reference changed","type":"CommitFailedException","code":409}})");
+            return;
+        }
+
+        if (path == "/v1/namespaces/namespace/tables/forbidden_table")
+        {
+            writeError(
+                response,
+                Poco::Net::HTTPResponse::HTTP_FORBIDDEN,
+                R"({"error":{"message":"Forbidden","type":"ForbiddenException","code":403}})");
             return;
         }
 
@@ -1025,6 +1050,124 @@ TEST(RestCatalog, CommitAssertsMainSnapshotOrItsAbsence)
 
     std::lock_guard lock(counters.commit_bodies_mutex);
     EXPECT_EQ(counters.commit_bodies.size(), 3u);
+}
+
+TEST(RestCatalog, SnapshotRefCommitRequirements)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+    auto metadata = Poco::JSON::Parser()
+        .parse(R"({"table-uuid":"11111111-2222-3333-4444-555555555555","current-snapshot-id":11,"refs":{"old":{"snapshot-id":9,"type":"tag"}}})")
+        .extract<Poco::JSON::Object::Ptr>();
+
+    ASSERT_TRUE(catalog->setSnapshotRef("namespace", "commit_table", metadata, "probe", "branch", 11, 11));
+    ASSERT_TRUE(catalog->setSnapshotRef("namespace", "commit_table", metadata, "pinned", "tag", 10, std::nullopt));
+    ASSERT_TRUE(catalog->removeSnapshotRef("namespace", "commit_table", metadata, "old"));
+
+    std::lock_guard lock(counters.commit_bodies_mutex);
+    ASSERT_EQ(counters.commit_bodies.size(), 3u);
+    const auto check_commit = [&](size_t index, const std::string & name, Int64 snapshot_id, const char * create_type, bool assert_main)
+    {
+        const auto & body = counters.commit_bodies[index];
+        SCOPED_TRACE(body);
+        auto request = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>();
+        auto requirements = request->getArray("requirements");
+        ASSERT_TRUE(requirements);
+        ASSERT_EQ(requirements->size(), assert_main ? 3u : 2u);
+
+        Poco::JSON::Object::Ptr uuid;
+        Poco::JSON::Object::Ptr main;
+        Poco::JSON::Object::Ptr ref;
+        for (unsigned i = 0; i < requirements->size(); ++i)
+        {
+            auto requirement = requirements->getObject(i);
+            ASSERT_TRUE(requirement);
+            const auto type = requirement->getValue<std::string>("type");
+            if (type == "assert-table-uuid")
+                uuid = requirement;
+            else
+            {
+                ASSERT_EQ(type, "assert-ref-snapshot-id");
+                ASSERT_TRUE(requirement->has("snapshot-id"));
+                if (requirement->getValue<std::string>("ref") == "main")
+                    main = requirement;
+                else
+                    ref = requirement;
+            }
+        }
+
+        ASSERT_TRUE(uuid);
+        EXPECT_EQ(uuid->getValue<std::string>("uuid"), metadata->getValue<std::string>("table-uuid"));
+        ASSERT_EQ(!main.isNull(), assert_main);
+        if (assert_main)
+            EXPECT_EQ(main->getValue<Int64>("snapshot-id"), snapshot_id);
+        ASSERT_TRUE(ref);
+        EXPECT_EQ(ref->getValue<std::string>("ref"), name);
+
+        auto updates = request->getArray("updates");
+        ASSERT_TRUE(updates);
+        ASSERT_EQ(updates->size(), 1u);
+        auto update = updates->getObject(0);
+        ASSERT_TRUE(update);
+        EXPECT_EQ(update->getValue<std::string>("ref-name"), name);
+        if (create_type)
+        {
+            EXPECT_TRUE(ref->isNull("snapshot-id"));
+            EXPECT_EQ(update->getValue<std::string>("action"), "set-snapshot-ref");
+            EXPECT_EQ(update->getValue<std::string>("type"), create_type);
+            EXPECT_EQ(update->getValue<Int64>("snapshot-id"), snapshot_id);
+        }
+        else
+        {
+            EXPECT_EQ(ref->getValue<Int64>("snapshot-id"), snapshot_id);
+            EXPECT_EQ(update->getValue<std::string>("action"), "remove-snapshot-ref");
+        }
+    };
+
+    check_commit(0, "probe", 11, "branch", /* assert_main */ true);
+    check_commit(1, "pinned", 10, "tag", /* assert_main */ false);
+    check_commit(2, "old", 9, nullptr, /* assert_main */ false);
+}
+
+TEST(RestCatalog, SnapshotRefCommitErrors)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+    auto metadata = Poco::JSON::Parser()
+        .parse(R"({"refs":{"probe":{"snapshot-id":10,"type":"branch"}}})")
+        .extract<Poco::JSON::Object::Ptr>();
+
+    EXPECT_TRUE(catalog->setSnapshotRef("namespace", "conflict_table", metadata, "new", "branch", 10, 10).isNull());
+    EXPECT_TRUE(catalog->removeSnapshotRef("namespace", "conflict_table", metadata, "probe").isNull());
+
+    expectThrowsCode(
+        [&] { catalog->setSnapshotRef("namespace", "null_metadata_table", metadata, "new", "branch", 10, 10); },
+        DB::ErrorCodes::DATALAKE_DATABASE_ERROR);
+    expectThrowsCode(
+        [&] { catalog->removeSnapshotRef("namespace", "null_metadata_table", metadata, "probe"); },
+        DB::ErrorCodes::DATALAKE_DATABASE_ERROR);
+
+    for (const auto * table : {"unauthorized_table", "forbidden_table"})
+    {
+        SCOPED_TRACE(table);
+        EXPECT_TRUE(requestWithTokenRefresh(true, [&](bool refreshed)
+        {
+            return catalog->setSnapshotRef("namespace", refreshed ? "commit_table" : table, metadata, "new", "branch", 10, 10);
+        }));
+        EXPECT_TRUE(requestWithTokenRefresh(true, [&](bool refreshed)
+        {
+            return catalog->removeSnapshotRef("namespace", refreshed ? "commit_table" : table, metadata, "probe");
+        }));
+    }
+
+    std::lock_guard lock(counters.commit_bodies_mutex);
+    EXPECT_EQ(counters.commit_bodies.size(), 4u);
 }
 
 /// The integration test cannot tell where these requests go: Nessie keeps only the current snapshot, so it never gets a

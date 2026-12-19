@@ -5,14 +5,15 @@
 #include <IO/CompressionMethod.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 
-#include <Poco/UUIDGenerator.h>
+#include <optional>
 
 namespace DB
 {
 
 #if USE_AVRO
 
-/// Codec suffix used inside Iceberg metadata file names: `v{N}.<suffix>.metadata.json` or `{N}-<uuid>.<suffix>.metadata.json`.
+/// Codec suffix used inside Iceberg metadata file names: `v{N}.<suffix>.metadata.json`, `v{N}-<uuid>.<suffix>.metadata.json`,
+/// or `{N}-<uuid>.<suffix>.metadata.json`.
 /// The Iceberg spec (org.apache.iceberg.TableMetadataParser.Codec) defines the gzip
 /// extension as "gz", not the HTTP Content-Encoding token "gzip" returned by
 /// toContentEncodingName(). Using the wrong token makes Spark / Hadoop-catalog readers
@@ -28,12 +29,8 @@ struct GeneratedMetadataFileWithInfo
 
 /// Generates Iceberg metadata paths (IcebergPathFromMetadata) for new files.
 ///
-/// Metadata files of a table without a catalog are named `v<N>.metadata.json`: the name is the commit lock, since writing
-/// an existing name is refused. Metadata files of a catalog-backed table (`use_uuid_in_metadata`) are named
-/// `<N>-<uuid>.metadata.json` with `N` zero-padded to 5 digits, as the Iceberg spec (section "Metastore Tables") and
-/// Iceberg Java require. Iceberg Java and pyiceberg parse `N` only from this form, so other writers keep increasing it.
-/// The UUID is random: the catalog swaps its pointer conditionally and serializes the writers, so a file that a failed
-/// commit left behind must not take the name of the next commit on top of the same base.
+/// Standalone writers derive the same successor name from the base file for conditional creation.
+/// Catalog writers use a fresh UUID and commit by swapping the catalog pointer.
 ///
 /// All generated paths use table_location as prefix, ensuring they are
 /// always in the correct format for writing into Iceberg metadata files.
@@ -45,12 +42,9 @@ public:
     FileNamesGenerator() = default;
     explicit FileNamesGenerator(
         const String & table_location_,
-        bool use_uuid_in_metadata_,
+        bool has_catalog_,
         CompressionMethod compression_method_,
         const String & format_name_);
-
-    FileNamesGenerator(const FileNamesGenerator & other);
-    FileNamesGenerator & operator=(const FileNamesGenerator & other);
 
     /// All generate* methods return IcebergPathFromMetadata.
     /// These paths are ready to be written into Iceberg metadata files.
@@ -64,7 +58,7 @@ public:
     Iceberg::IcebergPathFromMetadata generateDeletionVectorFile();
     Iceberg::IcebergPathFromMetadata generateStatisticsFileName(Int64 snapshot_id);
 
-    void setVersion(Int32 initial_version_) { initial_version = initial_version_; }
+    void setBaseMetadata(Int32 base_version, const String & metadata_path);
 
     void setCompressionMethod(CompressionMethod compression_method_) { compression_method = compression_method_; }
 
@@ -76,14 +70,19 @@ public:
     }
 
 private:
-    Poco::UUIDGenerator uuid_generator;
+    struct UUIDMetadataName
+    {
+        String uuid;
+        bool has_v_prefix;
+    };
+
     String table_location;
     String data_location; /// Optional override from `write.data.path` table property
-    bool use_uuid_in_metadata = false;
+    bool has_catalog = false;
     CompressionMethod compression_method = CompressionMethod::None;
     String format_name;
-
-    Int32 initial_version = 0;
+    std::optional<UUIDMetadataName> base_uuid_name;
+    Int64 next_version = 0;
 };
 
 #endif

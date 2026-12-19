@@ -427,7 +427,8 @@ bool writeMetadataFile(
     const GeneratedMetadataFileWithInfo & metadata_file_info,
     const std::string & metadata_file_content,
     DB::ObjectStoragePtr object_storage,
-    DB::ContextPtr context)
+    DB::ContextPtr context,
+    bool verify_write_on_error)
 {
     auto storage_metadata_path = resolver.resolve(metadata_file_info.path);
     bool write_attempted = false;
@@ -445,6 +446,7 @@ bool writeMetadataFile(
             /* write-if-none-match */ "*",
             "",
             metadata_file_info.compression_method);
+        return true;
     }
     catch (const Exception & e)
     {
@@ -452,20 +454,44 @@ bool writeMetadataFile(
         /// a refusal (e.g. of the check after an upload) proves nothing was written only while the file is absent.
         if (isRefusedWrite(e) && (!write_attempted || isKnownAbsent(object_storage, storage_metadata_path)))
             throw;
-        if (isConditionalWriteConflict(e))
+        if (write_attempted && isConditionalWriteConflict(e))
+        {
             LOG_DEBUG(
                 getLogger("IcebergWrites"), "Metadata file {} was written by a concurrent commit: {}", storage_metadata_path, e.message());
-        else
-            tryLogCurrentException(__PRETTY_FUNCTION__);
-        return false;
+            return false;
+        }
+        if (!write_attempted && verify_write_on_error)
+            throw;
+        tryLogCurrentException(__PRETTY_FUNCTION__);
     }
     catch (...)
     {
+        if (!write_attempted && verify_write_on_error)
+            throw;
         tryLogCurrentException(__PRETTY_FUNCTION__);
-        return false;
     }
 
-    return true;
+    if (!verify_write_on_error)
+        return false;
+
+    /// A lost response may hide a successful conditional write. References have no new snapshot ID to compare.
+    try
+    {
+        if (object_storage->exists(StoredObject(storage_metadata_path))
+            && readMetadataJSONString(
+                   storage_metadata_path, object_storage, /* use_metadata_cache */ true, context,
+                   getLogger("IcebergWrites"), metadata_file_info.compression_method) == metadata_file_content)
+            return true;
+    }
+    catch (...)
+    {
+        throw Exception(
+            ErrorCodes::CANNOT_WRITE_TO_FILE,
+            "Unknown outcome of Iceberg metadata commit to '{}': {}",
+            storage_metadata_path,
+            getCurrentExceptionMessage(false));
+    }
+    throw Exception(ErrorCodes::CANNOT_WRITE_TO_FILE, "Unknown outcome of Iceberg metadata commit to '{}'", storage_metadata_path);
 }
 
 bool tryWriteVersionHintFile(
@@ -552,9 +578,10 @@ bool tryWriteVersionHintFile(
         /// lastly, let's update it
         try
         {
-            /// Write just the version number for Spark/spec compatibility.
+            /// A numeric hint only resolves files named `v<N>.metadata.json`.
+            const String filename = std::filesystem::path(storage_metadata_path).filename();
             Iceberg::writeMessageToFile(
-                std::to_string(metadata_file_info.version),
+                isVersionNumberedCommitScheme(filename) ? std::to_string(metadata_file_info.version) : filename,
                 storage_version_hint_path,
                 object_storage,
                 context,
@@ -616,7 +643,7 @@ void removeRejectedMetadataFile(
 
 bool hasSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
 {
-    if (!metadata->has(f_snapshots))
+    if (metadata->isNull(f_snapshots))
         return false;
     auto snapshots = metadata->getArray(f_snapshots);
     for (UInt32 i = 0; i < snapshots->size(); ++i)
@@ -3084,6 +3111,49 @@ PartitionColumnValues getIdentityPartitionColumnValues(
     }
 
     return result;
+}
+
+ResolvedSnapshotRef resolveSnapshotIdFromRef(const Poco::JSON::Object::Ptr & metadata, const String & ref_name)
+{
+    if (ref_name.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg snapshot reference name must not be empty");
+
+    if (metadata->has(f_refs) && !metadata->isNull(f_refs))
+    {
+        auto refs = metadata->getObject(f_refs);
+        if (refs && refs->has(ref_name))
+        {
+            auto ref = refs->getObject(ref_name);
+            if (!ref || !ref->has(f_metadata_snapshot_id))
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Iceberg snapshot reference '{}' has no snapshot-id",
+                    ref_name);
+            bool is_tag = false;
+            if (ref->has(f_type))
+            {
+                const String type = Poco::toLower(ref->getValue<String>(f_type));
+                if (type != f_branch && type != f_tag)
+                    throw Exception(
+                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                        "Iceberg snapshot reference '{}' has unexpected type '{}'",
+                        ref_name,
+                        ref->getValue<String>(f_type));
+                is_tag = type == f_tag;
+            }
+            return {ref->getValue<Int64>(f_metadata_snapshot_id), is_tag};
+        }
+    }
+
+    /// A table with no `refs` map still has an implied `main` at `current-snapshot-id`.
+    if (ref_name == f_main && metadata->has(f_current_snapshot_id) && !metadata->isNull(f_current_snapshot_id))
+    {
+        Int64 snapshot_id = metadata->getValue<Int64>(f_current_snapshot_id);
+        if (snapshot_id >= 0)
+            return {snapshot_id, false};
+    }
+
+    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg snapshot reference '{}' does not exist", ref_name);
 }
 
 }
