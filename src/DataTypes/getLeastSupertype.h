@@ -58,6 +58,12 @@ DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy
 /// Same as above but return nullptr instead of throwing exception.
 DataTypePtr tryGetLeastSupertype(const DataTypes & types);
 
+/// The least supertype of two values to compare, with each `Bool` outside a `Variant` or a custom-named type replaced by `UInt8`:
+/// a conversion into `Bool` turns every nonzero integer into `true`.
+DataTypePtr getLeastSupertypeForComparison(const DataTypePtr & left, const DataTypePtr & right);
+/// Same as above but return nullptr instead of throwing exception.
+DataTypePtr tryGetLeastSupertypeForComparison(const DataTypePtr & left, const DataTypePtr & right);
+
 /// True if `getLeastSupertype(types, true)` and `getLeastSupertypeOrVariant(types, true)` resolve `types` to the lossy
 /// numeric supertype, i.e. there is no lossless common type and the lossy fallback applies.
 bool usesLossyNumericSupertype(const DataTypes & types);
