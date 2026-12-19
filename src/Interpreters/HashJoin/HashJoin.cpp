@@ -2170,6 +2170,9 @@ bool HashJoin::isUsed(UInt32 block_no, size_t row_idx) const
 
 bool HashJoin::needUsedFlagsForPerRightTableRow(std::shared_ptr<TableJoin> table_join_) const
 {
+    /// A RIGHT or FULL join promoted to `RightAny` marks the used right rows (see `onBuildPhaseFinish`).
+    if (all_join_was_promoted_to_right_any && isRightOrFull(kind))
+        return true;
     if (!table_join_->oneDisjunct())
         return true;
     /// If it'a a all right join with inequal conditions, we need to mark each row
@@ -2486,6 +2489,29 @@ void HashJoin::onBuildPhaseFinish()
         strictness = JoinStrictness::RightAny;
         all_join_was_promoted_to_right_any = true;
         LOG_DEBUG(log, "Promoting join strictness to RightAny, because all values in the right table are unique");
+    }
+    else if (all_values_unique && strictness == JoinStrictness::All && isRightOrFull(kind) && table_join->oneDisjunct()
+             && !table_join->getMixedJoinExpression() && !table_join->isSpecialStorage()
+             && std::ranges::all_of(
+                 data->build_streams.front().columns,
+                 [&](const auto & stored)
+                 {
+                     /// The scan after the probe emits every unmarked row of a stored block, so it must hold only rows of this join.
+                     return stored.block_no < data->stored_columns_index->size() && stored.selector.size() == stored.blockRows();
+                 }))
+    {
+        /// Each right row has a key of its own, so a left row matches at most one right row, and the probe needs no
+        /// replication. A key and its row are then the same thing: the probe marks the used right rows instead of the
+        /// used keys, and the scan after the probe reads the stored blocks in order instead of every cell of the map.
+        std::vector<size_t> rows_per_block(data->stored_columns_index->size());
+        for (const auto & stored : data->build_streams.front().columns)
+            rows_per_block[stored.block_no] = stored.blockRows();
+        used_flags->reinitPerRowFlags(rows_per_block);
+        std::vector<UInt8>().swap(used_flags->per_offset_flags);
+        used_flags->marks_rows_of_keys = true;
+        strictness = JoinStrictness::RightAny;
+        all_join_was_promoted_to_right_any = true;
+        LOG_DEBUG(log, "Promoting join strictness to RightAny and marking the used right rows, because all values in the right table are unique");
     }
 
     build_phase_finished = true;
