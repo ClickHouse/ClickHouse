@@ -221,6 +221,7 @@ class GSSAcceptorContext;
 struct Settings;
 struct SettingChange;
 class SettingsChanges;
+struct NestedQuerySettings;
 struct SettingsConstraintsAndProfileIDs;
 struct AlterSettingsProfileElements;
 class RemoteHostFilter;
@@ -1482,8 +1483,10 @@ public:
     void checkSettingsConstraints(SettingsChanges & changes, SettingSource source);
     void checkSettingsConstraintsForSettingsReset(const std::vector<String> & names, SettingSource source);
     /// Clamping counterpart of `checkSettingsConstraintsForSettingsReset`: reduces `names` to the resets
-    /// allowed by the constraints and returns in `clamped_changes` the assignments replacing the clamped ones.
-    void clampSettingsConstraintsForSettingsReset(std::vector<String> & names, SettingsChanges & clamped_changes, SettingSource source);
+    /// allowed by the constraints and returns in `clamped_changes` the assignments replacing the clamped ones,
+    /// and in `unchanged_names` the allowed resets that keep the current value.
+    void clampSettingsConstraintsForSettingsReset(
+        std::vector<String> & names, SettingsChanges & clamped_changes, std::vector<String> & unchanged_names, SettingSource source);
     /// For the resets of a statement that also changes `profile`: `changes_applied_first` decides their constraints.
     void checkSettingsConstraintsForSettingsReset(const std::vector<String> & names, const SettingsChanges & changes_applied_first, SettingSource source);
     void clampToSettingsConstraints(SettingsChanges & changes, SettingSource source);
@@ -1493,9 +1496,10 @@ public:
     /// execution contexts; an unknown name or an uncastable value throws, as for a top-level clause.
     /// Changes are applied one at a time, each clamped against the settings the preceding ones left, so
     /// that the clause reads last-wins. A change that keeps the value is still applied, so that an explicit
-    /// assignment is not overridden by a `compatibility` in the same clause. Returns the effective changes:
-    /// the ones that survive, with their clamped values.
-    SettingsChanges applyNestedQuerySettingsClamped(const SettingsChanges & changes, const std::vector<String> & default_settings);
+    /// assignment is not overridden by a `compatibility` in the same clause. Returns what took effect:
+    /// the surviving changes with their clamped values (a reset clamped by `MIN` / `MAX` among them, as the
+    /// assignment it became), and the resets the constraints do not refuse.
+    NestedQuerySettings applyNestedQuerySettingsClamped(const SettingsChanges & changes, const std::vector<String> & default_settings);
     void checkMergeTreeSettingsConstraints(const MergeTreeSettings & merge_tree_settings, const SettingsChanges & changes) const;
 
     /// Reset settings to the default in effect for them, which under an active `compatibility` is the value of that version.
