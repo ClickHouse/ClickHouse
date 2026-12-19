@@ -6572,6 +6572,19 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
 
 }
 
+NameSet MergeTreeData::getKeyStorageColumns(const StorageInMemoryMetadata & metadata) const
+{
+    NameSet key_storage_columns = metadata.getStorageColumnsRequiredForKeys();
+    for (const auto & name : {merging_params.sign_column, merging_params.version_column})
+    {
+        if (name.empty())
+            continue;
+        auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        key_storage_columns.insert(column ? column->getNameInStorage() : name);
+    }
+    return key_storage_columns;
+}
+
 void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// Reject schema-changing ALTER while a streaming query holds a subscription on this storage.
@@ -6980,6 +6993,40 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         {
             if (command.isClearOfBlockColumns(old_metadata))
                 assertNoPatchesForClearOfBlockColumns(command, local_context);
+        }
+    }
+
+    /// A mutation must not change a key column of an existing part, so CLEAR must not recalculate a MATERIALIZED one.
+    const auto is_clear_column_command = [](const AlterCommand & command)
+    {
+        return command.type == AlterCommand::DROP_COLUMN && command.clear && !command.ignore;
+    };
+
+    if (is_initial_alter && std::ranges::any_of(commands, is_clear_column_command))
+    {
+        const auto & new_columns = new_metadata.getColumns();
+        const NameSet key_columns = getKeyStorageColumns(new_metadata);
+        MaterializedColumnDependencies materialized_dependencies(new_columns, local_context);
+
+        for (const AlterCommand & command : commands)
+        {
+            if (!is_clear_column_command(command))
+                continue;
+
+            NameSet cleared_columns;
+            if (new_columns.has(command.column_name))
+                cleared_columns.insert(command.column_name);
+            else
+                for (const auto & nested_column : new_columns.getNested(command.column_name))
+                    cleared_columns.insert(nested_column.name);
+
+            for (const auto & key_column : key_columns)
+            {
+                if (!materialized_dependencies.findColumnsToRecalculate(key_column, cleared_columns).empty())
+                    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "Cleared column {} affects MATERIALIZED column {}, which is a key column. Cannot CLEAR it",
+                        backQuoteIfNeed(command.column_name), backQuoteIfNeed(key_column));
+            }
         }
     }
 

@@ -1262,6 +1262,9 @@ public:
     /// transient guards. lets a caller ask whether a command is eligible at all
     void checkAlterEligibility(const AlterCommands & commands, ContextPtr context) const;
 
+    /// getStorageColumnsRequiredForKeys plus the sign and version columns, with a subcolumn replaced by its storage column.
+    [[nodiscard]] NameSet getKeyStorageColumns(const StorageInMemoryMetadata & metadata) const;
+
     /// Throws if a column TTL is set on a column that a key reads, directly or through a subcolumn.
     static void checkColumnTTLsForKeyColumns(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata);
 
