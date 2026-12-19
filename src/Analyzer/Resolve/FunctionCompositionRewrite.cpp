@@ -13,6 +13,8 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Functions/FunctionFactory.h>
 
+#include <Parsers/ASTFunction.h>
+
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 
@@ -630,6 +632,11 @@ bool isFunctionComposition(const IQueryTreeNode & node)
 {
     const auto * function_node = node.as<FunctionNode>();
     return function_node && function_node->isOperator() && function_node->getFunctionName() == function_composition_name;
+}
+
+bool isFunctionComposition(const ASTFunction & function)
+{
+    return function.isOperator() && function.name == function_composition_name;
 }
 
 NameSet collectFreePlaceholderNames(const QueryTreeNodePtr & node, const IsHigherOrderFunction & is_higher_order_function)

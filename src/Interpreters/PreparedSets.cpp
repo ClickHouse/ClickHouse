@@ -595,8 +595,7 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
     }
 
     /// Run the cloned subquery as a distributed plan; `source` itself stays untouched. The
-    /// fallback below runs locally: a plan that cannot be cloned (e.g. it reads from an
-    /// already-created `Pipe`) cannot be serialized for a worker either.
+    /// destructive fallback below converts `source` before it consumes it.
     if (plan && context->getSettingsRef()[Setting::make_distributed_plan])
         convertSetSourceForDistributedPlan(*plan, context);
 
@@ -664,6 +663,10 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
         /// `CreatingSetStep` to the canonical `set_and_key` (as this code always did). On a silent failure
         /// `source` is gone, so the deferred build cannot rebuild — exactly the previous behavior; the set
         /// is never reused with partial rows, because the deferred build throws "Not-ready Set" instead.
+        ///
+        /// Without the conversion the initiator alone would read all the data of the subquery.
+        if (settings[Setting::make_distributed_plan])
+            convertSetSourceForDistributedPlan(*source, context);
         plan = build(network_transfer_limits, prepared_sets_cache, /*recoverable_build=*/false);
         if (!plan)
             return nullptr;

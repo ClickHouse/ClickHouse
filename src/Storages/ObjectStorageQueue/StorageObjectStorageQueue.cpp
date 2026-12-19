@@ -41,6 +41,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Storages/HivePartitioningUtils.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Common/CurrentThread.h>
 #include <Common/DimensionalMetrics.h>
 #include <Common/FieldVisitorToString.h>
@@ -115,6 +116,8 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsUInt32 cleanup_interval_max_ms;
     extern const ObjectStorageQueueSettingsUInt32 cleanup_interval_min_ms;
     extern const ObjectStorageQueueSettingsUInt32 enable_logging_to_queue_log;
+    extern const ObjectStorageQueueSettingsUInt64 input_format_parquet_memory_high_watermark;
+    extern const ObjectStorageQueueSettingsUInt64 input_format_parquet_prefer_block_bytes;
     extern const ObjectStorageQueueSettingsString keeper_path;
     extern const ObjectStorageQueueSettingsObjectStorageQueueMode mode;
     extern const ObjectStorageQueueSettingsObjectStorageQueueBucketingMode bucketing_mode;
@@ -334,6 +337,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     ContextPtr context_,
     bool allow_server_credentials_in_user_queries_,
     std::optional<FormatSettings> format_settings_,
+    SettingsChanges format_settings_changes_,
     ASTStorage * engine_args,
     LoadingStrictnessLevel mode,
     ObjectStorageQueueTableMetadata::Source source,
@@ -374,6 +378,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     , min_insert_block_size_bytes_for_materialized_views((*queue_settings_)[ObjectStorageQueueSetting::min_insert_block_size_bytes_for_materialized_views])
     , configuration{configuration_}
     , format_settings(format_settings_)
+    , format_settings_changes(std::move(format_settings_changes_))
     , log(getLogger(fmt::format("Storage{}Queue ({})", configuration->getEngineName(), table_id_.getFullTableName())))
     , can_be_moved_between_databases((*queue_settings_)[ObjectStorageQueueSetting::keeper_path].changed)
     , keep_data_in_keeper(keep_data_in_keeper_)
@@ -753,7 +758,7 @@ void StorageObjectStorageQueue::rebuildObjectStorageClient(ContextPtr rebuild_co
     /// task keeps using the storage and picks up the new client on its next operation.
     IObjectStorage::ApplyNewSettingsOptions options{.allow_client_change = true, .force_client_rebuild = true};
     object_storage->applyNewSettings(
-        rebuild_context->getConfigRef(), configuration->getTypeName() + ".", rebuild_context, options);
+        rebuild_context->getConfigRefSlow(), configuration->getTypeName() + ".", rebuild_context, options);
 }
 
 void StorageObjectStorageQueue::renameInMemory(const StorageID & new_table_id)
@@ -863,6 +868,7 @@ void StorageObjectStorageQueue::read(
 
     FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_in_direct_select);
 
+    /// NOLINT(storage-cast): `this` is the concrete engine, not a catalog pointer.
     auto this_ptr = std::static_pointer_cast<StorageObjectStorageQueue>(shared_from_this());
 
     auto read_from_format_info = prepareReadingFromFormat(
@@ -912,8 +918,10 @@ void ReadFromObjectStorageQueue::initializePipeline(QueryPipelineBuilder & pipel
             metadata,
             max_block_size,
             context,
+            storage->format_settings,
             commit_once_processed,
-            /*is_direct_select=*/true));
+            /*is_direct_select=*/true,
+            /*is_deduplication_v2=*/false));
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
     if (pipe.empty())
@@ -934,24 +942,21 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
     std::shared_ptr<ObjectStorageQueueMetadata> metadata,
     size_t max_block_size,
     ContextPtr local_context,
+    const std::optional<FormatSettings> & source_format_settings,
     bool commit_once_processed,
     bool is_direct_select,
+    bool is_deduplication_v2,
     size_t max_processed_files_override)
 {
     CommitSettings commit_settings_copy;
     AfterProcessingSettings after_processing_settings_copy;
-    bool add_deduplication_info = false;
     {
         std::lock_guard lock(mutex);
         commit_settings_copy = commit_settings;
         after_processing_settings_copy = after_processing_settings;
-        add_deduplication_info = deduplication_v2 && !is_direct_select;
     }
     if (max_processed_files_override)
         commit_settings_copy.max_processed_files_before_commit = max_processed_files_override;
-    /// Mirrors `is_deduplication_v2` computed in `streamToViews`.
-    const bool is_deduplication_v2 = add_deduplication_info
-        && local_context->getSettingsRef()[Setting::deduplicate_blocks_in_dependent_materialized_views];
     return std::make_shared<ObjectStorageQueueSource>(
         getName(),
         processor_id,
@@ -960,7 +965,7 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         object_storage,
         progress_,
         info,
-        format_settings,
+        source_format_settings,
         parser_shared_resources,
         commit_settings_copy,
         after_processing_settings_copy,
@@ -974,7 +979,6 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         log,
         commit_once_processed,
         is_direct_select,
-        add_deduplication_info,
         is_deduplication_v2,
         *this);
 }
@@ -982,6 +986,11 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
 size_t StorageObjectStorageQueue::getDependencies() const
 {
     return DatabaseCatalog::instance().getReadyDependentViews(getStorageID(), getContext()).size();
+}
+
+bool StorageObjectStorageQueue::isStreamingDisabled() const
+{
+    return getContext()->getS3QueueDisableStreaming();
 }
 
 void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streaming_tasks_index)
@@ -1032,7 +1041,7 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
 
         reschedule_processing_interval_ms = paused_reschedule_period;
     }
-    else if (getContext()->getS3QueueDisableStreaming())
+    else if (isStreamingDisabled())
     {
         static constexpr auto disabled_streaming_reschedule_period = 5000;
 
@@ -1140,6 +1149,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     size_t min_insert_block_size_rows = 0;
     size_t min_insert_block_size_bytes = 0;
+    /// ALTER can change deduplication_v2 between batches. Use the same snapshot for the insert pipeline and all its sources.
     bool is_deduplication_v2 = false;
     {
         std::lock_guard lock(mutex);
@@ -1195,6 +1205,16 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             /*no_destination=*/ true,
             /*async_insert*/ is_deduplication_v2);
         auto block_io = interpreter.execute();
+
+        /// Parse the files with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `queue_context`.
+        /// After the insert, which sets the insertion table that the input formats report errors for.
+        auto parsing_context = makeParsingContext(queue_context, *metadata_snapshot);
+        /// The format settings of the table are built at its creation and are not in `queue_context`, so attach the
+        /// definer for the schema query of `format_schema_source = 'query'` to them rather than rebuilding them.
+        const std::optional<FormatSettings> parsing_format_settings = format_settings
+            ? std::optional<FormatSettings>(makeParsingFormatSettings(*format_settings, queue_context, *metadata_snapshot))
+            : makeParsingFormatSettings(queue_context, *metadata_snapshot);
+
         auto read_from_format_info = prepareReadingFromFormat(
             block_io.pipeline.getHeader().getNames(),
             storage_snapshot,
@@ -1229,9 +1249,11 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                 file_iterator,
                 metadata,
                 DBMS_DEFAULT_BUFFER_SIZE,
-                queue_context,
+                parsing_context,
+                parsing_format_settings,
                 /*commit_once_processed=*/false,
                 /*is_direct_select=*/false,
+                is_deduplication_v2,
                 effective_max_files);
 
             pipes.emplace_back(source);
@@ -1737,13 +1759,25 @@ static AlterCommands normalizeAlterCommands(const AlterCommands & alter_commands
 
 void StorageObjectStorageQueue::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
+    if (StreamingSQLSecurity::isSQLSecurityAlter(commands))
+    {
+        IStreamingStorage::checkAlterIsPossible(commands, local_context);
+        return;
+    }
+
     for (const auto & command : commands)
     {
+        if (command.type == AlterCommand::MODIFY_SQL_SECURITY)
+        {
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "MODIFY SQL SECURITY can't be combined with other alters for {}, run it as a separate ALTER", getName());
+        }
         if (command.type != AlterCommand::MODIFY_SETTING && command.type != AlterCommand::RESET_SETTING)
         {
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
-                "Only MODIFY/RESET SETTING alter is allowed for {}", getName());
+                "Only MODIFY/RESET SETTING or MODIFY SQL SECURITY alter is allowed for {}", getName());
         }
     }
 
@@ -1853,10 +1887,16 @@ void StorageObjectStorageQueue::checkAlterIsPossible(const AlterCommands & comma
 void StorageObjectStorageQueue::alter(
     const AlterCommands & commands,
     ContextPtr local_context,
-    AlterLockHolder &,
-    DDLGuardPtr &)
+    AlterLockHolder & table_lock_holder,
+    DDLGuardPtr & ddl_guard)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageObjectStorageQueue::alter");
+    if (StreamingSQLSecurity::isSQLSecurityAlter(commands))
+    {
+        IStreamingStorage::alter(commands, local_context, table_lock_holder, ddl_guard);
+        return;
+    }
+
     if (commands.isSettingsAlter())
     {
         auto table_id = getStorageID();
@@ -2209,6 +2249,14 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     /// (because of the inconvenience of keeping them in sync with ObjectStorageQueueTableMetadata),
     /// so let's reconstruct.
     ObjectStorageQueueSettings settings;
+    /// Format settings cannot be altered.
+    settings.applyChanges(format_settings_changes);
+    /// `getFormatSettings` caps these by the server memory limit.
+    if (format_settings)
+    {
+        settings[ObjectStorageQueueSetting::input_format_parquet_memory_high_watermark] = format_settings->parquet.memory_high_watermark;
+        settings[ObjectStorageQueueSetting::input_format_parquet_prefer_block_bytes] = format_settings->parquet.prefer_block_bytes;
+    }
     /// If startup() for a table was not called, just use the default queue settings.
     /// The same holds after shutdown(), which drops the metadata handle while `startup_finished` stays set.
     if (!startup_finished && !table_metadata_)
@@ -2229,6 +2277,7 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
     settings[ObjectStorageQueueSetting::processing_threads_num] = table_metadata.processing_threads_num;
     settings[ObjectStorageQueueSetting::parallel_inserts] = parallel_inserts.load();
     settings[ObjectStorageQueueSetting::enable_logging_to_queue_log] = enable_logging_to_queue_log;
+    settings[ObjectStorageQueueSetting::use_hive_partitioning] = use_hive_partitioning;
     settings[ObjectStorageQueueSetting::last_processed_path] = table_metadata.last_processed_path;
     settings[ObjectStorageQueueSetting::bucketing_mode] = table_metadata.bucketing_mode;
     settings[ObjectStorageQueueSetting::partitioning_mode] = table_metadata.partitioning_mode;
@@ -2446,7 +2495,7 @@ void StorageObjectStorageQueue::waitForPathToBeProcessed(
                 "materialized views and will not consume any files",
                 getStorageID().getNameForLogs());
 
-        if (getContext()->getS3QueueDisableStreaming())
+        if (isStreamingDisabled())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot wait for path to be processed: streaming is disabled for {}",
                 getStorageID().getNameForLogs());

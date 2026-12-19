@@ -48,22 +48,21 @@ struct IcebergColumnSketches::ColumnSketch
 };
 
 IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields)
-    : runner((getParquetEncoderThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getParquetEncoderThreadPool().get()), ThreadName::PARQUET_ENCODER)
+    : runner((getFormatEncodingThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getFormatEncodingThreadPool().get()), ThreadName::FORMAT_ENCODER)
 {
+    std::unordered_map<String, Int32> field_name_to_id;
+    for (unsigned i = 0; i < schema_fields->size(); ++i)
+    {
+        const auto field = schema_fields->getObject(i);
+        field_name_to_id.emplace(field->getValue<String>(Iceberg::f_name), field->getValue<Int32>(Iceberg::f_id));
+    }
     for (size_t position = 0; position < header.columns(); ++position)
     {
         const auto & column = header.getByPosition(position);
         if (!PuffinColumnThetaSketch::isSupportedType(column.type))
             continue;
-        for (unsigned i = 0; i < schema_fields->size(); ++i)
-        {
-            const auto field = schema_fields->getObject(i);
-            if (field->getValue<String>(Iceberg::f_name) == column.name)
-            {
-                sketches.push_back({position, field->getValue<Int32>(Iceberg::f_id), PuffinColumnThetaSketch(column.type)});
-                break;
-            }
-        }
+        if (const auto it = field_name_to_id.find(column.name); it != field_name_to_id.end())
+            sketches.push_back({position, it->second, PuffinColumnThetaSketch(column.type)});
     }
 }
 
@@ -151,38 +150,41 @@ public:
     {
     }
 
-    /// Whether `readParentSketches` of a commit on the snapshot `parent_snapshot_id` of `metadata` returns sketches.
+    /// Whether `readParentSketches` of a commit on the snapshot `parent_snapshot_id` of `metadata` can return sketches:
+    /// the snapshot has no rows or has a statistics entry. `readParentSketches` also needs the schemas to be known.
     [[nodiscard]] static bool canReadParentSketches(const Poco::JSON::Object::Ptr & metadata, Int64 parent_snapshot_id)
     {
         return !mayHaveRows(metadata, parent_snapshot_id) || findStatisticsEntry(metadata, parent_snapshot_id);
     }
 
-    /// Nothing if the parent snapshot has rows but no sketches.
+    /// Nothing if the parent snapshot has rows but no usable sketches: none, or of an unknown schema.
     [[nodiscard]] std::optional<ParentSketches> readParentSketches() const
     {
         const Int64 parent_snapshot_id
             = snapshot->has(Iceberg::f_parent_snapshot_id) ? snapshot->getValue<Int64>(Iceberg::f_parent_snapshot_id) : -1;
         if (!mayHaveRows(metadata, parent_snapshot_id))
             return ParentSketches{};
+        const auto parent_snapshot = findSnapshot(metadata, parent_snapshot_id);
+        auto changes = schemaChanges(parent_snapshot);
+        if (!changes)
+            return {};
 
         const auto parent_entry = findStatisticsEntry(metadata, parent_snapshot_id);
         if (!parent_entry)
             return {};
-        const auto parent_snapshot = findSnapshot(metadata, parent_snapshot_id);
         const auto parent_path
             = resolver.resolve(Iceberg::IcebergPathFromMetadata::deserialize(parent_entry->getValue<String>(Iceberg::f_statistics_path)));
         RelativePathWithMetadata object_info(parent_path);
         auto buf = createReadBuffer(object_info, object_storage, context, getLogger("IcebergTableStatisticsNdv"));
         PuffinReader reader(*buf);
-        auto changes = schemaChanges(parent_snapshot);
         const auto listed_fields = listedSketchFields(parent_entry, parent_snapshot_id);
         ParentSketches parent{
-            .has_rows = true, .sketches = std::move(changes.default_sketches), .fields_null_in_parent = std::move(changes.null_fields)};
+            .has_rows = true, .sketches = std::move(changes->default_sketches), .fields_null_in_parent = std::move(changes->null_fields)};
         for (const auto & blob : reader.getBlobs())
         {
             /// A file can keep the blobs of an earlier snapshot (Trino's `ANALYZE` of some columns): they miss later rows.
             if (blob.type != PUFFIN_DATASKETCHES_THETA_BLOB_TYPE || blob.fields.size() != 1 || blob.snapshot_id != parent_snapshot_id
-                || !listed_fields.contains(blob.fields[0]) || changes.retyped_fields.contains(blob.fields[0]))
+                || !listed_fields.contains(blob.fields[0]) || changes->retyped_fields.contains(blob.fields[0]))
                 continue;
             if (auto bytes = reader.readBlob(blob))
                 parent.sketches.emplace(blob.fields[0], std::move(*bytes));
@@ -190,8 +192,9 @@ public:
         return parent;
     }
 
-    /// Writes `sketches` as the Puffin file `path` and registers it in the `statistics` of the metadata.
-    void write(const SketchByFieldId & sketches, const Iceberg::IcebergPathFromMetadata & path)
+    /// Writes `sketches` as the Puffin file `path` and registers it in the `statistics` of the metadata, in place of the
+    /// parent snapshot's entry if `union_with_parent`.
+    void write(const SketchByFieldId & sketches, const Iceberg::IcebergPathFromMetadata & path, bool union_with_parent)
     {
         const Int64 snapshot_id = snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
         /// Format version 1 has no sequence numbers.
@@ -220,13 +223,17 @@ public:
         statistics_entry->set(Iceberg::f_file_footer_size_in_bytes, footer_size);
         statistics_entry->set(Iceberg::f_blob_metadata, blob_metadata);
 
-        auto statistics_entries = metadata->getArray(Iceberg::f_statistics);
-        if (!statistics_entries)
+        const Int64 replaced_snapshot_id = union_with_parent ? snapshot->optValue<Int64>(Iceberg::f_parent_snapshot_id, -1) : -1;
+        const auto entries = metadata->getArray(Iceberg::f_statistics);
+        Poco::JSON::Array::Ptr statistics_entries = new Poco::JSON::Array;
+        for (unsigned i = 0; entries && i < entries->size(); ++i)
         {
-            statistics_entries = new Poco::JSON::Array;
-            metadata->set(Iceberg::f_statistics, statistics_entries);
+            const auto entry = entries->getObject(i);
+            if (entry->getValue<Int64>(Iceberg::f_metadata_snapshot_id) != replaced_snapshot_id)
+                statistics_entries->add(entry);
         }
         statistics_entries->add(statistics_entry);
+        metadata->set(Iceberg::f_statistics, statistics_entries);
     }
 
 private:
@@ -270,9 +277,11 @@ private:
         return nullptr;
     }
 
-    [[nodiscard]] SchemaChanges schemaChanges(const Poco::JSON::Object::Ptr & other) const
+    /// Nothing if the schema of `other` or the current one is unknown: `schema-id` is optional in a snapshot.
+    [[nodiscard]] std::optional<SchemaChanges> schemaChanges(const Poco::JSON::Object::Ptr & other) const
     {
-        if (!other || !other->has(Iceberg::f_schema_id) || !metadata->has(Iceberg::f_current_schema_id))
+        if (!other || !other->has(Iceberg::f_schema_id) || other->isNull(Iceberg::f_schema_id)
+            || !metadata->has(Iceberg::f_current_schema_id))
             return {};
         const auto snapshot_fields = findSchemaFields(other->getValue<Int64>(Iceberg::f_schema_id));
         const auto current_fields = findSchemaFields(metadata->getValue<Int64>(Iceberg::f_current_schema_id));
@@ -369,7 +378,7 @@ std::optional<String> writeStatisticsNdv(
             auto parent_sketches = snapshot_statistics.readParentSketches();
             if (!parent_sketches)
             {
-                LOG_DEBUG(log, "Snapshot {}: no statistics written, its parent snapshot has rows but no sketches", snapshot_id);
+                LOG_DEBUG(log, "Snapshot {}: no statistics written, its parent snapshot has rows but no usable sketches", snapshot_id);
                 return {};
             }
             parent = std::move(*parent_sketches);
@@ -404,7 +413,7 @@ std::optional<String> writeStatisticsNdv(
 
         const auto path = generator.generateStatisticsFileName(snapshot_id);
         statistics_file_path = resolver.resolve(path);
-        snapshot_statistics.write(sketches, path);
+        snapshot_statistics.write(sketches, path, union_with_parent);
         LOG_DEBUG(log, "Snapshot {}: wrote statistics file {} with {} columns", snapshot_id, statistics_file_path, sketches.size());
         return statistics_file_path;
     }
