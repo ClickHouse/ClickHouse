@@ -20,10 +20,10 @@ rm -rf "${WORKING_DIR}"
 mkdir -p "${WORKING_DIR}"
 
 echo '--- a full-definition ATTACH states its columns, so a column TTL is refused ---'
-# A literal UUID would collide between parallel runs, since it is server-global.
-uuid=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
-$CLICKHOUSE_CLIENT --send_logs_level fatal -q "
-ATTACH TABLE t_column_ttl_merge UUID '${uuid}' (\`id\` UInt64, \`dt\` Date TTL dt + toIntervalDay(1))
+# The server does not support such an ATTACH, so it runs in clickhouse-local.
+$CLICKHOUSE_LOCAL --send_logs_level fatal -q "
+CREATE DATABASE d ENGINE = Memory;
+ATTACH TABLE d.t_column_ttl_merge (\`id\` UInt64, \`dt\` Date TTL dt + toIntervalDay(1))
 ENGINE = Merge(currentDatabase(), '^no_such_table\$');" 2>&1 >/dev/null | grep -o -m 1 -F 'BAD_ARGUMENTS'
 
 echo '--- a table TTL is refused wherever it is stated, since it is never inherited ---'

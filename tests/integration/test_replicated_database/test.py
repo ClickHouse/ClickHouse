@@ -2741,8 +2741,9 @@ def test_row_policy_on_replica_does_not_block_replay(started_cluster):
         node.query(f"DROP DATABASE {db_name} SYNC")
 
 
-def test_attach_mv_replays_on_replica_without_source(started_cluster):
-    # The initiator validates a full-definition ATTACH MATERIALIZED VIEW, a follower replays it as is.
+def test_mv_replays_on_replica_without_source(started_cluster):
+    # The initiator refuses a full-definition ATTACH MATERIALIZED VIEW, and a follower replays a materialized view
+    # whose source exists only on the initiator.
     main_node.query("CREATE DATABASE attach_mv_src")
     main_node.query("CREATE TABLE attach_mv_src.src (n Int32) ENGINE = MergeTree ORDER BY n")
     for i, node in enumerate([main_node, dummy_node]):
@@ -2752,10 +2753,14 @@ def test_attach_mv_replays_on_replica_without_source(started_cluster):
     main_node.query(
         "CREATE TABLE attach_mv_db.dst (n Int32) ENGINE = ReplicatedMergeTree ORDER BY n"
     )
-    main_node.query(
+    error = main_node.query_and_get_error(
         "ATTACH MATERIALIZED VIEW attach_mv_db.mv UUID '5a2b6c61-7e43-4d6f-9b4b-1ad7b9b33d71' "
         "TO attach_mv_db.dst (n Int32) AS SELECT n FROM attach_mv_src.src",
         settings={"database_replicated_allow_explicit_uuid": 1},
+    )
+    assert "SUPPORT_IS_DISABLED" in error, error
+    main_node.query(
+        "CREATE MATERIALIZED VIEW attach_mv_db.mv TO attach_mv_db.dst (n Int32) AS SELECT n FROM attach_mv_src.src"
     )
     dummy_node.query("SYSTEM SYNC DATABASE REPLICA attach_mv_db", timeout=60)
     assert (

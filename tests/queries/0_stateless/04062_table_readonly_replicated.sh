@@ -22,12 +22,10 @@ $CLICKHOUSE_CLIENT --query="
 CREATE TABLE t_readonly_repl (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_readonly_repl', 'r1') ORDER BY x SETTINGS table_readonly = 1;
 " 2>&1 | grep -F -q "NOT_IMPLEMENTED" && echo 1 || echo 0
 
-# `ATTACH TABLE` should fail too.
-# The UUID-form is required because `Atomic` rejects `ATTACH TABLE name (cols) ENGINE = ...` syntax
-# before reaching the storage check.
+# A full-definition `ATTACH TABLE` is not supported.
 $CLICKHOUSE_CLIENT --query="
 ATTACH TABLE t_readonly_repl UUID '$uuid' (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_readonly_repl', 'r1') ORDER BY x SETTINGS table_readonly = 1;
-" 2>&1 | grep -F -q "NOT_IMPLEMENTED" && echo 1 || echo 0
+" 2>&1 | grep -F -q "SUPPORT_IS_DISABLED" && echo 1 || echo 0
 
 # `ALTER MODIFY SETTING` should fail.
 $CLICKHOUSE_CLIENT --query="

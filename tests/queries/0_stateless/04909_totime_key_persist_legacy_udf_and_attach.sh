@@ -28,13 +28,12 @@ CREATE TABLE t_as_key AS t_as_source;
 SELECT 'as', sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_as_key';
 "
 
-# A full-definition ATTACH is CREATE-like user input and persists what it is given. The server warns
-# that the form is not recommended, which is expected here.
-${CLICKHOUSE_CLIENT} --allow_experimental_time_time64_type 1 --use_legacy_to_time 1 -q "
-ATTACH TABLE t_attach_key UUID '${UUID}' (c0 DateTime) ENGINE = MergeTree() ORDER BY toTime(c0);
-" 2>/dev/null
-${CLICKHOUSE_CLIENT} -q "
-SELECT 'attach', sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_attach_key';
+# A full-definition ATTACH is CREATE-like user input and persists what it is given. It runs in
+# clickhouse-local, which accepts the form.
+${CLICKHOUSE_LOCAL} --allow_experimental_time_time64_type 1 --use_legacy_to_time 1 -q "
+CREATE DATABASE d ENGINE = Atomic;
+ATTACH TABLE d.t_attach_key UUID '${UUID}' (c0 DateTime) ENGINE = MergeTree() ORDER BY toTime(c0);
+SELECT 'attach', sorting_key FROM system.tables WHERE database = 'd' AND name = 't_attach_key';
 "
 
 # The explicit legacy spelling is what makes the physical key type independent of the reloading
@@ -63,7 +62,6 @@ SELECT 'ttl_group_by', sorting_key FROM system.tables WHERE database = currentDa
 
 ${CLICKHOUSE_CLIENT} --multiquery -q "
 DROP TABLE t_udf_key;
-DROP TABLE t_attach_key;
 DROP TABLE t_qualified_key;
 DROP TABLE t_as_key;
 DROP TABLE t_as_source;

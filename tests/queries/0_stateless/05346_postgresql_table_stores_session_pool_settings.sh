@@ -49,14 +49,12 @@ ${DDL_CLIENT} --send_logs_level trace --postgresql_connection_pool_size 3 \
 settings_of t_default
 
 echo "--- an ATTACH with the full definition stores them too"
-# An `Atomic` or `Replicated` database attaches a table with a full definition only with its UUID; `Ordinary` has none.
-UUID_CLAUSE=""
-if [ "$(${CLICKHOUSE_CLIENT} --query "SELECT engine FROM system.databases WHERE name = currentDatabase()")" != "Ordinary" ]; then
-    UUID_CLAUSE="UUID '$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")'"
-fi
-# The server warns that an ATTACH with the full definition is not recommended.
-${DDL_CLIENT} --send_logs_level fatal --postgresql_connection_pool_size 3 --query "ATTACH TABLE t_attach ${UUID_CLAUSE} (x Int32) ENGINE = ${ENGINE}"
-settings_of t_attach
+# In clickhouse-local, where the command line sets the global settings, so the session uses `SET`.
+${CLICKHOUSE_LOCAL} --query "
+    SET postgresql_connection_pool_size = 3;
+    CREATE DATABASE d ENGINE = Memory;
+    ATTACH TABLE d.t_attach (x Int32) ENGINE = ${ENGINE};
+    SELECT extract(create_table_query, 'SETTINGS .*') FROM system.tables WHERE database = 'd' AND name = 't_attach'"
 
 echo "--- the table keeps the stored value when attached in a session without it"
 ${DDL_CLIENT} --query "DETACH TABLE t_session PERMANENTLY"

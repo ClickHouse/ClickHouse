@@ -180,9 +180,13 @@ def test_attach_without_zk_incr_readonly_metric(start_cluster):
 
     try:
         tbl_uuid = node1.query("SELECT generateUUIDv4()").strip()
+        # The table is attached again after its replica is dropped from ZooKeeper, so it has no metadata there.
         node1.query(
-            f"ATTACH TABLE test.test_no_zk UUID '{tbl_uuid}' (i Int8, d Date) ENGINE = ReplicatedMergeTree('/no_zk_{tbl_uuid}', 'replica') ORDER BY tuple()"
+            f"CREATE TABLE test.test_no_zk UUID '{tbl_uuid}' (i Int8, d Date) ENGINE = ReplicatedMergeTree('/no_zk_{tbl_uuid}', 'replica') ORDER BY tuple()"
         )
+        node1.query("DETACH TABLE test.test_no_zk SYNC")
+        node1.query(f"SYSTEM DROP REPLICA 'replica' FROM ZKPATH '/no_zk_{tbl_uuid}'")
+        node1.query("ATTACH TABLE test.test_no_zk")
         assert_eq_with_retry(
             node1,
             "SELECT value FROM system.metrics WHERE metric = 'ReadonlyReplica'",

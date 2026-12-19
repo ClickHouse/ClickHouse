@@ -33,7 +33,7 @@ $CLICKHOUSE_CLIENT -q "backup table data to S3('http://localhost:11111/test/s3_p
 
 $CLICKHOUSE_CLIENT -m -q "
     drop table data;
-    attach table data (key Int) engine=MergeTree() order by key
+    create table data (key Int) engine=MergeTree() order by key
     settings
         max_suspicious_broken_parts=0,
         write_marks_for_substreams_in_compact_parts=1,
@@ -41,7 +41,7 @@ $CLICKHOUSE_CLIENT -m -q "
             endpoint='http://localhost:11111/test/s3_plain/backups/$CLICKHOUSE_DATABASE',
             access_key_id='test',
             secret_access_key='testtest');
-    select 'data after ATTACH', count() from data;
+    select 'data after CREATE', count() from data;
 
     insert into data values (1); -- { serverError TABLE_IS_PERMANENTLY_READ_ONLY }
     optimize table data final; -- { serverError TABLE_IS_PERMANENTLY_READ_ONLY }

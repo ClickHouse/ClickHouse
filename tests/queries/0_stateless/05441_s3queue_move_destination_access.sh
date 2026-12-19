@@ -316,13 +316,12 @@ $CLICKHOUSE_CLIENT --user "${user_create}" -q "
 
 echo "-- ATTACH with a full definition and a destination, without WRITE on S3"
 
-# A full definition in `ATTACH` is a new definition, like `CREATE`. An `Atomic` database needs a `UUID` for it.
-# The server warns that a full definition in `ATTACH` is not recommended, so only errors are sent to the client.
-$CLICKHOUSE_CLIENT --user "${user_create}" --send_logs_level=error -q "
+# The server refuses a full definition in `ATTACH`. An `Atomic` database needs a `UUID` for it.
+$CLICKHOUSE_CLIENT --user "${user_create}" -q "
     ATTACH TABLE ${db}.t_attach UUID '${attach_uuid}' (x UInt8) ENGINE = S3Queue('${src}', 'clickhouse', 'clickhouse', 'CSV')
     SETTINGS mode = 'unordered', keeper_path = '${keeper_path}_attach', after_processing = 'move',
         after_processing_move_uri = '${dst}', ${keys}
-    -- { serverError ACCESS_DENIED }
+    -- { serverError SUPPORT_IS_DISABLED }
 "
 
 echo "-- RESTORE of a queue with a destination, without WRITE on S3"
@@ -399,11 +398,6 @@ $CLICKHOUSE_CLIENT --user "${user_create}" --distributed_ddl_output_mode none -q
     CREATE TABLE ${db}.t_as_cluster_new ON CLUSTER test_shard_localhost AS ${db}.t
     SETTINGS keeper_path = '${keeper_path}_as_cluster_new', after_processing = 'move', after_processing_move_uri = '${dst}', ${keys}
 " && echo "CREATE AS ON CLUSTER with WRITE on S3: created"
-$CLICKHOUSE_CLIENT --user "${user_create}" --send_logs_level=error -q "
-    ATTACH TABLE ${db}.t_attach UUID '${attach_uuid}' (x UInt8) ENGINE = S3Queue('${src}', 'clickhouse', 'clickhouse', 'CSV')
-    SETTINGS mode = 'unordered', keeper_path = '${keeper_path}_attach', after_processing = 'move',
-        after_processing_move_uri = '${dst}', ${keys}
-" && echo "ATTACH with WRITE on S3: attached"
 
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE IF EXISTS ${db}.t_alias SYNC;

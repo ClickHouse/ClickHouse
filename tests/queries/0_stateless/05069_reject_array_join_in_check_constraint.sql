@@ -15,9 +15,8 @@ CREATE TABLE t_check_array_join (k UInt32, arr Array(UInt32), CONSTRAINT c CHECK
 -- business changing the number of rows than a `CHECK` has.
 CREATE TABLE t_check_array_join (k UInt32, arr Array(UInt32), CONSTRAINT c ASSUME arrayJoin(arr) > 0) ENGINE = MergeTree ORDER BY k; -- { serverError INCORRECT_QUERY }
 
--- A full-definition `ATTACH` states the definition in the query itself, so it is user input like
--- `CREATE` is, rather than a replay of metadata this server has already accepted.
-ATTACH TABLE t_check_array_join UUID '9e5b1e58-8a51-4f79-9d3d-0d0a26c1e2b7' (k UInt32, arr Array(UInt32), CONSTRAINT c CHECK arrayJoin(arr) > 0) ENGINE = MergeTree ORDER BY k; -- { serverError INCORRECT_QUERY }
+-- A full-definition `ATTACH` is refused.
+ATTACH TABLE t_check_array_join UUID '9e5b1e58-8a51-4f79-9d3d-0d0a26c1e2b7' (k UInt32, arr Array(UInt32), CONSTRAINT c CHECK arrayJoin(arr) > 0) ENGINE = MergeTree ORDER BY k; -- { serverError SUPPORT_IS_DISABLED }
 
 CREATE TABLE t_check_array_join (k UInt32, arr Array(UInt32), CONSTRAINT c CHECK length(arr) > 0) ENGINE = MergeTree ORDER BY k;
 SELECT 'accepted';

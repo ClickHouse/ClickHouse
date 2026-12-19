@@ -34,7 +34,7 @@ ${CLICKHOUSE_CLIENT} --query "CREATE TABLE $(table_def writer "${writer_disk}")"
 echo '-- a second writable table on the same root is refused'
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE $(table_def second "${writer_disk}")" 2>&1 | grep -o -m1 'can hold the data of only one table.*(BAD_ARGUMENTS)'
 uuid=$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")
-${CLICKHOUSE_CLIENT} --query "ATTACH TABLE $(table_def "second UUID '${uuid}'" "${writer_disk}")" 2>&1 | grep -o -m1 'can hold the data of only one table.*(BAD_ARGUMENTS)'
+${CLICKHOUSE_CLIENT} --query "ATTACH TABLE $(table_def "second UUID '${uuid}'" "${writer_disk}")" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED'
 
 echo '-- a read-only table on the same root is allowed'
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE $(table_def reader "${CLICKHOUSE_TEST_UNIQUE_NAME}_reader" 'read_only = true,')"

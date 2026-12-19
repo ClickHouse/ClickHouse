@@ -149,14 +149,14 @@ ORDER BY (id);
 INSERT INTO uk_t_coincide VALUES (1, 'a', 7);
 SELECT count() FROM uk_t_coincide;
 
--- 7h-2. A full-definition ATTACH carries user-written DDL, so it is rejected too.
+-- 7h-2. A full-definition ATTACH is rejected too.
 -- The UUID is derived from the issue number to avoid collisions.
 DROP TABLE IF EXISTS uk_t_attach_sub SYNC;
 ATTACH TABLE uk_t_attach_sub UUID '00000000-0000-0000-0000-000000114470'
 (id UInt64, c Nullable(String))
 ENGINE = MergeTree
 UNIQUE KEY (`c.null`)
-ORDER BY (id); -- { serverError BAD_ARGUMENTS }
+ORDER BY (id); -- { serverError SUPPORT_IS_DISABLED }
 
 -- 7i. A subcolumn of a virtual column is rejected too. It is in neither index 7h
 -- consults: the virtual lookup is exact-name, and the subcolumn index holds only
@@ -381,13 +381,13 @@ ENGINE = AggregatingMergeTree ORDER BY id UNIQUE KEY (id); -- { serverError BAD_
 CREATE TABLE uk_engine_reject (id UInt64, v String, sign Int8, ver UInt64)
 ENGINE = VersionedCollapsingMergeTree(sign, ver) ORDER BY id UNIQUE KEY (id); -- { serverError BAD_ARGUMENTS }
 
--- A full-definition ATTACH is user input, so it counts as fresh and is rejected too.
+-- A full-definition ATTACH is rejected too.
 -- Explicit UUID because Atomic rejects a bare ATTACH-with-definition; derived from the test
 -- number like the projection ATTACH above, hence this file's no-parallel tag.
 DROP TABLE IF EXISTS uk_engine_attach SYNC;
 ATTACH TABLE uk_engine_attach UUID '00000000-0000-0000-0000-000000104046'
 (id UInt64, v String, ver UInt64)
-ENGINE = ReplacingMergeTree(ver) ORDER BY id UNIQUE KEY (id); -- { serverError BAD_ARGUMENTS }
+ENGINE = ReplacingMergeTree(ver) ORDER BY id UNIQUE KEY (id); -- { serverError SUPPORT_IS_DISABLED }
 SELECT 'unique_key_engine_rejected_on_attach';
 
 -- 24. A full-definition ATTACH is fresh input, so it needs the experimental setting;
@@ -406,7 +406,7 @@ CREATE TABLE uk_part_index (id UInt64, x UInt64) ENGINE = MergeTree ORDER BY id 
 ALTER TABLE uk_part_index ADD COLUMN _part_index UInt64; -- { serverError ILLEGAL_COLUMN }
 DROP TABLE uk_part_index;
 ATTACH TABLE uk_part_index_attach UUID '00000000-0000-0000-0000-000000123013'
-(id UInt64, _part_index UInt64) ENGINE = MergeTree ORDER BY id UNIQUE KEY (id); -- { serverError ILLEGAL_COLUMN }
+(id UInt64, _part_index UInt64) ENGINE = MergeTree ORDER BY id UNIQUE KEY (id); -- { serverError SUPPORT_IS_DISABLED }
 SELECT 'part_index_column_rejected';
 
 DROP TABLE uk_t;

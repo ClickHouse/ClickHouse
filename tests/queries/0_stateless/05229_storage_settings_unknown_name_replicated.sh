@@ -29,7 +29,7 @@ ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "
 
 ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none --database_replicated_allow_explicit_uuid=2 -q "
     ATTACH TABLE ${db}.t UUID '${tbl_uuid}' (a UInt64) ENGINE = TinyLog SETTINGS not_a_setting_at_all = 1
-" 2>&1 | grep -q 'UNKNOWN_SETTING' && echo 'attach_rejected'
+" 2>&1 | grep -q 'SUPPORT_IS_DISABLED' && echo 'attach_rejected'
 
 # A definition naming only real settings still goes through the whole replicated path.
 ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "

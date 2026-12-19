@@ -3,8 +3,8 @@
 # Tag zookeeper: the subject is ReplicatedMergeTree initialization against Keeper.
 # Tag no-shared-merge-tree: SharedMergeTree has no ReplicatedMergeTreeAttachThread, so the
 #   initialization retry under test does not exist with the engine substituted.
-# Tag no-replicated-database: the replica is attached by a full-definition ATTACH with an explicit
-#   UUID, which a Replicated database rejects.
+# Tag no-replicated-database: the replica is created with an explicit UUID, which a Replicated
+#   database rejects.
 # Tag no-ordinary-database: the same explicit UUID is rejected with INCORRECT_QUERY by
 #   InterpreterCreateQuery::assertOrSetUUID unless the database engine is Atomic.
 # Tag no-parallel: the ZNOAUTH below is a hardware error, which ends the server's own Keeper session
@@ -23,7 +23,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# A full-definition ATTACH warns on stderr; the warning says nothing about the state under test.
+# The server logs say nothing about the state under test.
 CLIENT="${CLICKHOUSE_CLIENT} --server_logs_file=/dev/null"
 
 # The path is top level on purpose: with an authenticated Keeper connection every node under
@@ -31,6 +31,16 @@ CLIENT="${CLICKHOUSE_CLIENT} --server_logs_file=/dev/null"
 # created below a parent that the other identity is allowed to write to.
 ZK_ROOT="/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}_other_identity"
 KEEPER_OTHER="$CLICKHOUSE_BINARY keeper-client --port $CLICKHOUSE_PORT_KEEPER --connection-timeout 60 --session-timeout 60 --operation-timeout 60 --identity other_user:other_secret"
+
+TABLE_UUID=$($CLIENT -q "SELECT generateUUIDv4()")
+# The path is spelled out again here because the style check wants to read the test's Keeper prefix
+# inside the engine arguments.
+$CLIENT -q "CREATE TABLE t_attach_noauth UUID '$TABLE_UUID' (k UInt64)
+            ENGINE = ReplicatedMergeTree('/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}_other_identity', 'r1')
+            ORDER BY k SETTINGS initialization_retry_period = 1"
+# The nodes of the server's own identity are dropped while the table is detached.
+$CLIENT -q "DETACH TABLE t_attach_noauth"
+$CLIENT -q "SYSTEM DROP REPLICA 'r1' FROM ZKPATH '$ZK_ROOT'"
 
 # Every node below grants access only to the other identity, so the server's session is answered
 # with ZNOAUTH by the first probe of one of them, an exists or a read.
@@ -41,12 +51,7 @@ $KEEPER_OTHER -q "touch '$ZK_ROOT/replicas/r1'"
 $KEEPER_OTHER -q "create '$ZK_ROOT/replicas/r1/host' 'readable by another identity only'"
 $KEEPER_OTHER -q "create '$ZK_ROOT/replicas/r1/metadata' 'readable by another identity only'"
 
-TABLE_UUID=$($CLIENT -q "SELECT generateUUIDv4()")
-# The path is spelled out again here because the style check wants to read the test's Keeper prefix
-# inside the engine arguments.
-$CLIENT -q "ATTACH TABLE t_attach_noauth UUID '$TABLE_UUID' (k UInt64)
-            ENGINE = ReplicatedMergeTree('/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}_other_identity', 'r1')
-            ORDER BY k SETTINGS initialization_retry_period = 1" 2>/dev/null
+$CLIENT -q "ATTACH TABLE t_attach_noauth" 2>/dev/null
 
 # The ATTACH itself is answered: the replica exists and is read-only, because its initialization
 # could not finish. Scoped to this database, so no other test's table can supply the answer.

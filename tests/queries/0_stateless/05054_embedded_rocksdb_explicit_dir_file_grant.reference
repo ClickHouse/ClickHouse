@@ -19,8 +19,8 @@ default-form-allowed
 ttl-only-form-allowed
 --- a short ATTACH replays stored metadata and stays loadable after a revoke ---
 short-attach-allowed
---- an ATTACH carrying a full definition is checked like CREATE ---
-full-attach-denied
+--- an ATTACH carrying a full definition is refused ---
+full-attach-refused
 not-created
 --- a RESTORE carries a fresh definition and is checked like CREATE ---
 restore-denied

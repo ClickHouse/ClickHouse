@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: the fast test build has no SQLite
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -25,7 +27,10 @@ for source in "'source'" "query('SELECT id FROM source')"; do
         table=t_04903_query
     fi
 
-    ${CLICKHOUSE_CLIENT} --query "ATTACH TABLE ${table} ENGINE = SQLite('${DB_PATH}', ${source})" 2>&1 \
+    # In clickhouse-local, which runs an ATTACH with a full definition.
+    ${CLICKHOUSE_LOCAL} --query "
+        CREATE DATABASE d ENGINE = Memory;
+        ATTACH TABLE d.${table} ENGINE = SQLite('${DB_PATH}', ${source})" 2>&1 \
         | grep -oF -m1 'Cannot access sqlite database'
 done
 

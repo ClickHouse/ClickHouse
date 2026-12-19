@@ -14,10 +14,11 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 UUID=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 
 # `length` has no compatible alternative inside this `Variant`, so a strict build throws. The `ATTACH`
-# fails, so nothing is registered under the UUID.
+# fails, so nothing is registered under the UUID. It runs in clickhouse-local, which accepts the form.
 # -m1 because the error message contains the error code name multiple times.
-$CLICKHOUSE_CLIENT --variant_throw_on_type_mismatch 1 --allow_suspicious_ttl_expressions 0 -q "
-ATTACH TABLE test_ttl_full_definition_attach UUID '${UUID}'
+$CLICKHOUSE_LOCAL --variant_throw_on_type_mismatch 1 --allow_suspicious_ttl_expressions 0 -q "
+CREATE DATABASE d ENGINE = Atomic;
+ATTACH TABLE d.test_ttl_full_definition_attach UUID '${UUID}'
 (
     key UInt64,
     v Variant(AggregateFunction(max, UInt64)),

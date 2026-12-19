@@ -1,7 +1,14 @@
--- A part may hold a `Tuple` column `a.x` with fewer elements than the table, next to a `JSON` column `a` with a typed
--- path `x.y` (an older version allowed widening `a.x` by a metadata-only `ALTER`; here the full `ATTACH` emulates it).
--- The new element `a.x.y` is the default for such a part, not the typed path `x.y` of `a`.
+#!/usr/bin/env bash
+# A part may hold a `Tuple` column `a.x` with fewer elements than the table, next to a `JSON` column `a` with a typed
+# path `x.y` (an older version allowed widening `a.x` by a metadata-only `ALTER`; here the full `ATTACH` emulates it).
+# The new element `a.x.y` is the default for such a part, not the typed path `x.y` of `a`.
 
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# The full `ATTACH` runs in clickhouse-local.
+$CLICKHOUSE_LOCAL --param_CLICKHOUSE_DATABASE_1=db1 <<'EOF'
 SET allow_deprecated_database_ordinary = 1;
 SET send_logs_level = 'error'; -- The full `ATTACH` logs a warning
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
@@ -27,3 +34,4 @@ SELECT `a.x.y`, `a.x`.y, `a.x`, toJSONString(a) FROM {CLICKHOUSE_DATABASE_1:Iden
 SELECT id FROM {CLICKHOUSE_DATABASE_1:Identifier}.t WHERE `a.x.y` = 7;
 
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+EOF

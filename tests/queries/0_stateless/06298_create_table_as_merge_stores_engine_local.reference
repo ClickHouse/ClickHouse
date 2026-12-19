@@ -1,0 +1,9 @@
+d	t_copy	Merge	CREATE TABLE d.t_copy (`x` UInt8) ENGINE = Merge(\'d\', \'^src_\')
+d	t_copy_codec	Merge	CREATE TABLE d.t_copy_codec (`p` Tuple(a UInt8)) ENGINE = Merge(\'d\', \'^codec_src$\')
+d	t_copy_ttl	Merge	CREATE TABLE d.t_copy_ttl (`d` Date, `x` UInt8) ENGINE = Merge(\'d\', \'^ttl_src$\')
+old	t_old	Proxy	ATTACH TABLE old.t_old (`x` UInt8) AS merge(\'d\', \'^src_\')
+old	t_old_codec	Proxy	ATTACH TABLE old.t_old_codec (`p` Tuple(a UInt8), CODEC `p.a` (ZSTD(1))) AS merge(\'d\', \'^codec_src$\')
+old	t_old_ttl	Proxy	ATTACH TABLE old.t_old_ttl (`d` Date, `x` UInt8 TTL d + toIntervalDay(1)) AS merge(\'d\', \'^ttl_src$\')
+t_old	2
+t_copy	2
+t_copy	2

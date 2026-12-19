@@ -10,13 +10,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # a RESTORE, like CREATE. A stored definition still loads. None of the statements connects to the broker.
 settings="rabbitmq_address = 'amqp://u:p@localhost:5672/vhost', rabbitmq_secure = 1, rabbitmq_exchange_name = 'x', rabbitmq_format = 'JSONEachRow'"
 
-# An `Atomic` or `Replicated` database attaches a table with a full definition only with its UUID; `Ordinary` has none.
-uuid_clause=""
-if [ "$(${CLICKHOUSE_CLIENT} -q "SELECT engine FROM system.databases WHERE name = currentDatabase()")" != "Ordinary" ]; then
-    uuid_clause="UUID '$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")'"
-fi
-${CLICKHOUSE_CLIENT} --send_logs_level=error --database_replicated_allow_explicit_uuid 1 -q "
-ATTACH TABLE attached ${uuid_clause} (x UInt64) ENGINE = RabbitMQ SETTINGS ${settings}" 2>&1 | grep -o -m1 'conflicts with the plaintext'
+${CLICKHOUSE_LOCAL} --send_logs_level=error -q "
+CREATE DATABASE d ENGINE = Memory;
+ATTACH TABLE d.attached (x UInt64) ENGINE = RabbitMQ SETTINGS ${settings}" 2>&1 | grep -o -m1 'conflicts with the plaintext'
 
 # The stored definition is written as an older version left it, in a clickhouse-local data directory that loads it on start.
 data="${CLICKHOUSE_TMP:?}/05980_data"

@@ -8,6 +8,7 @@ import requests
 import urllib3
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import get_database_disk_name, write_metadata
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 
@@ -157,6 +158,20 @@ def test_table_created_with_opt_in_serves_no_restricted_session(started_cluster)
     node.query("DROP TABLE t_opt_in SYNC")
 
 
+def attach_with_definition(node, table, table_uuid, definition, settings=None):
+    # A query cannot state a table definition: give a detached stand-in with this UUID the stored definition.
+    node.query(f"CREATE TABLE {table} UUID '{table_uuid}' (x UInt8) ENGINE = Memory")
+    node.query(f"DETACH TABLE {table}")
+    metadata_path = node.query(
+        f"SELECT metadata_path FROM system.detached_tables WHERE database = currentDatabase() AND table = '{table}'"
+    ).strip()
+    write_metadata(node, metadata_path, f"ATTACH TABLE _ UUID '{table_uuid}' {definition}")
+    db_disk_name = get_database_disk_name(node)
+    if db_disk_name != "default":
+        node.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
+    node.query(f"ATTACH TABLE {table}", settings=settings or {})
+
+
 def get_delta_node_hits(started_cluster, kind):
     node_ip = started_cluster.get_instance_ip("delta_node")
     return json.loads(requests.get(f"http://{node_ip}:{TOKEN_PORT}/{kind}").text)
@@ -175,9 +190,11 @@ def test_delta_lake_follows_the_session(started_cluster):
     kernel = {"azure_sdk_max_retries": 0}
     delta_node.query("DROP TABLE IF EXISTS t_delta SYNC")
     # `ATTACH` loads the table lazily, so nothing is read before the first query and no Delta log is needed.
-    # An Atomic database takes a full-definition `ATTACH` only with a UUID.
-    delta_node.query(
-        f"ATTACH TABLE t_delta UUID '{uuid.uuid4()}' (c UInt64) ENGINE = DeltaLakeAzure('http://127.0.0.1:{TOKEN_PORT}/account', 'cont', 'table/')",
+    attach_with_definition(
+        delta_node,
+        "t_delta",
+        uuid.uuid4(),
+        f"(c UInt64) ENGINE = DeltaLakeAzure('http://127.0.0.1:{TOKEN_PORT}/account', 'cont', 'table/')",
         settings=allow,
     )
 
@@ -216,8 +233,11 @@ def test_delta_lake_cached_stats_follow_the_session(started_cluster):
         "optimize_trivial_count_query": 1,
     }
     delta_node.query("DROP TABLE IF EXISTS t_delta_stats SYNC")
-    delta_node.query(
-        f"ATTACH TABLE t_delta_stats UUID '{uuid.uuid4()}' (c Int64) ENGINE = DeltaLakeAzure('http://127.0.0.1:{TOKEN_PORT}/account', 'cont', 'stats_table/')",
+    attach_with_definition(
+        delta_node,
+        "t_delta_stats",
+        uuid.uuid4(),
+        f"(c Int64) ENGINE = DeltaLakeAzure('http://127.0.0.1:{TOKEN_PORT}/account', 'cont', 'stats_table/')",
         settings=allow,
     )
 
@@ -244,8 +264,11 @@ def test_delta_lake_restricted_after_restart(started_cluster):
     allow = {"s3_allow_server_credentials_in_user_queries": 1}
     kernel = {"azure_sdk_max_retries": 0}
     delta_node.query("DROP TABLE IF EXISTS t_delta_restart SYNC")
-    delta_node.query(
-        f"ATTACH TABLE t_delta_restart UUID '{uuid.uuid4()}' (c Int64) ENGINE = DeltaLakeAzure('http://127.0.0.1:{TOKEN_PORT}/account', 'cont', 'stats_table/')",
+    attach_with_definition(
+        delta_node,
+        "t_delta_restart",
+        uuid.uuid4(),
+        f"(c Int64) ENGINE = DeltaLakeAzure('http://127.0.0.1:{TOKEN_PORT}/account', 'cont', 'stats_table/')",
         settings=allow,
     )
     delta_node.restart_clickhouse()

@@ -70,7 +70,7 @@ SELECT count() FROM b;" < /dev/null
 echo "--- the server still requires user_files_path"
 server_error()
 {
-    ${CLICKHOUSE_CLIENT} -q "$1" 2>&1 | grep -o -m1 -E 'PATH_ACCESS_DENIED|BAD_ARGUMENTS'
+    ${CLICKHOUSE_CLIENT} -q "$1" 2>&1 | grep -o -m1 -E 'PATH_ACCESS_DENIED|BAD_ARGUMENTS|SUPPORT_IS_DISABLED'
 }
 server_error "SELECT count() FROM icebergLocal('${TABLE_PATH}')"
 server_error "CREATE TABLE f (x UInt8) ENGINE = FileLog('${DATA_DIR}/logs', 'TSV')"
@@ -84,6 +84,7 @@ server_error "CREATE TABLE src (k UInt64, v String) ENGINE = Memory;
 CREATE DICTIONARY s (k UInt64, v String) PRIMARY KEY k
     SOURCE(CLICKHOUSE(TABLE 'src')) LAYOUT(SSD_CACHE(BLOCK_SIZE 4096 FILE_SIZE 8192 PATH '${DATA_DIR}/ssd')) LIFETIME(0);
 SELECT dictGet('s', 'v', toUInt64(1))"
+# The server refuses ATTACH with a full definition.
 server_error "ATTACH TABLE a FROM '${DATA_DIR}/attach_relative' (x UInt8) ENGINE = MergeTree ORDER BY x"
 
 ${CLICKHOUSE_CLIENT} -q "

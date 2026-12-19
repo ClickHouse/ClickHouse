@@ -35,14 +35,16 @@ ${CLIENT} -q "CREATE TABLE \`${CTL_DB}\`.t (c0 Int) ENGINE = ReplicatedMergeTree
 ${CLIENT} -q "DROP DATABASE \`${CTL_DB}\` SYNC"
 
 # A full definition supplied by the user is judged like a CREATE, unlike the short form above.
+# The server does not support such an ATTACH, so it runs in clickhouse-local.
 U1=$(${CLIENT} -q "SELECT generateUUIDv4()")
-${CLIENT} -q "ATTACH TABLE \`h/replicas/i\` UUID '${U1}' (c0 Int) ENGINE = ReplicatedMergeTree('${ZK}/{database}/{table}', 'r2') ORDER BY c0" 2>&1 |
+${CLICKHOUSE_LOCAL} -q "CREATE DATABASE d ENGINE = Atomic;
+    ATTACH TABLE d.\`h/replicas/i\` UUID '${U1}' (c0 Int) ENGINE = ReplicatedMergeTree('${ZK}/{database}/{table}', 'r2') ORDER BY c0" 2>&1 |
     expect_bad_arguments
 
 U2=$(${CLIENT} -q "SELECT generateUUIDv4()")
-${CLIENT} -q "ATTACH TABLE t_full_def UUID '${U2}' (c0 Int) ENGINE = ReplicatedMergeTree('${ZK}/{database}/{table}', 'r3') ORDER BY c0" 2>/dev/null
-${CLIENT} -q "SELECT count() FROM system.replicas WHERE database = currentDatabase() AND table = 't_full_def'"
-${CLIENT} -q "DROP TABLE t_full_def"
+${CLICKHOUSE_LOCAL} -q "CREATE DATABASE d ENGINE = Atomic;
+    ATTACH TABLE d.t_full_def UUID '${U2}' (c0 Int) ENGINE = ReplicatedMergeTree('${ZK}/{database}/{table}', 'r3') ORDER BY c0;
+    SELECT count() FROM system.replicas WHERE database = 'd' AND table = 't_full_def'"
 
 # A table whose stored path still carries {database} keeps loading after the database is renamed to a
 # path-unsafe name: re-reading a definition from metadata must not re-judge it. A configured macro

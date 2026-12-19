@@ -3,11 +3,11 @@
 -- CREATE still rejects an Alias target
 BAD_ARGUMENTS
 -- a full-definition ATTACH still rejects an Alias target
-BAD_ARGUMENTS
+SUPPORT_IS_DISABLED
 -- CREATE still rejects a self-reference
 BAD_ARGUMENTS
 -- a full-definition ATTACH still rejects a self-reference
-BAD_ARGUMENTS
+SUPPORT_IS_DISABLED
 -- reading through the chain reaches the target
 1
 2
