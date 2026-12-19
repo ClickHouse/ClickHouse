@@ -112,6 +112,10 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
 
     auto context_to_use = use_global_context ? context->getGlobalContext() : context;
 
+    /// With the context of the query: its settings can tell what the definition may be.
+    if (creates_table && !arguments_from_stored_definition && isTableDefinition(cached_columns))
+        checkNewTableDefinition(cached_columns, context);
+
     StoragePtr storage;
     if (!isTableDefinition(cached_columns))
     {

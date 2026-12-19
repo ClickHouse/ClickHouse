@@ -1,0 +1,18 @@
+--- A partitioned table: the conditions of PREWHERE choose the partitions
+10000	149995000
+6667	133333333
+2024-01-01	3334	16668333
+2024-01-03	3333	83321667
+2024-01-03	s0	2000.1
+2024-01-02	3334
+2024-01-03	3334
+--- A table with a key: the conditions of PREWHERE choose the rows, and PREWHERE is calculated for the rows that are chosen
+100	300	500
+14	42	70
+2	30100	8
+2	30100	8
+--- Conditions of many kinds over a table with a key: how many of them give what a table in memory with the same rows gives
+17	of	17	ts PREWHERE
+17	of	17	ts PREWHERE, max_block_size = 1000, max_threads = 1, enable_multiple_prewhere_read_steps = 1
+17	of	17	ts WHERE, optimize_move_to_prewhere = 1
+17	of	17	ts PREWHERE, use_kdb_sort_order = 0

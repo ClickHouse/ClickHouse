@@ -1,0 +1,47 @@
+--- A block of all rows: the list is not longer than the block
+50000	50000	50000	1249975000	0
+--- Blocks of 100 rows and of 10 rows: the list is much longer
+50000	50000	50000	1249975000	0
+50000	50000	50000	1249975000	0
+50000	50000	50000	1249975000	0
+--- Blocks of 5000 rows: the list is longer, and not much
+50000	50000	50000	1249975000	0
+--- A table of a few rows
+10	5	0	70000	4
+10	5	0	70000	4
+0,"","LowCardinality(String)"
+1,"10000","LowCardinality(String)"
+2,"20000","LowCardinality(String)"
+3,"","LowCardinality(String)"
+4,"0","LowCardinality(String)"
+5,"10000","LowCardinality(String)"
+6,"","LowCardinality(String)"
+7,"30000","LowCardinality(String)"
+8,"0","LowCardinality(String)"
+9,"","LowCardinality(String)"
+0,""
+1,"10000"
+2,"20000"
+3,""
+4,"0"
+5,"10000"
+6,""
+7,"30000"
+8,"0"
+9,""
+--- The symbols of the rows that a condition leaves
+7	7
+77	77
+49999	49999
+7	7
+77	77
+49999	49999
+1	1
+10001	1
+20001	1
+30001	1
+40001	1
+--- A longer list
+70000	70000	70000	2449965000	0
+70000	70000	70000	2449965000	0
+70000	70000	70000	2449965000	0

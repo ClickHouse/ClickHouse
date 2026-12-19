@@ -1,0 +1,24 @@
+--- An INSERT that is stopped in the middle of a new table
+What is left: ./other ./other/.d ./other/s ./sym ./t.NUMBER.tmp ./t.NUMBER.tmp/x
+0	b
+1	b
+2	b
+3	c
+With the table: ./other ./other/.d ./other/s ./sym ./t ./t.NUMBER.tmp ./t.NUMBER.tmp/x ./t/.d ./t/s ./t/x
+--- The same in a partition
+2024-01-01	0
+2024-01-02	1
+2024-01-03	2
+./2024.01.01 ./2024.01.01/p ./2024.01.01/p.NUMBER.tmp ./2024.01.01/p.NUMBER.tmp/x ./2024.01.01/p/.d ./2024.01.01/p/x ./2024.01.02 ./2024.01.02/p ./2024.01.02/p.NUMBER.tmp ./2024.01.02/p.NUMBER.tmp/.d ./2024.01.02/p.NUMBER.tmp/x ./2024.01.02/p/.d ./2024.01.02/p/x ./2024.01.03 ./2024.01.03/p ./2024.01.03/p/.d ./2024.01.03/p/x
+--- An INSERT that fails leaves nothing
+./empty
+--- An empty directory in the place of the table, and a slash after the name
+1
+2
+3
+./empty ./empty/.d ./empty/x ./slash ./slash/.d ./slash/x
+--- A symbolic link is not a place for a new table, and a link on the way to it is followed
+4
+5
+6
+./empty ./empty/.d ./empty/x ./t ./t/.d ./t/x

@@ -1,0 +1,7 @@
+2024-01-01	A	the same symbol in all columns	128	8128
+2024-01-02	999999	the same symbol in all columns	1	2000
+2024-01-02	A	the same symbol in all columns	2	4000
+It is done
+2024-01-01	A	A	128	8128
+2024-01-02	999999	999999	1	2000
+2024-01-02	A	A	2	4000

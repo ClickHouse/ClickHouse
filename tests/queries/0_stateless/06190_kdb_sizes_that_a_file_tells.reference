@@ -1,0 +1,34 @@
+--- The size of a block of a compressed file
+an incorrect size of a block: 1073741824
+an incorrect size of a block: 2097152
+an incorrect size of a block: 2048
+an incorrect size of a block: 100000
+1000	499500
+1000	499500
+1000	499500
+--- The number of the rows of a column with an index: parted
+100	400	4950
+50	3725
+100	400	4950
+tells about 104 rows in its header, and it does not end as the index of the attribute `p#`
+tells about 104 rows in its header, and it does not end as the index of the attribute `p#`
+tells about 104 rows in its header, and it does not end as the index of the attribute `p#`
+tells about 96 rows in its header, and it does not end as the index of the attribute `p#`
+tells about 96 rows in its header, and it does not end as the index of the attribute `p#`
+tells about 96 rows in its header, and it does not end as the index of the attribute `p#`
+tells about 100 rows in its header, and it does not end as the index of the attribute `p#`
+tells about 100 rows in its header, and it does not end as the index of the attribute `p#`
+tells about 100 rows in its header, and it does not end as the index of the attribute `p#`
+--- The number of the rows of a column with an index: grouped
+100	400	4950
+50	3725
+100	400	4950
+tells about 104 rows in its header, and it does not end as the index of the attribute `g#`
+tells about 104 rows in its header, and it does not end as the index of the attribute `g#`
+tells about 104 rows in its header, and it does not end as the index of the attribute `g#`
+tells about 96 rows in its header, and it does not end as the index of the attribute `g#`
+tells about 96 rows in its header, and it does not end as the index of the attribute `g#`
+tells about 96 rows in its header, and it does not end as the index of the attribute `g#`
+tells about 100 rows in its header, and it does not end as the index of the attribute `g#`
+tells about 100 rows in its header, and it does not end as the index of the attribute `g#`
+tells about 100 rows in its header, and it does not end as the index of the attribute `g#`

@@ -1,0 +1,8 @@
+--- With the setting
+0
+3
+--- Without the setting
+3
+3
+--- What the query tells
+Only tables with a replicated engine or tables which do not store their own data on disk are allowed in a Replicated database

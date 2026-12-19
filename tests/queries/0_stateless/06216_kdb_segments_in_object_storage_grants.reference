@@ -1,0 +1,15 @@
+200
+--- Without the grant for the storage: the segment is not read, by the table function and through a table
+necessary to have the grant READ ON S3
+necessary to have the grant READ ON S3
+300
+--- With the grant for another place of the bucket
+necessary to have the grant READ ON S3
+--- With the grant for the segment
+200
+200
+300
+--- A database with two segments in the storage: the grant for one of them is not enough, also for its partitions
+necessary to have the grant READ ON S3
+100
+300

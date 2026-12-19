@@ -1,0 +1,14 @@
+--- A file of more blocks than are read at once
+4200000
+10000	41949995000	4190000	4199999
+0
+4194301
+4194302
+4194303
+4199999
+--- The files with holes: nothing
+--- The files with holes: description
+--- The files with holes: entries
+--- The files with holes: block
+--- The number of the blocks of the file that is read
+8204

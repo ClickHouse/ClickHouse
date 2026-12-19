@@ -1,0 +1,25 @@
+--- Rows with empty lists before the first list with values
+id	Nullable(Int64)
+numbers	Array(Nullable(Int64))
+lists	Array(Array(Nullable(Int64)))
+strings	Array(String)
+3001	3000	3000	3000
+2999	[]	[]	[]
+3000	[3000]	[[3000,3001],[]]	['3000']
+3000	[3000]	[[3000,3001],[]]	['3000']
+3001	[1]	[[2]]	['3']
+--- Empty lists inside of a row before the first list with values
+lists	Array(Array(Array(Nullable(Int64))))
+strings	Array(Array(String))
+301	[[7,8]]	301	['a','b']
+--- Serialized columns
+untyped	Array(Nullable(Int64))
+typed	Array(Float64)
+nested	Array(Array(Nullable(Int64)))
+1501	1500	1500	1500
+[1,2]	[0.5,1.5]	301	[1,2]
+--- A table in one file
+untyped	Array(Nullable(Int64))
+typed	Array(Float64)
+1501	1500	1500
+[1,2]	[0.5,1.5]

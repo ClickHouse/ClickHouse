@@ -1,0 +1,20 @@
+--- A table in one file
+1	a
+2	bb
+3	ccc
+1	a
+2	bb
+--- Something after the table
+--- Items that are appended to a list
+1	[1]
+2	[2,3]
+3	[4,5,6]
+1	first
+2	second
+--- Names that are appended to a list of symbols
+1	a
+2	b
+3	c
+--- An item or a name that is cut
+--- Values after a vector
+30

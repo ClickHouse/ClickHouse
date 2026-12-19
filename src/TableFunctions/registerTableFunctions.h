@@ -33,6 +33,7 @@ void registerTableFunctionRedis(TableFunctionFactory & factory);
 void registerTableFunctionBigQuery(TableFunctionFactory & factory);
 void registerTableFunctionElasticsearch(TableFunctionFactory & factory);
 void registerTableFunctionMSSQL(TableFunctionFactory & factory);
+void registerTableFunctionKDB(TableFunctionFactory & factory);
 
 #if USE_ARROWFLIGHT
 void registerTableFunctionArrowFlight(TableFunctionFactory & factory);

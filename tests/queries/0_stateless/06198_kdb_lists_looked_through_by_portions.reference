@@ -1,0 +1,5 @@
+--- A list whose first 10000 items are empty vectors
+x	Array(Array(Nullable(Int64)))
+10001	2	[]	[7,8]
+10001	2	[]	[7,8]
+--- A list of 2 GiB of holes, every item of which is the list itself
