@@ -152,7 +152,10 @@ public:
     /// reporting UnknownCSN, so the returned UnknownCSN is authoritative ("not committed")
     /// rather than "consumer is behind Keeper". A RUNNING transaction of this server is answered UnknownCSN
     /// without the read. Throws on persistent Keeper error.
-    static CSN getCSN(const TransactionID & tid);
+    ///
+    /// With a `snapshot_version` at or below `getLatestSnapshot`, Keeper is not read and UnknownCSN means only
+    /// "no CSN at or below `snapshot_version`"; the default is above every snapshot, so it is never answered this way.
+    static CSN getCSN(const TransactionID & tid, CSN snapshot_version = Tx::MaxCommittedCSN);
 
     /// Ensures that getCSN returned UnknownCSN because transaction is not committed and not because entry was removed from the log.
     static void assertTIDIsNotOutdated(const TransactionID & tid);
@@ -311,7 +314,8 @@ private:
     /// replica is the host that minted `tid` (same `host_id` AND same
     /// `session_node_version`) and there's no `/log` entry for it, then
     /// absence from `running_list` is conclusive — the txn was rolled back.
-    CSN getCSNImpl(const TransactionID & tid);
+    /// With a `snapshot_version` at or below `getLatestSnapshot`, a miss returns `Tx::UnknownCSN` without the Keeper read.
+    CSN getCSNImpl(const TransactionID & tid, CSN snapshot_version);
 
     const ContextPtr global_context;
     LoggerPtr const log;

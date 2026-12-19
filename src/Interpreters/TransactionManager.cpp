@@ -767,19 +767,23 @@ TransactionID TransactionManager::getMyNonTransactionalTID(bool transactions_ena
     return Tx::NonTransactionalTID;
 }
 
-CSN TransactionManager::getCSN(const TransactionID & tid)
+CSN TransactionManager::getCSN(const TransactionID & tid, CSN snapshot_version)
 {
     /// Avoid creation of the instance if transactions are not actually involved.
     /// `isNonTransactional()` covers both the sentinel `Tx::NonTransactionalTID` and a
     /// host-identified non-tx TID (`getMyNonTransactionalTID`).
     if (tid.isNonTransactional())
         return Tx::NonTransactionalCSN;
-    return instance().getCSNImpl(tid);
+    return instance().getCSNImpl(tid, snapshot_version);
 }
 
-CSN TransactionManager::getCSNImpl(const TransactionID & tid)
+CSN TransactionManager::getCSNImpl(const TransactionID & tid, CSN snapshot_version)
 {
     const TIDHash tid_hash = tid.getHash();
+
+    /// Read before the map lookup. Read after it, `runUpdatingThread` could add `tid` to `tid_to_csn` and advance
+    /// `latest_snapshot` in between, and the check below would answer a commit at or below `snapshot_version` as unknown.
+    const CSN latest_snapshot = txn_log.getLatestSnapshot();
 
     /// Fast path: in-memory map already has the CSN (entries at or below `latest_snapshot`).
     if (CSN csn = txn_log.lookupCSNInMap(tid_hash); csn != Tx::UnknownCSN)
@@ -793,6 +797,11 @@ CSN TransactionManager::getCSNImpl(const TransactionID & tid)
     /// because a TID is never both committed and invalidated.
     if (session.isInvalidated(tid_hash))
         return Tx::RolledBackCSN;
+
+    /// `tid_to_csn` has every commit at or below `latest_snapshot` that is still in the log, so `tid` has no CSN at or
+    /// below `snapshot_version`. A commit the cleanup removed from the log is unknown to the Keeper read below as well.
+    if (snapshot_version <= latest_snapshot)
+        return Tx::UnknownCSN;
 
     /// A RUNNING transaction of this server has written no `csn-*` znode, so its CSN is unknown. A COMMITTING one may
     /// already have a durable znode that only the Keeper read below sees. `running_list` is keyed by hash, so compare the

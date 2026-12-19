@@ -257,7 +257,7 @@ void DeleteBitmapStore::addInwardLink(PartEntry & entry, const HeldBy & link)
         entry.inward.insert(at, link);
 }
 
-void DeleteBitmapStore::resolveUnknownVersions(PartEntry & entry) const
+void DeleteBitmapStore::resolveUnknownVersions(PartEntry & entry, CSN snapshot_csn) const
 {
     std::vector<MergeTreePartInfo> holders;
     {
@@ -281,7 +281,7 @@ void DeleteBitmapStore::resolveUnknownVersions(PartEntry & entry) const
         if (!holder)
             continue;
 
-        const auto own = resolveOwnVersion(holder);
+        const auto own = resolveOwnVersion(holder, snapshot_csn);
         if (!own)
             continue;
 
@@ -299,14 +299,14 @@ void DeleteBitmapStore::resolveUnknownVersions(PartEntry & entry) const
 }
 
 std::optional<DeleteBitmapStore::Version>
-DeleteBitmapStore::resolveOwnVersion(const DataPartPtr & holder)
+DeleteBitmapStore::resolveOwnVersion(const DataPartPtr & holder, CSN snapshot_csn)
 {
     chassert(!partsLockHeldByCurrentThread(), fmt::format("resolving the version of {} under a parts lock", holder->name));
     /// TODO(unique-key): support REPEATABLE_READ, currently we ignore the COMMITTING
     /// The stored csn is set only once the transaction is finalized, while the part is visible from the
     /// moment the transaction log knows its csn, so resolve it the way part visibility does.
     const VersionInfo info = holder->version->getInfo();
-    const CSN csn = info.creation_csn != Tx::UnknownCSN ? info.creation_csn : TransactionManager::getCSN(info.creation_tid);
+    const CSN csn = info.creation_csn != Tx::UnknownCSN ? info.creation_csn : TransactionManager::getCSN(info.creation_tid, snapshot_csn);
     if (!isSettledCSN(csn))
         return {};
     return Version{csn, holder, /*carried=*/false};
@@ -314,7 +314,7 @@ DeleteBitmapStore::resolveOwnVersion(const DataPartPtr & holder)
 
 std::vector<CSN> DeleteBitmapStore::versionsUpTo(PartEntry & entry, CSN snapshot_csn) const
 {
-    resolveUnknownVersions(entry);
+    resolveUnknownVersions(entry, snapshot_csn);
 
     std::vector<CSN> csns;
     {
@@ -441,7 +441,7 @@ DeleteBitmapStore::selectCarriedBitmaps(const std::vector<MergeTreePartInfo> & s
                 "it holds for other parts cannot be read, and dropping them would resurrect rows",
                 source_info.getPartNameV1());
 
-        const auto source_version = resolveOwnVersion(source);
+        const auto source_version = resolveOwnVersion(source, UNBOUNDED_CSN);
 
         for (const auto & link : getOutwardLinks(source_info))
         {

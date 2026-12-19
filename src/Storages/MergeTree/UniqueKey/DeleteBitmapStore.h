@@ -188,8 +188,8 @@ private:
 
     /// Give each link with no csn yet the one its holder committed at, and move it into place.
     /// Runs before every ordered search: a link left at the top is one a reader above its
-    /// version misses. Skips a holder that is not Active or Outdated.
-    void resolveUnknownVersions(PartEntry & entry) const;
+    /// version misses. Skips a holder that is not Active or Outdated, and may leave one that committed above `snapshot_csn`.
+    void resolveUnknownVersions(PartEntry & entry, CSN snapshot_csn) const;
 
     static void addInwardLink(PartEntry & entry, const HeldBy & link);
 
@@ -223,8 +223,8 @@ private:
     };
 
     /// The version a part's own writes have -- its `creation_csn` -- or nothing while that csn is
-    /// not yet a committed one.
-    static std::optional<Version> resolveOwnVersion(const DataPartPtr & holder);
+    /// not yet a committed one at or below `snapshot_csn`.
+    static std::optional<Version> resolveOwnVersion(const DataPartPtr & holder, CSN snapshot_csn);
 
     /// The csn of every version <= `snapshot_csn`, oldest first. A version is a delta, so the read
     /// owes the union of all of them and not just the newest.
