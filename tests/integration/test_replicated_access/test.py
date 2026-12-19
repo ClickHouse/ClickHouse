@@ -12,6 +12,8 @@ node1 = cluster.add_instance(
     "node1",
     main_configs=["configs/config.xml"],
     with_zookeeper=True,
+    keeper_required_feature_flags=["multi_read", "create_if_not_exists"],
+    macros={"shard": "s1", "replica": "r1"},
     stay_alive=True,
 )
 
@@ -19,6 +21,8 @@ node2 = cluster.add_instance(
     "node2",
     main_configs=["configs/config.xml"],
     with_zookeeper=True,
+    keeper_required_feature_flags=["multi_read", "create_if_not_exists"],
+    macros={"shard": "s1", "replica": "r2"},
     stay_alive=True,
 )
 
@@ -113,8 +117,16 @@ def test_replicated_database_runs_as_initiator_user(started_cluster):
         node1.query("CREATE ROW POLICY rp ON r.secret USING x = 1 TO p")
         node1.query("GRANT CREATE TABLE ON r.* TO n")
         node1.query("GRANT TABLE ENGINE ON Memory TO n")
-        for user in ["u", "p", "n"]:
+        node1.query("CREATE ROLE rq")
+        node1.query("GRANT CREATE TABLE, INSERT, SELECT ON r.* TO rq")
+        node1.query("GRANT TABLE ENGINE ON Memory TO rq")
+        node1.query("CREATE ROW POLICY rpq ON r.secret USING x = 42 TO rq")
+        node1.query("CREATE USER q")
+        node1.query("GRANT rq TO q")
+        node1.query("SET DEFAULT ROLE NONE TO q")
+        for user in ["u", "p", "n", "q", "rq"]:
             assert_eq_with_retry(node2, f"SHOW GRANTS FOR {user}", node1.query(f"SHOW GRANTS FOR {user}"))
+        assert_eq_with_retry(node2, "SHOW CREATE USER q", node1.query("SHOW CREATE USER q"))
         assert_eq_with_retry(node2, "SHOW ROW POLICIES", node1.query("SHOW ROW POLICIES"))
 
         # The other replica copies only the rows that the row policy shows to the user.
@@ -122,6 +134,13 @@ def test_replicated_database_runs_as_initiator_user(started_cluster):
         node2.query("SYSTEM SYNC DATABASE REPLICA r")
         for node in all_nodes:
             assert node.query("SELECT x FROM r.rp ORDER BY x") == "1\n"
+
+        # The other replica also uses the role that the user activated.
+        node1.query("SET ROLE rq; CREATE TABLE r.t5 ENGINE = Memory AS SELECT x FROM r.secret", user="q")
+        expected = node1.query("SET ROLE rq; SELECT x FROM r.secret ORDER BY x", user="q")
+        node2.query("SYSTEM SYNC DATABASE REPLICA r")
+        for node in all_nodes:
+            assert node.query("SELECT x FROM r.t5 ORDER BY x") == expected
 
         for table, query, user in [
             ("t1", "CREATE TABLE r.t1 ENGINE = Memory AS SELECT x FROM a.v", "u"),
@@ -133,6 +152,7 @@ def test_replicated_database_runs_as_initiator_user(started_cluster):
                 "u",
             ),
             ("t4", "CREATE TABLE r.t4 ENGINE = Memory AS SELECT 1 AS x", "n"),
+            ("t6", "CREATE TABLE r.t6 ENGINE = Memory AS SELECT x FROM r.secret", "q"),
         ]:
             error = node1.query_and_get_error(query, user=user)
             assert "ACCESS_DENIED" in error
@@ -141,8 +161,42 @@ def test_replicated_database_runs_as_initiator_user(started_cluster):
             for node in all_nodes:
                 assert node.query(f"EXISTS TABLE r.{table}") == "0\n"
     finally:
-        node1.query("DROP ROW POLICY IF EXISTS rp ON r.secret")
-        node1.query("DROP USER IF EXISTS u, p, n")
+        node1.query("DROP ROW POLICY IF EXISTS rp, rpq ON r.secret")
+        node1.query("DROP USER IF EXISTS u, p, n, q")
+        node1.query("DROP ROLE IF EXISTS rq")
         for node in all_nodes:
             node.query("DROP DATABASE IF EXISTS r SYNC")
             node.query("DROP DATABASE IF EXISTS a SYNC")
+
+
+def test_replicated_database_refresh_under_row_policy(started_cluster):
+    for i, node in enumerate(all_nodes):
+        node.query(f"CREATE DATABASE r ENGINE = Replicated('/clickhouse/databases/r_refresh_row_policy', 's1', 'r{i + 1}')")
+    try:
+        node1.query("CREATE USER w")
+        node1.query("GRANT SELECT, INSERT, CREATE TABLE, DROP TABLE ON r.* TO w")
+        node1.query("CREATE ROW POLICY rw ON r.target USING x = 1 TO w")
+        node1.query("CREATE ROW POLICY rd ON r.target USING 1 TO default")
+        assert_eq_with_retry(node2, "SHOW GRANTS FOR w", node1.query("SHOW GRANTS FOR w"))
+        assert_eq_with_retry(node2, "SHOW ROW POLICIES", node1.query("SHOW ROW POLICIES"))
+
+        node1.query("CREATE TABLE r.src (x UInt8) ENGINE = ReplicatedMergeTree ORDER BY x")
+        node1.query("INSERT INTO r.src VALUES (0), (1), (2)")
+        node1.query("CREATE TABLE r.target (x UInt8) ENGINE = ReplicatedMergeTree ORDER BY x")
+        node1.query(
+            "CREATE MATERIALIZED VIEW r.rmv REFRESH EVERY 1 HOUR TO r.target "
+            "DEFINER = w SQL SECURITY DEFINER AS SELECT x FROM r.src"
+        )
+        node1.query("SYSTEM REFRESH VIEW r.rmv")
+        node1.query("SYSTEM WAIT VIEW r.rmv")
+        node2.query("SYSTEM SYNC DATABASE REPLICA r")
+        node2.query("SYSTEM SYNC REPLICA r.target")
+
+        for node in all_nodes:
+            assert node.query("SELECT count() FROM r.target") == "3\n"
+        assert node1.query("SELECT exception FROM system.view_refreshes WHERE database = 'r' AND view = 'rmv'") == "\n"
+    finally:
+        for node in all_nodes:
+            node.query("DROP DATABASE IF EXISTS r SYNC")
+        node1.query("DROP ROW POLICY IF EXISTS rw, rd ON r.target")
+        node1.query("DROP USER IF EXISTS w")
