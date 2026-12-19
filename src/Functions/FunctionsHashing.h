@@ -1159,10 +1159,8 @@ private:
 };
 
 #if USE_X86_64_MULTITARGET_CODE
-/// If every string of the groups of 8 strings that fit in `num_rows` is shorter than 8 bytes, sets `hashes[i]` to `MurmurHash64A`
-/// of string `i` with `seed` for the rows of these groups, 8 strings at a time, and returns their number, `num_rows` rounded down to a
-/// multiple of 8. Otherwise returns 0 and writes nothing. String `i` is [chars + offsets[i - 1], chars + offsets[i]), as in a
-/// `ColumnString`, so `offsets[-1]` must be readable.
+/// If each of the first n = `num_rows` rounded down to 8 strings is shorter than 8 bytes, writes their `MurmurHash64A` with `seed`
+/// to `hashes` and returns n, else returns 0 and writes nothing. `chars` and `offsets` are a `ColumnString`'s: reads `offsets[-1]`.
 X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE inline size_t
 murmurHash64AShortStrings(const char * chars, const UInt64 * offsets, size_t num_rows, UInt64 seed, UInt64 * hashes)
 {
@@ -1196,8 +1194,7 @@ murmurHash64AShortStrings(const char * chars, const UInt64 * offsets, size_t num
             const UInt64 group_size = offsets[i + 7] - group_begin;
             const BoolVectorType<64> group_lanes = __builtin_bit_cast(BoolVectorType<64>, (1ULL << group_size) - 1);
             const UInt8x64 bytes = __builtin_masked_load(group_lanes, reinterpret_cast<const UInt8 *>(chars + group_begin), UInt8x64{});
-            /// Lane j takes the 4 words starting at word rel / 2, rel being the offset of string j in `bytes`. With
-            /// one byte shifted out for an odd rel, they start with its at most 7 bytes.
+            /// Lane j gets the 8 bytes from word rel / 2 of `bytes`, rel = string j's offset there; for an odd rel the shift drops one.
             const UInt64x8 rel = begins - group_begin;
             const UInt16x32 rel_words = __builtin_bit_cast(UInt16x32, UInt64x8(rel >> 1));
             const UInt16x32 word_index = __builtin_shufflevector(rel_words, rel_words,
@@ -2349,9 +2346,7 @@ public:
             return apply(key, value, size);
     }
 
-    /// The `x86_64_v4` body of `murmurHash2_64` and `gccMurmurHash` hashes a `ColumnString` here when `murmurHash64AShortStrings`
-    /// takes all its groups of 8 rows, then the last `size % 8` rows one at a time. For any other column it returns false without
-    /// writing anything, and `executeString` hashes it.
+    /// Returns false, writing nothing, unless `column` is a `ColumnString` whose full groups of 8 `murmurHash64AShortStrings` takes.
     static bool executeShortStrings(const IColumn * column, typename ColumnVector<ToType>::Container & vec_to)
     {
         const ColumnString * col_from = checkAndGetColumn<ColumnString>(column);
