@@ -2,8 +2,8 @@
 -- When the read order is preserved through a filled join (`FilledJoinStep`, e.g. a right-hand
 -- `Join`-engine table), the join is a simple per-stream transform: it keeps exactly the
 -- probe-side streams it receives and runs one `JoiningTransform` per stream.
--- `PrefetchingConcatProcessor` must NOT collapse a single-part filtered read into one stream
--- there: it would serialize all the per-stream join work. Expect no PrefetchingConcat and a
+-- `PrefetchingConcatProcessor` concatenates the streams of a single-part filtered read above
+-- the join, so the per-stream join work stays parallel. Expect PrefetchingConcat and a
 -- multi-stream join probe side. This complements
 -- 04848_read_in_order_through_join_no_prefetching_concat, which covers `JoinStep`.
 
@@ -58,8 +58,8 @@ SELECT count() > 0 FROM (
     ORDER BY e.path
 ) WHERE explain LIKE '%FilledJoin%';
 
--- Through the filled JOIN: no PrefetchingConcat.
-SELECT 'no_prefetching_concat_through_filled_join';
+-- Through the filled JOIN: PrefetchingConcat is used, above the join.
+SELECT 'prefetching_concat_through_filled_join';
 SELECT count() > 0 FROM (
     EXPLAIN PIPELINE SELECT e.path, p.payload
     FROM events_04851 AS e
@@ -80,8 +80,7 @@ SELECT count() > 0 FROM (
 ) WHERE explain LIKE '%JoiningTransform × %';
 
 -- Vacuity control for the two checks above: the sort above the join is still applied in-order
--- (a full sort would show up as `MergeSortingTransform`, making the no-PrefetchingConcat result
--- trivial).
+-- (a full sort would show up as `MergeSortingTransform`).
 SELECT 'no_full_sort_through_filled_join';
 SELECT count() FROM (
     EXPLAIN PIPELINE SELECT e.path, p.payload
