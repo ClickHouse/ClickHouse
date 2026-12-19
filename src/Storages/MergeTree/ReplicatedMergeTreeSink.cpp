@@ -327,6 +327,7 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
 
     size_t total_streams = 0;
     bool support_parallel_write = false;
+    size_t max_insert_delayed_streams_for_parallel_write = 0;
 
     if (deduplication_info && deduplicate && !deduplication_info->isDisabled())
     {
@@ -399,7 +400,6 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
         profile_events_scope.reset();
         UInt64 elapsed_ns = watch.elapsed();
 
-        size_t max_insert_delayed_streams_for_parallel_write = 0;
         if (settings[Setting::max_insert_delayed_streams_for_parallel_write].changed)
             max_insert_delayed_streams_for_parallel_write = settings[Setting::max_insert_delayed_streams_for_parallel_write];
         else if (support_parallel_write)
@@ -446,6 +446,12 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
         finishDelayed(zookeeper);
 
     if (synchronously_commit_part_for_dependent_views)
+        finishDelayed(zookeeper);
+
+    /// Delaying the final part flush lets it overlap with writing the next part, which helps only where writes are parallel
+    /// (e.g. S3). With `max_insert_delayed_streams_for_parallel_write` = 0 (the default otherwise) nothing is delayed, so do
+    /// not keep the just-written part, with its whole block and its write buffers, until the next `consume()`.
+    if (max_insert_delayed_streams_for_parallel_write == 0)
         finishDelayed(zookeeper);
 
     ++num_blocks_processed;
