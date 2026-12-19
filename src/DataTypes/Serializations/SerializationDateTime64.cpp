@@ -57,11 +57,14 @@ void SerializationDateTime64::serializeText(const IColumn & column, size_t row_n
     switch (settings.date_time_output_format)
     {
         case FormatSettings::DateTimeOutputFormat::Simple:
+        {
+            const auto & zone = !has_explicit_time_zone && settings.initiator_time_zone ? *settings.initiator_time_zone : time_zone;
             if (settings.date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
-                writeDateTimeTextCutTrailingZerosAlignToGroupOfThousands(value, scale, ostr, time_zone);
+                writeDateTimeTextCutTrailingZerosAlignToGroupOfThousands(value, scale, ostr, zone);
             else
-                writeDateTimeText(value, scale, ostr, time_zone);
+                writeDateTimeText(value, scale, ostr, zone);
             return;
+        }
         case FormatSettings::DateTimeOutputFormat::UnixTimestamp:
             writeDateTimeUnixTimestamp(value, scale, ostr);
             return;

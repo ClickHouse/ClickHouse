@@ -238,6 +238,8 @@ struct FunctionConvertSettings
         hash.update(cast_string_to_date_time_mode);
         hash.update(format_settings_hash);
         hash.update(static_cast<UInt8>(tuple_elements_matching));
+        if (format_settings.initiator_time_zone)
+            hash.update(getDateLUTTimeZone(*format_settings.initiator_time_zone));
     }
 };
 
@@ -6615,6 +6617,9 @@ private:
 
 }
 
+
+/// Apply the same context-free conversion as `castColumn` to the types a remote read would reconstruct.
+ColumnPtr castColumnWithInitiatorTimeZone(ColumnWithTypeAndName source, const DataTypePtr & result_type, std::string_view time_zone);
 
 /// `context` may be nullptr.
 FunctionConvertSettingsPtr createFunctionConvertSettings(

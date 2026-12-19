@@ -45,10 +45,7 @@ SerializationPtr DataTypeDateTime::doGetSerialization(const SerializationInfoSet
         /// This is called once per formatter (not per row), so the cost of DateLUT::instance() is negligible.
         const auto & effective_tz = DateLUT::instance();
         if (&effective_tz != &time_zone)
-        {
-            TimezoneMixin overridden(effective_tz.getTimeZone());
-            return SerializationDateTime::create(overridden);
-        }
+            return SerializationDateTime::create(TimezoneMixin(effective_tz));
     }
     return SerializationDateTime::create(*this);
 }

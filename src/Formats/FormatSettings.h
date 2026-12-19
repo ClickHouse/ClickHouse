@@ -141,6 +141,10 @@ struct FormatSettings : FormatSettingsEnums
     /// settings built by hand, which then keep the zone of the parsed type.
     const DateLUTImpl * session_time_zone = nullptr;
 
+    /// `__castColumn` runs on a shard but must format implicit timestamps as on the initiator,
+    /// including runtime types inside `Dynamic` and `JSON`. Never overrides an explicit time zone.
+    const DateLUTImpl * initiator_time_zone = nullptr;
+
     bool seekable_read = true;
     UInt64 max_rows_to_read_for_schema_inference = 25000;
     UInt64 max_bytes_to_read_for_schema_inference = 32 * 1024 * 1024;

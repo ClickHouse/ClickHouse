@@ -158,6 +158,13 @@ public:
 
     size_t getShardCount() const;
 
+    const DistributedSettings & getDistributedSettingsRef() const { return *distributed_settings; }
+
+    /// Check a single equality key against both tables' sharding expressions and the captured cluster.
+    bool hasSameShardingKeyForColocatedRead(
+        const StorageDistributed & other, const ClusterPtr & cluster, const Settings & query_settings,
+        const NameAndTypePair & key, const NameAndTypePair & other_key) const;
+
     bool initializeDiskOnConfigChange(const std::set<String> & new_added_disks) override;
 
 private:
@@ -258,8 +265,6 @@ private:
 
     size_t getRandomShardIndex(const Cluster::ShardsInfo & shards);
     std::string getClusterName() const { return cluster_name.empty() ? "<remote>" : cluster_name; }
-
-    const DistributedSettings & getDistributedSettingsRef() const { return *distributed_settings; }
 
     void delayInsertOrThrowIfNeeded(const std::function<bool()> & is_cancelled) const;
 

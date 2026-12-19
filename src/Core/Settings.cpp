@@ -2015,6 +2015,14 @@ See also:
 Right now it requires `optimize_skip_unused_shards` (the reason behind this is that one day it may be enabled by default, and it will work correctly only if data was inserted via Distributed table, i.e. data is distributed according to sharding_key).
 </Note>
 )", 0) \
+    DECLARE(Bool, optimize_intersect_by_sharding_key, false, R"(
+Optimize `INTERSECT` (`INTERSECT DISTINCT` and `INTERSECT ALL`) queries over co-located `Distributed` tables by executing the `INTERSECT` on each shard when the selected columns include compatible sharding keys at the same position, instead of streaming all branch rows to the initiator.
+
+<Note>
+Assumes that rows in all `Distributed` tables are placed strictly according to their sharding keys; otherwise a query may yield incorrect results. All participating shards must run a ClickHouse version that supports the internal `__castColumn` function (27.1+) before enabling this setting.
+</Note>
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New experimental setting to execute co-located `INTERSECT` queries on shards instead of merging all branch rows on the initiator."}) \
     DECLARE(UInt64, optimize_skip_unused_shards_limit, 1000, R"(
 Limit for number of sharding key values, turns off `optimize_skip_unused_shards` if the limit is reached.
 

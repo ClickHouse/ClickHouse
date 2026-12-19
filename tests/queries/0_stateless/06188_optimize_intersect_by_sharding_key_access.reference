@@ -1,0 +1,8 @@
+-- denied without SELECT on right table
+ACCESS_DENIED
+-- denied without SELECT on WHERE column of right table
+ACCESS_DENIED
+-- allowed and localized with column-level SELECT(rk) when only rk is referenced
+1	0
+-- allowed and localized after granting SELECT on right table
+1	0

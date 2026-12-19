@@ -1,0 +1,105 @@
+shards_populated	1	1	1	1	1	1
+intersect_distinct_equivalence
+80	3160
+80	3160
+intersect_all_equivalence
+160	6320
+160	6320
+subquery_and_view_arms
+2
+300	14850
+300	14850
+100	4950
+100	4950
+256	32640
+256	32640
+same_table_where_equivalence
+100	4950
+100	4950
+150	6175
+150	6175
+multi_column_equivalence
+80	3160	40
+80	3160	40
+160	6320	80
+160	6320	80
+duplicate_column_projection
+80	3160	3160
+80	3160	3160
+three_way_intersect_equivalence
+60	1770
+60	1770
+120	3540
+120	3540
+distinct_branches_and_outer_filter
+80	3160
+80	3160
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+additional_result_filter_top_level
+0
+0
+additional_result_filter_outer_select
+0
+1
+2
+3
+4
+0
+1
+2
+3
+4
+explicit_alias_list_and_cte_and_shard_pruning
+80	3160
+80	3160
+80	3160
+80	3160
+5
+5
+5
+7
+5
+7
+0
+0
+hash_string_sharding_equivalence
+50
+50
+100
+100
+declared_type_conversion_and_context_independent_cast
+0
+1
+0
+1
+dynamic_time_zone
+1
+1
+1
+1
+1
+1
+0	2020-01-01 00:00:00.100	2020-01-01 09:00:00	2020-01-01 09:00:00.100	2020-01-01 09:00:00	2020-01-01 09:00:00	['2020-01-01 09:00:00']
+0	2020-01-01 00:00:00.100	2020-01-01 09:00:00	2020-01-01 09:00:00.100	2020-01-01 09:00:00	2020-01-01 09:00:00	['2020-01-01 09:00:00']
+0	2020-01-01 00:00:00.100	2020-01-01 09:00:00	2020-01-01 09:00:00.100	2020-01-01 09:00:00	2020-01-01 09:00:00	['2020-01-01 09:00:00']
+0	2020-01-01 00:00:00.100	2020-01-01 09:00:00	2020-01-01 09:00:00.100	2020-01-01 09:00:00	2020-01-01 09:00:00	['2020-01-01 09:00:00']
+2

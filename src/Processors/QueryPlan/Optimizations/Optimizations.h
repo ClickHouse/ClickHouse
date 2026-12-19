@@ -218,6 +218,9 @@ void tryRemoveRedundantSorting(QueryPlan::Node * root);
 /// True if the result of the aggregation can depend on the order of its input rows.
 bool aggregationDependsOnInputOrder(const AggregatingStep & aggregating);
 
+/// Execute co-located `INTERSECT` over `Distributed` tables on shards instead of streaming all branch rows to the initiator.
+void optimizeColocatedIntersect(QueryPlan & query_plan);
+
 /// Remove redundant distinct steps
 size_t tryRemoveRedundantDistinct(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
 

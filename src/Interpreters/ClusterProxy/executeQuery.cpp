@@ -107,6 +107,7 @@ namespace Setting
     extern const SettingsString sort;
     extern const SettingsString filter;
     extern const SettingsString additional_result_filter;
+    extern const SettingsBool optimize_intersect_by_sharding_key;
     extern const SettingsBool optimize_skip_unused_shards;
     extern const SettingsUInt64 optimize_skip_unused_shards_nesting;
     extern const SettingsBool optimize_skip_unused_shards_rewrite_in;
@@ -333,6 +334,15 @@ void stripInitiatorOnlySettings(Settings & settings)
         settings[Setting::parallel_replicas_for_object_storage_tables].changed = false;
     }
 
+    /// `optimize_intersect_by_sharding_key` is an initiator-only query-plan optimization for localized shard
+    /// `INTERSECT` queries; strip it so older shards do not fail with `UNKNOWN_SETTING` on rolling upgrades.
+    if (settings[Setting::optimize_intersect_by_sharding_key].changed
+        || settings[Setting::optimize_intersect_by_sharding_key])
+    {
+        settings[Setting::optimize_intersect_by_sharding_key] = false;
+        settings[Setting::optimize_intersect_by_sharding_key].changed = false;
+    }
+
     /// `database` is an initiator-only setting as well: the query sent to a shard may leave the remote
     /// table unqualified (e.g. a `Distributed` table created with an empty database argument), and
     /// the shard must resolve it against its own default database.
@@ -354,6 +364,7 @@ constexpr std::string_view initiator_only_setting_names[] = {
     "http_allow_filters_as_unrecognized_url_parameters", "implicit_table_at_top_level",
     "async_insert_select_as_async_insert",
     "parallel_replicas_for_object_storage_tables",
+    "optimize_intersect_by_sharding_key",
     "database",
     "distributed_group_by_top_k",
     "cluster_table_function_pushed_down_filter",
@@ -376,10 +387,11 @@ void stripInitiatorOnlySettingsFromQuery(const ASTPtr & query)
 
 void stripInitiatorOnlySettingsFromDDLQuery(const ASTPtr & query)
 {
-    /// A stored view body keeps the setting that decides how the view reads its table.
+    /// A stored view body keeps the settings that decide how the view reads or plans its query.
     std::vector<std::string_view> names;
     for (std::string_view name : initiator_only_setting_names)
-        if (name != "parallel_replicas_for_object_storage_tables")
+        if (name != "parallel_replicas_for_object_storage_tables"
+            && name != "optimize_intersect_by_sharding_key")
             names.push_back(name);
     removeSettingsFromQuery(query, names);
 }

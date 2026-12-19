@@ -117,6 +117,7 @@
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
+#include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
@@ -184,6 +185,7 @@ namespace Setting
     extern const SettingsBool distributed_foreground_insert;
     extern const SettingsUInt64 distributed_push_down_limit;
     extern const SettingsBool extremes;
+    extern const SettingsBool fallback_to_stale_replicas_for_distributed_queries;
     extern const SettingsUInt64 force_optimize_skip_unused_shards;
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsBool insert_distributed_one_random_shard;
@@ -191,12 +193,15 @@ namespace Setting
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 max_distributed_depth;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
+    extern const SettingsUInt64 max_replica_delay_for_distributed_queries;
     extern const SettingsBool optimize_distributed_group_by_sharding_key;
+    extern const SettingsBool optimize_intersect_by_sharding_key;
     extern const SettingsBool optimize_skip_unused_shards;
     extern const SettingsUInt64 optimize_skip_unused_shards_limit;
     extern const SettingsUInt64 parallel_distributed_insert_select;
     extern const SettingsBool prefer_localhost_replica;
     extern const SettingsBool prefer_global_in_and_join;
+    extern const SettingsBool serialize_query_plan;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsMap additional_table_filters;
@@ -213,6 +218,7 @@ namespace DistributedSetting
     extern const DistributedSettingsBool flush_on_detach;
     extern const DistributedSettingsBool fsync_directories;
     extern const DistributedSettingsUInt64 max_delay_to_insert;
+    extern const DistributedSettingsBool skip_unavailable_shards;
 }
 
 namespace ErrorCodes
@@ -1308,6 +1314,24 @@ void StorageDistributed::read(
     /// (e.g., every shard had a missing table with no remote replicas).
     if (!query_plan.isInitialized())
         throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "No available shards to query");
+
+    /// A combined read cannot reproduce filters supplied separately from the query tree.
+    if (local_context->getSettingsRef()[Setting::optimize_intersect_by_sharding_key]
+        && !query_info.row_level_filter && !query_info.prewhere_info && !query_info.additional_filter_ast)
+    {
+        auto * read_from_remote = typeid_cast<ReadFromRemote *>(query_plan.getRootNode()->step.get());
+        if (!read_from_remote)
+            return;
+
+        read_from_remote->setDistributedReadMetadata(DistributedReadMetadata{
+            .storage = std::static_pointer_cast<const StorageDistributed>(shared_from_this()),
+            .storage_snapshot = storage_snapshot,
+            .cluster = query_info.cluster,
+            .query_tree = query_info.query_tree,
+            .planner_context = query_info.planner_context,
+            .query_context = local_context,
+        });
+    }
 }
 
 
@@ -2218,6 +2242,100 @@ size_t StorageDistributed::getShardCount() const
 ClusterPtr StorageDistributed::getCluster() const
 {
     return owned_cluster ? owned_cluster : getContext()->getCluster(cluster_name);
+}
+
+bool StorageDistributed::hasSameShardingKeyForColocatedRead(
+    const StorageDistributed & other, const ClusterPtr & cluster, const Settings & query_settings,
+    const NameAndTypePair & key, const NameAndTypePair & other_key) const
+{
+    if (!cluster || cluster->getShardCount() < 2
+        || is_remote_function || other.is_remote_function
+        || owned_cluster || other.owned_cluster
+        || !hasShardingKeyForReads() || !other.hasShardingKeyForReads()
+        || remote_table_function_ptr || other.remote_table_function_ptr
+        || !sharding_key_is_deterministic || !other.sharding_key_is_deterministic
+        || sharding_key_has_unbuilt_set || other.sharding_key_has_unbuilt_set)
+        return false;
+
+    /// Require the exact same Cluster instance so inter-server secret, credentials, and shard layout match.
+    const auto other_cluster = other.tryGetCluster();
+    if (!other_cluster || cluster != other_cluster)
+        return false;
+
+    /// When `prefer_localhost_replica = 1` with a local shard, or `serialize_query_plan = 1` (without
+    /// `distributed_group_by_no_merge`), the original distributed read builds local shard plans through
+    /// `createLocalPlan` -> `addConvertingActions`, whose conversions use the query context (unlike
+    /// remote reads' context-independent `castColumn`). Skip localization to keep identical semantics.
+    if ((query_settings[Setting::prefer_localhost_replica] && cluster->getLocalShardCount() > 0)
+        || (query_settings[Setting::serialize_query_plan] && !query_settings[Setting::distributed_group_by_no_merge]))
+        return false;
+
+    /// Replica freshness checks only inspect the left `main_table`:
+    /// - on multi-replica shards, replica selection could pick a replica where another table is stale;
+    /// - even on single-replica shards, strict staleness rejection (`fallback_to_stale_replicas_for_distributed_queries = 0`
+    ///   with `max_replica_delay_for_distributed_queries > 0`) would fail to reject a stale other `ReplicatedMergeTree`.
+    if (!query_settings[Setting::fallback_to_stale_replicas_for_distributed_queries]
+        && query_settings[Setting::max_replica_delay_for_distributed_queries] > 0)
+        return false;
+
+    for (const auto & shard_info : cluster->getShardsInfo())
+    {
+        if (shard_info.getAllNodeCount() > 1)
+            return false;
+    }
+
+    /// When `skip_unavailable_shards` is effective on either table, the original path runs separate
+    /// distributed reads with independent unavailable-shard counters (`max_skip_unavailable_shards_num` /
+    /// `max_skip_unavailable_shards_ratio`). Merging them into one distributed read shares a single counter
+    /// and can change error vs partial-result behavior.
+    const auto & left_ds = getDistributedSettingsRef();
+    const auto & right_ds = other.getDistributedSettingsRef();
+    const bool left_skip_unavailable = query_settings[Setting::skip_unavailable_shards].changed
+        ? query_settings[Setting::skip_unavailable_shards].value
+        : left_ds[DistributedSetting::skip_unavailable_shards].value;
+    const bool right_skip_unavailable = query_settings[Setting::skip_unavailable_shards].changed
+        ? query_settings[Setting::skip_unavailable_shards].value
+        : right_ds[DistributedSetting::skip_unavailable_shards].value;
+    if (left_skip_unavailable || right_skip_unavailable)
+        return false;
+
+    /// Equality of these non-Nullable types implies equality of their hash input (unlike floating-point
+    /// signed zero) and guarantees consistent sharding equivalence across branches.
+    if (!key.type->equals(*other_key.type) || !(isInteger(*key.type) || isString(*key.type)))
+        return false;
+
+    const auto & left_dag = sharding_key_expr->getActionsDAG();
+    const auto & right_dag = other.sharding_key_expr->getActionsDAG();
+    const auto left_inputs = left_dag.getRequiredColumnsNames();
+    const auto right_inputs = right_dag.getRequiredColumnsNames();
+    if (left_inputs.size() != 1 || right_inputs.size() != 1 || left_inputs.front() != key.name || right_inputs.front() != other_key.name)
+        return false;
+
+    auto unwrap_alias = [](const ActionsDAG::Node * node)
+    {
+        while (node && node->type == ActionsDAG::ActionType::ALIAS)
+            node = node->children.front();
+        return node;
+    };
+    const auto * left = unwrap_alias(left_dag.tryFindInOutputs(sharding_key_column_name));
+    const auto * right = unwrap_alias(right_dag.tryFindInOutputs(other.sharding_key_column_name));
+    if (!left || !right || !left->result_type->equals(*right->result_type))
+        return false;
+
+    if (left->type == ActionsDAG::ActionType::FUNCTION && right->type == ActionsDAG::ActionType::FUNCTION)
+    {
+        const auto & name = left->function_base->getName();
+        /// Only unary hashes without captured settings are supported.
+        if ((name != "cityHash64" && name != "sipHash64" && name != "intHash32" && name != "intHash64" && name != "xxHash64")
+            || name != right->function_base->getName() || left->children.size() != 1 || right->children.size() != 1)
+            return false;
+        left = unwrap_alias(left->children.front());
+        right = unwrap_alias(right->children.front());
+    }
+
+    return left && right && left->type == ActionsDAG::ActionType::INPUT && right->type == ActionsDAG::ActionType::INPUT
+        && left->result_name == key.name && right->result_name == other_key.name
+        && left->result_type->equals(*key.type) && right->result_type->equals(*other_key.type);
 }
 
 ClusterPtr StorageDistributed::tryGetCluster() const
