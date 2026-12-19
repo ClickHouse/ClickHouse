@@ -1673,18 +1673,18 @@ void QueryFuzzer::fuzzWindowFrame(ASTWindowDefinition & def)
     {
         case 0: {
             const auto r = fuzz_rand() % 3;
-            def.frame_type = r == 0 ? WindowFrame::FrameType::ROWS
-                : r == 1            ? WindowFrame::FrameType::RANGE
-                                    : WindowFrame::FrameType::GROUPS;
+            def.frame_type = r == 0 ? WindowFrameType::ROWS
+                : r == 1            ? WindowFrameType::RANGE
+                                    : WindowFrameType::GROUPS;
             break;
         }
         case 1: {
             const auto r = fuzz_rand() % 3;
-            def.frame_begin_type = r == 0 ? WindowFrame::BoundaryType::Unbounded
-                : r == 1                  ? WindowFrame::BoundaryType::Current
-                                          : WindowFrame::BoundaryType::Offset;
+            def.frame_begin_type = r == 0 ? WindowFrameBoundaryType::Unbounded
+                : r == 1                  ? WindowFrameBoundaryType::Current
+                                          : WindowFrameBoundaryType::Offset;
 
-            if (def.frame_begin_type == WindowFrame::BoundaryType::Offset)
+            if (def.frame_begin_type == WindowFrameBoundaryType::Offset)
             {
                 // The offsets are fuzzed normally through 'children'.
                 def.setOrReplace(def.frame_begin_offset, make_intrusive<ASTLiteral>(getRandomField(0)));
@@ -1697,11 +1697,11 @@ void QueryFuzzer::fuzzWindowFrame(ASTWindowDefinition & def)
         }
         case 2: {
             const auto r = fuzz_rand() % 3;
-            def.frame_end_type = r == 0 ? WindowFrame::BoundaryType::Unbounded
-                : r == 1                ? WindowFrame::BoundaryType::Current
-                                        : WindowFrame::BoundaryType::Offset;
+            def.frame_end_type = r == 0 ? WindowFrameBoundaryType::Unbounded
+                : r == 1                ? WindowFrameBoundaryType::Current
+                                        : WindowFrameBoundaryType::Offset;
 
-            if (def.frame_end_type == WindowFrame::BoundaryType::Offset)
+            if (def.frame_end_type == WindowFrameBoundaryType::Offset)
             {
                 def.setOrReplace(def.frame_end_offset, make_intrusive<ASTLiteral>(getRandomField(0)));
             }
@@ -1722,8 +1722,8 @@ void QueryFuzzer::fuzzWindowFrame(ASTWindowDefinition & def)
         default: break;
     }
 
-    if (def.frame_type == WindowFrame::FrameType::RANGE && def.frame_begin_type == WindowFrame::BoundaryType::Unbounded
-        && def.frame_begin_preceding && def.frame_end_type == WindowFrame::BoundaryType::Current)
+    if (def.frame_type == WindowFrameType::RANGE && def.frame_begin_type == WindowFrameBoundaryType::Unbounded
+        && def.frame_begin_preceding && def.frame_end_type == WindowFrameBoundaryType::Current)
     {
         def.frame_is_default = true; /* NOLINT clang-tidy could you just shut up please */
     }
