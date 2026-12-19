@@ -63,7 +63,7 @@ namespace ProfileEvents
     extern const Event RuntimeFilterRowsSkipped;
     extern const Event RuntimeFilterBloomFilterBuildsSkipped;
     extern const Event RuntimeFilterDenseBitsetsBuilt;
-    extern const Event RuntimeFilterBloomFiltersDeferredToJoin;
+    extern const Event RuntimeFiltersLeftToJoinBloomFilter;
 }
 
 namespace DB
@@ -170,7 +170,7 @@ std::string_view toString(RuntimeFilterDisabledReason reason)
         case RuntimeFilterDisabledReason::ExactSetOverflow: return "too many keys for exact set";
         case RuntimeFilterDisabledReason::BloomFilterPredictedSaturated: return "bloom filter predicted saturated";
         case RuntimeFilterDisabledReason::BloomFilterSaturated: return "bloom filter saturated";
-        case RuntimeFilterDisabledReason::DeferredToJoin: return "bloom filter deferred to join";
+        case RuntimeFilterDisabledReason::LeftToJoinBloomFilter: return "bloom filter left to the join";
     }
 }
 
@@ -1092,10 +1092,10 @@ ColumnPtr AdaptiveSetRuntimeFilter::find(const ColumnWithTypeAndName & values, s
         filter);
 }
 
-bool AdaptiveSetRuntimeFilter::isDeferredToJoin() const
+bool AdaptiveSetRuntimeFilter::waitsForJoinBloomFilter() const
 {
     const auto * dropped = std::get_if<KeySetDropped>(&filter);
-    return dropped && dropped->reason == RuntimeFilterDisabledReason::DeferredToJoin;
+    return dropped && dropped->reason == RuntimeFilterDisabledReason::LeftToJoinBloomFilter;
 }
 
 ColumnPtr AdaptiveSetRuntimeFilter::getRecordedKeyValues() const
@@ -1110,8 +1110,8 @@ void AdaptiveSetRuntimeFilter::mergeFrom(const AdaptiveSetRuntimeFilter & source
     if (state_serialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to merge into runtime filter after its state was serialized");
 
-    /// An empty destination stream must inherit deferral before merging keys that may overflow its exact set.
-    defer_bloom_filter |= source.defer_bloom_filter;
+    /// An empty destination stream must inherit `leave_bloom_filter_to_join` before merging keys that may overflow its exact set.
+    leave_bloom_filter_to_join |= source.leave_bloom_filter_to_join;
 
     /// Without a range from the source, the merged range would miss its keys.
     if (source.key_range.isEnabled())
@@ -1151,10 +1151,10 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
     if (std::holds_alternative<KeySetDropped>(filter_))
         return nullptr;
 
-    if (defer_bloom_filter)
+    if (leave_bloom_filter_to_join)
     {
-        ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFiltersDeferredToJoin);
-        dropKeySet(filter_, RuntimeFilterDisabledReason::DeferredToJoin);
+        ProfileEvents::increment(ProfileEvents::RuntimeFiltersLeftToJoinBloomFilter);
+        dropKeySet(filter_, RuntimeFilterDisabledReason::LeftToJoinBloomFilter);
         return nullptr;
     }
 
@@ -1251,7 +1251,7 @@ void AdaptiveSetRuntimeFilter::serialize(WriteBuffer & out)
         return;
     }
 
-    /// Transported partials receive neither distinct-key hints nor join deferral marks, so they keep their key set.
+    /// Transported partials receive neither distinct-key hints nor the mark of a join Bloom filter, so they keep their key set.
     const auto * exact_filter = std::get_if<ExactFilter>(&filter);
     if (!exact_filter)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to serialize a runtime filter that gave up its key set");
@@ -1535,21 +1535,21 @@ void RuntimeFilter::merge(const RuntimeFilter & source)
     data.build_state.finishMerge();
 }
 
-void RuntimeFilter::deferBloomFilterToJoin()
+void RuntimeFilter::leaveBloomFilterToJoin()
 {
     std::lock_guard lock(mutex);
     data.build_state.assertCanInsert();
     auto * adaptive = std::get_if<Adaptive>(&data.filter);
     if (!adaptive)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter that defers its bloom filter to the join is not adaptive");
-    adaptive->deferBloomFilterToJoin();
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter that leaves its bloom filter to the join is not adaptive");
+    adaptive->leaveBloomFilterToJoin();
 }
 
-bool RuntimeFilter::isDeferredToJoin() const
+bool RuntimeFilter::waitsForJoinBloomFilter() const
 {
     SharedLockGuard lock(mutex);
     const auto * adaptive = std::get_if<Adaptive>(&data.filter);
-    return data.build_state.isFinished() && adaptive && adaptive->isDeferredToJoin();
+    return data.build_state.isFinished() && adaptive && adaptive->waitsForJoinBloomFilter();
 }
 
 Float64 RuntimeFilter::maxRatioOfSetBitsInBloomFilter() const
@@ -1557,7 +1557,7 @@ Float64 RuntimeFilter::maxRatioOfSetBitsInBloomFilter() const
     SharedLockGuard lock(mutex);
     const auto * adaptive = std::get_if<Adaptive>(&data.filter);
     if (!adaptive)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter that deferred its bloom filter to the join is not adaptive");
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter that left its bloom filter to the join is not adaptive");
     return adaptive->maxRatioOfSetBits();
 }
 
@@ -1657,16 +1657,16 @@ public:
         return it->second;
     }
 
-    void deferBloomFilterToJoin(const String & key) override
+    void leaveBloomFilterToJoin(const String & key) override
     {
         std::lock_guard lock(mutex);
-        keys_deferred_to_join.insert(key);
+        keys_left_to_join.insert(key);
     }
 
-    bool shouldDeferBloomFilterToJoin(const String & key) const override
+    bool isLeftToJoinBloomFilter(const String & key) const override
     {
         SharedLockGuard lock(mutex);
-        return keys_deferred_to_join.contains(key);
+        return keys_left_to_join.contains(key);
     }
 
     void logStats() const override
@@ -1697,7 +1697,7 @@ private:
     /// Readable structural name per rendezvous key, for logging. Kept under the same lock and
     /// preserved across `replace` because the replacement keeps the original registration's name.
     UnorderedMapWithMemoryTracking<String, String> display_names TSA_GUARDED_BY(mutex);
-    UnorderedSetWithMemoryTracking<String> keys_deferred_to_join TSA_GUARDED_BY(mutex);
+    UnorderedSetWithMemoryTracking<String> keys_left_to_join TSA_GUARDED_BY(mutex);
 };
 
 RuntimeFilterLookupPtr createRuntimeFilterLookup()

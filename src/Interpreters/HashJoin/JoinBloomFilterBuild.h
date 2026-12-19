@@ -24,32 +24,32 @@ class HashJoinTable;
 class TableJoin;
 
 /// `key_position` indexes the build-side keys of the `ON` clause.
-struct DeferredRuntimeBloomFilter
+struct JoinBloomFilterCandidate
 {
     SharedRuntimeFilterDescriptor descriptor;
     size_t key_position = 0;
 };
 
 /// Mark eligible filters in the lookup before any build stream reads its first block.
-/// With `decides_from_probed_rows`, defer only the filters that check the join's probe rows.
-VectorWithMemoryTracking<DeferredRuntimeBloomFilter>
-deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows);
+/// With `decides_from_probed_rows`, take over only the filters that check the join's probe rows.
+VectorWithMemoryTracking<JoinBloomFilterCandidate>
+leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows);
 
 /// Shared by all targets of its key column.
-class RuntimeBloomFilterOfKeyColumn
+class JoinBloomFilterOfKeyColumn
 {
 public:
     struct Target
     {
         String filter_key;
-        RuntimeFilterConstPtr deferred_filter;
+        RuntimeFilterConstPtr registered_filter;
         size_t key_position;
     };
 
     /// With a multiple of `PARTITIONS` blocks, the top hash bits give each partition a disjoint range of blocks.
     static constexpr size_t PARTITIONS = 256;
 
-    explicit RuntimeBloomFilterOfKeyColumn(RuntimeFilterLookupPtr lookup_) : lookup(std::move(lookup_)) { }
+    explicit JoinBloomFilterOfKeyColumn(RuntimeFilterLookupPtr lookup_) : lookup(std::move(lookup_)) { }
 
     /// Call after allocation and before `publish`.
     SplitBlockBloomFilter & getFilter() { return *filter; }
@@ -73,19 +73,19 @@ private:
 /// Unless `build_without_cost_check` is set, probe threads use the hit rate to decide whether to build the filter from the
 /// finished hash table. They can fill one round while inserting the other. Each group has exclusive access to its partitions,
 /// so the inserts need no lock.
-class LazyRuntimeBloomFilter
+class HashJoinBloomFilter
 {
-    using Target = RuntimeBloomFilterOfKeyColumn::Target;
+    using Target = JoinBloomFilterOfKeyColumn::Target;
 
 public:
     /// Call after the build. Returns null without a query context, if the streams left no filter to the join, or if `table` is
     /// direct-addressed.
     /// `table` must outlive the object and stay unchanged.
-    static std::unique_ptr<LazyRuntimeBloomFilter>
-    create(const HashJoinTable & table, std::span<const DeferredRuntimeBloomFilter> deferred_filters);
+    static std::unique_ptr<HashJoinBloomFilter>
+    create(const HashJoinTable & table, std::span<const JoinBloomFilterCandidate> candidates);
 
     /// `table` must outlive the object and stay unchanged.
-    LazyRuntimeBloomFilter(
+    HashJoinBloomFilter(
         RuntimeFilterLookupPtr lookup_,
         VectorWithMemoryTracking<Target> targets_,
         const HashJoinTable & table_,
@@ -132,7 +132,7 @@ private:
     using Task = std::variant<ChunkTask, GroupTask>;
 
     struct Build;
-    static constexpr size_t PARTITIONS = RuntimeBloomFilterOfKeyColumn::PARTITIONS;
+    static constexpr size_t PARTITIONS = JoinBloomFilterOfKeyColumn::PARTITIONS;
     /// Target enough hashes per partition to amortize each insert call.
     static constexpr size_t MIN_CHUNK_HASHES = 16 * PARTITIONS;
     /// Budget several slots per probe thread so hashing can overlap insertion.
@@ -152,7 +152,7 @@ private:
     const VectorWithMemoryTracking<Target> targets;
     const HashJoinTable & table;
     const std::optional<UInt64> probe_rows_estimate;
-    RuntimeBloomFilterOfKeyColumn key_column_filter;
+    JoinBloomFilterOfKeyColumn key_column_filter;
     const size_t keys;
     const size_t filter_bytes;
     const double check_cost;
@@ -186,11 +186,11 @@ private:
 
 /// Collect build keys before `GraceHashJoin` partitions the rows. The first `insert` allocates the filter, so building the
 /// pipeline allocates none.
-class GraceRuntimeBloomFilter
+class GraceJoinBloomFilter
 {
 public:
-    GraceRuntimeBloomFilter(
-        RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred_, size_t max_bytes);
+    GraceJoinBloomFilter(
+        RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates_, size_t max_bytes);
 
     /// Build threads may call `insert` concurrently.
     void insert(const Block & block);
@@ -200,11 +200,11 @@ public:
 
 private:
     const RuntimeFilterLookupPtr lookup;
-    const VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred;
-    RuntimeBloomFilterOfKeyColumn key_column_filter;
+    const VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates;
+    JoinBloomFilterOfKeyColumn key_column_filter;
     size_t filter_bytes = 0;
     std::once_flag allocated;
-    std::array<std::mutex, RuntimeBloomFilterOfKeyColumn::PARTITIONS> partition_mutexes;
+    std::array<std::mutex, JoinBloomFilterOfKeyColumn::PARTITIONS> partition_mutexes;
     std::atomic<size_t> next_first_partition = 0;
 };
 

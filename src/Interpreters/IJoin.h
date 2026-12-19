@@ -322,7 +322,7 @@ public:
     virtual void runPostBuildPhase() { }
 
     /// Called after the build pipeline is wired and before its streams start collecting keys.
-    virtual void deferRuntimeBloomFiltersToJoin() { }
+    virtual void takeOverJoinBloomFilters() { }
 
     /// Enables lazy columns indexing optimization on hash join variants
     virtual void setEnableLazyColumnsIndexing(bool /*value*/) { }

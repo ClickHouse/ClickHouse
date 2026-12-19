@@ -49,7 +49,7 @@ private:
 
     UniqueRuntimeFilterPtr built_filter;
     ContextPtr query_context;
-    bool deferral_checked = false;
+    bool left_to_join_checked = false;
 
     void finish();
 };

@@ -50,8 +50,8 @@
 
 #include <Interpreters/HashJoin/HashJoinMethods.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
+#include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
-#include <Interpreters/HashJoin/LazyRuntimeBloomFilter.h>
 #include <Interpreters/HashJoin/LeftBlockState.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
 
@@ -1532,7 +1532,7 @@ public:
 private:
     JoinResultPtr probe(ScatteredBlock block)
     {
-        auto * filter = join.lazy_runtime_bloom_filter.get();
+        auto * filter = join.join_bloom_filter.get();
         left_block_state.bloom_filter_to_sample = filter && filter->isDeciding() ? filter : nullptr;
 
         JoinResultPtr res;
@@ -2527,9 +2527,9 @@ bool HashJoin::hasPostBuildPhase() const
         && table_join->joinRuntimeFilterFromFixedHashTable()
         && !table_join->getSharedRuntimeFilterDescriptors().empty();
 
-    const bool needs_lazy_runtime_bloom_filter = data && data->rows_to_join && !deferred_runtime_bloom_filters.empty();
+    const bool needs_join_bloom_filter = data && data->rows_to_join && !join_bloom_filter_candidates.empty();
 
-    return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish || needs_lazy_runtime_bloom_filter;
+    return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish || needs_join_bloom_filter;
 }
 
 void HashJoin::runPostBuildPhase()
@@ -2537,27 +2537,27 @@ void HashJoin::runPostBuildPhase()
     tryRerangeRightTableData();
     tryConvertToFixedHashMap();
     publishSharedRuntimeFilters();
-    if (!deferred_runtime_bloom_filters.empty() && data && data->rows_to_join)
-        lazy_runtime_bloom_filter = LazyRuntimeBloomFilter::create(*data->tables.front(), takeDeferredRuntimeBloomFilters());
+    if (!join_bloom_filter_candidates.empty() && data && data->rows_to_join)
+        join_bloom_filter = HashJoinBloomFilter::create(*data->tables.front(), takeJoinBloomFilterCandidates());
 }
 
-void HashJoin::deferRuntimeBloomFiltersToJoin()
+void HashJoin::takeOverJoinBloomFilters()
 {
     /// These tables retain only hashes. The filter needs the original key values.
     const Type key_type = keyType();
     if (key_type == Type::hashed || key_type == Type::two_level_hashed)
         return;
-    deferred_runtime_bloom_filters = deferRuntimeBloomFilters(*table_join, right_table_keys, /*decides_from_probed_rows=*/true);
+    join_bloom_filter_candidates = leaveBloomFiltersToJoin(*table_join, right_table_keys, /*decides_from_probed_rows=*/true);
 }
 
-VectorWithMemoryTracking<DeferredRuntimeBloomFilter> HashJoin::takeDeferredRuntimeBloomFilters()
+VectorWithMemoryTracking<JoinBloomFilterCandidate> HashJoin::takeJoinBloomFilterCandidates()
 {
-    return std::exchange(deferred_runtime_bloom_filters, {});
+    return std::exchange(join_bloom_filter_candidates, {});
 }
 
 namespace JoinProbe
 {
-void reportRuntimeBloomFilterProbe(LazyRuntimeBloomFilter & filter, size_t rows, size_t found_keys)
+void reportRuntimeBloomFilterProbe(HashJoinBloomFilter & filter, size_t rows, size_t found_keys)
 {
     filter.onProbedRows(rows, found_keys);
 }

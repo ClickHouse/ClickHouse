@@ -25,12 +25,12 @@ rows fit	2001	9481447120175828064
 max ratio	2001	9481447120175828064
 -- the filter in EXPLAIN ANALYZE
 1
--- profile events: queries, deferred, built, never built
-lazy_bloom	10	10	10	0
-lazy_bloom_all_match	1	1	0	1
-lazy_bloom_dense_fixed_0	2	2	0	2
-lazy_bloom_dense_fixed_1	1	1	0	0
-lazy_bloom_max_ratio	1	0	0	0
-lazy_bloom_nullable	1	0	0	0
-lazy_bloom_rows_fit	1	0	0	0
-lazy_bloom_stats_fit	1	0	0	0
+-- profile events: queries, left to the join, built, never built
+join_bloom	10	10	10	0
+join_bloom_all_match	1	1	0	1
+join_bloom_dense_fixed_0	2	2	0	2
+join_bloom_dense_fixed_1	1	1	0	0
+join_bloom_max_ratio	1	0	0	0
+join_bloom_nullable	1	0	0	0
+join_bloom_rows_fit	1	0	0	0
+join_bloom_stats_fit	1	0	0	0

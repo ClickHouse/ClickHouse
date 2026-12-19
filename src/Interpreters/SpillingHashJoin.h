@@ -148,7 +148,7 @@ public:
     void runPostBuildPhase() override;
 
     /// An order-preserving join can spill to `MergeJoin`, so the build streams keep their filters.
-    void deferRuntimeBloomFiltersToJoin() override;
+    void takeOverJoinBloomFilters() override;
 
     void setEnableLazyColumnsIndexing(bool value) override;
 

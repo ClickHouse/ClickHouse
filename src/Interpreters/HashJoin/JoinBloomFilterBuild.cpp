@@ -1,4 +1,4 @@
-#include <Interpreters/HashJoin/LazyRuntimeBloomFilter.h>
+#include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 
 #include <Core/Block.h>
 #include <Core/Settings.h>
@@ -67,10 +67,11 @@ double unmatchedProbeCost(size_t key_bytes, size_t table_bytes)
     return (0.6 + std::ceil(static_cast<double>(key_bytes) / 8)) * readCost(table_bytes);
 }
 
-constexpr size_t FILTER_BYTES_GRANULARITY = RuntimeBloomFilterOfKeyColumn::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
+/// Filter sizes are multiples of 8 KiB, one 32-byte block per partition, so that each partition gets whole blocks.
+constexpr size_t FILTER_BYTES_GRANULARITY = JoinBloomFilterOfKeyColumn::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
 
-static_assert(std::has_single_bit(RuntimeBloomFilterOfKeyColumn::PARTITIONS));
-constexpr int PARTITION_SHIFT = 64 - std::countr_zero(RuntimeBloomFilterOfKeyColumn::PARTITIONS);
+static_assert(std::has_single_bit(JoinBloomFilterOfKeyColumn::PARTITIONS));
+constexpr int PARTITION_SHIFT = 64 - std::countr_zero(JoinBloomFilterOfKeyColumn::PARTITIONS);
 
 size_t partitionOfHash(UInt64 hash)
 {
@@ -81,7 +82,7 @@ size_t partitionOfHash(UInt64 hash)
 /// Count locally to avoid false sharing with threads filling neighboring slots.
 void partitionHashes(std::span<const UInt64> hashes, UInt64 * grouped, size_t * starts)
 {
-    constexpr size_t partitions = RuntimeBloomFilterOfKeyColumn::PARTITIONS;
+    constexpr size_t partitions = JoinBloomFilterOfKeyColumn::PARTITIONS;
     std::array<size_t, partitions + 1> local_starts{};
     for (UInt64 hash : hashes)
         ++local_starts[partitionOfHash(hash) + 1];
@@ -99,7 +100,7 @@ void partitionHashes(std::span<const UInt64> hashes, UInt64 * grouped, size_t * 
 /// Each round gets a hash budget of at least half of L2 before rounding down to whole slots.
 size_t roundHashBudget(size_t keys, size_t chunk_hashes, size_t threads)
 {
-    const size_t total_bytes = threads * 2 * sizeof(UInt64) * keys / RuntimeBloomFilterOfKeyColumn::PARTITIONS;
+    const size_t total_bytes = threads * 2 * sizeof(UInt64) * keys / JoinBloomFilterOfKeyColumn::PARTITIONS;
     const size_t scratch_bytes = threads * chunk_hashes * sizeof(UInt64);
     const size_t buffer_bytes = total_bytes > scratch_bytes ? (total_bytes - scratch_bytes) / 2 : 0;
     return std::max(buffer_bytes, getL2CacheSize() / 2) / sizeof(UInt64);
@@ -121,12 +122,12 @@ size_t filterBytesForKeys(size_t keys, Float64 max_ratio_of_set_bits)
 
 /// Choose the lowest estimated pass ratio when every candidate has one.
 /// Use the earliest `ON` key to break ties or when any estimate is missing.
-size_t keyPositionToBuild(std::span<const DeferredRuntimeBloomFilter> deferred)
+size_t keyPositionToBuild(std::span<const JoinBloomFilterCandidate> candidates)
 {
     const bool all_estimated
-        = std::ranges::all_of(deferred, [](const auto & filter) { return filter.descriptor.estimated_pass_ratio.has_value(); });
+        = std::ranges::all_of(candidates, [](const auto & filter) { return filter.descriptor.estimated_pass_ratio.has_value(); });
     return std::ranges::min_element(
-               deferred,
+               candidates,
                {},
                [all_estimated](const auto & filter)
                { return std::pair(all_estimated ? *filter.descriptor.estimated_pass_ratio : 0.0, filter.key_position); })
@@ -134,27 +135,29 @@ size_t keyPositionToBuild(std::span<const DeferredRuntimeBloomFilter> deferred)
 }
 
 /// `grace_hash` must choose a column before it knows which exact sets will overflow.
-VectorWithMemoryTracking<DeferredRuntimeBloomFilter> keepKeyColumnToBuild(VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred)
+VectorWithMemoryTracking<JoinBloomFilterCandidate> keepKeyColumnToBuild(VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates)
 {
     std::erase_if(
-        deferred, [key_position = keyPositionToBuild(deferred)](const auto & filter) { return filter.key_position != key_position; });
-    return deferred;
+        candidates, [key_position = keyPositionToBuild(candidates)](const auto & filter) { return filter.key_position != key_position; });
+    return candidates;
 }
 
-/// After the build, return the targets still deferred to the join, for the one key column it builds.
-VectorWithMemoryTracking<RuntimeBloomFilterOfKeyColumn::Target>
-findDeferredFilterTargets(const IRuntimeFilterLookup & lookup, std::span<const DeferredRuntimeBloomFilter> deferred)
+/// After the build, return the targets still left to the join, for the one key column it builds.
+VectorWithMemoryTracking<JoinBloomFilterOfKeyColumn::Target>
+findTargetsLeftToJoin(const IRuntimeFilterLookup & lookup, std::span<const JoinBloomFilterCandidate> candidates)
 {
-    VectorWithMemoryTracking<DeferredRuntimeBloomFilter> still_deferred;
-    VectorWithMemoryTracking<RuntimeBloomFilterOfKeyColumn::Target> targets;
-    for (const auto & filter : deferred)
+    VectorWithMemoryTracking<JoinBloomFilterCandidate> left_to_join;
+    VectorWithMemoryTracking<JoinBloomFilterOfKeyColumn::Target> targets;
+    for (const auto & filter : candidates)
     {
         auto existing = lookup.find(filter.descriptor.filter_key);
-        if (existing && existing->isDeferredToJoin())
+        if (existing && existing->waitsForJoinBloomFilter())
         {
-            still_deferred.push_back(filter);
+            left_to_join.push_back(filter);
             targets.push_back(
-                {.filter_key = filter.descriptor.filter_key, .deferred_filter = std::move(existing), .key_position = filter.key_position});
+                {.filter_key = filter.descriptor.filter_key,
+                 .registered_filter = std::move(existing),
+                 .key_position = filter.key_position});
         }
     }
     if (targets.empty())
@@ -162,16 +165,16 @@ findDeferredFilterTargets(const IRuntimeFilterLookup & lookup, std::span<const D
 
     /// A key column whose exact set did not overflow needs no Bloom filter, so the choice ignores it.
     std::erase_if(
-        targets, [key_position = keyPositionToBuild(still_deferred)](const auto & target) { return target.key_position != key_position; });
+        targets, [key_position = keyPositionToBuild(left_to_join)](const auto & target) { return target.key_position != key_position; });
     return targets;
 }
 
 /// A shared filter must satisfy the strictest fill limit among its targets.
-Float64 maxRatioOfSetBits(std::span<const RuntimeBloomFilterOfKeyColumn::Target> targets)
+Float64 maxRatioOfSetBits(std::span<const JoinBloomFilterOfKeyColumn::Target> targets)
 {
     Float64 limit = 1;
     for (const auto & target : targets)
-        limit = std::min(limit, target.deferred_filter->maxRatioOfSetBitsInBloomFilter());
+        limit = std::min(limit, target.registered_filter->maxRatioOfSetBitsInBloomFilter());
     return limit;
 }
 
@@ -191,26 +194,26 @@ bool isDirectAddressed(HashJoin::Type type)
 
 }
 
-VectorWithMemoryTracking<DeferredRuntimeBloomFilter>
-deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows)
+VectorWithMemoryTracking<JoinBloomFilterCandidate>
+leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows)
 {
-    VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred;
+    VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates;
     if (table_join.getSharedRuntimeFilterDescriptors().empty() || !table_join.oneDisjunct()
         || table_join.strictness() == JoinStrictness::Asof)
-        return deferred;
+        return candidates;
 
     auto query_context = CurrentThread::get().tryGetQueryContext();
     if (!query_context)
-        return deferred;
+        return candidates;
     auto lookup = query_context->getRuntimeFilterLookup();
     if (!lookup)
-        return deferred;
+        return candidates;
 
     const auto & key_names = table_join.getOnlyClause().key_names_right;
 
     for (const auto & descriptor : table_join.getSharedRuntimeFilterDescriptors())
     {
-        if (!descriptor.stream_bloom_filter_bytes_if_deferred || (decides_from_probed_rows && !descriptor.checks_probed_rows))
+        if (!descriptor.stream_bloom_filter_bytes_if_left_to_join || (decides_from_probed_rows && !descriptor.checks_probed_rows))
             continue;
         const auto key_name = std::ranges::find(key_names, descriptor.build_key_name);
         if (key_name == key_names.end())
@@ -223,40 +226,40 @@ deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys,
             || DenseBitsetRuntimeFilter::isDataTypeSupported(descriptor.filter_type))
             continue; /// A dense bitset takes the place of the Bloom filter for these types.
 
-        lookup->deferBloomFilterToJoin(descriptor.filter_key);
-        deferred.push_back({.descriptor = descriptor, .key_position = static_cast<size_t>(key_name - key_names.begin())});
+        lookup->leaveBloomFilterToJoin(descriptor.filter_key);
+        candidates.push_back({.descriptor = descriptor, .key_position = static_cast<size_t>(key_name - key_names.begin())});
     }
-    return deferred;
+    return candidates;
 }
 
-void RuntimeBloomFilterOfKeyColumn::publish(std::span<const Target> targets, JoinBloomFilter::KeyHashing key_hashing)
+void JoinBloomFilterOfKeyColumn::publish(std::span<const Target> targets, JoinBloomFilter::KeyHashing key_hashing)
 {
     const auto bloom_filter = std::make_shared<const SplitBlockBloomFilter>(std::move(*filter));
     for (const Target & target : targets)
     {
         auto runtime_filter = std::make_unique<RuntimeFilter>(
             /*filters_to_merge_=*/0,
-            target.deferred_filter->getConfig(),
+            target.registered_filter->getConfig(),
             RuntimeFilter::JoinBloom(
-                target.deferred_filter->getFilterColumnTargetType(),
+                target.registered_filter->getFilterColumnTargetType(),
                 key_hashing,
                 bloom_filter,
-                target.deferred_filter->getRecordedKeyRanges()));
+                target.registered_filter->getRecordedKeyRanges()));
         lookup->replace(target.filter_key, std::move(runtime_filter));
     }
     filter.reset();
     ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFiltersBuilt, targets.size());
 }
 
-std::unique_ptr<LazyRuntimeBloomFilter>
-LazyRuntimeBloomFilter::create(const HashJoinTable & table, std::span<const DeferredRuntimeBloomFilter> deferred_filters)
+std::unique_ptr<HashJoinBloomFilter>
+HashJoinBloomFilter::create(const HashJoinTable & table, std::span<const JoinBloomFilterCandidate> candidates)
 {
     auto query_context = CurrentThread::get().tryGetQueryContext();
     if (!query_context)
         return {};
     auto lookup = query_context->getRuntimeFilterLookup();
 
-    auto targets = findDeferredFilterTargets(*lookup, deferred_filters);
+    auto targets = findTargetsLeftToJoin(*lookup, candidates);
     if (targets.empty())
         return {};
 
@@ -267,16 +270,16 @@ LazyRuntimeBloomFilter::create(const HashJoinTable & table, std::span<const Defe
         return {};
     }
 
-    return std::make_unique<LazyRuntimeBloomFilter>(
+    return std::make_unique<HashJoinBloomFilter>(
         std::move(lookup),
         std::move(targets),
         table,
-        deferred_filters.front().descriptor.probe_rows_estimate,
+        candidates.front().descriptor.probe_rows_estimate,
         query_context->getSettingsRef()[Setting::max_threads],
-        deferred_filters.front().descriptor.build_without_cost_check);
+        candidates.front().descriptor.build_without_cost_check);
 }
 
-LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
+HashJoinBloomFilter::HashJoinBloomFilter(
     RuntimeFilterLookupPtr lookup_,
     VectorWithMemoryTracking<Target> targets_,
     const HashJoinTable & table_,
@@ -304,7 +307,7 @@ LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
 {
 }
 
-void LazyRuntimeBloomFilter::onProbedRows(size_t rows, size_t found_keys)
+void HashJoinBloomFilter::onProbedRows(size_t rows, size_t found_keys)
 {
     if (!isDeciding())
         return;
@@ -321,7 +324,7 @@ void LazyRuntimeBloomFilter::onProbedRows(size_t rows, size_t found_keys)
         decide(rows_so_far, found_so_far);
 }
 
-struct LazyRuntimeBloomFilter::Build
+struct HashJoinBloomFilter::Build
 {
     struct Progress
     {
@@ -340,7 +343,7 @@ struct LazyRuntimeBloomFilter::Build
         PODArray<size_t> partition_starts;
     };
 
-    explicit Build(const LazyRuntimeBloomFilter & owner)
+    explicit Build(const HashJoinBloomFilter & owner)
         /// Leave room for uneven occupancy when a range ends inside a bucket.
         : ranges_to_walk(owner.table.getCellRanges(
               owner.keys <= owner.chunk_hashes ? owner.chunk_hashes : owner.chunk_hashes - owner.chunk_hashes / 8))
@@ -369,7 +372,7 @@ struct LazyRuntimeBloomFilter::Build
     VectorWithMemoryTracking<PODArray<UInt64>> free_scratch;
 };
 
-void LazyRuntimeBloomFilter::onProbedBlock()
+void HashJoinBloomFilter::onProbedBlock()
 {
     if (state.load(std::memory_order_acquire) != State::Building)
         return;
@@ -424,7 +427,7 @@ void LazyRuntimeBloomFilter::onProbedBlock()
     ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
 }
 
-void LazyRuntimeBloomFilter::decide(size_t rows_so_far, size_t found_so_far)
+void HashJoinBloomFilter::decide(size_t rows_so_far, size_t found_so_far)
 {
     /// The rows of this batch are already counted, so a later decision sees them.
     if (!decision_mutex.try_lock())
@@ -452,7 +455,7 @@ void LazyRuntimeBloomFilter::decide(size_t rows_so_far, size_t found_so_far)
     /// Price reading a key and inserting it into the filter as one unmatched probe.
     const bool build = filter_bytes && (build_without_cost_check || saved_cost >= static_cast<double>(keys) * unmatched_probe_cost);
     LOG_TRACE(
-        getLogger("LazyRuntimeBloomFilter"),
+        getLogger("HashJoinBloomFilter"),
         "{} a Bloom filter of {} bytes for {} keys: {:.3f} of {} probed rows matched, {} rows left",
         build ? "Building" : "Not building",
         filter_bytes,
@@ -471,7 +474,7 @@ void LazyRuntimeBloomFilter::decide(size_t rows_so_far, size_t found_so_far)
     startBuild();
 }
 
-void LazyRuntimeBloomFilter::startBuild()
+void HashJoinBloomFilter::startBuild()
 {
     Stopwatch watch;
     try
@@ -491,7 +494,7 @@ void LazyRuntimeBloomFilter::startBuild()
     ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
 }
 
-std::optional<LazyRuntimeBloomFilter::Task> LazyRuntimeBloomFilter::claimTask()
+std::optional<HashJoinBloomFilter::Task> HashJoinBloomFilter::claimTask()
 {
     auto & build = *build_state;
     auto & oldest = build.rounds[build.insert_round];
@@ -546,7 +549,7 @@ std::optional<LazyRuntimeBloomFilter::Task> LazyRuntimeBloomFilter::claimTask()
         .scratch = std::move(scratch)};
 }
 
-void LazyRuntimeBloomFilter::runTask(Task & task)
+void HashJoinBloomFilter::runTask(Task & task)
 {
     if (auto * chunk = std::get_if<ChunkTask>(&task))
     {
@@ -578,7 +581,7 @@ void LazyRuntimeBloomFilter::runTask(Task & task)
     }
 }
 
-bool LazyRuntimeBloomFilter::finishTask(const Task & task)
+bool HashJoinBloomFilter::finishTask(const Task & task)
 {
     auto & build = *build_state;
     if (const auto * chunk = std::get_if<ChunkTask>(&task))
@@ -601,42 +604,42 @@ bool LazyRuntimeBloomFilter::finishTask(const Task & task)
     return build.rounds[build.insert_round].progress.chunks == 0 && build.ranges_to_walk.empty();
 }
 
-void LazyRuntimeBloomFilter::stopBuild()
+void HashJoinBloomFilter::stopBuild()
 {
     state.store(State::Done, std::memory_order_release);
     build_state.reset();
 }
 
-void LazyRuntimeBloomFilter::publish()
+void HashJoinBloomFilter::publish()
 {
     const auto key_hashing = HashJoinTable::isPackedStringType(table.type()) ? JoinBloomFilter::KeyHashing::PackedString
                                                                              : JoinBloomFilter::KeyHashing::Bytes;
     key_column_filter.publish(targets, key_hashing);
 }
 
-GraceRuntimeBloomFilter::GraceRuntimeBloomFilter(
-    RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred_, size_t max_bytes)
+GraceJoinBloomFilter::GraceJoinBloomFilter(
+    RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates_, size_t max_bytes)
     : lookup(std::move(lookup_))
-    , deferred(keepKeyColumnToBuild(std::move(deferred_)))
+    , candidates(keepKeyColumnToBuild(std::move(candidates_)))
     , key_column_filter(lookup)
 {
     /// Size for half fill until the build streams supply their limits.
-    const size_t bytes_for_estimated_rows = filterBytesForKeys(deferred.front().descriptor.build_rows_estimate.value_or(0), 1);
+    const size_t bytes_for_estimated_rows = filterBytesForKeys(candidates.front().descriptor.build_rows_estimate.value_or(0), 1);
     const size_t aligned_max_bytes = max_bytes / FILTER_BYTES_GRANULARITY * FILTER_BYTES_GRANULARITY;
     size_t bytes = std::min(bytes_for_estimated_rows, aligned_max_bytes);
-    for (const auto & filter : deferred)
-        bytes = std::max<size_t>(bytes, filter.descriptor.stream_bloom_filter_bytes_if_deferred);
+    for (const auto & filter : candidates)
+        bytes = std::max<size_t>(bytes, filter.descriptor.stream_bloom_filter_bytes_if_left_to_join);
     filter_bytes = roundUpToFilterGranularity(bytes);
 }
 
-void GraceRuntimeBloomFilter::insert(const Block & block)
+void GraceJoinBloomFilter::insert(const Block & block)
 {
     Stopwatch watch;
-    const auto hashes = JoinBloomFilter::hashKeys(*block.getByName(deferred.front().descriptor.build_key_name).column);
+    const auto hashes = JoinBloomFilter::hashKeys(*block.getByName(candidates.front().descriptor.build_key_name).column);
     PaddedPODArray<UInt64> grouped;
     std::call_once(allocated, [&] { key_column_filter.allocate(filter_bytes); });
 
-    constexpr size_t partitions = RuntimeBloomFilterOfKeyColumn::PARTITIONS;
+    constexpr size_t partitions = JoinBloomFilterOfKeyColumn::PARTITIONS;
     /// Start each insert at a different partition to reduce lock contention.
     const size_t first_partition = next_first_partition.fetch_add(1, std::memory_order_relaxed);
     std::array<size_t, partitions + 1> starts{};
@@ -656,10 +659,10 @@ void GraceRuntimeBloomFilter::insert(const Block & block)
     ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
 }
 
-void GraceRuntimeBloomFilter::publish()
+void GraceJoinBloomFilter::publish()
 {
     Stopwatch watch;
-    const auto targets = findDeferredFilterTargets(*lookup, deferred);
+    const auto targets = findTargetsLeftToJoin(*lookup, candidates);
     if (targets.empty())
         return;
 
@@ -690,9 +693,9 @@ void GraceRuntimeBloomFilter::publish()
     }
 
     LOG_TRACE(
-        getLogger("GraceRuntimeBloomFilter"),
+        getLogger("GraceJoinBloomFilter"),
         "Bloom filter of key column {}: about {} keys, {} bytes",
-        deferred.front().descriptor.build_key_name,
+        candidates.front().descriptor.build_key_name,
         keys,
         bloom_filter.getFilterSizeBytes());
 

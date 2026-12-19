@@ -4,7 +4,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
-#include <Interpreters/HashJoin/LazyRuntimeBloomFilter.h>
+#include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -429,8 +429,8 @@ bool GraceHashJoin::addBlockToJoin(const Block & block, size_t /*num_rows*/, Joi
         return false;
 
     Block materialized = materializeBlock(block);
-    if (runtime_bloom_filter)
-        runtime_bloom_filter->insert(materialized);
+    if (join_bloom_filter)
+        join_bloom_filter->insert(materialized);
     addBlockToJoinImpl(std::move(materialized), context);
 
     /// In legacy mode these limits make us spill instead (see `hasMemoryOverflow`), so don't fail on them.
@@ -1334,7 +1334,7 @@ GraceHashJoin::Buckets GraceHashJoin::getCurrentBuckets() const
 void GraceHashJoin::onBuildPhaseFinish()
 {
     // It cannot be called concurrently with other IJoin methods
-    if (auto filter = std::exchange(runtime_bloom_filter, nullptr))
+    if (auto filter = std::exchange(join_bloom_filter, nullptr))
         filter->publish();
 
     if (!hash_join)
@@ -1343,14 +1343,14 @@ void GraceHashJoin::onBuildPhaseFinish()
     hash_join->onBuildPhaseFinish();
 }
 
-void GraceHashJoin::deferRuntimeBloomFiltersToJoin()
+void GraceHashJoin::takeOverJoinBloomFilters()
 {
-    prepareDeferredRuntimeBloomFilter(deferRuntimeBloomFilters(*table_join, *right_sample_block, /*decides_from_probed_rows=*/false));
+    prepareJoinBloomFilter(leaveBloomFiltersToJoin(*table_join, *right_sample_block, /*decides_from_probed_rows=*/false));
 }
 
-void GraceHashJoin::prepareDeferredRuntimeBloomFilter(VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred)
+void GraceHashJoin::prepareJoinBloomFilter(VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates)
 {
-    if (deferred.empty())
+    if (candidates.empty())
         return;
     auto query_context = CurrentThread::get().tryGetQueryContext();
     if (!query_context)
@@ -1358,7 +1358,7 @@ void GraceHashJoin::prepareDeferredRuntimeBloomFilter(VectorWithMemoryTracking<D
     /// A standalone `grace_hash` join in legacy mode has no threshold. Its cap is `max_bytes_in_join`, and zero does not
     /// mean unlimited here: the filter starts at the stream filter's size.
     const size_t max_filter_bytes = external_join_threshold ? external_join_threshold / 2 : table_join->sizeLimits().max_bytes;
-    runtime_bloom_filter
-        = std::make_unique<GraceRuntimeBloomFilter>(query_context->getRuntimeFilterLookup(), std::move(deferred), max_filter_bytes);
+    join_bloom_filter
+        = std::make_unique<GraceJoinBloomFilter>(query_context->getRuntimeFilterLookup(), std::move(candidates), max_filter_bytes);
 }
 }

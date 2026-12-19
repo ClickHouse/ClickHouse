@@ -76,7 +76,7 @@ enum class RuntimeFilterDisabledReason : UInt8
     BloomFilterPredictedSaturated,
     BloomFilterSaturated,
     /// The exact set overflowed and the build streams left Bloom filter construction to the join.
-    DeferredToJoin,
+    LeftToJoinBloomFilter,
 };
 
 [[nodiscard]] std::string_view toString(RuntimeFilterKind kind);
@@ -322,7 +322,7 @@ private:
 };
 
 /// On exact-set overflow, eligible 8-bit and 16-bit integers use a dense bitset.
-/// Other keys use a Bloom filter unless the stream defers it to the join or statistics predict saturation.
+/// Other keys use a Bloom filter unless the stream leaves it to the join or statistics predict saturation.
 class AdaptiveSetRuntimeFilter
 {
 public:
@@ -359,8 +359,8 @@ public:
     /// Empty if tracking is off or the range is not known.
     [[nodiscard]] std::optional<Range> getKeyRange() const { return key_range.getRange(); }
 
-    void deferBloomFilterToJoin() { defer_bloom_filter = true; }
-    [[nodiscard]] bool isDeferredToJoin() const;
+    void leaveBloomFilterToJoin() { leave_bloom_filter_to_join = true; }
+    [[nodiscard]] bool waitsForJoinBloomFilter() const;
     /// Fill limit adjusted for the number of bits set per key.
     [[nodiscard]] Float64 maxRatioOfSetBits() const;
 
@@ -420,7 +420,7 @@ private:
     bool state_serialized = false;
     bool dense_bitset_allowed = true;
     bool split_block_bloom_allowed = true;
-    bool defer_bloom_filter = false;
+    bool leave_bloom_filter_to_join = false;
 };
 
 /// Runtime filter that delegates probe to a function captured at publication time.
@@ -565,11 +565,11 @@ public:
     void merge(const RuntimeFilter & source);
 
     /// Requires an adaptive filter. Call before the first insert.
-    void deferBloomFilterToJoin();
+    void leaveBloomFilterToJoin();
     /// True once every expected merge has finished and the merged filter left its Bloom filter to the join. False while
-    /// merges are pending, even if one stream has already deferred its filter.
-    bool isDeferredToJoin() const;
-    /// Requires a deferred adaptive filter.
+    /// merges are pending, even if one stream has already left its filter to the join.
+    bool waitsForJoinBloomFilter() const;
+    /// Requires an adaptive filter left to the join.
     Float64 maxRatioOfSetBitsInBloomFilter() const;
 
     /// Opt in to collecting build-side metadata for storage index analysis.
@@ -617,8 +617,8 @@ struct IRuntimeFilterLookup : boost::noncopyable
     [[nodiscard]] virtual RuntimeFilterConstPtr find(const String & name) const = 0;
 
     /// Mark the key while building the pipeline, before any stream starts inserting.
-    virtual void deferBloomFilterToJoin(const String & key) = 0;
-    [[nodiscard]] virtual bool shouldDeferBloomFilterToJoin(const String & key) const = 0;
+    virtual void leaveBloomFilterToJoin(const String & key) = 0;
+    [[nodiscard]] virtual bool isLeftToJoinBloomFilter(const String & key) const = 0;
 
     /// Log various RuntimeFilter usage statistics such as number of filtered rows
     virtual void logStats() const { }

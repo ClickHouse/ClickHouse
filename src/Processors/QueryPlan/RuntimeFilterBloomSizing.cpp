@@ -25,6 +25,8 @@ constexpr UInt64 MAX_STATS_SIZED_BLOOM_FILTER_BYTES = 4 * 1024 * 1024;
 /// block filter.
 constexpr Float64 RUNTIME_BLOOM_FILTER_TARGET_FILL_RATE = 0.5;
 /// Without a bound, a limit close to 0 would make the filter of a join arbitrarily large.
+/// With three hash functions, a `join_runtime_bloom_filter_max_ratio_of_set_bits` below about 0.157 lowers the target fill below
+/// half, and one below about 0.083 needs more bits per key than this bound.
 constexpr UInt64 MAX_BITS_PER_KEY_IN_JOIN_BLOOM_FILTER = 16;
 
 double idealBloomFilterBytes(UInt64 distinct_keys, UInt64 bits_set_per_key, Float64 max_ratio_of_set_bits)

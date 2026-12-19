@@ -30,7 +30,7 @@ constexpr UInt32x8 SALTS = {0x47b6137bU, 0x44974d91U, 0x8824ad5bU, 0xa2b7289dU, 
 constexpr size_t PREFETCH_DISTANCE = 32;
 
 /// Scales the hash to the block count without a division. The product is 128-bit so that it cannot wrap:
-/// `RuntimeBloomFilterOfKeyColumn` relies on the index rising with the hash to give each partition its own blocks.
+/// `JoinBloomFilterOfKeyColumn` relies on the index rising with the hash to give each partition its own blocks.
 ALWAYS_INLINE size_t blockIndex(UInt64 hash, size_t num_blocks)
 {
     return static_cast<size_t>((static_cast<unsigned __int128>(hash) * num_blocks) >> 64);

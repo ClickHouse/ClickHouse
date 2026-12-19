@@ -21,8 +21,8 @@ struct SharedRuntimeFilterDescriptor
     DataTypePtr common_type;
     /// The filter keeps its original type when the planner casts the join keys and updates `common_type`.
     DataTypePtr filter_type;
-    /// Zero keeps the stream filter. A deferred `grace_hash` filter uses this as its minimum initial allocation.
-    UInt64 stream_bloom_filter_bytes_if_deferred = 0;
+    /// Zero keeps the stream filter. The join Bloom filter of `grace_hash` uses this as its minimum initial allocation.
+    UInt64 stream_bloom_filter_bytes_if_left_to_join = 0;
     std::optional<UInt64> probe_rows_estimate;
     std::optional<UInt64> build_rows_estimate;
     /// Estimated share of probe rows whose key value occurs on the build side.
@@ -153,7 +153,7 @@ struct JoinSettings
     bool enable_robin_hood_hash_under_memory_pressure;
     bool join_runtime_filter_from_fixed_hash_table;
     /// Deserialized join steps keep Bloom filter construction in the build streams.
-    JoinRuntimeBloomFilterLazyBuild join_runtime_bloom_filter_lazy_build = JoinRuntimeBloomFilterLazyBuild::OFF;
+    JoinRuntimeBloomFilterBuiltByJoin join_runtime_bloom_filter_built_by_join = JoinRuntimeBloomFilterBuiltByJoin::OFF;
     /// A deserialized plan without these names compares `String` keys exactly.
     bool enable_packed_string_keys_in_hash_join;
     UInt64 min_rows_for_packed_string_keys_in_hash_join;
