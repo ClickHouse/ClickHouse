@@ -7,6 +7,8 @@
 
 #include <base/types.h>
 
+#include <unordered_set>
+
 
 namespace DB
 {
@@ -83,6 +85,11 @@ public:
     void removeEntriesForPart(const String & part_id)
     {
         Base::remove([&part_id](const Key & key, const MappedPtr &) { return key.part_id == part_id; });
+    }
+
+    void removeEntriesForParts(const std::unordered_set<String> & part_ids)
+    {
+        Base::remove([&part_ids](const Key & key, const MappedPtr &) { return part_ids.contains(key.part_id); });
     }
 };
 

@@ -519,6 +519,9 @@ namespace DB
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_merge_pause_before_commit) \
+    PAUSEABLE_ONCE(unique_key_read_bitmap_pause_before_resolving_part) \
+    PAUSEABLE_ONCE(unique_key_read_bitmap_pause_before_pinning_versions) \
+    PAUSEABLE_ONCE(unique_key_read_bitmap_pause_before_reading_versions) \
     ONCE(attach_to_group_failure) \
     ONCE(thread_group_switcher_post_attach_failure) \
     REGULAR(tx_log_abort_cleanup_multi) \

@@ -62,6 +62,10 @@ public:
     /// {Active, Outdated}.
     void dropPart(const IMergeTreeDataPart & part);
 
+    /// Forget the index entry of every part outside {Active, Outdated}, and the cached bitmaps of `parts`, which a drop
+    /// took out of the part set under `lock`.
+    void dropAllParts(const std::vector<DataPartPtr> & parts, const DataPartsAnyLock & lock);
+
     /// Record that `holder` holds a staged bitmap for each of `targets`, so reads of those find it
     void registerStagedBitmaps(const MergeTreePartInfo & holder, const std::vector<MergeTreePartInfo> & targets);
 
@@ -183,6 +187,10 @@ private:
     PartEntryPtr getOrCreateEntry(const MergeTreePartInfo & part) const;
     PartEntryPtr findEntry(const MergeTreePartInfo & part) const;
 
+    /// Whether `entry` is still the one indexed for `part`. The removals a reader can overtake (a drop, a force-detach)
+    /// erase it under the exclusive parts lock that takes the part out of the set.
+    bool isIndexed(const MergeTreePartInfo & part, const PartEntry & entry) const;
+
     /// The part in {Active, Outdated}, or null. The returned pointer IS the pin on its directory.
     DataPartPtr findPart(const MergeTreePartInfo & info) const;
 
@@ -234,7 +242,7 @@ private:
     std::vector<Version> pinVersions(const MergeTreePartInfo & part, PartEntry & entry, const std::vector<CSN> & csns) const;
 
     /// Read one version's bytes, from whichever of the two names its writer filed it under.
-    DeleteBitmapPtr readVersion(const IMergeTreeDataPart & part, const Version & version) const;
+    DeleteBitmapPtr readVersion(const IMergeTreeDataPart & part, const PartEntry & entry, const Version & version) const;
 
     LoggerPtr log;
     /// Co-owned with `Context`, so it cannot dangle; null when bitmap caching is off.
