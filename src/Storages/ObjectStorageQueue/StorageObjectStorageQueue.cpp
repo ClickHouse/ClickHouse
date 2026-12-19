@@ -986,6 +986,11 @@ size_t StorageObjectStorageQueue::getDependencies() const
     return DatabaseCatalog::instance().getReadyDependentViews(getStorageID(), getContext()).size();
 }
 
+bool StorageObjectStorageQueue::isStreamingDisabled() const
+{
+    return getContext()->getS3QueueDisableStreaming();
+}
+
 void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streaming_tasks_index)
 {
     if (shutdown_called)
@@ -1034,7 +1039,7 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
 
         reschedule_processing_interval_ms = paused_reschedule_period;
     }
-    else if (getContext()->getS3QueueDisableStreaming())
+    else if (isStreamingDisabled())
     {
         static constexpr auto disabled_streaming_reschedule_period = 5000;
 
@@ -2482,7 +2487,7 @@ void StorageObjectStorageQueue::waitForPathToBeProcessed(
                 "materialized views and will not consume any files",
                 getStorageID().getNameForLogs());
 
-        if (getContext()->getS3QueueDisableStreaming())
+        if (isStreamingDisabled())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot wait for path to be processed: streaming is disabled for {}",
                 getStorageID().getNameForLogs());
