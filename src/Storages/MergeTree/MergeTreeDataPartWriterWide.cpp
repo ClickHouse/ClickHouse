@@ -675,6 +675,9 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSeri
     auto serialize_settings = getSerializationSettings();
     serialize_settings.getter = createStreamGetter(stream_names, offset_substreams);
     serialize_settings.min_compress_block_size = *stream_names.min_compress_block_size;
+    if (auto it = settings.low_cardinality_raised_max_dictionary_size_by_column.find(name_and_type.name);
+        it != settings.low_cardinality_raised_max_dictionary_size_by_column.end())
+        serialize_settings.low_cardinality_raised_max_dictionary_size = it->second;
     serialize_settings.stream_mark_getter = [this, &stream_names](const ISerialization::SubstreamPath & substream_path) -> MarkInCompressedFile
     {
         const auto * resolved_stream = resolveStream(stream_names, substream_path);
