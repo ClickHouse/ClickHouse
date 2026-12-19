@@ -686,9 +686,9 @@ void IPAddressDictionary::getItemsByTwoKeyColumnsImpl(
 
     if (const auto * ipv4_col = std::get_if<IPv4Container>(&ip_column))
     {
-        const auto * key_ip_column_ptr = typeid_cast<const ColumnVector<UInt32> *>(&*key_columns.front());
-        if (key_ip_column_ptr == nullptr)
-            throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a UInt32 IP column");
+        TypeIndex key_type_id = first_column->getDataType();
+        if (key_type_id != TypeIndex::IPv4 && key_type_id != TypeIndex::UInt32)
+            throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a UInt32 or IPv4 IP column");
 
         const auto & key_mask_column = assert_cast<const ColumnVector<UInt8> &>(*key_columns.back());
 
@@ -702,7 +702,7 @@ void IPAddressDictionary::getItemsByTwoKeyColumnsImpl(
 
         for (const auto i : collections::range(0, rows))
         {
-            UInt32 addr = key_ip_column_ptr->getElement(i);
+            UInt32 addr = *reinterpret_cast<const UInt32 *>(first_column->getDataAt(i).data());
             UInt8 mask = key_mask_column.getElement(i);
 
             auto range = collections::range(0, row_idx.size());
@@ -720,9 +720,10 @@ void IPAddressDictionary::getItemsByTwoKeyColumnsImpl(
         return;
     }
 
-    const auto * key_ip_column_ptr = typeid_cast<const ColumnFixedString *>(&*key_columns.front());
-    if (key_ip_column_ptr == nullptr || key_ip_column_ptr->getN() != IPV6_BINARY_LENGTH)
-        throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a FixedString(16) IP column");
+    const auto * key_fixed_string_column_ptr = typeid_cast<const ColumnFixedString *>(&*key_columns.front());
+    if (first_column->getDataType() != TypeIndex::IPv6
+        && (key_fixed_string_column_ptr == nullptr || key_fixed_string_column_ptr->getN() != IPV6_BINARY_LENGTH))
+        throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a FixedString(16) or IPv6 IP column");
 
     const auto & key_mask_column = assert_cast<const ColumnVector<UInt8> &>(*key_columns.back());
 
@@ -737,7 +738,7 @@ void IPAddressDictionary::getItemsByTwoKeyColumnsImpl(
 
     for (const auto i : collections::range(0, rows))
     {
-        auto addr = key_ip_column_ptr->getDataAt(i);
+        auto addr = first_column->getDataAt(i);
         UInt8 mask = key_mask_column.getElement(i);
 
         IPv6Subnet target{reinterpret_cast<const uint8_t *>(addr.data()), mask};
@@ -769,9 +770,9 @@ size_t IPAddressDictionary::getItemsByTwoKeyColumnsShortCircuitImpl(
 
     if (const auto * ipv4_col = std::get_if<IPv4Container>(&ip_column))
     {
-        const auto * key_ip_column_ptr = typeid_cast<const ColumnVector<UInt32> *>(&*key_columns.front());
-        if (key_ip_column_ptr == nullptr)
-            throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a UInt32 IP column");
+        TypeIndex key_type_id = first_column->getDataType();
+        if (key_type_id != TypeIndex::IPv4 && key_type_id != TypeIndex::UInt32)
+            throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a UInt32 or IPv4 IP column");
 
         const auto & key_mask_column = assert_cast<const ColumnVector<UInt8> &>(*key_columns.back());
 
@@ -785,7 +786,7 @@ size_t IPAddressDictionary::getItemsByTwoKeyColumnsShortCircuitImpl(
 
         for (const auto i : collections::range(0, rows))
         {
-            UInt32 addr = key_ip_column_ptr->getElement(i);
+            UInt32 addr = *reinterpret_cast<const UInt32 *>(first_column->getDataAt(i).data());
             UInt8 mask = key_mask_column.getElement(i);
 
             auto range = collections::range(0, row_idx.size());
@@ -808,9 +809,10 @@ size_t IPAddressDictionary::getItemsByTwoKeyColumnsShortCircuitImpl(
         return keys_found;
     }
 
-    const auto * key_ip_column_ptr = typeid_cast<const ColumnFixedString *>(&*key_columns.front());
-    if (key_ip_column_ptr == nullptr || key_ip_column_ptr->getN() != IPV6_BINARY_LENGTH)
-        throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a FixedString(16) IP column");
+    const auto * key_fixed_string_column_ptr = typeid_cast<const ColumnFixedString *>(&*key_columns.front());
+    if (first_column->getDataType() != TypeIndex::IPv6
+        && (key_fixed_string_column_ptr == nullptr || key_fixed_string_column_ptr->getN() != IPV6_BINARY_LENGTH))
+        throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected a FixedString(16) or IPv6 IP column");
 
     const auto & key_mask_column = assert_cast<const ColumnVector<UInt8> &>(*key_columns.back());
 
@@ -825,7 +827,7 @@ size_t IPAddressDictionary::getItemsByTwoKeyColumnsShortCircuitImpl(
 
     for (const auto i : collections::range(0, rows))
     {
-        auto addr = key_ip_column_ptr->getDataAt(i);
+        auto addr = first_column->getDataAt(i);
         UInt8 mask = key_mask_column.getElement(i);
 
         IPv6Subnet target{reinterpret_cast<const uint8_t *>(addr.data()), mask};
