@@ -2931,7 +2931,7 @@ try
                     formatReadableSizeWithBinarySuffix(current_physical_server_memory),
                     max_server_memory_usage_to_ram_ratio);
             }
-            else if (max_server_memory_usage > default_max_server_memory_usage)
+            else if (max_server_memory_usage_to_ram_ratio > 0 && max_server_memory_usage > default_max_server_memory_usage)
             {
                 max_server_memory_usage = default_max_server_memory_usage;
                 LOG_INFO(log, "Lowered setting 'max_server_memory_usage' to {}"
