@@ -21,6 +21,20 @@
         SETTINGS index_granularity = 5;
     </create_query>
 
+    <create_query>
+        CREATE TABLE test_set_index_disjunction
+        (
+            c1 DateTime, c2 UInt32, c3 UInt128, c4 String, c5 String,
+            INDEX i1 c2 TYPE set(0) GRANULARITY 1,
+            INDEX i2 c3 TYPE bloom_filter(0.0001) GRANULARITY 1,
+            INDEX i3 c5 TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 1,
+            INDEX i4 c4 TYPE bloom_filter(0.01) GRANULARITY 4
+        )
+        ENGINE = MergeTree
+        ORDER BY (c1, c2, c3)
+        SETTINGS index_granularity = 32;
+    </create_query>
+
     <!-- Stop merges, so that none happens while the queries below are benchmarked.
          `max_block_size` is pinned so the 16-part layout cannot follow a change of its default. -->
     <fill_query>SYSTEM STOP MERGES test_set_index</fill_query>
@@ -50,12 +64,32 @@
         WHERE database = currentDatabase() AND table = 'test_minmax_index' AND active
     </fill_query>
 
+    <fill_query>
+        INSERT INTO test_set_index_disjunction
+        SELECT toDateTime('2026-01-01 00:00:00') + intDiv(number, 50), rand(1) % 1000, toUInt128(rand64(2) % 100000), IPv4NumToString(toUInt32(rand(3))), concat('app', toString(rand(4) % 500))
+        FROM numbers(4000000);
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE test_set_index_disjunction FINAL</fill_query>
+    <fill_query>SYSTEM STOP MERGES test_set_index_disjunction</fill_query>
+
+    <fill_query>
+        SELECT throwIf(count() != 1, 'index_bulk_filtering: expected 1 active part in test_set_index_disjunction')
+        FROM system.parts
+        WHERE database = currentDatabase() AND table = 'test_set_index_disjunction' AND active
+    </fill_query>
+
     <query>SELECT * FROM test_set_index WHERE x IN (1, 100000, 500000)</query>
     <query>SELECT * FROM test_set_index WHERE SHA256(x::String) = SHA256(999999::String)</query>
     <query>SELECT count() FROM test_minmax_index WHERE x BETWEEN 123456 AND 789012</query>
+
+    <!-- `use_skip_indexes_for_disjunctions` is on by default, and the set index is evaluated in bulk also with an `OR`. -->
+    <query>SELECT uniqExact(c3), count() FROM test_set_index_disjunction PREWHERE c1 >= toDateTime('2026-01-01 00:00:00') AND c3 = toUInt128(12345) AND (((IPv4StringToNumOrDefault(c4) != 0) AND ((IPv4StringToNumOrDefault(c4) % 7) + (IPv4StringToNumOrDefault(c4) % 11) + (IPv4StringToNumOrDefault(c4) % 13) > 0)) OR (positionCaseInsensitiveUTF8(c5, 'vpn') > 0)) AND NOT arrayExists(r -> ((IPv4StringToNumOrDefault(c4) >= r.1) AND (IPv4StringToNumOrDefault(c4) &lt;= r.2)), [(234962944, 234969599), (1088606208, 1088606463), (2178809856, 2178833407)]) WHERE c2 IN [1, 2, 3] SETTINGS use_query_condition_cache = 0</query>
+    <query>SELECT count() FROM test_set_index_disjunction WHERE c2 IN [1, 2, 3] AND (c3 = toUInt128(12345) OR hasToken(c5, 'app7')) SETTINGS use_query_condition_cache = 0</query>
 
     <drop_query>SYSTEM START MERGES test_set_index</drop_query>
     <drop_query>SYSTEM START MERGES test_minmax_index</drop_query>
     <drop_query>DROP TABLE IF EXISTS test_set_index;</drop_query>
     <drop_query>DROP TABLE IF EXISTS test_minmax_index;</drop_query>
+    <drop_query>SYSTEM START MERGES test_set_index_disjunction</drop_query>
+    <drop_query>DROP TABLE IF EXISTS test_set_index_disjunction;</drop_query>
 </test>
