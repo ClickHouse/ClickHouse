@@ -47,7 +47,6 @@ public:
     /// Subscribes for changes of a specific entry.
     /// A by-id handler is called only when its entity actually changed in the batch.
     scope_guard subscribeForChanges(const UUID & id, const OnChangedHandler & handler);
-    scope_guard subscribeForChanges(const std::vector<UUID> & ids, const OnChangedHandler & handler);
 
     /// Called by access storages after a new access entity has been added.
     void onEntityAdded(const UUID & id, const AccessEntityPtr & new_entity);
