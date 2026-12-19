@@ -12,9 +12,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The stress test fuzzes DDL and ignores some DROPs: a fuzzed `DETACH` or an undropped table could leave two tables
-# on one root, and the server could not load them both after a restart.
-CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --ast_fuzzer_any_query=0 --ignore_drop_queries_probability=0"
+# The stress test fuzzes DDL, ignores some DROPs and injects memory faults that stop a client before it sends its query: a
+# fuzzed `DETACH`, an undropped table or a skipped `ATTACH` could leave two tables on one root that a restart cannot load.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --ast_fuzzer_any_query=0 --ignore_drop_queries_probability=0 --memory_tracker_fault_probability=0"
 
 disk_path="${CLICKHOUSE_DISKS_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}/"
 

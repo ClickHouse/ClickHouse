@@ -276,6 +276,14 @@ then
         -exec sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh {} \; ||:
 fi
 
+# The previous release's copy of `05331_table_disk_single_writer` runs with the memory fault injection of the stress
+# worker, which can skip the `ATTACH` of `writer` or `detached` after their `DETACH` and the `DROP` of the table that took
+# their `table_disk` root meanwhile. The restart below would load both tables on one root and fail every query over the
+# tables of their database, so mark these two detached permanently. Removable once the previous release's copy of the
+# test pins `memory_tracker_fault_probability = 0`.
+find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \( -name writer.sql -o -name detached.sql \) \
+    -exec grep -qF "'05331_table_disk_single_writer_" {} \; -exec touch {}.detached \; ||:
+
 # The previous release's copy of `05564_custom_disk_source_grant` leaves `t_05564_n_src`, whose `storage_policy` names the
 # policy of a disk that another table of the test defines inline. A starting server resolves that name while it reads the
 # metadata, possibly before it has created the disk, and then cannot start (`UNKNOWN_POLICY`), so mark every table that
