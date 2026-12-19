@@ -30,7 +30,7 @@ namespace
 {
 
 constexpr auto step_name = "Filter";
-constexpr UInt64 plan_version_with_condition = 23;
+constexpr UInt64 plan_version_with_condition = 24;
 constexpr UInt8 condition_flag = 8;
 
 /// A registry holding just the step under test, registered the way `registerPlanSteps` registers it.

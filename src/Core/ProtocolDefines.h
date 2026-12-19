@@ -185,9 +185,11 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 23 is also the version of release 26.12, with the backport of the plan format and the `ActionsDAG` version
 /// (https://github.com/ClickHouse/ClickHouse/pull/141455), but without `enable_amac_in_hash_join`. So the bytes of
 /// version 23 do not change anymore.
-/// Version 24 is the version of release 27.1. It renames the `adaptive_aggregator_combine_arg_min_max` plan setting to
-/// `adaptive_aggregator_combine_rows`, written only towards a peer at this version or above. The old name is an alias
-/// of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
+/// Version 24 is the version of release 27.1. It adds version 1 of the `Filter` step, which carries the query condition
+/// cache key, and the `min_bytes_before_external_sort` setting of `Sorting`. It renames the
+/// `adaptive_aggregator_combine_arg_min_max` plan setting to `adaptive_aggregator_combine_rows`, written only towards a
+/// peer at this version or above. The old name is an alias of the new one, so a worker at this version takes the value
+/// that an initiator of release 26.12 sends.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
@@ -290,6 +292,8 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 /// actions DAG. Below it, a join whose two inputs share a column name is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = 23;
+/// First query-plan serialization version that writes version 1 of `Filter`, which carries the query condition cache key.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE_KEY = 24;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = 24;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
