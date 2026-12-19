@@ -1,4 +1,5 @@
 #include <Common/Arena.h>
+#include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/Exception.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/SipHash.h>
@@ -151,6 +152,40 @@ inline UInt128 sipHash128AtRowConsistentWithEquals(const IColumn & column, size_
     return h.get128();
 }
 
+/// `sipHash128AtRowConsistentWithEquals` of every row, many rows at once. Empty where `Hash128ManyRows` hashes each row
+/// alone, and for a `Nullable` float column.
+PaddedPODArray<UInt128> sipHash128OfRowsConsistentWithEquals(const IColumn & column, bool normalize_float_zero)
+{
+    if (!ColumnsHashing::Hash128ManyRows({&column}).hashesRowsInBatches())
+        return {};
+
+    MutableColumnPtr normalized;
+    if (normalize_float_zero)
+    {
+        if (const auto * col_f32 = checkAndGetColumn<ColumnFloat32>(&column))
+        {
+            normalized = col_f32->clone();
+            for (auto & value : assert_cast<ColumnFloat32 &>(*normalized).getData())
+                if (value == 0.0f)
+                    value = 0.0f; /// Normalize -0.0f to +0.0f (the literal 0.0f has the positive-zero bit pattern).
+        }
+        else if (const auto * col_f64 = checkAndGetColumn<ColumnFloat64>(&column))
+        {
+            normalized = col_f64->clone();
+            for (auto & value : assert_cast<ColumnFloat64 &>(*normalized).getData())
+                if (value == 0.0)
+                    value = 0.0; /// Normalize -0.0 to +0.0.
+        }
+        else
+            return {};
+    }
+
+    const IColumn & values = normalized ? *normalized : column;
+    PaddedPODArray<UInt128> hashes(values.size());
+    ColumnsHashing::Hash128ManyRows({&values}).buildRange(0, values.size(), hashes.data(), nullptr);
+    return hashes;
+}
+
 /// A consumed chunk that had at least one match: its sequential dictionary block number
 /// (used to restore the scan order at merge time) and the `num_keys` filtered key columns.
 struct DictGetKeysMatchedChunk
@@ -216,13 +251,17 @@ protected:
 
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(filter_column.get()))
         {
-            auto materialized = ColumnUInt8::create(rows_in_chunk);
-            auto & out = materialized->getData();
-            const auto & data = assert_cast<const ColumnUInt8 &>(nullable->getNestedColumn()).getData();
-            const auto & nullmap = nullable->getNullMapData();
-            for (size_t i = 0; i < rows_in_chunk; ++i)
-                out[i] = data[i] & ~nullmap[i];
-            filter_column = std::move(materialized);
+            if (auto nullmap = nullable->tryGetNullMapData())
+            {
+                auto materialized = ColumnUInt8::create(rows_in_chunk);
+                auto & out = materialized->getData();
+                const auto & data = assert_cast<const ColumnUInt8 &>(nullable->getNestedColumn()).getData();
+                for (size_t i = 0; i < rows_in_chunk; ++i)
+                    out[i] = data[i] & ~(*nullmap)[i];
+                filter_column = std::move(materialized);
+            }
+            else
+                filter_column = nullable->getNestedColumnPtr();
         }
 
         const auto & filter = assert_cast<const ColumnUInt8 &>(*filter_column).getData();
@@ -335,9 +374,9 @@ public:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Dictionary has no keys");
 
         if (key_types.size() == 1)
-            return std::make_shared<DataTypeArray>(key_types[0]);
+            return make_intrusive<DataTypeArray>(key_types[0]);
 
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(key_types));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(key_types));
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -556,9 +595,12 @@ private:
         auto bucket_values = attribute_column_type->createColumn();
         bucket_values->reserve(input_rows_count);
 
+        const auto value_hashes = sipHash128OfRowsConsistentWithEquals(*values_column, normalize_float_zero);
         for (size_t cur_row_id = 0; cur_row_id < input_rows_count; ++cur_row_id)
         {
-            const UInt128 value_hash = sipHash128AtRowConsistentWithEquals(*values_column, cur_row_id, normalize_float_zero);
+            const UInt128 value_hash = value_hashes.empty()
+                ? sipHash128AtRowConsistentWithEquals(*values_column, cur_row_id, normalize_float_zero)
+                : value_hashes[cur_row_id];
 
             auto * it = value_hash_to_bucket_id.find(value_hash);
             if (it)
@@ -782,9 +824,12 @@ private:
             rhs_column->reserve(rows_in_chunk);
             VectorWithMemoryTracking<ssize_t> row_candidate_bucket(rows_in_chunk, -1);
 
+            const auto value_hashes = sipHash128OfRowsConsistentWithEquals(*attr_col, normalize_float_zero);
             for (size_t row_id = 0; row_id < rows_in_chunk; ++row_id)
             {
-                const UInt128 value_hash = sipHash128AtRowConsistentWithEquals(*attr_col, row_id, normalize_float_zero);
+                const UInt128 value_hash = value_hashes.empty()
+                    ? sipHash128AtRowConsistentWithEquals(*attr_col, row_id, normalize_float_zero)
+                    : value_hashes[row_id];
 
                 /// Not in user given `values_column`
                 const auto * it = value_hash_to_bucket_id.find(value_hash);
@@ -816,13 +861,17 @@ private:
 
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(filter_column.get()))
             {
-                auto materialized = ColumnUInt8::create(rows_in_chunk);
-                auto & filter_data = materialized->getData();
-                const auto & data = assert_cast<const ColumnUInt8 &>(nullable->getNestedColumn()).getData();
-                const auto & nullmap = nullable->getNullMapData();
-                for (size_t i = 0; i < rows_in_chunk; ++i)
-                    filter_data[i] = data[i] & ~nullmap[i];
-                filter_column = std::move(materialized);
+                if (auto nullmap = nullable->tryGetNullMapData())
+                {
+                    auto materialized = ColumnUInt8::create(rows_in_chunk);
+                    auto & filter_data = materialized->getData();
+                    const auto & data = assert_cast<const ColumnUInt8 &>(nullable->getNestedColumn()).getData();
+                    for (size_t i = 0; i < rows_in_chunk; ++i)
+                        filter_data[i] = data[i] & ~(*nullmap)[i];
+                    filter_column = std::move(materialized);
+                }
+                else
+                    filter_column = nullable->getNestedColumnPtr();
             }
 
             const auto & filter = assert_cast<const ColumnUInt8 &>(*filter_column).getData();
