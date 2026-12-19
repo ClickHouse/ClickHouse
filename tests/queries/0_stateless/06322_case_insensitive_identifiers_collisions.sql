@@ -133,6 +133,7 @@ INSERT INTO rc_one VALUES (5, 0);
 INSERT INTO rc_both VALUES (5, 6, 0);
 WITH RECURSIVE t USING KEY (k) AS (SELECT * FROM rc_both UNION ALL SELECT 1, 2, v + 1 FROM t WHERE v < 1) SELECT v FROM t ORDER BY v; -- { serverError AMBIGUOUS_IDENTIFIER }
 WITH RECURSIVE t USING KEY (k) AS (SELECT * FROM rc_one UNION ALL SELECT K, v + 1 FROM t WHERE v < 2) SELECT * FROM t ORDER BY v;
+SET enable_keyed_recursive_cte = 0;
 
 SET enable_case_insensitive_identifiers = 0;
 
@@ -153,6 +154,15 @@ SELECT x.id FROM il AS x ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
 SELECT il.id FROM il ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
 SELECT ol.id, il.id FROM ol JOIN il ON ol.k = il.k ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
 SELECT u1.k, u2.k, k FROM ol AS u1 JOIN ol AS u2 USING (k) ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
+SELECT * EXCEPT (id) FROM il ORDER BY k;
+SELECT il.COLUMNS(id) FROM il ORDER BY ALL;
+SELECT * REPLACE (0 AS id) FROM il ORDER BY k;
+SELECT * FROM (SELECT number % 3 AS a, number AS k FROM numbers(3)) ORDER BY k WITH FILL FROM 0 TO 5 INTERPOLATE (a AS 99);
+SET enable_keyed_recursive_cte = 1;
+CREATE TABLE rc_one_l (k UInt64, v UInt64) ENGINE = Memory;
+INSERT INTO rc_one_l VALUES (5, 0);
+WITH RECURSIVE t USING KEY (k) AS (SELECT * FROM rc_one_l UNION ALL SELECT k, v + 1 FROM t WHERE v < 2) SELECT * FROM t ORDER BY v;
+DROP TABLE rc_one_l;
 
 DROP TABLE rc_one;
 DROP TABLE rc_both;
