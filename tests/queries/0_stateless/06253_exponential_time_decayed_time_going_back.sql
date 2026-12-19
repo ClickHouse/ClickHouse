@@ -55,8 +55,8 @@ SELECT id, round(exponentialTimeDecayedAvg(10)(v, t) OVER (ORDER BY id ROWS BETW
 FROM VALUES('id UInt32, t Float64, v Float64', (1, 7097, 0.1), (2, 7097, 0.1), (3, 0, 1))
 ORDER BY id;
 
-SELECT id, round(exponentialTimeDecayedAvg(10)(v, t) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 6) AS a
-FROM VALUES('id UInt32, t Float64, v Float64', (1, 7097, 1), (2, 0, 0), (3, -10, 1e308))
+SELECT id, exponentialTimeDecayedAvg(10)(0, t) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS a
+FROM VALUES('id UInt32, t Float64', (1, inf), (2, 0))
 ORDER BY id;
 
 SELECT 'first frame with a later row';
@@ -98,12 +98,15 @@ FROM
 (
     SELECT p, id, exponentialTimeDecayedCount(10)(t) OVER w AS c, round(exponentialTimeDecayedAvg(10)(v, t) OVER w, 6) AS a
     FROM VALUES('p UInt8, id UInt32, t Float64, v Float64',
-        (1, 1, 365, 0), (1, 2, 0, 1), (1, 3, 0, 3), (1, 4, 0, 3), (1, 5, 0, 3),
-        (2, 1, 1000, 1), (2, 2, 0, 2), (2, 3, 0, 3), (2, 4, 0.5, 4))
+        (1, 1, 365, 0), (1, 2, 0, 1), (1, 3, 0, 3), (1, 4, 0, 3), (1, 5, 0, 3))
     WINDOW w AS (PARTITION BY p ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
 )
 WHERE id > 2
 ORDER BY p, id;
+
+SELECT id, abs(round(exponentialTimeDecayedAvg(10)(v, t) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW), 6)) AS a
+FROM VALUES('id UInt32, t Float64, v Float64', (1, 10, 1), (2, 360, 1), (3, 10, 1), (4, 7800, 0), (5, 100, 1))
+ORDER BY id;
 
 SELECT 'sliding frame, zero values';
 SELECT id, a1, a2

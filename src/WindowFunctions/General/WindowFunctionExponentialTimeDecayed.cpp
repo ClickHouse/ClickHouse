@@ -238,35 +238,33 @@ public:
                 /// Rescaling a count relative to a later time than the last row amplifies its error: recompute it once a row leaves.
                 const bool rebase = overlap && !state.rows_left && start != state.covered_start
                     && state.previous_time != argumentAt(arguments, 0, state.covered_end - 1);
-                if (overlap && !rebase)
+                const bool incremental = overlap && !rebase;
+                if (incremental)
                 {
-                    /// Until a row leaves the frame, the count stays relative to the latest time of its rows, so it cannot overflow.
                     state.rows_left = state.rows_left || start != state.covered_start;
-                    if (!state.rows_left)
-                    {
-                        reference = laterTime(reference, state.previous_time, decay_length);
-                        for (Int64 row = state.covered_end; row + 1 < end; ++row)
-                            reference = laterTime(reference, argumentAt(arguments, 0, row), decay_length);
-                    }
                     for (Int64 row = state.covered_start; row < start; ++row)
                         count -= std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
-                    count += std::exp((state.previous_time - reference) / decay_length) * state.previous_sum;
+                    count += std::exp((state.previous_time - back_time) / decay_length) * state.previous_sum;
                     for (Int64 row = state.covered_end; row < end; ++row)
-                        count += std::exp((argumentAt(arguments, 0, row) - reference) / decay_length);
+                        count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
                 }
                 else
                 {
                     state.rows_left = rebase;
                     for (Int64 row = start; row < end; ++row)
                         count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
-                    if (!std::isfinite(count))
-                    {
-                        for (Int64 row = start; row < end; ++row)
-                            reference = laterTime(reference, argumentAt(arguments, 0, row), decay_length);
-                        count = 0;
-                        for (Int64 row = start; row < end; ++row)
-                            count += std::exp((argumentAt(arguments, 0, row) - reference) / decay_length);
-                    }
+                }
+                /// Until a row leaves the frame, a count that overflows is kept relative to the latest time of its rows instead.
+                if (!std::isfinite(count) && (!incremental || !state.rows_left))
+                {
+                    const Int64 first_row = incremental ? state.covered_end : start;
+                    if (incremental)
+                        reference = laterTime(reference, state.previous_time, decay_length);
+                    for (Int64 row = first_row; row < end; ++row)
+                        reference = laterTime(reference, argumentAt(arguments, 0, row), decay_length);
+                    count = incremental ? std::exp((state.previous_time - reference) / decay_length) * state.previous_sum : 0;
+                    for (Int64 row = first_row; row < end; ++row)
+                        count += std::exp((argumentAt(arguments, 0, row) - reference) / decay_length);
                 }
                 state.previous_sum = count;
                 state.previous_time = reference;
@@ -323,29 +321,22 @@ public:
                 /// Rescaling totals relative to a later time than the last row amplifies their error: recompute them once a row leaves.
                 const bool rebase = overlap && !state.rows_left && start != state.covered_start
                     && state.previous_time != argumentAt(arguments, ARGUMENT_TIME, state.covered_end - 1);
-                if (overlap && !rebase)
+                const bool incremental = overlap && !rebase;
+                if (incremental)
                 {
-                    /// Until a row leaves the frame, the totals stay relative to the latest time of its rows, so they cannot overflow.
                     state.rows_left = state.rows_left || start != state.covered_start;
-                    if (!state.rows_left)
-                    {
-                        reference = laterTime(reference, state.previous_time, decay_length);
-                        for (Int64 row = state.covered_end; row + 1 < end; ++row)
-                            reference = laterTime(reference, argumentAt(arguments, ARGUMENT_TIME, row), decay_length);
-                    }
                     for (Int64 row = state.covered_start; row < start; ++row)
                     {
                         const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
                         sum -= applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), decay);
                         count -= decay;
                     }
-                    const Float64 decay = std::exp((state.previous_time - reference) / decay_length);
-                    /// Totals relative to a later time than the last row can rescale by infinity: `applyDecay` keeps a zero sum zero.
+                    const Float64 decay = std::exp((state.previous_time - back_time) / decay_length);
                     sum += applyDecay(state.previous_sum, decay);
                     count += decay * state.previous_count;
                     for (Int64 row = state.covered_end; row < end; ++row)
                     {
-                        const Float64 row_decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - reference) / decay_length);
+                        const Float64 row_decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
                         sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), row_decay);
                         count += row_decay;
                     }
@@ -359,26 +350,34 @@ public:
                         sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), decay);
                         count += decay;
                     }
-                    if (!std::isfinite(sum) || !std::isfinite(count))
+                }
+                /// Until a row leaves the frame, totals that overflow are kept relative to the latest time of its rows instead.
+                if ((!std::isfinite(sum) || !std::isfinite(count)) && (!incremental || !state.rows_left))
+                {
+                    const Int64 first_row = incremental ? state.covered_end : start;
+                    Float64 later_time = incremental ? laterTime(back_time, state.previous_time, decay_length) : back_time;
+                    for (Int64 row = first_row; row < end; ++row)
+                        later_time = laterTime(later_time, argumentAt(arguments, ARGUMENT_TIME, row), decay_length);
+                    Float64 later_sum = 0;
+                    Float64 later_count = 0;
+                    if (incremental)
                     {
-                        Float64 later_time = reference;
-                        for (Int64 row = start; row < end; ++row)
-                            later_time = laterTime(later_time, argumentAt(arguments, ARGUMENT_TIME, row), decay_length);
-                        Float64 later_sum = 0;
-                        Float64 later_count = 0;
-                        for (Int64 row = start; row < end; ++row)
-                        {
-                            const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - later_time) / decay_length);
-                            later_sum += decay * argumentAt(arguments, ARGUMENT_VALUE, row);
-                            later_count += decay;
-                        }
-                        /// An infinite value whose weight relative to `later_time` rounds to 0 makes the sum nan: keep the infinite sum then.
-                        if (!std::isfinite(count) || !std::isnan(later_sum))
-                        {
-                            reference = later_time;
-                            sum = later_sum;
-                            count = later_count;
-                        }
+                        const Float64 decay = std::exp((state.previous_time - later_time) / decay_length);
+                        later_sum = applyDecay(state.previous_sum, decay);
+                        later_count = decay * state.previous_count;
+                    }
+                    for (Int64 row = first_row; row < end; ++row)
+                    {
+                        const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - later_time) / decay_length);
+                        later_sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), decay);
+                        later_count += decay;
+                    }
+                    /// An infinite value keeps the sum infinite at any reference: then only an overflowed count is replaced.
+                    if (!std::isfinite(count) || std::isfinite(later_sum))
+                    {
+                        reference = later_time;
+                        sum = later_sum;
+                        count = later_count;
                     }
                 }
                 state.previous_sum = sum;
