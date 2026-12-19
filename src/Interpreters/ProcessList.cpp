@@ -78,6 +78,7 @@ namespace Setting
     extern const SettingsMilliseconds low_priority_query_wait_time_ms;
     extern const SettingsUInt64 reserve_memory;
     extern const SettingsUInt64 min_bytes_to_spill;
+    extern const SettingsBool enable_workload_memory_spilling;
     extern const SettingsMilliseconds workload_admission_timeout_ms;
 }
 
@@ -234,8 +235,12 @@ ProcessList::EntryPtr ProcessList::insert(
             // The same for a resource being recreated: run without a reservation
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)
             {
+                /// With spilling disabled no operator reaches the minimum, so the query reports nothing reclaimable and is never asked to spill
+                const ResourceCost min_bytes_to_spill = settings[Setting::enable_workload_memory_spilling]
+                    ? static_cast<ResourceCost>(settings[Setting::min_bytes_to_spill])
+                    : std::numeric_limits<ResourceCost>::max();
                 memory_reservation = std::make_unique<MemoryReservation>(
-                    link, client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill], admission_deadline);
+                    link, client_info.current_query_id, settings[Setting::reserve_memory], min_bytes_to_spill, admission_deadline);
             }
         }
     }

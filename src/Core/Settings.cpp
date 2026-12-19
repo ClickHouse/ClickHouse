@@ -5218,6 +5218,12 @@ The minimum amount of bytes to spill.
 This setting takes effect only if MEMORY RESERVATION resource is created.
 )", BETA, \
         {"26.10", 0, 64_MiB, "New setting for dynamic spilling via workloads."}) \
+    DECLARE(Bool, enable_workload_memory_spilling, true, R"(
+Used in workload scheduling. Allows the scheduler to ask the query to spill reclaimable memory to disk when its workload or a parent workload is above its soft memory limit.
+When disabled, the scheduler never asks the query to spill. Memory reservation, eviction at the hard `max_memory` limit, and spill thresholds such as `max_bytes_before_external_group_by` are not affected.
+This setting takes effect only if MEMORY RESERVATION resource is created.
+)", BETA, \
+        {"27.1", true, true, "New setting to disable workload spilling for a query."}) \
     DECLARE(UInt64, max_network_bandwidth, 0, R"(
 Limits the speed of the data exchange over the network in bytes per second. This setting applies to every query.
 
