@@ -495,7 +495,8 @@ String DatabaseReplicatedDDLWorker::enqueueQueryImpl(const ZooKeeperPtr & zookee
 
     String counter_path;
     size_t iters = 1000;
-    while (--iters)
+    --iters;
+    while (iters)
     {
         Coordination::Requests ops;
         ops.emplace_back(zkutil::makeCreateRequest(counter_lock_path, database->getFullReplicaName(), zkutil::CreateMode::Ephemeral));
@@ -513,6 +514,7 @@ String DatabaseReplicatedDDLWorker::enqueueQueryImpl(const ZooKeeperPtr & zookee
             zkutil::KeeperMultiException::check(code, ops, res);
 
         sleepForMilliseconds(50);
+        --iters;
     }
 
     if (counter_path.empty())

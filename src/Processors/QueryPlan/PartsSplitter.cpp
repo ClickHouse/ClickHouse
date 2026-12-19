@@ -1134,9 +1134,11 @@ static RangesInDataParts findPKRangesForFinalAfterSkipIndexImpl(RangesInDataPart
             if (compareValues(intervals[i].upper, last.upper, false) > 0)
                 last.upper = std::move(intervals[i].upper);
         }
-        else if (++merged_size != i)
+        else
         {
-            intervals[merged_size] = std::move(intervals[i]);
+            ++merged_size;
+            if (merged_size != i)
+                intervals[merged_size] = std::move(intervals[i]);
         }
     }
     intervals.resize(merged_size + 1);

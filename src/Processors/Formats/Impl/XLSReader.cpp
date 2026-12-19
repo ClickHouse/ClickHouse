@@ -382,7 +382,9 @@ public:
     UInt8 readU8()
     {
         moveToData();
-        return static_cast<UInt8>(segments[segment][pos++]);
+        const UInt8 res = static_cast<UInt8>(segments[segment][pos]);
+        ++pos;
+        return res;
     }
 
     UInt16 readU16()

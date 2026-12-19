@@ -568,7 +568,10 @@ private:
                     break;
                 default:
                     if (!isControlASCII(c))
-                        query.insert(cursor++, 1, c);
+                    {
+                        query.insert(cursor, 1, c);
+                        ++cursor;
+                    }
                     break;
             }
 

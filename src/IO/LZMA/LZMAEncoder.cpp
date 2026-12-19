@@ -75,7 +75,8 @@ ALWAYS_INLINE inline UInt32 bitTreeReversePrice(const Probability * tree, UInt32
         symbol >>= 1;
         price += bitPrice(tree[model_index], bit);
         model_index = (model_index << 1) + bit;
-    } while (--bit_levels != 0);
+        --bit_levels;
+    } while (bit_levels != 0);
     return price;
 }
 
@@ -132,7 +133,8 @@ void LZMAEncoder::shiftLow()
             rc_out[rc_out_pos] = static_cast<UInt8>(cache + static_cast<UInt8>(low >> 32));
             ++rc_out_pos;
             cache = 0xFF;
-        } while (--cache_size != 0);
+            --cache_size;
+        } while (cache_size != 0);
 
         cache = static_cast<UInt8>((low >> 24) & 0xFF);
     }
@@ -189,7 +191,8 @@ void LZMAEncoder::encodeBitTreeReverse(Probability * tree, UInt32 bit_count, UIn
         symbol >>= 1;
         encodeBit(tree[model_index], bit);
         model_index = (model_index << 1) + bit;
-    } while (--bit_count != 0);
+        --bit_count;
+    } while (bit_count != 0);
 }
 
 void LZMAEncoder::encodeDirectBits(UInt32 value, UInt32 bit_count)
@@ -292,8 +295,11 @@ void LZMAEncoder::encodeLength(LengthProbabilities & probs_len, LengthPrices & p
       * are first collected and then coded, and the prices are recalculated in between; the result has to be the same.
       */
     if (!fast_mode)
-        if (--prices.counters[pos_state] == 0)
+    {
+        --prices.counters[pos_state];
+        if (prices.counters[pos_state] == 0)
             updateLengthPrices(probs_len, prices, pos_state);
+    }
 
     len -= MATCH_LEN_MIN;
 
@@ -1050,7 +1056,8 @@ UInt32 LZMAEncoder::optimumNormalStart(MatchFinder & mf, UInt32 & back_res, UInt
     do
     {
         opts[len].price = INFINITY_PRICE;
-    } while (--len >= 2);
+        --len;
+    } while (len >= 2);
 
     for (UInt32 i = 0; i < REPS; ++i)
     {
@@ -1071,7 +1078,8 @@ UInt32 LZMAEncoder::optimumNormalStart(MatchFinder & mf, UInt32 & back_res, UInt
                 opts[rep_len].back_prev = i;
                 opts[rep_len].prev_1_is_literal = false;
             }
-        } while (--rep_len >= 2);
+            --rep_len;
+        } while (rep_len >= 2);
     }
 
     const UInt32 normal_match_price = match_price + bit0Price(probs.is_rep[state]);
@@ -1097,8 +1105,11 @@ UInt32 LZMAEncoder::optimumNormalStart(MatchFinder & mf, UInt32 & back_res, UInt
             }
 
             if (len == matches[i].len)
-                if (++i == count)
+            {
+                ++i;
+                if (i == count)
                     break;
+            }
         }
     }
 
@@ -1298,7 +1309,8 @@ UInt32 LZMAEncoder::optimumNormalStep(
                 opts[cur + len_test].back_prev = rep_index;
                 opts[cur + len_test].prev_1_is_literal = false;
             }
-        } while (--len_test >= 2);
+            --len_test;
+        } while (len_test >= 2);
 
         len_test = len_test_temp;
 

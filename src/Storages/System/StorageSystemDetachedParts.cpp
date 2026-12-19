@@ -242,13 +242,14 @@ private:
                 ++res_index;
             }
             ++src_index;
-            if (columns_mask[src_index++])
+            if (columns_mask[src_index])
             {
-                chassert(src_index - 1 == bytes_on_disk_col_idx);
+                chassert(src_index == bytes_on_disk_col_idx);
                 size_t bytes_on_disk = parts_sizes.at(p_id - begin).load();
                 new_columns[res_index]->insert(bytes_on_disk);
                 ++res_index;
             }
+            ++src_index;
             if (columns_mask[src_index])
             {
                 Poco::Timestamp modification_time{};

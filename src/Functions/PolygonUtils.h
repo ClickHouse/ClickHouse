@@ -598,8 +598,13 @@ void PointInPolygonWithGrid<CoordinateType>::buildGrid()
             auto add_crossings = [&](const Ring & ring)
             {
                 for (size_t i = 0; i + 1 < ring.size() && num_crossings < std::size(crossings); ++i)
+                {
                     if (crossesBox(ring[i], ring[i + 1], cell_box, exact_sides))
-                        crossings[num_crossings++] = {&ring, i};
+                    {
+                        crossings[num_crossings] = {&ring, i};
+                        ++num_crossings;
+                    }
+                }
             };
             add_crossings(polygon.outer);
             for (const auto & inner : polygon.inners)
@@ -773,7 +778,7 @@ bool PointInPolygonWithGrid<CoordinateType>::isInside(const Polygon & poly, Coor
         bool inside = false;
         if (ring.empty())
             return inside;
-        for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
+        for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i, ++i)
         {
             const Point & a = ring[i];
             const Point & b = ring[j];

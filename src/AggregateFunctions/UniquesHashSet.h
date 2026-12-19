@@ -735,7 +735,8 @@ private:
             return;
         }
 
-        candidates.values[candidates.size++] = value;
+        candidates.values[candidates.size] = value;
+        ++candidates.size;
     }
 
     template <typename SourceType, auto Transform>

@@ -660,7 +660,8 @@ private:
                 if (info.usable)
                 {
                     checkRoom(edge_count, edge_capacity);
-                    edges[edge_count++] = Edge{node, info.target_node, turns[turn_index].operations[j].seg_id};
+                    edges[edge_count] = Edge{node, info.target_node, turns[turn_index].operations[j].seg_id};
+                    ++edge_count;
                 }
             }
         };
@@ -703,7 +704,8 @@ private:
             UInt32 & vertex = node >= 0 ? vertex_of_turn[node] : vertex_of_cluster[-node - 1];
             if (vertex == no_vertex)
             {
-                vertex = vertex_count++;
+                vertex = vertex_count;
+                ++vertex_count;
                 node_of_vertex[vertex] = node;
             }
             return vertex;
@@ -766,8 +768,10 @@ private:
             std::copy(offsets, offsets + vertex_count, fill);
             for (size_t i = 0; i < arc_count; ++i)
             {
-                incidences[fill[arcs[i].source]++] = Incidence{arcs[i].target, static_cast<UInt32>(i)};
-                incidences[fill[arcs[i].target]++] = Incidence{arcs[i].source, static_cast<UInt32>(i)};
+                incidences[fill[arcs[i].source]] = Incidence{arcs[i].target, static_cast<UInt32>(i)};
+                ++fill[arcs[i].source];
+                incidences[fill[arcs[i].target]] = Incidence{arcs[i].source, static_cast<UInt32>(i)};
+                ++fill[arcs[i].target];
             }
         }
 
@@ -827,7 +831,8 @@ private:
 
                 while (frame.position < offsets[vertex + 1])
                 {
-                    const Incidence incidence = incidences[frame.position++];
+                    const Incidence incidence = incidences[frame.position];
+                    ++frame.position;
                     const UInt32 neighbor = incidence.neighbor;
                     if (colors[neighbor] == White)
                     {
@@ -1041,7 +1046,8 @@ private:
 
         magnitude = SideFilter<CS>::magnitudeOf(PointsView(&point, 1), magnitude);
         reserveMore(1);
-        data[points_size++] = point;
+        data[points_size] = point;
+        ++points_size;
         while (points_size - ring_begin >= 3 && isCollinear(data[points_size - 3], data[points_size - 2], point))
         {
             /// Without the point before the last one.
@@ -1332,7 +1338,8 @@ private:
         if (visited_stamps[code] != current_stamp)
         {
             visited_stamps[code] = current_stamp;
-            visited[visited_count++] = code;
+            visited[visited_count] = code;
+            ++visited_count;
         }
     }
 
@@ -1444,7 +1451,8 @@ private:
         if (points_size - ring_begin >= 4)
         {
             checkRoom(ring_count, 2 * turn_count);
-            ring_ends[ring_count++] = points_size;
+            ring_ends[ring_count] = points_size;
+            ++ring_count;
         }
         else
             points_size = ring_begin;

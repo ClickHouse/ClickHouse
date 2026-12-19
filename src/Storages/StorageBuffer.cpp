@@ -606,8 +606,12 @@ void StorageBuffer::read(
                         {
                             if (output != &predicate)
                                 new_outputs.push_back(output);
-                            else if (++occurrences == 1)
-                                new_outputs.push_back(&alias);
+                            else
+                            {
+                                ++occurrences;
+                                if (occurrences == 1)
+                                    new_outputs.push_back(&alias);
+                            }
                         }
                         if (occurrences > 1 || !remove_filter_column)
                             new_outputs.push_back(&predicate);

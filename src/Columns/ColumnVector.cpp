@@ -1023,7 +1023,10 @@ void ColumnVector<T>::filter(IColumn::FilterView filt)
     while (filt_pos < filt_end)
     {
         if (*filt_pos)
-            result_data[result_size++] = *data_pos;
+        {
+            result_data[result_size] = *data_pos;
+            ++result_size;
+        }
 
         ++filt_pos;
         ++data_pos;

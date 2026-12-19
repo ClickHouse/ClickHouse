@@ -713,7 +713,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                     lists.pop_back();
                 }
 
-                if ((++popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
+                ++popped_cells;
+                if ((popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
                 {
                     destroy_candidates();
                     return AggregatedChunk{};
@@ -738,7 +739,8 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 {
                     for (size_t j = 0; j < list.heap_size; ++j)
                     {
-                        if ((++popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
+                        ++popped_cells;
+                        if ((popped_cells % cancellation_check_period) == 0 && is_cancelled.load(std::memory_order_seq_cst))
                         {
                             destroy_candidates();
                             return AggregatedChunk{};

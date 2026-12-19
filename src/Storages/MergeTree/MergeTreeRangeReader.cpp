@@ -454,7 +454,7 @@ void MergeTreeRangeReader::ReadResult::shrink(Columns & old_columns, const NumRo
 
         auto new_column = column->cloneEmpty();
         new_column->reserve(total_rows_per_granule);
-        for (size_t j = 0, pos = 0; j < rows_per_granule_previous.size(); pos += rows_per_granule_previous[j++])
+        for (size_t j = 0, pos = 0; j < rows_per_granule_previous.size(); pos += rows_per_granule_previous[j], ++j)
         {
             if (rows_per_granule[j])
                 new_column->insertRangeFrom(*column, pos, rows_per_granule[j]);
@@ -1709,7 +1709,8 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
     {
         if (*first_begin)
         {
-            *first_begin = *second_begin++;
+            *first_begin = *second_begin;
+            ++second_begin;
         }
     }
 }
@@ -1734,7 +1735,15 @@ static constexpr auto combine_filters_expand_table = []
     {
         UInt64 source_index = 0;
         for (size_t i = 0; i < 8; ++i)
-            table[mask] |= ((mask >> i) & 1 ? source_index++ : 0x80) << (8 * i);
+        {
+            if ((mask >> i) & 1)
+            {
+                table[mask] |= source_index << (8 * i);
+                ++source_index;
+            }
+            else
+                table[mask] |= static_cast<UInt64>(0x80) << (8 * i);
+        }
     }
     return table;
 }();

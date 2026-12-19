@@ -575,7 +575,8 @@ void buildDecodeTable(const UInt16 * freqs, UInt32 alphabet, UInt32 table_log, c
     for (UInt32 x = 0; x < size; ++x)
     {
         UInt32 s = spread[x];
-        UInt32 k = next[s]++;
+        UInt32 k = next[s];
+        ++next[s];
         UInt32 nbits = table_log - (31 - std::countl_zero(k));
         UInt32 base = (k << nbits) - size;
         table[x] = packDecodeEntry(s, nbits, ((symbol_ctx ? UInt32(symbol_ctx[s]) : 0) << table_log) + base);
@@ -603,7 +604,10 @@ struct AnsEncodeTable
         spreadSymbols(freqs, alphabet, table_log, spread);
         fill.assign(cum.begin(), cum.end() - 1);
         for (UInt32 x = 0; x < size; ++x)
-            states[fill[spread[x]]++] = UInt16(x);
+        {
+            states[fill[spread[x]]] = UInt16(x);
+            ++fill[spread[x]];
+        }
         for (UInt32 s = 0; s < alphabet; ++s)
         {
             UInt32 f = freqs[s];
@@ -1736,12 +1740,13 @@ struct StreamEncoder
             {
                 Int64 v = r[i];
                 UInt32 h = UInt32(UInt64(v) - UInt64(vmin));
-                if (slot_table[h].count++ == 0)
+                if (slot_table[h].count == 0)
                 {
                     slot_table[h].key = UV(v);
                     used[num_slots] = h;
                     ++num_slots;
                 }
+                ++slot_table[h].count;
                 slot_of[i] = UInt16(h);
             }
         }
@@ -1769,7 +1774,9 @@ struct StreamEncoder
                     UInt32 h = UInt32((UInt64(v) * 0x9E3779B97F4A7C15ull) >> hshift);
                     while (slot_table[h].count && slot_table[h].key != UV(v))
                         h = (h + 1) & hmask;
-                    if (slot_table[h].count++ == 0)
+                    const UInt32 old_count = slot_table[h].count;
+                    ++slot_table[h].count;
+                    if (old_count == 0)
                     {
                         slot_table[h].key = UV(v);
                         used[num_slots] = h;
@@ -1947,7 +1954,9 @@ struct StreamEncoder
                         continue;
                     }
                     UInt32 id = (fine.classOf(magnitude(v)) << 1) | (v < 0);
-                    if (fine_hist[id]++ == 0)
+                    const UInt32 old_count = fine_hist[id];
+                    ++fine_hist[id];
+                    if (old_count == 0)
                         fine_used.push_back(id);
                     ++i;
                 }
@@ -3229,8 +3238,11 @@ struct Decoder
         for (UInt32 i = 0; i < order; ++i)
         {
             d[i] = UInt64(p.initial[i]) + (fold && i == 0 ? base : 0);
-            for (UInt32 j = i; j-- > 0;)
+            for (UInt32 j = i; j > 0;)
+            {
+                --j;
                 d[j] += d[j + 1];
+            }
             v[i] = Int64(d[0]);
         }
         auto predict = [&](UInt32 from, UInt32 to)
@@ -3250,8 +3262,11 @@ struct Decoder
                 for (UInt32 i = from; i < to; ++i)
                 {
                     d[order - 1] += UInt64(v[i]);
-                    for (UInt32 j = order - 1; j-- > 0;)
+                    for (UInt32 j = order - 1; j > 0;)
+                    {
+                        --j;
                         d[j] += d[j + 1];
+                    }
                     v[i] = Int64(d[0]);
                 }
             }

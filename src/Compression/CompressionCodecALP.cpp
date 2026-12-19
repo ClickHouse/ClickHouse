@@ -511,7 +511,8 @@ private:
             const Int64 value_enc = ALPFloatUtils::encodeValue(value, block.params.exponent, block.params.fraction);
             const T value_dec = ALPFloatUtils::decodeValue<T>(value_enc, block.params.exponent, block.params.fraction);
 
-            block.encoded_floats[block.encoded_float_count++] = value_enc;
+            block.encoded_floats[block.encoded_float_count] = value_enc;
+            ++block.encoded_float_count;
 
             if (likely(value == value_dec))
             {
@@ -519,7 +520,10 @@ private:
                 max = std::max(value_enc, max);
             }
             else
-                block.exceptions[block.exceptions_count++] = {i, value};
+            {
+                block.exceptions[block.exceptions_count] = {i, value};
+                ++block.exceptions_count;
+            }
         }
 
         block.frame_of_reference = min;
@@ -1189,7 +1193,8 @@ private:
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP(RD)-encoded data, incomplete RD header");
 
         // Read left bit-width
-        dict_params.left_bits = static_cast<UInt8>(*source++);
+        dict_params.left_bits = static_cast<UInt8>(*source);
+        ++source;
         if (unlikely(dict_params.left_bits == 0 || dict_params.left_bits > ALP_RD_CUTTING_LIMIT))
             throw Exception(
                 ErrorCodes::CANNOT_DECOMPRESS,

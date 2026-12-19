@@ -513,8 +513,10 @@ void SortingStep::mergingSorted(
                     return std::make_shared<BufferChunksTransform>(header, sort_settings.max_block_size, sort_settings.max_block_bytes, limit_);
 
                 chassert(next_input_index < num_streams);
+                const size_t input_index = next_input_index;
+                ++next_input_index;
                 return std::make_shared<BufferChunksTransform>(
-                    header, sort_settings.max_block_size, sort_settings.max_block_bytes, limit_, read_ahead_tracker, next_input_index++);
+                    header, sort_settings.max_block_size, sort_settings.max_block_bytes, limit_, read_ahead_tracker, input_index);
             });
         }
 

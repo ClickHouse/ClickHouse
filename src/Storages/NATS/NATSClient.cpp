@@ -1160,7 +1160,9 @@ String Connection::newInbox()
 {
     /// Not under `<inbox_prefix>.r.*`, the subscription for the replies of `request`: a message that matched both would be
     /// delivered twice.
-    return fmt::format("{}.i.{}", inbox_prefix, next_inbox++);
+    const UInt64 inbox_id = next_inbox;
+    ++next_inbox;
+    return fmt::format("{}.i.{}", inbox_prefix, inbox_id);
 }
 
 Message Connection::request(const String & subject, std::string_view data, Poco::Timespan timeout)
@@ -1181,7 +1183,9 @@ Message Connection::request(const String & subject, std::string_view data, Poco:
         }
     }
 
-    const String reply_subject = fmt::format("{}.r.{}", inbox_prefix, next_inbox++);
+    const UInt64 inbox_id = next_inbox;
+    ++next_inbox;
+    const String reply_subject = fmt::format("{}.r.{}", inbox_prefix, inbox_id);
     publish(subject, reply_subject, data);
     awaited_reply = reply_subject;
     SCOPE_EXIT({

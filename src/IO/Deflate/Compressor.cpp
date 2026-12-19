@@ -287,7 +287,11 @@ UInt32 sortSymbols(UInt32 num_syms, const UInt32 * freqs, UInt8 * lens, UInt32 *
     {
         const UInt32 freq = freqs[sym];
         if (freq != 0)
-            symout[counters[std::min(freq, num_counters - 1)]++] = sym | (freq << NUM_SYMBOL_BITS);
+        {
+            const UInt32 bucket = std::min(freq, num_counters - 1);
+            symout[counters[bucket]] = sym | (freq << NUM_SYMBOL_BITS);
+            ++counters[bucket];
+        }
         else
             lens[sym] = 0;
     }
@@ -344,7 +348,8 @@ void buildTree(UInt32 * nodes, UInt32 sym_count)
             ++b;
         }
         nodes[e] = new_freq | (nodes[e] & SYMBOL_MASK);
-    } while (++e < last_idx);
+        ++e;
+    } while (e < last_idx);
 }
 
 /** Calculate how many codewords have each length, from the tree made by `buildTree`, limiting the lengths
@@ -402,8 +407,9 @@ void genCodewords(UInt32 * codewords, UInt8 * lens, const UInt32 * len_counts, U
     for (UInt32 len = max_codeword_len; len >= 1; --len)
     {
         UInt32 count = len_counts[len];
-        while (count--)
+        while (count != 0)
         {
+            --count;
             lens[codewords[i] & SYMBOL_MASK] = static_cast<UInt8>(len);
             ++i;
         }
@@ -417,7 +423,11 @@ void genCodewords(UInt32 * codewords, UInt8 * lens, const UInt32 * len_counts, U
         next_codewords[len] = (next_codewords[len - 1] + len_counts[len - 1]) << 1;
 
     for (UInt32 sym = 0; sym < num_syms; ++sym)
-        codewords[sym] = reverseCodeword(next_codewords[lens[sym]]++, lens[sym]);
+    {
+        const UInt32 len = lens[sym];
+        codewords[sym] = reverseCodeword(next_codewords[len], len);
+        ++next_codewords[len];
+    }
 }
 
 /** Make a canonical Huffman code with limited lengths of codewords for the given frequencies of symbols.
@@ -473,7 +483,11 @@ constexpr Codes makeStaticCodes()
     for (UInt32 len = 2; len <= MAX_CODEWORD_LEN; ++len)
         next_codewords[len] = (next_codewords[len - 1] + len_counts[len - 1]) << 1;
     for (UInt32 sym = 0; sym < NUM_LITLEN_SYMS; ++sym)
-        res.codewords.litlen[sym] = reverseCodeword(next_codewords[res.lens.litlen[sym]]++, res.lens.litlen[sym]);
+    {
+        const UInt32 len = res.lens.litlen[sym];
+        res.codewords.litlen[sym] = reverseCodeword(next_codewords[len], len);
+        ++next_codewords[len];
+    }
 
     for (UInt32 sym = 0; sym < NUM_OFFSET_SYMS; ++sym)
     {
@@ -823,7 +837,8 @@ static_assert(canBuffer(COMPRESSOR_MAX_PRE_CODEWORD_LEN + 7));
         { \
             while (bitcount >= 8) \
             { \
-                *out_next++ = static_cast<UInt8>(bitbuf); \
+                *out_next = static_cast<UInt8>(bitbuf); \
+                ++out_next; \
                 bitcount -= 8; \
                 bitbuf >>= 8; \
             } \
@@ -1138,7 +1153,8 @@ void flushBlock(
         do
         {
             ADD_BITS(c.precode.lens[PRECODE_LENS_PERMUTATION[i]], 3);
-        } while (++i < num_explicit_lens);
+            ++i;
+        } while (i < num_explicit_lens);
         FLUSH_BITS();
 
         /// The lengths of the codewords of the litlen and offset codes.
@@ -1150,7 +1166,8 @@ void flushBlock(
             ADD_BITS(c.precode.codewords[precode_sym], c.precode.lens[precode_sym]);
             ADD_BITS(precode_item >> 5, EXTRA_PRECODE_BITS[precode_sym]);
             FLUSH_BITS();
-        } while (++i < num_precode_items);
+            ++i;
+        } while (i < num_precode_items);
     }
 
     computePackedCodes(c, *codes);
@@ -1194,15 +1211,21 @@ void flushBlock(
                 in_next += 4;
                 FLUSH_BITS();
             }
-            if (litrunlen-- != 0)
+            if (litrunlen != 0)
             {
-                ADD_LITERAL(*in_next++);
-                if (litrunlen-- != 0)
+                --litrunlen;
+                ADD_LITERAL(*in_next);
+                ++in_next;
+                if (litrunlen != 0)
                 {
-                    ADD_LITERAL(*in_next++);
-                    if (litrunlen != 0)
-                        ADD_LITERAL(*in_next++);
                     --litrunlen;
+                    ADD_LITERAL(*in_next);
+                    ++in_next;
+                    if (litrunlen != 0)
+                    {
+                        ADD_LITERAL(*in_next);
+                        ++in_next;
+                    }
                 }
                 FLUSH_BITS();
             }
@@ -1447,7 +1470,8 @@ void compressFastest(State & c, const UInt8 * in, size_t in_size, bool is_final,
                     {
                         chooseLiteral(c, *in_next, false, litrunlen);
                         ++in_next;
-                    } while (--max_len);
+                        --max_len;
+                    } while (max_len);
                     break;
                 }
                 nice_len = std::min(nice_len, max_len);
@@ -2027,7 +2051,8 @@ void findMinCostPath(State & c, UInt32 block_length, const Match * cache_ptr)
                 if (best_len)
                     best_item = best_len | (offset << ITEM_OFFSET_SHIFT);
                 len = max_len + 1;
-            } while (++match != cache_ptr);
+                ++match;
+            } while (match != cache_ptr);
             cache_ptr -= num_matches;
         }
         cost_to_end[cur] = best_cost_to_end;
@@ -2091,7 +2116,8 @@ void optimizeAndFlushBlock(
         best_true_cost = true_cost;
         c.n->costs_saved = c.n->costs;
         setCostsFromCodes(c, c.codes.lens);
-    } while (--num_passes_remaining);
+        --num_passes_remaining;
+    } while (num_passes_remaining);
 
     used_only_literals = false;
     if (std::min(only_lits_cost, static_cost) < best_true_cost)
@@ -2259,7 +2285,8 @@ void compressNearOptimal(State & c, const UInt8 * in, size_t in_size, bool is_fi
                     cache_ptr->offset = *in_next;
                     ++in_next;
                     ++cache_ptr;
-                } while (--best_len);
+                    --best_len;
+                } while (best_len);
             }
 
             if (in_next >= in_max_block_end)
@@ -2293,7 +2320,8 @@ void compressNearOptimal(State & c, const UInt8 * in, size_t in_size, bool is_fi
             {
                 --cache_ptr;
                 cache_ptr -= cache_ptr->length;
-            } while (--num_bytes_to_rewind);
+                --num_bytes_to_rewind;
+            } while (num_bytes_to_rewind);
             const size_t cache_len_rewound = orig_cache_ptr - cache_ptr;
 
             optimizeAndFlushBlock(c, os, in_block_begin, block_length, cache_ptr, is_first, false, prev_block_used_only_literals);

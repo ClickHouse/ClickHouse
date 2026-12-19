@@ -180,7 +180,9 @@ TEST(ScatterRoundRobin, FinishedOutputDoesNotWedgeThePipeline)
     size_t bucket = 0;
     for (auto & output : scatter->getOutputs())
     {
-        if (bucket++ == 1)
+        const size_t current_bucket = bucket;
+        ++bucket;
+        if (current_bucket == 1)
         {
             connect(output, early_finisher->getInputs().front());
             processors.push_back(early_finisher);

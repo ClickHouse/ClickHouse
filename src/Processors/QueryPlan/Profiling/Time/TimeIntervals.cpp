@@ -61,7 +61,8 @@ TimeIntervals mergeSortedIntervals(const VectorWithMemoryTracking<TimeIntervals>
         heads.pop();
         merged.push_back(sorted_sequences[current.sequence][current.position]);
 
-        if (++current.position < sorted_sequences[current.sequence].size())
+        ++current.position;
+        if (current.position < sorted_sequences[current.sequence].size())
             heads.push(current);
     }
 

@@ -2203,7 +2203,8 @@ void KeeperStateMachine::save_logical_snp_obj(
             ReadBufferFromNuraftBuffer reader(data);
             copyData(reader, *snapshot_receive_ctx->write_buf);
             /// Advance obj_id to the next chunk we want; NuRaft forwards it to the leader as the next offset.
-            obj_id = ++snapshot_receive_ctx->expected_obj_id;
+            ++snapshot_receive_ctx->expected_obj_id;
+            obj_id = snapshot_receive_ctx->expected_obj_id;
 
             if (!is_first_obj && !is_last_obj)
                 FailPointInjection::pauseFailPoint(FailPoints::keeper_save_snapshot_pause_mid_transfer);

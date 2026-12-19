@@ -82,7 +82,8 @@ public:
 
         prev = value;
         block_width = width;
-        if (++block_values == BLOCK)
+        ++block_values;
+        if (block_values == BLOCK)
         {
             full_blocks_bytes += 2 + detail::packedBytes(BLOCK, block_width);
             block_values = 0;

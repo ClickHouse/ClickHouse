@@ -125,7 +125,8 @@ struct Base32<Traits, Base32NaiveTag>
             if (bits >= 8)
             {
                 bits -= 8;
-                dst[dst_pos++] = (buffer >> bits) & 0xFF;
+                dst[dst_pos] = (buffer >> bits) & 0xFF;
+                ++dst_pos;
             }
         }
 

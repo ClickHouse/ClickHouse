@@ -276,7 +276,9 @@ struct EngineIteratorData
     {
         if (it == nodes.end())
             return {};
-        return *(it++);
+        const DB::ActionsDAG::Node * res = *it;
+        ++it;
+        return res;
     }
 
     ::KernelExpressionVisitorState * state;
@@ -513,7 +515,9 @@ static uintptr_t visitJunction(
             auto & current = *static_cast<Cursor *>(data);
             if (current.next == current.ids.size())
                 return nullptr;
-            return reinterpret_cast<const void *>(current.ids[current.next++]);
+            const uintptr_t id = current.ids[current.next];
+            ++current.next;
+            return reinterpret_cast<const void *>(id);
         },
     };
     return junction == Junction::And

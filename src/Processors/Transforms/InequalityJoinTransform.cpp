@@ -587,7 +587,8 @@ void InequalityJoinAlgorithm::buildL1(const std::array<SideValidity, 2> & validi
         size_t out = 0;
         auto take = [&](size_t side)
         {
-            l1_entries[out++] = (side ? num_side_rows[0] : 0) + cursor[side];
+            l1_entries[out] = (side ? num_side_rows[0] : 0) + cursor[side];
+            ++out;
             cursor[side] += step;
             skip_invalid(side);
         };

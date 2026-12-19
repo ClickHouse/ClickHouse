@@ -124,10 +124,12 @@ ALWAYS_INLINE UInt8 * emitLength(UInt8 * d, size_t length)
 {
     while (length >= 255)
     {
-        *d++ = 255;
+        *d = 255;
+        ++d;
         length -= 255;
     }
-    *d++ = static_cast<UInt8>(length);
+    *d = static_cast<UInt8>(length);
+    ++d;
     return d;
 }
 
@@ -135,7 +137,8 @@ ALWAYS_INLINE UInt8 * emitLength(UInt8 * d, size_t length)
 ALWAYS_INLINE UInt8 * emitSequence(UInt8 * d, const UInt8 * literals, size_t literals_size, size_t offset, size_t match_length)
 {
     const size_t match_code = match_length - MIN_MATCH;
-    *d++ = static_cast<UInt8>((std::min<size_t>(literals_size, 15) << 4) | std::min<size_t>(match_code, 15));
+    *d = static_cast<UInt8>((std::min<size_t>(literals_size, 15) << 4) | std::min<size_t>(match_code, 15));
+    ++d;
     if (literals_size >= 15)
         d = emitLength(d, literals_size - 15);
     memcpy(d, literals, literals_size);
@@ -150,7 +153,8 @@ ALWAYS_INLINE UInt8 * emitSequence(UInt8 * d, const UInt8 * literals, size_t lit
 /// The last sequence of a block: only literals.
 ALWAYS_INLINE UInt8 * emitLastLiterals(UInt8 * d, const UInt8 * literals, size_t literals_size)
 {
-    *d++ = static_cast<UInt8>(std::min<size_t>(literals_size, 15) << 4);
+    *d = static_cast<UInt8>(std::min<size_t>(literals_size, 15) << 4);
+    ++d;
     if (literals_size >= 15)
         d = emitLength(d, literals_size - 15);
     if (literals_size)
@@ -432,7 +436,8 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
 
                 const size_t literals_size = static_cast<size_t>(start - anchor);
                 const size_t match_code = static_cast<size_t>(end - start) - MIN_MATCH;
-                *d++ = static_cast<UInt8>((std::min<size_t>(literals_size, 15) << 4) | std::min<size_t>(match_code, 15));
+                *d = static_cast<UInt8>((std::min<size_t>(literals_size, 15) << 4) | std::min<size_t>(match_code, 15));
+                ++d;
                 if (literals_size >= 15)
                     d = emitLength(d, literals_size - 15);
                 /// Pieces of 16 bytes: the last one ends less than 16 bytes after the literals,

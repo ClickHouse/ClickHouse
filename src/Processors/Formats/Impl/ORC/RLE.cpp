@@ -91,7 +91,13 @@ void moveToNotNullPositions(char * data, size_t num_values, size_t num_present, 
     for (size_t i = num_values; i > 0;)
     {
         --i;
-        data[i] = not_null[i] ? data[--num_present] : 0;
+        if (not_null[i])
+        {
+            --num_present;
+            data[i] = data[num_present];
+        }
+        else
+            data[i] = 0;
     }
 }
 
@@ -411,8 +417,13 @@ public:
             if (not_null)
             {
                 for (size_t i = position; i < position + count; ++i)
+                {
                     if (not_null[i])
-                        data[i] = static_cast<T>(literals[run_read++]);
+                    {
+                        data[i] = static_cast<T>(literals[run_read]);
+                        ++run_read;
+                    }
+                }
             }
             else if constexpr (sizeof(T) == sizeof(Int64))
             {
@@ -540,7 +551,12 @@ private:
         if (static_cast<size_t>(stream->end - stream->pos) >= total_bytes)
         {
             const UInt8 * in = reinterpret_cast<const UInt8 *>(stream->pos);
-            decodeBitPacked(out, count, bit_width, [&] { return *in++; });
+            decodeBitPacked(out, count, bit_width, [&]
+            {
+                const UInt8 byte = *in;
+                ++in;
+                return byte;
+            });
             stream->pos += total_bytes;
         }
         else

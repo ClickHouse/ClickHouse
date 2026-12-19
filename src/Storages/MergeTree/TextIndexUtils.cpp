@@ -228,7 +228,9 @@ std::vector<TextIndexSegment> BuildTextIndexTransform::getSegments(const String 
 
 void BuildTextIndexTransform::writeTemporarySegment(size_t i)
 {
-    auto index_file_name = fmt::format("{}_{}_{}", index_file_prefix, segment_numbers[i]++, indexes[i]->getFileName());
+    const size_t segment_number = segment_numbers[i];
+    ++segment_numbers[i];
+    auto index_file_name = fmt::format("{}_{}_{}", index_file_prefix, segment_number, indexes[i]->getFileName());
     auto index_substreams = indexes[i]->getSubstreams();
 
     auto & aggregator_text = typeid_cast<MergeTreeIndexAggregatorText &>(*aggregators[i]);

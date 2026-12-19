@@ -368,14 +368,18 @@ public:
 
         for (size_t level = 0; level < level_sizes.size(); ++level)
         {
-            const String id = toString(next_exchange_id++);
+            const String id = toString(next_exchange_id);
+            ++next_exchange_id;
             level_exchanges.push_back("exchange_" + id);
             /// The filter name in the stage and task names lets one string follow a filter
             /// through plans, logs and profiling tables.
             level_stages.push_back("rf_merge_" + id + "_" + producer.step->getFilterName());
         }
         for (size_t index = 0; index < receivers.size(); ++index)
-            broadcast_exchanges.push_back("exchange_" + toString(next_exchange_id++));
+        {
+            broadcast_exchanges.push_back("exchange_" + toString(next_exchange_id));
+            ++next_exchange_id;
+        }
     }
 
     void wire()

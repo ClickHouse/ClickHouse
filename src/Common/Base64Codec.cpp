@@ -1160,7 +1160,8 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
     auto push = [&](UInt8 value) ALWAYS_INLINE
     {
         group = (group << 6) | value;
-        if (++pending == 4)
+        ++pending;
+        if (pending == 4)
         {
             out[0] = static_cast<char>(group >> 16);
             out[1] = static_cast<char>(group >> 8);

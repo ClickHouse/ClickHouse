@@ -284,7 +284,8 @@ void collectMapKeysOrValuesFromBucketsWithOrderImpl(
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "Bucket indexes of row {} of a Map column refer to bucket {} more times than it has key-value pairs in this row",
                     i, bucket_idx);
-            size_t pos = bucket_positions[bucket_idx]++;
+            size_t pos = bucket_positions[bucket_idx];
+            ++bucket_positions[bucket_idx];
             data.insertFrom(*data_buckets[bucket_idx], pos);
         }
 

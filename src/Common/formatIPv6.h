@@ -147,8 +147,10 @@ inline bool parseIPv6(T & src, IsEOF eof, unsigned char * dst, int32_t first_blo
 
     if (first_block >= 0)
     {
-        *iter++ = static_cast<unsigned char>((first_block >> 8) & 0xffu);
-        *iter++ = static_cast<unsigned char>(first_block & 0xffu);
+        *iter = static_cast<unsigned char>((first_block >> 8) & 0xffu);
+        ++iter;
+        *iter = static_cast<unsigned char>(first_block & 0xffu);
+        ++iter;
         if (*src == ':')
         {
             zptr = iter;
@@ -239,8 +241,10 @@ inline bool parseIPv6(T & src, IsEOF eof, unsigned char * dst, int32_t first_blo
         if (xdigits == 0) /// end of parsing
             break;
 
-        *iter++ = static_cast<unsigned char>((val >> 8) & 0xffu);
-        *iter++ = static_cast<unsigned char>(val & 0xffu);
+        *iter = static_cast<unsigned char>((val >> 8) & 0xffu);
+        ++iter;
+        *iter = static_cast<unsigned char>(val & 0xffu);
+        ++iter;
         ++groups;
     }
 

@@ -400,7 +400,9 @@ private:
             return (*parallel_execution_index)++;
         }
 
-        return execution_index++;
+        const size_t res = execution_index;
+        ++execution_index;
+        return res;
     }
 
     void fillPhysicalColumns(const Block & src, Columns & result_columns) const

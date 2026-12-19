@@ -379,7 +379,8 @@ void AsyncLoader::schedule(const LoadJobSet & jobs_to_schedule)
         NOEXCEPT_SCOPE({
             ALLOW_ALLOCATIONS_IN_SCOPE;
             scheduled_jobs.try_emplace(job);
-            job->scheduled(++last_job_id);
+            ++last_job_id;
+            job->scheduled(last_job_id);
             if (log_events)
                 LOG_DEBUG(log, "Schedule load job '{}' into {}", job->name, getPoolName(job->pool()));
         });

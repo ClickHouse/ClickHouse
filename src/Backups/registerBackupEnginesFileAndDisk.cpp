@@ -102,7 +102,7 @@ namespace
         /// boundary does not depend on the order of the entries in the config.
         std::optional<fs::path> deepest_allowed_path;
         size_t deepest_depth = 0;
-        for (size_t counter = 0; config.has(key); key = "backups.allowed_path[" + std::to_string(++counter) + "]")
+        for (size_t counter = 0; config.has(key); ++counter, key = "backups.allowed_path[" + std::to_string(counter) + "]")
         {
             auto allowed_path = pathFromString(config.getString(key));
             if (allowed_path.is_relative())

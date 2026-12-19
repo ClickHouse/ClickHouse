@@ -367,7 +367,8 @@ std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_d
             if (!filter[data[i]])
             {
                 filter[data[i]] = 1;
-                if (++used_rows == indexed_data_size)
+                ++used_rows;
+                if (used_rows == indexed_data_size)
                     return;
             }
     };

@@ -207,13 +207,20 @@ constexpr bool buildDecodeTable(
 
     for (UInt32 i = 0; i < part_size; ++i)
     {
-        sorted_syms[part_offsets[0][lens[i]]++] = static_cast<UInt16>(i);
-        sorted_syms[part_offsets[1][lens[part_size + i]]++] = static_cast<UInt16>(part_size + i);
-        sorted_syms[part_offsets[2][lens[2 * part_size + i]]++] = static_cast<UInt16>(2 * part_size + i);
-        sorted_syms[part_offsets[3][lens[3 * part_size + i]]++] = static_cast<UInt16>(3 * part_size + i);
+        sorted_syms[part_offsets[0][lens[i]]] = static_cast<UInt16>(i);
+        ++part_offsets[0][lens[i]];
+        sorted_syms[part_offsets[1][lens[part_size + i]]] = static_cast<UInt16>(part_size + i);
+        ++part_offsets[1][lens[part_size + i]];
+        sorted_syms[part_offsets[2][lens[2 * part_size + i]]] = static_cast<UInt16>(2 * part_size + i);
+        ++part_offsets[2][lens[2 * part_size + i]];
+        sorted_syms[part_offsets[3][lens[3 * part_size + i]]] = static_cast<UInt16>(3 * part_size + i);
+        ++part_offsets[3][lens[3 * part_size + i]];
     }
     for (UInt32 sym = parts * part_size; sym < num_syms; ++sym)
-        sorted_syms[part_offsets[3][lens[sym]]++] = static_cast<UInt16>(sym);
+    {
+        sorted_syms[part_offsets[3][lens[sym]]] = static_cast<UInt16>(sym);
+        ++part_offsets[3][lens[sym]];
+    }
 
     /// Skip the unused symbols.
     sorted_syms += len_counts[0];
@@ -291,7 +298,10 @@ constexpr bool buildDecodeTable(
             const UInt32 index = reverseBits(code + i, len);
             table[index] = entry;
             if (len <= max_short_len)
-                short_codewords->items[short_codewords->count++] = {entry, static_cast<UInt16>(index), static_cast<UInt8>(len)};
+            {
+                short_codewords->items[short_codewords->count] = {entry, static_cast<UInt16>(index), static_cast<UInt8>(len)};
+                ++short_codewords->count;
+            }
         }
         sorted_syms += count;
         code = (code + count) << 1;
@@ -573,7 +583,9 @@ ALWAYS_INLINE void copyMatchFast(UInt8 * dst, const UInt8 * src, const UInt8 * d
     {
         do
         {
-            *dst++ = *src++;
+            *dst = *src;
+            ++dst;
+            ++src;
         } while (dst < dst_end);
     }
 #endif
@@ -656,7 +668,10 @@ void Decompressor::reset()
             while (BITS_LEFT() < CONSUMABLE_BITS) \
             { \
                 if (in_next != in_end) [[likely]] \
-                    bitbuf |= static_cast<UInt64>(*in_next++) << BITS_LEFT(); \
+                { \
+                    bitbuf |= static_cast<UInt64>(*in_next) << BITS_LEFT(); \
+                    ++in_next; \
+                } \
                 else \
                     ++overread_count; \
                 bitsleft += 8; \
@@ -840,7 +855,8 @@ next_block:
             precode_lens[PRECODE_LENS_PERMUTATION[i]] = bitbuf & 7;
             bitbuf >>= 3;
             bitsleft -= 3;
-        } while (++i < num_explicit_precode_lens);
+            ++i;
+        } while (i < num_explicit_precode_lens);
         for (; i < NUM_PRECODE_SYMS; ++i)
             precode_lens[PRECODE_LENS_PERMUTATION[i]] = 0;
 

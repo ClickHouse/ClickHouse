@@ -1370,7 +1370,8 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "list");
-            field->set(Iceberg::f_element_id, ++iter);
+            ++iter;
+            field->set(Iceberg::f_element_id, iter);
             auto child_type = getIcebergType(type_array->getNestedType(), iter);
             field->set(Iceberg::f_element, child_type.first);
             field->set(Iceberg::f_element_required, child_type.second);
@@ -1382,8 +1383,10 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "map");
-            field->set(Iceberg::f_key_id, ++iter);
-            field->set(Iceberg::f_value_id, ++iter);
+            ++iter;
+            field->set(Iceberg::f_key_id, iter);
+            ++iter;
+            field->set(Iceberg::f_value_id, iter);
 
             field->set(Iceberg::f_key, getIcebergType(type_map->getKeyType(), iter).first);
             auto value_type = getIcebergType(type_map->getValueType(), iter);
@@ -1576,7 +1579,8 @@ static Poco::JSON::Object::Ptr getPartitionField(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", field);
         result->set(Iceberg::f_name, field);
         result->set(Iceberg::f_source_id, it->second);
-        result->set(Iceberg::f_field_id, ++partition_iter);
+        ++partition_iter;
+        result->set(Iceberg::f_field_id, partition_iter);
         result->set(Iceberg::f_transform, "identity");
         return result;
     }
@@ -1614,7 +1618,8 @@ static Poco::JSON::Object::Ptr getPartitionField(
     if (!column_name_to_source_id.contains(*field))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", *field);
     result->set(Iceberg::f_source_id, column_name_to_source_id.at(*field));
-    result->set(Iceberg::f_field_id, ++partition_iter);
+    ++partition_iter;
+    result->set(Iceberg::f_field_id, partition_iter);
 
     const String function_name = normalizeIcebergTransformFunctionName(partition_function->name);
     if (function_name == "identity")

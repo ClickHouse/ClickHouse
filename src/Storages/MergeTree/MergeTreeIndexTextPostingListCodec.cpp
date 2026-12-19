@@ -97,7 +97,8 @@ public:
         {
             setKey(row_id >> 16);
             chassert(window_size < window.size());
-            window[window_size++] = static_cast<UInt16>(row_id);
+            window[window_size] = static_cast<UInt16>(row_id);
+            ++window_size;
         }
     }
 

@@ -294,21 +294,24 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
         catch (DB::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::Net::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::TimeoutException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }

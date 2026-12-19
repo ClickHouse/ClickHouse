@@ -1105,7 +1105,11 @@ private:
                 polygon_turns.resize(total);
                 for (size_t i = 0; i < turns.size(); ++i)
                     if (turns[i].operations[0].seg_id.multi_index == turns[i].operations[1].seg_id.multi_index)
-                        polygon_turns[polygon_turns_end[turns[i].operations[0].seg_id.multi_index]++] = static_cast<UInt32>(i);
+                    {
+                        size_t & end = polygon_turns_end[turns[i].operations[0].seg_id.multi_index];
+                        polygon_turns[end] = static_cast<UInt32>(i);
+                        ++end;
+                    }
             }
 
             auto turns_of_polygon = [&](size_t polygon)

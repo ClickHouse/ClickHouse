@@ -173,7 +173,8 @@ static void xrayHandler(int32_t func_id, XRayEntryType type)
             g_tls_xray_baseline    = g_tls_xray_depth;
             g_tls_xray_generation  = cur_gen;
         }
-        const uint32_t abs = ++g_tls_xray_depth;
+        ++g_tls_xray_depth;
+        const uint32_t abs = g_tls_xray_depth;
         const uint32_t rel = (abs > g_tls_xray_baseline) ? abs - g_tls_xray_baseline : 0u;
         const uint32_t depth = (rel < 255u) ? rel : 254u;
 

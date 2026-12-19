@@ -515,51 +515,88 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
 
 void QueryLogElement::appendClientInfo(const ClientInfo & client_info, MutableColumns & columns, size_t & i)
 {
-    typeid_cast<ColumnUInt8 &>(*columns[i++]).getData().push_back(client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY);
+    typeid_cast<ColumnUInt8 &>(*columns[i]).getData().push_back(client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY);
+    ++i;
 
-    typeid_cast<ColumnIPv6 &>(*columns[i++]).insertData(IPv6ToBinary(client_info.connection_address->host()).data(), 16);
-    typeid_cast<ColumnUInt16 &>(*columns[i++]).getData().push_back(client_info.connection_address->port());
+    typeid_cast<ColumnIPv6 &>(*columns[i]).insertData(IPv6ToBinary(client_info.connection_address->host()).data(), 16);
+    ++i;
+    typeid_cast<ColumnUInt16 &>(*columns[i]).getData().push_back(client_info.connection_address->port());
+    ++i;
 
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.current_user.data(), client_info.current_user.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(client_info.current_query_id.data(), client_info.current_query_id.size());
-    typeid_cast<ColumnIPv6 &>(*columns[i++]).insertData(IPv6ToBinary(client_info.current_address->host()).data(), 16);
-    typeid_cast<ColumnUInt16 &>(*columns[i++]).getData().push_back(client_info.current_address->port());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.current_user.data(), client_info.current_user.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(client_info.current_query_id.data(), client_info.current_query_id.size());
+    ++i;
+    typeid_cast<ColumnIPv6 &>(*columns[i]).insertData(IPv6ToBinary(client_info.current_address->host()).data(), 16);
+    ++i;
+    typeid_cast<ColumnUInt16 &>(*columns[i]).getData().push_back(client_info.current_address->port());
+    ++i;
 
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.initial_user.data(), client_info.initial_user.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(client_info.initial_query_id.data(), client_info.initial_query_id.size());
-    typeid_cast<ColumnIPv6 &>(*columns[i++]).insertData(IPv6ToBinary(client_info.initial_address->host()).data(), 16);
-    typeid_cast<ColumnUInt16 &>(*columns[i++]).getData().push_back(client_info.initial_address->port());
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(client_info.initial_query_start_time));
-    typeid_cast<ColumnDateTime64 &>(*columns[i++]).getData().push_back(client_info.initial_query_start_time_microseconds);
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.initial_user.data(), client_info.initial_user.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(client_info.initial_query_id.data(), client_info.initial_query_id.size());
+    ++i;
+    typeid_cast<ColumnIPv6 &>(*columns[i]).insertData(IPv6ToBinary(client_info.initial_address->host()).data(), 16);
+    ++i;
+    typeid_cast<ColumnUInt16 &>(*columns[i]).getData().push_back(client_info.initial_address->port());
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(client_info.initial_query_start_time));
+    ++i;
+    typeid_cast<ColumnDateTime64 &>(*columns[i]).getData().push_back(client_info.initial_query_start_time_microseconds);
+    ++i;
 
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.authenticated_user.data(), client_info.authenticated_user.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.authenticated_user.data(), client_info.authenticated_user.size());
+    ++i;
 
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(reportedClientInterfaceEnumValue(client_info.interface));
-    typeid_cast<ColumnUInt8 &>(*columns[i++]).getData().push_back(static_cast<UInt8>(client_info.is_secure));
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_sni.data(), client_info.tls_sni.size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_version.data(), client_info.tls_version.size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_cipher.data(), client_info.tls_cipher.size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.tls_group.data(), client_info.tls_group.size());
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(reportedClientInterfaceEnumValue(client_info.interface));
+    ++i;
+    typeid_cast<ColumnUInt8 &>(*columns[i]).getData().push_back(static_cast<UInt8>(client_info.is_secure));
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.tls_sni.data(), client_info.tls_sni.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.tls_version.data(), client_info.tls_version.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.tls_cipher.data(), client_info.tls_cipher.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.tls_group.data(), client_info.tls_group.size());
+    ++i;
 
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.os_user.data(), client_info.os_user.size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.getClientHostName().data(), client_info.getClientHostName().size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.client_name.data(), client_info.client_name.size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.client_agent.data(), client_info.client_agent.size());
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(client_info.client_tcp_protocol_version);
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(client_info.client_version_major));
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(client_info.client_version_minor));
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(client_info.client_version_patch));
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.os_user.data(), client_info.os_user.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.getClientHostName().data(), client_info.getClientHostName().size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.client_name.data(), client_info.client_name.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.client_agent.data(), client_info.client_agent.size());
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(client_info.client_tcp_protocol_version);
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(client_info.client_version_major));
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(client_info.client_version_minor));
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(client_info.client_version_patch));
+    ++i;
 
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(client_info.script_query_number);
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(client_info.script_line_number);
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(client_info.script_query_number);
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(client_info.script_line_number);
+    ++i;
 
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(reportedClientHTTPMethodEnumValue(client_info.http_method));
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.http_host.data(), client_info.http_host.size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(client_info.http_user_agent.data(), client_info.http_user_agent.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(client_info.http_referer.data(), client_info.http_referer.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(client_info.forwarded_for.data(), client_info.forwarded_for.size());
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(reportedClientHTTPMethodEnumValue(client_info.http_method));
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.http_host.data(), client_info.http_host.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(client_info.http_user_agent.data(), client_info.http_user_agent.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(client_info.http_referer.data(), client_info.http_referer.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(client_info.forwarded_for.data(), client_info.forwarded_for.size());
+    ++i;
 
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(client_info.quota_key.data(), client_info.quota_key.size());
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(client_info.distributed_depth);
+    typeid_cast<ColumnString &>(*columns[i]).insertData(client_info.quota_key.data(), client_info.quota_key.size());
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(client_info.distributed_depth);
+    ++i;
 }
 }

@@ -469,8 +469,12 @@ public:
                 // greater then r1 is not a subset.
                 for (const auto & x : small)
                 {
-                    if (!r1.roaring_bitmap->contains(static_cast<Value>(x.getValue())) && ++r1_size > small.size())
-                        return 0;
+                    if (!r1.roaring_bitmap->contains(static_cast<Value>(x.getValue())))
+                    {
+                        ++r1_size;
+                        if (r1_size > small.size())
+                            return 0;
+                    }
                 }
             }
         }

@@ -1189,7 +1189,12 @@ TEST(DistinctSetFilterInsertion, CheckedPrefixPreservesKeysAndPayloads)
             filter.prepareForInsert(input);
             SCOPED_TRACE(::testing::Message() << input.dumpStructure() << ", allowed_keys=" << allowed_keys);
             size_t checks = 0;
-            auto result = filter.filterWithInsertionCheck(input.clone(), [&](size_t) { return checks++ < allowed_keys; });
+            auto result = filter.filterWithInsertionCheck(input.clone(), [&](size_t)
+            {
+                const bool res = checks < allowed_keys;
+                ++checks;
+                return res;
+            });
             EXPECT_EQ(result.processed_rows, allowed_keys * 2);
             ASSERT_EQ(result.chunk.getNumRows(), allowed_keys);
             for (size_t row = 0; row < allowed_keys; ++row)
@@ -1251,7 +1256,12 @@ TEST(DistinctSetFilterInsertion, CheckedPrefixRespectsSizeLimits)
         Chunk input({makeColumn({1, 2, 3, 4})}, 4);
         filter.prepareForInsert(input);
         size_t checks = 0;
-        const auto can_insert = [&](size_t) { return checks++ < 3; };
+        const auto can_insert = [&](size_t)
+        {
+            const bool res = checks < 3;
+            ++checks;
+            return res;
+        };
         if (mode == OverflowMode::THROW)
             EXPECT_THROW(filter.filterWithInsertionCheck(std::move(input), can_insert), Exception);
         else

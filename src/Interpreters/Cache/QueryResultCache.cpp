@@ -1354,7 +1354,9 @@ size_t QueryResultCache::count() const
 size_t QueryResultCache::recordQueryRun(const Key & key)
 {
     std::lock_guard lock(mutex);
-    size_t times = ++times_executed[key];
+    size_t & key_times = times_executed[key];
+    ++key_times;
+    size_t times = key_times;
     // Regularly drop times_executed to avoid DOS-by-unlimited-growth.
     static constexpr auto TIMES_EXECUTED_MAX_SIZE = 10'000uz;
     if (times_executed.size() > TIMES_EXECUTED_MAX_SIZE)

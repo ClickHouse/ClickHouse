@@ -293,7 +293,8 @@ private:
 
         /// Get token info for this literal from pre-extracted vector (by DFS index)
         chassert(token_info_index < token_info_vec.size());
-        auto token_info = token_info_vec[token_info_index++];
+        auto token_info = token_info_vec[token_info_index];
+        ++token_info_index;
 
         /// Skip Null and Bool literals - they are never recorded by the parser,
         /// but might have stale token info due to memory address reuse.
@@ -644,8 +645,9 @@ bool ConstantExpressionTemplate::tryParseExpression(
         {
             /// TODO skip comments
             skipWhitespaceIfAny(istr);
-            if (!check_token(structure->tokens[cur_token++]))
+            if (!check_token(structure->tokens[cur_token]))
                 return false;
+            ++cur_token;
         }
         skipWhitespaceIfAny(istr);
 
@@ -667,8 +669,9 @@ bool ConstantExpressionTemplate::tryParseExpression(
     while (cur_token < structure->tokens.size())
     {
         skipWhitespaceIfAny(istr);
-        if (!check_token(structure->tokens[cur_token++]))
+        if (!check_token(structure->tokens[cur_token]))
             return false;
+        ++cur_token;
     }
 
     return true;

@@ -409,12 +409,16 @@ void FreeformFieldMatcher::buildSolutions(
 {
     /// Every candidate is kept in memory and then validated against the sample rows, so an unbounded
     /// search over a wide row of strings exhausts memory and time long before it ends.
-    if (max_search_steps && ++search_steps > max_search_steps)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Cannot infer the structure of the row: it can be split into fields in too many ways (the search exceeded {} steps). "
-            "Use a format with a fixed structure, such as `TSV` or `CSV`, or raise `input_format_freeform_max_search_steps`",
-            max_search_steps);
+    if (max_search_steps)
+    {
+        ++search_steps;
+        if (search_steps > max_search_steps)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Cannot infer the structure of the row: it can be split into fields in too many ways (the search exceeded {} steps). "
+                "Use a format with a fixed structure, such as `TSV` or `CSV`, or raise `input_format_freeform_max_search_steps`",
+                max_search_steps);
+    }
     checkSearchLimits(query_status);
 
     seekInRow(offset);

@@ -233,7 +233,9 @@ private:
         for (size_t i = 0; i < 10; ++i)
         {
             need(pos, 1);
-            if (!(*pos++ & 0x80))
+            const uint8_t byte = *pos;
+            ++pos;
+            if (!(byte & 0x80))
                 return pos;
         }
         throwInvalidData("Variable-length int over 10 bytes.");

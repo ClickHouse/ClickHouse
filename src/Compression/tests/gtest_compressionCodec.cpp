@@ -789,7 +789,9 @@ auto MinMaxGenerator = []()
 {
     return [step = 0](auto i) mutable
     {
-        if (step++ % 2 == 0)
+        const int old_step = step;
+        ++step;
+        if (old_step % 2 == 0)
         {
             return std::numeric_limits<decltype(i)>::min();
         }

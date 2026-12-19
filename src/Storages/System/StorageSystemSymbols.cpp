@@ -116,17 +116,33 @@ protected:
                 /// Not every function is instrumented, so we need to look for those which are.
                 if (instrumentation_function != instrumentation_functions->get<InstrumentationManager::FunctionName>().end())
                 {
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(instrumentation_function->function_name);
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(instrumentation_function->function_id);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(instrumentation_function->function_name);
+                        ++res_index;
+                    }
+                    ++src_index;
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(instrumentation_function->function_id);
+                        ++res_index;
+                    }
+                    ++src_index;
                 }
                 else
                 {
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(Field());
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(Field());
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(Field());
+                        ++res_index;
+                    }
+                    ++src_index;
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(Field());
+                        ++res_index;
+                    }
+                    ++src_index;
                 }
             }
             else

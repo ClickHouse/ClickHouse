@@ -1222,7 +1222,10 @@ void Encoder::splitLiterals(const UInt8 * literals, size_t count, size_t start, 
 
     const size_t first_cut = num_cuts;
     for (size_t i = num_segments; i > 0; i = from[i])
-        cuts[num_cuts++] = start + std::min(i * LITERAL_SEGMENT, count);
+    {
+        cuts[num_cuts] = start + std::min(i * LITERAL_SEGMENT, count);
+        ++num_cuts;
+    }
     std::reverse(cuts + first_cut, cuts + num_cuts);
 }
 

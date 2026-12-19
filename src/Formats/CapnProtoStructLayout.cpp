@@ -325,7 +325,11 @@ UInt32 StructLayout::Group::addPointer()
     addMember();
 
     if (parent_pointer_location_usage < parent.pointer_locations.size())
-        return parent.pointer_locations[parent_pointer_location_usage++];
+    {
+        const UInt32 res = parent.pointer_locations[parent_pointer_location_usage];
+        ++parent_pointer_location_usage;
+        return res;
+    }
 
     ++parent_pointer_location_usage;
     return parent.addNewPointerLocation();

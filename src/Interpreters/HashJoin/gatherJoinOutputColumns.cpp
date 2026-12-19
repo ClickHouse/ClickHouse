@@ -830,7 +830,8 @@ void gatherVariantRows(ColumnVariant & dst, const GatherNode & node, const UInt6
         const UInt8 global = local_to_global[block_no * num_variants + local];
         const UInt64 value_row = static_cast<const UInt64 *>(offsets_by_block[block_no])[row];
         dst_discriminators.push_back(dst_local_by_global[global]);
-        dst_offsets.push_back(child_sizes_by_global[global]++);
+        dst_offsets.push_back(child_sizes_by_global[global]);
+        ++child_sizes_by_global[global];
         child_words_by_global[global].push_back(RowRef(block_no, value_row).encode());
     }
 

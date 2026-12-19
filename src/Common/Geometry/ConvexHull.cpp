@@ -295,7 +295,10 @@ bool looksLikeConvexRing(const GeometryView & geometry, size_t count)
     {
         for (; position < points.size(); position += step)
             if (size < sample_size)
-                sample[size++] = points[position];
+            {
+                sample[size] = points[position];
+                ++size;
+            }
         position -= points.size();
     });
 
@@ -343,7 +346,10 @@ bool selectPlainCandidates(const GeometryView & geometry, const Point & first, s
     forEachRange(geometry, [&](PointsView points)
     {
         for (; position < points.size(); position += step)
-            *end++ = points[position];
+        {
+            *end = points[position];
+            ++end;
+        }
         position -= points.size();
     });
     add_to_region(begin, end);
@@ -431,7 +437,8 @@ bool selectPlainCandidates(const GeometryView & geometry, const Point & first, s
             {
                 inside = region.isInsideChains(side, p);
                 thrown_away += inside;
-                if (++chain_checks == chain_checks_in_trial)
+                ++chain_checks;
+                if (chain_checks == chain_checks_in_trial)
                 {
                     if (thrown_away < min_thrown_away_in_trial)
                         without_chain_checks = points_without_chain_checks;

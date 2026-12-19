@@ -458,7 +458,9 @@ public:
                 continue;
             }
 
-            return batch[batch_index++];
+            const size_t index = batch_index;
+            ++batch_index;
+            return batch[index];
         }
     }
 

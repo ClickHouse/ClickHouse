@@ -400,7 +400,8 @@ protected:
             for (const auto & type : types)
                 skipping_indices_types.push_back(type);
         }
-        columns[res_index++]->insert(skipping_indices_types);
+        columns[res_index]->insert(skipping_indices_types);
+        ++res_index;
     }
 
     void fillParametralizedViewData(MutableColumns & columns, const StoragePtr & table, size_t & res_index)
@@ -411,7 +412,8 @@ protected:
         const auto metadata_snapshot = table ? table->getInMemoryMetadataPtr(context, false) : nullptr;
         if (!metadata_snapshot)
         {
-            columns[res_index++]->insertDefault();
+            columns[res_index]->insertDefault();
+            ++res_index;
             return;
         }
 
@@ -421,10 +423,14 @@ protected:
             Array changes;
             for (const auto & [key, value] : query_parameters_array)
                 changes.push_back(Tuple{key, value});
-            columns[res_index++]->insert(changes);
+            columns[res_index]->insert(changes);
+            ++res_index;
         }
         else
-            columns[res_index++]->insertDefault();
+        {
+            columns[res_index]->insertDefault();
+            ++res_index;
+        }
     }
 
 
@@ -1368,7 +1374,7 @@ protected:
                 ++src_index;
 
 #if CLICKHOUSE_CLOUD
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     /// Settings can name columns, so like `engine_full` the overrides need `SHOW COLUMNS`.
                     SettingsChanges overrides;
@@ -1377,7 +1383,8 @@ protected:
 
                     if (overrides.empty())
                     {
-                        res_columns[res_index++]->insertDefault();
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
                     }
                     else
                     {
@@ -1385,9 +1392,11 @@ protected:
                         auto set_query = make_intrusive<ASTSetQuery>();
                         set_query->is_standalone = false;
                         set_query->changes = std::move(overrides);
-                        res_columns[res_index++]->insert(format({context, *set_query}));
+                        res_columns[res_index]->insert(format({context, *set_query}));
+                        ++res_index;
                     }
                 }
+                ++src_index;
 #endif
             }
         }

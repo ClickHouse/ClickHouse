@@ -1119,8 +1119,12 @@ void StatementGenerator::generateMergeTreeEngineDetails(
                 /// Add as a replica to another table
                 SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(replicated_tables));
 
-                b.shard_counter = rg.nextBool() ? t.shard_counter++ : t.shard_counter;
-                b.replica_counter = rg.nextBool() ? t.replica_counter++ : t.replica_counter;
+                b.shard_counter = t.shard_counter;
+                if (rg.nextBool())
+                    ++t.shard_counter;
+                b.replica_counter = t.replica_counter;
+                if (rg.nextBool())
+                    ++t.replica_counter;
                 b.replica_db = t.getDatabaseName();
                 b.replica_table = t.getBaseName(false);
                 b.shard_name = "s" + std::to_string(b.shard_counter);
@@ -2115,7 +2119,8 @@ void StatementGenerator::addTableColumnInternal(
         col.dmod = std::optional<DModifier>(DModifier::DEF_MATERIALIZED);
         fcall->mutable_func()->set_catalog_func("generateSerialID");
         /// Add precision modifier
-        fcall->add_args()->mutable_expr()->mutable_lit_val()->set_string_lit("id" + std::to_string(id_counter++));
+        fcall->add_args()->mutable_expr()->mutable_lit_val()->set_string_lit("id" + std::to_string(id_counter));
+        ++id_counter;
     }
     else
     {
@@ -2543,7 +2548,8 @@ void StatementGenerator::addTableIndex(RandomGenerator & rg, SQLTable & t, const
         const String prefix = hypothetical ? "hi" : "i";
         uint32_t & counter = hypothetical ? t.hidx_counter : t.idx_counter;
 
-        idef->mutable_idx()->set_value(rg.nextIdentifier(prefix, counter++, fc.allow_nasty_identifiers));
+        idef->mutable_idx()->set_value(rg.nextIdentifier(prefix, counter, fc.allow_nasty_identifiers));
+        ++counter;
         if (rg.nextSmallNumber() < 7)
         {
             uint32_t granularity = 1;
@@ -2568,7 +2574,8 @@ void StatementGenerator::addTableProjection(RandomGenerator & rg, SQLTable & t, 
     const String prefix = hypothetical ? "hp" : "p";
     uint32_t & counter = hypothetical ? t.hproj_counter : t.proj_counter;
 
-    pdef->mutable_proj()->set_value(rg.nextIdentifier(prefix, counter++, fc.allow_nasty_identifiers));
+    pdef->mutable_proj()->set_value(rg.nextIdentifier(prefix, counter, fc.allow_nasty_identifiers));
+    ++counter;
     this->inside_projection = true;
     if (rg.nextBool())
     {
@@ -2658,7 +2665,8 @@ void StatementGenerator::addTimeSeriesColumn(RandomGenerator & rg, SQLTable & t,
 
 void StatementGenerator::addTableConstraint(RandomGenerator & rg, SQLTable & t, ConstraintDef * cdef)
 {
-    String crname = rg.nextIdentifier("c", t.constr_counter++, fc.allow_nasty_identifiers);
+    String crname = rg.nextIdentifier("c", t.constr_counter, fc.allow_nasty_identifiers);
+    ++t.constr_counter;
     std::uniform_int_distribution<uint32_t> constr_range(1, static_cast<uint32_t>(ConstraintDef::ConstraintType_MAX));
 
     cdef->set_ctype(static_cast<ConstraintDef_ConstraintType>(constr_range(rg.generator)));
@@ -3607,7 +3615,8 @@ void StatementGenerator::generateNextCreateDictionary(RandomGenerator & rg, Crea
         /// adding and reusing partitions runs. The sizes are multiples of the block size, and the write buffer fits in the file.
         const uint32_t block_size = rg.nextBool() ? 4096 : 8192;
         const uint32_t file_blocks = rg.randomInt<uint32_t>(1, 64);
-        const String ncache = "cache" + std::to_string(this->cache_counter++);
+        const String ncache = "cache" + std::to_string(this->cache_counter);
+        ++this->cache_counter;
         const std::filesystem::path & nfile = fc.server_file_path / ncache;
 
         add_layout_setting("PATH", "'" + nfile.generic_string() + "'");
@@ -3931,8 +3940,12 @@ void StatementGenerator::generateDatabaseEngineDetails(RandomGenerator & rg, SQL
             /// Add as a replica to another database
             std::shared_ptr<SQLDatabase> & db = rg.pickRandomly(filterCollection<std::shared_ptr<SQLDatabase>>(replicated_databases));
 
-            d.shard_counter = rg.nextBool() ? db->shard_counter++ : db->shard_counter;
-            d.replica_counter = rg.nextBool() ? db->replica_counter++ : db->replica_counter;
+            d.shard_counter = db->shard_counter;
+            if (rg.nextBool())
+                ++db->shard_counter;
+            d.replica_counter = db->replica_counter;
+            if (rg.nextBool())
+                ++db->replica_counter;
             /// At the moment, two replicas cannot share the same path
             d.keeper_path = "/clickhouse/databases/" + d.getName();
             d.shard_name = "s" + std::to_string(d.shard_counter);
@@ -4038,7 +4051,8 @@ void StatementGenerator::generateNextCreateDatabase(RandomGenerator & rg, Create
         next.cluster = rg.pickRandomly(fc.clusters);
         setClusterClause(rg, next.cluster, cd->mutable_cluster());
     }
-    next.name = rg.nextIdentifier("d", this->database_counter++, fc.allow_nasty_identifiers);
+    next.name = rg.nextIdentifier("d", this->database_counter, fc.allow_nasty_identifiers);
+    ++this->database_counter;
     next.setDatabasePath(rg, fc);
     if (next.random_engine)
     {
@@ -4098,7 +4112,8 @@ void StatementGenerator::generateNextCreatePolicy(RandomGenerator & rg, const bo
     }
     else
     {
-        next.name = rg.nextIdentifier("p", this->policy_counter++, fc.allow_nasty_identifiers);
+        next.name = rg.nextIdentifier("p", this->policy_counter, fc.allow_nasty_identifiers);
+        ++this->policy_counter;
     }
     next.table_key = t.getBaseName();
 

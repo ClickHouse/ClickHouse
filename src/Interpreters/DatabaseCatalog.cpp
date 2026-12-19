@@ -2662,7 +2662,8 @@ void DDLGuard::releaseTableLock() noexcept
 
     table_lock_removed = true;
     guards_lock.lock();
-    UInt32 counter = --it->second.counter;
+    --it->second.counter;
+    UInt32 counter = it->second.counter;
     if (table_lock.owns_lock())
         table_lock.unlock();
     if (counter == 0)

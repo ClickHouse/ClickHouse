@@ -548,7 +548,8 @@ public:
                     /// Every slot holds a key that is routed, so that a key is never skipped without being routed.
                     has_routed = true;
                     recent.fill(key);
-                    keys[num_keys++] = key;
+                    keys[num_keys] = key;
+                    ++num_keys;
                 }
                 else if (skip_recent)
                 {
@@ -559,7 +560,8 @@ public:
                 }
                 else
                 {
-                    keys[num_keys++] = key;
+                    keys[num_keys] = key;
+                    ++num_keys;
                 }
             };
 
@@ -1172,7 +1174,8 @@ private:
         }
 
         push</*detect_hot=*/true>(stream, bucketHash(key) >> (64 - bucket_bits), key);
-        if (++stream.num_buffered > stream.deduplication_budget) [[unlikely]]
+        ++stream.num_buffered;
+        if (stream.num_buffered > stream.deduplication_budget) [[unlikely]]
             deduplicateStream(stream);
     }
 
@@ -1253,7 +1256,8 @@ private:
         Cursor & cursor = stream.local_cursors[bucket];
         if (cursor.pos == cursor.end) [[unlikely]]
             addBlock<detect_hot>(stream, bucket);
-        *cursor.pos++ = key;
+        *cursor.pos = key;
+        ++cursor.pos;
     }
 
     /// The copies of a few frequent keys that are not consecutive pile up in their buffers, and the median of

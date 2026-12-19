@@ -744,7 +744,8 @@ Chunk ParquetFullyCachedInputFormat::read()
             reader.intersectColumnIndexResultsAndInitSubgroups(row_group);
         while (next_row_subgroup < row_group.subgroups.size())
         {
-            auto & row_subgroup = row_group.subgroups[next_row_subgroup++];
+            auto & row_subgroup = row_group.subgroups[next_row_subgroup];
+            ++next_row_subgroup;
             if (row_subgroup.filter.rows_pass == 0)
             {
                 row_subgroup.freeStorage();

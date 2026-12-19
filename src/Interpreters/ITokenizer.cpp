@@ -583,7 +583,8 @@ KeyValuePairsTokenizer::DecodedToken KeyValuePairsTokenizer::decodeToken(std::st
                 "Cannot decode a token of the `keyValuePairs` tokenizer: the trailer is malformed (token size: {})", token.size());
         }
 
-        const UInt8 byte = static_cast<UInt8>(token[--trailer_start]);
+        --trailer_start;
+        const UInt8 byte = static_cast<UInt8>(token[trailer_start]);
         packed |= static_cast<UInt64>(byte & 0x7F) << shift;
 
         if (!(byte & 0x80))

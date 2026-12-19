@@ -1025,7 +1025,8 @@ static double jaroSmall(const unsigned char * s1, int s1_len,
         {
             const int j = static_cast<int>(getTrailingZeroBitsUnsafe(cand));
             matched_s2 |= UInt64{1} << j;
-            idx_buf[matches++] = i;
+            idx_buf[matches] = i;
+            ++matches;
         }
     }
 
@@ -1119,7 +1120,8 @@ static double jaroScan(const unsigned char * s1, int s1_len,
         if (jj >= 0)
         {
             matched_s2_bits[jj >> 6] |= UInt64{1} << (jj & 63);
-            idx_buf[matches++] = i;
+            idx_buf[matches] = i;
+            ++matches;
         }
     }
 

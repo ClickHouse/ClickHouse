@@ -700,7 +700,10 @@ void SerializationVariant::deserializeBinaryBulkWithMultipleStreams(
             if (discr == ColumnVariant::NULL_DISCRIMINATOR)
                 offsets.emplace_back();
             else
-                offsets.push_back(variant_offsets[discr]++);
+            {
+                offsets.push_back(variant_offsets[discr]);
+                ++variant_offsets[discr];
+            }
         }
     }
 

@@ -3810,8 +3810,12 @@ void Reader::locatePagesFromHeaders(ColumnChunk & column, const RowGroup & row_g
         if (rows_in_page > num_rows - row_idx)
             return;
         /// With small pages the walk would read about the whole chunk, and then the pages again.
-        if (page_size < 16384 && pos + page_size < chunk_end && ++small_pages == 2)
-            return;
+        if (page_size < 16384 && pos + page_size < chunk_end)
+        {
+            ++small_pages;
+            if (small_pages == 2)
+                return;
+        }
         auto & location = locations.emplace_back();
         location.offset = Int64(pos);
         location.compressed_page_size = Int32(page_size);

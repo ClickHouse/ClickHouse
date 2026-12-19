@@ -167,8 +167,18 @@ void StorageSystemErrors::fillData(MutableColumns & res_columns, ContextPtr cont
             ++src_index;
             if (need_symbols || need_lines)
             {
-                IColumn * symbols_column = need_symbols ? res_columns[res_index++].get() : nullptr;
-                IColumn * lines_column = need_lines ? res_columns[res_index++].get() : nullptr;
+                IColumn * symbols_column = nullptr;
+                if (need_symbols)
+                {
+                    symbols_column = res_columns[res_index].get();
+                    ++res_index;
+                }
+                IColumn * lines_column = nullptr;
+                if (need_lines)
+                {
+                    lines_column = res_columns[res_index].get();
+                    ++res_index;
+                }
                 const size_t symbols_old_size = symbols_column ? symbols_column->size() : 0;
                 const size_t lines_old_size = lines_column ? lines_column->size() : 0;
 

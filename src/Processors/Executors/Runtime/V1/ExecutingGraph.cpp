@@ -225,7 +225,9 @@ void ExecutingGraph::SpillState::scheduleSpills(Queue & queue)
 ExecutingGraph::Node & ExecutingGraph::addNode(Processors::iterator processor_iter)
 {
     IProcessor * processor = processor_iter->get();
-    auto & new_node = nodes.emplace_back(processor_iter, next_node_id++);
+    const uint64_t node_id = next_node_id;
+    ++next_node_id;
+    auto & new_node = nodes.emplace_back(processor_iter, node_id);
     new_node.self_iter = std::prev(nodes.end());
 
     const auto [_, inserted] = processors_map.emplace(processor, &new_node);

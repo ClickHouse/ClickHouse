@@ -222,7 +222,8 @@ void ConsumerImpl::advance()
             if (!connection->isReady())
                 continue;
 
-            sub.consumer_id = next_consumer_id++;
+            sub.consumer_id = next_consumer_id;
+            ++next_consumer_id;
             sub.subscribe_request_id = session.nextRequestId();
             by_consumer_id[sub.consumer_id] = &sub;
             by_subscribe_request_id[sub.subscribe_request_id] = &sub;

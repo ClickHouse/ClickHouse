@@ -1404,7 +1404,11 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
         { \
             SettingsLayout layout; \
             for (size_t i = 0; i < static_cast<size_t>(SettingID::NUM_SETTINGS); ++i) \
-                layout.local_index[i] = layout.type_counts[static_cast<size_t>(setting_type_tags[i])]++; \
+            { \
+                size_t & type_count = layout.type_counts[static_cast<size_t>(setting_type_tags[i])]; \
+                layout.local_index[i] = type_count; \
+                ++type_count; \
+            } \
             return layout; \
         } \
         constexpr SettingsLayout settings_layout = computeSettingsLayout(); \

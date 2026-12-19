@@ -149,7 +149,8 @@ void MergedData::insertRowsDeferred(const ColumnRawPtrs & raw_columns, size_t st
         return;
     }
 
-    deferred_ranges[num_deferred_ranges++] = {.columns = &raw_columns, .start = start_index, .length = length};
+    deferred_ranges[num_deferred_ranges] = {.columns = &raw_columns, .start = start_index, .length = length};
+    ++num_deferred_ranges;
     if (num_deferred_ranges == max_deferred_ranges)
         flushRows();
 

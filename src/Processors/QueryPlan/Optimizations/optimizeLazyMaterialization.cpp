@@ -176,7 +176,8 @@ static void markBlockDependentOutputsAsRequired(const ActionsDAG & dag, VectorWi
             auto & [node, next_child] = stack.top();
             if (next_child < node->children.size())
             {
-                const auto * child = node->children[next_child++];
+                const auto * child = node->children[next_child];
+                ++next_child;
                 if (!depends.contains(child))
                     stack.push({child, 0});
                 continue;
@@ -263,7 +264,8 @@ static void addRequiredInputDependenciesIntoNodesSet(const ActionsDAG & dag, Uno
 
             if (frame.next_child < frame.node->children.size())
             {
-                const auto * child = frame.node->children[frame.next_child++];
+                const auto * child = frame.node->children[frame.next_child];
+                ++frame.next_child;
                 if (visited.contains(child))
                     continue;
                 visited.insert(child);

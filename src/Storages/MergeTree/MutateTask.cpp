@@ -3578,13 +3578,14 @@ void PartMergerWriter::writeTempProjectionPart(size_t projection_idx, Chunk chun
 
     auto result = projection_plan.getHeader()->cloneWithColumns(chunk.detachColumns());
 
+    ++projection_block_num;
     auto tmp_part = MergeTreeDataWriter::writeTempProjectionPart(
         *ctx->data,
         result,
         projection,
         ctx->new_data_part.get(),
         ctx->compression_codec,
-        ++projection_block_num,
+        projection_block_num,
         /*use_selected_codec=*/ ctx->source_part->default_codec_is_approximate,
         ctx->is_explicit_recompression,
         ctx->context);

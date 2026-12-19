@@ -53,8 +53,12 @@ bool leadingParenClosesEarly(std::string_view str)
         }
         if (c == '(')
             ++depth;
-        else if (c == ')' && --depth == 0)
-            return i + 1 != str.size();
+        else if (c == ')')
+        {
+            --depth;
+            if (depth == 0)
+                return i + 1 != str.size();
+        }
     }
     return false;
 }

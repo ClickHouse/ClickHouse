@@ -370,7 +370,10 @@ bool tryEstimateEmpirical(
                 ++current_mark;
                 /// one source reads all ranges in order, and each range ends at the end of a window
                 if (current_mark == ranges[range_idx].end && range_idx + 1 < ranges.size())
-                    current_mark = ranges[++range_idx].begin;
+                {
+                    ++range_idx;
+                    current_mark = ranges[range_idx].begin;
+                }
                 rows_remaining_in_mark = current_mark < total_marks
                     ? part_index_granularity->getMarkRows(current_mark)
                     : 0;

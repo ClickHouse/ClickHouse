@@ -240,7 +240,9 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
             size_t stream_index = 0;
             build_pipeline->addSimpleTransform([&](const SharedHeader & header)
             {
-                return std::make_shared<BlockNestedLoopBuildTransform>(header, data, finish_counter, stream_index++);
+                const size_t current_stream_index = stream_index;
+                ++stream_index;
+                return std::make_shared<BlockNestedLoopBuildTransform>(header, data, finish_counter, current_stream_index);
             });
         }
 

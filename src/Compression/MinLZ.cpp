@@ -1571,7 +1571,8 @@ NO_INLINE bool decodeWithBranches(
         if (unlikely(!decodeOperation(value, ip, src_end, dst, op, dst_end, offset)))
             return false;
 
-        if (unlikely(--window_left == 0))
+        --window_left;
+        if (unlikely(window_left == 0))
         {
             if (window_long_literals * DECODER_WINDOW_PER_LONG_LITERALS < DECODER_WINDOW)
                 break;
@@ -1654,7 +1655,8 @@ NO_INLINE bool decodeWithTables(
         if (unlikely(sizes & OperationTables::FAR))
         {
             /// Seven and more literals: the next operation is after them. What is loaded above is not it.
-            if (unlikely(++window_long_literals >= DECODER_LONG_LITERALS_LIMIT))
+            ++window_long_literals;
+            if (unlikely(window_long_literals >= DECODER_LONG_LITERALS_LIMIT))
                 return false;
             next_ip = ip + ((sizes >> 8) & 0xff);
             next_value = load64(next_ip);

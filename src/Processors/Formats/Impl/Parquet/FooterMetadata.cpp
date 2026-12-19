@@ -575,7 +575,8 @@ private:
 
         if (pos >= schema.size())
             throwMalformed("Malformed schema: not enough elements");
-        const auto & element = schema[pos++];
+        const auto & element = schema[pos];
+        ++pos;
 
         /// An unset repetition reads as 0, that is REQUIRED, and so does a value out of the range of the enum.
         const int repetition_type = thriftEnumToInt(element.repetition_type);

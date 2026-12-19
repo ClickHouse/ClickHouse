@@ -234,7 +234,14 @@ void StorageSystemPartsColumns::processPart(
         /// Returns the next output column, or nullptr if it is not selected.
         auto next_column = [&]() -> IColumn *
         {
-            return columns_mask[src_index++] ? columns[res_index++].get() : nullptr;
+            IColumn * res = nullptr;
+            if (columns_mask[src_index])
+            {
+                res = columns[res_index].get();
+                ++res_index;
+            }
+            ++src_index;
+            return res;
         };
 
         if (columns_mask[src_index])

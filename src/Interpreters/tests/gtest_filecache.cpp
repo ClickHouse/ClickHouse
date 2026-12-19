@@ -2497,7 +2497,8 @@ TEST_F(FileCacheTest, DynamicResizeConcurrentWithReservations)
             try
             {
                 DB::FileCacheSettings new_settings = resizer_actual_settings;
-                new_settings[FileCacheSetting::max_size] = (toggle++ % 2 == 0) ? max_size_small : max_size_large;
+                new_settings[FileCacheSetting::max_size] = (toggle % 2 == 0) ? max_size_small : max_size_large;
+                ++toggle;
                 cache->applySettingsIfPossible(new_settings, resizer_actual_settings);
             }
             catch (...)

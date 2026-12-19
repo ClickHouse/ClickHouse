@@ -1111,7 +1111,8 @@ void hashSharedValuesImpl(GetValue && get_value, size_t count, UInt32 * hash_out
     for (size_t i = 0; i < count; ++i)
     {
         hint = findSharedValueTypeGroup(groups, get_value(i), hint);
-        order[cursor[hint]++] = i;
+        order[cursor[hint]] = i;
+        ++cursor[hint];
     }
 
     PaddedPODArray<UInt32> group_hash;

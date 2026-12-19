@@ -455,8 +455,9 @@ std::optional<StoredExpressions> collectStoredExpressions(
     else
     {
         String date_column_name;
-        if (!tryGetIdentifierNameInto(args.engine_args[arg_num++], date_column_name))
+        if (!tryGetIdentifierNameInto(args.engine_args[arg_num], date_column_name))
             return {};
+        ++arg_num;
 
         result.partition_by = makeASTFunction("toYYYYMM", make_intrusive<ASTIdentifier>(date_column_name));
 

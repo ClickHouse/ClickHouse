@@ -1406,7 +1406,8 @@ void ClientCacheRegistry::unregisterClient(ClientCache * client)
     auto it = client_caches.find(client);
     if (it == client_caches.end())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't unregister S3 client, either it was already unregistered or not registered at all");
-    if (--it->second.second == 0)
+    --it->second.second;
+    if (it->second.second == 0)
         client_caches.erase(it);
 }
 

@@ -52,7 +52,8 @@ public:
     {
         if (auto id = data.graph.getComponentId(ast))
         {
-            const String name = COMPONENT_PART + std::to_string(*id) + "_" + std::to_string(++data.current_id);
+            ++data.current_id;
+            const String name = COMPONENT_PART + std::to_string(*id) + "_" + std::to_string(data.current_id);
             data.old_name[name] = ast->getAliasOrColumnName();
             data.component[name] = *id;
             data.components.insert(*id);

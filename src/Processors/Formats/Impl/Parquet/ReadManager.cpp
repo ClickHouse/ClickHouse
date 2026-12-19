@@ -1079,7 +1079,10 @@ void ReadManager::readAheadColumnData()
         if (!charged)
             return false;
         if (*charged == 0)
-            return ++skipped != depth;
+        {
+            ++skipped;
+            return skipped != depth;
+        }
 
         for (size_t i : run)
         {
@@ -1128,7 +1131,10 @@ void ReadManager::readAheadColumnData()
                 return task.column_idx != UINT64_MAX && !reader.row_groups[i].columns.at(task.column_idx).offset_index.page_locations.empty();
             }))
         {
-            if (!start_run() || ++skipped == depth)
+            if (!start_run())
+                break;
+            ++skipped;
+            if (skipped == depth)
                 break;
             continue;
         }
@@ -1138,7 +1144,10 @@ void ReadManager::readAheadColumnData()
             addColumnDataPrefetches(task, prefetches);
         if (prefetches.empty())
         {
-            if (!start_run() || ++skipped == depth)
+            if (!start_run())
+                break;
+            ++skipped;
+            if (skipped == depth)
                 break;
             continue;
         }

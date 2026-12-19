@@ -696,8 +696,9 @@ size_t InPlaceFilterChain::putTails(UInt8 * buffer)
 {
     /// The bytes that were not processed by the last filter go first: they are the earliest in the data.
     size_t pos = 0;
-    for (size_t i = count; i-- > 0;)
+    for (size_t i = count; i > 0;)
     {
+        --i;
         starts[i] = pos;
         memcpy(buffer + pos, tails[i], tail_sizes[i]);
         pos += tail_sizes[i];

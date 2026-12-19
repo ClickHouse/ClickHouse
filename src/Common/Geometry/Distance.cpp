@@ -3101,7 +3101,8 @@ public:
             size_t filled = 0;
             forEachPoint<CS>(parts, [&](const Vertex & vertex)
             {
-                elements[filled++].a = vertex;
+                elements[filled].a = vertex;
+                ++filled;
                 return true;
             });
         }
@@ -3124,7 +3125,8 @@ public:
                     else
                     {
                         vertex_a[filled] = static_cast<UInt8>(vertex_count);
-                        vertices[vertex_count++] = &element.a;
+                        vertices[vertex_count] = &element.a;
+                        ++vertex_count;
                         first_vertex_of_part = vertex_a[filled];
                     }
 
@@ -3133,7 +3135,8 @@ public:
                     else
                     {
                         vertex_b[filled] = static_cast<UInt8>(vertex_count);
-                        vertices[vertex_count++] = &element.b;
+                        vertices[vertex_count] = &element.b;
+                        ++vertex_count;
                     }
                 }
                 else
@@ -3258,7 +3261,8 @@ public:
                 {
                     forEachSegmentElement<CS, !tree_points>(query_parts, [&](const ElementType & segment, bool)
                     {
-                        queries[filled++] = segment;
+                        queries[filled] = segment;
+                        ++filled;
                         return true;
                     });
                 }
@@ -3941,7 +3945,8 @@ private:
                 RTreeBounds::Bounds<CS>::expandByBox(packets.box, child.box);
             if (packets.size == max_node_size)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Too many children in a node of the tree");
-            packets.children[packets.size++] = child;
+            packets.children[packets.size] = child;
+            ++packets.size;
             return;
         }
 

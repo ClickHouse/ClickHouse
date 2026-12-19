@@ -1406,7 +1406,13 @@ VectorWithMemoryTracking<Chain> InsertDependenciesBuilder::createChainWithDepend
     bool has_squashing_transforms = false;
     for (size_t i = 0; i < sink_stream_size; ++i)
     {
-        insert_chains.emplace_back(createChainWithDependencies(returning_output ? &*returning_input_it++ : nullptr));
+        InputPort * returning_input = nullptr;
+        if (returning_output)
+        {
+            returning_input = &*returning_input_it;
+            ++returning_input_it;
+        }
+        insert_chains.emplace_back(createChainWithDependencies(returning_input));
         if (squash_parallel_inserts)
         {
             /// Collect total amount of squashing transforms for each destination table so we can create

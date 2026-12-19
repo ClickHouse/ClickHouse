@@ -172,13 +172,19 @@ public:
         if (is_inline)
         {
             if (count < inline_capacity)
-                return *::new (static_cast<void *>(turns + count++)) Turn();
+            {
+                Turn & res = *::new (static_cast<void *>(turns + count)) Turn();
+                ++count;
+                return res;
+            }
             reserve(2 * inline_capacity);
         }
 
         heap.emplace_back();
         turns = heap.data();
-        return turns[count++];
+        Turn & res = turns[count];
+        ++count;
+        return res;
     }
 
     [[nodiscard]] TurnsView view() const { return TurnsView(turns, count); }

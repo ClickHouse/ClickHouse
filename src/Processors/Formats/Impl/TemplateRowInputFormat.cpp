@@ -901,14 +901,24 @@ void registerTemplateSchemaReader(FormatFactory & factory)
         factory.registerSchemaReader(format_name, [ignore_spaces](ReadBuffer & buf, const FormatSettings & settings)
         {
             size_t index = 0;
-            auto idx_getter = [&](const String &) -> std::optional<size_t> { return index++; };
+            auto idx_getter = [&](const String &) -> std::optional<size_t>
+            {
+                const size_t res = index;
+                ++index;
+                return res;
+            };
             auto row_format = fillRowFormat(settings, idx_getter, false);
             return std::make_shared<TemplateSchemaReader>(buf, ignore_spaces, fillResultSetFormat(settings), row_format, settings.template_settings.row_between_delimiter, settings);
         });
         factory.registerAdditionalInfoForSchemaCacheGetter(format_name, [](const FormatSettings & settings)
         {
             size_t index = 0;
-            auto idx_getter = [&](const String &) -> std::optional<size_t> { return index++; };
+            auto idx_getter = [&](const String &) -> std::optional<size_t>
+            {
+                const size_t res = index;
+                ++index;
+                return res;
+            };
             ParsedTemplateFormatString row_format;
             if (!settings.template_settings.row_format.empty())
                 row_format = fillRowFormat(settings, idx_getter, false);

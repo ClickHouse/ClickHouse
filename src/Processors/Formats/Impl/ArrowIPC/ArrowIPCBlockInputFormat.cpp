@@ -1270,7 +1270,8 @@ bool ArrowIPCBlockInputFormat::readFileBatch()
     if (record_batch_current >= record_batch_blocks.size())
         return false;
 
-    const BlockInfo & block = record_batch_blocks[record_batch_current++];
+    const BlockInfo & block = record_batch_blocks[record_batch_current];
+    ++record_batch_current;
     seekable->seek(block.offset, SEEK_SET);
 
     ArrowIPC::MessageReader::Message msg;

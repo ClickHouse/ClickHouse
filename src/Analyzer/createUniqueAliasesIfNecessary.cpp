@@ -54,7 +54,8 @@ public:
                 if (alias.empty())
                 {
                     scope_to_nodes_with_aliases[scope_nodes_stack.back()].push_back(node);
-                    alias = fmt::format("__table{}", ++next_id);
+                    ++next_id;
+                    alias = fmt::format("__table{}", next_id);
                     node->setAlias(alias);
                 }
                 break;
@@ -190,7 +191,8 @@ private:
                 auto * array_join_column = array_join_expression->as<ColumnNode>();
                 chassert(array_join_column != nullptr);
 
-                String unique_expression_name = fmt::format("__array_join_exp_{}", ++next_id);
+                ++next_id;
+                String unique_expression_name = fmt::format("__array_join_exp_{}", next_id);
                 result.emplace(array_join_column->getColumnName(), unique_expression_name);
 
                 auto replacement_column = array_join_column->getColumn();

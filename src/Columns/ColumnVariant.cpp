@@ -1966,7 +1966,8 @@ void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map
             }
             else
             {
-                offsets_data[i] = variant_new_sizes[discr]++;
+                offsets_data[i] = variant_new_sizes[discr];
+                ++variant_new_sizes[discr];
             }
         }
     }

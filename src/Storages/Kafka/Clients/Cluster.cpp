@@ -388,7 +388,8 @@ Cluster::Lease Cluster::acquireControl(const Net::Deadline & deadline)
                 if (had_its_time && time_for_setup.count() > 0)
                 {
                     std::lock_guard lock(pools_mutex);
-                    control_unanswered[std::pair{address.host, address.port}] = ++control_unanswered_attempts;
+                    ++control_unanswered_attempts;
+                    control_unanswered[std::pair{address.host, address.port}] = control_unanswered_attempts;
                 }
                 /// The time of the call is over, and not only the time of the candidate.
                 if (deadline.expired())

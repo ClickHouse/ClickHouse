@@ -706,7 +706,8 @@ void executeExactly(
         }
         if (!(token & 1))
         {
-            const UInt32 entry = OFFSET_TABLE[chunk.offset_symbols[cursors.offset_symbols++]];
+            const UInt32 entry = OFFSET_TABLE[chunk.offset_symbols[cursors.offset_symbols]];
+            ++cursors.offset_symbols;
             const size_t bits = entry >> 24;
             last = (entry & 0xFFFFFF) + rawBits(chunk.raw, cursors.raw_bits, bits);
             cursors.raw_bits += bits;
@@ -1100,7 +1101,8 @@ ALWAYS_INLINE void executeNEON(
         if (literal_length > MAX_LENGTH)
         {
             /// 33 and an escape: the first 32 literals are stored, the rest take (escape + 32) / 32 more pieces.
-            const size_t escape = *escapes++;
+            const size_t escape = *escapes;
+            ++escapes;
             literal_length = MAX_LENGTH + 1 + escape;
             const UInt8 * from = literal + 32;
             UInt8 * to = out + 32;
@@ -1147,7 +1149,8 @@ ALWAYS_INLINE void executeNEON(
             /// A match of 33 or more bytes must have an offset of at least 32. It is copied anyway.
             if (!NO_OVERLAP && static_cast<size_t>(out - from) < 32)
                 invalid = true;
-            const size_t escape = *escapes++;
+            const size_t escape = *escapes;
+            ++escapes;
             match_length = MAX_LENGTH + 1 + escape;
             const UInt8 * source = from + 32;
             UInt8 * to = out + 32;
@@ -1202,7 +1205,8 @@ ALWAYS_INLINE void executeNEON(
             token_word >>= 8;
             length_word >>= 8;
             symbol_word >>= 8;
-        } while (--count != 0);
+            --count;
+        } while (count != 0);
     }
 
     state.output_position = static_cast<size_t>(out - dst);
@@ -1382,7 +1386,8 @@ ALWAYS_INLINE void executeAVX2(
         if (literal_length > MAX_LENGTH)
         {
             /// 33 and an escape: the first 32 literals are stored, the rest take (escape + 32) / 32 more pieces.
-            const size_t escape = *escapes++;
+            const size_t escape = *escapes;
+            ++escapes;
             literal_length = MAX_LENGTH + 1 + escape;
             const UInt8 * from = literal + 32;
             UInt8 * to = out + 32;
@@ -1425,7 +1430,8 @@ ALWAYS_INLINE void executeAVX2(
             /// A match of 33 or more bytes must have an offset of at least 32. It is copied anyway.
             if (!NO_OVERLAP && static_cast<size_t>(out - from) < 32)
                 invalid = true;
-            const size_t escape = *escapes++;
+            const size_t escape = *escapes;
+            ++escapes;
             match_length = MAX_LENGTH + 1 + escape;
             const UInt8 * source = from + 32;
             UInt8 * to = out + 32;
@@ -1481,7 +1487,8 @@ ALWAYS_INLINE void executeAVX2(
             token_word >>= 8;
             length_word >>= 8;
             symbol_word >>= 8;
-        } while (--count != 0);
+            --count;
+        } while (count != 0);
     }
 
     state.output_position = static_cast<size_t>(out - dst);
@@ -1810,7 +1817,8 @@ void executeAVX512(
             if (literal_length > MAX_LENGTH)
             {
                 /// 33 and an escape: the first 32 literals are stored, the rest take (escape + 32) / 32 more pieces.
-                const size_t escape = *escapes++;
+                const size_t escape = *escapes;
+                ++escapes;
                 literal_length = MAX_LENGTH + 1 + escape;
                 const UInt8 * source = literal + 32;
                 UInt8 * target = out + 32;
@@ -1851,7 +1859,8 @@ void executeAVX512(
                 /// A match of 33 or more bytes must have an offset of at least 32. It is copied anyway.
                 if (!NO_OVERLAP && static_cast<size_t>(out - match_source) < 32)
                     invalid = true;
-                const size_t escape = *escapes++;
+                const size_t escape = *escapes;
+                ++escapes;
                 match_length = MAX_LENGTH + 1 + escape;
                 const UInt8 * source = match_source + 32;
                 UInt8 * target = out + 32;
@@ -2499,7 +2508,10 @@ size_t operationsBeforeMaxLength(const Chunk & chunk, size_t position, size_t co
             ++cursors.escapes;
         }
         if (!(token & 1))
-            cursors.raw_bits += OFFSET_TABLE[chunk.offset_symbols[cursors.offset_symbols++]] >> 24;
+        {
+            cursors.raw_bits += OFFSET_TABLE[chunk.offset_symbols[cursors.offset_symbols]] >> 24;
+            ++cursors.offset_symbols;
+        }
         position += length;
     }
     return i;
@@ -2533,7 +2545,10 @@ size_t operationsWithSlack(const Chunk & chunk, size_t end, size_t limit, Cursor
             length += literal_length;
         }
         if (!(token & 1))
-            cursors.raw_bits -= OFFSET_TABLE[chunk.offset_symbols[--cursors.offset_symbols]] >> 24;
+        {
+            --cursors.offset_symbols;
+            cursors.raw_bits -= OFFSET_TABLE[chunk.offset_symbols[cursors.offset_symbols]] >> 24;
+        }
         end -= length;
     }
     return count;

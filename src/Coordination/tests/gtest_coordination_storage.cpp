@@ -918,7 +918,8 @@ TEST_P(CoordinationTest, TestRemoveRecursivePreprocessWithUncommittedBacklog)
 
     const auto preprocess = [&](const ZooKeeperRequestPtr & request)
     {
-        int64_t new_zxid = ++zxid;
+        ++zxid;
+        int64_t new_zxid = zxid;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         return new_zxid;
     };
@@ -1041,7 +1042,8 @@ TEST_P(CoordinationTest, TestRemoveRecursiveSeesUncommittedChildrenUntilRollback
 
     const auto preprocess = [&](const ZooKeeperRequestPtr & request)
     {
-        int64_t new_zxid = ++zxid;
+        ++zxid;
+        int64_t new_zxid = zxid;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         return new_zxid;
     };
@@ -1255,7 +1257,8 @@ TEST_P(CoordinationTest, TestOverlappingWatchesNotifySessionOnce)
     using WatchEvents = std::map<int64_t, std::vector<std::pair<Event, String>>>;
     const auto run = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
     {
-        int64_t new_zxid = ++zxid;
+        ++zxid;
+        int64_t new_zxid = zxid;
         storage.preprocessRequest(request, session_id, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         WatchEvents events;
         for (const auto & response_for_session : storage.processRequest(request, session_id, new_zxid))
@@ -1778,7 +1781,8 @@ TEST_P(CoordinationTest, TestExistsRequestAcl)
         const auto request = std::make_shared<ZooKeeperAuthRequest>();
         request->scheme = "digest";
         request->data = "test_user:test_password";
-        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        ++zxid;
+        storage.preprocessRequest(request, authorized_session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
         const auto responses = storage.processRequest(request, authorized_session_id, zxid);
         ASSERT_EQ(responses.size(), 1);
         ASSERT_EQ(responses[0].response->error, Error::ZOK);
@@ -1790,14 +1794,16 @@ TEST_P(CoordinationTest, TestExistsRequestAcl)
         request->path = path;
         request->data = data;
         request->acls = std::move(acls);
-        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        ++zxid;
+        storage.preprocessRequest(request, authorized_session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
         const auto responses = storage.processRequest(request, authorized_session_id, zxid);
         ASSERT_EQ(responses.size(), 1);
         ASSERT_EQ(responses[0].response->error, Error::ZOK);
     };
     const auto process_local = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
     {
-        request->xid = ++zxid;
+        ++zxid;
+        request->xid = zxid;
         KeeperRequestsForSessions requests {KeeperRequestForSession {.session_id = session_id, .request = request}};
         const auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
         EXPECT_EQ(responses.size(), 1);
@@ -1823,7 +1829,8 @@ TEST_P(CoordinationTest, TestExistsRequestAcl)
     const auto log_exists = [&](const String & path, int64_t session_id)
     {
         const auto request = make_exists(path, /*watch=*/true);
-        storage.preprocessRequest(request, session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        ++zxid;
+        storage.preprocessRequest(request, session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
         const auto responses = storage.processRequest(request, session_id, zxid);
         EXPECT_EQ(responses.size(), 1);
         return responses[0].response->error;
@@ -1844,7 +1851,8 @@ TEST_P(CoordinationTest, TestExistsRequestAcl)
         const auto request = std::make_shared<ZooKeeperSetRequest>();
         request->path = path;
         request->data = data;
-        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        ++zxid;
+        storage.preprocessRequest(request, authorized_session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
         return storage.processRequest(request, authorized_session_id, zxid);
     };
     const auto has_watch = [&](const String & path, int64_t session_id)
@@ -2119,7 +2127,8 @@ TEST_P(CoordinationTest, TestListWithStatOrDataWatches)
     /// Returns the watch notifications the request produced.
     const auto run = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
     {
-        storage.preprocessRequest(request, session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        ++zxid;
+        storage.preprocessRequest(request, session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
         Events events;
         for (const auto & response_for_session : storage.processRequest(request, session_id, zxid))
         {

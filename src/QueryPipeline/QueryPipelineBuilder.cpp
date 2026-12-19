@@ -1347,10 +1347,17 @@ void QueryPipelineBuilder::addPipelineBefore(QueryPipelineBuilder pipeline)
     auto processor = std::make_shared<DelayedPortsProcessor>(getSharedHeader(), pipe.numOutputPorts() + num_extra_ports, delayed_streams, true);
     auto in = processor->getInputs().begin();
     auto out = processor->getOutputs().begin();
-    InputPort * totals_in = has_totals ? &*(in++) : nullptr;
-    InputPort * extremes_in = has_extremes ? &*(in++) : nullptr;
-    OutputPort * totals_out = has_totals ? &*(out++) : nullptr;
-    OutputPort * extremes_out = has_extremes ? &*(out++) : nullptr;
+    InputPort * totals_in = nullptr;
+    OutputPort * totals_out = nullptr;
+    if (has_totals)
+    {
+        totals_in = &*in;
+        ++in;
+        totals_out = &*out;
+        ++out;
+    }
+    InputPort * extremes_in = has_extremes ? &*in : nullptr;
+    OutputPort * extremes_out = has_extremes ? &*out : nullptr;
     pipe.addTransform(std::move(processor), totals_in, extremes_in, totals_out, extremes_out);
 }
 

@@ -426,7 +426,8 @@ TEST(ZooKeeperTest, WaitForDisappearIsWokenByWatchOnEveryCall)
         size_t checks = 0;
         const auto recreate_once = [&]
         {
-            if (++checks > 1)
+            ++checks;
+            if (checks > 1)
                 return true;
             zk->remove("/node");
             zk->create("/node", "", zkutil::CreateMode::Persistent);

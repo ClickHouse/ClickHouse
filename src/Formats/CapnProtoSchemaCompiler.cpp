@@ -1453,7 +1453,8 @@ private:
         {
             if (parent.union_discriminant_count > std::numeric_limits<UInt16>::max())
                 throwError(file, member.declaration->line, "Too many members in a union.");
-            member.discriminant = static_cast<UInt16>(parent.union_discriminant_count++);
+            member.discriminant = static_cast<UInt16>(parent.union_discriminant_count);
+            ++parent.union_discriminant_count;
         }
     }
 

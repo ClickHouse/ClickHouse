@@ -394,7 +394,7 @@ void StorageSystemUnicode::fillData(
     ++mask_index;
 
     // First, process U+XXXX notation for all code points
-    if (columns_mask[mask_index++])
+    if (columns_mask[mask_index])
     {
         ColumnString & col_notation = assert_cast<ColumnString &>(*res_columns[column_index]);
         ++column_index;
@@ -451,6 +451,7 @@ void StorageSystemUnicode::fillData(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Code point {} is outside of the Unicode range", code);
         }
     }
+    ++mask_index;
 
     // Process binary properties
     for (const auto & binary_prop : binary_properties)
@@ -548,7 +549,7 @@ void StorageSystemUnicode::fillData(
     // Process string properties
     for (const auto & string_prop : string_properties)
     {
-        if (columns_mask[mask_index++])
+        if (columns_mask[mask_index])
         {
             ColumnString & column = assert_cast<ColumnString &>(*res_columns[column_index]);
             ++column_index;
@@ -694,12 +695,13 @@ void StorageSystemUnicode::fillData(
                 column.insertManyDefaults(filtered_code_points.size());
             }
         }
+        ++mask_index;
     }
 
     // Process other properties
     for (const auto & other_prop : other_properties)
     {
-        if (columns_mask[mask_index++])
+        if (columns_mask[mask_index])
         {
             if (other_prop == UCHAR_SCRIPT_EXTENSIONS)
             {
@@ -764,6 +766,7 @@ void StorageSystemUnicode::fillData(
                 }
             }
         }
+        ++mask_index;
     }
 }
 

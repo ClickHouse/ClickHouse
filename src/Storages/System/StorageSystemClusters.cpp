@@ -144,7 +144,10 @@ void writeCluster(
             }
             ++src_index;
             if (columns_mask[src_index])
-                res_columns[res_index++]->insert(replica_index + 1);
+            {
+                res_columns[res_index]->insert(replica_index + 1);
+                ++res_index;
+            }
             ++src_index;
             if (columns_mask[src_index])
             {
@@ -390,7 +393,9 @@ void StorageSystemClusters::fillData(MutableColumns & res_columns, ContextPtr co
     {
         const bool has_replicas_info = with_replicas_info && entry.replicated;
         writeCluster(res_columns, columns_mask, entry.name, *entry.cluster,
-            has_replicas_info ? replicas_info[next_replicas_info++] : no_replicas_info);
+            has_replicas_info ? replicas_info[next_replicas_info] : no_replicas_info);
+        if (has_replicas_info)
+            ++next_replicas_info;
     }
 
 #if CLICKHOUSE_CLOUD
