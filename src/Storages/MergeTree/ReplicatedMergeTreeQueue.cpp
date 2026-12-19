@@ -450,7 +450,7 @@ bool ReplicatedMergeTreeQueue::havePendingPatchPartsForMutation(
 
 String ReplicatedMergeTreeQueue::getPatchPartBlockedByDropPart(const LogEntry & entry) const
 {
-    if (entry.type != LogEntry::MUTATE_PART || !storage.supportsLightweightUpdate())
+    if (entry.type != LogEntry::MUTATE_PART || !storage.supportsPatchParts())
         return {};
 
     auto new_part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);

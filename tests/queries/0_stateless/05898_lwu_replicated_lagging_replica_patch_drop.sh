@@ -66,3 +66,47 @@ $CLICKHOUSE_CLIENT --query "
     DROP TABLE t_r1 SYNC;
     DROP TABLE t_r2 SYNC;
 "
+
+# The same for a table with a column named like a patch part virtual column: its existing patches are still applied.
+# Pinned to patch_parts_version = 'v2': reading a 'v1' patch part fails in a table with a _part column.
+for r in 1 2; do
+    $CLICKHOUSE_CLIENT --query "
+        DROP TABLE IF EXISTS t_c$r SYNC;
+        CREATE TABLE t_c$r (k Int64, v Int64)
+        ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_patch_drop_reserved', 'r$r') ORDER BY k
+        SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2',
+            cleanup_delay_period = 1, max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0,
+            old_parts_lifetime = 1, min_bytes_for_wide_part = 0"
+done
+
+$CLICKHOUSE_CLIENT --query "
+    SET insert_keeper_fault_injection_probability = 0;
+    SET allow_reserved_column_names = 1;
+    INSERT INTO t_c1 VALUES (1, 10);
+    SYSTEM SYNC REPLICA t_c2 STRICT;
+    SYSTEM STOP FETCHES t_c2;
+    SYSTEM STOP MERGES t_c2;
+    UPDATE t_c1 SET v = 25 WHERE k = 1 SETTINGS enable_lightweight_update = 1;
+    ALTER TABLE t_c1 ADD COLUMN _part UInt64 DEFAULT 42 SETTINGS alter_sync = 2;
+    ALTER TABLE t_c1 APPLY PATCHES SETTINGS mutations_sync = 1;
+"
+
+for _ in {1..120}; do
+    pulled=$($CLICKHOUSE_CLIENT --query "SELECT count() > 0 FROM system.replication_queue WHERE database = currentDatabase() AND table = 't_c2' AND type = 'DROP_PART'")
+    [[ $pulled == 1 ]] && break
+    sleep 0.5
+done
+echo "$pulled"
+
+$CLICKHOUSE_CLIENT --query "SYSTEM START FETCHES t_c2; SYSTEM START MERGES t_c2;"
+$CLICKHOUSE_CLIENT --receive_timeout 60 --query "SYSTEM SYNC REPLICA t_c2 STRICT"
+
+$CLICKHOUSE_CLIENT --query "
+    SELECT k, v FROM t_c2 ORDER BY k;
+    SELECT count() FROM system.replication_queue WHERE database = currentDatabase() AND table = 't_c2';
+    SYSTEM FLUSH LOGS part_log;
+    -- the patched part is fetched, never mutated locally without the patch
+    SELECT count() FROM system.part_log WHERE database = currentDatabase() AND table = 't_c2' AND event_type = 'MutatePart';
+    DROP TABLE t_c1 SYNC;
+    DROP TABLE t_c2 SYNC;
+"
