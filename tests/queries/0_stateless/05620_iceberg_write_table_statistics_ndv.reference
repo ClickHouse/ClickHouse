@@ -1,0 +1,28 @@
+two inserts union their sketches
+id:1 s:150/150 d:75/75 n:30/30 dec:300/300 ts:600/600 f:750/750 b:2/2
+snapshots: 2, entries: 1, files: 2
+an insert with the setting off writes no statistics
+no statistics
+an insert and an update on a parent with rows but no sketches sketch nothing
+commits that sketched: 0
+no statistics
+after TRUNCATE, an insert writes the sketches of its rows
+id:1000/1000 s:5/5 d:3/3 n:1/1 dec:10/10 ts:20/20 f:25/25 b:2/2
+a delete keeps the parent's sketches
+id:0 s:100/50 d:50/25 n:20/10 dec:200/100 ts:400/200 f:500/250 b:2/2
+snapshots: 2, entries: 1, files: 2
+an update adds the new values
+id:1 s:101/101 d:50/50 n:21/21 dec:200/200 ts:400/400 f:500/500 b:2/2
+optimize after a delete rebuilds exact sketches
+id:1 s:50/50 d:25/25 n:10/10 dec:100/100 ts:200/200 f:250/250 b:2/2
+optimize ... manifest keeps the parent's sketches
+id:2000/2000 s:20/20 p:2/2
+snapshots: 3, entries: 1, files: 3
+drop partition keeps the parent's sketches
+id:2000/1000 s:20/10 p:2/1
+snapshots: 3, entries: 1, files: 3
+expire_snapshots deletes the file of the expired snapshot's entry and leaves the replaced one
+deleted_statistics_files_count	1
+statistics entries: 0
+statistics files: 1
+no statistics

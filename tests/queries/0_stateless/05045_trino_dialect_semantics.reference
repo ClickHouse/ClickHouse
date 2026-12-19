@@ -5,6 +5,21 @@
 Nullable(Float64)
 -- ... and hold for a wrapping INSERT ... SELECT
 \N
+-- integer division truncates toward zero, as in Trino
+2	-3	-3	-3
+-10
+10
+20
+-- ... a non-integer operand keeps the fractional quotient
+3.5	3.5	3.5	3
+-- ... a NULL operand gives NULL, a zero divisor fails
+\N
+-- ... a view keeps the integer division of its definition
+2
+-- ... and in the VALUES of an INSERT that the client sends synchronously
+2
+-- ... and an explicit SETTINGS clause still wins
+2.5
 -- LEFT JOIN UNNEST over an empty array yields NULL, not the default
 1	10
 1	20
