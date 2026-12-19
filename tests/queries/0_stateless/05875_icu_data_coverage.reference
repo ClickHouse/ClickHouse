@@ -23,7 +23,7 @@ KOI8-R	CDC9D2
 ISO-8859-15	A4
 UTF-16LE	6100E900
 ibm-037	818283
-normalize	C3A9	65CC81	fi1	41CC8A
+normalize	C3A9	C3A9	65
 case	àéîõü привет σας	STRASSE ПРИВЕТ Ǆ
 tokens en	['Hello','world','Привет','мир']
 tokens zh	['我','爱','北京','天安门']

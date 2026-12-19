@@ -89,7 +89,7 @@ def clone_submodules():
 
     res = Shell.check("git submodule sync", verbose=True, strict=True)
     res = res and Shell.check(
-        # Init only the needed submodules, not all 129
+        # Init only the needed submodules, not all 130
         command="git submodule init -- " + " ".join(submodules_to_update),
         verbose=True,
         strict=True,
