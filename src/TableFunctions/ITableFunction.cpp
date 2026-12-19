@@ -12,10 +12,11 @@
 #include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
 #include <Core/ConstantValue.h>
+#include <Core/Settings.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
-#include <Parsers/ASTFunction.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
@@ -166,6 +167,18 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     }
 
     return storage;
+}
+
+ContextPtr ITableFunction::getContextToEvaluateArguments(const ContextPtr & context) const
+{
+    if (!creates_table)
+        return context;
+
+    const auto & server_settings = context->getGlobalContext()->getSettingsRef();
+    auto arguments_context = createContextForStoredDefinition(context);
+    if (context->getSettingsRef() != server_settings)
+        arguments_context->setSettings(server_settings);
+    return arguments_context;
 }
 
 String ITableFunction::normalizeURIForAccessCheck(const String & uri)
@@ -353,7 +366,7 @@ String ITableFunction::getAzureURIForAccessCheck(const String & container_url, c
     if (scheme_end == String::npos)
         return {};
     const std::string_view path = std::string_view(prefix).substr(scheme_end + scheme_delimiter.size());
-    if (!std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/$").contains(c); })
+    if (path.empty() || !std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/$").contains(c); })
         || hasDotSegment(path) || path.contains("//"))
         return {};
     /// A blob path is a name, used as written, but its dot and empty segments, and `\` as a separator, may be resolved on access.

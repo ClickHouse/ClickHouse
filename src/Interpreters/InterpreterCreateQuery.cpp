@@ -1256,7 +1256,8 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
     /// parsed, because parsing may change the arguments, e.g. `mysql` takes out its `SETTINGS`, which the structure
     /// inference of the table still needs.
     const ASTPtr parsed_ast = table_function_ast->clone();
-    const auto table_function = TableFunctionFactory::instance().get(parsed_ast, query_context, is_replayed_definition);
+    /// A stored definition is evaluated as it is built; a fresh one as the query, which checks it.
+    const auto table_function = TableFunctionFactory::instance().get(parsed_ast, query_context, is_replayed_definition, /* creates_table = */ is_replayed_definition);
     /// A definition that cannot be a table is refused the same way whatever the grants of the user.
     throwIfTableFunctionCannotBeUsedToCreateTable(parsed_ast, *table_function, query_context);
     String engine_name = table_function->getEngineNameForAccessCheck();
@@ -1992,6 +1993,29 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
         SelectQueryOptions{}.analyze().createView().checkSubqueryTableAccess());
 }
 
+void InterpreterCreateQuery::checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const
+{
+    try
+    {
+        (void)getMaterializedViewSampleBlock(create);
+    }
+    catch (Exception & e)
+    {
+        if (e.code() == ErrorCodes::ACCESS_DENIED)
+            throw;
+
+        /// The query cannot be analyzed, for example a table or a named collection is missing. Then the rights are checked
+        /// for every table that it names. A table function checks its rights when the view runs.
+        const auto dependencies = getDependenciesFromCreateQuery(
+            getContext()->getGlobalContext(), {create.getDatabase(), create.getTable()}, query_ptr, getContext()->getCurrentDatabase(),
+            /*can_throw=*/ false, /*validate_current_database=*/ false);
+        for (const auto & table : dependencies.dependencies)
+            getContext()->checkAccess(AccessType::SELECT, table.database, table.table);
+        if (dependencies.mv_from_dependency)
+            getContext()->checkAccess(AccessType::SELECT, *dependencies.mv_from_dependency);
+    }
+}
+
 void InterpreterCreateQuery::validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties)
 {
     /// This is not strict validation, just catches common errors that would make the view not work.
@@ -2045,6 +2069,10 @@ void InterpreterCreateQuery::validateMaterializedViewColumnsAndEngine(const ASTC
             check_columns = false;
         }
     }
+
+    /// The analysis above checks the rights for the tables that the query reads; inferring the columns analyzed the query too.
+    if (!check_columns && !properties.columns_inferred_from_select_query)
+        checkAccessForTablesOfMaterializedView(create);
 
     if (check_columns)
     {
@@ -3144,24 +3172,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     else if (create.select && create.is_materialized_view && is_restore_from_backup && !is_secondary_query)
     {
         /// A restore does not validate the view, but checks the rights for the tables that its query reads, as `CREATE` does.
-        try
-        {
-            (void)getMaterializedViewSampleBlock(create);
-        }
-        catch (Exception & e)
-        {
-            if (e.code() == ErrorCodes::ACCESS_DENIED)
-                throw;
-
-            /// The query cannot be analyzed, for example a table or a named collection is missing. Then the rights are checked
-            /// for every table that it names. A table function checks its rights when the view runs.
-            const auto dependencies = getDependenciesFromCreateQuery(
-                getContext()->getGlobalContext(), {create.getDatabase(), create.getTable()}, query_ptr, getContext()->getCurrentDatabase());
-            for (const auto & table : dependencies.dependencies)
-                getContext()->checkAccess(AccessType::SELECT, table.database, table.table);
-            if (dependencies.mv_from_dependency)
-                getContext()->checkAccess(AccessType::SELECT, *dependencies.mv_from_dependency);
-        }
+        checkAccessForTablesOfMaterializedView(create);
     }
 
     bool is_storage_replicated = false;
@@ -3597,7 +3608,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             !getContext()->getZooKeeperMetadataTransaction()->isInitialQuery() &&
             !DatabaseCatalog::instance().hasUUIDMapping(create.uuid) &&
             Context::getGlobalContextInstance()->isServerCompletelyStarted() &&
-            Context::getGlobalContextInstance()->getConfigRef().getBool("allow_moving_table_directory_to_trash", false))
+            Context::getGlobalContextInstance()->getConfigRefSlow().getBool("allow_moving_table_directory_to_trash", false))
         {
             /// This is a secondary query from a Replicated database. It cannot be retried with another UUID, we must execute it as is.
             /// We don't have a table with this UUID (and all metadata is loaded),

@@ -112,6 +112,13 @@ namespace FailPoints
     extern const char database_catalog_drop_finally_after_notify[];
 }
 
+/// The host of a distributed DDL entry replays it without the initiator's user (see `DDLTaskBase::makeQueryContext`):
+/// its full access says nothing about what the initiator may see, and its error is sent back to the initiator.
+static bool isReplayWithoutUser(const Context & context)
+{
+    return context.getClientInfo().is_restricted_replay && !context.getUserID();
+}
+
 class DatabaseNameHints : public IHints<>
 {
 public:
@@ -124,7 +131,7 @@ public:
     [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override
     {
         auto context = CurrentThread::tryGetQueryContext();
-        if (!context)
+        if (!context || isReplayWithoutUser(*context))
             return {};
 
         const auto access = context->getAccess();
@@ -2759,6 +2766,8 @@ std::pair<String, String> TableNameHints::getExtendedHintForTable(const String &
 VectorWithMemoryTracking<String> TableNameHints::getAllRegisteredNames() const
 {
     if (!database)
+        return {};
+    if (context && isReplayWithoutUser(*context))
         return {};
     /// `DataLakeCatalog::getAllTableNames` lists all tables from remote catalog - expensive. Skip when user opted out.
     if (database->isDatalakeCatalog() && context && !context->getSettingsRef()[Setting::show_data_lake_catalogs_in_system_tables])
