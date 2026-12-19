@@ -198,7 +198,7 @@ private:
 
     std::string current_lsn, final_lsn;
 
-    /// current_lsn converted from String to Int64 via getLSNValue().
+    /// `_version` of the changes of the current transaction: the LSN of its commit record, from the `Begin` message.
     UInt64 lsn_value;
 
     /// The position of the commit record of the current transaction, from its `Begin` message. A snapshot exported at

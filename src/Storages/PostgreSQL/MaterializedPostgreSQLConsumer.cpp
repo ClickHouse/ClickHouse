@@ -928,6 +928,9 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
         case 'B': // Begin
         {
             transaction_commit_lsn = readInt64(replication_message, pos, size); /// Int64 lsn of the commit record
+            /// Transactions are streamed in commit order, but a change's own LSN can be lower than
+            /// a change of a transaction that committed earlier.
+            lsn_value = static_cast<UInt64>(transaction_commit_lsn);
             readInt64(replication_message, pos, size); /// Int64 transaction commit timestamp
             break;
         }
@@ -1690,7 +1693,6 @@ bool MaterializedPostgreSQLConsumer::consume()
 
             slot_empty = false;
             current_lsn = (*row)[0];
-            lsn_value = getLSNValue(current_lsn);
 
             try
             {
