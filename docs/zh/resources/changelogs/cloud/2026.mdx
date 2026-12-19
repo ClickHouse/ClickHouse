@@ -10,6 +10,26 @@ rss: true
 
 除本 ClickHouse Cloud 更新日志外，另请参阅 [Cloud 兼容性](/zh/products/cloud/guides/cloud-compatibility) 页面。
 
+<Update label="2026-12-14">
+  本周，Gen 2 计算资源进入私有预览，我们推出了从 Heroku Postgres 迁移到 ClickHouse Managed Postgres 的新工具，Langfuse 中的仪表盘也变得更加灵活。
+
+  ## 新功能 {#2026-12-14-new-features}
+
+  ### Gen 2 计算资源现已进入私有预览 {#gen-2-compute-is-available-in-private-preview}
+
+  您现在可以基于 Gen 2 计算资源创建新的 ClickHouse Cloud 服务。在相同的 CPU 和内存配置下，Gen 2 的性能比 Gen 1 高出约 30–50%，具体取决于您的工作负载。AWS 上 `us-east-1`、`us-east-2`、`us-west-2` 和 `eu-central-1` 区域的 Scale 和 Enterprise 层级用户可申请使用 Gen 2。目前支持手动扩缩容和定时伸缩；自动扩缩容和空闲休眠功能即将推出。Gen 2 的价格高于 Gen 1，现有服务将继续以当前价格运行在 Gen 1 上。请联系您的客户团队申请访问权限，详情请参阅[计算代际文档](/zh/products/cloud/features/compute-generations)。
+
+  ### 从 Heroku Postgres 迁移到 ClickHouse Managed Postgres {#migrate-from-heroku-postgres-to-clickhouse-managed-postgres}
+
+  全新的开源工具 [chmig](https://github.com/ClickHouse/chmig) 可帮助您以最短的停机时间从 Heroku Postgres 迁移到 ClickHouse Managed Postgres，即使在数据库访问受限的环境中也同样适用。有关设置说明和迁移工作流，请参阅该项目的 README。
+
+  ## 集成 {#2026-12-14-integrations}
+
+  ### 更灵活的 Langfuse 仪表盘 {#more-flexible-langfuse-dashboards}
+
+  Langfuse 仪表盘控件现在可以将过滤查询与公式相结合，让您直接在仪表盘中跟踪每个 trace 的成本、错误率等指标。您可以让 Halo 根据自然语言描述构建和维护仪表盘，也可以通过 Langfuse MCP 服务器借助编程智能体来完成。示例请参阅 [Langfuse 通知](https://langfuse.com/changelog/2026-12-09-dashboard-widgets-and-agents)。
+</Update>
+
 <Update label="2026-12-07">
   本周，副本感知路由已面向符合条件的 ClickHouse Cloud 和 BYOC 部署正式可用，同时 ClickHouse Private 和 ClickHouse Government 新增了对 Everpure FlashBlade 的支持。Postgres 和 MySQL CDC ClickPipes 现已支持原生 JSON 类型映射。此外，我们还推出了一门关于在 ClickHouse 中使用 dbt 的全新点播课程。
 
@@ -33,7 +53,7 @@ rss: true
 
   ### dbt Platform 上的 ClickHouse 进入公开测试版 {#clickhouse-on-dbt-platform-enters-public-beta}
 
-  dbt Platform 中的官方 ClickHouse 支持现已进入公开测试版。团队无需自行管理 adapter，即可基于 ClickHouse Cloud 构建和运行 dbt 转换。该集成基于全新的 v2 adapter 和 [ClickHouse ADBC 驱动程序](https://clickhouse.com/blog/introducing-the-clickhouse-adbc-driver) 构建，无需开启账户级功能标志即可在 dbt Platform 中找到 ClickHouse adapter。详见 [AWS re:Invent 公告](https://clickhouse.com/blog/aws-reinvent-2026)。
+  dbt Platform 中的官方 ClickHouse 支持现已进入公开测试版。团队无需自行管理 adapter，即可基于 ClickHouse Cloud 构建和运行 dbt 转换。该集成基于全新的 v2 adapter 和 [ClickHouse ADBC 驱动程序](https://clickhouse.com/blog/introducing-the-clickhouse-adbc-driver) 构建，无需开启账户级功能标志即可在 dbt Platform 中找到 ClickHouse adapter。详见 [AWS re:Invent 通知](https://clickhouse.com/blog/aws-reinvent-2026)。
 
   ### 全新点播课程：ClickHouse with dbt {#new-on-demand-course-clickhouse-with-dbt}
 

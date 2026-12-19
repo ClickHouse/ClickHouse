@@ -10,6 +10,26 @@ rss: true
 
 بالإضافة إلى سجل تغييرات ClickHouse Cloud هذا، يُرجى الاطلاع على صفحة [توافق Cloud](/ar/products/cloud/guides/cloud-compatibility).
 
+<Update label="2026-12-14">
+  يشهد هذا الأسبوع إتاحة القدرة الحاسوبية Gen 2 في مرحلة المعاينة الخاصة، وأداة جديدة للترحيل من Heroku Postgres إلى ClickHouse Managed Postgres، ولوحات معلومات أكثر مرونة في Langfuse.
+
+  ## ميزات جديدة {#2026-12-14-new-features}
+
+  ### القدرة الحاسوبية Gen 2 متاحة في مرحلة المعاينة الخاصة {#gen-2-compute-is-available-in-private-preview}
+
+  يمكنك الآن إنشاء خدمات ClickHouse Cloud جديدة على القدرة الحاسوبية Gen 2، التي توفّر أداءً أفضل بنسبة 30–50% تقريبًا مقارنةً بـ Gen 1 بالقدر نفسه من وحدة المعالجة المركزية والذاكرة، وذلك بحسب عبء العمل لديك. تتوفر Gen 2 عند الطلب لمستويات Scale وEnterprise على AWS في `us-east-1` و`us-east-2` و`us-west-2` و`eu-central-1`. ويُدعَم كلٌّ من التحجيم اليدوي والتحجيم المجدول، أما التحجيم التلقائي والإيقاف عند الخمول فسيتوفران قريبًا. سعر Gen 2 أعلى من سعر Gen 1، وتبقى الخدمات الحالية على Gen 1 بسعرها الحالي. تواصل مع فريق الحساب لطلب الوصول، وراجع [وثائق أجيال القدرة الحاسوبية](/ar/products/cloud/features/compute-generations) لمزيد من التفاصيل.
+
+  ### الترحيل من Heroku Postgres إلى ClickHouse Managed Postgres {#migrate-from-heroku-postgres-to-clickhouse-managed-postgres}
+
+  تساعدك الأداة الجديدة مفتوحة المصدر [chmig](https://github.com/ClickHouse/chmig) على الترحيل من Heroku Postgres إلى ClickHouse Managed Postgres بأقل مدة توقف ممكنة، بما في ذلك من البيئات ذات الوصول المقيّد إلى قاعدة البيانات. راجع ملف README الخاص بالمشروع للاطلاع على تعليمات الإعداد وسير عمل الترحيل.
+
+  ## التكاملات {#2026-12-14-integrations}
+
+  ### لوحات معلومات أكثر مرونة في Langfuse {#more-flexible-langfuse-dashboards}
+
+  أصبح بإمكان عناصر واجهة المستخدم في لوحات معلومات Langfuse الجمع بين الاستعلامات المُصفّاة والصيغ، مما يتيح لك تتبّع مقاييس مثل التكلفة لكل تتبّع (trace) ومعدل الأخطاء مباشرةً في لوحة المعلومات. اطلب من Halo إنشاء لوحات المعلومات وصيانتها بلغة بسيطة، أو استخدم وكيل برمجة عبر خادم MCP الخاص بـ Langfuse. راجع [إعلان Langfuse](https://langfuse.com/changelog/2026-12-09-dashboard-widgets-and-agents) للاطلاع على أمثلة.
+</Update>
+
 <Update label="2026-12-07">
   يشهد هذا الأسبوع إتاحة التوجيه المراعي للنسخ المتماثلة عمومًا لعمليات نشر ClickHouse Cloud وBYOC المؤهلة، إضافةً إلى دعم Everpure FlashBlade في ClickHouse Private وClickHouse Government. كما أصبحت ClickPipes لالتقاط تغييرات البيانات (CDC) من Postgres وMySQL تدعم المطابقة الأصلية لنوع JSON، ونسلّط الضوء أيضًا على دورة تدريبية جديدة عند الطلب حول استخدام dbt مع ClickHouse.
 

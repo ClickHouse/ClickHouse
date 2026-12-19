@@ -2,13 +2,33 @@
 slug: /whats-new/changelog/cloud
 sidebarTitle: '2026'
 title: 'Histórico de alterações do Cloud - 2026'
-description: 'Registro de alterações do ClickHouse Cloud com descrições das novidades de cada lançamento do ClickHouse Cloud'
+description: 'Histórico de alterações do ClickHouse Cloud com descrições das novidades de cada lançamento do ClickHouse Cloud'
 doc_type: 'changelog'
 keywords: ['registro de alterações', 'notas de lançamento', 'atualizações', 'novos recursos', 'alterações do cloud']
 rss: true
 ---
 
-Além deste registro de alterações do ClickHouse Cloud, consulte a página [Compatibilidade do Cloud](/pt-BR/products/cloud/guides/cloud-compatibility).
+Além deste histórico de alterações do ClickHouse Cloud, consulte a página [Compatibilidade do Cloud](/pt-BR/products/cloud/guides/cloud-compatibility).
+
+<Update label="2026-12-14">
+  Nesta semana, a capacidade computacional Gen 2 chega em prévia privada, junto com uma nova ferramenta para migrar do Heroku Postgres para o ClickHouse Managed Postgres e dashboards mais flexíveis no Langfuse.
+
+  ## Novos recursos {#2026-12-14-new-features}
+
+  ### Capacidade computacional Gen 2 disponível em prévia privada {#gen-2-compute-is-available-in-private-preview}
+
+  Agora você pode criar novos serviços do ClickHouse Cloud com capacidade computacional Gen 2, que oferece desempenho aproximadamente 30–50% superior ao da Gen 1 com a mesma quantidade de CPU e memória, dependendo da sua carga de trabalho. A Gen 2 está disponível mediante solicitação para os níveis Scale e Enterprise na AWS, nas regiões `us-east-1`, `us-east-2`, `us-west-2` e `eu-central-1`. O escalonamento manual e o escalonamento agendado são compatíveis; o escalonamento automático e a ociosidade estarão disponíveis em breve. A Gen 2 tem preço mais alto que a Gen 1, e os serviços existentes permanecem na Gen 1 com o preço atual. Entre em contato com sua equipe de conta para solicitar acesso e consulte a [documentação sobre gerações de capacidade computacional](/pt-BR/products/cloud/features/compute-generations) para mais detalhes.
+
+  ### Migre do Heroku Postgres para o ClickHouse Managed Postgres {#migrate-from-heroku-postgres-to-clickhouse-managed-postgres}
+
+  A nova ferramenta de código aberto [chmig](https://github.com/ClickHouse/chmig) ajuda você a migrar do Heroku Postgres para o ClickHouse Managed Postgres com indisponibilidade mínima, inclusive a partir de ambientes com acesso restrito ao banco de dados. Consulte o README do projeto para ver as instruções de configuração e o fluxo de trabalho de migração.
+
+  ## Integrações {#2026-12-14-integrations}
+
+  ### Dashboards do Langfuse mais flexíveis {#more-flexible-langfuse-dashboards}
+
+  Os widgets de dashboard do Langfuse agora podem combinar consultas filtradas com fórmulas, permitindo acompanhar métricas como custo por trace e taxa de erros diretamente em um dashboard. Peça ao Halo para criar e manter dashboards em linguagem natural ou use um agente de programação por meio do servidor MCP do Langfuse. Veja exemplos no [anúncio do Langfuse](https://langfuse.com/changelog/2026-12-09-dashboard-widgets-and-agents).
+</Update>
 
 <Update label="2026-12-07">
   Nesta semana, o roteamento com reconhecimento de réplicas passa a estar geralmente disponível para implantações elegíveis do ClickHouse Cloud e BYOC, e o Everpure FlashBlade passa a ser compatível com o ClickHouse Private e o ClickHouse Government. Os ClickPipes de CDC para Postgres e MySQL agora oferecem mapeamento nativo para o tipo JSON, e também destacamos um novo curso sob demanda sobre o uso do dbt com o ClickHouse.

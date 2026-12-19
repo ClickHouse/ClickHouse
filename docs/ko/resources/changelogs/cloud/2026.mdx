@@ -10,6 +10,26 @@ rss: true
 
 이 ClickHouse Cloud 변경 로그와 함께 [Cloud 호환성](/ko/products/cloud/guides/cloud-compatibility) 페이지도 참조하십시오.
 
+<Update label="2026-12-14">
+  이번 주에는 Gen 2 컴퓨트가 비공개 프리뷰로 제공되며, Heroku Postgres에서 ClickHouse Managed Postgres로 마이그레이션하기 위한 새로운 도구와 Langfuse의 더욱 유연해진 대시보드를 소개합니다.
+
+  ## 새로운 기능 {#2026-12-14-new-features}
+
+  ### Gen 2 컴퓨트 비공개 프리뷰 제공 {#gen-2-compute-is-available-in-private-preview}
+
+  이제 Gen 2 컴퓨트에서 새 ClickHouse Cloud 서비스를 생성할 수 있습니다. Gen 2는 워크로드에 따라 동일한 CPU 및 메모리 사양에서 Gen 1 대비 약 30–50% 향상된 성능을 제공합니다. Gen 2는 AWS의 `us-east-1`, `us-east-2`, `us-west-2`, `eu-central-1` 리전에서 Scale 및 Enterprise 요금제를 대상으로 요청 시 제공됩니다. 수동 스케일링과 예약 스케일링이 지원되며, 자동 스케일링과 유휴(idling) 기능은 곧 제공될 예정입니다. Gen 2는 Gen 1보다 가격이 높으며, 기존 서비스는 현재 가격으로 Gen 1에서 계속 운영됩니다. 액세스를 요청하려면 계정 담당 팀에 문의하시고, 자세한 내용은 [컴퓨트 세대 문서](/ko/products/cloud/features/compute-generations)를 참조하십시오.
+
+  ### Heroku Postgres에서 ClickHouse Managed Postgres로 마이그레이션 {#migrate-from-heroku-postgres-to-clickhouse-managed-postgres}
+
+  새로운 오픈 소스 도구 [chmig](https://github.com/ClickHouse/chmig)를 사용하면 데이터베이스 액세스가 제한된 환경에서도 최소한의 서비스 중단 시간으로 Heroku Postgres에서 ClickHouse Managed Postgres로 마이그레이션할 수 있습니다. 설정 지침과 마이그레이션 워크플로는 프로젝트의 README를 참조하십시오.
+
+  ## 통합 {#2026-12-14-integrations}
+
+  ### 더욱 유연해진 Langfuse 대시보드 {#more-flexible-langfuse-dashboards}
+
+  이제 Langfuse 대시보드 위젯에서 필터링된 쿼리와 수식을 결합할 수 있으므로, 트레이스당 비용, 오류율 등의 메트릭을 대시보드에서 직접 추적할 수 있습니다. 일상적인 언어로 Halo에 대시보드 생성 및 유지 관리를 요청하거나, Langfuse MCP 서버를 통해 코딩 에이전트를 활용할 수 있습니다. 예시는 [Langfuse 발표](https://langfuse.com/changelog/2026-12-09-dashboard-widgets-and-agents)를 참조하십시오.
+</Update>
+
 <Update label="2026-12-07">
   이번 주에는 대상 ClickHouse Cloud 및 BYOC 배포에서 복제본 인식 라우팅(replica-aware routing)이 일반 제공되며, ClickHouse Private 및 ClickHouse Government에서 Everpure FlashBlade를 지원합니다. 또한 Postgres 및 MySQL CDC ClickPipes에서 네이티브 JSON 유형 매핑을 지원하며, ClickHouse에서 dbt를 사용하는 방법을 다루는 새로운 온디맨드 강좌도 소개합니다.
 
