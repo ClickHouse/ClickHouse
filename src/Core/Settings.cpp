@@ -11451,11 +11451,14 @@ Max uncompressed bytes an `INSERT` into an Iceberg table with a sort order buffe
 writing them sorted. Past it, the largest buffer is written early as a smaller sorted data file. 0 means unlimited.
 )", 0, \
         {"26.12", 1_GiB, 1_GiB, "New setting."}) \
-    DECLARE(Bool, iceberg_write_table_statistics_ndv, false, R"(
+    DECLARE(Bool, iceberg_write_table_statistics_ndv, true, R"(
 A commit to an Iceberg table records the number of distinct values of each column in the table statistics of its
-snapshot, for [`use_iceberg_table_statistics_ndv`](#use_iceberg_table_statistics_ndv). A commit to a table in a REST
-or Unity catalog throws.
-)", EXPERIMENTAL, \
+snapshot, for [`use_iceberg_table_statistics_ndv`](#use_iceberg_table_statistics_ndv). It records none if the current
+snapshot of the table has rows but no such statistics, for example in a table written before 26.12. A commit to a
+table in a REST or Unity catalog records none. It throws instead if this setting is enabled with `SET`, a `SETTINGS`
+clause or a settings profile. Available since version 26.12.
+)", BETA, \
+        {"27.1", false, true, "Enabled by default and moved to Beta."}, \
         {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, iceberg_insert_merge_manifests, true, R"(
 An `INSERT` into an Iceberg table of format version 2 merges its new manifest files with the small manifest files of the

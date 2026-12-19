@@ -26,3 +26,5 @@ deleted_statistics_files_count	1
 statistics entries: 0
 statistics files: 1
 no statistics
+an insert with the default settings writes statistics
+id:1000/1000 s:10/10

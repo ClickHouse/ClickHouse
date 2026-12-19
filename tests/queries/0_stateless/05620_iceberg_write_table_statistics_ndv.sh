@@ -97,3 +97,9 @@ metadata=$(find "${WORK_DIR}/t_insert/metadata/" -name '*.metadata.json' | sort 
 echo "statistics entries: $(local_query "SELECT length(JSONExtractArrayRaw(json, 'statistics')) FROM file('${metadata}', 'JSONAsString')")"
 echo "statistics files: $(find "${WORK_DIR}/t_insert/metadata/" -name '*.stats' | wc -l)"
 stats t_insert "${NAMES}"
+
+echo "an insert with the default settings writes statistics"
+${CLICKHOUSE_LOCAL} --allow_insert_into_iceberg=1 -q "
+    CREATE TABLE t_default_setting (id Int64, s String) ENGINE = IcebergLocal('${WORK_DIR}/t_default_setting/');
+    INSERT INTO t_default_setting SELECT number, toString(number % 10) FROM numbers(1000);" -- --user_files_path="${WORK_DIR}"
+stats t_default_setting "id s"
