@@ -1,0 +1,13 @@
+--- ON CLUSTER
+CREATE TABLE db.t_on_cluster (`s` String) ENGINE = Remote('127.0.0.1', 'db.own')
+mine
+--- named collection
+CREATE TABLE db.t_collection (`s` String) ENGINE = Remote(nc_db, password = '[HIDDEN]')
+mine
+NAMED_COLLECTION_IS_USED
+--- sharding key over a dictionary
+CREATE TABLE db.t_dict_key (`x` UInt64, `v` UInt32) ENGINE = Remote('127.0.0.1', 'db', 'dict_src', dictGet('db.d', 'v', x))
+['d']
+--- table function as the target
+CREATE TABLE db.t_dict_target (`x` UInt64, `v` UInt32) ENGINE = Remote('127.0.0.1', dictionary('db.d2'))
+HAVE_DEPENDENT_OBJECTS

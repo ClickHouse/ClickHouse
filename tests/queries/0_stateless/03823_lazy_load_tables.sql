@@ -72,4 +72,13 @@ ALTER TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t3_renamed ADD COLUMN value Strin
 SELECT name, engine FROM system.tables WHERE database = currentDatabase() AND name = 't3_renamed';
 SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 't3_renamed' AND name = 'value';
 
+-- A table of the `Remote` engine is loaded at startup, as a `Distributed` table is: it sends its queued inserts.
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.rt AS remote('127.0.0.1', {CLICKHOUSE_DATABASE_1:String}, 'src');
+
+DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+
+USE {CLICKHOUSE_DATABASE_1:Identifier};
+SELECT name, engine FROM system.tables WHERE database = currentDatabase() AND name = 'rt';
+
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};

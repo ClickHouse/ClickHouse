@@ -660,11 +660,13 @@ Changing this setting affects only tables created afterwards; the stored definit
 </Note>
 )", 0)  \
     DECLARE(Bool, create_table_as_table_function_with_engine, true, R"(
-If true, a new `CREATE TABLE t AS f(...)` query is stored as `CREATE TABLE t (columns) ENGINE = E(...)`, where `E` is the table engine of the table function `f`. This applies to the table functions `merge`, `null`, `generateRandom`, `dictionary`, `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage` and `hdfs`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
+If true, a new `CREATE TABLE t AS f(...)` query is stored as `CREATE TABLE t (columns) ENGINE = E(...)`, where `E` is the table engine of the table function `f`. This applies to the table functions `merge`, `null`, `generateRandom`, `dictionary`, `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`, `remote` and `remoteSecure`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
 
 For `null`, `generateRandom` and `dictionary`, a query with a column list, and a copy `AS` such a table, is stored as written.
 
 For `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage` and `hdfs`, the engine (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage`, `HDFS`) takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or names another backend (`s3://`, `file://`, ...) is stored as written.
+
+For `remote` and `remoteSecure`, the engine (`Remote`, `RemoteSecure`) takes the same arguments, and the `SETTINGS` of the call become the `SETTINGS` clause of the table. For these, a query with a column list, and a call whose target holds `view(SELECT ...)` or a nested `SETTINGS`, is stored as written.
 
 If false, the query is stored as written.
 

@@ -1,0 +1,70 @@
+t_all_replicas	CREATE TABLE db.t_all_replicas (`x` UInt32, `s` String) AS clusterAllReplicas(\'test_shard_localhost\', \'db\', \'src\')
+t_cluster	CREATE TABLE db.t_cluster (`x` UInt32, `s` String) AS cluster(\'test_shard_localhost\', \'db\', \'src\')
+t_cluster_function	CREATE TABLE db.t_cluster_function (`number` UInt64) AS cluster(\'test_shard_localhost\', numbers(3))
+t_copy	CREATE TABLE db.t_copy (`x` UInt32, `s` String) AS remote(\'127.0.0.1\', \'db\', \'src\')
+t_function	CREATE TABLE db.t_function (`number` UInt64) ENGINE = Remote(\'127.0.0.1\', numbers(3))
+t_list	CREATE TABLE db.t_list (`x` UInt32, `s` String) AS remote(\'127.0.0.1\', \'db\', \'src\')
+t_nested_settings	CREATE TABLE db.t_nested_settings (`x` UInt32, `s` String) AS remote(\'127.0.0.1\', remote(\'127.0.0.1\', \'db\', \'src\', SETTINGS skip_unavailable_shards = 1))
+t_nested_view	CREATE TABLE db.t_nested_view (`x` UInt32) AS remote(\'127.0.0.1\', remote(\'127.0.0.1\', view(SELECT x FROM db.src)))
+t_password	CREATE TABLE db.t_password (`x` UInt32, `s` String) ENGINE = Remote(\'127.0.0.1\', \'db\', \'src\', \'default\', \'[HIDDEN]\')
+t_qualified	CREATE TABLE db.t_qualified (`x` UInt32, `s` String) ENGINE = Remote(\'127.0.0.1\', \'db.src\')
+t_remote	CREATE TABLE db.t_remote (`x` UInt32, `s` String) ENGINE = Remote(\'127.0.0.1\', \'db\', \'src\')
+t_secure	CREATE TABLE db.t_secure (`x` UInt32, `s` String) ENGINE = RemoteSecure(\'127.0.0.1\', \'db\', \'src\')
+t_settings	CREATE TABLE db.t_settings (`x` UInt32, `s` String) ENGINE = Remote(\'127.0.0.1\', \'db\', \'src\') SETTINGS skip_unavailable_shards = 1
+t_sharding	CREATE TABLE db.t_sharding (`x` UInt32, `s` String) ENGINE = Remote(\'127.0.0.1\', \'db\', \'src\', x)
+t_view	CREATE TABLE db.t_view (`x` UInt32) AS remote(\'127.0.0.1\', view(SELECT x FROM db.src))
+CREATE TABLE default.t_password
+(
+    `x` UInt32,
+    `s` String
+)
+ENGINE = Remote('127.0.0.1', 'default', 'src', 'default', '[HIDDEN]')
+1	a
+2	b
+1	a
+2	b
+1	a
+2	b
+1	a
+2	b
+1	a
+2	b
+1	a
+2	b
+1	a
+2	b
+1	a
+2	b
+0
+1
+2
+0
+1
+2
+1
+2
+1
+2
+1
+2
+1
+2
+3
+t_all_replicas	CREATE TABLE db.t_all_replicas (`x` UInt32, `s` String) AS clusterAllReplicas(\'test_shard_localhost\', \'db\', \'src\')
+t_cluster	CREATE TABLE db.t_cluster (`x` UInt32, `s` String) AS cluster(\'test_shard_localhost\', \'db\', \'src\')
+t_cluster_function	CREATE TABLE db.t_cluster_function (`number` UInt64) AS cluster(\'test_shard_localhost\', numbers(3))
+t_copy	CREATE TABLE db.t_copy (`x` UInt32, `s` String) AS remote(\'127.0.0.1\', \'db\', \'src\')
+t_function	CREATE TABLE db.t_function (`number` UInt64) ENGINE = Remote(\'127.0.0.1\', numbers(3))
+t_list	CREATE TABLE db.t_list (`x` UInt32, `s` String) AS remote(\'127.0.0.1\', \'db\', \'src\')
+t_nested_settings	CREATE TABLE db.t_nested_settings (`x` UInt32, `s` String) AS remote(\'127.0.0.1\', remote(\'127.0.0.1\', \'db\', \'src\', SETTINGS skip_unavailable_shards = 1))
+t_nested_view	CREATE TABLE db.t_nested_view (`x` UInt32) AS remote(\'127.0.0.1\', remote(\'127.0.0.1\', view(SELECT x FROM db.src)))
+t_password	CREATE TABLE db.t_password (`x` UInt32, `s` String) ENGINE = Remote(\'127.0.0.1\', \'db\', \'src\', \'default\', \'[HIDDEN]\')
+t_qualified	CREATE TABLE db.t_qualified (`x` UInt32, `s` String) ENGINE = Remote(\'127.0.0.1\', \'db.src\')
+t_remote	CREATE TABLE db.t_remote (`x` UInt32, `s` String) ENGINE = Remote(\'127.0.0.1\', \'db\', \'src\')
+t_secure	CREATE TABLE db.t_secure (`x` UInt32, `s` String) ENGINE = RemoteSecure(\'127.0.0.1\', \'db\', \'src\')
+t_settings	CREATE TABLE db.t_settings (`x` UInt32, `s` String) ENGINE = Remote(\'127.0.0.1\', \'db\', \'src\') SETTINGS skip_unavailable_shards = 1
+t_sharding	CREATE TABLE db.t_sharding (`x` UInt32, `s` String) ENGINE = Remote(\'127.0.0.1\', \'db\', \'src\', x)
+t_view	CREATE TABLE db.t_view (`x` UInt32) AS remote(\'127.0.0.1\', view(SELECT x FROM db.src))
+1	a
+2	b
+3	c

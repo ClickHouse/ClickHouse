@@ -634,7 +634,7 @@ static bool isPushSourceEngine(const String & engine_name)
 static bool isEagerEngine(const String & engine_name)
 {
     static const std::unordered_set<std::string_view> eager_engines
-        = {"Distributed", "Buffer", "MaterializedPostgreSQL", "Merge", "Memory"};
+        = {"Distributed", "Remote", "RemoteSecure", "Buffer", "MaterializedPostgreSQL", "Merge", "Memory"};
 
     return eager_engines.contains(engine_name);
 }

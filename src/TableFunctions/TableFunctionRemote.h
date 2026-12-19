@@ -31,6 +31,8 @@ public:
 
     void checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const override;
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
     /// Checks that the user of `context` may read from `target_function`: a table function that is the target of a table
     /// defined with the `remote` table function or with the `Remote` table engine, when the table has a local shard.
     /// Throws if not.
@@ -71,6 +73,9 @@ private:
     /// Changes from a SETTINGS clause among the arguments, applied to the `DistributedSettings`
     /// of the created `StorageDistributed`, e.g. SETTINGS skip_unavailable_shards = 1.
     SettingsChanges settings_changes;
+
+    /// The arguments after `parseArguments`, with the values of their expressions; the `Remote` engine takes the same list.
+    ASTs definition_arguments;
 };
 
 }

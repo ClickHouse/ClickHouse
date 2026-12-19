@@ -9,9 +9,11 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Parsers/ASTAsterisk.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Access/Common/AccessFlags.h>
@@ -51,6 +53,7 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
     sharding_key = std::move(parsed.sharding_key);
     remote_table_function_ptr = std::move(parsed.remote_table_function_ptr);
     settings_changes = std::move(parsed.settings_changes);
+    definition_arguments = args;
 
     /// Validate the settings early, so that a misspelled setting is reported during parsing
     /// rather than at the first read from the storage.
@@ -93,6 +96,52 @@ void TableFunctionRemote::evaluateArgumentsOfNestedFunctions(const ASTPtr & ast,
 
     for (const auto & child : ast->children)
         evaluateArgumentsOfNestedFunctions(child, context);
+}
+
+namespace
+{
+
+/// Engine arguments are parsed as expressions, which have no syntax for a bare select (`view(SELECT ...)`)
+/// or for `SETTINGS` among the arguments of a function.
+bool hasTableFunctionOnlySyntax(const ASTPtr & argument)
+{
+    const auto * function = argument->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return false;
+    for (const auto & child : function->arguments->children)
+        if (child->as<ASTSelectWithUnionQuery>() || child->as<ASTSetQuery>() || hasTableFunctionOnlySyntax(child))
+            return true;
+    return false;
+}
+
+}
+
+ASTPtr TableFunctionRemote::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    /// `clusterAllReplicas` has no engine, and `Distributed` is not the same table as `cluster`.
+    if (!columns_inferred_from_this_call || is_cluster_function)
+        return nullptr;
+
+    /// The engine parses the same arguments; it takes `SETTINGS` after the engine definition.
+    ASTs arguments;
+    for (const auto & argument : definition_arguments)
+    {
+        if (argument->as<ASTSetQuery>())
+            continue;
+        if (hasTableFunctionOnlySyntax(argument))
+            return nullptr;
+        arguments.push_back(argument->clone());
+    }
+
+    auto storage = makeTableEngineDefinition(secure ? "RemoteSecure" : "Remote", std::move(arguments));
+    if (!settings_changes.empty())
+    {
+        auto settings = make_intrusive<ASTSetQuery>();
+        settings->is_standalone = false;
+        settings->changes = settings_changes;
+        storage->set(storage->settings, settings);
+    }
+    return storage;
 }
 
 void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const

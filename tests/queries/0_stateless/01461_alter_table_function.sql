@@ -2,7 +2,7 @@ DROP TABLE IF EXISTS table_from_remote;
 DROP TABLE IF EXISTS table_from_select;
 DROP TABLE IF EXISTS table_from_numbers;
 
-CREATE TABLE table_from_remote AS remote('localhost', 'system', 'numbers');
+CREATE TABLE table_from_remote (number UInt64) AS remote('localhost', 'system', 'numbers');
 
 SHOW CREATE TABLE table_from_remote;
 

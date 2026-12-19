@@ -1,5 +1,7 @@
 -- Ensure that sparse columns does not leads to any errors/warnings while pushing via Distributed
 
+set distributed_foreground_insert = 1;
+
 drop table if exists sparse;
 drop table if exists intermediate;
 drop table if exists non_sparse;
