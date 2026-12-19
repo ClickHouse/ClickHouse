@@ -926,30 +926,29 @@ void Set::executeKeyColumns(
 /// independent width sets would make a wide tuple prohibitively expensive to probe.
 void Set::recordTupleWidths(const ColumnRawPtrs & keys)
 {
-    VectorWithMemoryTracking<std::pair<size_t, const ColumnDynamic *>> dynamic_keys;
-    for (size_t i = 0; i < keys.size(); ++i)
+    /// Insertion and probing visit Dynamic leaves in depth-first order. Other
+    /// fields remain part of the hash key but need no width information.
+    VectorWithMemoryTracking<const ColumnDynamic *> dynamic_keys;
+    auto collect = [&](auto && self, const IColumn & field) -> void
     {
-        const IColumn * field = keys[i];
-        if (keys.size() == 1)
-        {
-            const auto * tuple = typeid_cast<const ColumnTuple *>(field);
-            if (!tuple || tuple->getColumns().size() != 1)
-                return;
-            field = &tuple->getColumn(0);
-        }
-        if (const auto * dynamic = typeid_cast<const ColumnDynamic *>(field))
-            dynamic_keys.emplace_back(i, dynamic);
-    }
+        if (const auto * dynamic = typeid_cast<const ColumnDynamic *>(&field))
+            dynamic_keys.push_back(dynamic);
+        else if (const auto * tuple = typeid_cast<const ColumnTuple *>(&field))
+            for (const auto & child : tuple->getColumns())
+                self(self, *child);
+    };
+    for (const auto * key : keys)
+        collect(collect, *key);
     if (dynamic_keys.empty())
         return;
 
-    Widths widths(keys.size());
+    Widths widths(dynamic_keys.size());
     for (size_t row = 0; row < keys.front()->size(); ++row)
     {
         bool found = false;
-        for (const auto & [i, dynamic] : dynamic_keys)
+        for (size_t i = 0; i < dynamic_keys.size(); ++i)
         {
-            const auto type = dynamic->getTypeAt(row);
+            const auto type = dynamic_keys[i]->getTypeAt(row);
             const auto * fixed = typeid_cast<const DataTypeFixedString *>(type.get());
             widths[i] = fixed ? fixed->getN() : 0;
             found |= fixed != nullptr;
@@ -963,23 +962,26 @@ void Set::matchTupleKeys(
     const ColumnsWithTypeAndName & columns, const ColumnRawPtrs & keys,
     ColumnUInt8::Container & result, bool negative, std::optional<NullMapView> null_map) const
 {
-    const bool packed = keys.size() == 1;
-    Columns probes(keys.size());
-    for (size_t i = 0; i < keys.size(); ++i)
+    Columns probes;
+    auto collect = [&](auto && self, const IDataType & target, const DataTypePtr & type, const ColumnPtr & probe) -> bool
     {
-        auto type = columns[i].type;
-        ColumnPtr probe = columns[i].column->convertToFullColumnIfConst();
-        if (packed)
+        if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&target))
         {
-            const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get());
-            if (!tuple || tuple->getElements().size() != 1)
-                return;
-            type = tuple->getElements().front();
-            probe = assert_cast<const ColumnTuple &>(*probe).getColumnPtr(0);
+            const auto * source = typeid_cast<const DataTypeTuple *>(type.get());
+            if (!source || source->getElements().size() != tuple->getElements().size())
+                return false;
+            const auto & fields = assert_cast<const ColumnTuple &>(*probe);
+            for (size_t i = 0; i < tuple->getElements().size(); ++i)
+                if (!self(self, *tuple->getElements()[i], source->getElements()[i], fields.getColumnPtr(i)))
+                    return false;
         }
-        if (isString(removeLowCardinalityAndNullable(type)))
-            probes[i] = probe->convertToFullColumnIfLowCardinality();
-    }
+        else if (isDynamic(target))
+            probes.push_back(isString(removeLowCardinalityAndNullable(type)) ? probe->convertToFullColumnIfLowCardinality() : nullptr);
+        return true;
+    };
+    for (size_t i = 0; i < keys.size(); ++i)
+        if (!collect(collect, *data_types[i], columns[i].type, columns[i].column->convertToFullColumnIfConst()))
+            return;
 
     const auto context = CurrentThread::tryGetQueryContext();
     const auto status = context ? context->getProcessListElementSafe() : nullptr;
@@ -989,7 +991,7 @@ void Set::matchTupleKeys(
         /// this width pattern need padding. Keep the other keys in the same order.
         VectorWithMemoryTracking<size_t> padded;
         size_t bytes_per_row = 0;
-        for (size_t i = 0; i < keys.size(); ++i)
+        for (size_t i = 0; i < probes.size(); ++i)
         {
             if (widths[i] && probes[i])
             {
@@ -997,7 +999,7 @@ void Set::matchTupleKeys(
                 bytes_per_row += widths[i];
             }
         }
-        if (padded.empty())
+        if (bytes_per_row == 0)
             continue;
 
         const size_t batch_size = std::clamp<size_t>((1 << 20) / bytes_per_row, 1, 4096);
@@ -1027,33 +1029,46 @@ void Set::matchTupleKeys(
             if (rows.empty())
                 continue;
 
-            Columns owned(keys.size());
+            size_t leaf = 0;
+            auto build_key = [&](auto && self, const DataTypePtr & target, const IColumn & key) -> ColumnPtr
+            {
+                if (const auto * tuple = typeid_cast<const DataTypeTuple *>(target.get()))
+                {
+                    const auto & fields = assert_cast<const ColumnTuple &>(key);
+                    if (tuple->getElements().empty())
+                        return key.index(*selector, 0);
+                    Columns children;
+                    children.reserve(tuple->getElements().size());
+                    for (size_t i = 0; i < tuple->getElements().size(); ++i)
+                        children.push_back(self(self, tuple->getElements()[i], fields.getColumn(i)));
+                    return ColumnTuple::create(std::move(children));
+                }
+                if (!isDynamic(target))
+                    return key.index(*selector, 0);
+
+                const size_t i = leaf++;
+                const size_t width = widths[i];
+                if (!width || !probes[i])
+                    return key.index(*selector, 0);
+
+                auto fixed = ColumnFixedString::create(width);
+                fixed->reserve(rows.size());
+                for (const auto row : rows)
+                {
+                    const auto prefix = probes[i]->getDataAt(row).substr(0, width);
+                    fixed->insertData(prefix.data(), prefix.size());
+                }
+                return castColumnAccurate({std::move(fixed), make_intrusive<DataTypeFixedString>(width), ""}, target, cast_cache.get());
+            };
+
+            Columns owned;
             ColumnRawPtrs candidate;
+            owned.reserve(keys.size());
             candidate.reserve(keys.size());
             for (size_t i = 0; i < keys.size(); ++i)
             {
-                const size_t width = widths[i];
-                if (width && probes[i])
-                {
-                    auto fixed = ColumnFixedString::create(width);
-                    fixed->reserve(rows.size());
-                    for (const auto row : rows)
-                    {
-                        const auto prefix = probes[i]->getDataAt(row).substr(0, width);
-                        fixed->insertData(prefix.data(), prefix.size());
-                    }
-                    const auto target = packed
-                        ? assert_cast<const DataTypeTuple &>(*data_types[i]).getElements().front()
-                        : data_types[i];
-                    auto value = castColumnAccurate({std::move(fixed), make_intrusive<DataTypeFixedString>(width), ""}, target, cast_cache.get());
-                    if (packed)
-                        owned[i] = ColumnTuple::create(Columns{value});
-                    else
-                        owned[i] = value;
-                }
-                else
-                    owned[i] = keys[i]->index(*selector, 0);
-                candidate.push_back(owned[i].get());
+                owned.emplace_back(build_key(build_key, data_types[i], *keys[i]));
+                candidate.push_back(owned.back().get());
             }
 
             ColumnUInt8::Container matches(rows.size());

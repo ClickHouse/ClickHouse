@@ -80,3 +80,38 @@ WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x,
 SELECT countIf((s = x AND u = 1) != ((s, u) IN ((x, 1)))),
        countIf((s = x AND u = 1) = ((s, u) NOT IN (SELECT x, 1)))
 FROM numbers(10000);
+
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT tuple(toNullable('ab')) = tuple(x),
+       tuple(toNullable('ab')) IN (tuple(x)),
+       tuple(toNullable('ab')) IN (SELECT tuple(x));
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT (tuple('ab'), 1) = (tuple(x), 1),
+       (tuple('ab'), 1) IN ((tuple(x), 1)),
+       (tuple('ab'), 1) IN (SELECT tuple(x), 1);
+
+DROP TABLE IF EXISTS review_bloom;
+CREATE TABLE review_bloom (s String, n UInt8,
+    INDEX bf s TYPE bloom_filter GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO review_bloom VALUES ('ab\0\0', 1);
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT count() FROM review_bloom WHERE (s, n) IN ((x, 1))
+SETTINGS use_skip_indexes = 0;
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT count() FROM review_bloom WHERE (s, n) IN ((x, 1))
+SETTINGS use_skip_indexes = 1;
+DROP TABLE review_bloom;
+
+-- Traverse all leaves, but retain range checks for the other tuple fields.
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT tuple(toLowCardinality('ab')) IN (tuple(x)), tuple(toLowCardinality('ab')) IN (SELECT tuple(x));
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT tuple(tuple('ab')) IN (tuple(tuple(x))), tuple(tuple('ab')) IN (SELECT tuple(tuple(x)));
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT (('ab', 1), 2) IN (((x,1),2)), (('ab', 1), 2) IN (SELECT (x,1), 2);
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT (tuple('ab'), 1) IN ((tuple(x), 1), (tuple('zz'), 2)), (tuple('zz'), 2) IN ((tuple(x),1), (tuple('zz'), 2));
+
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT (('ab', toUInt8(1)), 2) IN (((x, 257), 2)), (('ab', toUInt8(1)), 2) IN (((x, 1), 2));

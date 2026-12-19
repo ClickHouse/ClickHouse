@@ -208,7 +208,7 @@ bool traverseDAGFilterSingleColumn(
 
         set->checkColumnsNumber(1);
         /// Zero-padded comparison can match several serialized `String` keys for one set element.
-        if (isString(removeLowCardinalityAndNullable(primary_key_type)) && set->hasDynamicFixedStringKeys())
+        if (set->hasDynamicFixedStringKeys())
             return false;
 
         const auto set_column_ptr = set->getSetElements()[0];
@@ -435,6 +435,8 @@ bool traverseDAGFilter(
 
             // Set should have same number of columns as primary keys
             set->checkColumnsNumber(primary_keys.size());
+            if (set->hasDynamicFixedStringKeys())
+                return false;
 
             // Extract all tuple values from the set
             const auto & set_elements = set->getSetElements();

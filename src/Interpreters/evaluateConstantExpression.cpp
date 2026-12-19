@@ -626,7 +626,7 @@ namespace
             return {};
 
         /// One `FixedString` alternative can match several `String` sharding keys.
-        if (isString(removeLowCardinalityAndNullable(key->result_type)) && set->hasDynamicFixedStringKeys())
+        if (set->hasDynamicFixedStringKeys())
             return {};
 
         auto elements = set->getSetElements();

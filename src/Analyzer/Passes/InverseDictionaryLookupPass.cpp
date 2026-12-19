@@ -1049,8 +1049,8 @@ private:
         set->insertFromColumns({elements.column});
         set->finishInsert();
 
-        auto default_column = elements.type->createColumnConst(1, convertFieldToType(default_value, *elements.type))->convertToFullColumnIfConst();
-        auto result = set->execute({ColumnWithTypeAndName(default_column, elements.type, elements.name)}, /* negative */ false);
+        auto default_column = lhs_type->createColumnConst(1, convertFieldToType(default_value, *lhs_type))->convertToFullColumnIfConst();
+        auto result = set->execute({ColumnWithTypeAndName(default_column, lhs_type, elements.name)}, /* negative */ false);
         return result->getBool(0);
     }
 

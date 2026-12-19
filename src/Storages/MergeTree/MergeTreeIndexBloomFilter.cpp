@@ -896,9 +896,7 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
                 if (prepared_set->hasExplicitSetElements())
                 {
                     /// One `FixedString` alternative can match multiple `String` keys after padding.
-                    const auto * probe = lhs_argument.getDAGNode();
-                    if (probe && isString(removeLowCardinalityAndNullable(probe->result_type))
-                        && prepared_set->hasDynamicFixedStringKeys())
+                    if (prepared_set->hasDynamicFixedStringKeys())
                         return false;
 
                     const auto prepared_info = getPreparedSetInfo(prepared_set);
