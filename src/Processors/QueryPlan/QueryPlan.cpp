@@ -1541,7 +1541,13 @@ QueryPlan QueryPlan::cloneSubtreeForShipping(Node * subplan_root, const QueryPla
     result.nodes.emplace_back(Node{ .step = {}, .children = {} });
     auto * subplan_copy_root = &result.nodes.back();
 
-    cloneSubplanAndReplace(subplan_copy_root, subplan_root, result.nodes, /*skip_delayed_steps=*/ true);
+    /// Serialization skips these steps, see `QueryPlan::serialize`.
+    const auto skip_delayed_steps = [](const Node & node)
+    {
+        return typeid_cast<const DelayedCreatingSetsStep *>(node.step.get())
+            || typeid_cast<const DelayedMaterializingCTEsStep *>(node.step.get());
+    };
+    cloneSubplanAndReplace(subplan_copy_root, subplan_root, result.nodes, skip_delayed_steps);
     result.root = subplan_copy_root;
     result.max_threads = source_plan.max_threads;
     result.concurrency_control = source_plan.concurrency_control;
@@ -1549,23 +1555,20 @@ QueryPlan QueryPlan::cloneSubtreeForShipping(Node * subplan_root, const QueryPla
     return result;
 }
 
-/// Serialization skips these steps, see `QueryPlan::serialize`.
-static QueryPlan::Node * skipDelayedSteps(QueryPlan::Node * node)
-{
-    while (node->children.size() == 1
-           && (typeid_cast<const DelayedCreatingSetsStep *>(node->step.get())
-               || typeid_cast<const DelayedMaterializingCTEsStep *>(node->step.get())))
-        node = node->children.front();
-    return node;
-}
-
-void QueryPlan::cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_root, Nodes & nodes, bool skip_delayed_steps)
+void QueryPlan::cloneSubplanAndReplace(
+    Node * node_to_replace, Node * subplan_root, Nodes & nodes, const std::function<bool(const Node &)> & skip_node_predicate)
 {
     if (!subplan_root)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot clone subplan in place because subplan root is null");
 
-    if (skip_delayed_steps)
-        subplan_root = skipDelayedSteps(subplan_root);
+    const auto skip_nodes = [&](Node * node)
+    {
+        while (skip_node_predicate && node->children.size() == 1 && skip_node_predicate(*node))
+            node = node->children.front();
+        return node;
+    };
+
+    subplan_root = skip_nodes(subplan_root);
 
     struct Frame
     {
@@ -1605,9 +1608,7 @@ void QueryPlan::cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_ro
         else
         {
             size_t next_child = frame.children.size();
-            auto * child = frame.node->children[next_child];
-            if (skip_delayed_steps)
-                child = skipDelayedSteps(child);
+            auto * child = skip_nodes(frame.node->children[next_child]);
 
             nodes.emplace_back(Node{ .step = {} });
             nodes.back().children.reserve(child->children.size());

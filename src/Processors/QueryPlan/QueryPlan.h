@@ -323,7 +323,9 @@ public:
     /// and CTEs can be built only once, by the plan that owns them.
     static QueryPlan cloneSubtreeForShipping(Node * subplan_root, const QueryPlan & source_plan);
 
-    static void cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_root, Nodes & nodes, bool skip_delayed_steps = false);
+    /// `skip_node_predicate`: the clone leaves out a node with one child for which it returns true, and takes its child instead.
+    static void cloneSubplanAndReplace(
+        Node * node_to_replace, Node * subplan_root, Nodes & nodes, const std::function<bool(const Node &)> & skip_node_predicate = {});
 
 private:
     struct SerializationFlags
