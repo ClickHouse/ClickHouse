@@ -1,5 +1,6 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/AlterCommands.h>
+#include <Storages/MutationCommands.h>
 #include <Storages/PartitionCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableProxy.h>
@@ -9,8 +10,10 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/InsertDeduplication.h>
+#include <Interpreters/InterpreterAlterQuery.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/QueryMetadataCache.h>
+#include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <QueryPipeline/Pipe.h>
@@ -56,6 +59,49 @@ StoragePtr resolveLazyStandIn(const StoragePtr & storage)
     if (const auto stand_in = std::dynamic_pointer_cast<StorageTableProxy>(storage))
         return stand_in->getNested();
     return storage;
+}
+
+/// The grants a partition command needs on `database`.`table` when run on that table directly, as
+/// `InterpreterAlterQuery::getRequiredAccessForCommand` does for the command's AST. The grants on the other tables
+/// the command names (the source of `ATTACH PARTITION ... FROM`, the destination of `MOVE PARTITION ... TO TABLE`)
+/// are checked by `InterpreterAlterQuery`, where they do not depend on the alias.
+AccessRightsElements getRequiredAccessForPartitionCommand(const PartitionCommand & command, const String & database, const String & table)
+{
+    AccessRightsElements required_access;
+    switch (command.type)
+    {
+        case PartitionCommand::ATTACH_PARTITION:
+            required_access.emplace_back(AccessType::INSERT, database, table);
+            break;
+        case PartitionCommand::DROP_PARTITION:
+        case PartitionCommand::DROP_DETACHED_PARTITION:
+        case PartitionCommand::FORGET_PARTITION:
+            required_access.emplace_back(AccessType::ALTER_DELETE, database, table);
+            break;
+        case PartitionCommand::MOVE_PARTITION:
+            required_access.emplace_back(AccessType::ALTER_MOVE_PARTITION, database, table);
+            break;
+        case PartitionCommand::REPLACE_PARTITION:
+            if (command.replace)
+                required_access.emplace_back(AccessType::ALTER_DELETE | AccessType::INSERT, database, table);
+            else
+                required_access.emplace_back(AccessType::INSERT, database, table);
+            break;
+        case PartitionCommand::FETCH_PARTITION:
+            required_access.emplace_back(AccessType::ALTER_FETCH_PARTITION | AccessType::INSERT, database, table);
+            break;
+        case PartitionCommand::FREEZE_ALL_PARTITIONS:
+        case PartitionCommand::FREEZE_PARTITION:
+        case PartitionCommand::UNFREEZE_ALL_PARTITIONS:
+        case PartitionCommand::UNFREEZE_PARTITION:
+            required_access.emplace_back(AccessType::ALTER_FREEZE_PARTITION, database, table);
+            break;
+        case PartitionCommand::UNKNOWN:
+            /// Not a command a user can write. Require the whole `ALTER TABLE` group rather than nothing.
+            required_access.emplace_back(AccessType::ALTER_TABLE, database, table);
+            break;
+    }
+    return required_access;
 }
 
 }
@@ -472,7 +518,19 @@ void StorageAlias::alter(
 void StorageAlias::forwardAlter(
     const AlterCommands & params, ContextPtr local_context, DDLGuardPtr & ddl_guard, std::vector<StorageID> aliases)
 {
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    /// `InterpreterAlterQuery` checks the commands' grants on the alias. The target needs the same grants
+    /// as when the commands are run on it directly, not the whole `ALTER TABLE` group.
+    AccessRightsElements required_access;
+    for (const auto & command : params)
+    {
+        if (const auto * command_ast = command.ast ? command.ast->as<ASTAlterCommand>() : nullptr)
+            required_access.append_range(InterpreterAlterQuery::getRequiredAccessForCommand(
+                *command_ast, target_database, target_table, InterpreterAlterQuery::RowExistsColumnKind::Unknown, local_context));
+        else
+            required_access.emplace_back(AccessType::ALTER_TABLE, target_database, target_table);
+    }
+    local_context->checkAccess(required_access);
+    auto target_storage = getTargetTable();
 
     /// Read under the alias guard: a concurrent RENAME of the alias can change it after the release.
     auto alias_id = getStorageID();
@@ -584,16 +642,30 @@ bool StorageAlias::optimize(
 
 StoragePtr StorageAlias::getTargetTableForPartitionCommands(const PartitionCommands & commands, const ContextPtr & local_context) const
 {
-    /// `InterpreterAlterQuery` checks the commands' grants on the alias. On the target, `ALTER` covers them, except
-    /// `INSERT` for the commands that add or fetch parts.
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
-    const bool adds_parts = std::ranges::any_of(commands, [](const PartitionCommand & command)
+    /// `InterpreterAlterQuery` checks the commands' grants on the alias. The target needs the same grants
+    /// as when the commands are run on it directly.
+    AccessRightsElements required_access;
+    for (const auto & command : commands)
+        required_access.append_range(getRequiredAccessForPartitionCommand(command, target_database, target_table));
+    local_context->checkAccess(required_access);
+    return getTargetTable();
+}
+
+StoragePtr StorageAlias::getTargetTableForMutationCommands(const MutationCommands & commands, const ContextPtr & local_context) const
+{
+    /// Whether `_row_exists = 0` is a delete depends on the target, so it is resolved before the grants are checked.
+    auto target_storage = getTargetTable();
+    const auto row_exists_column_kind = InterpreterAlterQuery::getRowExistsColumnKind(target_storage, local_context);
+    AccessRightsElements required_access;
+    for (const auto & command : commands)
     {
-        return command.type == PartitionCommand::ATTACH_PARTITION || command.type == PartitionCommand::REPLACE_PARTITION
-            || command.type == PartitionCommand::FETCH_PARTITION;
-    });
-    if (adds_parts)
-        local_context->checkAccess(AccessType::INSERT, target_database, target_table);
+        if (const auto command_ast = command.ast())
+            required_access.append_range(InterpreterAlterQuery::getRequiredAccessForCommand(
+                *command_ast, target_database, target_table, row_exists_column_kind, local_context));
+        else
+            required_access.emplace_back(AccessType::ALTER_TABLE, target_database, target_table);
+    }
+    local_context->checkAccess(required_access);
     return target_storage;
 }
 
@@ -620,13 +692,13 @@ void StorageAlias::checkAlterPartitionIsPossible(
 
 void StorageAlias::mutate(const MutationCommands & commands, ContextPtr local_context)
 {
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    auto target_storage = getTargetTableForMutationCommands(commands, local_context);
     target_storage->mutate(commands, local_context);
 }
 
 QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands, ContextPtr local_context)
 {
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    auto target_storage = getTargetTableForMutationCommands(commands, local_context);
     auto lock = target_storage->lockForShare(
         local_context->getCurrentQueryId(),
         local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
@@ -652,7 +724,7 @@ bool StorageAlias::hasUniqueKey() const
 
 void StorageAlias::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr local_context)
 {
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER_DELETE});
     /// The caller refused a Replicated database for the alias's own database, not for the target's.
     if (DatabaseCatalog::instance().getDatabase(target_storage->getStorageID().database_name)->shouldReplicateQuery(local_context, query_ptr))
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,

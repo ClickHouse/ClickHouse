@@ -1,0 +1,7 @@
+c
+id
+ACCESS_DENIED
+c
+e
+id
+grant ALTER DROP COLUMN(e) ON db.t_06208
