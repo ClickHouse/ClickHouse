@@ -1,0 +1,40 @@
+IN subquery allowed: ReadFromCluster 4
+IN subquery not allowed: ReadFromURL 4
+IN table not allowed: ReadFromURL 4
+IN CTE not allowed: ReadFromURL 4
+IN in a WITH alias not allowed: ReadFromURL 4
+IN in a WITH alias used in a subquery not allowed: ReadFromURL 4
+IN in a SQL UDF not allowed: ReadFromURL 4
+EXISTS rewritten to IN not allowed: ReadFromURL 6
+IN subquery not allowed, force mode: SUPPORT_IS_DISABLED SUPPORT_IS_DISABLED
+IN constants, not allowed: ReadFromCluster 4
+IN an alias of constants, not allowed: ReadFromCluster 4
+IN a transitive alias of constants, not allowed: ReadFromCluster 4
+IN an outer alias of constants in a subquery, not allowed: ReadFromCluster 4
+IN an alias of a scalar subquery, not allowed: ReadFromCluster 4
+SQL UDF without a subquery, not allowed: ReadFromCluster 4
+SQL UDF with a scalar subquery, not allowed: ReadFromCluster 6
+SQL UDF with IN a parameter, not allowed: ReadFromCluster 4
+SQL UDF with IN a table, not allowed: ReadFromURL 4
+IN a SQL UDF returning a subquery, not allowed: ReadFromCluster 4
+IN an alias of a SQL UDF returning a subquery, not allowed: ReadFromCluster 4
+IN in an unused WITH alias, not allowed: ReadFromCluster 6
+IN a table hidden by an outer alias, not allowed: ReadFromURL 4
+IN a table hidden by an outer alias in a nested subquery, not allowed: ReadFromURL 6
+IN an outer alias of constants in a nested subquery, not allowed: ReadFromCluster 6
+EXISTS rewritten to IN by a subquery, not allowed: ReadFromURL 6
+SQL UDF passed to a higher-order function, not allowed: ReadFromURL 4
+SQL UDF composed with |, not allowed: ReadFromURL 4
+Lambda shadowing a SQL UDF, not allowed: ReadFromCluster 4
+SQL UDF passed by name in a SQL UDF, not allowed: ReadFromURL 4
+SQL UDF using an alias with IN, not allowed: ReadFromURL 4
+SQL UDF calling a lambda with IN, not allowed: ReadFromURL 4
+IN an argument of a lambda in a SQL UDF, not allowed: ReadFromCluster 4
+IN an argument of a lambda, not allowed: ReadFromCluster 4
+IN an argument of a lambda named as a table, not allowed: ReadFromCluster 4
+IN a table in a lambda, not allowed: ReadFromURL 4
+IN a column, not allowed: ReadFromCluster 6
+IN a qualified column, not allowed: ReadFromCluster 6
+IN an alias of a column, not allowed: ReadFromCluster 6
+IN a table with a database, not allowed: ReadFromURL 4
+IN a CTE of a subquery, not allowed: ReadFromURL 4

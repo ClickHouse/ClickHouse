@@ -143,6 +143,7 @@ namespace Setting
     extern const SettingsBool allow_correlated_subqueries;
     extern const SettingsBool enable_lateral_join;
     extern const SettingsString implicit_table_at_top_level;
+    extern const SettingsBool parallel_replicas_allow_in_with_subquery;
     extern const SettingsBool parallel_replicas_for_cluster_engines;
     extern const SettingsBool enable_identifier_resolve_cache;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
@@ -8715,9 +8716,14 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     TableExpressionsAliasVisitor table_expressions_visitor(scope);
     table_expressions_visitor.visit(query_node_typed.getJoinTreeNode());
 
-    TableFunctionsWithClusterAlternativesVisitor table_function_visitor;
+    TableFunctionsWithClusterAlternativesVisitor table_function_visitor(scope);
     table_function_visitor.visit(query_node);
-    if (!table_function_visitor.shouldReplaceWithClusterAlternatives())
+    /// `parallel_replicas_allow_in_with_subquery = 0` is also checked by the planner, but only once the storages are
+    /// chosen, when a cluster engine has already been replaced by its `*Cluster` variant, which ships the `IN` subquery
+    /// to every replica. So decide it for cluster engines here, before the table expressions are resolved.
+    if (!table_function_visitor.shouldReplaceWithClusterAlternatives()
+        || (!query_node_typed.getContext()->getSettingsRef()[Setting::parallel_replicas_allow_in_with_subquery]
+            && table_function_visitor.mayHaveInWithSubquery()))
         query_node_typed.getMutableContext()->setSetting("parallel_replicas_for_cluster_engines", false);
 
     /// Disable cache during join tree resolution - table expressions aren't fully initialized yet,
