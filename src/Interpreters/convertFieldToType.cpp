@@ -619,6 +619,21 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : make_intrusive<DataTypeUInt256>();
 }
 
+const IDataType * getEnumElementTypeHint(const DataTypePtr & source_type, const DataTypePtr & target_type)
+{
+    const auto source = removeLowCardinalityAndNullable(source_type);
+    const auto target = removeLowCardinalityAndNullable(target_type);
+    if (isEnum(source) && isStringOrFixedString(target))
+        return source_type.get();
+
+    /// Carry the hint through nested containers to reach `Enum` elements. Equal types would
+    /// bypass recursive normalization of storage-equivalent types such as `UInt8` and `Bool`.
+    if ((isArray(source) && isArray(target)) || (isTuple(source) && isTuple(target)))
+        return source->equals(*target) ? nullptr : source_type.get();
+
+    return nullptr;
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -1206,14 +1221,18 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const Array & src_arr = src.safeGet<Array>();
             size_t src_arr_size = src_arr.size();
 
-            const auto & element_type = *(type_array->getNestedType());
+            const auto & element_type = type_array->getNestedType();
+            const auto * array_type_hint = typeid_cast<const DataTypeArray *>(from_type_hint);
+            const auto * element_type_hint
+                = array_type_hint ? getEnumElementTypeHint(array_type_hint->getNestedType(), element_type) : nullptr;
+
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
+                res[i] = convertFieldToType(src_arr[i], *element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 /// Strict: a value that is not representable is not a NULL element.
-                if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_arr[i].isNull())))
+                if (res[i].isNull() && (!canContainNull(*element_type) || (strict && !src_arr[i].isNull())))
                 {
                     // See the comment for Tuples below.
                     have_unconvertible_element = true;
@@ -1239,13 +1258,20 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     dst_tuple_size,
                     src_tuple_size);
 
+            const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(from_type_hint);
+            const auto * tuple_type_hint
+                = typeid_cast<const DataTypeTuple *>(nullable_hint ? nullable_hint->getNestedType().get() : from_type_hint);
+            const bool has_element_type_hints = tuple_type_hint && tuple_type_hint->getElements().size() == src_tuple_size;
+
             Tuple res(dst_tuple_size);
             bool have_unconvertible_element = false;
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
-                const auto & element_type = *(type_tuple->getElements()[i]);
-                res[i] = convertFieldToType(src_tuple[i], element_type, nullptr, format_settings, strict, convert_inexact_floats);
-                if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
+                const auto & element_type = type_tuple->getElement(i);
+                const auto * element_type_hint
+                    = has_element_type_hints ? getEnumElementTypeHint(tuple_type_hint->getElement(i), element_type) : nullptr;
+                res[i] = convertFieldToType(src_tuple[i], *element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
+                if (res[i].isNull() && (!canContainNull(*element_type) || (strict && !src_tuple[i].isNull())))
                 {
                     /*
                      * Either the source element was Null, or the conversion did not
