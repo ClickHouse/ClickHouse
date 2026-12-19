@@ -586,6 +586,26 @@ TEST(RequestQueue, UpdateQueueLimitAllowsZero)
     EXPECT_THROW(f.queue->updateQueueLimit(-1), DB::Exception); // a negative limit is still invalid
 }
 
+TEST(RequestQueue, UpdateQueueLimitCountsActualDeactivation)
+{
+    Fixture f(SchedulerAlgorithm::Fifo);
+    const auto initial = f.queue->busy_periods.load();
+    f.queue->updateQueueLimit(10);
+    f.queue->updateQueueLimit(0);
+    EXPECT_EQ(f.queue->busy_periods.load(), initial);
+
+    f.queue->updateQueueLimit(2);
+    auto * a = f.makeQuery();
+    f.enqueue(1, a);
+    f.enqueue(2, a);
+    f.queue->updateQueueLimit(1);
+    EXPECT_EQ(f.queue->busy_periods.load(), initial);
+    f.queue->updateQueueLimit(0);
+    EXPECT_EQ(f.queue->busy_periods.load(), initial + 1);
+    f.queue->updateQueueLimit(0);
+    EXPECT_EQ(f.queue->busy_periods.load(), initial + 1);
+}
+
 /// purge fails all pending requests and rejects new ones.
 TEST(RequestQueue, Purge)
 {

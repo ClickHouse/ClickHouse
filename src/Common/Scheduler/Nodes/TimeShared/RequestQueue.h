@@ -656,6 +656,7 @@ public:
             // AllocationQueue; only a negative value is invalid.
             if (value < 0)
                 throw Exception(ErrorCodes::INVALID_SCHEDULER_NODE, "Queue limit must not be negative, got: {}", value);
+            const bool was_active = total_requests != 0;
             max_queued = value;
             while (total_requests > static_cast<size_t>(max_queued))
             {
@@ -667,7 +668,7 @@ public:
                 incrementCounter(rejected_cost, request->cost);
                 requests_to_fail.push_back(*request);
             }
-            if (total_requests == 0)
+            if (was_active && total_requests == 0)
             {
                 incrementCounter(busy_periods);
                 cancelActivation();
