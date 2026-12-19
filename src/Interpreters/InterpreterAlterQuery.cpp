@@ -601,7 +601,7 @@ void checkStatisticsMutationsAreAllowed(const MutationCommands & commands, const
     }
 }
 
-BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table, const ContextPtr & context, bool no_ddl_lock)
+BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table, const ContextPtr & context, bool no_ddl_lock, bool check_access)
 {
     BlockIO res;
     const auto & settings = context->getSettingsRef();
@@ -659,6 +659,8 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             alter_commands->prepare(*metadata_snapshot, share_nested);
             table->checkAlterIsPossible(*alter_commands, context);
             checkRowPoliciesBeforeAlter(table->getStorageID(), metadata_snapshot->getColumns(), *alter_commands, context);
+            if (check_access)
+                checkSelectBeforeAlter(table->getStorageID(), metadata_snapshot->getColumns(), *alter_commands, context);
             context->onQueryExecutionStarted();
             table->alter(*alter_commands, context, alter_lock, ddl_guard);
             /// The following segments must see the metadata this ALTER committed.
@@ -1024,7 +1026,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         /// would invert the lock order of RENAME/EXCHANGE/DROP.
     }
 
-    return runCommandSegments(segments, table, getContext(), alter.no_ddl_lock);
+    return runCommandSegments(segments, table, getContext(), alter.no_ddl_lock, !skip_access_check);
 }
 
 BlockIO InterpreterAlterQuery::executeToDatabase(const ASTAlterQuery & alter)
