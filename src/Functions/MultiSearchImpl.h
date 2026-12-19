@@ -117,8 +117,9 @@ struct MultiSearchImpl
                 auto searcher = Impl::createSearcherInSmallHaystack(needle.data(), needle.size());
                 if (iteration == 0 || !res[i])
                 {
-                    const auto * match = searcher.search(haystack, haystack_length);
-                    res[i] = (match != haystack + haystack_length);
+                    /// An empty needle matches everywhere, including in an empty haystack,
+                    /// where "not found" is indistinguishable from "found at the end".
+                    res[i] = needle.empty() || (searcher.search(haystack, haystack_length) != haystack + haystack_length);
                 }
                 ++iteration;
             }
