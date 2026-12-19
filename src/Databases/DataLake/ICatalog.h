@@ -75,6 +75,11 @@ public:
     TableMetadata & withLocation() { with_location = true; return *this; }
     TableMetadata & withSchema() { with_schema = true; return *this; }
     TableMetadata & withStorageCredentials() { with_storage_credentials = true; return *this; }
+    TableMetadata & withStorageEndpoint()
+    {
+        with_storage_endpoint = true;
+        return *this;
+    }
     TableMetadata & withDataLakeSpecificProperties() { with_datalake_specific_metadata = true; return *this; }
     TableMetadata & withForceAddBucket() { force_add_bucket = true; return *this; }
 
@@ -108,6 +113,7 @@ public:
     [[nodiscard]] bool requiresLocation() const { return with_location; }
     [[nodiscard]] bool requiresSchema() const { return with_schema; }
     [[nodiscard]] bool requiresCredentials() const { return with_storage_credentials; }
+    [[nodiscard]] bool requiresStorageEndpoint() const { return with_storage_endpoint; }
     [[nodiscard]] bool requiresDataLakeSpecificProperties() const { return with_datalake_specific_metadata; }
 
     [[nodiscard]] StorageType getStorageType() const;
@@ -163,6 +169,7 @@ private:
     bool with_location = false;
     bool with_schema = false;
     bool with_storage_credentials = false;
+    bool with_storage_endpoint = false;
     bool with_datalake_specific_metadata = false;
 
     [[nodiscard]] std::string constructLocation(const std::string & endpoint_, DB::S3UriStyle uri_style) const;

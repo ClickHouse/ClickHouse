@@ -483,6 +483,7 @@ namespace DB
     PAUSEABLE(database_materialized_postgresql_pause_before_table_drop) \
     REGULAR(datalake_try_get_table_return_nullptr) \
     REGULAR(datalake_try_get_table_throw) \
+    PAUSEABLE_ONCE(datalake_pause_before_cache_insert) \
     REGULAR(datalake_get_tables_throw) \
     REGULAR(datalake_paimon_list_page_size_one) \
     REGULAR(datalake_simulate_missing_table_state) \

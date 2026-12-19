@@ -135,6 +135,16 @@ void collectStorage(const ASTStorage & storage, bool is_database, bool external_
                     result.overridden.insert(*name);
             }
         }
+        /// `DataLakeCatalog(url, collection)` sends the credentials to an endpoint chosen by the database,
+        /// so it always requires `SHOW NAMED COLLECTIONS SECRETS`, even without explicit overrides.
+        if (is_database && engine->name == "DataLakeCatalog" && arguments.size() == 2)
+        {
+            if (const auto * collection = arguments[1]->as<ASTIdentifier>())
+            {
+                insertName(collection->name(), result.used);
+                insertName(collection->name(), result.overridden);
+            }
+        }
         /// The table functions in the arguments: `Remote('host', fuzzJSON(collection))`.
         for (const auto & argument : arguments)
             collectQuery(argument, result, /*table_function_argument=*/ true);

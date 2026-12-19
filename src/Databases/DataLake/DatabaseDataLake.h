@@ -4,21 +4,24 @@
 #if USE_AVRO && USE_PARQUET
 
 #include <Databases/DataLake/DataLakeConstants.h>
-#include <Databases/DatabasesCommon.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/ICatalog.h>
+#include <Databases/DatabasesCommon.h>
 #include <Disks/DiskType.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Poco/Net/HTTPBasicCredentials.h>
 #include <Common/MultiVersion.h>
+#include <Common/NamedCollections/NamedCollections_fwd.h>
 #include <Common/SecretString.h>
 #include <Common/SettingsChanges.h>
-#include <Poco/Net/HTTPBasicCredentials.h>
 
 #include <condition_variable>
 #include <mutex>
 
 namespace DB
 {
+
+struct NamedCollectionDatabaseDependency;
 
 class DatabaseDataLake final : public IDatabase, WithContext
 {
@@ -29,6 +32,7 @@ public:
         const DatabaseDataLakeSettings & settings_,
         ASTPtr database_engine_definition_,
         ASTPtr table_engine_definition_,
+        std::shared_ptr<const NamedCollectionDatabaseDependency> storage_credentials_collection_,
         UUID uuid,
         bool allow_server_credentials_in_user_queries_,
         bool is_loading_from_existing_metadata_,
@@ -126,6 +130,8 @@ private:
     /// Database engine definition taken from initial CREATE DATABASE query.
     SecretString database_engine_definition TSA_GUARDED_BY(mutex);
     const SecretString table_engine_definition;
+    /// Holds the database's dependency on the collection while the keys themselves can rotate.
+    const std::shared_ptr<const NamedCollectionDatabaseDependency> storage_credentials_collection;
     const LoggerPtr log;
     /// Crendetials to authenticate Iceberg Catalog.
     Poco::Net::HTTPBasicCredentials credentials;
@@ -174,13 +180,21 @@ private:
         DataLakeStorageSettingsPtr storage_settings,
         DataLake::DataLakeTableFormat table_format) const;
 
-    std::string getStorageEndpointForTable(const DataLake::TableMetadata & table_metadata) const;
+    static std::string
+    getStorageEndpointForTable(const DatabaseDataLakeSettings & settings, const DataLake::TableMetadata & table_metadata);
+
+    NamedCollectionPtr
+    checkNewTableCredentials(const DatabaseDataLakeSettings & settings, std::optional<DatabaseDataLakeStorageType> type) const;
 
     struct TableEngineArgs
     {
         ASTs args;
         DatabaseDataLakeStorageType storage_type = DatabaseDataLakeStorageType::Other;
         bool static_credentials_applied = false;
+        /// Kept only until the table is published. An `ALTER` replaces the collection object.
+        NamedCollectionPtr credentials_collection;
+        /// Tells whether the credentials of the named collection have changed. 0 if there are none.
+        UInt64 credentials_fingerprint = 0;
     };
 
     TableEngineArgs buildTableEngineArgs(
@@ -222,11 +236,15 @@ private:
     StoragePtr tryGetTableImpl(
         const String & name, ContextPtr context, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables = true) const;
 
-    void evictStatefulTable(const String & name) const;
+    /// An empty optional means a concurrent change requires a retry. A null storage means the table is absent.
+    std::optional<StoragePtr> tryLoadTable(
+        const String & name, const ContextPtr & context_, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables) const;
+
+    void evictStatefulTable(const String & name, const StoragePtr & expected = {}) const;
 
     /// Shuts down all the cached tables with background compaction, and waits for the tables that were taken from the cache
     /// before and that another thread still shuts down. A query builds them again.
-    void shutdownStatefulTables();
+    void shutdownStatefulTables(bool permanent);
 
     /// Called when the shutdown of `count` tables counted in `stateful_tables_shutting_down` is done.
     void finishStatefulTablesShutdown(size_t count) const;
@@ -238,9 +256,11 @@ private:
         String endpoint;
         UUID uuid;
         MultiVersion<DatabaseDataLakeSettings>::Version settings_version;
+        UInt64 credentials_fingerprint = 0;
     };
 
     mutable std::mutex stateful_tables_mutex;
+    bool shutdown_called TSA_GUARDED_BY(stateful_tables_mutex) = false;
     mutable std::unordered_map<String, StatefulTable> stateful_tables TSA_GUARDED_BY(stateful_tables_mutex);
     /// The tables taken from `stateful_tables` whose shutdown is not done yet. The cache is the only registry of the started
     /// tables, so `shutdownStatefulTables` waits for these too: the background jobs of a table with the previous settings

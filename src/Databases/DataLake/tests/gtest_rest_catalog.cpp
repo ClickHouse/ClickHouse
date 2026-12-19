@@ -58,6 +58,8 @@ constexpr int DEFAULT_TOKEN_EXPIRES_IN_SECONDS = 3600;
 enum class CatalogShape
 {
     TopLevelTable,
+    /// The catalog defaults to Azure but serves an S3 table with a custom endpoint and vended keys.
+    S3TableWithAzureDefault,
     NestedTableThenEmptySibling,
     Empty,
     /// Flat-namespace catalog (Databricks Delta Sharing style) that ignores the `parent` filter and
@@ -260,6 +262,8 @@ public:
                 writeJSON(response, R"({"defaults":{},"overrides":{"snapshot-loading-mode":"all"}})");
             else if (shape == CatalogShape::SnapshotLoadingModeUnknownOverride)
                 writeJSON(response, R"({"defaults":{},"overrides":{"snapshot-loading-mode":"bogus"}})");
+            else if (shape == CatalogShape::S3TableWithAzureDefault)
+                writeJSON(response, R"({"defaults":{"default-base-location":"abfss://wh@lake.dfs.core.windows.net/"},"overrides":{}})");
             else
                 writeJSON(response, R"({"defaults":{},"overrides":{}})");
             return;
@@ -441,6 +445,16 @@ public:
 
         if (path == "/v1/namespaces/namespace/tables/table_a")
         {
+            if (shape == CatalogShape::S3TableWithAzureDefault && request.get("X-Iceberg-Access-Delegation", "") == "vended-credentials")
+            {
+                writeJSON(
+                    response,
+                    R"({"metadata":{"format-version":2,"location":"s3://bucket/table_a","current-schema-id":0,)"
+                    R"("schemas":[{"type":"struct","schema-id":0,"identifier-field-ids":[1],)"
+                    R"("fields":[{"id":1,"name":"a","required":true,"type":"long"}]}]},)"
+                    R"("config":{"s3.endpoint":"https://storage.example.com","s3.access-key-id":"key","s3.secret-access-key":"secret"}})");
+                return;
+            }
             writeJSON(
                 response,
                 R"({"metadata-location":"s3://bucket/table_a/metadata/v1.metadata.json",)"
@@ -877,6 +891,26 @@ TEST(RestCatalog, TryGetTableMetadataDistinguishesMissingTableFromOtherErrors)
     TableMetadata unauthorized;
     EXPECT_THROW(catalog.tryGetTableMetadata("namespace", "unauthorized_table", unauthorized), DB::HTTPException);
     EXPECT_THROW(catalog.existsTable("namespace", "unauthorized_table"), DB::HTTPException);
+}
+
+TEST(RestCatalog, LoadTableCanRequestTheS3EndpointWithoutTakingVendedCredentials)
+{
+    RestCatalogTestServer server(CatalogShape::S3TableWithAzureDefault);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+    EXPECT_EQ(catalog->getStorageType(), StorageType::Azure);
+
+    auto endpoint_only = TableMetadata().withLocation().withStorageEndpoint();
+    ASSERT_TRUE(catalog->tryGetTableMetadata("namespace", "table_a", endpoint_only));
+    EXPECT_EQ(endpoint_only.getStorageType(), StorageType::S3);
+    EXPECT_EQ(endpoint_only.getEndpoint(), "https://storage.example.com");
+    EXPECT_FALSE(endpoint_only.hasStorageCredentials());
+
+    auto vended = TableMetadata().withLocation().withStorageCredentials();
+    ASSERT_TRUE(catalog->tryGetTableMetadata("namespace", "table_a", vended));
+    EXPECT_EQ(vended.getEndpoint(), endpoint_only.getEndpoint());
+    EXPECT_TRUE(vended.hasStorageCredentials());
 }
 
 TEST(RestCatalog, TryGetTableMetadataAuthErrorPropagates)
