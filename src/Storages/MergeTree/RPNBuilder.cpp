@@ -4,9 +4,36 @@
 
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeNothing.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/FieldToDataType.h>
+#include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/TypeTree.h>
 
+#include <Common/DateLUT.h>
+#include <Common/NaNUtils.h>
+#include <Common/quoteString.h>
+
+#include <Common/SipHash.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFunction.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnObject.h>
+#include <Columns/ColumnVariant.h>
+#include <Columns/ColumnVector.h>
 #include <Columns/ColumnSet.h>
 
 #include <Functions/indexHint.h>
@@ -15,6 +42,8 @@
 #include <Functions/FunctionsMiscellaneous.h>
 
 #include <Interpreters/Context.h>
+
+#include <functional>
 
 #include <IO/WriteHelpers.h>
 
@@ -30,10 +59,271 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+/// The type of a literal spelled like the value in `row` of `column` (@sa `FieldToDataType`), or nullptr if no literal is
+/// spelled like it. A literal is `NULL`, a number of the smallest native integer type that holds it (unsigned unless it is
+/// negative), a `Float64` (always spelled with a decimal point), a `String`, or an array or tuple of literals. Other types
+/// are spelled like one of these with another type: `toUInt128(1)` like `'1'`, `toDate('2020-01-01')` like `18262`.
+static DataTypePtr getTypeOfLiteral(const IColumn & column, size_t row, const DataTypePtr & type)
+{
+    WhichDataType which(type);
+
+    if (which.isNullable())
+    {
+        if (column.isNullAt(row))
+            return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
+        return getTypeOfLiteral(
+            assert_cast<const ColumnNullable &>(column).getNestedColumn(), row, assert_cast<const DataTypeNullable &>(*type).getNestedType());
+    }
+
+    /// `true` is spelled `1`.
+    if (isBool(type))
+        return nullptr;
+
+    if (which.isNativeUInt())
+        return FieldToDataType()(column.getUInt(row));
+
+    if (which.isNativeInt())
+    {
+        Int64 value = column.getInt(row);
+        /// A literal without a minus is unsigned.
+        if (value >= 0)
+            return FieldToDataType()(static_cast<UInt64>(value));
+        return FieldToDataType()(value);
+    }
+
+    /// The plain type, not `type`: a type with a custom name, e.g. `SimpleAggregateFunction(any, Float64)`, is not a literal type.
+    if (which.isFloat64())
+        return make_intrusive<DataTypeFloat64>();
+    if (which.isString())
+        return make_intrusive<DataTypeString>();
+
+    if (which.isArray())
+    {
+        const auto & column_array = assert_cast<const ColumnArray &>(column);
+        const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
+        const auto & offsets = column_array.getOffsets();
+        size_t offset = offsets[static_cast<ssize_t>(row) - 1];
+        size_t size = offsets[row] - offset;
+
+        DataTypes element_types;
+        element_types.reserve(size);
+        for (size_t i = 0; i < size; ++i)
+        {
+            auto element_type = getTypeOfLiteral(column_array.getData(), offset + i, nested_type);
+            if (!element_type)
+                return nullptr;
+            element_types.push_back(std::move(element_type));
+        }
+
+        auto element_supertype = tryGetLeastSupertype(element_types);
+        if (!element_supertype)
+            return nullptr;
+        return make_intrusive<DataTypeArray>(std::move(element_supertype));
+    }
+
+    if (which.isTuple())
+    {
+        const auto & column_tuple = assert_cast<const ColumnTuple &>(column);
+        const auto & tuple_type = assert_cast<const DataTypeTuple &>(*type);
+        /// A tuple literal has no element names.
+        if (tuple_type.hasExplicitNames())
+            return nullptr;
+
+        const auto & element_types = tuple_type.getElements();
+        DataTypes literal_element_types;
+        literal_element_types.reserve(element_types.size());
+        for (size_t i = 0; i < element_types.size(); ++i)
+        {
+            auto element_type = getTypeOfLiteral(column_tuple.getColumn(i), row, element_types[i]);
+            if (!element_type)
+                return nullptr;
+            literal_element_types.push_back(std::move(element_type));
+        }
+        return make_intrusive<DataTypeTuple>(std::move(literal_element_types));
+    }
+
+    return nullptr;
+}
+
+/// The time zones of the `DateTime` and `DateTime64` types in `type` without an explicit time zone, as `, '<time zone>'` each.
+/// The name of such a type does not tell its time zone, which comes from `session_timezone` or the server, but functions such as
+/// `toString` write the value in it. The types of the values in a `Dynamic` or a `JSON` are not in the type, so for them it is
+/// the current time zone, which such a type gets when it is created.
+static String getImplicitTimeZones(const IDataType & type)
+{
+    String result;
+    forEachInTypeTree(type, [&](const IDataType & element)
+    {
+        if (isDynamic(element) || isObject(element))
+        {
+            result += ", ";
+            result += quoteString(DateLUT::instance().getTimeZone());
+            return;
+        }
+
+        const TimezoneMixin * time_zone = nullptr;
+        if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&element))
+            time_zone = date_time;
+        else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(&element))
+            time_zone = date_time64;
+
+        if (time_zone && !time_zone->hasExplicitTimeZone())
+        {
+            result += ", ";
+            result += quoteString(time_zone->getTimeZone().getTimeZone());
+        }
+    });
+    return result;
+}
+
+/// Whether the value in `row` of `column` of `type` may contain a NaN. The spelling `nan` loses the sign and the payload of a NaN,
+/// but functions such as `cityHash64` read its bits. It is fail-closed: a column that this function does not look into, e.g.
+/// a `Dynamic`, may contain one if its type may hold a float.
+static bool mayContainNaN(const IColumn & column, size_t row, const IDataType & type)
+{
+    const bool may_hold_float = anyInTypeTree(type, [](const IDataType & element)
+    {
+        WhichDataType which(element);
+        return which.isFloat() || which.isDynamic() || which.isVariant() || which.isObject();
+    });
+    if (!may_hold_float)
+        return false;
+
+    if (const auto * column_float32 = typeid_cast<const ColumnFloat32 *>(&column))
+        return isNaN(column_float32->getData()[row]);
+    if (const auto * column_float64 = typeid_cast<const ColumnFloat64 *>(&column))
+        return isNaN(column_float64->getData()[row]);
+    if (const auto * column_bfloat16 = typeid_cast<const ColumnBFloat16 *>(&column))
+        return isNaN(column_bfloat16->getData()[row]);
+    if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(&column))
+        return !column_nullable->isNullAt(row)
+            && mayContainNaN(column_nullable->getNestedColumn(), row, *assert_cast<const DataTypeNullable &>(type).getNestedType());
+    /// The dictionary of `LowCardinality(Nullable(T))` is a `Nullable(T)` column.
+    if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+        return mayContainNaN(
+            *column_low_cardinality->getDictionary().getNestedColumn(),
+            column_low_cardinality->getIndexAt(row),
+            *assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType());
+    if (const auto * column_map = typeid_cast<const ColumnMap *>(&column))
+        return mayContainNaN(column_map->getNestedColumn(), row, *assert_cast<const DataTypeMap &>(type).getNestedType());
+    if (const auto * column_array = typeid_cast<const ColumnArray *>(&column))
+    {
+        const auto & nested_type = *assert_cast<const DataTypeArray &>(type).getNestedType();
+        const auto & offsets = column_array->getOffsets();
+        for (size_t i = offsets[static_cast<ssize_t>(row) - 1]; i < offsets[row]; ++i)
+            if (mayContainNaN(column_array->getData(), i, nested_type))
+                return true;
+        return false;
+    }
+    if (const auto * column_tuple = typeid_cast<const ColumnTuple *>(&column))
+    {
+        const auto & element_types = assert_cast<const DataTypeTuple &>(type).getElements();
+        for (size_t i = 0; i < element_types.size(); ++i)
+            if (mayContainNaN(column_tuple->getColumn(i), row, *element_types[i]))
+                return true;
+        return false;
+    }
+    return true;
+}
+
+NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag)
+{
+    NameSet names;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> depends;
+    std::function<bool(const ActionsDAG::Node &)> visit = [&](const ActionsDAG::Node & node)
+    {
+        if (auto it = depends.find(&node); it != depends.end())
+            return it->second;
+
+        /// A lambda with only constant captures is folded into a `ColumnConst` of a `ColumnFunction`, which holds its body.
+        bool result = false;
+        if (node.type == ActionsDAG::ActionType::FUNCTION)
+            result = node.function_base->dependsOnArgumentNames();
+        else if (node.type == ActionsDAG::ActionType::COLUMN && node.column)
+        {
+            const IColumn * column = node.column.get();
+            if (const auto * column_const = typeid_cast<const ColumnConst *>(column))
+                column = &column_const->getDataColumn();
+            if (const auto * column_function = typeid_cast<const ColumnFunction *>(column))
+                result = column_function->getFunction()->dependsOnArgumentNames();
+        }
+
+        for (const auto * child : node.children)
+            result |= visit(*child);
+
+        depends.emplace(&node, result);
+        if (result)
+            names.insert(node.result_name);
+        return result;
+    };
+
+    for (const auto & node : dag.getNodes())
+        visit(node);
+    return names;
+}
+
+String getConstantNameForIndexAnalysis(const IColumn & constant_column, const DataTypePtr & constant_type, bool remove_nullable_and_low_cardinality)
+{
+    ColumnPtr value = constant_column.getPtr();
+    DataTypePtr type = constant_type;
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(value.get()))
+        value = column_const->getDataColumnPtr();
+    if (remove_nullable_and_low_cardinality)
+    {
+        if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(value.get()))
+        {
+            value = column_low_cardinality->convertToFullColumn();
+            type = removeLowCardinality(type);
+        }
+        if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(value.get()); column_nullable && !column_nullable->isNullAt(0))
+        {
+            value = column_nullable->getNestedColumnPtr();
+            type = removeNullable(type);
+        }
+    }
+    const IColumn & constant = *value;
+
+    WhichDataType which(type);
+
+    /// `ColumnNothing` cannot spell its value, and all values of `Nothing` are the same.
+    if (which.isNothing())
+        return "_CAST(NULL, 'Nothing')";
+
+    /// Spelling a large array or tuple is expensive, and the name is built again for each parent expression, so name it by the hash
+    /// of its column, which includes the types of e.g. `Dynamic` values. It does not match the key `cityHash64(x, [0, ..., 100])`,
+    /// which has the `ASTLiteral` name `__array_<low>_<high>`. A map is spelled like an array of tuples, so it is never spelled
+    /// like a literal, and only the uniqueness of its name matters. A NaN is spelled `nan` for every sign and payload, so a value
+    /// with a NaN is also named by the hash, which includes its bits.
+    static constexpr size_t max_spelled_elements = 100;
+    if ((which.isArray() && assert_cast<const ColumnArray &>(constant).getOffsets()[0] > max_spelled_elements)
+        || (which.isTuple() && assert_cast<const DataTypeTuple &>(*type).getElements().size() > max_spelled_elements)
+        || which.isMap()
+        || mayContainNaN(constant, 0, *type))
+    {
+        SipHash hash;
+        constant.updateHashWithValue(0, hash);
+        auto [high, low] = getSipHash128AsPair(hash);
+        return fmt::format("_CAST(__hash_{}_{}, {}{})", high, low, quoteString(type->getName()), getImplicitTimeZones(*type));
+    }
+
+    /// The equal types can have other names, and the custom name changes the value, e.g. `SimpleAggregateFunction(any, Bool)` is equal
+    /// to `UInt8`, but `toString` spells it `true`. So the names must be equal too.
+    auto literal_type = getTypeOfLiteral(constant, 0, type);
+    const bool is_literal = literal_type && literal_type->equals(*type) && literal_type->getName() == type->getName();
+
+    String spelling = constant.getValueName(0, {});
+    if (is_literal)
+        return spelling;
+
+    /// A literal type has no time zone.
+    return fmt::format("_CAST({}, {}{})", spelling, quoteString(type->getName()), getImplicitTimeZones(*type));
+}
+
 namespace
 {
 
-void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy = false);
+void appendColumnNameWithoutAlias(
+    const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy = false, bool remove_nullable_and_low_cardinality = true);
 
 /// Produces the lambda's column name in the AST format `lambda(tuple(args), body)`.
 /// Used both for live FUNCTION nodes wrapping `ExecutableFunctionCapture`/`FunctionCapture` and for
@@ -61,7 +351,7 @@ void appendLambdaColumnName(
     /// The lambda body is a value expression whose reconstructed name must match the original
     /// expression exactly, so truthiness-only rewrites must not apply.
     ActionsDAGWithInversionPushDown inverted_capture_dag(capture_dag.getOutputs().at(0), context, /* boolean_context */ false);
-    appendColumnNameWithoutAlias(*inverted_capture_dag.predicate, out, context, legacy);
+    appendColumnNameWithoutAlias(*inverted_capture_dag.predicate, out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false);
     writeChar(')', out);
 }
 
@@ -117,7 +407,13 @@ bool tryAppendConstantFunctionColumnName(
     return true;
 }
 
-void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy)
+/// `remove_nullable_and_low_cardinality` tells if the value of `node` stays the same when its `Nullable` constants that are not NULL,
+/// and its `LowCardinality` constants, are replaced with the plain constants. It is true for the node that index analysis matches,
+/// and for the arguments of a function that is transparent for them (see `IExecutableFunction::isResultIndependentOfNullability`), e.g. `t % toNullable(19)`
+/// gives the same values as `t % 19`. It is false below other functions: `byteSize(t % toNullable(19))` gives other values than
+/// `byteSize(t % 19)`. The constants are then named with their types, the same as in the key, so they do not match.
+void appendColumnNameWithoutAlias(
+    const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy, bool remove_nullable_and_low_cardinality)
 {
     switch (node.type)
     {
@@ -132,15 +428,23 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
             if (tryAppendConstantFunctionColumnName(node, out, context, legacy))
                 break;
 
+            /// The predicate clone names a constant with its type (see `cloneDAGWithInversionPushDown`).
+            if (remove_nullable_and_low_cardinality && node.column && isColumnConst(*node.column)
+                && (node.result_type->isNullable() || node.result_type->lowCardinality()))
+            {
+                writeString(getConstantNameForIndexAnalysis(*node.column, node.result_type, /*remove_nullable_and_low_cardinality=*/ true), out);
+                break;
+            }
+
             writeString(node.result_name, out);
             break;
         }
         case ActionsDAG::ActionType::ALIAS:
-            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy);
+            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, remove_nullable_and_low_cardinality);
             break;
         case ActionsDAG::ActionType::ARRAY_JOIN:
             writeCString("arrayJoin(", out);
-            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy);
+            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, /*remove_nullable_and_low_cardinality=*/ false);
             writeChar(')', out);
             break;
         case ActionsDAG::ActionType::FUNCTION:
@@ -164,6 +468,12 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
             }
             else
             {
+                /// No key or index expression has this name, so such a function is never matched by name. The key side excludes
+                /// such expressions too (see `getNamesDependingOnArgumentNames`), but the property can differ between the key
+                /// and the query, e.g. for `tuple` with `enable_named_columns_in_function_tuple`.
+                if (node.function_base->dependsOnArgumentNames())
+                    writeCString("__depends_on_argument_names_", out);
+
                 auto name = node.function_base->getName();
                 if (legacy && name == "modulo")
                     writeCString("moduloLegacy", out);
@@ -173,6 +483,10 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
                 writeChar('(', out);
             }
 
+            const bool remove_in_arguments
+                = remove_nullable_and_low_cardinality && node.function
+                && node.function->isResultIndependentOfNullability(node.function_base->getArgumentTypes(), node.result_type);
+
             bool first = true;
             for (const auto * arg : node.children)
             {
@@ -180,7 +494,7 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
                     writeCString(", ", out);
                 first = false;
 
-                appendColumnNameWithoutAlias(*arg, out, context, legacy);
+                appendColumnNameWithoutAlias(*arg, out, context, legacy, remove_in_arguments);
             }
             writeChar(')', out);
             break;

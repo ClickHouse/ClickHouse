@@ -62,10 +62,13 @@ public:
     /// themselves but still propagate them (`CAST`, `toNullable`, ...) override this.
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
-    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable` or `LowCardinality`.
+    /// Only the result type can differ, e.g. `x % toNullable(19)` and `x % 19`, but not `byteSize(x, toNullable(19))`.
+    /// It is true for the default implementations for `Nullable` and `LowCardinality`. Index analysis uses it to match expressions,
+    /// and the filter push down uses it to remove the `Nullable` casts of `join_use_nulls`.
     [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
     {
-        return useDefaultImplementationForNulls();
+        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
     }
 
     /// Cancel current execution if possible
@@ -378,6 +381,19 @@ public:
       */
     virtual bool isServerConstant() const { return false; }
 
+    /** The result depends on the names of the argument columns, not only on their values and types.
+      * Example: `formatRow('JSONEachRow', x)` writes the name of the column `x`.
+      * The names of the same expression can differ, e.g. between a query and a table key, so expressions
+      * with such a function must not be matched by name or by structure (index analysis, projections).
+      */
+    virtual bool dependsOnArgumentNames() const { return false; }
+
+    /** The names of the arguments that the result depends on, if the function knows them (see `dependsOnArgumentNames`).
+      * Two such functions with the same names give the same result for the same arguments, so their expressions
+      * can be matched by structure, e.g. a lambda body with `formatRow` in a projection and in a query.
+      */
+    virtual std::optional<Names> getUsedArgumentNames() const { return {}; }
+
     /** Lets you know if the function is monotonic in a range of values.
       * This is used to work with the index in a sorted chunk of data.
       * And allows to use the index not only when it is written, for example `date >= const`, but also, for example, `toMonth(date) >= 11`.
@@ -484,6 +500,10 @@ private:
 };
 
 using FunctionBasePtr = std::shared_ptr<const IFunctionBase>;
+
+/// True if `lhs` and `rhs` give the same result for the same arguments as far as the names of the arguments are concerned:
+/// none of them depends on the names, or both use the same names. See `IFunctionBase::dependsOnArgumentNames`.
+bool haveSameUsedArgumentNames(const IFunctionBase & lhs, const IFunctionBase & rhs);
 
 
 /** Creates IFunctionBase from argument types list (chooses one function overload).
@@ -743,10 +763,10 @@ public:
       */
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
-    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    /// See `IExecutableFunction::isResultIndependentOfNullability`.
     [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
     {
-        return useDefaultImplementationForNulls();
+        return useDefaultImplementationForNulls() && useDefaultImplementationForLowCardinalityColumns();
     }
 
     /// A new resolver that builds this function with the same settings for other argument types, or nullptr if it does not
@@ -828,6 +848,10 @@ public:
     [[nodiscard]] virtual bool isDeterministic() const { return true; }
     [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
     [[nodiscard]] virtual bool isServerConstant() const { return false; }
+    /// See `IFunctionBase::dependsOnArgumentNames`.
+    [[nodiscard]] virtual bool dependsOnArgumentNames() const { return false; }
+    /// See `IFunctionBase::getUsedArgumentNames`.
+    [[nodiscard]] virtual std::optional<Names> getUsedArgumentNames() const { return {}; }
     [[nodiscard]] virtual bool isStateful() const { return false; }
     /// See `IFunctionBase::hasObservableSideEffects`.
     [[nodiscard]] virtual bool hasObservableSideEffects() const { return false; }
