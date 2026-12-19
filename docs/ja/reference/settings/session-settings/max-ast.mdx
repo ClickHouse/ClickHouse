@@ -12,11 +12,13 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で参照でき、[ソースコード](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
-## max_ast_depth {#max_ast_depth}
+<div id="max_ast_depth">
+  ## max_ast_depth
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
 
-クエリ構文木の最大ネスト深度です。これを超えると、例外がスローされます。
+クエリ構文木の最大ネスト深度です。これを超えると、例外が発生します。
 
 <Note>
   現時点では、これはパース中にはチェックされず、クエリのパース後にのみチェックされます。
@@ -24,9 +26,9 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
   そのクエリは失敗します。
 </Note>
 
-SQL のユーザー定義関数の呼び出しが関数本体に置換された後にも、同じ制限が適用されます。これは、`CREATE TABLE`、`CREATE VIEW`、`ALTER TABLE`、`UPDATE`、`DELETE` など、式を保存するクエリで発生します。この置換により、式がクエリのテキスト上での深さよりもはるかに深くなる場合があります。
-
-## max_ast_elements {#max_ast_elements}
+<div id="max_ast_elements">
+  ## max_ast_elements
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="50000" />
 

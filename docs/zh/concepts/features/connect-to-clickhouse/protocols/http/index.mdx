@@ -77,8 +77,7 @@ Ok.
 </Note>
 
 如果成功，您将收到 200 响应码，结果包含在响应体中。
-如果发生错误，您将在响应体中收到错误描述文本。
-响应码取决于具体错误，请参阅 [错误的 HTTP 响应码](#http-error-response-codes)。
+如果发生错误，您将收到 500 响应码，响应体中包含错误描述文本。
 
 使用 GET 的请求为 &#39;readonly&#39;。这意味着对于修改数据的查询，只能使用 POST 方法。
 查询本身既可以放在 POST 请求正文中发送，也可以放在 URL 参数中发送。下面来看一些示例。
@@ -116,7 +115,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -319,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter` 并非访问控制机制。它会在外层包装的子查询上添加 `WHERE` 子句，因此在应用过滤器之前，底层数据仍可能被读取和处理。如需限制用户可访问的行，请使用[行策略](/zh/concepts/features/security/access-rights#row-policy-management)。
+  `filter` 并非访问控制机制。它会在外层包装的子查询上添加 `WHERE` 子句，因此在应用过滤器之前，底层数据仍可能被读取和处理。如需限制用户可访问的行，请使用[行策略](/zh/concepts/features/security/access-rights#row-policy-management)或 [`additional_table_filters`](/zh/reference/settings/session-settings/additional#additional_table_filters)。
 </Warning>
 
 ### 覆盖格式与压缩 {#format-and-compression-overrides}
@@ -337,28 +336,6 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 `compression` 专用于 HTTP 响应的结果整形，并在查询执行之前即被消费。可通过 HTTP URL 参数、路径扩展名或用户配置文件提供该设置。若在查询内的 `SETTINGS` 子句中指定该设置，则会被拒绝。
 
 二进制和已压缩的 HTTP 响应会包含 `Content-Disposition: attachment; filename=…` 请求头。文件名根据 URL 路径推导；若路径中未提供文件名，则使用 `result.<format>.<compression>`。
-
-### 以文件形式下载查询结果 {#into-outfile}
-
-使用 [`INTO OUTFILE`](/zh/reference/statements/select/into-outfile) 的查询会将该文件作为响应返回，服务器本身不会写入文件。为命令行客户端编写的查询可以直接粘贴到浏览器 UI 中，由浏览器下载结果。
-
-* 响应包含 `Content-Disposition: attachment` 请求头，其中带有文件名 (不含目录) 。
-* 格式和压缩方式由文件名决定，与命令行客户端的行为一致。
-* `FORMAT` 子句以及 `format` 和 `output_format` 设置的优先级高于文件扩展名。`default_format` 仅适用于没有可识别扩展名的文件名。
-* 即使设置了 `framing_output_format`，响应也不会分帧。
-* 如果查询在响应开始之前失败，则响应为明文形式的错误消息，且不带 `Content-Disposition`，因此浏览器会显示该错误，而不会将其保存为文件。这适用于所有本应作为附件返回的响应，除非该消息与文件一同被压缩，即通过 `compression` 设置、URL 路径中指定的压缩方式或 `compress=1` 进行压缩。
-* 如果查询在响应开始之后失败，传输将中断，请丢弃不完整的文件。
-
-```bash
-curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
-zcat numbers.csv.gz
-```
-
-```response
-0
-1
-2
-```
 
 ### 将路径指定的表与查询结合使用 {#implicit-table}
 
@@ -690,13 +667,7 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. 在 `user` 和 `password` URL 参数中
 
 <Warning>
-  不建议使用此方法。密码是 URL 的一部分，因此可能会：
-
-  * 被 Web proxy 记录到日志中，并被浏览器缓存；
-  * 被 [`currentRequestURL`](/zh/reference/functions/regular-functions/other-functions#currentRequestURL) 返回，包括在其他用户定义的 [`CREATE HANDLER`](/zh/reference/statements/create/handler) 处理器中；
-  * 被发送到查询所连接的远程服务器。
-
-  请改用 HTTP 基本身份验证或 `X-ClickHouse-User` 和 `X-ClickHouse-Key` 请求头。
+  不建议使用此方法，因为参数可能被 Web proxy 记录到日志中，并被浏览器缓存
 </Warning>
 
 例如：
@@ -842,31 +813,6 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 在这种情况下，`?role=my_role&role=my_other_role` 的效果类似于在执行该语句之前先执行 `SET ROLE my_role, my_other_role`。
 
 `role` 查询参数不受 `access_control_improvements.readonly_restricts_set_role` 服务器设置的影响，该设置只会拒绝 `SET ROLE` 和 `SET DEFAULT ROLE` 语句。
-
-## 错误的 HTTP 响应码 {#http-error-response-codes}
-
-错误的响应码取决于其 ClickHouse 错误代码。
-如果错误发生在 ClickHouse 发送完响应头之前，则 `X-ClickHouse-Exception-Code` 响应头中会包含该 ClickHouse 错误代码。
-只有当错误发生在响应开始之前时，才会设置响应码，参见 [HTTP 响应码注意事项](#http_response_codes_caveats)。
-
-| 响应码                            | 错误                                                                                                                                                           |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `400 Bad Request`              | 查询有误：语法错误、参数类型错误或参数数量错误、聚合函数使用不当、值无法解析或转换、除以零，或设置值错误。例如 `SYNTAX_ERROR`、`ILLEGAL_TYPE_OF_ARGUMENT`、`NOT_AN_AGGREGATE`、`CANNOT_PARSE_TEXT`、`ILLEGAL_DIVISION`。 |
-| `401 Unauthorized`             | 用户必须提供密码：`REQUIRED_PASSWORD`。                                                                                                                                |
-| `403 Forbidden`                | 用户不存在、密码错误或访问被拒绝。例如 `AUTHENTICATION_FAILED`、`ACCESS_DENIED`。                                                                                                 |
-| `404 Not Found`                | 查询引用了不存在的对象，例如表、数据库、函数或设置。例如 `UNKNOWN_TABLE`、`UNKNOWN_FUNCTION`。                                                                                             |
-| `408 Request Time-out`         | 查询运行时间超出了时间限制：`TIMEOUT_EXCEEDED`。                                                                                                                            |
-| `409 Conflict`                 | 要创建的表、数据库、字典、访问实体 (例如用户或角色) 或 HTTP 处理程序已存在。例如 `TABLE_ALREADY_EXISTS`。                                                                                        |
-| `411 Length Required`          | 请求未指定长度：`HTTP_LENGTH_REQUIRED`。                                                                                                                              |
-| `413 Request Entity Too Large` | `ALTER` 会使表的元数据大小超过 `max_query_size`，或 Kusto 查询大小超过 `max_query_size`：`QUERY_IS_TOO_LARGE`。大小超过 `max_query_size` 的 SQL 查询属于 `SYNTAX_ERROR`，返回 `400`。          |
-| `415 Unsupported Media Type`   | 服务器不接受请求体的内容类型或编码：`UNSUPPORTED_MEDIA_TYPE`。                                                                                                                  |
-| `500 Internal Server Error`    | 其他所有错误。                                                                                                                                                      |
-| `501 Not Implemented`          | 查询使用了不支持的功能：`NOT_IMPLEMENTED`。                                                                                                                               |
-| `503 Service Unavailable`      | 服务器出现临时状况，例如网络超时。重试可能会成功。例如 `SOCKET_TIMEOUT`、`CANNOT_SCHEDULE_TASK`。                                                                                         |
-
-自 27.1 版本起，更多查询错误会返回 `400`，例如 `ILLEGAL_TYPE_OF_ARGUMENT` 和 `NOT_AN_AGGREGATE`。
-`409` 响应码同样自 27.1 版本起启用。
-在此之前，这些错误均返回 `500`。
 
 ## HTTP 响应码注意事项 {#http_response_codes_caveats}
 
@@ -1134,10 +1080,6 @@ $ curl -v 'http://localhost:8123/predefined_query'
 `predefined_query_handler` 支持设置 `Settings` 和 `query_params` 的值。您可以在 `predefined_query_handler` 类型中配置 `query`。
 
 `query` 用于指定 `predefined_query_handler` 的预定义查询。当 HTTP 请求匹配时，ClickHouse 会执行该查询并返回查询结果。此项为必填配置。
-
-请求体仅作为 `INSERT` (或 `input` 表函数) 的数据追加到查询中，绝不会用于扩展其他任何已配置的查询。
-
-`INSERT` 查询的请求正文会原样作为其数据。请求正文中的前导空白字符 (例如空格或换行符) 属于数据的一部分，不会被跳过。
 
 以下示例设置了 [`max_threads`](/zh/reference/settings/session-settings/max-threads#max_threads) 和 [`max_final_threads`](/zh/reference/settings/session-settings/max#max_final_threads) 的值，然后查询系统表，检查这些设置是否生效。
 

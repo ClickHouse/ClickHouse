@@ -66,21 +66,6 @@ import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/Exp
 
 집계 상태의 크기가 몇 바이트부터 2단계 집계를 사용하기 시작할지 지정합니다. 0은 임계값이 설정되지 않았음을 의미합니다. 임계값 중 하나 이상이 충족되면 2단계 집계가 사용됩니다.
 
-## group_by_unwrap_nested_tuples {#group_by_unwrap_nested_tuples}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "GROUP BY 키의 중첩된 튜플은 ROLLUP, CUBE, GROUPING SETS를 제외하고 모든 수준에서 풀립니다. `compatibility`를 이전 버전으로 설정하면 `GROUP BY ((a, b), c)`의 `(a, b)`가 하나의 키로 유지됩니다."}]}]} />
-
-`GROUP BY` 키의 중첩된 튜플을 모든 수준에서 풉니다. 따라서 `GROUP BY ((a, b), c)`는 `GROUP BY a, b, c`와 마찬가지로 `a`, `b`, `c` 키를 기준으로 그룹화합니다.
-
-`WITH ROLLUP`, `WITH CUBE`, `GROUPING SETS`에는 적용되지 않으며, 이 경우 `(a, b)`는 하나의 키로 유지됩니다. 원소가 하나인 `tuple(...)`의 원소는 항상 하나의 키로 유지됩니다.
-
-가능한 값:
-
-* 0 - 바깥쪽 튜플만 풀리므로 26.12 이전 버전과 마찬가지로 `(a, b)`가 하나의 키로 유지됩니다.
-* 1 - 모든 수준에서 튜플이 풀립니다.
-
 ## group_by_use_nulls {#group_by_use_nulls}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

@@ -18,26 +18,30 @@ doc_type: 'reference'
 يُحدَّد الاستعلام الذي يجب إيقافه أو إنهاؤه بواسطة متتبّعات الإفراط في التخصيص العامة أو الخاصة بالمستخدم، وذلك بحسب حد الذاكرة الذي تم بلوغه.
 إذا تعذّر على متتبّع الإفراط في التخصيص اختيار استعلام لإيقافه، فسيُطرح استثناء MEMORY&#95;LIMIT&#95;EXCEEDED.
 
-## متتبّع الإفراط في تخصيص الذاكرة الخاص بالمستخدم {#user-overcommit-tracker}
+<div id="user-overcommit-tracker">
+  ## متعقّب الإفراط في التخصيص للمستخدم
+</div>
 
-يعثر متتبّع الإفراط في تخصيص الذاكرة الخاص بالمستخدم على الاستعلام صاحب أعلى نسبة الإفراط في التخصيص ضمن قائمة استعلامات المستخدم.
-تُحتسب نسبة الإفراط في التخصيص للاستعلام بقسمة عدد البايتات المخصّصة على قيمة الإعداد `memory_overcommit_ratio_denominator`.
+يعثر متعقّب الإفراط في التخصيص للمستخدم على الاستعلام ذي أعلى نسبة الإفراط في التخصيص في قائمة استعلامات المستخدم.
+تُحتسب نسبة الإفراط في التخصيص للاستعلام بقسمة عدد البايتات المخصّصة على قيمة الإعداد `memory_overcommit_ratio_denominator_for_user`.
 
-إذا كانت قيمة `memory_overcommit_ratio_denominator` للاستعلام تساوي صفرًا، فلن يختار متتبّع الإفراط في تخصيص الذاكرة هذا الاستعلام.
+إذا كانت قيمة `memory_overcommit_ratio_denominator_for_user` لهذا الاستعلام تساوي صفرًا، فلن يختار متعقّب الإفراط في التخصيص هذا الاستعلام.
 
-تُحدَّد مهلة الانتظار بواسطة الإعداد `memory_usage_overcommit_max_wait_microseconds`.
+تُضبط مهلة الانتظار بواسطة الإعداد `memory_usage_overcommit_max_wait_microseconds`.
 
 **مثال**
 
 ```sql
-SELECT number FROM numbers(1000) GROUP BY number SETTINGS memory_overcommit_ratio_denominator=4000, memory_usage_overcommit_max_wait_microseconds=500
+SELECT number FROM numbers(1000) GROUP BY number SETTINGS memory_overcommit_ratio_denominator_for_user=4000, memory_usage_overcommit_max_wait_microseconds=500
 ```
 
-## متتبّع الإفراط في تخصيص الذاكرة العام {#global-overcommit-tracker}
+<div id="global-overcommit-tracker">
+  ## متعقّب الإفراط في التخصيص العام
+</div>
 
-يعثر متتبّع الإفراط في تخصيص الذاكرة العام على الاستعلام ذي أعلى نسبة الإفراط في التخصيص في قائمة جميع الاستعلامات.
-في هذه الحالة، تُحتسب نسبة الإفراط في التخصيص بقسمة عدد البايتات المخصّصة على قيمة الإعداد `memory_overcommit_ratio_denominator_for_user`.
+يعثر متعقّب الإفراط في التخصيص العام على الاستعلام صاحب أعلى نسبة الإفراط في التخصيص ضمن قائمة جميع الاستعلامات.
+في هذه الحالة، تُحتسب نسبة الإفراط في التخصيص بقسمة عدد البايتات المخصّصة على قيمة الإعداد `memory_overcommit_ratio_denominator`.
 
-إذا كانت قيمة `memory_overcommit_ratio_denominator_for_user` لهذا الاستعلام تساوي صفرًا، فلن يختار متتبّع الإفراط في تخصيص الذاكرة هذا الاستعلام.
+إذا كانت قيمة `memory_overcommit_ratio_denominator` للاستعلام تساوي صفرًا، فلن يختار متعقّب الإفراط في التخصيص هذا الاستعلام.
 
-تُضبط مهلة الانتظار بواسطة المَعلمة `memory_usage_overcommit_max_wait_microseconds` في ملف التهيئة.
+تُحدَّد مهلة الانتظار بواسطة المعلَمة `memory_usage_overcommit_max_wait_microseconds` في ملف الإعدادات.

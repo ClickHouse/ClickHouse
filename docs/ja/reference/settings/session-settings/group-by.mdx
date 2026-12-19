@@ -66,21 +66,6 @@ import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/Exp
 
 集約状態のサイズが何バイト以上になると二段階集約を使用し始めるかを指定します。0 の場合、しきい値は設定されません。いずれか 1 つのしきい値がトリガーされると、二段階集約が使用されます。
 
-## group_by_unwrap_nested_tuples {#group_by_unwrap_nested_tuples}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "GROUP BY キー内のネストされたタプルは、ROLLUP、CUBE、GROUPING SETS を使用する場合を除き、すべての階層で展開されます。`compatibility` で以前のバージョンを指定した場合、`GROUP BY ((a, b), c)` の `(a, b)` は 1 つのキーとして扱われます。"}]}]} />
-
-`GROUP BY` キー内のネストされたタプルをすべての階層で展開します。これにより、`GROUP BY ((a, b), c)` は `GROUP BY a, b, c` と同様に、キー `a`、`b`、`c` でグループ化されます。
-
-この設定は `WITH ROLLUP`、`WITH CUBE`、`GROUPING SETS` には適用されず、これらの場合 `(a, b)` は 1 つのキーとして扱われます。要素が 1 つだけの `tuple(...)` の場合、その要素は常に 1 つのキーとして扱われます。
-
-設定可能な値:
-
-* 0 - 最も外側のタプルのみが展開されます。そのため、26.12 より前のバージョンと同様に `(a, b)` は 1 つのキーとして扱われます。
-* 1 - タプルをすべての階層で展開します。
-
 ## group_by_use_nulls {#group_by_use_nulls}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

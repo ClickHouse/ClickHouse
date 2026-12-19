@@ -60,17 +60,15 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 
 تكتشف القيم الشاذة في بيانات السلاسل الزمنية باستخدام [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
 
-تُتجاهَل قيم `NaN` عند حساب الربيعات، وتكون درجتها `NaN`. يجب أن تحتوي السلسلة على أربعة عناصر على الأقل، وإذا احتوت على أقل من أربع قيم غير `NaN`، فستكون جميع الدرجات `NaN`.
-
 **الصيغة**
 
 ```sql
 seriesOutliersDetectTukey(series[, min_percentile, max_percentile, K])
 ```
 
-**الوسيطات**
+**المعاملات**
 
-* `series` — مصفوفة من القيم العددية. [`Array((UInt8/16/32/64))`](/ar/reference/data-types/array) أو [`Array(Float*)`](/ar/reference/data-types/array)
+* `series` — مصفوفة من القيم الرقمية. [`Array((UInt8/16/32/64))`](/ar/reference/data-types/array) أو [`Array(Float*)`](/ar/reference/data-types/array)
 * `min_percentile` — اختياري. الحد الأدنى للمئين المُستخدَم لحساب المدى بين الربيعين [(IQR)](https://en.wikipedia.org/wiki/Interquartile_range). يجب أن تكون القيمة ضمن النطاق [0.02,0.98]. القيمة الافتراضية هي 0.25. [`Float*`](/ar/reference/data-types/float)
 * `max_percentile` — اختياري. الحد الأقصى للمئين المُستخدَم لحساب المدى بين الربيعين (IQR). يجب أن تكون القيمة ضمن النطاق [0.02,0.98]. القيمة الافتراضية هي 0.75. [`Float*`](/ar/reference/data-types/float)
 * `K` — اختياري. قيمة ثابتة غير سالبة لاكتشاف القيم الشاذة الطفيفة أو الأشد. القيمة الافتراضية هي 1.5. [`Float*`](/ar/reference/data-types/float)
@@ -155,11 +153,9 @@ SELECT seriesPeriodDetectFFT(arrayMap(x -> abs((x % 6) - 3), range(1000))) AS pr
 
 أُضيفت في: v26.1.0
 
-تنسخ وسمًا محددًا من مجموعة وسوم (`src_tags`) إلى مجموعة أخرى (`dest_tags`).
-وتستبدل الدالة أي قيمة سابقة للوسم المنسوخ في `dest_tags`.
-إذا لم يكن الوسم المنسوخ موجودًا في `src_tags`، فستزيله الدالة من `dest_tags` أيضًا.
-ويمكن أيضًا تمرير الوسوم على هيئة مجموعات وسوم (راجع [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup))، وفي هذه الحالة تعيد الدالة مجموعة أيضًا.
-ويجب تمرير كل من `dest_tags` و`src_tags` بالطريقة نفسها: إما كلاهما كوسوم أو كلاهما كمجموعات.
+تنسخ وسمًا محددًا من مجموعة وسوم (`src_group`) إلى مجموعة أخرى (`dest_group`).
+وتستبدل الدالة أي قيم سابقة للوسم المنسوخ في `dest_group`.
+إذا لم يكن الوسم المنسوخ موجودًا في `src_group`، فستزيله الدالة من `dest_group` أيضًا.
 وتحاكي الدالة منطق النسخ في مُعدِّلات Prometheus
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers).
 
@@ -170,36 +166,22 @@ SELECT seriesPeriodDetectFFT(arrayMap(x -> abs((x % 6) - 3), range(1000))) AS pr
 **الصيغة**
 
 ```sql
-timeSeriesCopyTag(dest_tags, src_tags, tag_to_copy)
+timeSeriesCopyTag(dest_group, src_group, tag_to_copy)
 ```
 
-**الوسيطات**
+**الوسائط**
 
-* `dest_tags` — مجموعة الوسوم الوجهة: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). وتُقبل أيضًا مجموعة وسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
-* `src_tags` — مجموعة الوسوم المصدر، وتُمرَّر بالطريقة نفسها التي تُمرَّر بها `dest_tags`. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
+* `dest_group` — مجموعة الوسوم الوجهة. [`UInt64`](/ar/reference/data-types/int-uint)
+* `src_group` — مجموعة الوسوم المصدر. [`UInt64`](/ar/reference/data-types/int-uint)
 * `tag_to_copy` — اسم الوسم المراد نسخه. [`String`](/ar/reference/data-types/string)
 
 **القيمة المُعادة**
 
-الوسوم من `dest_tags` بالإضافة إلى الوسم المنسوخ من `src_tags`. وإذا مُرِّرت مجموعات وسوم، فستُعاد مجموعة وسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`UInt64`](/ar/reference/data-types/int-uint)
+تعيد مجموعة وسوم تتضمن الوسوم من `dest_group` بالإضافة إلى الوسوم المنسوخة من `src_group`. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
 **مثال**
-
-```sql title=Query
-SELECT timeSeriesCopyTag(map('__name__', 'http_requests_count', 'env', 'dev'),
-                         map('__name__', 'http_codes', 'code', '404'),
-                         '__name__') AS tags
-```
-
-```response title=Response
-┌─tags──────────────────────────────────┐
-│ {'__name__':'http_codes','env':'dev'} │
-└───────────────────────────────────────┘
-```
-
-**الوسوم المُمرَّرة كمجموعة**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -218,51 +200,35 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 أُضيف في: v26.1.0
 
-ينسخ الوسوم المحددة من مجموعة وسوم (`src_tags`) إلى مجموعة أخرى (`dest_tags`).
-تستبدل الدالة أي قيم سابقة للوسوم المنسوخة في `dest_tags`.
-إذا كان بعض الوسوم المنسوخة غير موجود في `src_tags`، فستحذفه الدالة من `dest_tags` أيضًا.
-يمكن أيضًا تمرير الوسوم على هيئة مجموعات وسوم (راجع [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup))، وعندها تُعيد الدالة مجموعة أيضًا.
-يجب تمرير كلٍّ من `dest_tags` و`src_tags` بالطريقة نفسها: إما كلاهما على هيئة وسوم أو كلاهما على هيئة مجموعات.
+ينسخ الوسوم المحددة من مجموعة وسوم (`src_group`) إلى مجموعة أخرى (`dest_group`).
+تستبدل الدالة أي قيم سابقة للوسوم المنسوخة في `dest_group`.
+إذا كان بعض الوسوم المنسوخة غير موجود في `src_group`، فستحذفه الدالة من `dest_group` أيضًا.
 تحاكي الدالة منطق النسخ في مُعدِّلات prometheus
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers).
 
 <Note>
-  هذه الدالة غير حتمية: يمكن أن تُعيد نتائج مختلفة للوسيطات نفسها.
+  هذه الدالة غير حتمية: يمكن أن تُعيد نتائج مختلفة للمعاملات نفسها.
 </Note>
 
 **الصيغة**
 
 ```sql
-timeSeriesCopyTags(dest_tags, src_tags, tags_to_copy)
+timeSeriesCopyTags(dest_group, src_group, tags_to_copy)
 ```
 
-**الوسيطات**
+**الوسائط**
 
-* `dest_tags` — مجموعة الوسوم الوجهة: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). تُقبل أيضًا مجموعة وسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
-* `src_tags` — مجموعة الوسوم المصدر، وتُمرَّر بالطريقة نفسها التي تُمرَّر بها `dest_tags`. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
+* `dest_group` — مجموعة الوسوم الوجهة. [`UInt64`](/ar/reference/data-types/int-uint)
+* `src_group` — مجموعة الوسوم المصدر. [`UInt64`](/ar/reference/data-types/int-uint)
 * `tags_to_copy` — أسماء الوسوم المراد نسخها. [`Array(String)`](/ar/reference/data-types/array)
 
 **القيمة المُعادة**
 
-الوسوم من `dest_tags` بالإضافة إلى الوسوم المنسوخة من `src_tags`. إذا مُرِّرت مجموعات وسوم، فستُعاد مجموعة وسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`UInt64`](/ar/reference/data-types/int-uint)
+تُعيد مجموعة وسوم تتضمن الوسوم من `dest_group` بالإضافة إلى الوسوم المنسوخة من `src_group`. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
 **مثال**
-
-```sql title=Query
-SELECT timeSeriesCopyTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'),
-                          map('__name__', 'http_codes', 'code', '404'),
-                          ['__name__', 'code', 'env']) AS tags
-```
-
-```response title=Response
-┌─tags─────────────────────────────────────────────────┐
-│ {'__name__':'http_codes','code':'404','region':'eu'} │
-└──────────────────────────────────────────────────────┘
-```
-
-**الوسوم المُمرَّرة كمجموعة**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -277,52 +243,11 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
-## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
-
-أُضيف في: v26.12.0
-
-تحتفظ بآخر عينة في كل فاصل زمني `(k * interval, (k + 1) * interval]` بدءًا من حقبة Unix، وتحذف بقية العينات.
-
-العينات صفوف مرتبة مرتّبة حسب الطابع الزمني، ويكون العنصر الأول في كل منها هو الطابع الزمني. وبالنسبة إلى الصفوف المرتبة في العمود `histograms`
-من جدول `TimeSeries`، يُعاد اكتشاف تلميح إعادة تعيين العداد لكل عينة حُذفت العينة التي تسبقها.
-
-تستخدم هذه الدالةَ قواعدُ `TTL` المُولَّدة للإعداد `samples_downsampling_periods` في جدول `TimeSeries`.
-
-**الصيغة**
-
-```sql
-timeSeriesDownsampleSortedArray(sorted_samples, interval)
-```
-
-**الوسيطات**
-
-* `sorted_samples` — عينات مرتّبة حسب الطابع الزمني، وهي صفوف مرتبة يكون العنصر الأول فيها هو الطابع الزمني. [`Array(Tuple(DateTime64, ...))`](/ar/reference/data-types/array) أو [`Array(Tuple(DateTime, ...))`](/ar/reference/data-types/array) أو [`Array(Tuple(UInt32, ...))`](/ar/reference/data-types/array)
-* `interval` — طول الفترات الزمنية بالثواني، وهو ثابت موجب. [`(U)Int8/16/32/64`](/ar/reference/data-types/int-uint)
-
-**القيمة المعادة**
-
-آخر عينة في كل فاصل زمني، وتكون من نوع `sorted_samples` نفسه. [`Array(Tuple(T1, ...))`](/ar/reference/data-types/array)
-
-**أمثلة**
-
-**مثال على الاستخدام**
-
-```sql title=Query
-SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
-```
-
-```response title=Response
-┌─result────────────────┐
-│ [(1502,67),(1512,69)] │
-└───────────────────────┘
-```
-
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
-أُضيف في: v26.1.0
+قُدِّمت في: v26.1.0
 
-تستخرج قيمة وسم محدد من مجموعة من الوسوم. وتُرجِع NULL إذا لم يُعثر عليه.
-يمكن أيضًا تمرير الوسوم على هيئة مجموعة من الوسوم (انظر [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)).
+تستخرج قيمة وسم محدد من المجموعة. وتُرجِع NULL إذا لم يُعثر عليه.
 انظر أيضًا الدالة [timeSeriesGroupToTags()](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToTags).
 
 <Note>
@@ -332,13 +257,13 @@ SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (
 **الصيغة**
 
 ```sql
-timeSeriesExtractTag(tags, tag_to_extract)
+timeSeriesExtractTag(group)
 ```
 
-**الوسيطات**
+**الوسائط**
 
-* `tags` — مجموعة من الوسوم: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). وتُقبل كذلك مجموعة من الوسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
-* `tag_to_extract` — اسم الوسم المراد استخراجه. [`String`](/ar/reference/data-types/string)
+* `group` — مجموعة من الوسوم. [`UInt64`](/ar/reference/data-types/int-uint)
+* `tag_to_extract` — اسم الوسم المراد استخراجه من المجموعة [`String`](/ar/reference/data-types/string)
 
 **القيمة المعادة**
 
@@ -347,20 +272,6 @@ timeSeriesExtractTag(tags, tag_to_extract)
 **أمثلة**
 
 **مثال**
-
-```sql title=Query
-SELECT map('__name__', 'http_requests_count', 'env', 'dev') AS tags,
-       timeSeriesExtractTag(tags, 'env') AS env,
-       timeSeriesExtractTag(tags, 'instance') AS instance
-```
-
-```response title=Response
-┌─tags───────────────────────────────────────────┬─env─┬─instance─┐
-│ {'__name__':'http_requests_count','env':'dev'} │ dev │ ᴺᵁᴸᴸ     │
-└────────────────────────────────────────────────┴─────┴──────────┘
-```
-
-**الوسوم المُمرَّرة كمجموعة**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -421,17 +332,15 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 ## timeSeriesGroupToSamplingKey {#timeSeriesGroupToSamplingKey}
 
-أُضيف في: v26.4.0
+تم تقديمه في: v26.4.0
 
-تُعيد مفتاح أخذ عينات مستقرًا من النوع `UInt64` مشتقًا من وسوم مجموعة محددة.
+يعيد مفتاح أخذ عينات `UInt64` ثابتًا مشتقًا من وسوم مجموعة محددة.
 
-القيمة حتمية: فالوسوم المتطابقة في الإدخال تُنتج دائمًا المفتاح نفسه.
-وهي مُعدّة لاستخدامها مفتاحَ فرز لمُعامِلات أخذ العينات مثل `limitk` و`limit_ratio`.
-
-تُعيد الدالة [timeSeriesTagsToSamplingKey](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) مفتاح أخذ العينات نفسه عند تمرير الوسوم ذاتها مباشرةً.
+القيمة حتمية: فالوسوم المدخلة المتطابقة تُنتج دائمًا المفتاح نفسه.
+وهو مخصّص ليكون مفتاح ترتيب لعمليات أخذ العينات مثل `limitk` و`limit_ratio`.
 
 <Note>
-  هذه الدالة غير حتمية: قد تُعيد نتائج مختلفة عند استدعائها بالوسيطات نفسها.
+  هذه الدالة غير حتمية: قد تُرجع نتائج مختلفة للوسائط نفسها.
 </Note>
 
 **الصيغة**
@@ -440,13 +349,13 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 timeSeriesGroupToSamplingKey(group)
 ```
 
-**الوسيطات**
+**الوسائط**
 
-* `group` — مجموعة من الوسوم، راجع [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup). [`UInt64`](/ar/reference/data-types/int-uint)
+* `group` — مجموعة من الوسوم. [`UInt64`](/ar/reference/data-types/int-uint)
 
-**القيمة المعادة**
+**القيمة المُعادة**
 
-قيمة تجزئة مستقرة من النوع `UInt64` مشتقة من وسوم المجموعة. [`UInt64`](/ar/reference/data-types/int-uint)
+قيمة تجزئة `UInt64` ثابتة مشتقة من الوسوم المرتبطة بالمجموعة. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
@@ -602,49 +511,36 @@ SELECT 8374283493092 AS id,
 
 أُضيفت في: v26.1.0
 
-تجمع هذه الدالة قيم الوسوم المحددة من مجموعة من الوسوم.
-وتُدرِج فاصلاً بين القيم الموصولة وتُرجع الوسوم
-بعد ضبط الوسم `dest_tag` على القيمة الموصولة.
-ويمكن أيضاً تمرير الوسوم على هيئة مجموعة وسوم (راجع [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup))، وعندها تُرجع الدالة مجموعة كذلك.
+تجمع هذه الدالة قيم الوسوم المحددة والمستخرجة من مجموعة وسوم.
+وتُدرِج فاصلاً بين القيم المجمّعة وتُرجع مجموعة وسوم جديدة
+يُضبط فيها الوسم `dest_tag` على القيمة المجمّعة.
 وتحاكي هذه الدالة منطق دالة Prometheus
 [label&#95;join()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_join).
 
 <Note>
-  هذه الدالة غير حتمية: فقد تُرجع نتائج مختلفة للوسيطات نفسها.
+  هذه الدالة غير حتمية: فقد تُرجع نتائج مختلفة للوسائط نفسها.
 </Note>
 
-**الصيغة**
+**البنية**
 
 ```sql
-timeSeriesJoinTags(tags, dest_tag, separator, src_tags)
+timeSeriesJoinTags(group, dest_tag, separator, src_tags)
 ```
 
-**الوسيطات**
+**الوسائط**
 
-* `tags` — مجموعة من الوسوم: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). وتُقبل أيضاً مجموعة من الوسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
-* `dest_tag` — اسم الوسم الذي سيُضبط على النتيجة الموصولة. [`String`](/ar/reference/data-types/string)
-* `separator` — فاصل يُدرج بين القيم الموصولة. [`String`](/ar/reference/data-types/string)
-* `src_tags` — أسماء وسوم المصدر التي تحتوي على القيم التي ستُوصل. [`Array(String)`](/ar/reference/data-types/array)
+* `group` — مجموعة من الوسوم. [`UInt64`](/ar/reference/data-types/int-uint)
+* `dest_tag` — اسم وسم لنتيجة الربط، وسيُضاف إلى `group`. [`String`](/ar/reference/data-types/string)
+* `separator` — فاصل يُدرج بين القيم المربوطة. [`String`](/ar/reference/data-types/string)
+* `src_tags` — أسماء وسوم المصدر التي تحتوي على القيم التي سيجري ربطها. [`Array(String)`](/ar/reference/data-types/array)
 
 **القيمة المُعادة**
 
-الوسوم مع تعيين الوسم `dest_tag` إلى النتيجة الموصولة. وإذا مُرِّرت مجموعة، فستُعاد مجموعة. [`Map(String, String)`](/ar/reference/data-types/map) أو [`UInt64`](/ar/reference/data-types/int-uint)
+يعيد مجموعة وسوم جديدة مع تعيين الوسم `dest_tag` إلى نتيجة الربط. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
 **مثال**
-
-```sql title=Query
-SELECT timeSeriesJoinTags(map('__name__', 'up', 'src1', 'a', 'src2', 'b'), 'foo', ',', ['src1', 'src2']) AS tags
-```
-
-```response title=Response
-┌─tags────────────────────────────────────────────────┐
-│ {'__name__':'up','foo':'a,b','src1':'a','src2':'b'} │
-└─────────────────────────────────────────────────────┘
-```
-
-**الوسوم المُمرَّرة كمجموعة**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1', 'a'), ('src2', 'b'), ('src3', 'c')]) AS group,
@@ -775,44 +671,31 @@ SELECT timeSeriesRange('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:01:0
 أُضيفت في: v26.1.0
 
 يزيل كل الوسوم من مجموعة وسوم باستثناء الوسوم المحددة.
-يمكن أيضًا تمرير الوسوم على هيئة مجموعة من الوسوم (راجع [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup))، وفي هذه الحالة تُرجِع الدالة مجموعة أيضًا.
-انظر أيضًا الدالة [timeSeriesRemoveTag()](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
+راجع أيضًا الدالة [timeSeriesRemoveTag()](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveTags()](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags).
 
 <Note>
   هذه الدالة غير حتمية: قد تُرجِع نتائج مختلفة للوسيطات نفسها.
 </Note>
 
-**الصيغة**
+**الصياغة**
 
 ```sql
-timeSeriesRemoveAllTagsExcept(tags, tags_to_keep)
+timeSeriesRemoveAllTagsExcept(group, tags_to_keep)
 ```
 
 **الوسيطات**
 
-* `tags` — مجموعة من الوسوم: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). تُقبَل أيضًا مجموعة من الوسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
-* `tags_to_keep` — أسماء الوسوم المطلوب الاحتفاظ بها. [`Array(String)`](/ar/reference/data-types/array)
+* `group` — مجموعة من الوسوم. [`UInt64`](/ar/reference/data-types/int-uint)
+* `tags_to_keep` — أسماء الوسوم المطلوب الاحتفاظ بها في المجموعة. [`Array(String)`](/ar/reference/data-types/array)
 
 **القيمة المُعادة**
 
-الوسوم بعد إزالة كل ما عدا الوسوم المحددة. إذا مُرِّرت مجموعة، فستُعاد مجموعة. [`Map(String, String)`](/ar/reference/data-types/map) أو [`UInt64`](/ar/reference/data-types/int-uint)
+مجموعة جديدة من الوسوم لا يُحتفَظ فيها إلا بالوسوم المحددة. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
 **مثال**
-
-```sql title=Query
-SELECT timeSeriesRemoveAllTagsExcept(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env']) AS tags
-```
-
-```response title=Response
-┌─tags──────────┐
-│ {'env':'dev'} │
-└───────────────┘
-```
-
-**الوسوم المُمرَّرة على هيئة مجموعة**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -831,8 +714,7 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 أُضيف في: v26.1.0
 
 يزيل وسمًا محددًا من مجموعة من الوسوم.
-إذا لم يكن هذا الوسم موجودًا، فستُعاد الوسوم كما هي.
-يمكن أيضًا تمرير الوسوم على شكل مجموعة من الوسوم (انظر [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup))، وفي هذه الحالة تُعيد الدالة مجموعة أيضًا.
+إذا لم يكن هذا الوسم موجودًا في المجموعة، فستُعاد المجموعة كما هي.
 انظر أيضًا الدالة [timeSeriesRemoveTags()](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags)،
 [timeSeriesRemoveAllTagsExcept()](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept).
 
@@ -843,33 +725,21 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 **الصيغة**
 
 ```sql
-timeSeriesRemoveTag(tags, tag_to_remove)
+timeSeriesRemoveTag(group, tag_to_remove)
 ```
 
 **الوسيطات**
 
-* `tags` — مجموعة من الوسوم: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). تُقبل أيضًا مجموعة من الوسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
-* `tag_to_remove` — اسم الوسم المراد إزالته. [`String`](/ar/reference/data-types/string)
+* `group` — مجموعة من الوسوم. [`UInt64`](/ar/reference/data-types/int-uint)
+* `tag_to_remove` — اسم الوسم المراد إزالته من المجموعة. [`String`](/ar/reference/data-types/string)
 
 **القيمة المعادة**
 
-الوسوم من دون الوسم المحدد. إذا مُرِّرت مجموعة، فستُعاد مجموعة. [`Map(String, String)`](/ar/reference/data-types/map) أو [`UInt64`](/ar/reference/data-types/int-uint)
+مجموعة جديدة من الوسوم من دون الوسم المحدد. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
 **مثال**
-
-```sql title=Query
-SELECT timeSeriesRemoveTag(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), 'env') AS tags
-```
-
-```response title=Response
-┌─tags─────────────────────────────────────────────┐
-│ {'__name__':'http_requests_count','region':'eu'} │
-└──────────────────────────────────────────────────┘
-```
-
-**الوسوم المُمرَّرة كمجموعة**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -893,44 +763,31 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 تزيل الوسوم المحددة من مجموعة وسوم.
 إذا لم تكن بعض الوسوم المحددة موجودة في مجموعة الوسوم، فستتجاهلها الدالة.
-يمكن أيضًا تمرير الوسوم على هيئة مجموعة من الوسوم (انظر [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup))، وعندئذٍ تُرجع الدالة مجموعة كذلك.
-انظر أيضًا الدالة [timeSeriesRemoveTag()](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
+راجع أيضًا الدالة [timeSeriesRemoveTag()](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveAllTagsExcept()](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept).
 
 <Note>
   هذه الدالة غير حتمية: قد تُرجع نتائج مختلفة للوسيطات نفسها.
 </Note>
 
-**الصيغة**
+**البنية**
 
 ```sql
-timeSeriesRemoveTags(tags, tags_to_remove)
+timeSeriesRemoveTags(group, tags_to_remove)
 ```
 
 **الوسيطات**
 
-* `tags` — مجموعة من الوسوم: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). تُقبل أيضًا مجموعة وسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
-* `tags_to_remove` — أسماء الوسوم المطلوب إزالتها. [`Array(String)`](/ar/reference/data-types/array)
+* `group` — مجموعة من الوسوم. [`UInt64`](/ar/reference/data-types/int-uint)
+* `tags_to_remove` — أسماء الوسوم المطلوب إزالتها من المجموعة. [`Array(String)`](/ar/reference/data-types/array)
 
 **القيمة المعادة**
 
-الوسوم من دون الوسوم المحددة. إذا مُرِّرت مجموعة وسوم، فستُعاد مجموعة وسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`UInt64`](/ar/reference/data-types/int-uint)
+مجموعة وسوم جديدة من دون الوسوم المحددة. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
 **مثال**
-
-```sql title=Query
-SELECT timeSeriesRemoveTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env', 'region']) AS tags
-```
-
-```response title=Response
-┌─tags───────────────────────────────┐
-│ {'__name__':'http_requests_count'} │
-└────────────────────────────────────┘
-```
-
-**الوسوم المُمرَّرة كمجموعة**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -950,50 +807,37 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 أُضيف في: v26.1.0
 
-تطابق التعبير النمطي `regex` مع قيمة الوسم `src_tag`.
-وفي حال حدوث تطابق، تصبح قيمة الوسم `dest_tag` في الوسوم المُعادة هي ناتج توسيع `replacement`،
-إلى جانب الوسوم الأصلية الموجودة في الإدخال.
-ويمكن أيضًا تمرير الوسوم على شكل مجموعة من الوسوم (راجع [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup))، وعندئذٍ تُعيد الدالة مجموعة كذلك.
+يطابق التعبير النمطي `regex` قيمة الوسم `src_tag`.
+إذا تحقق تطابق، فستكون قيمة الوسم `dest_tag` في المجموعة المُعادة هي الناتج عن توسيع `replacement`،
+إلى جانب الوسوم الأصلية في الإدخال.
 تحاكي هذه الدالة منطق دالة prometheus
 [label&#95;replace()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_replace).
 
 <Note>
-  هذه الدالة غير حتمية: فقد تُعيد نتائج مختلفة عند استدعائها بالوسيطات نفسها.
+  هذه الدالة غير حتمية: يمكن أن تُرجِع نتائج مختلفة للوسيطات نفسها.
 </Note>
 
 **الصيغة**
 
 ```sql
-timeSeriesReplaceTag(tags, dest_tag, replacement, src_tag, regex)
+timeSeriesReplaceTag(group, dest_tag, replacement, src_tag, regex)
 ```
 
 **الوسيطات**
 
-* `tags` — مجموعة من الوسوم: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). وتُقبل أيضًا مجموعة من الوسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
-* `dest_tag` — اسم الوسم الوجهة. [`String`](/ar/reference/data-types/string)
-* `replacement` — نمط النص البديل، ويمكن أن يحتوي على $1 أو $2 أو $name للإشارة إلى المجموعات الملتقطة في التعبير النمطي &#39;regex&#39;. [`String`](/ar/reference/data-types/string)
-* `src_tag` — اسم الوسم الذي تُستخدم قيمته للمطابقة مع التعبير النمطي &#39;regex&#39;. [`String`](/ar/reference/data-types/string)
+* `group` — مجموعة من الوسوم. [`UInt64`](/ar/reference/data-types/int-uint)
+* `dest_tag` — اسم وسم الوجهة الذي ستُحفَظ فيه المجموعة الناتجة. [`String`](/ar/reference/data-types/string)
+* `replacement` — نمط استبدال، ويمكن أن يحتوي على $1 أو $2 أو $name للإشارة إلى المجموعات الملتقطة في التعبير النمطي &#39;regex&#39;. [`String`](/ar/reference/data-types/string)
+* `src_tag` — اسم وسم تُستخدم قيمته لمطابقة التعبير النمطي &#39;regex&#39;. [`String`](/ar/reference/data-types/string)
 * `regex` — تعبير نمطي. [`String`](/ar/reference/data-types/string)
 
-**القيمة المعادة**
+**القيمة المُعادة**
 
-الوسوم، وقد يُضاف إليها `dest_tag`. وإذا مُرِّرت مجموعة، تُعاد مجموعة. [`Map(String, String)`](/ar/reference/data-types/map) أو [`UInt64`](/ar/reference/data-types/int-uint)
+مجموعة وسوم جديدة قد يُضاف إليها `dest_tag`. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **أمثلة**
 
 **مثال**
-
-```sql title=Query
-SELECT timeSeriesReplaceTag(map('__name__', 'up', 'service', 'a:c'), 'foo', '$1', 'service', '(.*):.*') AS tags
-```
-
-```response title=Response
-┌─tags────────────────────────────────────────┐
-│ {'__name__':'up','foo':'a','service':'a:c'} │
-└─────────────────────────────────────────────┘
-```
-
-**الوسوم المُمرَّرة بوصفها مجموعة**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('service', 'a:c')]) AS group,
@@ -1201,61 +1045,6 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 └──────────────────────────────────────────────────────────────┘
 ```
 
-## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
-
-أُضيف في: v27.1.0
-
-تُعيد مفتاح أخذ عينات ثابتًا من النوع `UInt64` مشتقًا من مجموعة من الوسوم.
-تُحدَّد الوسوم في صورة مصفوفة من أزواج `(tag_name, tag_value)` أو خريطة، ويجوز أن تليها وسائط منفصلة لأسماء الوسوم وقيمها.
-تُتجاهَل الوسوم ذات القيم الفارغة.
-
-القيمة حتمية، أي أن الوسوم المُدخلة المتطابقة تُنتج دائمًا المفتاح نفسه.
-والغرض منها استخدامها مفتاحَ فرز لمُعامِلات أخذ العينات مثل `limitk` و`limit_ratio`.
-
-تُعيد الدالة [timeSeriesGroupToSamplingKey](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) مفتاح أخذ العينات نفسه لمجموعة من الوسوم.
-
-**الصيغة**
-
-```sql
-timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
-```
-
-**الوسيطات**
-
-* `tags` — مجموعة من الوسوم: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`NULL`](/ar/reference/syntax#null)
-* `tag_name_i` — اسم الوسم. [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring)
-* `tag_value_i` — قيمة الوسم. [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring) أو [`Nullable(String)`](/ar/reference/data-types/nullable)
-
-**القيمة المعادة**
-
-قيمة تجزئة مستقرة من النوع `UInt64` مشتقة من الوسوم. [`UInt64`](/ar/reference/data-types/int-uint)
-
-**أمثلة**
-
-**مثال**
-
-```sql title=Query
-SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**الوسوم المُمرَّرة بوصفها وسيطات منفصلة**
-
-```sql title=Query
-SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}
 
 أُضيفت في: v26.2.0
@@ -1265,22 +1054,21 @@ SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__
 إذا كانت `condition` هي `false`، فتعيد الدالة `0`.
 تشبه هذه الدالة [throwIf()](/ar/reference/functions/regular-functions/other-functions#throwIf)،
 لكنها تستخدم رمز خطأ مختلفًا وتنسّق رسالة الخطأ بطريقة مختلفة.
-يمكن أيضًا تمرير الوسوم على هيئة مجموعة من الوسوم (راجع [timeSeriesTagsToGroup](/ar/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)).
 
 <Note>
   هذه الدالة غير حتمية: يمكن أن تعيد نتائج مختلفة للوسيطات نفسها.
 </Note>
 
-**الصيغة**
+**البنية**
 
 ```sql
-timeSeriesThrowDuplicateSeriesIf(condition, tags)
+timeSeriesThrowDuplicateSeriesIf(condition, group)
 ```
 
 **الوسيطات**
 
 * `condition` — الشرط المراد التحقق منه، ويحتوي عادةً على الدالة [count()](/ar/reference/functions/aggregate-functions/count#count) [`UInt8`](/ar/reference/data-types/int-uint)
-* `tags` — مجموعة من الوسوم: خريطة تربط أسماء الوسوم بقيمها، أو مصفوفة من الأزواج (tag&#95;name, tag&#95;value). تُقبل أيضًا مجموعة وسوم. [`Map(String, String)`](/ar/reference/data-types/map) أو [`Array(Tuple(String, String))`](/ar/reference/data-types/array) أو [`UInt64`](/ar/reference/data-types/int-uint)
+* `group` — مجموعة وسوم. [`UInt64`](/ar/reference/data-types/int-uint)
 
 **القيمة المُعادة**
 
@@ -1288,30 +1076,30 @@ timeSeriesThrowDuplicateSeriesIf(condition, tags)
 
 **أمثلة**
 
-**سلسلة بيانات واحدة لكل مجموعة من الوسوم**
+**سلسلة واحدة لكل مجموعة**
 
 ```sql title=Query
 CREATE TABLE test(tags Array(Tuple(String, String))) engine=Memory;
 
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
 FROM test
-GROUP BY tags;
+GROUP BY timeSeriesTagsToGroup(tags);
 ```
 
 ```response title=Response
 0
 ```
 
-**سلسلتَا بيانات تحملان الوسوم نفسها**
+**سلسلتان تحملان الوسوم نفسها**
 
 ```sql title=Query
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
 FROM test
-GROUP BY tags;
+GROUP BY timeSeriesTagsToGroup(tags);
 ```
 
 ```response title=Response

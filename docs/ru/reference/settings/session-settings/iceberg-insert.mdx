@@ -88,15 +88,11 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 ## iceberg_insert_max_rows_in_data_file {#iceberg_insert_max_rows_in_data_file}
 
-<SettingsInfoBlock type="UInt64" default_value="100000000000" />
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "100000000000"},{"label": "Файлы данных ограничиваются по размеру (`iceberg_insert_max_bytes_in_data_file`), а не по количеству строк: при 1 миллионе строк сжатый файл данных широкой таблицы занимал ~37 МиБ, и вставка нескольких миллионов строк порождала несколько мелких файлов."}]}, {"id": "row-2","items": [{"label": "25.9"},{"label": "1000000"},{"label": "Новая настройка."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1000000"},{"label": "Новая настройка"}]}]} />
 
-Максимальное количество строк в файле данных Parquet Iceberg при операции вставки.
-
-Размер файла данных ограничивается настройкой `iceberg_insert_max_bytes_in_data_file`, поэтому значение по умолчанию фактически не ограничивает количество строк.
-При меньшем значении данные одной вставки разбиваются на большее число файлов, а в таблице становится больше файлов, которые нужно открывать, перечислять в манифестах
-и подвергать слиянию при компакции.
+Максимальное количество строк в файле данных Parquet Iceberg при выполнении операции вставки.
 
 ## iceberg_insert_max_sort_buffer_bytes {#iceberg_insert_max_sort_buffer_bytes}
 

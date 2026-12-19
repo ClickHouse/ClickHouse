@@ -16,7 +16,7 @@ Estos ajustes configuran el servidor de ClickHouse y se generan automáticamente
 
 <SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="Yes" />
 
-Define si un thread de consulta libera (estaciona) su slot de CPU mientras está bloqueado en una espera ajena a la CPU, como ciertas operaciones de I/O o la inactividad cuando no hay ninguna tarea disponible. Un thread estacionado no se contabiliza en el límite de concurrencia de CPU, de modo que otro thread puede aprovechar la CPU que, de lo contrario, quedaría inactiva; el slot se vuelve a adquirir cuando termina la espera. Solo se aplica cuando un único recurso de CPU define tanto hilo principal como hilo de trabajo; en cualquier otra configuración no tiene efecto. Se puede cambiar sin reiniciar el servidor.
+Define si un thread de consulta libera (estaciona) su slot de CPU mientras está bloqueado en una espera ajena a la CPU, como ciertas operaciones de I/O o la inactividad cuando no hay ninguna tarea disponible. Un thread estacionado no se contabiliza en el límite de concurrencia de CPU, de modo que otro thread puede aprovechar la CPU que, de lo contrario, quedaría inactiva; el slot se vuelve a adquirir cuando termina la espera. Solo se aplica cuando `cpu_slot_preemption` está habilitado y un único recurso de CPU define tanto hilo principal como hilo de trabajo; en cualquier otra configuración no tiene efecto. Se puede cambiar sin reiniciar el servidor.
 
 **Ejemplo**
 
@@ -30,13 +30,28 @@ Define si un thread de consulta libera (estaciona) su slot de CPU mientras está
 
 ## cpu_slot_preemption {#cpu_slot_preemption}
 
-<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />Este parámetro de configuración está obsoleto y no tiene ningún efecto: la planificación de cargas de trabajo para los recursos de CPU siempre es preemptiva.
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="Yes" />
+
+Define cómo se lleva a cabo la planificación de cargas de trabajo para los recursos de CPU (hilo maestro y hilo de trabajo).
+
+* Si es `true` (predeterminado), la contabilización se basa en el tiempo de CPU real consumido. Se asigna una cantidad equitativa de tiempo de CPU a las cargas de trabajo en competencia. Los slots se asignan por un tiempo limitado y se vuelven a solicitar al expirar. La solicitud de slots puede bloquear la ejecución del hilo en caso de sobrecarga de recursos de CPU; es decir, puede producirse apropiación. Esto garantiza la equidad en el tiempo de CPU.
+* Si es `false`, la contabilización se basa en la cantidad de slots de CPU asignados. Se asigna una cantidad equitativa de slots de CPU a las cargas de trabajo en competencia. Un slot se asigna cuando un hilo comienza, se mantiene de forma continua y se libera cuando el hilo termina de ejecutarse. El número de hilos asignados para la ejecución de consultas solo puede aumentar de 1 a `max_threads` y nunca disminuir. Esto favorece a las consultas de larga duración y puede provocar que las consultas cortas se queden sin CPU.
+
+**Ejemplo**
+
+```xml
+<cpu_slot_preemption>true</cpu_slot_preemption>
+```
+
+**Véase también**
+
+* [Planificación de cargas de trabajo](/es/concepts/features/configuration/server-config/workload-scheduling)
 
 ## cpu_slot_preemption_timeout_ms {#cpu_slot_preemption_timeout_ms}
 
 <SettingsInfoBlock type="UInt64" default_value="1000" changeable_without_restart="Yes" />
 
-Define cuántos milisegundos puede esperar un thread de trabajo durante la preempción, es decir, mientras espera a que se le conceda otro slot de CPU. Una vez transcurrido este tiempo, si el thread no logra obtener un nuevo slot de CPU, finalizará y la consulta reducirá dinámicamente el número de threads que se ejecutan de forma concurrente. Tenga en cuenta que el hilo principal nunca se escala a la baja, pero puede ser objeto de preempción de forma indefinida. Solo tiene sentido cuando el recurso de CPU está definido para thread de trabajo.
+Define cuántos milisegundos puede esperar un hilo de trabajo durante la preempción, es decir, mientras espera a que se le conceda otro slot de CPU. Una vez transcurrido este tiempo, si el hilo no logra obtener un nuevo slot de CPU, finalizará y la consulta reducirá dinámicamente el número de hilos que se ejecutan de forma concurrente. Tenga en cuenta que el hilo maestro nunca se escala a la baja, pero puede ser objeto de preempción de forma indefinida. Solo tiene sentido cuando `cpu_slot_preemption` está habilitado y el recurso de CPU está definido para hilo de trabajo.
 
 **Ejemplo**
 
@@ -52,7 +67,7 @@ Define cuántos milisegundos puede esperar un thread de trabajo durante la preem
 
 <SettingsInfoBlock type="UInt64" default_value="10000000" changeable_without_restart="Yes" />
 
-Define cuántos nanosegundos de CPU puede consumir un thread después de adquirir un slot de CPU y antes de tener que solicitar otro slot de CPU. Solo tiene sentido si el recurso de CPU está definido para hilo principal o thread de trabajo.
+Define cuántos nanosegundos de CPU puede consumir un hilo después de adquirir un slot de CPU y antes de tener que solicitar otro slot de CPU. Solo tiene sentido si `cpu_slot_preemption` está habilitado y el recurso de CPU está definido para hilo maestro o hilo de trabajo.
 
 **Ejemplo**
 

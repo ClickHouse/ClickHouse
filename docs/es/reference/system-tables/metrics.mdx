@@ -675,14 +675,6 @@ Número de servidores con datos temporales committed
 
 Número de conexiones actualmente en uso con Distributed Cache
 
-### DistrCacheUsedConnectionsForBackgroundOperations {#distrcacheusedconnectionsforbackgroundoperations}
-
-Número de conexiones a Distributed Cache actualmente en uso que mantienen las fusiones, las mutaciones y otras tareas que se ejecutan fuera de una consulta
-
-### DistrCacheUsedConnectionsForQueries {#distrcacheusedconnectionsforqueries}
-
-Número de conexiones a Distributed Cache actualmente en uso y ocupadas por consultas
-
 ### DistrCacheWriteBuffers {#distrcachewritebuffers}
 
 Número de búferes de escritura de la caché distribuida
@@ -722,34 +714,6 @@ Número de hilos utilizados para INSERT en Distributed que están ejecutando una
 ### DistributedInsertThreadsScheduled {#distributedinsertthreadsscheduled}
 
 Número de trabajos en cola o activos utilizados para INSERT en Distributed.
-
-### DistributedPlanTaskDispatchThreads {#distributedplantaskdispatchthreads}
-
-Número de threads que envían los lotes `start_tasks` de consultas distribuidas a los trabajadores sin estado.
-
-### DistributedPlanTaskDispatchThreadsActive {#distributedplantaskdispatchthreadsactive}
-
-Número de threads que envían un batch `start_tasks` de una consulta distribuida a un stateless worker.
-
-### DistributedPlanTaskDispatchThreadsScheduled {#distributedplantaskdispatchthreadsscheduled}
-
-Número de trabajos en cola o activos que envían los lotes `start_tasks` de las consultas distribuidas a los trabajadores sin estado.
-
-### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
-
-Número de archivos temporales de consultas distribuidas que están pendientes de eliminación por parte de hilos en segundo plano
-
-### DistributedQueryTemporaryFilesRemoverThreads {#distributedquerytemporaryfilesremoverthreads}
-
-Número de threads que eliminan los archivos temporales de las consultas distribuidas.
-
-### DistributedQueryTemporaryFilesRemoverThreadsActive {#distributedquerytemporaryfilesremoverthreadsactive}
-
-Número de threads que eliminan archivos temporales de consultas distribuidas y que están ejecutando una tarea.
-
-### DistributedQueryTemporaryFilesRemoverThreadsScheduled {#distributedquerytemporaryfilesremoverthreadsscheduled}
-
-Número de trabajos en cola o activos que eliminan archivos temporales de consultas distribuidas.
 
 ### DistributedSend {#distributedsend}
 
@@ -1243,18 +1207,6 @@ Número de hilos activos en el pool de hilos para las lecturas del Keeper server
 
 Número de jobs en cola o activos en el pool de hilos para las lecturas del Keeper server. Métrica sin sentido; las tareas de lectura reales de este pool de hilos se programan mediante un mecanismo distinto.
 
-### KeeperSnapshotLoadThreads {#keepersnapshotloadthreads}
-
-Número de threads en el pool de hilos para la carga de una instantánea de Keeper.
-
-### KeeperSnapshotLoadThreadsActive {#keepersnapshotloadthreadsactive}
-
-Número de threads del pool de hilos para la carga de una instantánea de Keeper que están ejecutando una tarea.
-
-### KeeperSnapshotLoadThreadsScheduled {#keepersnapshotloadthreadsscheduled}
-
-Número de trabajos en cola o activos en el pool de hilos para cargar una instantánea de Keeper.
-
 ### KeeperTTLNodes {#keeperttlnodes}
 
 Número de nodos con un TTL configurado que están almacenados actualmente en Keeper.
@@ -1329,7 +1281,7 @@ El valor que habría tenido el rastreador de memoria global si no se hubieran ap
 
 ### Fusión {#merge}
 
-Número de fusiones y mutaciones en segundo plano que figuran en `system.merges`: las que se están ejecutando y las que esperan a que quede libre un cupo en el grupo de hilos en segundo plano
+Número de fusiones en segundo plano en curso
 
 ### MergeJoinBlocksCacheBytes {#mergejoinblockscachebytes}
 
@@ -1386,18 +1338,6 @@ Número de hilos para obtener partes mediante ALTER TABLE FETCH PARTITION
 ### MergeTreeFetchPartitionThreadsScheduled {#mergetreefetchpartitionthreadsscheduled}
 
 Número de recuperaciones de partes en cola o activas en ALTER TABLE FETCH PARTITION
-
-### MergeTreeIndexAnalysisThreads {#mergetreeindexanalysisthreads}
-
-Número de threads del pool de hilos utilizado para el análisis de índices de las partes de MergeTree en trabajadores sin estado.
-
-### MergeTreeIndexAnalysisThreadsActive {#mergetreeindexanalysisthreadsactive}
-
-Número de threads del pool de hilos utilizado para el análisis de índices de las partes de MergeTree en trabajadores sin estado que ejecutan una tarea.
-
-### MergeTreeIndexAnalysisThreadsScheduled {#mergetreeindexanalysisthreadsscheduled}
-
-Número de trabajos en cola o activos en el pool de hilos que se utiliza para el análisis de índices de las partes de MergeTree en trabajadores sin estado.
 
 ### MergeTreeOutdatedPartsLoaderThreads {#mergetreeoutdatedpartsloaderthreads}
 
@@ -2369,15 +2309,15 @@ Número de conexiones al servidor TCP (clientes con interfaz nativa); también i
 
 ### TCPServerThreads {#tcpserverthreads}
 
-Número de threads en el pool de hilos que atiende las conexiones de los listeners basados en TCP: nativo, HTTP, MySQL, PostgreSQL, entre servidores, Keeper y los demás servidores construidos sobre `TCPServer`, así como las llamadas del servidor gRPC.
+Número de threads en el pool de hilos que atiende las conexiones de los listeners basados en TCP: nativo, HTTP, MySQL, PostgreSQL, entre servidores, Keeper y los demás servidores construidos sobre `TCPServer`.
 
 ### TCPServerThreadsActive {#tcpserverthreadsactive}
 
-Número de threads del pool de hilos de los listeners basados en TCP que están atendiendo una conexión o una llamada gRPC.
+Número de threads del pool de hilos de los listeners basados en TCP que están atendiendo una conexión.
 
 ### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
 
-Número de trabajos en cola o activos en el pool de hilos de los listeners basados en TCP. Cada trabajo atiende una conexión o una llamada gRPC, o finaliza de inmediato si su listener se detuvo antes de que el trabajo comenzara.
+Número de trabajos en cola o activos en el pool de hilos de los listeners basados en TCP. Cada trabajo atiende una conexión o finaliza de inmediato si su listener se detuvo antes de que el trabajo comenzara.
 
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
@@ -2491,21 +2431,13 @@ Número de entradas en las cachés de deduplicación de las tablas de etiquetas 
 
 Número de archivos temporales creados
 
-### TransactionLatestSnapshot {#transactionlatestsnapshot}
-
-Último CSN cargado desde el log de transacciones; corresponde al `start_csn` del TID de una nueva transacción
-
 ### TransactionLogEntries {#transactionlogentries}
 
-Número de entradas de commit del log de transacciones (`/log`) cargadas por esta réplica
+Número de entradas en el log de transacciones (`/log`) en su última enumeración
 
 ### TransactionsRunning {#transactionsrunning}
 
 Número de transacciones en curso iniciadas en esta réplica
-
-### TransactionWatermark {#transactionwatermark}
-
-Marca de agua global; la instantánea que lee una transacción nueva
 
 ### TransactionWatermarkLag {#transactionwatermarklag}
 

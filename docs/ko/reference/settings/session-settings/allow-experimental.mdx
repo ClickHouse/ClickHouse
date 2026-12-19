@@ -26,37 +26,6 @@ v26.9부터 사용되지 않음(obsolete): 분석기는 더 이상 비활성화�
 
 분석기는 v24.3부터 기본으로 사용되어 온 쿼리 분석 및 계획 수립 인프라입니다. v26.9에서 이 설정은 지원되는 유일한 값인 `1`로 고정되었으며, `compatibility` 설정으로도 되돌릴 수 없습니다. v26.10에서는 이 설정으로 전환하던 이전 쿼리 분석이 제거되었습니다. 이전 버전과의 호환성을 위해 `0`으로 설정해도 허용되지만 값은 `1`로 대체됩니다. 따라서 여전히 `enable_analyzer = 0`을 지정하는 쿼리, 세션 설정, 설정 프로필, 클라이언트 구성도 분석기가 활성화된 상태로 계속 작동합니다. 이전 쿼리 분석과 쿼리의 동작이나 성능을 비교하려면 v26.9보다 이전 ClickHouse 버전을 사용하십시오.
 
-## allow_experimental_codecs_in_received_data {#allow_experimental_codecs_in_received_data}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "클라이언트 또는 다른 서버로부터 수신한 압축된 데이터에 포함된 실험적 및 베타 압축 코덱을 거부하는 새로운 설정입니다. `compatibility` 값과 관계없이 기본값을 유지합니다."}]}]} />
-
-클라이언트 또는 다른 서버로부터 수신한 압축된 데이터에서 실험적 및 베타 압축 코덱(`enable_<codec>_codec` 설정으로 활성화되는 코덱과 `T64`의 `byte_mask` 및 `bit_mask` 변형)으로 압축된 블록을 허용합니다. 적용 대상은 native protocol의 `Data` 패킷, `decompress=1`이 지정된 HTTP 요청 body, 다른 서버로 보낸 쿼리의 결과입니다. 이러한 코덱의 디코더는 신뢰할 수 없는 소스의 데이터를 안전하게 처리할 수 있는 수준이 아닙니다. 이 설정이 비활성화되어 있으면 이러한 코덱의 블록은 `Multiple` 안에 중첩된 경우에도 예외를 발생시키며 거부됩니다. ClickHouse 자체는 네트워크로 `NONE`, `LZ4`, `LZ4HC`, `ZSTD` 코덱만 전송합니다(`network_compression_method` 참조). 데이터 파트, 복제, 백업 및 테이블 정의의 `CODEC` 절에는 영향을 주지 않습니다.
-
-## allow_experimental_gpu_aggregation {#allow_experimental_gpu_aggregation}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "지원되는 집계를 GPU에서 계산하는 새 실험적 설정입니다."}]}]} />
-
-`MergeTree` 테이블에 대한 `GROUP BY`를 CUDA GPU에서 계산합니다. 컬럼의 압축 블록이 디바이스로 전송되면,
-디바이스가 이를 압축 해제하고 `PREWHERE`를 평가한 다음 집계 표현식을 계산하고 행(rows)을 그룹화하며, 그 결과인 그룹만
-다시 전송됩니다. 디바이스가 사용되면 `EXPLAIN`에 `ReadFromGPUCompressedColumns`와 `GPUAggregating`이 표시됩니다.
-
-디바이스는 와이드 파트(wide parts)를 대상으로, 정수(integer) 또는 `String` 컬럼으로 그룹화된 숫자 컬럼이나 그 표현식의
-`sum`, `min`, `max`, `count`, `avg`를 처리합니다(`count`와 `avg`는 `GROUP BY`와 함께 사용할 때만 해당). 그 밖의 경우, 즉 다른 집계 함수(aggregate functions),
-`Nullable`, `Decimal`, `LowCardinality` 컬럼, `Float32`의 합계, 부동 소수점 수의 `min`과 `max`, `ROLLUP`, `CUBE`,
-`GROUPING SETS`, `FINAL`, 샘플링, 아직 구체화되지 않은 뮤테이션, 분산 쿼리는 CPU에서 집계됩니다. 따라서
-이 설정은 쿼리가 계산되는 위치만 바꿀 뿐, 반환 결과는 바꾸지 않습니다. 단, 부동 소수점 수의 합계는 CPU와 다른 순서로
-값을 더하므로 마지막 몇 비트가 다를 수 있습니다.
-
-`-DENABLE_GPU=1` 옵션으로 빌드해야 합니다. 디바이스가 처리하는 쿼리는 사용 가능한 디바이스가 없는 머신에서는 실패합니다.
-
 ## allow_experimental_hash_functions {#allow_experimental_hash_functions}
 
 <ExperimentalBadge />

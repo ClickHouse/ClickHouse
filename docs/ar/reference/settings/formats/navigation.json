@@ -1,12 +1,9 @@
 {
-  "group": "إعدادات التنسيق",
+  "group": "Format Settings",
   "root": "ar/reference/settings/formats",
   "directory": "none",
   "pages": [
     "ar/reference/settings/formats/bool",
-    "ar/reference/settings/formats/chart",
-    "ar/reference/settings/formats/chart-image",
-    "ar/reference/settings/formats/chart-text",
     "ar/reference/settings/formats/date-time",
     "ar/reference/settings/formats/format",
     "ar/reference/settings/formats/format-avro",

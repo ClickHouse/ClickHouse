@@ -11,16 +11,16 @@ doc_type: 'reference'
 
 ## 로드 밸런서 {#load-balancers}
 
-BYOC 배포에서는 **Network Load Balancers (NLBs)**&#xB97C; 사용해 ClickHouse 서비스로 전달되는 트래픽을 관리하고 라우팅합니다. 네트워킹 모델에 따라 *퍼블릭* 또는 *프라이빗* 로드 밸런서 엔드포인트를 선택할 수 있습니다.
+BYOC 배포에서는 **Network Load Balancers (NLBs)**를 사용해 ClickHouse 서비스로 전달되는 트래픽을 관리하고 라우팅합니다. 네트워킹 모델에 따라 *공용* 또는 *프라이빗* 로드 밸런서 엔드포인트를 선택할 수 있습니다.
 
 | 로드 밸런서 유형    | ClickHouse 관리형 전용 VPC | 고객 관리형 VPC |
 | ------------ | :-------------------: | :--------: |
-| **퍼블릭 NLB**   |         기본 활성화        |   기본 비활성화  |
+| **공용 NLB**   |         기본 활성화        |   기본 비활성화  |
 | **프라이빗 NLB** |        기본 비활성화        |   기본 활성화   |
 
-**퍼블릭 로드 밸런서:**
+**공용 로드 밸런서:**
 
-* ClickHouse 서비스에 대한 퍼블릭(인터넷 연결) 액세스를 제공합니다.
+* ClickHouse 서비스에 대한 공용(인터넷 연결) 액세스를 제공합니다.
 * 일반적으로 ClickHouse 관리형 전용 VPC를 사용하는 경우 기본적으로 활성화됩니다.
 * 보안 강화를 위해 고객 관리형 VPC를 사용하는 경우 기본적으로 비활성화됩니다.
 
@@ -30,17 +30,7 @@ BYOC 배포에서는 **Network Load Balancers (NLBs)**&#xB97C; 사용해 ClickHo
 * 일반적으로 고객 관리형 VPC를 사용하는 경우 기본적으로 활성화됩니다.
 * ClickHouse 관리형 전용 VPC를 사용하는 경우 기본적으로 비활성화됩니다.
 
-퍼블릭 로드 밸런서와 프라이빗 로드 밸런서는 모두 ClickHouse Cloud 콘솔에서 직접 활성화하거나 비활성화할 수 있습니다.
-
-<div className="ch-image-md">
-  <Frame>
-    ![ClickHouse Cloud 콘솔의 BYOC 로드 밸런서 토글](/images/cloud/reference/byoc-private-load-balancer.webp)
-  </Frame>
-</div>
-
-<Note>
-  퍼블릭 로드 밸런서를 비활성화하면 해당 인프라에 있는 모든 서비스의 인터넷 연결 엔드포인트가 제거됩니다. 비활성화하기 전에 클라이언트가 프라이빗 로드 밸런서 또는 프라이빗 엔드포인트(AWS PrivateLink, GCP Private Service Connect 또는 Azure Private Link)를 통해 연결되는지 확인하십시오.
-</Note>
+ClickHouse Cloud 콘솔에서 BYOC 인프라용 프라이빗 로드 밸런서를 직접 활성화할 수 있습니다. 다른 엔드포인트 조정(예: 공용 로드 밸런서 제거)은 **ClickHouse Cloud Support**와 협의하십시오.
 
 ### AWS용 프라이빗 로드 밸런서 보안 그룹 {#private-load-balancer-security-group}
 

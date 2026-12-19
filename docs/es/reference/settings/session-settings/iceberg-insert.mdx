@@ -88,15 +88,11 @@ Número máximo de particiones permitidas por operación de inserción en el mot
 
 ## iceberg_insert_max_rows_in_data_file {#iceberg_insert_max_rows_in_data_file}
 
-<SettingsInfoBlock type="UInt64" default_value="100000000000" />
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "100000000000"},{"label": "Los archivos de datos están limitados por su tamaño (`iceberg_insert_max_bytes_in_data_file`), no por el número de filas: con 1 millón de filas, un archivo de datos comprimido de una tabla wide ocupaba unos 37 MiB, y una inserción de unos pocos millones de filas generaba varios archivos pequeños."}]}, {"id": "row-2","items": [{"label": "25.9"},{"label": "1000000"},{"label": "Nuevo ajuste."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1000000"},{"label": "Nuevo ajuste."}]}]} />
 
-Número máximo de filas de un archivo de datos parquet de iceberg en una operación de inserción.
-
-El tamaño de un archivo de datos está limitado por `iceberg_insert_max_bytes_in_data_file`, por lo que el valor predeterminado no limita el número de filas.
-Un valor más bajo divide los datos de una inserción en más archivos, y deja la tabla con más archivos que abrir, listar en sus manifiestos
-y fusionar durante la compactación.
+Número máximo de filas del archivo de datos Parquet de Iceberg en una operación de inserción.
 
 ## iceberg_insert_max_sort_buffer_bytes {#iceberg_insert_max_sort_buffer_bytes}
 

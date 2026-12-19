@@ -160,14 +160,10 @@ terraform import clickhouse_postgres_service.example xxxxxxxx-xxxx-xxxx-xxxx-xxx
 
 가져오는 과정에서 비밀번호는 복원되지 않습니다(API가 이를 반환하지 않기 때문입니다). 가져온 후 처음 apply를 실행하면 서비스는 구성에 선언된 `password` 또는 `password_wo`로 교체됩니다.
 
-## 프라이빗 엔드포인트 {#private-endpoints}
-
-서비스의 AWS PrivateLink는 provider 버전 **v3.45.0** 이상에서 제공되는 2개의 별도 리소스로 관리합니다. `clickhouse_postgres_private_endpoint`는 엔드포인트 서비스를 생성하고, `clickhouse_postgres_private_endpoint_attachment`는 연결이 허용된 VPC 엔드포인트를 관리합니다. 예시는 [ClickHouse Managed Postgres용 AWS PrivateLink](/ko/products/managed-postgres/aws-privatelink#option-3-terraform-service)를 참조하십시오.
-
 ## 지원되지 않는 작업 {#unsupported-operations}
 
 다음 항목은 리소스 스키마에서 의도적으로 제외되어 있습니다:
 
 * 운영 명령(restart, promote, switchover)
-* IP 허용 목록, 백업 구성, 유지 관리 기간, 고객 관리형 암호화 키 및 BYOC
+* IP 허용 목록, 프라이빗 엔드포인트, 백업 구성, 유지 관리 기간, 고객 관리형 암호화 키 및 BYOC
 * 구성 가능한 수명 주기 timeout — `timeouts {}` 블록은 제공되지 않습니다.

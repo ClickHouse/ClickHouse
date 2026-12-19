@@ -685,17 +685,16 @@ SHOW FUNCTIONS [LIKE | ILIKE '<pattern>']
 `SHOW MERGES` ステートメントは、マージの一覧を返します。
 すべてのマージは、[`system.merges`](/ja/reference/system-tables/merges) テーブルに記載されています。
 
-| カラム              | Description                                                              |
-| ------------------- | ------------------------------------------------------------------------ |
-| `table`             | テーブル名。                                                                   |
-| `database`          | テーブルが属するデータベース名。                                                         |
-| `estimate_complete` | 完了までの推定時間 (秒単位) 。                                                        |
-| `elapsed`           | マージ開始からの経過時間 (秒単位) 。                                                     |
-| `progress`          | 完了した処理の割合 (0～100%) 。                                                     |
-| `is_mutation`       | この処理がパーツミューテーションである場合は 1。                                                |
-| `size_compressed`   | マージされたパーツの圧縮データの合計サイズ。                                                   |
-| `memory_usage`      | マージ処理のメモリ使用量。                                                            |
-| `state`             | `Running`。マージがバックグラウンドプールの空きスロットを待機していて実行されていない場合は `WaitingForPoolSlot`。 |
+| Column              | Description               |
+| ------------------- | ------------------------- |
+| `table`             | テーブル名。                    |
+| `database`          | テーブルが属するデータベース名。          |
+| `estimate_complete` | 完了までの推定時間 (秒単位) 。         |
+| `elapsed`           | マージ開始からの経過時間 (秒単位) 。      |
+| `progress`          | 完了した処理の割合 (0～100%) 。      |
+| `is_mutation`       | この処理がパーツミューテーションである場合は 1。 |
+| `size_compressed`   | マージされたパーツの圧縮データの合計サイズ。    |
+| `memory_usage`      | マージ処理のメモリ使用量。             |
 
 ### 構文 {#syntax-25}
 
@@ -710,9 +709,9 @@ SHOW MERGES;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
 ```
 
 ```sql title="Query"
@@ -720,9 +719,9 @@ SHOW MERGES LIKE 'your_t%' LIMIT 1;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
 ```
 
 ## SHOW CREATE MASKING POLICY {#show-create-masking-policy}

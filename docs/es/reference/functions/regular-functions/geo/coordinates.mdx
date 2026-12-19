@@ -27,13 +27,7 @@ Los valores positivos corresponden a la latitud norte y la longitud este, mientr
 
 La distancia entre dos puntos de la superficie terrestre, en metros.
 
-<Note>
-  Los valores de entrada válidos son longitudes en `[-180°, 180°]` y latitudes en `[-90°, 90°]`, pero no se comprueba el rango de los argumentos:
-
-  * Una diferencia de longitud superior a 180° se reemplaza por 360° menos la diferencia, de modo que las longitudes `179` y `-179` están separadas por 2°.
-  * Este reemplazo se realiza una sola vez y no es un módulo, así que no confíe en diferencias superiores a 360°: 720° no se reduce a 0°.
-  * Una latitud fuera de `[-90°, 90°]` no queda limitada, de modo que las latitudes `0` y `91` están separadas por 91°. Una diferencia de latitud superior a 180° se reemplaza de la misma manera.
-</Note>
+Genera una excepción cuando los valores de los parámetros de entrada están fuera del rango.
 
 **Ejemplo**
 
@@ -71,13 +65,7 @@ Los valores positivos corresponden a la latitud norte y la longitud este, y los 
 
 La distancia entre dos puntos de la superficie terrestre, en metros.
 
-<Note>
-  Los valores de entrada válidos son longitudes en `[-180°, 180°]` y latitudes en `[-90°, 90°]`, pero no se comprueba el rango de los argumentos:
-
-  * Una diferencia de longitud superior a 180° se reemplaza por 360° menos la diferencia, por lo que las longitudes `179` y `-179` están separadas por 2°.
-  * Este reemplazo se realiza una sola vez y no es un módulo, así que no confíe en diferencias superiores a 360°: 720° no se reduce a 0°.
-  * Una latitud fuera de `[-90°, 90°]` no se limita, por lo que las latitudes `0` y `91` están separadas por 91°. Una diferencia de latitud superior a 180° se reemplaza de la misma manera.
-</Note>
+Genera una excepción cuando los valores de los parámetros de entrada están fuera del rango.
 
 **Ejemplo**
 
@@ -109,14 +97,6 @@ greatCircleAngle(lon1Deg, lat1Deg, lon2Deg, lat2Deg)
 **Valor devuelto**
 
 El ángulo central entre dos puntos, en grados.
-
-<Note>
-  Los valores de entrada válidos son longitudes en `[-180°, 180°]` y latitudes en `[-90°, 90°]`, pero no se comprueba que los argumentos estén dentro de ese rango:
-
-  * Una diferencia de longitud superior a 180° se reemplaza por 360° menos dicha diferencia, de modo que las longitudes `179` y `-179` están separadas por 2°.
-  * Este reemplazo se aplica una sola vez y no equivale a un módulo, así que no confíe en diferencias superiores a 360°: 720° no se reduce a 0°.
-  * Una latitud fuera de `[-90°, 90°]` no se limita, de modo que las latitudes `0` y `91` están separadas por 91°. Una diferencia de latitud superior a 180° se reemplaza de la misma manera.
-</Note>
 
 **Ejemplo**
 

@@ -12,7 +12,7 @@ import SelfManaged from '/snippets/zh/_self_managed_only_no_roadmap.mdx';
 HTTP 服务器可用于验证 ClickHouse 用户身份。HTTP 身份验证目前只能作为现有用户的外部验证器使用，这些用户需在 `users.xml` 或本地访问控制配置中定义。目前支持使用 GET 方法的 [基础版](https://datatracker.ietf.org/doc/html/rfc7617) 身份验证方案。
 
 <div id="http-auth-server-definition">
-  ## HTTP 身份验证服务器定义 {#http-auth-server-definition}
+  ## HTTP 身份验证服务器定义
 </div>
 
 要定义 HTTP 身份验证服务器，必须在 `config.xml` 中添加 `http_authentication_servers` 部分。
@@ -93,7 +93,7 @@ HTTP 服务器可用于验证 ClickHouse 用户身份。HTTP 身份验证目前�
 </Note>
 
 <div id="enabling-http-auth-using-sql">
-  ### 使用 SQL 启用 HTTP 身份验证 {#enabling-http-auth-using-sql}
+  ### 使用 SQL 启用 HTTP 身份验证
 </div>
 
 当 ClickHouse 启用[由 SQL 驱动的访问控制与账户管理](/zh/concepts/features/security/access-rights#access-control-usage)后，也可以使用 SQL 语句创建通过 HTTP 身份验证的用户。
@@ -109,13 +109,7 @@ CREATE USER my_user IDENTIFIED WITH HTTP SERVER 'basic_server'
 ```
 
 <div id="passing-session-settings">
-  ### 传递会话设置 {#passing-session-settings}
+  ### 传递会话设置
 </div>
 
-如果来自 HTTP 身份验证服务器的响应体采用 JSON 格式，并且包含 `settings` 子对象，ClickHouse 会尝试将其中的键值对解析为字符串值，并将其设为已通过身份验证用户当前会话的会话设置。如果响应体不是有效的 JSON，则会将其忽略。
-
-`profile` 键用于切换设置配置文件，作用与 `SET profile` 相同。自 26.12 版本起，其值为 profile 名称，例如 `{"settings": {"profile": "my_profile"}}`。更早的版本仅接受用引号括起的名称，即 `{"settings": {"profile": "'my_profile'"}}`。
-
-profile 会先于响应中的其他设置应用，因此其约束同样适用于这些设置。如果该 profile 不存在，或响应中的某个设置违反了其约束，则登录失败。
-
-自 26.12 版本起，如果某个值无法转换为对应设置的类型，登录同样会失败。自定义设置的值采用转储格式，例如 `'text'` 或 `UInt64_15`。更早的版本会跳过此类值，并一并跳过按字母顺序排在其后的所有设置。
+如果来自 HTTP 身份验证服务器的响应体采用 JSON 格式，并且包含 `settings` 子对象，ClickHouse 会尝试将其中的键值对解析为字符串值，并将其设为已通过身份验证用户当前会话的会话设置。如果解析失败，则会忽略该服务器返回的响应体。

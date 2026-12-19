@@ -104,10 +104,6 @@ Tamanho máximo da árvore de sintaxe da consulta, em número de nós, após a e
 
 O mesmo limite também restringe o número de nós criados pela substituição de elementos `WITH` (expressões de tabela comuns e expressões com aliases) na consulta. Isso vale para todos os casos em que elementos `WITH` são substituídos, incluindo consultas `SELECT`, `CREATE VIEW` e `CREATE MATERIALIZED VIEW`, `ATTACH` com definição completa, `ALTER TABLE ... MODIFY QUERY`, expressões de mutação em `ALTER TABLE ... UPDATE/DELETE` e `UPDATE` leve, `INSERT ... SELECT` distribuído e a propagação de elementos `WITH` para todas as partes de uma `UNION`. Se o limite for excedido, a consulta falha com o erro `TOO_BIG_AST`.
 
-O mesmo limite também restringe o número de nós copiados quando as chamadas de funções SQL definidas pelo usuário são substituídas pelos corpos das funções. Isso ocorre nas consultas que armazenam uma expressão, como `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` e `DELETE`. São contabilizados os nós da consulta e cada cópia de um corpo ou de um argumento, incluindo as cópias descartadas por uma substituição posterior.
-
-Quando uma consulta ou uma expressão armazenada é analisada, o limite se aplica a cada expressão. No caso de uma consulta, ele também se aplica ao número de nós da consulta inteira, incluindo suas subconsultas. O limite também se aplica ao número total de nós nas cópias de funções lambda e de funções SQL definidas pelo usuário que a análise cria ao substituir suas chamadas. As cópias descartadas posteriormente também são contabilizadas. Se um desses limites for excedido, a consulta falha com o erro `BAD_ARGUMENTS`.
-
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
@@ -149,7 +145,7 @@ A saída permanece no formato `gzip` padrão e pode ser lida por qualquer descom
 
 Valores possíveis:
 
-* 0 ou `auto` - o número de núcleos de CPU (padrão). Para `INTO OUTFILE`, cuja compressão é feita pelo próprio `clickhouse-client` ou `clickhouse-local`, é o número de núcleos de CPU da máquina cliente. Via HTTP, é o servidor que comprime o arquivo de `INTO OUTFILE`.
+* 0 ou `auto` - o número de núcleos de CPU (padrão). Para `INTO OUTFILE`, cuja compressão é feita pelo próprio `clickhouse-client` ou `clickhouse-local`, é o número de núcleos de CPU da máquina cliente.
 * 1 - compressão de thread única.
 * Inteiro positivo maior que 1 - compressão em até essa quantidade de threads.
 

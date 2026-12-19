@@ -61,17 +61,6 @@ La siguiente tabla muestra los tipos de datos compatibles y su correspondencia c
 * Para trabajar con `Enum` en formato CapnProto, use el parámetro de configuración [format&#95;capn&#95;proto&#95;enum&#95;comparising&#95;mode](/es/reference/settings/formats/format-capn#format_capn_proto_enum_comparising_mode).
 * Los `Array` pueden anidarse y pueden tener un valor del tipo `Nullable` como argumento. Los tipos `Tuple` y `Map` también pueden anidarse.
 
-## Esquema {#schema-capnproto}
-
-El esquema es un archivo escrito en el [lenguaje de esquemas de Cap&#39;n Proto](https://capnproto.org/language.html), y `format_schema` indica el nombre del archivo y el de un struct declarado en su nivel superior (o de un alias `using` de un struct).
-ClickHouse analiza el esquema y calcula por sí mismo la disposición de los structs, del mismo modo que el compilador `capnp`, por lo que los datos son compatibles con otras implementaciones de Cap&#39;n Proto.
-
-* Se admiten tipos anidados, grupos, uniones, tipos genéricos, alias de tipos (`using`) e importaciones de otros archivos de esquema.
-* La ruta de un `import` es relativa al directorio del archivo que realiza la importación, y una ruta que empieza por `/` es relativa al directorio de los esquemas. No se pueden importar archivos situados fuera del directorio de los esquemas.
-* No es necesario que un archivo tenga un ID (`@0x...;`).
-* El esquema puede contener constantes, anotaciones e interfaces, pero no se utilizan. Un campo de tipo interfaz o de tipo `AnyPointer` no se puede leer ni escribir.
-* Los valores predeterminados de los campos no se aplican: un campo se lee y se escribe como si su valor predeterminado fuera cero (un valor vacío en el caso de `Text`, `Data`, listas y structs).
-
 <div id="example-usage">
   ## Ejemplo de uso {#example-usage}
 </div>

@@ -1012,12 +1012,11 @@ SELECT currentQueryID();
 
 導入バージョン: v26.8.0
 
-クエリを実行した HTTP リクエストの URL (パスおよびクエリ文字列) を、クライアントが送信したとおりに返します。
+クエリを実行した HTTP リクエストの URL (パスおよびクエリ文字列) を返します。
 クエリが HTTP 経由で実行されなかった場合は、空文字列を返します。
-`password` パラメーターなど、URL で渡された認証情報も含めて返されます。
 
 SQL で定義された HTTP ハンドラー (`CREATE HANDLER`) と組み合わせることで、リクエストパスに
-埋め込まれたパラメーターを抽出できます。
+埋め込まれたパラメータを抽出できます。
 
 <Note>
   この関数は非決定的です。同じ引数に対して異なる結果を返す場合があります。
@@ -2664,7 +2663,7 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 マクロは設定ファイルの[`<macros>`](/ja/reference/settings/server-settings/settings/other#macros)セクションで定義され、ホスト名が複雑な場合でも、わかりやすい名前でサーバーを識別するために使用できます。
 この関数を分散テーブルのコンテキストで実行すると、各分片に対応する値を持つ通常のカラムが生成されます。
 
-サーバー設定 [`public_macros`](/ja/reference/settings/server-settings/settings/other#public_macros) に列挙されたマクロ (デフォルトでは `replica`、`shard`、`cluster`) は、すべてのユーザーが読み取れます。その他のマクロを読み取るには `system.macros` に対する `SELECT` 権限が必要です。`system.macros` には、この権限を持つユーザーに対してのみそれらのマクロが表示されます。
+そのテーブルを読み取る場合と同様に、`system.macros` に対する `SELECT` 権限が必要です。
 また、`system.macros` に行ポリシーが設定されていないか、条件が定数 `1` (`true`) の行ポリシーのみである必要があります。それ以外の場合は `ACCESS_DENIED` エラーが返されます。
 
 <Note>
@@ -2739,7 +2738,7 @@ SELECT getMaxTableNameLengthForDatabase('default');
 
 MergeTree設定の現在の値を返します。
 
-`system.merge_tree_settings` をすべてのユーザーが読み取れるのと同様に、この関数もすべてのユーザーが呼び出せます。
+このテーブルを読み取る場合と同様に、`system.merge_tree_settings` に対する `SELECT` 権限が必要です。
 また、`system.merge_tree_settings` に行ポリシーが存在しないか、条件が定数 `1` (`true`) である行ポリシーのみが存在する必要があります。それ以外の場合は `ACCESS_DENIED` エラーが返されます。
 
 <Note>
@@ -2856,7 +2855,7 @@ SELECT getServerPort('tcp_port');
 
 サーバー設定名を指定すると、現在設定されている値を返します。
 
-すべてのユーザーが `system.server_settings` を読み取れるのと同様に、この関数もすべてのユーザーが呼び出せます。
+このテーブルを直接読み取る場合と同様に、`system.server_settings` に対する `SELECT` 権限が必要です。
 また、`system.server_settings` に行ポリシーが存在しないか、存在する場合はその条件が定数 `1` (`true`) である必要があります。そうでない場合は `ACCESS_DENIED` エラーが返されます。
 
 <Note>
@@ -4635,33 +4634,31 @@ obfuscateQuery(query[, tag])
 **基本的な使い方**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
+SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
 ```
 
 ```response title=Response
-SELECT verification, demur FROM riding WHERE demur > 27
+SELECT fruit, number FROM table WHERE number > 12
 ```
 
 **共通部分式除去を防ぐためのタグ付き**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
+SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
 ```
 
 ```response title=Response
-SELECT woodland FROM privilege	SELECT phrase FROM offense
+SELECT a FROM b, SELECT c FROM d
 ```
 
 **行が異なると結果も異なります**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
+SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
 ```
 
 ```response title=Response
-SELECT carrier FROM repair
-SELECT indigence FROM fav
-SELECT act FROM online
+SELECT 1	SELECT 1
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
@@ -4696,38 +4693,38 @@ obfuscateQueryWithSeed(query, seed)
 **引数**
 
 * `query` — 難読化する SQL クエリ。 [`String`](/ja/reference/data-types/string)
-* `seed` — 難読化に使用する seed。同じ seed を指定すると、決定論的な結果が生成されます。 [`Integer`](/ja/reference/data-types/int-uint) または [`String`](/ja/reference/data-types/string)
+* `seed` — 難読化に使用するシード。同じシードを指定すると、決定論的な結果が生成されます。 [`Integer`](/ja/reference/data-types/int-uint) または [`String`](/ja/reference/data-types/string)
 
 **戻り値**
 
-指定した seed に基づいて決定論的に生成された、難読化済みのクエリ。 [`String`](/ja/reference/data-types/string)
+指定したシードに基づいて決定論的に生成された、難読化済みのクエリ。 [`String`](/ja/reference/data-types/string)
 
 **例**
 
-**整数 seed を使用した決定論的な難読化**
+**整数シードを使用した決定論的な難読化**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
+SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
 ```
 
 ```response title=Response
-SELECT basin, diction FROM squeegee WHERE diction > 25
+SELECT name FROM users
 ```
 
-**文字列 seed による決定論的な難読化**
+**文字列シードによる決定論的な難読化**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
 ```
 
 ```response title=Response
-SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
+SELECT id, value FROM data
 ```
 
-**同じ seed なら同じ結果になる**
+**同じシードなら同じ結果になる**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
+SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
 ```
 
 ```response title=Response
@@ -5171,7 +5168,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToString {#planToString}
+## planToASCII {#planToASCII}
 
 導入バージョン: v26.12.0
 
@@ -5184,7 +5181,7 @@ SELECT pg_table_is_visible(0)
 **構文**
 
 ```sql
-planToString(query_plan)
+planToASCII(query_plan)
 ```
 
 **引数**
@@ -5203,7 +5200,7 @@ planToString(query_plan)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToString(query_plan)
+SELECT planToASCII(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC
@@ -6845,64 +6842,6 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
-
-## windowEnd {#windowEnd}
-
-導入バージョン: v26.12.0
-
-ストリームの現在の行が属するウィンドウの終端を返します。終端自体はウィンドウに含まれません。
-
-ストリームにウィンドウが存在するのは、`STREAM ... WATERMARK ... TUMBLE` または `STREAM ... WATERMARK ... HOP` で読み取った場合です。
-ウィンドウを持つのは、ウィンドウ集約が返す行のみです。それ以外の行に対しては、この関数は例外をスローします。
-
-<Note>
-  この関数は非決定的です。同じ引数に対して異なる結果を返す場合があります。
-</Note>
-
-**構文**
-
-```sql
-windowEnd()
-```
-
-**引数**
-
-* なし。
-
-**戻り値**
-
-現在の行が属するウィンドウの終了時刻を、`WATERMARK FOR` カラムと同じ型で返します。[`Date`](/ja/reference/data-types/date)、[`Date32`](/ja/reference/data-types/date32)、[`DateTime`](/ja/reference/data-types/datetime)、または [`DateTime64`](/ja/reference/data-types/datetime64)
-
-**例**
-
-## windowStart {#windowStart}
-
-導入バージョン: v26.12.0
-
-ストリームの現在の行が属するウィンドウの開始時刻を返します。開始時刻はそのウィンドウに含まれます。
-
-ストリームにウィンドウが存在するのは、`STREAM ... WATERMARK ... TUMBLE` または `STREAM ... WATERMARK ... HOP` で読み取った場合です。
-ウィンドウを持つのは、ウィンドウ集約が返す行のみです。それ以外の行に対しては、この関数は例外をスローします。
-
-<Note>
-  この関数は非決定的です。同じ引数に対して異なる結果を返す場合があります。
-</Note>
-
-**構文**
-
-```sql
-windowStart()
-```
-
-**引数**
-
-* なし。
-
-**戻り値**
-
-現在の行が属するウィンドウの開始時刻を、`WATERMARK FOR` カラムの型で返します。[`Date`](/ja/reference/data-types/date)、[`Date32`](/ja/reference/data-types/date32)、[`DateTime`](/ja/reference/data-types/datetime)、または [`DateTime64`](/ja/reference/data-types/datetime64)
-
-**例**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

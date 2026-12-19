@@ -66,21 +66,6 @@ import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/Exp
 
 Минимальный размер состояния агрегации в байтах, при котором начинает использоваться двухуровневая агрегация. 0 — порог не задан. Двухуровневая агрегация используется, когда срабатывает хотя бы один из порогов.
 
-## group_by_unwrap_nested_tuples {#group_by_unwrap_nested_tuples}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Вложенные кортежи ключа GROUP BY разворачиваются на всех уровнях, кроме случаев с ROLLUP, CUBE и GROUPING SETS. При использовании `compatibility` с более ранней версией `(a, b)` в `GROUP BY ((a, b), c)` остаётся одним ключом."}]}]} />
-
-Разворачивает вложенные кортежи ключа `GROUP BY` на всех уровнях, так что `GROUP BY ((a, b), c)` группирует по ключам `a`, `b` и `c` — так же, как `GROUP BY a, b, c`.
-
-Настройка не применяется к `WITH ROLLUP`, `WITH CUBE` и `GROUPING SETS`: в них `(a, b)` остаётся одним ключом. Элемент одноэлементного `tuple(...)` всегда остаётся одним ключом.
-
-Возможные значения:
-
-* 0 — разворачивается только внешний кортеж, поэтому `(a, b)` остаётся одним ключом, как в версиях до 26.12.
-* 1 — кортежи разворачиваются на всех уровнях.
-
 ## group_by_use_nulls {#group_by_use_nulls}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

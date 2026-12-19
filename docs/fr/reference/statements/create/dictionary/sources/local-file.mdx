@@ -10,7 +10,7 @@ doc_type: 'reference'
 
 La source de fichier local charge les données du dictionnaire à partir d’un fichier situé sur le système de fichiers local. Cela est utile pour les petites tables de correspondance statiques qui peuvent être stockées sous forme de fichiers plats dans des formats tels que TSV, CSV ou tout autre [format pris en charge](/fr/reference/formats/index).
 
-Exemple de paramètres :
+Exemple de paramètres :
 
 <Tabs>
   <Tab title="DDL">
@@ -33,7 +33,7 @@ Exemple de paramètres :
 
 <br />
 
-Champs des paramètres :
+Champs des paramètres :
 
 | Paramètre | Description                                                                                                  |
 | --------- | ------------------------------------------------------------------------------------------------------------ |
@@ -41,8 +41,6 @@ Champs des paramètres :
 | `format`  | Le format du fichier. Tous les formats décrits dans [Formats](/fr/reference/formats/index) sont pris en charge. |
 
 Lorsqu’un dictionnaire avec la source `FILE` est créé via une commande DDL (`CREATE DICTIONARY ...`), le fichier source doit se trouver dans le répertoire `user_files` afin d’empêcher les utilisateurs de la base de données d’accéder à des fichiers quelconques sur le nœud ClickHouse.
-
-Depuis la version 26.12, l’utilisateur doit également disposer du grant `READ ON FILE` pour le créer, comme pour la fonction de table [`file`](/fr/reference/functions/table-functions/file).
 
 **Voir aussi**
 

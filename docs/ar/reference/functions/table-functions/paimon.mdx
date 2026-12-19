@@ -99,26 +99,26 @@ DESCRIBE paimonS3(paimon_conf, filename = 'test_table')
 
 ## أنواع البيانات المدعومة {#data-types-supported}
 
-| نوع بيانات Paimon                 | نوع البيانات في ClickHouse   |
-| --------------------------------- | ---------------------------- |
-| BOOLEAN                           | Bool                         |
-| TINYINT                           | Int8                         |
-| SMALLINT                          | Int16                        |
-| INTEGER                           | Int32                        |
-| BIGINT                            | Int64                        |
-| FLOAT                             | Float32                      |
-| DOUBLE                            | Float64                      |
-| STRING,VARCHAR,BYTES,VARBINARY    | String                       |
-| DATE                              | Date32                       |
-| TIME(p),TIME                      | Int64                        |
-| TIMESTAMP(p) WITH LOCAL TIME ZONE | DateTime64(p)                |
-| TIMESTAMP(p)                      | DateTime64(p, &#39;UTC&#39;) |
-| CHAR(n)                           | FixedString(n)               |
-| BINARY(n)                         | FixedString(n)               |
-| DECIMAL(P,S)                      | Decimal(P,S)                 |
-| ARRAY                             | Array                        |
-| MAP                               | Map                          |
-| ROW                               | Tuple                        |
+| نوع بيانات Paimon                 | نوع البيانات في ClickHouse |
+| --------------------------------- | -------------------------- |
+| BOOLEAN                           | Bool                       |
+| TINYINT                           | Int8                       |
+| SMALLINT                          | Int16                      |
+| INTEGER                           | Int32                      |
+| BIGINT                            | Int64                      |
+| FLOAT                             | Float32                    |
+| DOUBLE                            | Float64                    |
+| STRING,VARCHAR,BYTES,VARBINARY    | String                     |
+| DATE                              | Date32                     |
+| TIME(p),TIME                      | Time(&#39;UTC&#39;)        |
+| TIMESTAMP(p) WITH LOCAL TIME ZONE | DateTime64                 |
+| TIMESTAMP(p)                      | DateTime64(&#39;UTC&#39;)  |
+| CHAR                              | FixedString(1)             |
+| BINARY(n)                         | FixedString(n)             |
+| DECIMAL(P,S)                      | Decimal(P,S)               |
+| ARRAY                             | Array                      |
+| MAP                               | Map                        |
+| ROW                               | Tuple                      |
 
 ## التقسيم المدعوم {#partition-supported}
 

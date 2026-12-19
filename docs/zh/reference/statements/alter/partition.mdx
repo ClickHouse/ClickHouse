@@ -190,10 +190,6 @@ ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM ta
 * 如果源分片使用的是非自适应索引粒度，则两个表必须具有相同的 `index_granularity`：此类分片不存储每个标记对应的行数，因此需要使用目标表的取值来解释其标记。
 * 目标表必须包含源表中的所有索引和投影。如果在目标表中启用了 `enforce_index_structure_match_on_partition_manipulation` 设置，则索引和投影必须完全一致。否则，目标表中的索引和投影可以是源表的超集。
 
-<Note>
-  在 `SharedMergeTree` 上，无论 [`alter_sync`](/zh/reference/settings/session-settings/alter#alter_sync) 取值如何，`REPLACE PARTITION`、`ATTACH PARTITION ... FROM` 和 `MOVE PARTITION ... TO TABLE` 都不会等待其他副本。语句执行后立即在其他副本上读取，可能读不到新的 parts。参见 [`ALTER` 与变更的可见性](/zh/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility)。
-</Note>
-
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}
 
 ```sql

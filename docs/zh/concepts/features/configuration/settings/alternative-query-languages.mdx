@@ -149,15 +149,8 @@ OUTER JOIN 产生 `NULL` (`join_use_nulls`) 、set operations 使用数值 super
 `Variant` (`use_variant_as_common_type`) 、并且必须启用查询分析器 (`enable_analyzer`) 。查询中显式书写的
 `SETTINGS` 子句仍会覆盖这些设置。
 
-自 27.1 版本起，该方言还会启用 `sql_compatible_division_for_integers`。此时，对两个整数操作数使用除法运算符 `/`
-会像 Trino 一样返回向零截断的商：`SELECT 5 / 2, -7 / 2`
-返回 `2, -3`。整数除以零会抛出异常。
-
-商的位宽与第一个操作数相同；只要任一操作数为有符号类型，商即为有符号类型。整数字面量保留
-其 ClickHouse 类型，因此 `SELECT 200 / CAST(1 AS INTEGER)` 会抛出异常：字面量 `200` 的类型是 `UInt8`，
-而商超出了 `Int8` 的取值范围。Trino 则返回 `200`。
-
 无法通过查询级转换修正的语义仍沿用 ClickHouse 的行为。其中最需要注意的是：
+除法运算符 `/` 在 Trino 中执行整数除法，在 ClickHouse 中则执行浮点除法；并且
 对于 `Float` 参数，ClickHouse 的 `round` 采用银行家舍入。
 
 使用 `EXPLAIN SYNTAX` 可以查看查询的转换结果。

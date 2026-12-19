@@ -14,18 +14,17 @@ Ces paramètres sont générés automatiquement à partir du [code source](https
 
 ## schema_inference_hints {#schema_inference_hints}
 
-La liste des noms de colonnes et des types à utiliser comme indications pour l’inférence du schéma.
-Pour `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` et `Native`, les types fournis dans les indications remplacent les types stockés dans les données.
+La liste des noms de colonnes et des types à utiliser comme indications pour l’inférence du schéma dans les formats sans schéma.
 
-Exemple :
+Exemple :
 
-Requête :
+Requête :
 
 ```sql
 desc format(JSONEachRow, '{"x" : 1, "y" : "String", "z" : "0.0.0.0" }') settings schema_inference_hints='x UInt8, z IPv4';
 ```
 
-Résultat :
+Résultat :
 
 ```sql
 x   UInt8
@@ -34,7 +33,7 @@ z   IPv4
 ```
 
 <Note>
-  Si `schema_inference_hints` n’est pas correctement formaté, ou s’il contient une faute de frappe, un type de données erroné, etc., l’intégralité de schema&#95;inference&#95;hints sera ignorée.
+  Si `schema_inference_hints` n’est pas correctement formaté, ou s’il contient une faute de frappe, un type de données erroné, etc., l’intégralité de `schema&#95;inference&#95;hints` sera ignorée.
 </Note>
 
 ## schema_inference_make_columns_nullable {#schema_inference_make_columns_nullable}

@@ -31,12 +31,16 @@ Antes de executar as consultas deste guia, você precisa de:
 * Uma conta no [Foursquare Places Portal](https://places.foursquare.com/)
 * Um token de acesso criado na aba **Access Data** do conjunto de dados **OS Places**
 
-## Conecte-se ao catálogo da Foursquare {#connect-to-the-foursquare-catalog}
+<div id="connect-to-the-foursquare-catalog">
+  ## Conecte-se ao catálogo da Foursquare {#connect-to-the-foursquare-catalog}
+</div>
 
 Mantenha seu token de acesso em sigilo. Inicie o cliente ClickHouse e substitua
 `<YOUR_ACCESS_TOKEN>` pelo seu token na consulta a seguir:
 
 ```sql title="Query"
+SET allow_database_iceberg = 1;
+
 CREATE DATABASE places
 ENGINE = DataLakeCatalog('https://catalog.h3-hub.foursquare.com/iceberg')
 SETTINGS
@@ -46,14 +50,8 @@ SETTINGS
     vended_credentials = 1;
 ```
 
-<Note>
-  Nas versões 25.8 a 26.11, ou quando a configuração [`compatibility`](/pt-BR/reference/settings/session-settings/compatibility#compatibility)
-  estiver definida para uma versão anterior à 26.12, habilite os catálogos Iceberg com
-  `SET allow_database_iceberg = 1;` antes de criar o banco de dados.
-</Note>
-
 O banco de dados do catálogo é somente leitura. A tabela `places_os` reflete o lançamento atual
-publicado pela Foursquare, em vez de um lançamento do Parquet date-pinned; portanto, suas linhas e seu esquema podem
+publicado pela Foursquare, em vez de uma versão do Parquet vinculada a uma data; portanto, suas linhas e seu esquema podem
 mudar ao longo do tempo. Assim, consultas sem uma cláusula `ORDER BY` podem retornar linhas de
 amostra diferentes das respostas mostradas neste guia.
 

@@ -1,5 +1,5 @@
 {
-  "group": "إعدادات الجلسة",
+  "group": "Session Settings",
   "root": "ar/reference/settings/session-settings",
   "directory": "none",
   "pages": [
@@ -61,6 +61,7 @@
     "ar/reference/settings/session-settings/distributed-index-analysis",
     "ar/reference/settings/session-settings/distributed-plan",
     "ar/reference/settings/session-settings/distributed-replica",
+    "ar/reference/settings/session-settings/dynamic-disk",
     "ar/reference/settings/session-settings/empty-result",
     "ar/reference/settings/session-settings/enable",
     "ar/reference/settings/session-settings/enable-blob-storage-log",
@@ -82,7 +83,6 @@
     "ar/reference/settings/session-settings/formatdatetime-f",
     "ar/reference/settings/session-settings/function",
     "ar/reference/settings/session-settings/function-json",
-    "ar/reference/settings/session-settings/gpu-aggregation",
     "ar/reference/settings/session-settings/grace-hash",
     "ar/reference/settings/session-settings/group-by",
     "ar/reference/settings/session-settings/hdfs",

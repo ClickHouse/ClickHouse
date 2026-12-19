@@ -30,17 +30,7 @@ BYOC デプロイメントでは、**Network Load Balancers (NLBs)** を使用�
 * 通常、顧客管理 VPC を使用する場合はデフォルトで有効になります。
 * 通常、ClickHouse 管理の専用 VPC を使用する場合はデフォルトで無効になります。
 
-パブリックロードバランサーとプライベートロードバランサーは、どちらも ClickHouse Cloud コンソールからご自身で有効化・無効化できます。
-
-<div className="ch-image-md">
-  <Frame>
-    ![ClickHouse Cloud コンソールの BYOC ロードバランサーのトグル](/images/cloud/reference/byoc-private-load-balancer.webp)
-  </Frame>
-</div>
-
-<Note>
-  パブリックロードバランサーを無効化すると、そのインフラストラクチャ上のすべてのサービスでインターネット向けエンドポイントが削除されます。無効化する前に、クライアントがプライベートロードバランサーまたはプライベートエンドポイント (AWS PrivateLink、GCP Private Service Connect、Azure プライベートリンク) 経由で接続していることを確認してください。
-</Note>
+BYOC インフラストラクチャのプライベートロードバランサーは、ClickHouse Cloud console で直接有効にできます。その他のエンドポイント調整 (たとえば、パブリックロードバランサーの削除) については、**ClickHouse Cloud Support** と連携してください。
 
 ### AWS のプライベートロードバランサーのセキュリティグループ {#private-load-balancer-security-group}
 

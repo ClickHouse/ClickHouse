@@ -1273,26 +1273,6 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 1
 ```
 
-**정수(integer)를 사용하여 JSON 배열과 JSON 객체 모두에 액세스하기**
-
-```sql title=Query
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
-```
-
-```response title=Response
-0
-1
-1
-1
-1
-0
-```
-
 ## JSONKey {#JSONKey}
 
 도입 버전: v20.1.0
@@ -1846,6 +1826,26 @@ SELECT isValidJSON('not JSON') = 0;
 1
 ```
 
+**정수를 사용해 JSON 배열과 JSON 객체 모두에 접근하기**
+
+```sql title=Query
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
+```
+
+```response title=Response
+0
+1
+1
+1
+1
+0
+```
+
 ## prettyPrintJSON {#prettyPrintJSON}
 
 도입 버전: v26.4.0
@@ -1872,26 +1872,21 @@ prettyPrintJSON(json [, indent])
 **단순한 객체**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1,"b":"hello"}') FORMAT TSVRaw;
+SELECT prettyPrintJSON('{"a":1,"b":"hello"}');
 ```
 
 ```response title=Response
-{
-    "a": 1,
-    "b": "hello"
-}
+{\n    "a": 1,\n    "b": "hello"\n}
 ```
 
 **사용자 정의 들여쓰기**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1}', 8) FORMAT TSVRaw;
+SELECT prettyPrintJSON('{"a":1}', 8);
 ```
 
 ```response title=Response
-{
-        "a": 1
-}
+{\n        "a": 1\n}
 ```
 
 ## simpleJSONExtractBool {#simpleJSONExtractBool}

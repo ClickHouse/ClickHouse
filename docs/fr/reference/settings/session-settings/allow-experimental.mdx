@@ -26,37 +26,6 @@ Obsolète depuis la v26.9 : l&#39;analyseur ne peut plus être désactivé.
 
 L&#39;analyseur est l&#39;infrastructure d&#39;analyse et de planification des requêtes utilisée par défaut depuis la v24.3. Dans la v26.9, ce paramètre a été figé sur sa seule valeur prise en charge, `1`, et le paramètre `compatibility` ne le rétablit plus. Dans la v26.10, l&#39;analyse de requête vers laquelle il permettait de basculer a été supprimée. Pour des raisons de rétrocompatibilité, la valeur `0` est acceptée et remplacée par `1` : les requêtes, paramètres de session, settings profile et configurations client qui définissent encore `enable_analyzer = 0` continuent donc de fonctionner, avec l&#39;analyseur. Pour comparer le comportement ou les performances d&#39;une requête avec l&#39;ancienne analyse de requête, utilisez une version de ClickHouse antérieure à la v26.9.
 
-## allow_experimental_codecs_in_received_data {#allow_experimental_codecs_in_received_data}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nouveau paramètre permettant de refuser les codecs de compression expérimentaux et bêta dans les données compressées reçues d’un client ou d’un autre serveur. La valeur par défaut est conservée quelle que soit la valeur de `compatibility`."}]}]} />
-
-Accepte les blocs compressés avec les codecs de compression expérimentaux et bêta (ceux activés par un paramètre `enable_<codec>_codec`, ainsi que les variantes `byte_mask` et `bit_mask` de `T64`) dans les données compressées reçues d’un client ou d’un autre serveur : paquets `Data` du protocole natif, corps de requête HTTP avec `decompress=1` et résultats des requêtes envoyées à d’autres serveurs. Les décodeurs de ces codecs ne sont pas conçus pour traiter des données provenant de sources non fiables. Lorsque le paramètre est désactivé, tout bloc compressé avec un tel codec, y compris imbriqué dans `Multiple`, est rejeté avec une exception. ClickHouse n’envoie lui-même sur le réseau que les codecs `NONE`, `LZ4`, `LZ4HC` et `ZSTD` (voir `network_compression_method`). Les parts, la réplication, les sauvegardes et la clause `CODEC` des définitions de table ne sont pas concernés.
-
-## allow_experimental_gpu_aggregation {#allow_experimental_gpu_aggregation}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre expérimental permettant de calculer les agrégations prises en charge sur un GPU."}]}]} />
-
-Calcule un `GROUP BY` sur une table `MergeTree` à l’aide d’un GPU CUDA : les blocs compressés des colonnes sont envoyés au périphérique,
-qui les décompresse, évalue le `PREWHERE`, calcule les expressions agrégées et regroupe les lignes ; seuls les
-groupes sont renvoyés. `EXPLAIN` affiche `ReadFromGPUCompressedColumns` et `GPUAggregating` lorsque le périphérique est utilisé.
-
-Le périphérique prend en charge `sum`, `min`, `max`, `count` et `avg` (ces deux derniers uniquement avec `GROUP BY`) sur des colonnes numériques, ou sur des expressions
-construites à partir de celles-ci, regroupées par des colonnes integer ou `String`, sur des parties au format wide. Tout le reste — autres fonctions d’agrégation,
-colonnes `Nullable`, `Decimal` et `LowCardinality`, sommes de `Float32`, `min` et `max` de nombres à virgule flottante, `ROLLUP`, `CUBE`,
-`GROUPING SETS`, `FINAL`, échantillonnage, mutations pas encore matérialisées, requêtes distribuées — est agrégé sur le CPU : le
-paramètre modifie donc l’endroit où une requête est calculée, et non le résultat qu’elle renvoie. Une somme de nombres à virgule flottante additionne les valeurs dans un ordre différent de
-celui du CPU, si bien que ses derniers bits peuvent différer.
-
-Nécessite une build compilée avec `-DENABLE_GPU=1`. Une requête prise en charge par le périphérique échoue sur une machine dépourvue de périphérique utilisable.
-
 ## allow_experimental_hash_functions {#allow_experimental_hash_functions}
 
 <ExperimentalBadge />

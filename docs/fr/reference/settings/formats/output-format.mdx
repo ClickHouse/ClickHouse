@@ -669,14 +669,6 @@ Définit la manière dont un UUID est représenté en sortie au format MsgPack.
 
 Écrire les données des colonnes [JSON](/fr/reference/data-types/newjson) et [Dynamic](/fr/reference/data-types/dynamic) dans un format aplati (tous les types/chemins comme sous-colonnes distinctes).
 
-## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Écrit un bloc contenant les noms et les types des colonnes pour un ensemble de résultats sans lignes au format de sortie `Native`"}]}]} />
-
-Lorsqu&#39;un ensemble de résultats ne contient aucune ligne, écrit au format de sortie `Native` un bloc contenant les noms et les types de ses colonnes, sans aucune ligne, afin que le lecteur connaisse malgré tout la structure de l&#39;ensemble de résultats, comme avec le protocole natif. Si ce paramètre est désactivé, la sortie d&#39;un tel ensemble de résultats est vide.
-
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -942,7 +934,7 @@ Insère des sommes de contrôle CRC32 dans les en-têtes de page Parquet.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "auto"},{"label": "Le paramètre a été modifié pour autoriser également la valeur auto, en désactivant les séquences d’échappement ANSI si la sortie n’est pas un tty"}]}]} />
 
-Utilise les séquences d’échappement ANSI dans les formats Pretty et dans la sortie `unicode` du format `Chart`. 0 - désactivé, 1 - activé, &#39;auto&#39; - activé si la sortie se fait dans un terminal. Les cartes de chaleur du format `Chart` nécessitent un terminal prenant en charge les couleurs 24 bits.
+Utilise les séquences d’échappement ANSI dans les format Pretty. 0 - désactivé, 1 - activé, &#39;auto&#39; - activé si la sortie se fait dans un terminal.
 
 ## output_format_pretty_display_control_characters {#output_format_pretty_display_control_characters}
 
@@ -950,18 +942,9 @@ Utilise les séquences d’échappement ANSI dans les formats Pretty et dans la 
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Nouveau paramètre permettant d'afficher les caractères de contrôle non imprimables sous forme de « Control Pictures » Unicode dans les formats de sortie `Vertical` et `Pretty*`."}]}]} />
 
-Lorsque ce paramètre est activé, les formats de sortie `Vertical` et `Pretty*` affichent les caractères de contrôle présents dans les valeurs et dans les noms de colonnes sous forme de symboles visibles. Sinon, le terminal absorberait ou interpréterait ces octets bruts.
+Lorsque ce paramètre est activé, les caractères de contrôle non imprimables (NUL, SOH, CR, DEL, etc.) présents dans les valeurs et les noms de colonnes des formats de sortie `Vertical` et `Pretty*` sont affichés sous forme de « Control Pictures » Unicode (par exemple ␀, ␁, ␍, ␡), au lieu d&#39;être écrits sous forme d&#39;octets bruts, généralement absorbés par le terminal.
 
-* Les caractères de contrôle C0 (tels que NUL, SOH, CR et `ESC`) et DEL sont affichés sous forme de « Control Pictures » Unicode, par exemple ␀, ␁, ␍, ␛ et ␡.
-* Les caractères de contrôle C1 (U+0080 à U+009F) et les octets qui ne sont pas de l&#39;UTF-8 valide sont affichés sous la forme U+FFFD (�).
-
-Il existe trois exceptions :
-
-* `TAB` est écrit tel quel. Il fait avancer le curseur jusqu&#39;au taquet de tabulation suivant.
-* Un saut de ligne dans une valeur est écrit tel quel, afin qu&#39;une valeur multiligne reste facile à lire et à copier-coller. Un saut de ligne dans un nom de colonne est remplacé, car un nom est affiché sur une seule ligne.
-* Une séquence SGR complète (`ESC [`, puis des chiffres, `;` ou `:`, puis `m`) est écrite telle quelle. Elle ne fait que définir les couleurs et le style du texte, ce dont se servent les visualisations. Tout autre `ESC` est remplacé, et les octets qui le suivent sont écrits sous forme de texte. Ainsi, les données ne peuvent ni déplacer le curseur, ni effacer l&#39;écran, ni faire passer le terminal dans un autre mode.
-
-Depuis la version 26.12, `ESC` (sauf dans une séquence SGR), les caractères de contrôle C1 et les octets qui ne sont pas de l&#39;UTF-8 valide sont également remplacés. Auparavant, ils étaient écrits tels quels.
+`TAB`, le saut de ligne et `ESC` font exception : ils sont toujours écrits tels quels, car le terminal les interprète au lieu de les absorber. Une tabulation fait avancer le curseur jusqu&#39;au taquet de tabulation suivant, une valeur multiligne reste répartie sur plusieurs lignes afin de demeurer facile à lire et à copier-coller, et les séquences d&#39;échappement ANSI contenues dans les données sont toujours interprétées, ce qui est indispensable pour les visualisations. Les noms de colonnes constituent l&#39;exception à cette exception : comme ils sont affichés sur une seule ligne, un saut de ligne dans un nom est remplacé comme n&#39;importe quel autre caractère de contrôle.
 
 ## output_format_pretty_display_footer_column_names {#output_format_pretty_display_footer_column_names}
 
@@ -1052,7 +1035,7 @@ Si les données affichées dans les formats Pretty arrivent en plusieurs chunks,
 
 <SettingsInfoBlock type="String" default_value="UTF-8" />
 
-Jeu de caractères utilisé pour l’affichage des bordures de la grille. Jeux de caractères disponibles : ASCII, UTF-8 (par défaut). Il s’agit également du jeu de caractères de la sortie `unicode` du format [`Chart`](/fr/reference/formats/Chart) : avec `ASCII`, les graphiques sont dessinés uniquement à l’aide de caractères ASCII.
+Jeu de caractères utilisé pour l’affichage des bordures de la grille. Jeux de caractères disponibles : ASCII, UTF-8 (par défaut).
 
 En mode interactif, `clickhouse-client` bascule automatiquement vers `ASCII` lorsque le terminal ne prend pas en charge UTF-8 (selon les variables d’environnement `LC_ALL`, `LC_CTYPE` et `LANG`), sauf si ce paramètre est explicitement défini.
 
@@ -1319,14 +1302,6 @@ Préréglage du compresseur utilisé pour écrire les fichiers `Vortex`. Valeurs
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "Nouveau paramètre permettant de sélectionner le préréglage du compresseur `Vortex` colonne par colonne."}]}]} />
 
 Surcharge le préréglage de compression `Vortex` pour certaines colonnes de sortie de premier niveau. Les clés correspondent exactement aux noms des colonnes de sortie, alias compris. Les valeurs possibles sont `default` ou `compact`. Les colonnes absentes de la map utilisent [output&#95;format&#95;vortex&#95;compression](/fr/reference/settings/formats/output-format#output_format_vortex_compression).
-
-## output_format_vortex_parallel_encoding {#output_format_vortex_parallel_encoding}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre permettant de compresser les fichiers `Vortex` sur plusieurs fils d’exécution. Auparavant, le fil d’exécution chargé d’écrire le fichier compressait l’ensemble des données."}]}]} />
-
-Compresse les données d’un fichier `Vortex` sur [max&#95;threads](/fr/reference/settings/session-settings/max-threads#max_threads) fils d’exécution au maximum, y compris celui qui écrit le fichier. Le fichier obtenu est identique, octet pour octet, à celui produit lorsque le paramètre est désactivé, auquel cas toutes les données sont compressées par le fil d’exécution qui écrit le fichier.
 
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 

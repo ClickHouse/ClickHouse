@@ -1,6 +1,6 @@
 ---
-sidebarTitle: 'Schema Advisor'
-title: 'Schema Advisor (Schema Advisor)'
+sidebarTitle: 'مستشار المخطط'
+title: 'مستشار المخطط (Schema Advisor)'
 description: 'يقترح تغييرًا على المخطط بناءً على استعلاماتك، ثم يستعين بالذكاء الاصطناعي لتخطيط تحليل الأثر والنشر بعد موافقتك على كل خطوة.'
 keywords: ['Schema Advisor', 'تغيير المخطط', 'ORDER BY', 'المفتاح الأساسي', 'إسقاط', 'تحليل الأثر', 'ClickHouse Cloud', 'المعاينة الخاصة']
 doc_type: 'guide'
@@ -19,7 +19,6 @@ import { PrivatePreviewBadge } from '/snippets/ar/components/PrivatePreviewBadge
 يساعدك Schema Advisor في إنجاز ذلك. إذ تُستخلص التوصيات من سجلات الاستعلامات لديك في [المراقبة](/ar/products/cloud/features/monitoring/recommendations#schema-recommendations)، وتستند إلى اختبارات حتمية، لا إلى الذكاء الاصطناعي.
 وإذا أردت تطبيق هذه التوصيات، يقترح Schema Advisor الخطة اللازمة لتحقيق ذلك.
 ويتولى سير عمل متين تنفيذ أوامر SQL، على أن توافق أنت على كل خطوة قبل أن يواصل سير العمل.
-وتتوفر الخطوات نفسها أيضًا عبر API السحابة. راجع [استخدام Schema Advisor عبر واجهة برمجة التطبيقات](/ar/products/cloud/features/ai-ml/schema-advisor-api).
 
 <Warning>
   Schema Advisor ميزة في مرحلة المعاينة، وقد تتغير، ولا تشملها اتفاقية مستوى الخدمة القياسية لـ ClickHouse Cloud.
@@ -89,7 +88,7 @@ flowchart LR
 يمكنك اختيار مكان تشغيل التحليل:
 
 * **في الخدمة الحالية.** يستخدم التحليل الخدمة التي تعمل فيها حاليًا.
-* **في خدمة معزولة.** ينشئ Schema Advisor خدمة مؤقتة منفصلة مُستعادة من أحدث نسخة احتياطية لديك. ولاستخدام هذا الخيار، يجب أن تكون قد أعددت النسخ الاحتياطية، وأن تمتلك صلاحية إنشاء الخدمات في المؤسسة وصلاحية إدارة النسخ الاحتياطية للخدمة.
+* **في خدمة معزولة.** ينشئ Schema Advisor خدمة مؤقتة منفصلة مُستعادة من أحدث نسخة احتياطية لديك. ولاستخدام هذا الخيار، يجب أن تكون قد أعددت النسخ الاحتياطية.
   تُشغَّل استعلامات اختبار الأداء المقارن على تلك النسخة من البيانات. ويختلف ذلك عن [المستودع](/ar/products/cloud/features/infrastructure/warehouses)، حيث تتشارك الخدمات التخزين نفسه.
 
 ## نشر تغيير {#deploy-a-change}
@@ -112,6 +111,7 @@ flowchart LR
 ## النماذج ومعالجة البيانات {#models-and-data-handling}
 
 افتراضيًا، تمر استدعاءات النماذج الصادرة من Schema Advisor عبر ClickHouse Inference Gateway على Amazon Bedrock.
+
 لا ندرّب النماذج على بياناتك. والمعلومات الوحيدة التي تُرسَل إلى النموذج هي البيانات الوصفية لمخطط الجدول لديك، إضافةً إلى التوصية.
 
 ## القيود {#limitations}
@@ -124,7 +124,6 @@ flowchart LR
 
 ## صفحات ذات صلة {#related-pages}
 
-* [استخدام Schema Advisor عبر واجهة برمجة التطبيقات](/ar/products/cloud/features/ai-ml/schema-advisor-api)
 * [المراقبة في وحدة تحكم ClickHouse Cloud](/ar/products/cloud/features/monitoring/cloud-console)
 * [رؤى الاستعلامات](/ar/products/cloud/features/sql-console-features/query-insights)
 * [المستودعات](/ar/products/cloud/features/infrastructure/warehouses)

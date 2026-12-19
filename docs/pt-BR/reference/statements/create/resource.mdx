@@ -33,7 +33,7 @@ CREATE [OR REPLACE] RESOURCE [IF NOT EXISTS] name [ON CLUSTER cluster] (access_m
 Os modos de acesso de um recurso devem ser todos do mesmo tipo: disco, threads de CPU, `QUERY` ou `MEMORY RESERVATION`. Cada um dos modos `MASTER THREAD`, `WORKER THREAD`, `QUERY` e `MEMORY RESERVATION` pode pertencer a, no máximo, um recurso. `CREATE OR REPLACE RESOURCE` não altera o tipo de um recurso: para isso, remova-o com DROP e crie-o novamente.
 
 <Note>
-  `MEMORY RESERVATION` está em Beta: sua interface SQL e seu comportamento podem mudar em versões futuras.
+  `MEMORY RESERVATION` é experimental: sua interface SQL e seu comportamento podem mudar em versões futuras.
 </Note>
 
 ## Armazenamento {#storage}

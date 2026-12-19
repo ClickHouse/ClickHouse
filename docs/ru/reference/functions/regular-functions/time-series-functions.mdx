@@ -58,9 +58,7 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 
 Добавленный в: v24.2.0
 
-Обнаруживает выбросы в данных временных рядов с помощью [границ Тьюки](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
-
-Значения `NaN` не учитываются при вычислении квартилей, а их оценка равна `NaN`. Ряд должен содержать не менее четырёх элементов. Если в нём меньше четырёх значений, отличных от `NaN`, все оценки равны `NaN`.
+Обнаруживает выбросы во временном ряду с помощью [границ Тьюки](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
 
 **Синтаксис**
 
@@ -153,13 +151,11 @@ SELECT seriesPeriodDetectFFT(arrayMap(x -> abs((x % 6) - 3), range(1000))) AS pr
 
 ## timeSeriesCopyTag {#timeSeriesCopyTag}
 
-Добавлено в: v26.1.0
+Добавленный в: v26.1.0
 
-Копирует указанную метку из одного набора меток (`src_tags`) в другой (`dest_tags`).
-Функция заменяет предыдущее значение скопированной метки в `dest_tags`.
-Если скопированная метка отсутствует в `src_tags`, функция также удаляет её из `dest_tags`.
-Метки также можно передавать в виде групп меток (см. [timeSeriesTagsToGroup](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); в этом случае функция тоже возвращает группу.
-`dest_tags` и `src_tags` должны передаваться одинаково: либо оба как метки, либо оба как группы.
+Копирует указанный тег из одной группы тегов (`src_group`) в другую (`dest_group`).
+Функция заменяет все предыдущие значения скопированного тега в `dest_group`.
+Если скопированный тег отсутствует в `src_group`, функция также удаляет его из `dest_group`.
 Функция повторяет логику копирования модификаторов Prometheus
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers).
 
@@ -170,36 +166,22 @@ SELECT seriesPeriodDetectFFT(arrayMap(x -> abs((x % 6) - 3), range(1000))) AS pr
 **Синтаксис**
 
 ```sql
-timeSeriesCopyTag(dest_tags, src_tags, tag_to_copy)
+timeSeriesCopyTag(dest_group, src_group, tag_to_copy)
 ```
 
 **Аргументы**
 
-* `dest_tags` — Целевой набор меток: Map, сопоставляющий имена меток их значениям, или массив пар (tag&#95;name, tag&#95;value). Также принимается группа меток. [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`UInt64`](/ru/reference/data-types/int-uint)
-* `src_tags` — Исходный набор меток; передаётся так же, как `dest_tags`. [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`UInt64`](/ru/reference/data-types/int-uint)
-* `tag_to_copy` — Имя метки, которую нужно скопировать. [`String`](/ru/reference/data-types/string)
+* `dest_group` — Целевая группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
+* `src_group` — Исходная группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
+* `tag_to_copy` — Имя тега, который нужно скопировать. [`String`](/ru/reference/data-types/string)
 
 **Возвращаемое значение**
 
-Метки из `dest_tags`, а также метка, скопированная из `src_tags`. Если были переданы группы, возвращается группа. [`Map(String, String)`](/ru/reference/data-types/map) или [`UInt64`](/ru/reference/data-types/int-uint)
+Возвращает группу тегов, содержащую теги из `dest_group`, а также скопированные теги из `src_group`. [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Примеры**
 
 **Пример**
-
-```sql title=Query
-SELECT timeSeriesCopyTag(map('__name__', 'http_requests_count', 'env', 'dev'),
-                         map('__name__', 'http_codes', 'code', '404'),
-                         '__name__') AS tags
-```
-
-```response title=Response
-┌─tags──────────────────────────────────┐
-│ {'__name__':'http_codes','env':'dev'} │
-└───────────────────────────────────────┘
-```
-
-**Метки, переданные в виде группы**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -216,13 +198,11 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 ## timeSeriesCopyTags {#timeSeriesCopyTags}
 
-Добавлено в: v26.1.0
+Добавленный в: v26.1.0
 
-Копирует указанные метки из одного набора меток (`src_tags`) в другой (`dest_tags`).
-Функция заменяет все предыдущие значения скопированных меток в `dest_tags`.
-Если какие-либо из копируемых меток отсутствуют в `src_tags`, функция также удалит их из `dest_tags`.
-Метки можно передавать и в виде групп меток (см. [timeSeriesTagsToGroup](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) — в этом случае функция тоже возвращает группу.
-`dest_tags` и `src_tags` должны передаваться одинаково: либо оба как метки, либо оба как группы.
+Копирует указанные теги из одной группы тегов (`src_group`) в другую (`dest_group`).
+Функция заменяет все предыдущие значения скопированных тегов в `dest_group`.
+Если какие-либо из копируемых тегов отсутствуют в `src_group`, функция также удалит их из `dest_group`.
 Функция повторяет логику копирования модификаторов group left/group right в Prometheus:
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers).
 
@@ -233,36 +213,22 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 **Синтаксис**
 
 ```sql
-timeSeriesCopyTags(dest_tags, src_tags, tags_to_copy)
+timeSeriesCopyTags(dest_group, src_group, tags_to_copy)
 ```
 
 **Аргументы**
 
-* `dest_tags` — Целевой набор меток: Map, сопоставляющий имена меток их значениям, или массив пар (tag&#95;name, tag&#95;value). Также можно передать группу меток. [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`UInt64`](/ru/reference/data-types/int-uint)
-* `src_tags` — Исходный набор меток; передаётся так же, как `dest_tags`. [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`UInt64`](/ru/reference/data-types/int-uint)
-* `tags_to_copy` — Имена меток для копирования. [`Array(String)`](/ru/reference/data-types/array)
+* `dest_group` — Целевая группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
+* `src_group` — Исходная группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
+* `tags_to_copy` — Имена тегов для копирования. [`Array(String)`](/ru/reference/data-types/array)
 
 **Возвращаемое значение**
 
-Метки из `dest_tags`, а также метки, скопированные из `src_tags`. Если были переданы группы, возвращается группа. [`Map(String, String)`](/ru/reference/data-types/map) или [`UInt64`](/ru/reference/data-types/int-uint)
+Возвращает группу тегов, которая содержит теги из `dest_group`, а также скопированные теги из `src_group`. [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Примеры**
 
 **Пример**
-
-```sql title=Query
-SELECT timeSeriesCopyTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'),
-                          map('__name__', 'http_codes', 'code', '404'),
-                          ['__name__', 'code', 'env']) AS tags
-```
-
-```response title=Response
-┌─tags─────────────────────────────────────────────────┐
-│ {'__name__':'http_codes','code':'404','region':'eu'} │
-└──────────────────────────────────────────────────────┘
-```
-
-**Метки, передаваемые в виде группы**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -277,52 +243,11 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
-## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
-
-Добавлено в: v26.12.0
-
-Сохраняет последнюю выборку в каждом интервале `(k * interval, (k + 1) * interval]`, отсчитываемом от эпохи Unix, и удаляет остальные выборки.
-
-Выборки представляют собой кортежи, отсортированные по временной метке, у которых первым элементом является временная метка. Для кортежей столбца `histograms`
-таблицы `TimeSeries` признак сброса счётчика определяется заново у тех выборок, предыдущая выборка которых была удалена.
-
-Эта функция используется правилами `TTL`, которые генерируются для настройки `samples_downsampling_periods` таблицы `TimeSeries`.
-
-**Синтаксис**
-
-```sql
-timeSeriesDownsampleSortedArray(sorted_samples, interval)
-```
-
-**Аргументы**
-
-* `sorted_samples` — выборки, отсортированные по временной метке: кортежи, первым элементом которых является временная метка. [`Array(Tuple(DateTime64, ...))`](/ru/reference/data-types/array), [`Array(Tuple(DateTime, ...))`](/ru/reference/data-types/array) или [`Array(Tuple(UInt32, ...))`](/ru/reference/data-types/array)
-* `interval` — длина интервалов в секундах, положительная константа. [`(U)Int8/16/32/64`](/ru/reference/data-types/int-uint)
-
-**Возвращаемое значение**
-
-Последняя выборка каждого интервала; тип совпадает с типом `sorted_samples`. [`Array(Tuple(T1, ...))`](/ru/reference/data-types/array)
-
-**Примеры**
-
-**Пример использования**
-
-```sql title=Query
-SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
-```
-
-```response title=Response
-┌─result────────────────┐
-│ [(1502,67),(1512,69)] │
-└───────────────────────┘
-```
-
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
-Добавлено в: v26.1.0
+Добавленный в: v26.1.0
 
-Извлекает значение указанной метки из набора меток. Если метка не найдена, возвращает NULL.
-Метки также можно передать в виде группы меток (см. [timeSeriesTagsToGroup](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)).
+Извлекает значение указанного тега из группы. Если тег не найден, возвращает NULL.
 См. также функцию [timeSeriesGroupToTags()](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToTags).
 
 <Note>
@@ -332,35 +257,21 @@ SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (
 **Синтаксис**
 
 ```sql
-timeSeriesExtractTag(tags, tag_to_extract)
+timeSeriesExtractTag(group)
 ```
 
 **Аргументы**
 
-* `tags` — Набор меток: Map, сопоставляющий имена меток их значениям, или массив пар (tag&#95;name, tag&#95;value). Также допускается группа меток. [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`UInt64`](/ru/reference/data-types/int-uint)
-* `tag_to_extract` — Имя метки, которую нужно извлечь. [`String`](/ru/reference/data-types/string)
+* `group` — Группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
+* `tag_to_extract` — Имя тега, который нужно извлечь из группы. [`String`](/ru/reference/data-types/string)
 
 **Возвращаемое значение**
 
-Возвращает значение указанной метки. [`Nullable(String)`](/ru/reference/data-types/nullable)
+Возвращает значение указанного тега. [`Nullable(String)`](/ru/reference/data-types/nullable)
 
 **Примеры**
 
 **Пример**
-
-```sql title=Query
-SELECT map('__name__', 'http_requests_count', 'env', 'dev') AS tags,
-       timeSeriesExtractTag(tags, 'env') AS env,
-       timeSeriesExtractTag(tags, 'instance') AS instance
-```
-
-```response title=Response
-┌─tags───────────────────────────────────────────┬─env─┬─instance─┐
-│ {'__name__':'http_requests_count','env':'dev'} │ dev │ ᴺᵁᴸᴸ     │
-└────────────────────────────────────────────────┴─────┴──────────┘
-```
-
-**Метки, переданные в виде группы**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -421,14 +332,12 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 ## timeSeriesGroupToSamplingKey {#timeSeriesGroupToSamplingKey}
 
-Добавлено в: v26.4.0
+Добавленный в: v26.4.0
 
-Возвращает стабильный ключ выборки типа `UInt64`, вычисляемый на основе меток указанной группы.
+Возвращает стабильный ключ выборки `UInt64`, вычисляемый на основе тегов указанной группы.
 
-Значение детерминировано: для одинаковых входных меток всегда возвращается один и тот же ключ.
-Он предназначен для использования в качестве ключа сортировки в операторах сэмплирования, таких как `limitk` и `limit_ratio`.
-
-Функция [timeSeriesTagsToSamplingKey](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) возвращает тот же ключ выборки для самих меток.
+Значение детерминировано: одинаковые входные теги всегда дают один и тот же ключ.
+Предназначен для использования в качестве ключа сортировки для операторов сэмплирования, таких как `limitk` и `limit_ratio`.
 
 <Note>
   Эта функция недетерминирована: она может возвращать разные результаты для одних и тех же аргументов.
@@ -442,11 +351,11 @@ timeSeriesGroupToSamplingKey(group)
 
 **Аргументы**
 
-* `group` — группа меток, см. [timeSeriesTagsToGroup](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup). [`UInt64`](/ru/reference/data-types/int-uint)
+* `group` — Группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Возвращаемое значение**
 
-Детерминированный хеш типа `UInt64`, вычисленный на основе меток группы. [`UInt64`](/ru/reference/data-types/int-uint)
+Стабильный хеш `UInt64`, полученный из тегов, связанных с группой. [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Примеры**
 
@@ -600,12 +509,11 @@ SELECT 8374283493092 AS id,
 
 ## timeSeriesJoinTags {#timeSeriesJoinTags}
 
-Добавлено в: v26.1.0
+Добавленный в: v26.1.0
 
-Объединяет значения указанных меток из набора меток.
-Функция вставляет разделитель между объединяемыми значениями и возвращает метки,
-в которых метке `dest_tag` присваивается объединённое значение.
-Метки также можно передать в виде группы меток (см. [timeSeriesTagsToGroup](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); в этом случае функция также возвращает группу.
+Объединяет значения указанных тегов, извлечённых из группы тегов.
+Функция вставляет разделитель между объединяемыми значениями и возвращает новую группу тегов,
+в которой тегу `dest_tag` присваивается объединённое значение.
 Эта функция повторяет логику функции Prometheus
 [label&#95;join()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_join).
 
@@ -616,35 +524,23 @@ SELECT 8374283493092 AS id,
 **Синтаксис**
 
 ```sql
-timeSeriesJoinTags(tags, dest_tag, separator, src_tags)
+timeSeriesJoinTags(group, dest_tag, separator, src_tags)
 ```
 
 **Аргументы**
 
-* `tags` — Набор меток: Map, сопоставляющий имена меток их значениям, или массив пар (tag&#95;name, tag&#95;value). Также принимается группа меток. [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`UInt64`](/ru/reference/data-types/int-uint)
-* `dest_tag` — Имя метки, которой будет присвоен объединённый результат. [`String`](/ru/reference/data-types/string)
+* `group` — Группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
+* `dest_tag` — Имя тега с объединённым значением, который будет добавлен в `group`. [`String`](/ru/reference/data-types/string)
 * `separator` — Разделитель, вставляемый между объединяемыми значениями. [`String`](/ru/reference/data-types/string)
-* `src_tags` — Имена исходных меток, значения которых будут объединены. [`Array(String)`](/ru/reference/data-types/array)
+* `src_tags` — Имена исходных тегов, значения которых будут объединены. [`Array(String)`](/ru/reference/data-types/array)
 
 **Возвращаемое значение**
 
-Метки, в которых метка `dest_tag` содержит объединённый результат. Если была передана группа, возвращается группа. [`Map(String, String)`](/ru/reference/data-types/map) или [`UInt64`](/ru/reference/data-types/int-uint)
+Возвращает новую группу тегов, в которой тег `dest_tag` содержит объединённый результат. [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Примеры**
 
 **Пример**
-
-```sql title=Query
-SELECT timeSeriesJoinTags(map('__name__', 'up', 'src1', 'a', 'src2', 'b'), 'foo', ',', ['src1', 'src2']) AS tags
-```
-
-```response title=Response
-┌─tags────────────────────────────────────────────────┐
-│ {'__name__':'up','foo':'a,b','src1':'a','src2':'b'} │
-└─────────────────────────────────────────────────────┘
-```
-
-**Метки, переданные в виде группы**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1', 'a'), ('src2', 'b'), ('src3', 'c')]) AS group,
@@ -774,8 +670,7 @@ SELECT timeSeriesRange('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:01:0
 
 Добавленный в: v26.1.0
 
-Удаляет из набора меток все метки, кроме указанных.
-Метки также можно передать в виде группы меток (см. [timeSeriesTagsToGroup](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); в этом случае функция тоже возвращает группу.
+Удаляет из группы тегов все теги, кроме указанных.
 См. также функцию [timeSeriesRemoveTag()](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveTags()](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags).
 
@@ -786,33 +681,21 @@ SELECT timeSeriesRange('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:01:0
 **Синтаксис**
 
 ```sql
-timeSeriesRemoveAllTagsExcept(tags, tags_to_keep)
+timeSeriesRemoveAllTagsExcept(group, tags_to_keep)
 ```
 
 **Аргументы**
 
-* `tags` — Набор меток: ассоциативный массив, сопоставляющий имена меток их значениям, или массив пар (tag&#95;name, tag&#95;value). Также принимается группа меток. [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`UInt64`](/ru/reference/data-types/int-uint)
-* `tags_to_keep` — Имена меток, которые нужно сохранить. [`Array(String)`](/ru/reference/data-types/array)
+* `group` — Группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
+* `tags_to_keep` — Имена тегов, которые нужно сохранить в группе. [`Array(String)`](/ru/reference/data-types/array)
 
 **Возвращаемое значение**
 
-Метки, в которых сохранены только указанные. Если была передана группа, возвращается группа. [`Map(String, String)`](/ru/reference/data-types/map) или [`UInt64`](/ru/reference/data-types/int-uint)
+Новая группа тегов, в которой сохранены только указанные теги. [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Примеры**
 
 **Пример**
-
-```sql title=Query
-SELECT timeSeriesRemoveAllTagsExcept(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env']) AS tags
-```
-
-```response title=Response
-┌─tags──────────┐
-│ {'env':'dev'} │
-└───────────────┘
-```
-
-**Метки, переданные в виде группы**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -830,9 +713,8 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Добавленный в: v26.1.0
 
-Удаляет указанную метку из набора меток.
-Если такой метки нет, метки возвращаются без изменений.
-Метки также можно передать в виде группы меток (см. [timeSeriesTagsToGroup](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); в этом случае функция тоже возвращает группу.
+Удаляет указанный тег из группы тегов.
+Если такого тега в группе нет, группа возвращается без изменений.
 См. также функцию [timeSeriesRemoveTags()](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags),
 [timeSeriesRemoveAllTagsExcept()](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept).
 
@@ -843,33 +725,21 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 **Синтаксис**
 
 ```sql
-timeSeriesRemoveTag(tags, tag_to_remove)
+timeSeriesRemoveTag(group, tag_to_remove)
 ```
 
 **Аргументы**
 
-* `tags` — Набор меток: ассоциативный массив, сопоставляющий имена меток их значениям, или массив пар (tag&#95;name, tag&#95;value). Также принимается группа меток. [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`UInt64`](/ru/reference/data-types/int-uint)
-* `tag_to_remove` — Имя метки, которую нужно удалить. [`String`](/ru/reference/data-types/string)
+* `group` — Группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
+* `tag_to_remove` — Имя тега, который нужно удалить из группы. [`String`](/ru/reference/data-types/string)
 
 **Возвращаемое значение**
 
-Метки без указанной метки. Если была передана группа, возвращается группа. [`Map(String, String)`](/ru/reference/data-types/map) или [`UInt64`](/ru/reference/data-types/int-uint)
+Новая группа тегов без указанного тега. [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Примеры**
 
 **Пример**
-
-```sql title=Query
-SELECT timeSeriesRemoveTag(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), 'env') AS tags
-```
-
-```response title=Response
-┌─tags─────────────────────────────────────────────┐
-│ {'__name__':'http_requests_count','region':'eu'} │
-└──────────────────────────────────────────────────┘
-```
-
-**Метки, переданные в виде группы**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -891,9 +761,8 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Добавленный в: v26.1.0
 
-Удаляет указанные метки из набора меток.
-Если некоторые из указанных меток отсутствуют в наборе меток, функция игнорирует их.
-Метки также можно передать в виде группы меток (см. [timeSeriesTagsToGroup](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)); в этом случае функция также возвращает группу.
+Удаляет указанные теги из группы тегов.
+Если некоторые из указанных тегов отсутствуют в группе тегов, функция игнорирует их.
 См. также функцию [timeSeriesRemoveTag()](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveAllTagsExcept()](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept).
 
@@ -904,33 +773,21 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 **Синтаксис**
 
 ```sql
-timeSeriesRemoveTags(tags, tags_to_remove)
+timeSeriesRemoveTags(group, tags_to_remove)
 ```
 
 **Аргументы**
 
-* `tags` — Набор меток: ассоциативный массив, сопоставляющий имена меток их значениям, или массив пар (tag&#95;name, tag&#95;value). Также принимается группа меток. [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`UInt64`](/ru/reference/data-types/int-uint)
-* `tags_to_remove` — Имена меток, которые нужно удалить. [`Array(String)`](/ru/reference/data-types/array)
+* `group` — Группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
+* `tags_to_remove` — Имена тегов, которые нужно удалить из группы. [`Array(String)`](/ru/reference/data-types/array)
 
 **Возвращаемое значение**
 
-Метки, из которых удалены указанные метки. Если была передана группа, возвращается группа. [`Map(String, String)`](/ru/reference/data-types/map) или [`UInt64`](/ru/reference/data-types/int-uint)
+Новая группа тегов, из которой удалены указанные теги. [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Примеры**
 
 **Пример**
-
-```sql title=Query
-SELECT timeSeriesRemoveTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env', 'region']) AS tags
-```
-
-```response title=Response
-┌─tags───────────────────────────────┐
-│ {'__name__':'http_requests_count'} │
-└────────────────────────────────────┘
-```
-
-**Метки, переданные в виде группы**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -948,13 +805,12 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 ## timeSeriesReplaceTag {#timeSeriesReplaceTag}
 
-Добавлено в: v26.1.0
+Добавленный в: v26.1.0
 
-Сопоставляет регулярное выражение `regex` со значением метки `src_tag`.
-При совпадении значением метки `dest_tag` в возвращаемых метках будет результат подстановки `replacement`;
-исходные метки из входных данных также сохраняются.
-Метки также можно передать в виде группы тегов (см. [timeSeriesTagsToGroup](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) — в этом случае функция тоже возвращает группу.
-Эта функция воспроизводит логику функции prometheus
+Сопоставляет регулярное выражение `regex` со значением тега `src_tag`.
+Если совпадение найдено, значением тега `dest_tag` в возвращаемой группе будет результат раскрытия `replacement`
+вместе с исходными тегами во входных данных.
+Эта функция повторяет логику функции Prometheus
 [label&#95;replace()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_replace).
 
 <Note>
@@ -964,36 +820,24 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 **Синтаксис**
 
 ```sql
-timeSeriesReplaceTag(tags, dest_tag, replacement, src_tag, regex)
+timeSeriesReplaceTag(group, dest_tag, replacement, src_tag, regex)
 ```
 
 **Аргументы**
 
-* `tags` — набор меток: ассоциативный массив, сопоставляющий имена меток с их значениями, или массив пар (tag&#95;name, tag&#95;value). Также допускается группа тегов. [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`UInt64`](/ru/reference/data-types/int-uint)
-* `dest_tag` — имя целевой метки. [`String`](/ru/reference/data-types/string)
-* `replacement` — шаблон замены; может содержать $1, $2 или $name для ссылки на захватывающие группы в регулярном выражении &#39;regex&#39;. [`String`](/ru/reference/data-types/string)
-* `src_tag` — имя метки, значение которой сопоставляется с регулярным выражением &#39;regex&#39;. [`String`](/ru/reference/data-types/string)
-* `regex` — регулярное выражение. [`String`](/ru/reference/data-types/string)
+* `group` — Группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
+* `dest_tag` — Имя тега назначения, в который записывается результирующая группа. [`String`](/ru/reference/data-types/string)
+* `replacement` — Шаблон замены; может содержать $1, $2 или $name для ссылки на захватывающие группы в регулярном выражении &#39;regex&#39;. [`String`](/ru/reference/data-types/string)
+* `src_tag` — Имя тега, значение которого используется для сопоставления с регулярным выражением &#39;regex&#39;. [`String`](/ru/reference/data-types/string)
+* `regex` — Регулярное выражение. [`String`](/ru/reference/data-types/string)
 
 **Возвращаемое значение**
 
-Метки, к которым, возможно, добавлена метка `dest_tag`. Если была передана группа, возвращается группа. [`Map(String, String)`](/ru/reference/data-types/map) или [`UInt64`](/ru/reference/data-types/int-uint)
+Новая группа тегов, в которую может быть добавлен `dest_tag`. [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Примеры**
 
 **Пример**
-
-```sql title=Query
-SELECT timeSeriesReplaceTag(map('__name__', 'up', 'service', 'a:c'), 'foo', '$1', 'service', '(.*):.*') AS tags
-```
-
-```response title=Response
-┌─tags────────────────────────────────────────┐
-│ {'__name__':'up','foo':'a','service':'a:c'} │
-└─────────────────────────────────────────────┘
-```
-
-**Метки, переданные группой**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('service', 'a:c')]) AS group,
@@ -1201,61 +1045,6 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 └──────────────────────────────────────────────────────────────┘
 ```
 
-## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
-
-Добавлено в: v27.1.0
-
-Возвращает стабильный ключ выборки типа `UInt64`, вычисляемый на основе набора меток.
-Метки задаются в виде массива пар `(tag_name, tag_value)` или ассоциативного массива, за которыми при необходимости могут следовать отдельные аргументы с именами и значениями меток.
-Метки с пустыми значениями игнорируются.
-
-Значение детерминировано: одинаковые входные метки всегда дают один и тот же ключ.
-Функция предназначена для использования в качестве ключа сортировки в операторах сэмплирования, таких как `limitk` и `limit_ratio`.
-
-Функция [timeSeriesGroupToSamplingKey](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) возвращает тот же ключ выборки для группы тегов.
-
-**Синтаксис**
-
-```sql
-timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
-```
-
-**Аргументы**
-
-* `tags` — набор меток: ассоциативный массив, сопоставляющий имена меток с их значениями, или массив пар (tag&#95;name, tag&#95;value). [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`NULL`](/ru/reference/syntax#null)
-* `tag_name_i` — имя метки. [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring)
-* `tag_value_i` — значение метки. [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring) или [`Nullable(String)`](/ru/reference/data-types/nullable)
-
-**Возвращаемое значение**
-
-Стабильный хеш типа `UInt64`, вычисленный на основе меток. [`UInt64`](/ru/reference/data-types/int-uint)
-
-**Примеры**
-
-**Пример**
-
-```sql title=Query
-SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**Метки, передаваемые в виде отдельных аргументов**
-
-```sql title=Query
-SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}
 
 Добавленный в: v26.2.0
@@ -1265,7 +1054,6 @@ SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__
 Если `condition` ложно, функция возвращает `0`.
 Эта функция похожа на [throwIf()](/ru/reference/functions/regular-functions/other-functions#throwIf),
 но использует другой код ошибки и по-другому форматирует сообщение об ошибке.
-Метки также можно передать в виде группы меток (см. [timeSeriesTagsToGroup](/ru/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)).
 
 <Note>
   Эта функция является недетерминированной: она может возвращать разные результаты для одних и тех же аргументов.
@@ -1274,13 +1062,13 @@ SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__
 **Синтаксис**
 
 ```sql
-timeSeriesThrowDuplicateSeriesIf(condition, tags)
+timeSeriesThrowDuplicateSeriesIf(condition, group)
 ```
 
 **Аргументы**
 
 * `condition` — Условие, которое нужно проверить; обычно содержит функцию [count()](/ru/reference/functions/aggregate-functions/count#count) [`UInt8`](/ru/reference/data-types/int-uint)
-* `tags` — Набор меток: ассоциативный массив, сопоставляющий имена меток с их значениями, или массив пар (tag&#95;name, tag&#95;value). Также допускается группа меток. [`Map(String, String)`](/ru/reference/data-types/map) или [`Array(Tuple(String, String))`](/ru/reference/data-types/array) или [`UInt64`](/ru/reference/data-types/int-uint)
+* `group` — Группа тегов. [`UInt64`](/ru/reference/data-types/int-uint)
 
 **Возвращаемое значение**
 
@@ -1288,30 +1076,30 @@ timeSeriesThrowDuplicateSeriesIf(condition, tags)
 
 **Примеры**
 
-**Одна серия на набор меток**
+**Одна серия на группу**
 
 ```sql title=Query
 CREATE TABLE test(tags Array(Tuple(String, String))) engine=Memory;
 
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
 FROM test
-GROUP BY tags;
+GROUP BY timeSeriesTagsToGroup(tags);
 ```
 
 ```response title=Response
 0
 ```
 
-**Две серии с одинаковыми метками**
+**Две серии с одинаковыми тегами**
 
 ```sql title=Query
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
 FROM test
-GROUP BY tags;
+GROUP BY timeSeriesTagsToGroup(tags);
 ```
 
 ```response title=Response

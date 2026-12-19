@@ -12,7 +12,7 @@ import SelfManaged from '/snippets/es/_self_managed_only_no_roadmap.mdx';
 El servidor HTTP puede utilizarse para autenticar a los usuarios de ClickHouse. La autenticación HTTP solo puede utilizarse como autenticador externo para usuarios existentes, definidos en `users.xml` o en las rutas locales de control de acceso. Actualmente, se admite el esquema de autenticación [Basic](https://datatracker.ietf.org/doc/html/rfc7617) mediante el método GET.
 
 <div id="http-auth-server-definition">
-  ## Definición del servidor de autenticación HTTP {#http-auth-server-definition}
+  ## Definición del servidor de autenticación HTTP
 </div>
 
 Para definir un servidor de autenticación HTTP, debe añadir la sección `http_authentication_servers` a `config.xml`.
@@ -93,7 +93,7 @@ Ejemplo (va en `users.xml`):
 </Note>
 
 <div id="enabling-http-auth-using-sql">
-  ### Habilitación de la autenticación HTTP mediante SQL {#enabling-http-auth-using-sql}
+  ### Habilitación de la autenticación HTTP mediante SQL
 </div>
 
 Cuando el [Control de acceso y gestión de cuentas mediante SQL](/es/concepts/features/security/access-rights#access-control-usage) está habilitado en ClickHouse, también se pueden crear con sentencias SQL usuarios identificados mediante autenticación HTTP.
@@ -109,13 +109,7 @@ CREATE USER my_user IDENTIFIED WITH HTTP SERVER 'basic_server'
 ```
 
 <div id="passing-session-settings">
-  ### Pasar ajustes de sesión {#passing-session-settings}
+  ### Pasar ajustes de sesión
 </div>
 
-Si el cuerpo de respuesta del servidor de autenticación HTTP tiene formato JSON y contiene el subobjeto `settings`, ClickHouse intentará analizar sus pares clave-valor como valores de tipo cadena y establecerlos como ajustes de sesión para la sesión actual del usuario autenticado. Si el cuerpo de la respuesta no es un JSON válido, se ignora.
-
-Una clave `profile` cambia el perfil de configuración, igual que `SET profile`. Desde la versión 26.12, su valor es el nombre del perfil, por ejemplo `{"settings": {"profile": "my_profile"}}`. Las versiones anteriores solo aceptan el nombre entre comillas: `{"settings": {"profile": "'my_profile'"}}`.
-
-El perfil se aplica antes que los demás ajustes de la respuesta, por lo que estos quedan sujetos a sus restricciones. Si el perfil no existe o algún ajuste de la respuesta infringe sus restricciones, el inicio de sesión falla.
-
-Desde la versión 26.12, el inicio de sesión también falla si un valor no puede convertirse al tipo de su ajuste. Un ajuste personalizado recibe su valor en el formato de volcado, por ejemplo `'text'` o `UInt64_15`. Las versiones anteriores omiten dicho valor, junto con todos los ajustes que le siguen en orden alfabético.
+Si el cuerpo de respuesta del servidor de autenticación HTTP tiene formato JSON y contiene el subobjeto `settings`, ClickHouse intentará analizar sus pares clave-valor como valores de tipo cadena y establecerlos como ajustes de sesión para la sesión actual del usuario autenticado. Si el análisis falla, se ignorará el cuerpo de respuesta del servidor.

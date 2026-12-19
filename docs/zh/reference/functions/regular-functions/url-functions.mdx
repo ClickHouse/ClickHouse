@@ -399,7 +399,7 @@ SELECT cutToFirstSignificantSubdomainCustomWithWWW('www.foo', 'public_suffix_lis
 引入版本：v22.10.0
 
 返回域名中从顶级子域到第一个有效子域的部分，且不会去除 `www`。
-接受自定义顶级域名列表名称。
+接受自定义 TLD 列表名称。
 如果你需要最新的顶级域名列表，或者使用自定义列表，此函数会很有用。
 与 [cutToFirstSignificantSubdomainCustomWithWWW](#cutToFirstSignificantSubdomainCustomWithWWW) 类似，但遵循 [RFC 3986](https://datatracker.ietf.org/doc/html/rfc3986)。
 
@@ -422,7 +422,7 @@ cutToFirstSignificantSubdomainCustomWithWWWRFC(url, tld_list_name)
 
 **参数**
 
-* `url` — 要按照 RFC 3986 处理的 URL 或域名字符串。 - `tld_list_name` — 在 ClickHouse 中配置的自定义顶级域名列表名称。
+* `url` — 要按照 RFC 3986 处理的 URL 或域名字符串。 - `tld_list_name` — 在 ClickHouse 中配置的自定义 TLD 列表名称。
 
 **返回值**
 
@@ -430,14 +430,14 @@ cutToFirstSignificantSubdomainCustomWithWWWRFC(url, tld_list_name)
 
 **示例**
 
-**使用自定义顶级域名列表按 RFC 3986 解析并保留 www**
+**使用自定义 TLD 列表按 RFC 3986 解析并保留 www**
 
 ```sql title=Query
-SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('http://user:password@www.foo:8080/path', 'public_suffix_list')
+SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('https://www.subdomain.example.custom', 'public_suffix_list')
 ```
 
 ```response title=Response
-www.foo
+example.custom
 ```
 
 ## cutToFirstSignificantSubdomainRFC {#cutToFirstSignificantSubdomainRFC}

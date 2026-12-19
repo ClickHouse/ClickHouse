@@ -65,21 +65,6 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 当聚合状态的大小达到多少字节时，开始使用两级聚合。0 表示未设置阈值。当至少一个阈值达到条件时，将使用两级聚合。
 
-## group_by_unwrap_nested_tuples {#group_by_unwrap_nested_tuples}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "GROUP BY 键中的嵌套元组会在每一层级展开，但 ROLLUP、CUBE 和 GROUPING SETS 除外。若通过 `compatibility` 指定更早的版本，`GROUP BY ((a, b), c)` 中的 `(a, b)` 将保持为一个键。"}]}]} />
-
-在每一层级展开 `GROUP BY` 键中的嵌套元组，因此 `GROUP BY ((a, b), c)` 会按键 `a`、`b` 和 `c` 分组，效果与 `GROUP BY a, b, c` 相同。
-
-该设置不适用于 `WITH ROLLUP`、`WITH CUBE` 和 `GROUPING SETS`，此时 `(a, b)` 仍作为一个键。单元素 `tuple(...)` 中的元素始终作为一个键。
-
-可选值：
-
-* 0 - 仅展开最外层元组，因此 `(a, b)` 仍作为一个键，与 26.12 之前的版本行为一致。
-* 1 - 在每一层级展开元组。
-
 ## group_by_use_nulls {#group_by_use_nulls}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

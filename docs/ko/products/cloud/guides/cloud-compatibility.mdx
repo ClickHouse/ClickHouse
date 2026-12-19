@@ -53,7 +53,6 @@ ClickHouse Cloud는 기본적으로 [SharedMergeTree](/ko/products/cloud/feature
 * Null
 * Buffer
 * Memory
-* [RemoteSecure](/ko/reference/engines/table-engines/special/remote)
 * `IcebergS3` 및 `IcebergAzure`
 * Deltalake
 * Hudi
@@ -81,7 +80,6 @@ ClickHouse 테이블(table)에서 데이터를 읽는 딕셔너리를 생성할 
 
 Cloud에서는 클러스터 간 통신을 위한 페더레이티드 ClickHouse 쿼리와 외부 자가 관리형 ClickHouse 클러스터와의 통신을 지원합니다. 현재 ClickHouse Cloud는 다음 integration 엔진을 사용한 페더레이티드 쿼리를 지원합니다.
 
-* [`RemoteSecure`](/ko/reference/engines/table-engines/special/remote) 테이블 엔진: 원격 ClickHouse 서비스 또는 세그먼트로 구성된 클러스터를 쿼리할 때 사용합니다
 * `IcebergS3` 및 `IcebergAzure`
 * `PaimonS3` 및 `PaimonAzure` (실험적 기능이며, 사용 가능 여부는 Support에 문의하십시오)
 * Deltalake
@@ -119,7 +117,7 @@ ClickHouse Cloud에서는 SQL 및 실행형 사용자 정의 함수가 일반 �
 
 ### 명명된 컬렉션 {#named-collections}
 
-DDL로 생성된 [명명된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections)은 ClickHouse Cloud에서 비공개 프리뷰로 제공됩니다. 활성화는 서비스별로 이루어집니다. 같은 조직의 다른 서비스에서 이미 활성화되어 있더라도, 새로 생성된 서비스에서는 항상 DDL로 생성된 명명된 컬렉션이 비활성화된 상태로 시작됩니다. 이 기능이 필요한 서비스마다 Support에 문의하여 활성화하십시오. ClickHouse Cloud에서는 사용자가 서버 설정 파일을 수정할 수 없으므로 설정 파일에 정의된 명명된 컬렉션은 사용할 수 없습니다.
+DDL로 생성된 [명명된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections)은 ClickHouse Cloud에서 비공개 프리뷰로 제공됩니다. 서비스에서 이 기능을 활성화하려면 Support에 문의하십시오. ClickHouse Cloud에서는 사용자가 서버 설정 파일을 수정할 수 없으므로 설정 파일에 정의된 명명된 컬렉션은 사용할 수 없습니다.
 
 백업은 아직 명명된 컬렉션을 지원하지 않으므로, 명명된 컬렉션을 사용하는 테이블 또는 딕셔너리가 포함된 백업을 복원하면 실패합니다. 서비스에서 명명된 컬렉션을 사용하는지 확인하려면 모든 명명된 컬렉션을 볼 수 있는 사용자(예: 관리자)로 `SELECT name FROM system.named_collections`를 실행하십시오. 쿼리가 행을 하나라도 반환하면 백업을 복원하기 전에 Support에 문의하십시오. 범위가 지정된 `SHOW NAMED COLLECTIONS` 권한으로 인해 하나 이상의 컬렉션이 숨겨지는 경우, 빈 결과만으로는 명명된 컬렉션 사용 여부를 판단할 수 없습니다. 이 문제는 ClickHouse 26.12에서 해결될 예정입니다.
 

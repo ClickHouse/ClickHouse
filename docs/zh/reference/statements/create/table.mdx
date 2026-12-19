@@ -64,20 +64,20 @@ CREATE TABLE [IF NOT EXISTS] [db2.]table_clone CLONE AS [db.]table [ENGINE = eng
 这会创建一个与现有表具有相同 schema 和数据的表。新表创建后，`db.table` 中的所有分区都会附加到该表。换句话说，在创建时，`db.table` 的数据会被克隆到 `db2.table_clone`。
 
 <Note>
-  当使用 `ON CLUSTER`，或目标数据库使用 [Replicated](/zh/reference/engines/database-engines/replicated) 数据库引擎时，不支持 `CLONE AS`。
+  当目标数据库使用 [Replicated](/zh/reference/engines/database-engines/replicated) 数据库引擎时，不支持 `CLONE AS`。
 
   请改用：
 
   ```sql
-  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone [ON CLUSTER cluster] AS [db.]table [ENGINE = engine];
-  ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db.]table;
+  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone AS [db.]table [ENGINE = engine];
+  ALTER TABLE [db2.]table_clone ATTACH PARTITION ALL FROM [db.]table;
   ```
 </Note>
 
 对于这两项功能，你都可以为该表指定不同的引擎。
 如果未指定引擎，则默认使用与原始表 (`db.table`) 相同的引擎。
 
-复制 schema 需要拥有 `db.table` 的 `SHOW COLUMNS` 特权。如果继承的定义中包含凭证 (`SHOW CREATE TABLE` 会将其隐去) ，则复制时还需要 `SELECT` 特权，因为新表能够利用这些凭证读取数据。自 26.12 版本起，如果 `db.table` 上存在适用于该用户的行策略，此类复制也会被拒绝，因为新表会读取到该策略所隐藏的行。如果启用了 [`inherit_table_secrets_requires_grant`](/zh/reference/settings/server-settings/settings/access-control#access_control_improvements) 服务端设置，则此类复制需要拥有 `db.table` 的 [`INHERIT TABLE SECRETS`](/zh/reference/statements/grant#inherit-table-secrets) 特权，而不再要求具备 `SELECT` 特权且不存在行策略。
+复制 schema 需要拥有 `db.table` 的 `SHOW COLUMNS` 特权。如果继承的定义中包含凭证 (`SHOW CREATE TABLE` 会将其隐去) ，则复制时还需要 `SELECT` 特权，因为新表能够利用这些凭证读取数据。
 
 ### 使用表函数创建表 {#from-a-table-function}
 

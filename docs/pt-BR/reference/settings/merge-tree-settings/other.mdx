@@ -454,8 +454,6 @@ Somente a versão `v3` oferece suporte à alteração da versão de serializaç�
 
 Versão de serialização dos dados compartilhados tipados dentro do tipo de dados JSON: a estrutura que armazena em conjunto, em um número constante de arquivos, os caminhos tipados declarados como `SHARED` em uma parte, em vez de usar um conjunto separado de arquivos para cada caminho.
 
-Aplica-se a partes no formato wide e a partes compactas que não armazenam seus caminhos `SHARED` separadamente (consulte `max_shared_typed_paths_to_store_separately_in_compact_parts`).
-
 Valores possíveis:
 
 * `v1` - para cada granule, os dados de todos os caminhos `SHARED` na ordem dos caminhos, com o início dos dados de cada caminho registrado em um stream de marcas, de modo que a leitura de alguns caminhos decodifique somente esses caminhos.
@@ -661,7 +659,7 @@ Os patches no formato antigo em disco permanecem legíveis independentemente des
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração para armazenar nas partes o momento da última mesclagem por TTL, de modo que `merge_with_ttl_timeout` seja preservado após um restart."}]}]} />
 
-Armazena o momento da última mesclagem com TTL de exclusão, com TTL `GROUP BY` e com TTL de recompressão no
+Armazena o momento da última mesclagem com TTL de exclusão e da última mesclagem com TTL de recompressão no
 arquivo `ttl.txt` das partes e calcula `merge_with_ttl_timeout` e `merge_with_recompression_ttl_timeout`
 a partir dele. Sem ela, o momento é mantido apenas em memória: após um restart do servidor, toda partição com linhas
 expiradas passa imediatamente por uma mesclagem por TTL, e cada réplica de uma tabela `ReplicatedMergeTree` calcula o tempo limite
@@ -890,8 +888,7 @@ as estatísticas das partes gravadas com ela habilitada precisam ser remateriali
 
 Quando habilitada (padrão), colunas Array com nomes pontilhados que compartilham um prefixo em comum (por exemplo, n.a e n.b)
 são tratadas como parte de uma estrutura Nested: compartilham um único arquivo de offsets em disco (por exemplo, n.size0),
-e é verificado durante o INSERT se seus tamanhos de array são iguais. Como n.size0 identifica os tamanhos de array compartilhados,
-nesse caso nenhuma coluna Array pode se chamar n.size0.
+e é verificado durante o INSERT se seus tamanhos de array são iguais.
 Quando desabilitada, cada coluna Array recebe seu próprio arquivo de offset independente, nomes pontilhados não têm semântica
 especial, e uma coluna escalar pode coexistir com colunas Array pontilhadas que compartilham o mesmo prefixo
 (por exemplo, n UInt32 ao lado de n.a Array(String)). Essa configuração é imutável após a criação da tabela.
@@ -983,32 +980,6 @@ parte recomprimida da réplica à qual foi atribuída essa mesclagem com recompr
 Valores possíveis:
 
 * Qualquer inteiro positivo.
-
-## ttl_group_by_only_fully_expired_parts {#ttl_group_by_only_fully_expired_parts}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração para aplicar uma regra `GROUP BY` do `TTL` da tabela a uma parte apenas uma vez, quando todas as suas linhas tiverem expirado para a regra."}]}]} />
-
-Controla quando uma mesclagem em segundo plano é iniciada para aplicar uma regra `GROUP BY` do
-`TTL` da tabela.
-
-Quando desabilitada (padrão), uma parte é mesclada assim que algumas de suas linhas
-expiram para uma regra e, novamente, a cada `merge_with_ttl_timeout` enquanto tiver linhas
-expiradas e não expiradas. Cada uma dessas mesclagens reescreve a parte inteira.
-Com `ttl_only_drop_parts`, uma parte só é mesclada quando suas linhas tiverem expirado
-para todas as regras do `TTL`.
-
-Quando habilitada, uma parte só é mesclada quando todas as suas linhas tiverem expirado para uma
-regra, de modo que é reescrita uma vez por regra. Cada regra é avaliada separadamente:
-a parte é mesclada mesmo que outras regras do `TTL` ainda não tenham vencido para ela.
-Uma linha cujo `TTL` é 0 nunca expira, portanto não é aguardada: a parte é
-mesclada quando todas as suas demais linhas tiverem expirado para a regra.
-Essas mesclagens também são iniciadas com `ttl_only_drop_parts`; nesse caso, a mesclagem reescreve
-a parte de qualquer forma e, portanto, também remove as linhas que expiraram nela.
-
-A configuração apenas determina quando iniciar uma mesclagem: uma mesclagem iniciada por outro
-motivo continua aplicando as regras `GROUP BY` às linhas expiradas.
 
 ## ttl_only_drop_parts {#ttl_only_drop_parts}
 

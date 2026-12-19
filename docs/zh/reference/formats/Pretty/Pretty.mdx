@@ -41,12 +41,7 @@ SELECT * FROM t_null
 └───┴──────┘
 ```
 
-在任何 `Pretty` 格式中，行都不会进行转义。默认情况下，值和列名中的控制字符会显示为可见符号，从而不会破坏表格布局，也不会接管终端：
-
-* C0 控制字符 `0x00`-`0x1F` 以及 `DEL` `0x7F` 会显示为对应的 Unicode &quot;Control Pictures&quot; 字符 (`U+2400`-`U+2421`) 。
-* C1 控制字符 (`U+0080`-`U+009F`) 以及无效的 UTF-8 字节会显示为 `U+FFFD` (`�`) 。
-
-例如，NUL 会显示为 `␀`：
+在任何 `Pretty` 格式中，行都不会进行转义。默认情况下，值和列名中的不可打印控制字符 (C0 控制字符 `0x00`-`0x1F` 以及 `DEL` `0x7F`) 会显示为对应的 Unicode &quot;Control Pictures&quot; 字符 (`U+2400`-`U+2421`) ，从而保持可见，且不会破坏表格布局。例如，NUL 会显示为 `␀`：
 
 ```sql title="Query"
 SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
@@ -58,13 +53,7 @@ SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
 └───────────────────────────────┘
 ```
 
-有以下三种例外情况：
-
-* `TAB` 按原样输出，会跳到下一个制表位。
-* 换行符会换行：启用 [`output_format_pretty_multiline_fields`](/zh/reference/settings/formats#output_format_pretty_multiline_fields) 时，在表格单元格内换行；否则按原样输出。列名中的换行符会被替换，因为表头和表尾都只占一行。
-* 完整的 SGR 序列 (`ESC [`，随后是数字位、`;` 或 `:`，最后是 `m`) 按原样输出。它仅设置文本的颜色和样式，数据正是借助它才能呈现可视化效果。其他任何 `ESC` 都会显示为 `␛`，其后的字节则按文本输出。
-
-自 26.12 版本起，`ESC` (SGR 序列中的除外) 、C1 控制字符以及无效 UTF-8 字节也会被替换。在此之前，它们会按原样输出。
+`TAB`、换行符和 `ESC` 是例外：它们总是按原样输出，因为终端会解释这些字符，而不是将其吞掉——制表符会跳到下一个制表位，而数据正是借助 ANSI 转义序列才能呈现可视化效果。换行符也照常换行：启用 [`output_format_pretty_multiline_fields`](/zh/reference/settings/formats#output_format_pretty_multiline_fields) 时，在表格单元格内换行；否则按原样输出。列名则是这一例外中的例外：表头和表尾都只占一行，因此名称中的换行符会像其他控制字符一样被替换。
 
 如需按原样输出控制字符，请禁用 [`output_format_pretty_display_control_characters`](/zh/reference/settings/formats#output_format_pretty_display_control_characters)：
 

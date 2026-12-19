@@ -13,18 +13,19 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 이 설정은 [system.merge&#95;tree&#95;settings](/ko/reference/system-tables/merge_tree_settings)에서 사용할 수 있으며, ClickHouse 소스에서 자동으로 생성됩니다.
 
-## escape_index_filenames {#escape_index_filenames}
+<div id="escape_index_filenames">
+  ## escape_index_filenames
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1"},{"label": "인덱스용으로 생성된 파일 이름에서 비 ASCII 문자를 이스케이프합니다"}]}]} />
 
-26.1 이전에는 보조 인덱스용으로 생성된 파일 이름에서 특수 기호를 이스케이프하지 않았습니다. 이로 인해 인덱스 이름에 포함된 일부 문자 때문에 손상된 파트가 발생할 수 있었습니다. 이 설정은 호환성을 위해서만 추가되었습니다. 이름에 ASCII 영문자, 숫자, 밑줄 이외의 문자가 포함된 인덱스가 있는 오래된 파트를 읽는 경우가 아니라면 변경하지 마십시오.
+26.1 이전에는 보조 인덱스용으로 생성된 파일 이름에서 특수 기호를 이스케이프하지 않았습니다. 이로 인해 인덱스 이름에 포함된 일부 문자 때문에 손상된 파트가 발생할 수 있었습니다. 이 설정은 호환성을 위해서만 추가되었습니다. 이름에 비 ASCII 문자가 포함된 인덱스가 있는 오래된 파트를 읽는 경우가 아니라면 변경하지 마십시오.
 
-26.12 버전부터 이 설정은 읽기 전용이므로 `ALTER TABLE ... MODIFY SETTING` 및 `ALTER TABLE ... RESET SETTING`으로 변경할 수 없습니다.
-이러한 오래된 인덱스를 다시 사용하려면 `ALTER TABLE ... MATERIALIZE INDEX`로 인덱스를 재구성하십시오.
-
-## escape_variant_subcolumn_filenames {#escape_variant_subcolumn_filenames}
+<div id="escape_variant_subcolumn_filenames">
+  ## escape_variant_subcolumn_filenames
+</div>
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 

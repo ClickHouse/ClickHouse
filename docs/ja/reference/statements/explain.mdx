@@ -29,7 +29,7 @@ picture-in-picture"
 構文:
 
 ```sql
-EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | TABLE OVERRIDE | WHATIF | SUBSTRAIT] [setting = value, ...]
+EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | TABLE OVERRIDE | WHATIF] [setting = value, ...]
     [
       SELECT ... |
       tableFunction(...) [COLUMNS (...)] [ORDER BY ...] [PARTITION BY ...] [PRIMARY KEY] [SAMPLE BY ...] [TTL ...]
@@ -75,7 +75,6 @@ Union
 * `ANALYZE` — クエリを実行し、計測されたランタイムメトリクスを実行計画に注釈として付加します。
 * `ESTIMATE` — クエリの処理中にテーブルから読み取ると見積もられる行数、マーク数、パーツ数。
 * `TABLE OVERRIDE` — テーブル関数のスキーマに対するテーブルオーバーライドの検証済み結果。
-* `SUBSTRAIT` — [Substrait](https://substrait.io/) フォーマットにシリアル化されたクエリプラン。
 * `CURRENT TRANSACTION` - 現在のセッションのトランザクション。
 
 ### EXPLAIN AST {#explain-ast}
@@ -1336,7 +1335,7 @@ EXPLAIN ESTIMATE SELECT * FROM ttt;
 
 ### EXPLAIN WHATIF {#explain-whatif}
 
-仮想的なスキップ索引が `SELECT` クエリにどの程度の効果をもたらすかを、ディスク上に索引をマテリアライズ*せずに*推定します。[`CREATE HYPOTHETICAL INDEX`](/ja/reference/statements/hypothetical-index#create-hypothetical-index) で 1 つ以上の候補を定義してから `EXPLAIN WHATIF SELECT ...` を実行すると、各候補が適用可能かどうかを確認できます。グラニュールを読み取る推定では、推定読み取りマーク数、推定バイト数、スキップ率も示されます。カラム STATISTICS に基づく推定では、代わりに `row_selectivity` が示されます。
+仮想的なスキップ索引が `SELECT` クエリにどの程度の効果をもたらすかを、ディスク上に索引をマテリアライズ*せずに*推定します。[`CREATE HYPOTHETICAL INDEX`](/ja/reference/statements/hypothetical-index#create-hypothetical-index) で 1 つ以上の候補を定義してから `EXPLAIN WHATIF SELECT ...` を実行すると、各候補について適用可否、推定読み取りマーク数、推定バイト数、スキップ率を確認できます。
 
 大きなテーブルでは、索引の推定は索引ウィンドウのサンプルを読み取って行われます (`index_scan_budget_rows` を参照)。ウィンドウとは、1 つのインデックスグラニュールがカバーする `GRANULARITY` 個分のグラニュールのことです。推定ではサンプリングした件数をベースラインに合わせてスケーリングし、サンプリング誤差を考慮した取りうる範囲が `marks_span` に示されます。
 
@@ -1358,9 +1357,7 @@ EXPLAIN WHATIF [empirical = 0] SELECT ...
 
 * `index_scan_budget_rows` — 索引の推定が、索引ウィンドウのサンプリングに切り替わる前に読み取ってよい行数です。デフォルト: `10000000`。`0` は無制限を意味します。`max_rows_to_read` でこの値を引き下げることもできます。サンプリングでは少なくとも約 30 個のウィンドウを読み取り、かつパーツごとに 1 つ以上のウィンドウを読み取ります。`max_rows_to_read` によってこれが許容されない場合、経験的推定は `unsupported` になります。
 * `projection_scan_budget_rows` — プロジェクションの推定が、グラニュールのサンプリングに切り替わる前に読み取ってよい行数です。デフォルト: `10000000`。`0` は無制限を意味し、`max_rows_to_read` でこの値を引き下げることもできます。サンプリングでは少なくとも約 30 個のグラニュールを読み取り、かつパーツごとに 1 つ以上のグラニュールを読み取ります。`max_rows_to_read` によってこれが許容されない場合、推定は `unsupported` になります。
-* `empirical` — `1` (デフォルト) では、ベースラインの枝刈り後に残るグラニュールに対し、メモリ上で索引を評価してスキップ率 (上限値) を測定します。`0` では、この処理を行いません。どちらの設定でも、経験的な評価で結果が得られない場合 (無効になっている場合や、メモリ上で索引を評価できない場合) は、推定器が[カラム STATISTICS](/ja/reference/engines/table-engines/mergetree-family/mergetree#column-statistics)にフォールバックします。どちらも利用できない場合は、最終的に適用可能かどうかのみを示す概要にフォールバックします。
-
-バージョン 27.1 以降、`max_rows_to_read` と `max_bytes_to_read` は `EXPLAIN WHATIF` ステートメント全体に適用されます。つまり、ステートメントがサブクエリおよびすべての推定で読み取る行数とバイト数を合算してカウントします。ステートメントがこれらの制限のいずれかに達すると、残りの推定ではテーブルをスキャンしません。スキャンを行う候補は、行数の制限を分け合います。各候補は、`max_rows_to_read` から推定前にステートメントのサブクエリが読み取った行数を差し引き、スキャンを行う候補の数で割った値を上限としてスキャンを計画します。該当しない候補や、唯一の候補であったとしても推定でテーブルをスキャンしない候補には、割り当てはありません。`index_scan_budget_rows` と `projection_scan_budget_rows` は、引き続き 1 回の推定ごとの制限として機能します。
+* `empirical` — `1` (デフォルト) では、ベースラインの枝刈り後に残るグラニュールに対し、メモリ上で索引を評価してスキップ率 (上限値) を測定します。`0` では、この処理を行いません。どちらの設定でも、経験的な評価で結果が得られない場合 (無効になっている場合や、メモリ上で索引を評価できない場合) は、推定器がカラム [STATISTICS](/ja/reference/engines/table-engines/mergetree-family/mergetree#column-statistics)を使用します。どちらも利用できない場合は、適用可能かどうかのみを示す要約に切り替えます。
 
 **出力**
 
@@ -1381,7 +1378,6 @@ With idx_b (minmax, hypothetical):
 
 Estimation:
   source:           empirical | statistical | applicability_only
-  row_selectivity:  0.1%            (only when source = statistical)
   empirical_status: ok | unsupported | disabled
   empirical_reason: <reason>        (only when empirical_status = unsupported)
   sampled_parts:    50 / 100        (only when source = empirical)
@@ -1391,12 +1387,11 @@ Estimation:
 
 * `source` — 推定値の算出方法を示します。
   * `empirical`: ベースラインの枝刈り後に残るグラニュールを対象に、メモリ内で索引を構築し、その索引によってスキップされるグラニュール数を数えます。これは上限値です。制限事項については [`CREATE HYPOTHETICAL INDEX`](/ja/reference/statements/hypothetical-index#limitations) を参照してください。
-  * `statistical`: カラム STATISTICS から導出されます。empirical が無効化されている場合 (`empirical = 0`) 、または empirical で結果を生成できず、かつ関連するカラムにカラム STATISTICS が定義されている場合に使用されます。`row_selectivity` を返し、`marks`、`est_bytes`、`skip_ratio` は返しません。
-  * `applicability_only`: 索引は predicate に適用可能ですが、empirical と statistical のいずれでも結果を生成できなかったことを示します (たとえば `empirical = 0` でカラム STATISTICS が定義されていない場合) 。何も測定されていないため、バージョン 26.12 以降は `marks`、`est_bytes`、`skip_ratio` を返しません。
+  * `statistical`: カラム STATISTICS から導出されます。empirical が無効化されている場合 (`empirical = 0`) 、または empirical で結果を生成できず、かつ関連するカラムにカラム STATISTICS が定義されている場合に使用されます。
+  * `applicability_only`: 索引は predicate に適用可能ですが、empirical と statistical のいずれでも結果を生成できなかったことを示します (たとえば `empirical = 0` でカラム STATISTICS が定義されていない場合) 。保守的な上限として `skip_ratio: 0.0%` を返します。
 * `empirical_reason` — 経験的推定を実行できなかった理由です。`empirical_status: unsupported` の場合にのみ表示されます。たとえば、`merge_tree_min_rows_for_seek` または `merge_tree_min_bytes_for_seek` がゼロ以外の場合、実際の読み取りではマーク範囲が統合されますが、グラニュールごとのカウントではこれをモデル化しないため、推定は `statistical` または `applicability_only` にフォールバックします。
-* `row_selectivity`: 選択されたパーツの行のうちフィルタを通過する行の割合で、カラム STATISTICS から算出されます。グラニュールの割合ではない点に注意してください。通過する行は任意の数のグラニュールにまたがっている可能性があります。`source: statistical` の場合にのみ表示されます。バージョン 26.12 以降、`statistical` ソースは `marks`、`est_bytes`、`skip_ratio` の代わりに `row_selectivity` を返します。
 * `sampled_parts` / `sampled_marks` — `<baseline-pruned> / <total in the table>`。テーブル全体のうち、PK、パーティション、既存の索引による 枝刈り を通過した割合、つまり仮想索引への入力となる部分を示します。サンプルに基づく索引の推定では、`sampled_marks` の最初の数値はサンプリングされたウィンドウ内にあるベースラインのマークのみを数えます。そのため、この値はベースラインの `marks` より小さくなります。プロジェクションの場合、`sampled_marks` は `<marks read> / <marks in the parts the query reads>` を表し、最初の数値が 2 番目の数値より小さければ、推定にサンプルが使われたことを意味します。
-* `est_bytes`: 読み取られるバイト数の推定値です。テーブルの平均行サイズから導出されるため概算であり、ストレージや圧縮によって変動します。ベースラインの行はクエリが行を読み取る場合にのみ表示され、候補ごとの行は候補に `marks` があり、かつベースラインのバイト推定値がわかっている場合にのみ表示されます。
+* `est_bytes` — 読み取られるバイト数の推定値です。テーブルの平均行サイズから導出されるため概算であり、ストレージや圧縮によって変動します。ベースラインの行はクエリが行を読み取る場合にのみ表示され、候補ごとの行はベースラインのバイト推定値がわかっている場合にのみ表示されます。
 
 この設定は `WHATIF` と `SELECT` の間にインラインで記述します。`SETTINGS` キーワードはありません (これは、他の `EXPLAIN` バリアントでオプションを受け付ける方法と一致しています) 。
 
@@ -1446,7 +1441,7 @@ Estimation:
 
 **統計ベースの例**
 
-[カラム STATISTICS](/ja/reference/engines/table-engines/mergetree-family/mergetree#column-statistics)はデフォルトで無効になっています。`statistical` パスを試すには、まず対象のカラムでこれらを定義し、マテリアライズ ミューテーション が完了するまで待ちます:
+[カラム STATISTICS](/ja/reference/engines/table-engines/mergetree-family/mergetree#column-statistics)はデフォルトで無効になっています。`statistical` パスを試すには、まず対象のカラムでこれらを定義し、materialize ミューテーション が完了するまで待ちます:
 
 ```sql
 ALTER TABLE t ADD STATISTICS b TYPE tdigest;
@@ -1462,16 +1457,18 @@ EXPLAIN WHATIF empirical = 0 SELECT * FROM t WHERE b < 10;
 ```text
 With idx_b (minmax, hypothetical):
   status:       applicable
+  marks:        1
+  est_bytes:    1.66 KiB
+  skip_ratio:   99.9%
 
 Estimation:
   source:           statistical
-  row_selectivity:  0.1%
   empirical_status: disabled
 ```
 
-この数値は、`b < 10` のカラム STATISTICS における選択性 (10000 行中およそ 10 行) に基づくものです。これはグラニュールではなく行の割合であるため、レポートには `marks` や `skip_ratio` は含まれません。データは読み取られていないため、`sampled_parts` / `sampled_marks` もありません。
+この数値は、`b < 10` のカラム STATISTICS における選択性 (10000 行中およそ 10 行) に基づくもので、`skip_ratio` の上限として報告されます。`sampled_parts` / `sampled_marks` はなく、データは読み取られていません。
 
-どちらの方法も利用できない場合 (たとえば `empirical = 0` で、かつカラム STATISTICS が定義されていない場合) 、推定器は `source: applicability_only` を報告し、`marks`、`est_bytes`、`skip_ratio` は報告しません。
+どちらの方法も利用できない場合 (たとえば `empirical = 0` で、かつカラム STATISTICS が定義されていない場合) 、推定器は `source: applicability_only` と保守的な `skip_ratio: 0.0%` を報告します。
 
 **仮説的なプロジェクション**
 
@@ -1583,62 +1580,5 @@ PARTITION BY toYYYYMM(assumeNotNull(created))
 <Note>
   検証は完全ではないため、クエリが成功しても、そのオーバーライドが問題を引き起こさないことは保証されません。
 </Note>
-
-### EXPLAIN SUBSTRAIT {#explain-substrait}
-
-<Note>
-  これは実験的機能です。使用するには、`enable_substrait = 1` を設定してください。
-</Note>
-
-`SELECT`クエリの最適化済みクエリ実行計画を [Substrait](https://substrait.io/) 実行計画にシリアル化し、JSON として出力します。この JSON は `substrait.Plan` メッセージの標準的な protobuf JSON 形式であるため、JSON 形式の Substrait 実行計画を読み込むツールでそのまま利用できます。
-実行計画内のいずれかの処理ステップに対応する Substrait 表現がない場合、ステートメントは `NOT_IMPLEMENTED` 例外で失敗します。エラーメッセージには、変換を妨げている処理ステップ (実行計画の各ブランチにおける最下位の非サポート処理ステップ) とその理由が示されます。
-
-**例**
-
-```sql title="Query"
-CREATE TABLE t (id Int64, value Float64) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t VALUES (1, 1.5), (2, 2.5);
-
-SET enable_substrait = 1;
-EXPLAIN SUBSTRAIT SELECT id FROM t WHERE value > 2 FORMAT TSVRaw;
-```
-
-```text title="Response"
-{
- "extensions": [
-  {
-   "extensionFunction": {
-    "functionAnchor": 1,
-    "name": "gt:any_any",
-    "extensionUrnReference": 1
-   }
-  }
- ],
- "relations": [
-...
-}
-```
-
-実行計画をコンパクトなテキスト形式で表示するには、[`substrait-explain`](https://github.com/DataDog/substrait-explain) で JSON を変換します。
-
-```bash
-clickhouse-client --enable_substrait 1 --query "EXPLAIN SUBSTRAIT SELECT id FROM t WHERE value > 2 FORMAT TSVRaw" | substrait-explain convert -f json -t text
-```
-
-```text title="Response"
-=== Version 0.102.0
-  producer: ClickHouse
-=== Extensions
-URNs:
-  @  1: extension:io.substrait:functions_comparison
-Functions:
-  #  1 @  1: gt:any_any
-
-=== Plan
-Root[id]
-  Project[$0]
-    Filter[gt($1, 2):boolean => $0, $1]
-      Read[default.t => id:i64, value:fp64]
-```
 
 {/*AUTOGENERATED_END*/}

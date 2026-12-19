@@ -53,73 +53,11 @@ integration:
 
 Чтобы настроить PrivateLink для ресурса VPC:
 
-1. Настройте группы безопасности
-2. Создайте шлюз ресурса
-3. Создайте конфигурацию ресурса
-4. Создайте общий доступ к ресурсу
+1. Создайте шлюз ресурса
+2. Создайте конфигурацию ресурса
+3. Создайте общий доступ к ресурсу
 
 <Steps>
-  <Step title="Настройка групп безопасности" id="configure-security-groups">
-    Трафик от ClickPipes попадает в вашу базу данных в два перехода: ClickPipes → resource gateway → база данных.
-    Resource gateway открывает новое соединение с вашей базой данных со своих сетевых интерфейсов, поэтому база данных видит в качестве источника IP-адрес resource gateway, а не ClickPipes.
-    Это соединение проверяют две группы безопасности, и обе должны его разрешать:
-
-    | Группа безопасности                  | Направление | Протокол и порт | Пункт назначения или источник                                           |
-    | ------------------------------------ | ----------- | --------------- | ----------------------------------------------------------------------- |
-    | Группа безопасности resource gateway | Исходящий   | TCP `<DB_PORT>` | Группа безопасности базы данных или CIDR подсетей базы данных           |
-    | Группа безопасности базы данных      | Входящий    | TCP `<DB_PORT>` | Группа безопасности resource gateway или CIDR подсетей resource gateway |
-
-    `<DB_PORT>` — порт, который прослушивает ваша база данных, например `5432` для Postgres, `3306` для MySQL или `27017` для MongoDB.
-    Группы безопасности работают с сохранением состояния, поэтому правила для обратного трафика не нужны.
-
-    <Note>
-      Группа безопасности resource gateway управляет только исходящим трафиком от resource gateway к вашим ресурсам. Правила входящего трафика в ней для ClickPipes не нужны.
-      Новая группа безопасности по умолчанию разрешает весь исходящий трафик. Если оставить это правило, resource gateway сразу сможет обращаться к вашей базе данных; чтобы ограничить доступ, замените его приведённым выше правилом исходящего трафика.
-      Подробнее см. в [документации AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/resource-gateway.html#resource-gateway-security-groups).
-    </Note>
-
-    Группы безопасности можно настроить в [консоли AWS](https://docs.aws.amazon.com/vpc/latest/userguide/creating-security-groups.html) или с помощью следующих команд.
-
-    Создайте группу безопасности для resource gateway:
-
-    ```bash
-    aws ec2 create-security-group \
-        --vpc-id <VPC_ID> \
-        --group-name <RESOURCE_GATEWAY_SG_NAME> \
-        --description "ClickPipes resource gateway"
-    ```
-
-    В выводе команды будет указан ID группы безопасности — он понадобится на следующем шаге.
-
-    Разрешите исходящий трафик от шлюза ресурсов к вашей базе данных:
-
-    ```bash
-    aws ec2 authorize-security-group-egress \
-        --group-id <RESOURCE_GATEWAY_SG_ID> \
-        --ip-permissions 'IpProtocol=tcp,FromPort=<DB_PORT>,ToPort=<DB_PORT>,UserIdGroupPairs=[{GroupId=<DB_SG_ID>}]'
-    ```
-
-    Разрешите входящий трафик от шлюза ресурсов к вашей базе данных:
-
-    ```bash
-    aws ec2 authorize-security-group-ingress \
-        --group-id <DB_SG_ID> \
-        --protocol tcp \
-        --port <DB_PORT> \
-        --source-group <RESOURCE_GATEWAY_SG_ID>
-    ```
-
-    <Note>
-      Если в подсетях шлюза ресурсов или базы данных используются пользовательские сетевые ACL, они также должны пропускать этот трафик.
-      Сетевые ACL не сохраняют состояние (stateless), поэтому в подсетях базы данных разрешите входящий TCP-трафик на порт `<DB_PORT>` и исходящий TCP-трафик на порты `1024-65535` для ответного трафика.
-    </Note>
-
-    <Tip>
-      Если ClickPipe, использующий ресурс VPC, завершается с ошибкой `dial error: timeout`, проверьте обе группы безопасности.
-      Разрешить `<DB_PORT>` только в группе безопасности шлюза ресурсов недостаточно: группа безопасности базы данных также должна разрешать входящий трафик от шлюза ресурсов.
-    </Tip>
-  </Step>
-
   <Step title="Создайте шлюз ресурсов" id="create-resource-gateway">
     Шлюз ресурсов — это точка, принимающая трафик для указанных ресурсов в вашей VPC.
 
@@ -131,13 +69,13 @@ integration:
       Если это требование не выполнено, обратная частная конечная точка перейдёт в состояние сбоя.
     </Note>
 
-    Вы можете создать шлюз ресурсов в [консоли AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) или с помощью следующей команды, указав группу безопасности шлюза ресурсов, созданную на [предыдущем шаге](#configure-security-groups):
+    Вы можете создать шлюз ресурсов в [консоли AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) или с помощью следующей команды:
 
     ```bash
     aws vpc-lattice create-resource-gateway \
         --vpc-identifier <VPC_ID> \
         --subnet-ids <SUBNET_IDS> \
-        --security-group-ids <RESOURCE_GATEWAY_SG_ID> \
+        --security-group-ids <SG_IDs> \
         --name <RESOURCE_GATEWAY_NAME>
     ```
 
@@ -217,8 +155,8 @@ integration:
     Теперь можно [создать ClickPipe с обратной частной конечной точкой](#creating-clickpipe), используя ресурс VPC. Необходимо:
 
     * Установить для `VPC endpoint type` значение `VPC Resource`.
-    * Установить для `Resource configuration ID` ID Resource-Configuration, созданной на шаге 3.
-    * Установить для `Resource share ARN` ARN Resource-Share, созданного на шаге 4.
+    * Установить для `Resource configuration ID` ID Resource-Configuration, созданной на шаге 2.
+    * Установить для `Resource share ARN` ARN Resource-Share, созданного на шаге 3.
 
     Подробнее о PrivateLink с ресурсом VPC см. в [документации AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html).
   </Step>
@@ -246,25 +184,21 @@ integration:
 Для этого необходимо развернуть NLB (Network Load Balancer) перед источником данных
 и настроить сервис конечных точек VPC для использования NLB.
 
-<Note>
-  Некоторые управляемые сервисы создают сервис конечных точек VPC за вас, поэтому самостоятельно настраивать NLB или сервис конечных точек не требуется. Для MongoDB Atlas воспользуйтесь [руководством по настройке AWS PrivateLink для MongoDB ClickPipes](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas).
-</Note>
-
-Сервис конечных точек VPC можно [настроить с частным DNS](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), доступным в VPC ClickPipes.
-Управляемый частный DNS AWS PrivateLink не всегда подходит:
+Сервис конечных точек VPC можно [настроить с private DNS](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), доступным в VPC ClickPipes.
+Управляемый private DNS AWS PrivateLink не всегда подходит:
 
 * вы не владеете доменным именем источника данных и поэтому не можете подтвердить его в AWS;
 * поставщик требует, чтобы потребители самостоятельно настраивали разрешение DNS, как в Confluent Cloud.
-  В таких случаях см. [Пользовательский частный DNS](#custom-private-dns).
+  В таких случаях см. [Пользовательский private DNS](#custom-private-dns).
 
 Это предпочтительный вариант для:
 
-* любых развертываний Kafka в собственной инфраструктуре, требующих поддержки частного DNS;
+* любых развертываний Kafka в собственной инфраструктуре, требующих поддержки private DNS;
 * [частного подключения Confluent Cloud](/ru/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes);
 * [межрегионального подключения для Postgres CDC](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes);
 * [межрегионального подключения для кластеров MSK](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster).
 
-Подробнее см. в руководстве [Начало работы](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html).
+Подробнее см. в руководстве [Getting Started](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html).
 
 <Info>
   Добавьте ID аккаунта ClickPipes `072088201116` в список разрешённых субъектов вашего сервиса конечных точек VPC.
@@ -277,7 +211,7 @@ integration:
 </Info>
 
 Для кластеров MSK см. [сервис конечных точек AWS PrivateLink VPC для кластера MSK](/ru/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
-с конфигурацией «один брокер на сервис конечных точек», использующей пользовательские имена частного DNS.
+с конфигурацией «один брокер на сервис конечных точек», использующей пользовательские имена private DNS.
 
 ## Пользовательский частный DNS {#custom-private-dns}
 
@@ -400,8 +334,6 @@ AWS PrivateLink предоставляет [управляемый частны�
    или [пользовательское имя частного DNS](#custom-private-dns).
    DNS-имя не является полным сетевым адресом.
    Добавьте порт в соответствии с источником данных.
-
-   Если сертификат источника Postgres, MySQL или MongoDB не содержит это DNS-имя, укажите `TLS Host` в настройках TLS для ClickPipe ([Postgres](/ru/integrations/clickpipes/postgres#optional-changing-tls-settings), [MySQL](/ru/integrations/clickpipes/mysql#optional-changing-tls-settings), [MongoDB](/ru/integrations/clickpipes/mongodb#optional-changing-tls-settings)).
 
    Строку соединения MSK можно получить в консоли AWS.
 

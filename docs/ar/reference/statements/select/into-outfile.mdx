@@ -26,22 +26,12 @@ SELECT <expr_list> INTO OUTFILE file_name [AND STDOUT] [APPEND | TRUNCATE] [COMP
 
 ## تفاصيل التنفيذ {#implementation-details}
 
-* هذه الوظيفة متاحة في [عميل سطر الأوامر](/ar/concepts/features/interfaces/client) و[clickhouse-local](/ar/concepts/features/tools-and-utilities/clickhouse-local). أما عبر [واجهة HTTP](/ar/concepts/features/interfaces/http)، فتكون الاستجابة هي الملف نفسه (انظر أدناه).
+* هذه الوظيفة متاحة في [عميل سطر الأوامر](/ar/concepts/features/interfaces/client) و[clickhouse-local](/ar/concepts/features/tools-and-utilities/clickhouse-local). لذلك، سيفشل أي استعلام يُرسَل عبر [واجهة HTTP](/ar/concepts/features/interfaces/http).
 * سيفشل الـاستعلام إذا كان هناك بالفعل ملف باسم الملف نفسه.
 * [تنسيق الإخراج](/ar/reference/formats/index) الافتراضي هو `TabSeparated` (كما في وضع الدفعات لعميل سطر الأوامر). استخدم عبارة [FORMAT](/ar/reference/statements/select/format) لتغييره.
 * إذا ورد `AND STDOUT` في الـاستعلام، فسيُعرَض أيضًا على المخرجات القياسية الإخراج الذي يُكتَب إلى الملف. وإذا استُخدم مع الضغط، فسيُعرَض النص العادي على المخرجات القياسية.
 * إذا ورد `APPEND` في الـاستعلام، فسيُلحَق الإخراج بملف موجود. وإذا استُخدم الضغط، فلا يمكن استخدامه. ولا يمكن إلحاق الصيغ التي لا تدعم الإلحاق، مثل `JSON` و`Parquet` و`Arrow` و`ORC` و`Avro`، بملف غير فارغ، إذ يفشل الاستعلام حينها مع الخطأ `CANNOT_APPEND_TO_FILE`. وعند الإلحاق بملف غير فارغ، لا تُكتَب ترويسة صيغ مثل `CSVWithNames` مرة أخرى.
 * عند الكتابة إلى ملف موجود بالفعل، يجب استخدام `APPEND` أو `TRUNCATE`.
-
-## واجهة HTTP {#http-interface}
-
-عبر [واجهة HTTP](/ar/concepts/features/interfaces/http)، لا يكتب الخادم ملفًا، بل تكون الاستجابة نفسها هي الملف، ولذلك يمكن لصق استعلام مكتوب لعميل سطر الأوامر في UI المتصفح:
-
-* تتضمن الاستجابة الترويسة `Content-Disposition: attachment` مع اسم الملف دون الأدلة، فيحفظها المتصفح كملف مُنزَّل.
-* تُحدَّد الصيغة والضغط من اسم الملف، كما في عميل سطر الأوامر. وتكون الأولوية لعبارة `FORMAT` أو لأحد الإعدادين `format` أو `output_format` على امتداد الملف.
-* لا تكون الاستجابة مؤطَّرة أبدًا، حتى إذا ضُبط [framing&#95;output&#95;format](/ar/reference/settings/session-settings/other#framing_output_format).
-* لا يكون لـ `AND STDOUT` و`APPEND` و`TRUNCATE` أي تأثير.
-* إذا فشل الاستعلام بعد بدء الاستجابة، ينقطع النقل. وفي هذه الحالة، تجاهل الملف غير المكتمل.
 
 **مثال**
 

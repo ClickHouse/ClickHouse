@@ -29,7 +29,7 @@ picture-in-picture"
 Sintaxe:
 
 ```sql
-EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | TABLE OVERRIDE | WHATIF | SUBSTRAIT] [setting = value, ...]
+EXPLAIN [AST | SYNTAX | QUERY TREE | PLAN | PIPELINE | ANALYZE | ESTIMATE | TABLE OVERRIDE | WHATIF] [setting = value, ...]
     [
       SELECT ... |
       tableFunction(...) [COLUMNS (...)] [ORDER BY ...] [PARTITION BY ...] [PRIMARY KEY] [SAMPLE BY ...] [TTL ...]
@@ -75,7 +75,6 @@ Union
 * `ANALYZE` — Executa a consulta e anota o plano de execução com métricas de runtime medidas.
 * `ESTIMATE` — Número estimado de linhas, marcas e partes a serem lidas das tabelas durante o processamento da consulta.
 * `TABLE OVERRIDE` — Resultado validado de um override de tabela em um esquema de função de tabela.
-* `SUBSTRAIT` — Plano de consulta serializado no formato [Substrait](https://substrait.io/).
 * `CURRENT TRANSACTION` - A transação da sessão atual.
 
 ### EXPLAIN AST {#explain-ast}
@@ -1339,7 +1338,7 @@ EXPLAIN ESTIMATE SELECT * FROM ttt;
 
 ### EXPLAIN WHATIF {#explain-whatif}
 
-Estima o benefício que um índice de salto hipotético traria para uma consulta `SELECT`, *sem* materializar o índice em disco. Defina um ou mais candidatos com [`CREATE HYPOTHETICAL INDEX`](/pt-BR/reference/statements/hypothetical-index#create-hypothetical-index) e execute `EXPLAIN WHATIF SELECT ...` para ver se cada candidato é aplicável. Uma estimativa que lê grânulos também apresenta a estimativa de marcas lidas, a estimativa de bytes e a taxa de descarte. Já uma estimativa baseada em estatísticas de coluna apresenta `row_selectivity`.
+Estima o benefício que um índice de exclusão hipotético traria para uma consulta `SELECT`, *sem* materializar o índice em disco. Defina um ou mais candidatos com [`CREATE HYPOTHETICAL INDEX`](/pt-BR/reference/statements/hypothetical-index#create-hypothetical-index) e execute `EXPLAIN WHATIF SELECT ...` para ver a aplicabilidade, a estimativa de marcas lidas, a estimativa de bytes e a taxa de descarte de cada candidato.
 
 Em tabelas grandes, a estimativa do índice lê uma amostra de janelas de índice (consulte `index_scan_budget_rows`). Uma janela corresponde aos `GRANULARITY` grânulos cobertos por um grânulo de índice. A estimativa extrapola a contagem amostrada para o total de referência, e `marks_span` apresenta o intervalo admitido pelo erro de amostragem.
 
@@ -1349,7 +1348,7 @@ O relatório mostra as marcas e linhas que a projeção leria, um `read_ratio` e
 
 Quando o resultado depende de como a parte da projeção seria organizada, `marks_span` apresenta o intervalo, e uma decisão que poderia pender para qualquer lado é informada como `too close to call`. Em tabelas grandes, a estimativa lê uma amostra de grânulos (consulte `projection_scan_budget_rows`).
 
-O WHATIF informa como `not_applicable` projeções com índices de salto próprios e projeções agregadas sem chaves `GROUP BY`. Ele também informa como `not_applicable` projeções com chave baseada na ordem de commit, com chave em coluna virtual ou que armazenam `_block_number`. O mesmo se aplica a projeções normais que não contêm todas as colunas lidas pela consulta. O WHATIF ignora `force_optimize_projection_name` e `preferred_optimize_projection_name`, e `force_optimize_projection` não faz a instrução falhar.
+O WHATIF informa como `not_applicable` projeções com índices de exclusão próprios e projeções agregadas sem chaves `GROUP BY`. Ele também informa como `not_applicable` projeções com chave baseada na ordem de commit, com chave em coluna virtual ou que armazenam `_block_number`. O mesmo se aplica a projeções normais que não contêm todas as colunas lidas pela consulta. O WHATIF ignora `force_optimize_projection_name` e `preferred_optimize_projection_name`, e `force_optimize_projection` não faz a instrução falhar.
 
 **Sintaxe**
 
@@ -1362,8 +1361,6 @@ EXPLAIN WHATIF [empirical = 0] SELECT ...
 * `index_scan_budget_rows` — quantas linhas uma estimativa de índice pode ler antes de recorrer a uma amostra de janelas de índice. Padrão: `10000000`. `0` significa sem limite. `max_rows_to_read` pode reduzi-lo. Uma amostra lê pelo menos cerca de 30 janelas, além de uma por parte. Quando `max_rows_to_read` não permite isso, a estimativa empírica fica como `unsupported`.
 * `projection_scan_budget_rows` — quantas linhas uma estimativa de projeção pode ler antes de recorrer a uma amostra de grânulos. Padrão: `10000000`. `0` significa sem limite; `max_rows_to_read` pode reduzi-lo. Uma amostra lê pelo menos cerca de 30 grânulos, além de um por parte. Quando `max_rows_to_read` não permite isso, a estimativa fica como `unsupported`.
 * `empirical` — `1` (padrão) aplica o índice em memória aos grânulos remanescentes após a poda de referência para medir a taxa de descarte (um limite superior). `0` ignora essa etapa. Em ambos os casos, se `empirical` não produzir um resultado (por estar desabilitado ou porque o índice não pode ser avaliado em memória), o estimador recorre às [estatísticas](/pt-BR/reference/engines/table-engines/mergetree-family/mergetree#column-statistics) da coluna e, se elas também não estiverem disponíveis, apresenta apenas um resumo da aplicabilidade.
-
-Desde a versão 27.1, `max_rows_to_read` e `max_bytes_to_read` se aplicam à instrução `EXPLAIN WHATIF` como um todo: eles contabilizam, em conjunto, as linhas e os bytes que a instrução lê em suas subconsultas e em todas as suas estimativas. Assim que a instrução atinge um desses limites, as estimativas restantes não fazem a varredura da tabela. Os candidatos que fazem varredura dividem entre si o limite de linhas. Cada um planeja sua varredura com base em `max_rows_to_read`, descontadas as linhas que as subconsultas da instrução leram antes das estimativas, dividido pelo número de candidatos que fazem varredura. Um candidato que não se aplica, ou cuja estimativa não faria a varredura da tabela mesmo sendo o único candidato, não recebe nenhuma parcela. `index_scan_budget_rows` e `projection_scan_budget_rows` continuam sendo limites por estimativa.
 
 **Saída**
 
@@ -1384,7 +1381,6 @@ With idx_b (minmax, hypothetical):
 
 Estimation:
   source:           empirical | statistical | applicability_only
-  row_selectivity:  0.1%            (only when source = statistical)
   empirical_status: ok | unsupported | disabled
   empirical_reason: <reason>        (only when empirical_status = unsupported)
   sampled_parts:    50 / 100        (only when source = empirical)
@@ -1394,12 +1390,11 @@ Estimation:
 
 * `source` — como a estimativa foi gerada.
   * `empirical`: construiu o índice em memória sobre os grânulos remanescentes após a poda de referência e contou os grânulos que o índice pularia. Este é um limite superior — veja as limitações em [`CREATE HYPOTHETICAL INDEX`](/pt-BR/reference/statements/hypothetical-index#limitations).
-  * `statistical`: derivado de estatísticas de coluna. Usado quando a estimativa empírica está desabilitada (`empirical = 0`) ou não conseguiu produzir um resultado, e há estatísticas de coluna definidas nas colunas relevantes. Informa `row_selectivity` e não informa `marks`, `est_bytes` nem `skip_ratio`.
-  * `applicability_only`: o índice é aplicável ao predicado, mas nem a estimativa empírica nem a estatística produziram um resultado (por exemplo, `empirical = 0` e nenhuma estatística de coluna definida). Desde a versão 26.12, não informa `marks`, `est_bytes` nem `skip_ratio`, pois nada foi medido.
+  * `statistical`: derivado de estatísticas de coluna. Usado quando a estimativa empírica está desabilitada (`empirical = 0`) ou não conseguiu produzir um resultado, e há estatísticas de coluna definidas nas colunas relevantes.
+  * `applicability_only`: o índice é aplicável ao predicado, mas nem a estimativa empírica nem a estatística produziram um resultado (por exemplo, `empirical = 0` e nenhuma estatística de coluna definida). Informa `skip_ratio: 0.0%` como um limite conservador.
 * `empirical_reason` — por que a estimativa empírica não pôde ser executada. Exibido apenas com `empirical_status: unsupported`. Por exemplo, um valor diferente de zero para `merge_tree_min_rows_for_seek` ou `merge_tree_min_bytes_for_seek` faz com que uma leitura real agrupe intervalos de marcas, algo que a contagem por grânulo não modela; portanto, a estimativa recorre a `statistical` ou `applicability_only`.
-* `row_selectivity`: a proporção das linhas das partes selecionadas que passam pelo filtro, obtida a partir de estatísticas de coluna. Não é uma proporção de grânulos: as linhas que passam podem estar em qualquer número de grânulos. Exibido apenas com `source: statistical`. Desde a versão 26.12, a fonte `statistical` informa `row_selectivity` no lugar de `marks`, `est_bytes` e `skip_ratio`.
 * `sampled_parts` / `sampled_marks` — `<baseline-pruned> / <total in the table>`. Mostra que fração da tabela restou após a poda por PK, partição e índices existentes, ou seja, a entrada para o índice hipotético. Para uma estimativa de índice baseada em uma amostra, o primeiro número de `sampled_marks` conta apenas as marcas de referência nas janelas amostradas. Assim, ele é menor que o valor de `marks` da linha de referência. Para uma projeção, `sampled_marks` é `<marks read> / <marks in the parts the query reads>`, e um primeiro número menor que o segundo significa que a estimativa usou uma amostra.
-* `est_bytes`: uma estimativa dos bytes lidos, derivada do tamanho médio de linha da tabela; por isso, é aproximada e varia conforme o armazenamento e a compressão. A linha de referência aparece apenas quando a consulta lê linhas; a linha de cada candidato, apenas quando o candidato tem `marks` e a estimativa de bytes da linha de referência é conhecida.
+* `est_bytes` — uma estimativa dos bytes lidos, derivada do tamanho médio de linha da tabela; por isso, é aproximada e varia conforme o armazenamento e a compressão. A linha de referência aparece apenas quando a consulta lê linhas; a linha de cada candidato, apenas quando a estimativa de bytes da linha de referência é conhecida.
 
 A configuração é escrita inline entre `WHATIF` e `SELECT` — não há palavra-chave `SETTINGS` (isso corresponde à forma como outras variantes de `EXPLAIN` aceitam suas opções).
 
@@ -1465,16 +1460,18 @@ EXPLAIN WHATIF empirical = 0 SELECT * FROM t WHERE b < 10;
 ```text
 With idx_b (minmax, hypothetical):
   status:       applicable
+  marks:        1
+  est_bytes:    1.66 KiB
+  skip_ratio:   99.9%
 
 Estimation:
   source:           statistical
-  row_selectivity:  0.1%
   empirical_status: disabled
 ```
 
-O número vem da seletividade das estatísticas da coluna de `b < 10` (cerca de 10 linhas em 10000). Trata-se de uma proporção de linhas, e não de grânulos, portanto o relatório não informa `marks` nem `skip_ratio`. Não há `sampled_parts` / `sampled_marks`, pois nenhum dado foi lido.
+O número vem da seletividade das estatísticas da coluna de `b < 10` (cerca de 10 linhas em 10000) e é informado como um limite superior de `skip_ratio`. Não há `sampled_parts` / `sampled_marks` — nenhum dado foi lido.
 
-Se nenhum dos dois caminhos estiver disponível (por exemplo, `empirical = 0` e nenhuma estatística de coluna definida), o estimador informa `source: applicability_only` e não informa `marks`, `est_bytes` nem `skip_ratio`.
+Se nenhum dos dois caminhos estiver disponível (por exemplo, `empirical = 0` e nenhuma estatística de coluna definida), o estimador informa `source: applicability_only` e um `skip_ratio: 0.0%` conservador.
 
 **Projeções hipotéticas**
 
@@ -1586,62 +1583,5 @@ PARTITION BY toYYYYMM(assumeNotNull(created))
 <Note>
   A validação não está completa, portanto uma consulta bem-sucedida não garante que o override não cause problemas.
 </Note>
-
-### EXPLAIN SUBSTRAIT {#explain-substrait}
-
-<Note>
-  Esta é uma funcionalidade experimental. Para usá-la, defina `enable_substrait = 1`.
-</Note>
-
-Serializa o plano de consulta otimizado de uma consulta `SELECT` em um plano [Substrait](https://substrait.io/) e o exibe como JSON. Esse JSON segue a forma JSON padrão do protobuf para a mensagem `substrait.Plan`, portanto ferramentas que leem planos Substrait em JSON o aceitam como está.
-Se uma etapa do plano não tiver representação em Substrait, a instrução falha com uma exceção `NOT_IMPLEMENTED`. A mensagem indica as etapas que impedem a conversão (a etapa sem suporte mais baixa de cada ramo do plano), junto com os respectivos motivos.
-
-**Exemplo**
-
-```sql title="Query"
-CREATE TABLE t (id Int64, value Float64) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t VALUES (1, 1.5), (2, 2.5);
-
-SET enable_substrait = 1;
-EXPLAIN SUBSTRAIT SELECT id FROM t WHERE value > 2 FORMAT TSVRaw;
-```
-
-```text title="Response"
-{
- "extensions": [
-  {
-   "extensionFunction": {
-    "functionAnchor": 1,
-    "name": "gt:any_any",
-    "extensionUrnReference": 1
-   }
-  }
- ],
- "relations": [
-...
-}
-```
-
-Para obter uma visualização compacta do plano em formato de texto, converta o JSON com [`substrait-explain`](https://github.com/DataDog/substrait-explain):
-
-```bash
-clickhouse-client --enable_substrait 1 --query "EXPLAIN SUBSTRAIT SELECT id FROM t WHERE value > 2 FORMAT TSVRaw" | substrait-explain convert -f json -t text
-```
-
-```text title="Response"
-=== Version 0.102.0
-  producer: ClickHouse
-=== Extensions
-URNs:
-  @  1: extension:io.substrait:functions_comparison
-Functions:
-  #  1 @  1: gt:any_any
-
-=== Plan
-Root[id]
-  Project[$0]
-    Filter[gt($1, 2):boolean => $0, $1]
-      Read[default.t => id:i64, value:fp64]
-```
 
 {/*AUTOGENERATED_END*/}

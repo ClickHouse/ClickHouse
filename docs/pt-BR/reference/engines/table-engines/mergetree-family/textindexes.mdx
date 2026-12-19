@@ -63,7 +63,7 @@ Dado um token de busca, essa estrutura de índice permite localizar rapidamente 
 
 ## Criando um índice de texto {#creating-a-text-index}
 
-Os índices de texto estão geralmente disponíveis (GA) no ClickHouse 26.2 e versões mais recentes.
+Os índices de texto estão disponíveis de forma geral (GA) no ClickHouse 26.2 e versões mais recentes.
 Nessas versões, não é necessário configurar nenhuma configuração especial para usar o índice de texto.
 Recomendamos fortemente usar versões do ClickHouse &gt;= 26.2 em produção.
 
@@ -115,9 +115,6 @@ ORDER BY key
 * [JSON](/pt-BR/reference/data-types/newjson) (por meio das funções [JSONAllPaths](/pt-BR/reference/functions/regular-functions/json-functions#JSONAllPaths) e [`JSONAllValues`](/pt-BR/reference/functions/regular-functions/json-functions#JSONAllValues)).
 
 Colunas do tipo [Nullable(T)](/pt-BR/reference/data-types/nullable) e [LowCardinality()](/pt-BR/reference/data-types/lowcardinality) também são suportadas, incluindo `Array(Nullable(String or FixedString))`.
-
-Arrays aninhados, como `Array(Array(String))`, não são suportados.
-Em vez disso, indexe um array achatado, por exemplo, com [arrayFlatten](/pt-BR/reference/functions/regular-functions/array-functions#arrayFlatten).
 
 Como alternativa, para adicionar um índice de texto a uma tabela existente:
 
@@ -194,25 +191,6 @@ ALTER TABLE table DROP INDEX text_idx;
 * `keyValuePairs` combina os pares chave-valor de uma coluna `Map` em um único token. Isso ajuda a realizar lookups combinados de chave-valor, como `WHERE map['key'] = 'value'`, `WHERE map['key'] IN ('value1', 'value2')` ou `WHERE mapContainsKeyValue(map, 'key', 'value')` (consulte [o tokenizador `keyValuePairs`](#tokenizer-key-value-pairs)).
 
 Todos os tokenizadores disponíveis estão listados em [system.tokenizers](/pt-BR/reference/system-tables/tokenizers).
-
-Os tokenizadores estão disponíveis a partir das seguintes versões:
-
-| Tokenizador       | Disponível desde                           |
-| ----------------- | ------------------------------------------ |
-| `splitByNonAlpha` | 25.10                                      |
-| `splitByString`   | 25.10                                      |
-| `ngrams`          | 25.10                                      |
-| `sparseGrams`     | 25.10                                      |
-| `array`           | 25.10 (alias `keyword` desde 26.8)         |
-| `asciiCJK`        | 26.4 (chamado `unicode_word` na 26.3)      |
-| `japanese`        | 26.8                                       |
-| `icu`             | 26.8                                       |
-| `chinese`         | 26.8                                       |
-| `splitByRegexp`   | 26.8 (argumento `match_tokens` desde 26.9) |
-| `keyValuePairs`   | 26.9                                       |
-
-Os índices de texto são experimentais até a versão 25.11 e estão em Beta nas versões 25.12 e 26.1.
-Eles estão geralmente disponíveis a partir da versão 26.2.
 
 ### Dicionário do tokenizador japonês {#japanese-tokenizer-dictionary}
 
@@ -612,7 +590,7 @@ Os tokens de busca que o pós-processador mapeia para uma string vazia são igno
 | [like](/pt-BR/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                    | sim¹                                                  | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | sim¹                    |
 | [match](/pt-BR/reference/functions/regular-functions/string-search-functions#match)                                                                                                                                                                                                                                                                                                                                                                                                                                                  | sim¹                                                  | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | sim¹                    |
 | [ilike](/pt-BR/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                   | sim² (`lower`/`upper` apenas)                         | `splitByNonAlpha`, `array`²                                                       | não²                    |
-| [position](/pt-BR/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`, veja [abaixo](#functions-example-position))                                                                                                                                                                                        | apenas `lower`/`upper`                                | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`¹                  | sim¹                    |
+| [position](/pt-BR/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`, veja [abaixo](#functions-example-position))                                                                                                                                                                                        | apenas `lower`/`upper`                                | `splitByNonAlpha`, `array`                                                        | sim¹                    |
 | [positionCaseInsensitive](/pt-BR/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive), [positionCaseInsensitiveUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive), [countSubstringsCaseInsensitiveUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) (`> 0`) | apenas `lower`/`upper`²                               | `splitByNonAlpha`, `array`²                                                       | não²                    |
 | [mapContainsKey](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)                                                                                                                                                                                                                                                                                                                                                                                                                                    | sim                                                   | todos                                                                             | sim                     |
 | [mapContainsValue](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)                                                                                                                                                                                                                                                                                                                                                                                                                                | sim                                                   | todos                                                                             | sim                     |
@@ -624,7 +602,7 @@ Os tokens de busca que o pós-processador mapeia para uma string vazia são igno
 
 ¹ `LIKE` e `match` usam a leitura direta como indicação para os tokenizadores listados; caso contrário, recorrem a uma varredura por força bruta.
 `LIKE` também oferece suporte à avaliação por uma varredura de dicionário (habilitada via `use_text_index_like_evaluation_by_dictionary_scan`) para os tokenizadores `splitByNonAlpha` e `array` sem pré-processador ou pós-processador; consulte a seção [Consultas LIKE/ILIKE](#like-ilike-queries-perf) abaixo.
-A varredura de dicionário também atende às [verificações com `position` e `countSubstrings`](#functions-example-position) como `LIKE '%needle%'`, inclusive com o tokenizador `array`.
+As [comparações com `position`](#functions-example-position) são avaliadas como `LIKE '%needle%'`, portanto essa varredura de dicionário também as atende, inclusive com o tokenizador `array`.
 
 ² `ILIKE` só é compatível por meio da avaliação por uma varredura de dicionário (`use_text_index_like_evaluation_by_dictionary_scan = 1`, tokenizador `splitByNonAlpha` ou `array`).
 Não há alternativa de recorrer ao índice como indicação para padrões que a varredura de dicionário não suporta: se a configuração estiver desabilitada ou o tokenizador não estiver entre os compatíveis, o índice não é usado para `ILIKE`.
@@ -730,46 +708,6 @@ SHOW CREATE TABLE table;
 
 A granularidade de índice enorme garante que o índice de texto seja criado para a parte inteira.
 Uma granularidade de índice especificada explicitamente é ignorada.
-
-### Vários índices de texto em uma coluna {#multiple-text-indexes}
-
-Cada expressão de índice pode ter no máximo um índice de texto.
-Um segundo índice de texto sobre a mesma expressão é rejeitado, mesmo que use outro tokenizador ou um pré-processador:
-
-```sql
-CREATE TABLE tab
-(
-    key UInt64,
-    str String,
-    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
-    INDEX idx_ngrams str TYPE text(tokenizer = ngrams(3))
-)
-ENGINE = MergeTree
-ORDER BY key; -- fails: Column `str` must not have more than one text index
-```
-
-É possível criar índices de texto em diferentes expressões sobre a mesma coluna:
-
-```sql
-CREATE TABLE tab
-(
-    key UInt64,
-    str String,
-    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
-    INDEX idx_ngrams lower(str) TYPE text(tokenizer = ngrams(3))
-)
-ENGINE = MergeTree
-ORDER BY key;
-```
-
-Cada consulta usa o índice da expressão em que faz a busca:
-
-```sql
-SELECT count() FROM tab WHERE hasToken(str, 'ClickHouse'); -- uses idx_words
-SELECT count() FROM tab WHERE hasAnyTokens(lower(str), 'cli'); -- uses idx_ngrams
-```
-
-Por exemplo, uma coluna `Map` pode ter, ao mesmo tempo, um índice `keyValuePairs`, um índice `mapKeys` e um índice `mapValues`.
 
 ## Usando um índice de texto {#using-a-text-index}
 
@@ -911,18 +849,19 @@ SELECT count() FROM table WHERE endsWith(comment, ' olap engine');
 
 #### `position` e `countSubstrings` {#functions-example-position}
 
-`position(col, 'value') > 0` ([position](/pt-BR/reference/functions/regular-functions/string-search-functions#position)) é verdadeiro exatamente quando `col LIKE '%value%'` também é; portanto, ele usa o índice de texto da mesma forma que essa consulta `LIKE`, incluindo a avaliação por varredura de dicionário. Consulte [consultas LIKE/ILIKE](#like-ilike-queries-perf).
-O mesmo vale para `!= 0`, `>= 1` e para as demais comparações com uma constante que rejeitam 0 e aceitam todos os valores a partir de 1, para as comparações espelhadas, como `0 < position(col, 'value')`, bem como para [positionUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#positionUTF8) e [countSubstrings](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstrings).
-Uma condição que apenas implica que a needle foi encontrada, como `position(col, 'value') = 5` ou `position(col, 'value')` usada diretamente como condição, usa o índice apenas para pular grânulos, com base nos tokens contidos na needle.
+`position(col, 'value') > 0` ([position](/pt-BR/reference/functions/regular-functions/string-search-functions#position)) é verdadeiro exatamente quando `col LIKE '%value%'` também é; portanto, com a configuração `use_text_index_for_substring_search`, ele usa o índice de texto da mesma forma que essa consulta `LIKE`. Consulte [consultas LIKE/ILIKE](#like-ilike-queries-perf).
+A configuração vem desabilitada por padrão: quando a maioria das linhas tem um token próprio, como um id único, a varredura do dicionário é mais lenta do que a busca na coluna.
+O mesmo vale para `!= 0`, `>= 1` e para as comparações espelhadas, como `0 < position(col, 'value')`, bem como para [positionUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#positionUTF8) e [countSubstrings](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstrings).
 [positionCaseInsensitive](/pt-BR/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive) (alias `instr`), [positionCaseInsensitiveUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive) e [countSubstringsCaseInsensitiveUTF8](/pt-BR/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) usam o índice da mesma forma que `col ILIKE '%value%'`.
-`positionCaseInsensitive` e `countSubstringsCaseInsensitive` ignoram a diferença entre maiúsculas e minúsculas apenas em letras ASCII; por isso, ao contrário de `ILIKE`, também usam o índice para uma needle com `k` ou `s` e, com o tokenizador `array`, para uma needle com caracteres não ASCII.
+`positionCaseInsensitive` e `countSubstringsCaseInsensitive` ignoram a diferença entre maiúsculas e minúsculas apenas em letras ASCII; por isso, ao contrário de `ILIKE`, também usam o índice com o tokenizador `array` para uma needle com caracteres não ASCII.
 
-O índice não é usado na forma com argumento de posição inicial, para uma needle vazia ou se o índice tiver um pré-processador diferente de `lower` ou `upper`.
+O índice não é usado na forma com argumento de posição inicial, para uma needle que não seja UTF-8 válido, para uma coluna `Nullable`, se o índice tiver um pré-processador diferente de `lower` ou `upper`, ou se o tokenizador dele não for `splitByNonAlpha` ou `array`.
+Essas funções buscam bytes, enquanto os demais tokenizadores decodificam UTF-8 e poderiam deixar passar uma correspondência em um valor que não seja UTF-8 válido.
 
 Exemplo:
 
 ```sql
-SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0;
+SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0 SETTINGS use_text_index_for_substring_search = 1;
 ```
 
 #### `hasToken` {#functions-example-hastoken}
@@ -1143,12 +1082,9 @@ SELECT * FROM logs WHERE has(mapValues(attributes), '192.168.1.1'); -- slow full
 A solução é um índice de texto na coluna [Map](/pt-BR/reference/data-types/map).
 Qual índice criar depende do que você pesquisa: uma chave junto com seu valor, ou chaves e valores de forma independente.
 
-#### Consultas combinadas de chave-valor com o tokenizador `keyValuePairs` {#tokenizer-key-value-pairs}
+#### Lookups combinados de chave-valor com o tokenizer `keyValuePairs` {#tokenizer-key-value-pairs}
 
-O tokenizador `keyValuePairs` está disponível a partir da versão 26.9.
-Desde a versão 26.10, consultas com `IN` e com a função `mapContainsKeyValue` são respondidas a partir do índice.
-
-Use o tokenizador `keyValuePairs` na própria coluna `Map` quando precisar buscar uma chave específica que contenha um valor específico:
+Use o tokenizer `keyValuePairs` na própria coluna `Map` quando precisar buscar uma chave específica que contenha um valor específico:
 
 ```sql
 ALTER TABLE logs ADD INDEX attributes_kv_idx attributes TYPE text(tokenizer = keyValuePairs);
@@ -1164,7 +1100,7 @@ SELECT * FROM logs WHERE attributes['level'] IN ('error', 'warning'); -- one ind
 SELECT * FROM logs WHERE mapContainsKeyValue(attributes, 'level', 'error');
 ```
 
-O tokenizador combina cada par `(key, value)` de uma linha em um único token, de modo que o índice saiba qual valor pertence a qual chave.
+O tokenizer combina cada par `(key, value)` de uma linha em um único token, de modo que o índice saiba qual valor pertence a qual chave.
 Os índices `mapKeys` e `mapValues` descritos abaixo não conseguem responder a esse tipo de consulta, porque indexam chaves e valores de forma independente: eles conseguem dizer que algum atributo de uma linha tem o valor `error`, mas não que se tratava do atributo `level`.
 
 Um par é armazenado como o token `key ‖ value ‖ length(key)`.
@@ -1622,22 +1558,22 @@ Essa ordenação permite ignorar ainda mais grânulos de dados do que os já ign
 
 ### Consultas LIKE/ILIKE {#like-ilike-queries-perf}
 
-Quando o pattern de uma consulta LIKE/ILIKE é `%<alpha-numeric-characters-without-spaces>%`, `<alpha-numeric-characters-without-spaces>%` ou `%<alpha-numeric-characters-without-spaces>` e o tokenizador do índice de texto é `splitByNonAlpha` ou `array`, o ClickHouse aproveita o inverted index para acelerar significativamente as consultas LIKE/ILIKE. Para isso, em vez de fazer uma varredura completa da tabela, o ClickHouse percorre o Dicionário do inverted index para encontrar o pattern correspondente.
+Quando o pattern de uma consulta LIKE/ILIKE é `%<alpha-numeric-characters-without-spaces>%`, `<alpha-numeric-characters-without-spaces>%` ou `%<alpha-numeric-characters-without-spaces>` e o tokenizer do índice de texto é `splitByNonAlpha` ou `array`, o ClickHouse aproveita o inverted index para acelerar significativamente as consultas LIKE/ILIKE. Para isso, em vez de fazer uma varredura completa da tabela, o ClickHouse percorre o Dicionário do inverted index para encontrar o pattern correspondente.
 
 A forma como o resultado do Dicionário scan é usado depende de onde a needle está ancorada:
 
 * `%value%` corresponde a uma linha se e somente se corresponder a um dos tokens da linha, portanto o índice decide a consulta sozinho: uma [leitura direta (sem indicação)](#direct-read) que remove o predicado original.
-* `value%` e `%value` ancoram a needle no valor inteiro, enquanto o Dicionário scan só consegue ancorá-la em um token; assim, o scan retorna um superconjunto das linhas correspondentes e é usado como uma [leitura direta como dica](#direct-read).
+* `value%` e `%value` ancoram a needle no valor inteiro, enquanto o Dicionário scan só consegue ancorá-la em um token; assim, o scan retorna um superconjunto das linhas correspondentes e é usado como uma [leitura direta como indicação](#direct-read).
 
 O mesmo Dicionário scan atende `startsWith(col, 'value')` e `endsWith(col, 'value')` quando a needle não possui um token completo para pesquisar.
 Esse é o caminho que a maioria dos patterns `value%` e `%value` realmente segue, pois a passagem do analyzer [optimize&#95;rewrite&#95;like&#95;perfect&#95;affix](/pt-BR/reference/settings/session-settings/optimize-rewrite#optimize_rewrite_like_perfect_affix) (habilitada por padrão) reescreve `col LIKE 'value%'` como `startsWith(col, 'value')` e `col LIKE '%value'` como `endsWith(col, 'value')`.
 Needles que abrangem vários tokens continuam usando os tokens completos da needle e dispensam o Dicionário scan.
 
-Como caso especial, se o tokenizador do índice for `array`, então *qualquer* pattern se qualifica para a otimização: âncoras, pontuação, wildcards `_`, várias needles separadas por `%` e metacaracteres escapados.
+Como caso especial, se o tokenizer do índice for `array`, então *qualquer* pattern se qualifica para a otimização: âncoras, pontuação, wildcards `_`, várias needles separadas por `%` e metacaracteres escapados.
 
 Quando a otimização está habilitada, as consultas LIKE/ILIKE tendem a ser significativamente mais rápidas que uma varredura completa da tabela. No entanto, quando o pattern corresponde à maioria dos tokens do Dicionário, o desempenho pode ser pior do que o de uma varredura completa da tabela. Felizmente, existe um mecanismo de fallback para evitar isso.
 
-O ganho de velocidade de um pattern `value%` ou `%value` vem do salto de dados de grânulos e, portanto, depende de como as linhas correspondentes estão distribuídas. Needles que correspondem a linhas em todos os grânulos não eliminam nada, e a consulta acaba pagando pelo Dicionário scan além do full scan que teria feito de qualquer forma. Desabilite [use&#95;text&#95;index&#95;like&#95;evaluation&#95;by&#95;dictionary&#95;scan](/pt-BR/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan) para workloads desse tipo.
+O ganho de velocidade de um pattern `value%` ou `%value` vem do skipping de grânulos e, portanto, depende de como as linhas correspondentes estão distribuídas. Needles que correspondem a linhas em todos os grânulos não eliminam nada, e a consulta acaba pagando pelo Dicionário scan além do full scan que teria feito de qualquer forma. Desabilite [use&#95;text&#95;index&#95;like&#95;evaluation&#95;by&#95;dictionary&#95;scan](/pt-BR/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan) para workloads desse tipo.
 
 A otimização é controlada por uma configuração:
 
@@ -1648,10 +1584,10 @@ O mecanismo de fallback é controlado por duas configurações:
 * [text&#95;index&#95;like&#95;min&#95;pattern&#95;length](/pt-BR/reference/settings/session-settings/text-index#text_index_like_min_pattern_length)
 * [text&#95;index&#95;like&#95;max&#95;postings&#95;to&#95;read](/pt-BR/reference/settings/session-settings/text-index#text_index_like_max_postings_to_read)
 
-Essa otimização suporta apenas as funções `like`, `ilike`, `startsWith`, `endsWith`, as [verificações com `position` e `countSubstrings`](#functions-example-position), além das funções `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` e `multiSearchAnyCaseInsensitiveUTF8` com uma única needle.
+Essa otimização suporta apenas as funções `like`, `ilike`, `startsWith`, `endsWith`, as [comparações com `position`](#functions-example-position) avaliadas como `like` ou `ilike`, além das funções `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` e `multiSearchAnyCaseInsensitiveUTF8` com uma única needle.
 De modo geral, ela exige um índice sem pré-processador ou pós-processador (`ilike` também aceita `lower` ou `upper` como função de pré-processador).
 
-Para `ilike`, a busca recorre a uma varredura completa da tabela em um caso especial, tanto para o tokenizador `splitByNonAlpha` quanto para o `array`:
+Para `ilike`, a busca recorre a uma varredura completa da tabela em um caso especial, tanto para o tokenizer `splitByNonAlpha` quanto para o `array`:
 
 * A expressão do pré-processador do índice contém `lowerUTF8` ou `upperUTF8`. Essas funções reescrevem caracteres não ASCII como letras ASCII (`ß` como `SS`, `ſ` como `S`), o que faria o índice reportar linhas que o `ilike` não corresponde.
 

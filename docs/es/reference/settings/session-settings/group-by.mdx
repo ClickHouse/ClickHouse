@@ -66,21 +66,6 @@ A partir de cuántas claves comienza una agregación en dos niveles. 0: el umbra
 
 A partir de qué tamaño, en bytes, del estado de agregación se empieza a usar una agregación en dos niveles. 0: el umbral no está establecido. La agregación en dos niveles se usa cuando se activa al menos uno de los umbrales.
 
-## group_by_unwrap_nested_tuples {#group_by_unwrap_nested_tuples}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Las tuplas anidadas de una clave de GROUP BY se desanidan en todos los niveles, excepto con ROLLUP, CUBE y GROUPING SETS. Establecer `compatibility` con una versión anterior mantiene `(a, b)` de `GROUP BY ((a, b), c)` como una sola clave."}]}]} />
-
-Desanida en todos los niveles las tuplas anidadas de una clave de `GROUP BY`, de modo que `GROUP BY ((a, b), c)` agrupa por las claves `a`, `b` y `c`, igual que `GROUP BY a, b, c`.
-
-No se aplica a `WITH ROLLUP`, `WITH CUBE` ni `GROUPING SETS`, donde `(a, b)` se mantiene como una sola clave. El elemento de un `tuple(...)` de un único elemento siempre se mantiene como una sola clave.
-
-Valores posibles:
-
-* 0 - Solo se desanida la tupla externa, por lo que `(a, b)` se mantiene como una sola clave, como en las versiones anteriores a la 26.12.
-* 1 - Las tuplas se desanidan en todos los niveles.
-
 ## group_by_use_nulls {#group_by_use_nulls}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

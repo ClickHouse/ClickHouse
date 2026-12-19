@@ -202,17 +202,12 @@ flowchart TD
 | [`automatic_parallel_replicas_statistics_drift_ratio`](/ru/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5`                 | Насколько может измениться объём данных, читаемых запросом, прежде чем его статистика будет собрана заново.                                                                                                                                                                                                                                                                                  |
 | [`automatic_parallel_replicas_remember_boundary`](/ru/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`                   | Запоминает запросы, для которых уже принято решение выполнять их на одной реплике, чтобы не тратить ресурсы на повторное принятие решения.                                                                                                                                                                                                                                                   |
 
-Также действуют обычные настройки параллельных реплик, такие как
-[`max_parallel_replicas`](/ru/reference/settings/session-settings/max#max_parallel_replicas) и
-[`cluster_for_parallel_replicas`](/ru/reference/settings/session-settings/cluster#cluster_for_parallel_replicas).
-[`parallel_replicas_local_plan`](/ru/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan) и
-[`enable_shared_storage_snapshot_in_query`](/ru/reference/settings/session-settings/enable#enable_shared_storage_snapshot_in_query) должны оставаться включёнными (как и по умолчанию).
-Настройка `parallel_replicas_min_number_of_rows_per_replica` игнорируется, когда
+Также действуют обычные настройки параллельных реплик:
+[`max_parallel_replicas`](/ru/reference/settings/session-settings/max#max_parallel_replicas),
+[`cluster_for_parallel_replicas`](/ru/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) и
+[`parallel_replicas_local_plan`](/ru/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan),
+которая должна оставаться включённой (как и по умолчанию). Настройка `parallel_replicas_min_number_of_rows_per_replica` игнорируется, когда
 включён автоматический режим.
-
-<Tip>
-  Для оптимальной производительности рекомендуется оставлять все остальные настройки `*parallel_replicas*` со значениями по умолчанию; это особенно важно, если вы используете [`settings compatibility`](/ru/reference/settings/session-settings/compatibility#compatibility).
-</Tip>
 
 ## Обсервабилити {#observability}
 

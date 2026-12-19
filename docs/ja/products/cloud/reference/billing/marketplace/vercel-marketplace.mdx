@@ -46,13 +46,13 @@ Vercel マーケットプレイス を通じて作成された組織には、次
   <Step title="プロジェクトを接続する" id="clickhouse-connect-project">
     リソースを Vercel プロジェクトに接続します。Vercel により、次の環境変数がプロジェクトに追加されます。
 
-    | 変数                | 値                                                                   |
-    | ----------------- | ------------------------------------------------------------------- |
-    | `CLICKHOUSE_HOST` | サービスの完全な URL (例: `https://abc.us-east-1.aws.clickhouse.cloud:8443`) |
+    | 変数                    | 値                                                                    |
+    | --------------------- | -------------------------------------------------------------------- |
+    | `CLICKHOUSE_HOST`     | サービスの完全な URL (例: `https://abc.us-east-1.aws.clickhouse.cloud:8443`)  |
+    | `CLICKHOUSE_USER`     | ユーザー名                                                                |
+    | `CLICKHOUSE_PASSWORD` | パスワード                                                                |
 
-    Vercel はパスワードを追加しません。デプロイメントは短命トークンを使ってログインします。詳しくは[短命トークンで接続する](#connect-with-a-token)を参照してください。
-
-    ローカルで使用するには、ディレクトリを Vercel プロジェクトにリンクしてから、変数をプルします。このトークンの取得にはプロジェクトの OIDC トークンが必要なため、Vercel 上か、プロジェクトにリンクされたディレクトリでのみ動作します。
+    ローカルで使用するには、ディレクトリを Vercel プロジェクトにリンクしてから、変数をプルします。
 
     ```bash
     npx vercel link
@@ -61,29 +61,31 @@ Vercel マーケットプレイス を通じて作成された組織には、次
   </Step>
 
   <Step title="Next.js からクエリを実行する" id="clickhouse-nextjs">
-    [公式 JavaScript クライアント](/ja/integrations/language-clients/js/index)と [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations) をインストールします。
+    [公式 JavaScript クライアント](/ja/integrations/language-clients/js/index)をインストールします。
 
     ```bash
-    npm install @clickhouse/client @vercel/integrations
+    npm install @clickhouse/client
     ```
 
-    Server Component で使用します。`connection()` を使うと、クエリはビルド時ではなくリクエスト時にレンダリングされます。トークンはクエリごとに要求してください。`getIntegrationToken` はトークンをキャッシュし、有効期限が切れる前に新しいトークンに置き換えます。
+    Server Component で使用します。`connection()` を使うと、クエリはビルド時ではなくリクエスト時にレンダリングされます。
 
     ```tsx
     // app/page.tsx
     import { createClient } from '@clickhouse/client';
-    import { getIntegrationToken } from '@vercel/integrations';
     import { connection } from 'next/server';
     import { Suspense } from 'react';
 
-    const client = createClient({ url: process.env.CLICKHOUSE_HOST });
+    const client = createClient({
+      url: process.env.CLICKHOUSE_HOST,
+      username: process.env.CLICKHOUSE_USER,
+      password: process.env.CLICKHOUSE_PASSWORD,
+    });
 
     async function Version() {
       await connection();
       const result = await client.query({
         query: 'SELECT version() AS version',
         format: 'JSONEachRow',
-        auth: { access_token: await getIntegrationToken('clickhouse') },
       });
       const rows = await result.json<{ version: string }>();
       return <p>ClickHouse {rows[0].version}</p>;
@@ -118,44 +120,44 @@ Vercel マーケットプレイス を通じて作成された組織には、次
   <Step title="プロジェクトを接続する" id="postgres-connect-project">
     リソースを Vercel プロジェクトに接続します。Vercel はプロジェクトに次の環境変数を追加します。いずれもデータベースへの直接接続用です。
 
-    | 変数                | 値          |
-    | ----------------- | ---------- |
-    | `PGHOST`          | ホスト        |
-    | `PGPORT`          | ポート        |
-    | `PGDATABASE`      | データベース名    |
-    | `PGUSER_READONLY` | 読み取り専用ユーザー |
-    | `PGUSER_ADMIN`    | 管理者ユーザー    |
+    | 変数             | 値       |
+    | -------------- | ------- |
+    | `DATABASE_URL` | 接続文字列   |
+    | `PGHOST`       | ホスト     |
+    | `PGPORT`       | ポート     |
+    | `PGUSER`       | ユーザー名   |
+    | `PGPASSWORD`   | パスワード   |
+    | `PGDATABASE`   | データベース名 |
 
-    Vercel はパスワードを追加しません。デプロイメントは、短命トークンを使用して 2 つのユーザーのいずれかとしてログインします。詳しくは [短命トークンで接続する](#connect-with-a-token) を参照してください。
+    サーバーレス関数は、短時間の接続を大量に開く場合があります。接続をプールするには [PgBouncer](/ja/products/managed-postgres/connection#pgbouncer) を使用します。コンソールで **via PgBouncer** をオンにした状態の接続文字列をコピーし、独自の変数 (例: `DATABASE_POOLED_URL`) としてプロジェクトに保存します。そのうえで、以下のスニペットでは `DATABASE_URL` の代わりにその変数を読み込んでください。
   </Step>
 
   <Step title="Next.js からクエリを実行する" id="postgres-nextjs">
-    [`pg`](https://node-postgres.com)、その型定義、[`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package)、および [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations) をインストールします。
+    [`pg`](https://node-postgres.com)、その型定義、および [`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package) をインストールします。
 
     ```bash
-    npm install pg @vercel/functions @vercel/integrations
+    npm install pg @vercel/functions
     npm install -D @types/pg
     ```
 
     ローカルで実行する場合は、ClickHouse のクイックスタートと同じ手順で変数を取得します。
 
-    この例では、Server Component から使用し、読み取り専用ユーザーとしてログインします。プールは新規接続ごとにトークンを要求します。接続は暗号化されますが、サーバー証明書は検証されません。その他の TLS オプションについては、[TLS設定](/ja/products/managed-postgres/connection#tls) を参照してください。
+    この例では、Server Component から使用します。接続には `libpq` の意味での `sslmode=require` (`uselibpqcompat=true`) を使用します。つまり、接続は暗号化されますが、サーバー証明書は検証されません。その他の TLS オプションについては、[TLS設定](/ja/products/managed-postgres/connection#tls) を参照してください。
 
     ```tsx
     // app/page.tsx
     import { attachDatabasePool } from '@vercel/functions';
-    import { getIntegrationToken } from '@vercel/integrations';
     import { connection } from 'next/server';
     import { Pool } from 'pg';
     import { Suspense } from 'react';
 
+    const url = new URL(process.env.DATABASE_URL!);
+    url.searchParams.delete('sslrootcert');
+    url.searchParams.set('sslmode', 'require');
+    url.searchParams.set('uselibpqcompat', 'true');
+
     const pool = new Pool({
-      host: process.env.PGHOST,
-      port: Number(process.env.PGPORT),
-      database: process.env.PGDATABASE,
-      user: process.env.PGUSER_READONLY,
-      password: () => getIntegrationToken('clickhouse-postgres'),
-      ssl: { rejectUnauthorized: false },
+      connectionString: url.toString(),
     });
 
     // アイドル状態のクライアントは、フェイルオーバー時などにサーバーによって切断される場合があります。
@@ -188,29 +190,6 @@ Vercel マーケットプレイス を通じて作成された組織には、次
 [`vercel-postgres` テンプレート](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres)を使用してください。
 テンプレートの **Deploy with Vercel** ボタンを押すと、データベースがプロビジョニングされ、ToDo リストアプリがデプロイされます。
 
-## 短命トークンで接続する {#connect-with-a-token}
-
-Vercel はリソースのパスワードを受け取りません。Vercel Function は、Vercel がリソース用に発行する短命トークンを使ってログインします。トークンは [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations) の `getIntegrationToken` で取得します。この関数はデプロイメントの [Vercel OIDC トークン](https://vercel.com/docs/oidc) を使用するため、デプロイ先の環境でリソースがプロジェクトに接続されている必要があります。
-
-`getIntegrationToken` の第 1 引数ではリソースを指定します。環境変数のプレフィックスがない接続の場合はプロダクトの別名 (`clickhouse` または `clickhouse-postgres`)、プレフィックスがある接続の場合は別名とプレフィックス (例: `clickhouse/ANALYTICS`) を指定します。または、Vercel のリソース ID (`store_…` または `ir_…`) を指定することもできます。詳しくは [パッケージの README](https://www.npmjs.com/package/@vercel/integrations) を参照してください。
-
-各リソースには 2 つのロールがあります。`role` を指定せずにトークンをリクエストした場合は、読み取り専用のロールが使用されます。
-
-| プロダクト      | ロール                         | アクセス                     |
-| ---------- | --------------------------- | ------------------------ |
-| ClickHouse | `readonly` (デフォルト)          | 読み取り専用                   |
-| ClickHouse | `readwrite`                 | 読み取り、書き込み、ユーザーとロールの管理    |
-| Postgres   | `chpg_jwt_readonly` (デフォルト) | 読み取り専用                   |
-| Postgres   | `chpg_jwt_admin`            | 読み取り、書き込み、テーブルとデータベースの作成 |
-
-### ClickHouse {#token-clickhouse}
-
-[クイックスタート](#clickhouse-nextjs)と同様に、トークンを `access_token` としてクライアントに渡します。書き込みを行うには、`readwrite` ロールをリクエストします (`getIntegrationToken('clickhouse', { role: 'readwrite' })`) 。
-
-### Postgres {#token-postgres}
-
-[クイックスタート](#postgres-nextjs)と同様に、`PGUSER_READONLY` または `PGUSER_ADMIN` としてログインし、パスワードには同じロールのトークンを使用します。管理者ユーザーとしてログインするには、`user` を `process.env.PGUSER_ADMIN` に設定し、管理者ロールを指定してトークンをリクエストします: `getIntegrationToken('clickhouse-postgres', { role: 'chpg_jwt_admin' })`。
-
 ## Vercel と ClickHouse Cloud コンソールで管理する項目 {#managed-in-vercel-and-console}
 
 | タスク                         | 管理場所                   |
@@ -230,7 +209,7 @@ Vercel はリソースのパスワードを受け取りません。Vercel Functi
 
 ## プランの変更 {#change-plan}
 
-プランは Vercel 上で、インテグレーションの **Installation Settings** &gt; **Change Plan** から変更します。変更は再インストールすることなく、そのまま反映されます。
+プランは Vercel 上で、インテグレーションの **Installation Settings** &gt; **Update Billing Plan** から変更します。変更は再インストールすることなく、そのまま反映されます。
 
 組織が上位プランの機能を使用している場合、ダウングレードが拒否されることがあります。その際は、Vercel に理由が表示され、ClickHouse Cloud コンソールのプランページのアドレスも併せて案内されます。
 
@@ -252,7 +231,7 @@ ClickHouse の使用料金は Vercel から請求されます。月次の請求�
 
 ### 作成直後に接続が失敗する {#connection-after-creation}
 
-新しいリソースは、起動が完了するまで Vercel 上で保留中の状態になります。ClickHouse リソースの場合はホスト名が解決され、サービスがクエリに応答できるようになるまで、Postgres リソースの場合はデータベースが稼働するまでこの状態が続きます。この間に接続を試みるデプロイメントはエラーを返すことがあります。また、リソースの準備が整った直後でも、DNS リゾルバが新しいホスト名をまだ解決できていない場合などには、最初の数分間は接続に失敗することがあります。数分待ってから再試行してください。
+Vercel では新しいリソースがすぐに準備完了と表示されますが、その時点では ClickHouse サービスや Postgres データベースがまだ起動中です。最初の数分間は接続が失敗することがあり、この間に接続を試みるデプロイメントはエラーを返す場合があります。数分待ってから再試行してください。
 
 ### インテグレーションを再インストールできない {#reinstall-blocked}
 
@@ -262,7 +241,7 @@ ClickHouse の使用料金は Vercel から請求されます。月次の請求�
 
 リソースがプロジェクトに接続されていること、およびデプロイ先の環境で変数が有効になっていることを確認してください。そのうえで再デプロイします。デプロイメントが参照できるのは、ビルド時点で存在していた変数のみです。
 
-変数が設定されていない場合、ClickHouse クライアントは `localhost:8123` に接続し、Postgres クライアントは `localhost` に接続します。その環境でリソースが接続されていない場合は、その前の段階で `getIntegrationToken` が `not_found` で失敗します。
+変数が設定されていない場合、ClickHouse クライアントは `localhost:8123` に接続し、Postgres のスニペットは `Invalid URL` エラーで失敗します。
 
 ### SAML SSO を使用できない、またはメンバーを招待できない {#members-and-sso}
 

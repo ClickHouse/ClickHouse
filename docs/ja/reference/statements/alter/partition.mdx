@@ -187,12 +187,8 @@ ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM ta
 * 両方のテーブルが同じ構造である必要があります。
 * 両方のテーブルが、同じパーティションキー、同じソートキー、および同じ主キーを持っている必要があります。
 * 両方のテーブルが同じストレージポリシーを持っている必要があります。
-* ソースパーツが非アダプティブインデックス粒度である場合、両方のテーブルが同じ `index_granularity` を持っている必要があります。このようなパーツはマークごとの行数を保存しないため、そのマークの解釈には書き込み先テーブルの値が使用されます。
-* 書き込み先テーブルには、ソーステーブルのすべての索引とプロジェクションが含まれている必要があります。書き込み先テーブルで `enforce_index_structure_match_on_partition_manipulation` 設定が有効になっている場合、索引とプロジェクションは完全に同一である必要があります。そうでない場合、書き込み先テーブルはソーステーブルの索引とプロジェクションの上位集合を持つことができます。
-
-<Note>
-  `SharedMergeTree` では、`REPLACE PARTITION`、`ATTACH PARTITION ... FROM`、`MOVE PARTITION ... TO TABLE` は、[`alter_sync`](/ja/reference/settings/session-settings/alter#alter_sync) の値にかかわらず、他のレプリカを待機しません。ステートメントの実行直後に別のレプリカで読み取りを行うと、新しいパーツが見えない場合があります。詳しくは [`ALTER` とミューテーションの可視性](/ja/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility) を参照してください。
-</Note>
+* ソースパーツが非アダプティブインデックス粒度である場合、両方のテーブルが同じ `index_granularity` を持っている必要があります。このようなパーツはマークごとの行数を保存しないため、そのマークの解釈には宛先テーブルの値が使用されます。
+* 宛先テーブルには、ソーステーブルのすべての索引とプロジェクションが含まれている必要があります。宛先テーブルで `enforce_index_structure_match_on_partition_manipulation` 設定が有効になっている場合、索引とプロジェクションは完全に同一である必要があります。そうでない場合、宛先テーブルはソーステーブルの索引とプロジェクションの上位集合を持つことができます。
 
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}
 

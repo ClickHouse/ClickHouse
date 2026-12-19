@@ -85,38 +85,6 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 はい。パーティション化テーブルは、PRIMARY KEY または REPLICA IDENTITY が定義されていれば、追加設定なしでサポートされます。PRIMARY KEY と REPLICA IDENTITY は、親テーブルとそのパーティションの両方に設定されている必要があります。詳細については、[こちら](https://blog.peerdb.io/real-time-change-data-capture-for-postgres-partitioned-tables)をご覧ください。
 
-### ClickPipes で Postgres のビューのデータをスケジュールに従ってリフレッシュできますか？ {#refresh-from-postgres-view}
-
-いいえ。Postgres ClickPipe が行うのは、変更のストリーミング (CDC (変更データキャプチャ) ) 、選択したテーブルの 1 回限りのコピー (`Initial Load Only`) 、またはその両方です。スケジュールに従ってソースを再読み取りすることはありません。
-
-また、CDC でビューを取得することもできません。Postgres の論理レプリケーションがパブリッシュするのはテーブルへの変更のみであり、[パブリケーション](https://www.postgresql.org/docs/current/sql-createpublication.html)にはビューや materialized view を含めることができません。
-
-代わりに、次の方法を利用できます。
-
-* ビューが参照しているテーブルを複製し、ClickHouse 上で転送先テーブルを基にビューを再構築する。
-* [`postgresql` テーブル関数](/ja/reference/functions/table-functions/postgresql)経由でビューをクエリする[リフレッシャブルmaterialized view](/ja/concepts/features/materialized-views/refreshable-materialized-view)を使用して、スケジュールに従ってビューを再読み取りする。この場合は ClickHouse サービスが Postgres に直接接続するため、Postgres 側でそのサービスからの接続を許可しておく必要があります。
-
-例えば、ビュー `public.orders_summary` を 1 時間ごとに再読み込みするには、次のようにします。
-
-```sql
-CREATE MATERIALIZED VIEW orders_summary
-REFRESH EVERY 1 HOUR
-ENGINE = MergeTree ORDER BY tuple()
-AS SELECT *
-FROM postgresql('postgres-host:5432', 'mydb', 'orders_summary', 'clickhouse_user', 'password', 'public');
-```
-
-### ClickPipe は複数のスキーマからテーブルを複製できますか? {#multiple-schemas}
-
-はい。ClickPipe には、ソースデータベース内の任意のスキーマのテーブルを含めることができます。[OpenAPI](/ja/integrations/clickpipes/programmatic-access/openapi) を使用する場合は、テーブルのマッピングごとに個別の `sourceSchemaName` を設定します。
-
-以下の点に注意してください。
-
-* ClickPipes ユーザーには、複製元となるすべてのスキーマに対する `USAGE` 権限と、そのスキーマ内のテーブルに対する `SELECT` 権限が必要です。[ソース設定ガイド](/ja/integrations/clickpipes/postgres#prerequisites)にあるアクセス許可の手順を、スキーマごとに実施してください。
-* パブリケーションを自分で作成する場合は、すべてのスキーマのテーブルを追加してください。例: `CREATE PUBLICATION clickpipes_publication FOR TABLE sales.orders, billing.invoices;`
-* ClickPipe のすべてのテーブルは、その ClickPipe の移行先データベースに書き込まれます。異なるスキーマに同名のテーブルがある場合は、それぞれに別の書き込み先テーブル名を指定してください。
-* 1 つの ClickPipe が読み取る Postgres データベースは 1 つだけです。複数のデータベースを複製するには、データベースごとに ClickPipe を作成してください。
-
 <div id="can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks">
   ### パブリック IP を持たない、またはプライベートネットワーク内にある Postgres データベースに接続できますか？ {#can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks}
 </div>
@@ -309,7 +277,9 @@ Postgres ClickPipe は、[OpenAPI](/ja/products/cloud/features/admin-features/ap
 
 Postgres 13 以前では、CTID の範囲スキャンは非常に低速なため、ClickPipes ではこれを使用しません。代わりに、テーブル全体を単一のパーティションとして読み込むため、実質的にシングルスレッドになります (そのため、パーティションあたりの行数と並列スレッド数の設定はいずれも無視されます) 。この場合に初期ロードを高速化するには、`snapshot number of tables in parallel` を増やすか、大きなテーブルに対して独自の索引付きパーティション化カラムを指定してください。
 
-### レプリケーションの設定時、パブリケーションのスコープはどのように設定すべきですか？ {#how-should-i-scope-my-publications-when-setting-up-replication}
+<div id="how-should-i-scope-my-publications-when-setting-up-replication">
+  ### レプリケーションの設定時、パブリケーションのスコープはどのように設定すべきですか？ {#how-should-i-scope-my-publications-when-setting-up-replication}
+</div>
 
 パブリケーションは ClickPipes に管理させることもできます (追加の権限が必要です) 。また、自分で作成して管理することもできます。ClickPipes 管理のパブリケーションでは、パイプの編集に応じたテーブルの追加・削除が自動的に処理されます。自分で管理する場合は、レプリケーションが必要なテーブルだけを含めるよう、パブリケーションのスコープを慎重に設定してください。不要なテーブルまで含めると、Postgres の WAL デコードが遅くなります。
 
@@ -350,10 +320,8 @@ WHERE
   パブリケーションを手動で作成する場合は、パイプに追加する前に、追加したいテーブルをパブリケーションに含めてください。
 </Tip>
 
-Postgres 19 以降では、`FOR ALL TABLES EXCEPT (TABLE ...)` を使用してパブリケーションから特定のテーブルを除外できます。Postgres は除外されたテーブルの変更をパブリッシュしないため、ClickPipes ではそのテーブルを選択できず、そのテーブルを含む ClickPipe や再同期は拒否されます。
-
 <Warning>
-  Postgres の 読み取りレプリカ / hot standby からレプリケーションする場合は、プライマリインスタンス上で独自のパブリケーションを作成する必要があります。作成したパブリケーションは自動的に standby に伝播されます。standby ではパブリケーションを作成できないため、この場合 ClickPipe でパブリケーションを管理することはできません。
+  Postgres の read replica / hot standby からレプリケーションする場合は、プライマリインスタンス上で独自のパブリケーションを作成する必要があります。作成したパブリケーションは自動的に standby に伝播されます。standby ではパブリケーションを作成できないため、この場合 ClickPipe でパブリケーションを管理することはできません。
 </Warning>
 
 <div id="recommended-max_slot_wal_keep_size-settings">
@@ -401,14 +369,6 @@ SELECT pg_xlog_location_diff(pg_current_xlog_insert_location(), '0/0') / 1024 / 
 max_slot_wal_keep_size = 200GB
 ```
 
-### `wal_sender_timeout` を `0` に設定する必要はありますか？ {#wal-sender-timeout}
-
-いいえ。ClickPipes は、自身のレプリケーション接続で [`wal_sender_timeout`](https://www.postgresql.org/docs/current/runtime-config-replication.html#GUC-WAL-SENDER-TIMEOUT) を 120 秒に設定します。この値は Postgres サーバー側の値をオーバーライドするため、サーバー設定は変更せずにそのままで構いません。
-
-実行中の ClickPipe は 120 秒より短い間隔で Postgres にステータス更新を送信するため、正常に動作しているパイプがこのタイムアウトの影響を受けることはありません。
-
-このタイムアウトが意味を持つのは、ネットワークが中断した後です。このとき Postgres は、レプリケーションスロットを保持したままになっている破損した接続を終了し、ClickPipe が再接続できるようにします。タイムアウトが `0` の場合、破損した接続が数分間にわたってスロットをビジー状態のまま保持する可能性があり、Postgres がスロットを解放するまで ClickPipe は再開できません。
-
 <div id="im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean">
   ### ログに ReceiveMessage EOF エラーが表示されています。これは何を意味しますか？ {#im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean}
 </div>
@@ -453,21 +413,6 @@ ClickHouse で OOM が発生する一般的な原因の 1 つは、サービス�
 初期ロードの実行中は、Postgres データベースに対してアップグレードや再起動などの影響の大きい操作は行わず、データベースへのネットワーク接続が安定していることを確認することを推奨します。
 
 この問題を解決するには、ClickPipes UI から再同期をトリガーできます。これにより、初期ロードは最初からやり直されます。
-
-### ClickPipe が初期ロードの進捗タイムアウトで失敗しました。どうすればよいですか？ {#initial-load-progress-timeout}
-
-72 時間以内に完了するパーティションが 1 つもない場合、初期ロードはこのエラーで失敗します。
-
-デフォルトでは、Postgres ClickPipe は並列初期ロードの際に [CTID](/ja/integrations/clickpipes/postgres/parallel-initial-load#ctid-pg-snapshot) に基づいてテーブルをパーティション化し、同じサイズのブロック範囲に分割します。初期ロードの進捗がタイムアウトした場合は、次の原因に該当しないか確認してください。
-
-* ソースデータベースから行が返されるのが遅い。読み取りがスロットリングされていないことを確認してください。
-* テーブルに多数のデッド行が含まれているため、CTID パーティションに偏りが生じている。
-* ソースが Postgres 13 以前で稼働している、またはテーブルが圧縮済みの TimescaleDB ハイパーテーブルである。ClickPipes はこれらのテーブルを CTID でパーティション化できないため、単一パーティションのスナップショットにフォールバックします。
-* テーブルで、索引が作成されていないカスタムパーティションキーを使用している。
-
-後半の 3 つの原因を解決するには、テーブル選択コンポーネントでカスタムのパーティションキー カラムを選択してください。このカラムには、索引が作成された整数カラムまたはタイムスタンプカラムを指定する必要があります。
-
-原因を解決したら、[ClickPipe を再同期](/ja/integrations/clickpipes/postgres/resync)してください。初期ロード処理が最初からやり直されます。
 
 <div id="what-happens-if-i-drop-a-publication-in-postgres">
   ### Postgres でパブリケーションを削除するとどうなりますか？ {#what-happens-if-i-drop-a-publication-in-postgres}

@@ -9,9 +9,9 @@ import SelfManaged from '/snippets/fr/_self_managed_only_no_roadmap.mdx';
 
 <SelfManaged />
 
-L’[option SSL &#39;strict&#39;](/fr/reference/settings/server-settings/settings/other#openssl) active la validation obligatoire des certificats pour les connexions entrantes. Dans ce cas, seules les connexions avec des certificats de confiance peuvent être établies. Les connexions avec des certificats non approuvés seront rejetées. Ainsi, la validation des certificats permet d’authentifier de manière univoque une connexion entrante. Le champ `Common Name` ou `subjectAltName extension` du certificat est utilisé pour identifier l’utilisateur connecté. `subjectAltName extension` prend en charge les types DNS, URI et EMAIL. Le préfixe de type (`DNS:`, `URI:`, `EMAIL:`) est case-insensitive : l’écriture en minuscules affichée par `openssl x509 -text` (par exemple `email:user@example.com`) est donc acceptée et stockée sous la forme canonique en majuscules. L’extension prend également en charge l’utilisation d’un caractère générique &#39;*&#39; dans la configuration du serveur pour le `Common Name` ainsi que pour les SAN `DNS:` et `URI:`. Cela permet d’associer plusieurs certificats à un même utilisateur. Les SAN `EMAIL:` sont comparés en tant que `rfc822Name` : la partie locale (avant le `@`) est comparée à l’identique, tandis que la partie hôte (après le `@`), qui est un nom DNS, est comparée sans tenir compte de la casse. Ainsi, `EMAIL:user@example.com` correspond également à un certificat portant `EMAIL:user@EXAMPLE.COM`. Un &#39;*&#39; dans un SAN `EMAIL:` est traité comme un caractère littéral (il est valide dans une adresse e-mail selon la RFC 5321) : un motif tel que `EMAIL:*@example.com` ne correspond donc qu’à cette adresse exacte et n’est pas interprété comme un caractère générique. De plus, la réémission et la révocation des certificats n’affectent pas la configuration de ClickHouse.
+L’[option SSL &#39;strict&#39;](/fr/reference/settings/server-settings/settings/other#openssl) active la validation obligatoire des certificats pour les connexions entrantes. Dans ce cas, seules les connexions avec des certificats de confiance peuvent être établies. Les connexions avec des certificats non approuvés seront rejetées. Ainsi, la validation des certificats permet d’authentifier de manière univoque une connexion entrante. Le champ `Common Name` ou `subjectAltName extension` du certificat est utilisé pour identifier l’utilisateur connecté. `subjectAltName extension` prend en charge l’utilisation d’un caractère générique &#39;*&#39; dans la configuration du serveur. Cela permet d’associer plusieurs certificats à un même utilisateur. De plus, la réémission et la révocation des certificats n’affectent pas la configuration de ClickHouse.
 
-Pour activer l’authentification par certificat SSL, une liste de `Common Name` ou de `Subject Alt Name` pour chaque utilisateur ClickHouse doit être spécifiée dans le fichier de paramètres `users.xml ` :
+Pour activer l’authentification par certificat SSL, une liste de `Common Name` ou de `Subject Alt Name` pour chaque utilisateur ClickHouse doit être spécifiée dans le fichier de paramètres `users.xml ` :
 
 **Exemple**
 
@@ -40,12 +40,6 @@ Pour activer l’authentification par certificat SSL, une liste de `Common Name`
                 <subject_alt_name>URI:spiffe://foo.com/*/bar</subject_alt_name>
             </ssl_certificates>
         </user_name_3>
-        <user_name_4>
-            <ssl_certificates>
-                <!-- Email address in SAN -->
-                <subject_alt_name>EMAIL:user@example.com</subject_alt_name>
-            </ssl_certificates>
-        </user_name_4>
     </users>
 </clickhouse>
 ```

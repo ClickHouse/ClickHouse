@@ -10,7 +10,7 @@ doc_type: 'reference'
 
 import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHistory.jsx";
-import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
+import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/ExperimentalBadge.jsx";
 
 هذه الإعدادات متوفرة في [system.settings](/ar/reference/system-tables/settings)، وقد أُنشئت تلقائيًا من [الملف المصدري](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
@@ -33,7 +33,7 @@ import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 ## min_bytes_to_spill {#min_bytes_to_spill}
 
-<BetaBadge />
+<ExperimentalBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="67108864" />
 

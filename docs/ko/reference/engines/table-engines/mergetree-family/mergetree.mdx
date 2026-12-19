@@ -878,8 +878,6 @@ TTL d + INTERVAL 1 MONTH GROUP BY k1, k2 SET x = max(x), y = min(y);
 
 ClickHouse가 데이터 만료를 감지하면 예정되지 않은 머지를 수행합니다. 이러한 머지의 빈도를 제어하려면 `merge_with_ttl_timeout`을 설정할 수 있습니다. 이 값이 너무 낮으면 예정되지 않은 머지가 자주 수행되어 많은 리소스를 소비할 수 있습니다.
 
-행이 하나씩 차례로 만료되는 파트는 만료된 행과 만료되지 않은 행이 함께 존재하는 동안 `merge_with_ttl_timeout`마다 재작성됩니다. 이를 방지하기 위해 `ttl_only_drop_parts`는 파트의 모든 행이 만료된 시점에 해당 파트를 삭제하고, `ttl_group_by_only_fully_expired_parts`는 파트의 모든 행이 해당 규칙 기준으로 만료된 시점에 `GROUP BY` 규칙을 적용합니다.
-
 머지 사이에 `SELECT` 쿼리를 수행하면 만료된 데이터가 반환될 수 있습니다. 이를 방지하려면 `SELECT` 전에 [OPTIMIZE](/ko/reference/statements/optimize) 쿼리를 사용하십시오.
 
 **관련 항목**

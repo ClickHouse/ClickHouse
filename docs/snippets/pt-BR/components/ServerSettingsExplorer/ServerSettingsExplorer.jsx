@@ -301,7 +301,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "distributed_*",
-      count: 9,
+      count: 7,
       settings: [
         { name: "distributed_ddl.cleanup_delay_period", path: "/distributed#distributed_ddl.cleanup_delay_period", default: "60" },
         { name: "distributed_ddl.max_tasks_in_queue", path: "/distributed#distributed_ddl.max_tasks_in_queue", default: "1000" },
@@ -309,9 +309,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "distributed_ddl.pool_size", path: "/distributed#distributed_ddl.pool_size", default: "1" },
         { name: "distributed_ddl.profile", path: "/distributed#distributed_ddl.profile", default: '""' },
         { name: "distributed_ddl.replicas_path", path: "/distributed#distributed_ddl.replicas_path", default: "/clickhouse/task_queue/replicas/" },
-        { name: "distributed_ddl.task_max_lifetime", path: "/distributed#distributed_ddl.task_max_lifetime", default: "604800" },
-        { name: "distributed_query_temporary_files_remover_max_pending_files", path: "/distributed#distributed_query_temporary_files_remover_max_pending_files", default: "100000" },
-        { name: "distributed_query_temporary_files_remover_threads", path: "/distributed#distributed_query_temporary_files_remover_threads", default: "2" }
+        { name: "distributed_ddl.task_max_lifetime", path: "/distributed#distributed_ddl.task_max_lifetime", default: "604800" }
       ],
       children: []
     },
@@ -424,10 +422,9 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "format_*",
-      count: 3,
+      count: 2,
       settings: [
         { name: "format_parsing_thread_pool_queue_size", path: "/format#format_parsing_thread_pool_queue_size", default: "10000" },
-        { name: "format_schema_cache_max_entries", path: "/format#format_schema_cache_max_entries", default: "1000" },
         { name: "format_schema_path", path: "/format#format_schema_path", default: "/var/lib/clickhouse/format_schemas/" }
       ],
       children: []
@@ -672,12 +669,11 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "max_*",
-      count: 32,
+      count: 29,
       settings: [
         { name: "max_active_parts_loading_thread_pool_size", path: "/max#max_active_parts_loading_thread_pool_size", default: "64" },
         { name: "max_authentication_methods_per_user", path: "/max#max_authentication_methods_per_user", default: "100" },
         { name: "max_backup_bandwidth_for_server", path: "/max#max_backup_bandwidth_for_server", default: "0" },
-        { name: "max_bcrypt_workfactor", path: "/max#max_bcrypt_workfactor", default: "16" },
         { name: "max_build_vector_similarity_index_thread_pool_size", path: "/max#max_build_vector_similarity_index_thread_pool_size", default: "16" },
         { name: "max_cache_dictionary_update_thread_pool_size", path: "/max#max_cache_dictionary_update_thread_pool_size", default: "1000" },
         { name: "max_connections", path: "/max#max_connections", default: "4096" },
@@ -687,8 +683,6 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "max_http_index_page_size", path: "/max#max_http_index_page_size", default: "10485760" },
         { name: "max_iceberg_manifest_decode_thread_pool_free_size", path: "/max#max_iceberg_manifest_decode_thread_pool_free_size", default: "0" },
         { name: "max_iceberg_manifest_decode_thread_pool_size", path: "/max#max_iceberg_manifest_decode_thread_pool_size", default: "100" },
-        { name: "max_index_analysis_thread_pool_free_size", path: "/max#max_index_analysis_thread_pool_free_size", default: "0" },
-        { name: "max_index_analysis_thread_pool_size", path: "/max#max_index_analysis_thread_pool_size", default: "0" },
         { name: "max_keep_alive_requests", path: "/max#max_keep_alive_requests", default: "10000" },
         { name: "max_materialized_views_count_for_table", path: "/max#max_materialized_views_count_for_table", default: "0" },
         { name: "max_merges_bandwidth_for_server", path: "/max#max_merges_bandwidth_for_server", default: "0" },
@@ -1074,13 +1068,12 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "query_*",
-      count: 7,
+      count: 6,
       settings: [
         { name: "query_cache", path: "/query#query_cache" },
         { name: "query_log", path: "/query#query_log" },
         { name: "query_masking_rules", path: "/query#query_masking_rules" },
         { name: "query_metric_log", path: "/query#query_metric_log" },
-        { name: "query_slot_admission_uses_priority", path: "/query#query_slot_admission_uses_priority", default: "1" },
         { name: "query_thread_log", path: "/query#query_thread_log" },
         { name: "query_views_log", path: "/query#query_views_log" }
       ],
@@ -1472,12 +1465,11 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "Outros",
-      count: 137,
+      count: 133,
       settings: [
         { name: "abort_on_logical_error", path: "/other#abort_on_logical_error", default: "0" },
         { name: "ai_function_allow_sql_named_collections", path: "/other#ai_function_allow_sql_named_collections", default: "1" },
         { name: "allowed_disks_for_table_engines", path: "/other#allowed_disks_for_table_engines", default: '""' },
-        { name: "apply_default_sql_security_to_streaming_tables", path: "/other#apply_default_sql_security_to_streaming_tables", default: "0" },
         { name: "auth_use_forwarded_address", path: "/other#auth_use_forwarded_address", default: "false" },
         { name: "bcrypt_workfactor", path: "/other#bcrypt_workfactor", default: "12" },
         { name: "blob_storage_log", path: "/other#blob_storage_log" },
@@ -1517,7 +1509,6 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "ignore_empty_sql_security_in_create_view_query", path: "/other#ignore_empty_sql_security_in_create_view_query", default: "1" },
         { name: "implicit_default_workload", path: "/other#implicit_default_workload", default: "0" },
         { name: "include_from", path: "/other#include_from", default: '""' },
-        { name: "index_analysis_thread_pool_queue_size", path: "/other#index_analysis_thread_pool_queue_size", default: "10000" },
         { name: "insert_deduplication_version", path: "/other#insert_deduplication_version", default: "new_unified_hash" },
         { name: "io_thread_pool_queue_size", path: "/other#io_thread_pool_queue_size", default: "10000" },
         { name: "keep_alive_timeout", path: "/other#keep_alive_timeout", default: "30" },
@@ -1528,7 +1519,6 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "logger.formatting.type", path: "/other#logger.formatting.type", default: "json" },
         { name: "logger.level", path: "/other#logger.level", default: "trace" },
         { name: "logger.log", path: "/other#logger.log", default: '""' },
-        { name: "logger.max_message_size", path: "/other#logger.max_message_size", default: "1048576" },
         { name: "logger.rotation", path: "/other#logger.rotation", default: "100M" },
         { name: "logger.shutdown_level", path: "/other#logger.shutdown_level", default: '""' },
         { name: "logger.size", path: "/other#logger.size", default: "100M" },
@@ -1590,7 +1580,6 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "prometheus", path: "/other#prometheus" },
         { name: "prometheus.keeper_metrics_only", path: "/other#prometheus.keeper_metrics_only", default: "0" },
         { name: "proxy", path: "/other#proxy" },
-        { name: "public_macros", path: "/other#public_macros", default: "replica,shard,cluster" },
         { name: "quick_startup", path: "/other#quick_startup", default: "0" },
         { name: "remap_executable", path: "/other#remap_executable", default: "0" },
         { name: "replica_group_name", path: "/other#replica_group_name", default: '""' },

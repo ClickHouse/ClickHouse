@@ -1012,9 +1012,8 @@ SELECT currentQueryID();
 
 Introducido en: v26.8.0
 
-Devuelve la URL de la solicitud HTTP (la ruta y la cadena de consulta) que invocó la consulta, tal como la envió el cliente.
+Devuelve la URL de la solicitud HTTP (la ruta y la cadena de consulta) que invocó la consulta.
 Devuelve una cadena vacía si la consulta no se invocó mediante HTTP.
-También se devuelven las credenciales incluidas en la URL, como el parámetro `password`.
 
 Resulta útil, en combinación con handlers HTTP definidos en SQL (`CREATE HANDLER`), para extraer parámetros
 incluidos en la ruta de la solicitud.
@@ -2664,7 +2663,7 @@ Devuelve el valor de una macro del archivo de configuración del servidor.
 Las macros se definen en la sección [`<macros>`](/es/reference/settings/server-settings/settings/other#macros) del archivo de configuración y pueden utilizarse para distinguir servidores mediante nombres fáciles de identificar, incluso si tienen nombres de host complejos.
 Si la función se ejecuta en el contexto de una tabla distribuida, genera una columna normal con valores correspondientes a cada segmento.
 
-Cualquier usuario puede leer las macros indicadas en el ajuste del servidor [`public_macros`](/es/reference/settings/server-settings/settings/other#public_macros) (de forma predeterminada, `replica`, `shard` y `cluster`). Las demás macros requieren el privilegio `SELECT` sobre `system.macros`, que solo las muestra a los usuarios que disponen de él.
+Requiere el privilegio `SELECT` sobre `system.macros`, igual que para leer esa tabla.
 Requiere que no haya ninguna política de filas sobre `system.macros` o que, si la hay, su condición sea la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
@@ -2739,7 +2738,7 @@ Introducido en: v25.6.0
 
 Devuelve el valor actual de un SETTING de MergeTree.
 
-Cualquier usuario puede llamarla, del mismo modo que cualquier usuario puede leer `system.merge_tree_settings`.
+Requiere el privilegio `SELECT` en `system.merge_tree_settings`, al igual que para leer esa tabla.
 Requiere que no exista ninguna política de filas en `system.merge_tree_settings` o que exista una cuya condición sea la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
@@ -2856,7 +2855,7 @@ Introducido en: v25.6.0
 
 Devuelve el valor establecido actualmente a partir del nombre del ajuste del servidor.
 
-Cualquier usuario puede llamarla, del mismo modo que cualquier usuario puede leer `system.server_settings`.
+Requiere el privilegio `SELECT` en `system.server_settings`, al igual que para leer esa tabla.
 Requiere que no exista ninguna política de filas en `system.server_settings` o que la existente tenga como condición la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
@@ -2875,7 +2874,7 @@ getServerSetting(setting_name')
 
 **Valor devuelto**
 
-Devuelve el valor actual del ajuste del servidor. [`Any`](/es/reference/data-types/index)
+Devuelve el valor actual del SETTING del servidor. [`Any`](/es/reference/data-types/index)
 
 **Ejemplos**
 
@@ -4608,7 +4607,7 @@ se usa varias veces en una consulta. Esto garantiza que cada invocación produzc
 Características:
 
 * Sustituye los nombres de tabla, los nombres de columna y los alias por palabras aleatorias
-* Sustituye los literales numéricos y de cadena por valores aleatorios
+* Sustituye los literales numéricos y de texto por valores aleatorios
 * Conserva la estructura general de la consulta y la sintaxis SQL
 * Produce resultados diferentes para distintas filas
 
@@ -4636,33 +4635,31 @@ La consulta ofuscada, con los identificadores y literales reemplazados, conserva
 **Uso básico**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
+SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
 ```
 
 ```response title=Response
-SELECT verification, demur FROM riding WHERE demur > 27
+SELECT fruit, number FROM table WHERE number > 12
 ```
 
 **Con una etiqueta para evitar la eliminación de subexpresiones comunes**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
+SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
 ```
 
 ```response title=Response
-SELECT woodland FROM privilege	SELECT phrase FROM offense
+SELECT a FROM b, SELECT c FROM d
 ```
 
 **Filas distintas producen resultados diferentes**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
+SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
 ```
 
 ```response title=Response
-SELECT carrier FROM repair
-SELECT indigence FROM fav
-SELECT act FROM online
+SELECT 1	SELECT 1
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
@@ -4708,27 +4705,27 @@ La consulta ofuscada, generada de forma determinista a partir de la semilla prop
 **Ofuscación determinista con una semilla entera**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
+SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
 ```
 
 ```response title=Response
-SELECT basin, diction FROM squeegee WHERE diction > 25
+SELECT name FROM users
 ```
 
-**Ofuscación determinista con una semilla de cadena**
+**Ofuscación determinista con una semilla de texto**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
 ```
 
 ```response title=Response
-SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
+SELECT id, value FROM data
 ```
 
 **La misma semilla da el mismo resultado**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
+SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
 ```
 
 ```response title=Response
@@ -5179,7 +5176,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToString {#planToString}
+## planToASCII {#planToASCII}
 
 Introducido en: v26.12.0
 
@@ -5192,7 +5189,7 @@ Un plan vacío, como el de una fila `QueryStart`, se genera como una cadena vac�
 **Sintaxis**
 
 ```sql
-planToString(query_plan)
+planToASCII(query_plan)
 ```
 
 **Argumentos**
@@ -5211,7 +5208,7 @@ El plan de consulta como árbol de texto. [`String`](/es/reference/data-types/st
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToString(query_plan)
+SELECT planToASCII(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC
@@ -6851,64 +6848,6 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
-
-## windowEnd {#windowEnd}
-
-Introducido en: v26.12.0
-
-Devuelve el final de la ventana de la fila actual de un stream. El final no forma parte de la ventana.
-
-Un stream tiene ventanas cuando se lee con `STREAM ... WATERMARK ... TUMBLE` o `STREAM ... WATERMARK ... HOP`.
-Solo tienen ventana las filas que devuelve una agregación por ventana. Para las demás filas, la función lanza una excepción.
-
-<Note>
-  Esta función es no determinista: puede devolver resultados distintos para los mismos argumentos.
-</Note>
-
-**Sintaxis**
-
-```sql
-windowEnd()
-```
-
-**Argumentos**
-
-* Ninguno.
-
-**Valor devuelto**
-
-Devuelve el final de la ventana de la fila actual, con el mismo tipo que la columna `WATERMARK FOR`. [`Date`](/es/reference/data-types/date) o [`Date32`](/es/reference/data-types/date32) o [`DateTime`](/es/reference/data-types/datetime) o [`DateTime64`](/es/reference/data-types/datetime64)
-
-**Ejemplos**
-
-## windowStart {#windowStart}
-
-Introducido en: v26.12.0
-
-Devuelve el inicio de la ventana de la fila actual de un stream. El inicio forma parte de la ventana.
-
-Un stream tiene ventanas cuando se lee con `STREAM ... WATERMARK ... TUMBLE` o `STREAM ... WATERMARK ... HOP`.
-Solo tienen ventana las filas que devuelve una agregación por ventana. Para las demás filas, la función lanza una excepción.
-
-<Note>
-  Esta función es no determinista: puede devolver resultados distintos con los mismos argumentos.
-</Note>
-
-**Sintaxis**
-
-```sql
-windowStart()
-```
-
-**Argumentos**
-
-* Ninguno.
-
-**Valor devuelto**
-
-Devuelve el inicio de la ventana de la fila actual, con el mismo tipo que la columna `WATERMARK FOR`. [`Date`](/es/reference/data-types/date) o [`Date32`](/es/reference/data-types/date32) o [`DateTime`](/es/reference/data-types/datetime) o [`DateTime64`](/es/reference/data-types/datetime64)
-
-**Ejemplos**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

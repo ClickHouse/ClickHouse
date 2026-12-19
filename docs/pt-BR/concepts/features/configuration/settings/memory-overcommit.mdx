@@ -18,26 +18,30 @@ Caso contrário, uma exceção será lançada e a consulta será interrompida.
 A seleção da consulta a ser interrompida é realizada pelo rastreador de overcommit global ou pelo rastreador de overcommit do usuário, dependendo de qual limite de memória foi atingido.
 Se o rastreador de overcommit não conseguir escolher uma consulta para interromper, a exceção MEMORY&#95;LIMIT&#95;EXCEEDED será lançada.
 
-## Rastreador de overcommit do usuário {#user-overcommit-tracker}
+<div id="user-overcommit-tracker">
+  ## Rastreador de overcommit do usuário
+</div>
 
 O rastreador de overcommit do usuário encontra a consulta com a maior razão de overcommit na lista de consultas do usuário.
-A razão de overcommit de uma consulta é calculada como o número de bytes alocados dividido pelo valor da configuração `memory_overcommit_ratio_denominator`.
+A razão de overcommit de uma consulta é calculada dividindo-se o número de bytes alocados pelo valor da configuração `memory_overcommit_ratio_denominator_for_user`.
 
-Se o valor de `memory_overcommit_ratio_denominator` da consulta for igual a zero, o rastreador de overcommit não escolherá essa consulta.
+Se `memory_overcommit_ratio_denominator_for_user` da consulta for igual a zero, o rastreador de overcommit não escolherá essa consulta.
 
 O tempo limite de espera é definido pela configuração `memory_usage_overcommit_max_wait_microseconds`.
 
 **Exemplo**
 
 ```sql
-SELECT number FROM numbers(1000) GROUP BY number SETTINGS memory_overcommit_ratio_denominator=4000, memory_usage_overcommit_max_wait_microseconds=500
+SELECT number FROM numbers(1000) GROUP BY number SETTINGS memory_overcommit_ratio_denominator_for_user=4000, memory_usage_overcommit_max_wait_microseconds=500
 ```
 
-## Rastreador de overcommit global {#global-overcommit-tracker}
+<div id="global-overcommit-tracker">
+  ## Rastreador global de overcommit
+</div>
 
-O rastreador de overcommit global encontra a consulta com a maior razão de overcommit na lista de todas as consultas.
-Nesse caso, a razão de overcommit é calculada dividindo-se o número de bytes alocados pelo valor da configuração `memory_overcommit_ratio_denominator_for_user`.
+O rastreador global de overcommit encontra a consulta com a maior razão de overcommit na lista de todas as consultas.
+Nesse caso, a razão de overcommit é calculada como o número de bytes alocados dividido pelo valor da configuração `memory_overcommit_ratio_denominator`.
 
-Se `memory_overcommit_ratio_denominator_for_user` da consulta for igual a zero, o rastreador de overcommit não escolherá essa consulta.
+Se o valor de `memory_overcommit_ratio_denominator` da consulta for igual a zero, o rastreador de overcommit não escolherá essa consulta.
 
 O tempo limite de espera é definido pelo parâmetro `memory_usage_overcommit_max_wait_microseconds` no arquivo de configuração.

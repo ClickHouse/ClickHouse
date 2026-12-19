@@ -296,7 +296,7 @@ BlockInfo 由一系列字段组成，每个字段前面都有一个 VarUInt 类�
 00                      num_rows = 0
 ```
 
-`SELECT 1` 的头部数据块声明了一个名为 `"1"`、类型为 `UInt8` 的列，行数为零。当协议版本 ≥ 54454 时，还会包含 `has_custom_serialization` 字节：
+`SELECT 1` 的头部块声明了一个名为 `"1"`、类型为 `UInt8` 的列，行数为零。当协议版本 ≥ 54454 时，还会包含 `has_custom_serialization` 字节：
 
 ```text
 01 00                   BlockInfo: is_overflows = 0
@@ -334,33 +334,7 @@ BlockInfo 由一系列字段组成，每个字段前面都有一个 VarUInt 类�
 01                      Column[0].data: one UInt8 byte = 1
 ```
 
-(通过 `FORMAT Native` 输出时，没有行的结果会产生一个块，其中包含各列的名称和类型以及 `num_rows = 0`，因此读取器仍能获知结果的结构：`SELECT 1 AS x WHERE 0 FORMAT Native` 共 10 个字节，即 `01 00 01 78 05 55 49 6e 74 38`。若设置 `output_format_native_write_header_for_empty_result = 0`，或将 `compatibility` 设置为 `26.12` 或更早版本，则不会产生任何字节。)
-
-### `NativeWithDefaults` 列布局 {#native-with-defaults}
-
-`NativeWithDefaults` 输入格式读取的块与 `FORMAT Native` 输入 (修订版本 `0`) 相同，只是在每一列的类型与数据之间增加了两个字段。借助这两个字段，写入器可以将单个行标记为采用目标列的默认值 (即该列的 `DEFAULT` 表达式，或其类型的默认值) ，而无需发送具体值。该格式仅用于输入：ClickHouse 从不以该格式输出数据，它也不会出现在原生 TCP 协议中。
-
-| # | 字段                        | 类型                 | 条件            | 描述                                                           |
-| - | ------------------------- | ------------------ | ------------- | ------------------------------------------------------------ |
-| 1 | name                      | String             | 始终            | 与[列的线协议布局](#column-wire-layout)中相同                           |
-| 2 | type                      | String *或* 二进制类型编码 | 始终            | 与[列的线协议布局](#column-wire-layout)中相同                           |
-| 3 | has&#95;defaults&#95;mask | UInt8              | 始终            | `0` = 每一行都有值，`1` = 其后紧跟默认值掩码。其他值会被拒绝，并报 `INCORRECT_DATA` 错误。 |
-| 4 | defaults&#95;mask         | UInt8 × `num_rows` | 当字段 3 = `1` 时 | 每行一个字节。非零字节表示该行采用默认值。                                        |
-| 5 | data                      | 字节                 | 始终            | 掩码字节为零的各行的值，按行顺序排列，其布局与行数相同的列的 `data` 一致。                    |
-
-与 [`Nullable`](#nullable) 的空值映射不同，默认值掩码对应的行不保留占位值：如果某列的掩码中有 `K` 个非零字节，则该列只携带 `num_rows − K` 个值。若所有行都没有值，则 `data` 为空，也不包含[版本化类型](#versioned-types)的状态前缀。`has_defaults_mask = 0` 的列相当于修订版本 `0` 的 `Native` 列，只是在类型之后多出一个 `0x00` 字节。
-
-以一个名为 `x` 的 `Nullable(UInt32)` 列为例，其三行分别为 `DEFAULT`、`NULL` 和 `7`：
-
-```text
-01 "x"                  Column.name = "x"
-10 "Nullable(UInt32)"   Column.type = "Nullable(UInt32)"
-01                      Column.has_defaults_mask = 1
-01 00 00                Column.defaults_mask: row 0 takes the default
-01 00                   Column.data: null map of the 2 values
-00 00 00 00             Column.data: first value, NULL
-07 00 00 00             Column.data: second value = 7
-```
+(零行结果 (例如仅含表头的块) 通过 `FORMAT Native` 输出时不会产生任何字节：该输出格式不会输出空块。)
 
 ## 协议修订版本与 Native 格式 {#protocol-revision}
 
@@ -384,10 +358,9 @@ BlockInfo 由一系列字段组成，每个字段前面都有一个 VarUInt 类�
 | `quantileDeterministic` 状态中的 `skip_degree` | `DBMS_MIN_REVISION_WITH_QUANTILE_DETERMINISTIC_SKIP_DEGREE`        | `54491` | `AggregateFunction(quantileDeterministic, ...)` 状态 (以及同一函数的 `quantiles`/`median` 写法) 以状态版本 `0` 写入，不含末尾的 `UInt8 skip_degree`。参见[类型别名](#type-aliases)下的说明。                                                                                                                                                                                                                                                                                        |
 | `uniq` 状态中的 64 位哈希样本                       | `DBMS_MIN_REVISION_WITH_UNIQ_STATE_VERSION_1`                      | `54493` | `AggregateFunction(uniq, ...)` 状态以状态版本 `0` 写入：既没有开头的标志字节，也没有末尾的 64 位哈希样本。参见[类型别名](#type-aliases)下的说明。                                                                                                                                                                                                                                                                                                                                           |
 | 版本化的 `-Merge` 状态                           | `DBMS_MIN_REVISION_WITH_MERGE_COMBINATOR_STATE_VERSION`            | `54494` | `-Merge` 函数自身的状态 (而非其所合并的状态) 以版本 `0` 写入；当其类型中未写明版本时，也按版本 `0` 读取。例如，对于分布式的 `quantileDeterministicMerge(state)`，分片发送的是 `AggregateFunction(quantileDeterministicMerge, AggregateFunction(1, quantileDeterministic, UInt64, UInt64))`：载荷遵循外层 `AggregateFunction` 的版本 (此处为 `0`) ，因此不含末尾的 `skip_degree`。其中的 `1` 属于参数类型，不适用于该载荷。参见[类型别名](#type-aliases)下的说明。                                                                                           |
-| `groupConcat` 中的空字符串                       | `DBMS_MIN_REVISION_WITH_GROUP_CONCAT_EMPTY_STRING`                 | `54501` | 使用非空分隔符的无限制 `groupConcat` 采用版本 `0`，此时无任何行与单个空字符串均编码为 `00`。版本 `1` 将双字节零长度 `80 00` 专用于表示单个空字符串。其他所有长度仍沿用常规编码。                                                                                                                                                                                                                                                                                                                                     |
 | `BlockInfo` 中的 `out_of_order_buckets`      | `DBMS_MIN_REVISION_WITH_OUT_OF_ORDER_BUCKETS_IN_AGGREGATION`       | `54480` | 不写入 `BlockInfo` 字段 ID `3` (参见 [BlockInfo](#blockinfo)) 。                                                                                                                                                                                                                                                                                                                                                                                        |
-| 并行块封送 (`DETACHED`)                         | `DBMS_MIN_REVISON_WITH_PARALLEL_BLOCK_MARSHALLING`                 | `54478` | 列始终不会被包装在 `ColumnBLOB` 中，也不会出现 `DETACHED` / `DETACHED_OVER_SPARSE` 种类 (参见 [kind&#95;stack](#kind-stack-and-sparse-encoding)) 。                                                                                                                                                                                                                                                                                                                  |
-| `DateTime(tz)` 类型参数                        | `DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE` | `54337` | 时区参数会从 `type` 字符串中去掉——`DateTime('UTC')` 会以不带参数的 `DateTime` 形式发送。                                                                                                                                                                                                                                                                                                                                                                                |
+| 并行块封送 (`DETACHED`)                         | `DBMS_MIN_REVISON_WITH_PARALLEL_BLOCK_MARSHALLING`                 | `54478` | 列不会被包装在 `ColumnBLOB` 中；也不会出现 `DETACHED` / `DETACHED_OVER_SPARSE` 类别 (参见 [kind&#95;stack](#kind-stack-and-sparse-encoding)) 。                                                                                                                                                                                                                                                                                                                    |
+| `DateTime(tz)` 类型参数                        | `DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE` | `54337` | 时区参数会从 `type` 字符串中删除——`DateTime('UTC')` 会被声明为不带参数的 `DateTime`。                                                                                                                                                                                                                                                                                                                                                                                  |
 
 因此，对几乎所有内容而言，修订版本 `0` 都是最保守的编码方式：流中没有 `BlockInfo`，没有 `has_custom_serialization` 字节，`Dynamic`/`JSON` 使用 V1，没有聚合函数版本，`DateTime` 以裸类型出现且去掉了时区参数。聚合函数*状态*版本是修订版本 `0` 下的例外：此时没有可据以推导版本的对端——流由其生成方自行写入并读回 (例如 `StripeLog` 数据文件、`Set`/`Join` 备份、`Native` 格式文件) ——因此写入器会保留类型上固定的版本 (并照常在类型字符串中写明) ，而不会将状态降级到版本 `0`；只有未固定版本的类型才会以版本 `0` 写入。
 

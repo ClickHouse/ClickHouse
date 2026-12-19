@@ -64,20 +64,20 @@ CREATE TABLE [IF NOT EXISTS] [db2.]table_clone CLONE AS [db.]table [ENGINE = eng
 يؤدي هذا إلى إنشاء جدول له نفس المخطط والبيانات لجدول موجود. وبعد إنشاء الجدول الجديد، تُرفق به جميع التقسيمات من `db.table`. وبعبارة أخرى، تُستنسخ بيانات `db.table` إلى `db2.table_clone` عند إنشائه.
 
 <Note>
-  `CLONE AS` غير مدعوم مع `ON CLUSTER`، أو عندما تستخدم قاعدة البيانات الهدف محرك قواعد البيانات [Replicated](/ar/reference/engines/database-engines/replicated).
+  `CLONE AS` غير مدعوم عندما تستخدم قاعدة البيانات الهدف محرك قواعد البيانات [Replicated](/ar/reference/engines/database-engines/replicated).
 
   استخدم بدلاً من ذلك:
 
   ```sql
-  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone [ON CLUSTER cluster] AS [db.]table [ENGINE = engine];
-  ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db.]table;
+  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone AS [db.]table [ENGINE = engine];
+  ALTER TABLE [db2.]table_clone ATTACH PARTITION ALL FROM [db.]table;
   ```
 </Note>
 
-بالنسبة إلى كلتا الميزتين، يمكنك تحديد محرك مختلف للجدول.
+بالنسبة إلى كلتا الخاصيتين، يمكنك تحديد محرك مختلف للجدول.
 وإذا لم يُحدَّد المحرك، فسيُستخدَم المحرك نفسه المستخدَم للجدول الأصلي (`db.table`).
 
-يتطلب نسخ المخطط امتياز `SHOW COLUMNS` على `db.table`. وإذا كان التعريف الموروث يتضمن بيانات اعتماد يُخفيها `SHOW CREATE TABLE`، فإن النسخ يتطلب أيضًا امتياز `SELECT`، لأن الجدول الجديد يستطيع قراءة البيانات باستخدام بيانات الاعتماد هذه. ومنذ الإصدار 26.12، يُرفض هذا النسخ أيضًا إذا كانت هناك سياسة صفوف مطبَّقة على المستخدم في `db.table`، إذ سيتمكن الجدول الجديد من قراءة الصفوف التي تُخفيها هذه السياسة. وإذا كان إعداد الخادم [`inherit_table_secrets_requires_grant`](/ar/reference/settings/server-settings/settings/access-control#access_control_improvements) مفعّلًا، فإن هذا النسخ يتطلب امتياز [`INHERIT TABLE SECRETS`](/ar/reference/statements/grant#inherit-table-secrets) على `db.table` بدلًا من امتياز `SELECT` ومن شرط عدم وجود سياسات صفوف.
+يتطلب نسخ المخطط امتياز `SHOW COLUMNS` على `db.table`. وإذا كان التعريف الموروث يتضمن بيانات اعتماد يُخفيها `SHOW CREATE TABLE`، فإن النسخ يتطلب أيضًا امتياز `SELECT`، لأن الجدول الجديد يستطيع قراءة البيانات باستخدام بيانات الاعتماد هذه.
 
 ### إنشاء جدول باستخدام دالة الجدول {#from-a-table-function}
 

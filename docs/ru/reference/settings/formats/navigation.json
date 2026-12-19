@@ -1,12 +1,9 @@
 {
-  "group": "Настройки форматов",
+  "group": "Format Settings",
   "root": "ru/reference/settings/formats",
   "directory": "none",
   "pages": [
     "ru/reference/settings/formats/bool",
-    "ru/reference/settings/formats/chart",
-    "ru/reference/settings/formats/chart-image",
-    "ru/reference/settings/formats/chart-text",
     "ru/reference/settings/formats/date-time",
     "ru/reference/settings/formats/format",
     "ru/reference/settings/formats/format-avro",

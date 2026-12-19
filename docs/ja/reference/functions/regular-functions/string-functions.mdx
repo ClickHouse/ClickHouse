@@ -840,8 +840,7 @@ SELECT
     concatWithSeparatorAssumeInjective('-', first_name, last_name) as full_name,
     sum(score) as total_score
 FROM user_data
-GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name)
-ORDER BY full_name;
+GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
 ```
 
 ```response title=Response
@@ -986,7 +985,7 @@ SELECT convertCharset('Café', 'UTF-8', 'ISO-8859-1');
 
 ```response title=Response
 ┌─convertCharset('Café', 'UTF-8', 'ISO-8859-1')─┐
-│ Caf�                                          │
+│ Caf�                                           │
 └───────────────────────────────────────────────┘
 ```
 
@@ -1653,13 +1652,13 @@ firstLine(s)
 **使用例**
 
 ```sql title=Query
-SELECT firstLine('foo\nbar\nbaz')
+SELECT firstLine('foo\\nbar\\nbaz')
 ```
 
 ```response title=Response
-┌─firstLine('foo\nbar\nbaz')─┐
-│ foo                        │
-└────────────────────────────┘
+┌─firstLine('foo\\nbar\\nbaz')─┐
+│ foo\nbar\nbaz                │
+└──────────────────────────────┘
 ```
 
 ## idnaDecode {#idnaDecode}
@@ -1889,12 +1888,12 @@ isValidUTF8(s)
 **使用例**
 
 ```sql title=Query
-SELECT isValidUTF8('\xc3\xb1') AS valid, isValidUTF8('\xc3\x28') AS invalid
+SELECT isValidUTF8('\\xc3\\xb1') AS valid, isValidUTF8('\\xc3\\x28') AS invalid
 ```
 
 ```response title=Response
 ┌─valid─┬─invalid─┐
-│     1 │       0 │
+│     1 │       1 │
 └───────┴─────────┘
 ```
 
@@ -3702,8 +3701,8 @@ Täglich grüßt das Murmeltier.	grüßt das Murmeltier.	grüßt
 
 導入バージョン: v20.1.0
 
-UTF-8 として無効な文字を置換文字 `�` (U+FFFD) に置き換え、文字列を有効な UTF-8 エンコーディングに変換します。
-無効な文字が複数連続している場合は、1 つの置換文字にまとめられます。
+UTF-8 として不正な文字を置換文字 `�` (U+FFFD) に置き換え、文字列を有効な UTF-8 エンコーディングに変換します。
+不正な文字が複数連続している場合は、1 つの置換文字にまとめられます。
 
 **構文**
 
@@ -3724,11 +3723,11 @@ toValidUTF8(s)
 **使用例**
 
 ```sql title=Query
-SELECT toValidUTF8('\x61\xF0\x80\x80\x80b')
+SELECT toValidUTF8('\\x61\\xF0\\x80\\x80\\x80b')
 ```
 
 ```response title=Response
-a�b
+\\x61\\xF0\\x80\\x80\\x80b
 ```
 
 ## trimBoth {#trimBoth}

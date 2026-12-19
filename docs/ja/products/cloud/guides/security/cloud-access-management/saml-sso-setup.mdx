@@ -19,7 +19,7 @@ SAML インテグレーションを有効にすると、新規ユーザーに割
 
 ## 始める前に {#before-you-begin}
 
-IdP で SAML アプリケーションを作成する権限 (または IdP 管理者の協力) 、自身のドメインの DNS 設定に TXT レコードを追加する権限、そして ClickHouse Cloud 組織での **Admin** ロールが必要です。ログイン手順を簡略化するため、SAML 接続に加えて、**組織への直接リンク**を設定することをおすすめします。この設定方法は IdP ごとに異なります。お使いの IdP での設定方法については、このまま読み進めてください。
+IdP での管理者権限、自身のドメインの DNS 設定に TXT レコードを追加する権限、そして ClickHouse Cloud 組織での **Admin** ロールが必要です。ログイン手順を簡略化するため、SAML 接続に加えて、**組織への直接リンク**を設定することをおすすめします。この設定方法は IdP ごとに異なります。お使いの IdP での設定方法については、このまま読み進めてください。
 
 ## 仕組み {#how-it-works}
 
@@ -38,23 +38,21 @@ SAML がすでに有効になっていて管理者アクセスが必要な場合
 
 <Steps titleSize="h3">
   <Step title="組織設定にアクセスする" id="access-organization-settings">
-    左下にある組織メニューを開き、**Organization settings** を選択します。
+    左下にある組織名をクリックし、[Organization details] を選択します。
   </Step>
 
   <Step title="SAMLシングルサインオンを有効にする" id="enable-saml-sso">
-    **SAML Single Sign-On (SSO)** で **Enable SAML Single Sign-On** をオンにすると、**SAML and SCIM settings** が開きます。**Domain setup** タブでは、まず **Configure your identity provider** から進めます。IdP の設定が完了するまで、このパネルは開いたままにしておいてください。
-
-    すでにセットアップを開始している場合は、**Continue Setup** をクリックすると、続きから再開できます。
+    `Enable SAML single sign-on` の横にあるトグルをクリックします。セットアップ中にこの画面を何度か参照するため、このまま開いておいてください。
 
     <div className="ch-image-lg">
       <Frame>
-        ![組織設定の Enable SAML Single Sign-On トグル](/images/cloud/security/saml-self-serve-1.webp)
+        ![SAMLセットアップを開始](/images/cloud/security/saml-self-serve-1.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="ID プロバイダーにアプリケーションを作成する" id="create-idp-application">
-    ID プロバイダーに SAML アプリケーションを作成します。**Configure your identity provider** ステップに表示される **シングルサインオン URL** と **サービスプロバイダーのエンティティ ID** を IdP の設定にコピーしてください。以下の該当する ID プロバイダーの説明に従って、アプリケーションのユーザー名とメール属性のマッピングを設定してください。
+    ID プロバイダー内にアプリケーションを作成し、`Enable SAML single sign-on` 画面に表示される値を ID プロバイダーの設定にコピーしてください。この手順の詳細については、以下の該当する ID プロバイダーの説明を参照してください。
 
     * [Okta](#okta)
     * [Google](#google)
@@ -62,38 +60,38 @@ SAML がすでに有効になっていて管理者アクセスが必要な場合
     * [Duo](#duo)
 
     <Tip>
-      ClickHouse は IdP 主導のサインインをサポートしていません。ユーザーが ClickHouse Cloud に簡単にアクセスできるように、このサインイン URL 形式を使ってユーザー用のブックマークを設定してください: `https://console.clickhouse.cloud/?connection={orgId}`。ここで `{orgID}` は、**組織設定** ページにある Organization ID です。
+      ClickHouse は IdP 主導のサインインをサポートしていません。ユーザーが ClickHouse Cloud に簡単にアクセスできるように、このサインイン URL 形式を使ってユーザー用のブックマークを設定してください: `https://console.clickhouse.cloud/?connection={orgId}`。ここで `{orgID}` は、Organization details ページにある Organization ID です。
     </Tip>
 
     <div className="ch-image-lg">
       <Frame>
-        ![SSO URL、エンティティ ID、メール属性のマッピングを使用して ID プロバイダーを設定する](/images/cloud/security/saml-self-serve-2.webp)
+        ![ID プロバイダーのアプリケーションを作成する](/images/cloud/security/saml-self-serve-2.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="メタデータURLをSAML設定に追加する" id="add-metadata-url">
-    identity provider からメタデータURLを取得します。ClickHouse Cloud に戻り、**Next: provide metadata URL** をクリックして、取得した URL を **Metadata URL** に貼り付けます。
+    SAMLプロバイダから`Metadata URL`を取得します。ClickHouse Cloudに戻り、`Next: Provide metadata URL`をクリックして、URLをテキストボックスに貼り付けます。
 
     <div className="ch-image-lg">
       <Frame>
-        ![identity provider のメタデータURLを入力](/images/cloud/security/saml-self-serve-3.webp)
+        ![メタデータURLを追加](/images/cloud/security/saml-self-serve-3.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="ドメイン検証コードを取得する" id="get-domain-verification-code">
-    **Next: verify your domains** をクリックします。ユーザーがサインインに使用するメールドメインを入力し、**Check domain** をクリックします。コンソールに、そのドメインの **TXT record name** と **TXT record value** が表示されます。これらの値を使用して、DNS プロバイダーで TXT レコードを作成してください。
+    `Next: Verify your domains` をクリックします。テキストボックスにドメインを入力し、`Check domain` をクリックします。DNS プロバイダで TXT レコードに追加するためのランダムな検証コードが生成されます。
 
     <div className="ch-image-lg">
       <Frame>
-        ![メールドメインを入力し、Check domain を選択する](/images/cloud/security/saml-self-serve-4.webp)
+        ![検証するドメインを追加](/images/cloud/security/saml-self-serve-4.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="ドメインを確認する" id="verify-your-domain">
-    DNSプロバイダーでTXTレコードを作成します。**TXT record name**(以下の例では `@`)を、DNSプロバイダー側のNameまたはHostフィールドにコピーします。`clickhouse-verification=` プレフィックスを含む **TXT record value** 全体を、ValueまたはContentフィールドにコピーします。ご自身のコンソールに表示される値を使用し、**Verify &amp; finish setup** をクリックします。
+    DNSプロバイダーでTXTレコードを作成します。`TXT record name` を、DNSプロバイダー側のTXTレコードのNameフィールドにコピーします。`Value` を、DNSプロバイダー側のContentフィールドにコピーします。`Verify and Finish` をクリックして、手順を完了します。
 
     <Note>
       DNSレコードの更新と確認が完了するまで、数分かかる場合があります。設定ページを離れても、最初からやり直すことなく、後で戻って手順を完了できます。検証値は、最初に生成されてから48時間有効です。
@@ -101,13 +99,13 @@ SAML がすでに有効になっていて管理者アクセスが必要な場合
 
     <div className="ch-image-lg">
       <Frame>
-        ![TXTレコード名 @ とプレースホルダーの検証値が表示された、ドメインの所有権確認の詳細](/images/cloud/security/saml-self-serve-5.webp)
+        ![ドメインを確認する](/images/cloud/security/saml-self-serve-5.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="デフォルトのロールとセッションタイムアウトを更新" id="update-defaults">
-    SAML の設定が完了したら、**SAML and SCIM settings** で **Default role and session timeout** を開き、ユーザーにログイン時に割り当てるデフォルトのロールを設定し、セッションタイムアウトの設定を調整します。割り当て可能なシステムロールの一覧については、[Console のロールと権限](/ja/products/cloud/reference/security/console-roles)を参照してください。
+    SAML の設定が完了したら、すべてのユーザーにログイン時に割り当てるデフォルトのロールを設定し、セッションタイムアウトも調整できます。割り当て可能なシステムロールの一覧については、[Console のロールと権限](/ja/products/cloud/reference/security/console-roles)を参照してください。
   </Step>
 
   <Step title="管理者ユーザーを設定する" id="configure-your-admin-user">

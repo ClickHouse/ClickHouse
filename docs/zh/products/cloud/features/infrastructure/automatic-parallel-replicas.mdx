@@ -201,17 +201,12 @@ flowchart TD
 | [`automatic_parallel_replicas_statistics_drift_ratio`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5`  | 查询读取的数据量变化超过多大幅度时，重新收集该查询的统计信息。                                                                                                                                                          |
 | [`automatic_parallel_replicas_remember_boundary`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`    | 记住已判定留在单个副本上执行的查询，避免重复产生决策开销。                                                                                                                                                            |
 
-常规的并行副本设置，例如
-[`max_parallel_replicas`](/zh/reference/settings/session-settings/max#max_parallel_replicas) 和
-[`cluster_for_parallel_replicas`](/zh/reference/settings/session-settings/cluster#cluster_for_parallel_replicas)，同样适用。
-[`parallel_replicas_local_plan`](/zh/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan) 和
-[`enable_shared_storage_snapshot_in_query`](/zh/reference/settings/session-settings/enable#enable_shared_storage_snapshot_in_query) 必须保持启用 (默认即为启用) 。
-开启自动模式时，
+常规的并行副本设置同样适用：
+[`max_parallel_replicas`](/zh/reference/settings/session-settings/max#max_parallel_replicas)、
+[`cluster_for_parallel_replicas`](/zh/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) 以及
+[`parallel_replicas_local_plan`](/zh/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan)，
+其中最后一项必须保持启用 (默认即为启用) 。开启自动模式时，
 `parallel_replicas_min_number_of_rows_per_replica` 将被忽略。
-
-<Tip>
-  为获得最佳性能，建议将其他所有 `*parallel_replicas*` 设置保持为默认值；如果您使用了 [`settings compatibility`](/zh/reference/settings/session-settings/compatibility#compatibility)，这一点尤为重要。
-</Tip>
 
 ## 可观测性 {#observability}
 

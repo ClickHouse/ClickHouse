@@ -75,10 +75,6 @@ L’onboarding via le [module Terraform pour Azure](https://registry.terraform.i
 * **Identité** : Gérer les identités managées attribuées par l’utilisateur et leurs informations d’identification fédérées au sein de l’abonnement.
 * **Autorisation** : Gérer les définitions de rôles personnalisés et les attributions de rôles. Toutes les autorisations sont limitées à l’abonnement cible : le rôle ne peut pas accéder aux ressources d’autres abonnements ou locataires.
 
-Le principal de service se voit également accorder une autorisation d’application Microsoft Graph dans votre locataire : `Application.ReadWrite.OwnedBy`. ClickHouse l’utilise pour créer la Workload Identity du cluster AKS BYOC. Cette autorisation permet au principal de service de créer des applications et de gérer celles dont il est propriétaire, mais pas de modifier d’autres applications, utilisateurs ou groupes de votre locataire. Elle lui permet également de lister les applications et les principaux de service de votre locataire.
-
-La création de ce principal de service et l’octroi de ces autorisations nécessitent des droits d’administrateur dans votre locataire et sur l’abonnement, mais uniquement pour l’identité qui exécute l’onboarding, et une seule fois. Consultez [Autorisations requises pour appliquer le module Azure](/fr/products/bring-your-own-cloud/onboarding/standard#azure-module-permissions).
-
 ### Identités managées supplémentaires créées par le contrôleur {#additional-managed-identities-created-by-the-controller}
 
 Lorsque vous provisionnez des services BYOC, le plan de contrôle de ClickHouse crée des identités managées attribuées par l’utilisateur dans votre abonnement. Chacune est fédérée à un compte de service Kubernetes spécifique (identité de charge de travail) et dispose d’un ensemble d’autorisations restreint, dédié à un seul usage :

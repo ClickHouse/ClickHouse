@@ -26,37 +26,6 @@ Obsoleto desde v26.9: el analizador ya no se puede desactivar.
 
 El analizador es la infraestructura de análisis y planificación de consultas que se utiliza de forma predeterminada desde v24.3. En v26.9 este ajuste quedó fijado en su único valor admitido, `1`, y el ajuste `compatibility` ya no lo revierte. En v26.10 se eliminó el análisis de consultas al que solía cambiar. Por compatibilidad con versiones anteriores, se acepta el valor `0`, que se sustituye por `1`, de modo que las consultas, los ajustes de sesión, los perfiles de configuración y las configuraciones de client que todavía establecen `enable_analyzer = 0` siguen funcionando, con el analizador. Para comparar el comportamiento o el rendimiento de una consulta con el antiguo análisis de consultas, utilice una versión de ClickHouse anterior a v26.9.
 
-## allow_experimental_codecs_in_received_data {#allow_experimental_codecs_in_received_data}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nueva configuración para rechazar los códecs de compresión experimentales y beta en los datos comprimidos recibidos de un Client o de otro servidor. Mantenga el valor predeterminado independientemente de `compatibility`."}]}]} />
-
-Acepta bloques comprimidos con códecs de compresión experimentales y beta (los que se habilitan mediante un parámetro de configuración `enable_<codec>_codec`, así como las variantes `byte_mask` y `bit_mask` de `T64`) en los datos comprimidos recibidos de un Client o de otro servidor: paquetes `Data` del protocolo nativo, el cuerpo de una solicitud HTTP con `decompress=1` y los resultados de consultas a otros servidores. Los decodificadores de estos códecs no están preparados para procesar datos procedentes de fuentes no fiables. Cuando el parámetro de configuración está deshabilitado, cualquier bloque de uno de estos códecs, incluso anidado en `Multiple`, se rechaza con una excepción. El propio ClickHouse solo envía por la red los códecs `NONE`, `LZ4`, `LZ4HC` y `ZSTD` (consulte `network_compression_method`). Esto no afecta a las partes de datos, la replicación, las copias de seguridad ni la cláusula `CODEC` de las definiciones de tablas.
-
-## allow_experimental_gpu_aggregation {#allow_experimental_gpu_aggregation}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nuevo ajuste experimental para calcular en una GPU las agregaciones compatibles."}]}]} />
-
-Calcula un `GROUP BY` sobre una tabla `MergeTree` en una GPU CUDA: los bloques comprimidos de las columnas se envían al dispositivo,
-que los descomprime, evalúa el `PREWHERE`, calcula las expresiones agregadas y agrupa las filas; solo se devuelven
-los grupos. `EXPLAIN` muestra `ReadFromGPUCompressedColumns` y `GPUAggregating` cuando se utiliza el dispositivo.
-
-El dispositivo procesa `sum`, `min`, `max`, `count` y `avg` (los dos últimos solo con `GROUP BY`) de columnas numéricas, o de
-expresiones sobre ellas, agrupadas por columnas de tipo integer o `String`, sobre partes de formato amplio. El resto (otras funciones de agregación,
-columnas `Nullable`, `Decimal` y `LowCardinality`, sumas de `Float32`, `min` y `max` de números de coma flotante, `ROLLUP`, `CUBE`,
-`GROUPING SETS`, `FINAL`, muestreo, mutaciones aún no materializadas, consultas distribuidas) se agrega en la CPU, por lo que este
-parámetro de configuración cambia dónde se calcula una consulta, no lo que devuelve. Una suma de números de coma flotante acumula los valores en un orden distinto al de
-la CPU, por lo que sus últimos bits pueden diferir.
-
-Requiere una compilación con `-DENABLE_GPU=1`. Una consulta que procese el dispositivo falla en una máquina sin un dispositivo utilizable.
-
 ## allow_experimental_hash_functions {#allow_experimental_hash_functions}
 
 <ExperimentalBadge />

@@ -42,8 +42,6 @@ doc_type: 'reference'
 
 Когда словарь с источником `FILE` создаётся с помощью DDL-команды (`CREATE DICTIONARY ...`), файл-источник должен находиться в каталоге `user_files`, чтобы пользователи базы данных не могли получать доступ к произвольным файлам на узле ClickHouse.
 
-Начиная с версии 26.12, для создания такого словаря пользователю также требуется grant `READ ON FILE` — так же, как и для табличной функции [`file`](/ru/reference/functions/table-functions/file).
-
 **См. также**
 
 * [Функция dictionary](/ru/reference/functions/table-functions/dictionary)

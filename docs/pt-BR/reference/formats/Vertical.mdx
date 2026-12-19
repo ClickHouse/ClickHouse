@@ -36,12 +36,7 @@ x: 1
 y: ᴺᵁᴸᴸ
 ```
 
-Por padrão, os caracteres de controle em valores e em nomes de colunas são exibidos como símbolos visíveis, de modo que o terminal não os descarte nem os interprete:
-
-* Os controles C0 `0x00`-`0x1F` e `DEL` `0x7F` são exibidos como os &quot;Control Pictures&quot; Unicode correspondentes (`U+2400`-`U+2421`).
-* Os controles C1 (`U+0080`-`U+009F`) e os bytes que não são UTF-8 válido são exibidos como `U+FFFD` (`�`).
-
-Por exemplo, um NUL é exibido como `␀`:
+Por padrão, caracteres de controle não imprimíveis (controles C0 `0x00`–`0x1F` e `DEL` `0x7F`) em valores e em nomes de colunas são exibidos como os &quot;Control Pictures&quot; Unicode correspondentes (`U+2400`–`U+2421`), de modo que permaneçam visíveis em vez de serem descartados silenciosamente pelo terminal. Por exemplo, um NUL é exibido como `␀`:
 
 ```sql
 SELECT 'string with a NUL \0 character' AS test FORMAT Vertical
@@ -53,13 +48,7 @@ Row 1:
 test: string with a NUL ␀ character
 ```
 
-Há três exceções:
-
-* `TAB` é exibido como está. Ele avança até a próxima parada de tabulação.
-* Uma quebra de linha em um valor é exibida como está e inicia uma nova linha. Uma quebra de linha em um nome de coluna é substituída, porque o nome é renderizado em uma linha única.
-* Uma sequência SGR completa (`ESC [`, seguido de dígitos, `;` ou `:`, e depois `m`) é exibida como está. Ela apenas define as cores e o estilo do texto, o que permite que os dados contenham uma visualização. Qualquer outro `ESC` é exibido como `␛`, e os bytes após ele são exibidos como texto.
-
-A partir da versão 26.12, `ESC` (exceto em uma sequência SGR), os controles C1 e os bytes que não são UTF-8 válido também passam a ser substituídos. Antes, eles eram exibidos como estão.
+`TAB`, a quebra de linha e `ESC` são exceções: eles são sempre exibidos como estão, porque o terminal os interpreta em vez de descartá-los — uma tabulação avança até a próxima parada de tabulação, uma quebra de linha inicia uma nova linha e uma sequência de escape ANSI é o que permite que os dados contenham uma visualização. O nome de coluna é a exceção dessa exceção: ele é renderizado em uma única linha, portanto uma quebra de linha em um nome é substituída como qualquer outro caractere de controle.
 
 Para, em vez disso, exibir os caracteres de controle literalmente, desative [`output_format_pretty_display_control_characters`](/pt-BR/reference/settings/formats#output_format_pretty_display_control_characters):
 

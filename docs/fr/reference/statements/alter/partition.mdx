@@ -190,10 +190,6 @@ Pour que la requête s&#39;exécute correctement, les conditions suivantes doive
 * Si la partie de données source a une granularité d&#39;index non adaptative, les deux tables doivent avoir la même valeur d&#39;`index_granularity` : une telle partie de données ne stocke pas le nombre de lignes par mark, la valeur de la table de destination est donc utilisée pour interpréter ses marks.
 * La table de destination doit inclure tous les index et toutes les projections de la table source. Si le paramètre `enforce_index_structure_match_on_partition_manipulation` est activé dans la table de destination, les index et les projections doivent être identiques. Sinon, la table de destination peut avoir un surensemble des index et des projections de la table source.
 
-<Note>
-  Sur `SharedMergeTree`, `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` et `MOVE PARTITION ... TO TABLE` n&#39;attendent pas les autres répliques, quelle que soit la valeur de [`alter_sync`](/fr/reference/settings/session-settings/alter#alter_sync). Une lecture effectuée sur une autre réplique juste après l&#39;instruction peut ne pas voir les nouvelles parties de données. Voir [Visibilité des `ALTER` et des mutations](/fr/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
-</Note>
-
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}
 
 ```sql

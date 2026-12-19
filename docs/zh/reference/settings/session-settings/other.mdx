@@ -641,7 +641,7 @@ ClickHouse 会从该表的过时副本中选择最合适的一个。
 它会影响产生结果的 `SELECT` / `UNION` 查询。对于写入查询 (`INSERT … SELECT`、`CREATE … AS SELECT`) ，仅当源 `SELECT` 在自身的 `SETTINGS` 子句中指定此设置时才会生效；从 profile 或 session 继承的值，或在 `INSERT` / `CREATE` 语句本身中设置的值，不会传播到源 `SELECT`——这与其他所有设置的非传播规则相同。
 
 <Danger>
-  `filter` **不是**访问控制机制，不得用作 [行级安全策略](/zh/concepts/features/security/access-rights#row-policy-management) 的替代方案。它只会在包装子查询的外层添加 `WHERE`，因此在应用过滤器前，底层数据仍会被读取和处理：查询在处理过程中仍可能观察到被过滤掉的行 (例如，使用 `throwIf` 通过错误路径泄露信息) 。如需限制用户可访问的行，请使用行级安全。
+  `filter` **不是**访问控制机制，不得用作 [行级安全策略](/zh/concepts/features/security/access-rights#row-policy-management) 或 `additional_table_filters` 设置的替代方案。它只会在包装子查询的外层添加 `WHERE`，因此在应用过滤器前，底层数据仍会被读取和处理——查询在处理过程中仍可能观察到被过滤掉的行 (例如，使用 `throwIf` 通过错误路径泄露信息) 。如需限制用户可访问的行，请使用行级安全或 `additional_table_filters`。
 </Danger>
 
 ## final {#final}
@@ -777,23 +777,21 @@ SETTINGS index_granularity = 8192 │
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "None"},{"label": "用于选择一种帧格式的新设置。该格式可通过 HTTP 在单个输出流中复用数据、totals、extremes、Progress 信息、日志和 profile events 数据包。"}]}]} />
 
-允许在单个 stream 中复用查询响应的不同部分：数据 chunks、totals 和 extremes、Progress 信息数据包、profile events (指标) 以及 服务器日志，即 原生协议 支持的所有内容。
+允许在单个 stream 中复用查询响应的不同部分：数据 chunks、totals 和 extremes、Progress 信息数据包、profile events (指标) 以及 server logs，即 native protocol 支持的所有内容。
 
 帧格式独立于输出格式：它们通过分隔并可能编码这些字节 chunks，来封装任意输出格式生成的字节。所有 `data`、`totals` 和 `extremes` 数据包的载荷拼接后，与不使用 framing 时输出格式生成的内容完全一致。辅助数据包 (Progress 信息、日志、profile events、exceptions) 以 JSON 表示。
 
 有一个特意设计的例外：某些输出格式因无法表示 totals 和 extremes 而在普通输出中省略它们 (`JSONCompactEachRow` 系列) ，但在 framing 下会将它们写入 `totals` 和 `extremes` 数据包。对于此类 formats，仅拼接 `data` 数据包即可得到与未分帧输出完全相同的结果，而 `totals` 和 `extremes` 数据包则携带未分帧输出中没有的额外行。
 
-设置了 `send_logs_level` 时会包含 服务器日志；启用 `send_profile_events` 时会包含 profile events (它们最多每 `interactive_delay` 微秒发送一次，Progress 信息数据包同样受 `interactive_delay` 限流) 。
+设置了 `send_logs_level` 时会包含 server logs；启用 `send_profile_events` 时会包含 profile events (它们最多每 `interactive_delay` 微秒发送一次，Progress 信息数据包同样受 `interactive_delay` 限流) 。
 
-成功的 stream 会以最终的 `progress` 数据包结束。该数据包携带最终计数器 (`result_rows`、`result_bytes`、`memory_usage`) ，在查询完成日志记录产生的尾随 `log` 和 `profile_events` 数据包之后写入，类似于 原生协议 中的最终 Progress 信息数据包。失败时，`exception` 数据包会成为最后一个数据包；但有一个例外：如果在响应中已生成部分数据包 stream、无法再丢弃时发生失败 (例如数据包写入中途失败、`exception` 数据包本身发送失败，或响应 stream 在刷新或关闭时失败) ，framing 会以失败关闭的方式处理：stream 会在没有终止 `exception` 数据包的情况下结束，客户端看到的是截断的响应和中止的 HTTP connection，而不是可解析的终止数据包。部分数据包 stream 之后绝不会追加任何内容，因此普通 HTTP 错误正文绝不会混入其中。
+成功的 stream 会以最终的 `progress` 数据包结束。该数据包携带最终计数器 (`result_rows`、`result_bytes`、`memory_usage`) ，在查询完成日志记录产生的尾随 `log` 和 `profile_events` 数据包之后写入，类似于 native protocol 中的最终 Progress 信息数据包。失败时，`exception` 数据包会成为最后一个数据包；但有一个例外：如果在响应中已生成部分数据包 stream、无法再丢弃时发生失败 (例如数据包写入中途失败、`exception` 数据包本身发送失败，或响应 stream 在刷新或关闭时失败) ，framing 会以失败关闭的方式处理：stream 会在没有终止 `exception` 数据包的情况下结束，客户端看到的是截断的响应和中止的 HTTP connection，而不是可解析的终止数据包。部分数据包 stream 之后绝不会追加任何内容，因此普通 HTTP 错误正文绝不会混入其中。
 
-查询仅通过自身的 `SETTINGS` 子句 启用的内容——帧格式、`send_logs_level` 或 `send_profile_events`——在查询解析完成前无法得知，因此相应的日志和 profile events 只能从查询执行开始后捕获。只有当设置来自 session 或 URL 时，才能捕获 parse、执行计划 和 analysis 阶段的日志和 profile events。例如，某个查询在 analysis 期间失败 (如引用未知表) ，且仅在其 `SETTINGS` 子句 中启用 `send_logs_level`，则只会传递 `exception` 数据包，不会传递 analysis 阶段的日志；请在 session 或 URL 中设置 `send_logs_level` 以捕获这些日志。
+查询仅通过自身的 `SETTINGS` clause 启用的内容——帧格式、`send_logs_level` 或 `send_profile_events`——在查询解析完成前无法得知，因此相应的日志和 profile events 只能从查询执行开始后捕获。只有当设置来自 session 或 URL 时，才能捕获 parse、plan 和 analysis 阶段的日志和 profile events。例如，某个查询在 analysis 期间失败 (如引用未知表) ，且仅在其 `SETTINGS` clause 中启用 `send_logs_level`，则只会传递 `exception` 数据包，不会传递 analysis 阶段的日志；请在 session 或 URL 中设置 `send_logs_level` 以捕获这些日志。
 
-同样的延迟发现限制也适用于 `send_logs_source_regexp`：日志队列会在捕获每个条目时按 source 过滤，因此仅在查询自身的 `SETTINGS` 子句 中设置的 regexp 会从查询执行开始后生效。parse、执行计划 和 analysis 阶段的 `log` 数据包会按该设置的 session 或 URL 值过滤 (如果未在其中设置，则不过滤) ，因此其中可能包含不匹配查询级别 regexp 的 sources；反之，被更严格的 session 或 URL regexp 丢弃的条目，也无法通过更宽泛的查询级别 regexp 恢复。请在 session 或 URL 中设置 `send_logs_source_regexp`，以过滤整个查询生命周期。
+同样的延迟发现限制也适用于 `send_logs_source_regexp`：日志队列会在捕获每个条目时按 source 过滤，因此仅在查询自身的 `SETTINGS` clause 中设置的 regexp 会从查询执行开始后生效。parse、plan 和 analysis 阶段的 `log` 数据包会按该设置的 session 或 URL 值过滤 (如果未在其中设置，则不过滤) ，因此其中可能包含不匹配查询级别 regexp 的 sources；反之，被更严格的 session 或 URL regexp 丢弃的条目，也无法通过更宽泛的查询级别 regexp 恢复。请在 session 或 URL 中设置 `send_logs_source_regexp`，以过滤整个查询生命周期。
 
-该设置目前仅适用于 HTTP 协议，其他 接口 会忽略它。
-
-带有 `INTO OUTFILE` 的查询始终不会分帧：其响应即为该文件本身。
+该设置目前仅适用于 HTTP protocol，其他 interfaces 会忽略它。
 
 可能的值：
 
@@ -1126,17 +1124,17 @@ HSTS 的过期时长。0 表示禁用 HSTS。
 
 ## make_distributed_plan {#make_distributed_plan}
 
-<BetaBadge />
+<PrivatePreviewBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "0"},{"label": "新增实验性设置。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "0"},{"label": "新的实验性设置。"}]}]} />
 
 生成分布式查询计划。
 
 启用后，会自动调整控制分布式查询计划暂不支持功能的相关设置：
 
-* `enable_parallel_replicas = 0` 和 `automatic_parallel_replicas_mode = 0` — 分布式查询计划自行分配工作；
+* `enable_parallel_replicas = 0` 和 `automatic_parallel_replicas_mode = 0` — 分布式计划自行分配工作；
 * `correlated_subqueries_use_in_memory_buffer = 0`；
 * `compile_expressions = 0`；
 * `query_plan_direct_read_from_text_index = 0`。
@@ -1528,7 +1526,7 @@ a   Tuple(
 
 ## reserve_memory {#reserve_memory}
 
-<BetaBadge />
+<ExperimentalBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
@@ -1898,45 +1896,18 @@ TCPHandler 收到查询后休眠的时长
 
 <SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "新增取值 `transparent`，以 26.10 之前的方式读取视图。该设置本身自 26.10.26 和 26.11.14 起可用。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "opaque"},{"label": "自 26.10 起，会隐藏行的 `SQL SECURITY DEFINER` 或 `NONE` 视图会被封存。当 `compatibility` 设置为 26.10 之前的版本时，这些视图仍按原有方式读取，使现有部署保持原有性能。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "新增设置"}]}]} />
 
-控制 ClickHouse 如何读取会对查询用户隐藏部分行的 `SQL SECURITY DEFINER` 或 `SQL SECURITY NONE` 视图。
-
-自 26.10.26、26.11.14 和 26.12 起可用。
+对于会向读取它的用户隐藏部分行的 `SQL SECURITY DEFINER` 或 `NONE` 视图，此设置决定该视图会从该用户的查询中获取哪些内容。
 
 可选值：
 
-* `opaque`：ClickHouse 先读取整个视图，再将查询中的条件应用于结果。
-* `key_lookup`：如果 `column` 属于底层 `MergeTree` 表的主键或分区键，ClickHouse 会将形如 `column = constant` 或 `column IN (constants)` 的条件下推到视图中。
-* `transparent`：以 26.10 之前的方式读取视图：查询中的条件、`ORDER BY ... LIMIT` 以及其他优化会作用到视图内部，`EXPLAIN` 也会显示视图的执行计划。当 `compatibility` 设置为 26.10 之前的版本时即采用此取值，因此固定了 `compatibility` 的服务端在升级后仍能保持原有性能。
+* `opaque` — 不获取任何内容。视图会被完整读取，然后再将查询中的条件应用于其结果。
+* `key_lookup` — 获取 `column = constant` 和 `column IN (constants)` 形式的条件，前提是 `column` 是该视图所读取的 `MergeTree` 表的主键列或分区键列。这些条件会在视图内部应用。
 
-<Warning>
-  使用 `transparent` 时，查询条件中的表达式可能会在视图所隐藏的行上求值，从而泄露这些行，例如通过异常消息泄露。如果视图需要对能够自行编写查询的用户隐藏行，请勿使用此取值。
-</Warning>
+`key_lookup` 以牺牲隔离性为代价换取性能。用户可以根据查询读取的数据量，推断出视图所隐藏的行中是否包含某个键列的特定值。如果键列的值属于机密信息，请勿使用该选项。
 
-使用 `opaque` 时，`max_rows_to_read` 和 `max_bytes_to_read` 会统计视图读取的全部数据。视图中的表达式也会对查询原本会过滤掉的行进行计算，因此将 `NULL` `CAST` 为非 `Nullable` 类型时可能会失败。
-
-`key_lookup` 仅适用于只读取单个 `MergeTree` 表、且只过滤行或计算列的视图，例如使用 `WHERE`、`FINAL` 或 `CAST` 的视图。它不适用于 `GROUP BY`、`DISTINCT`、`ORDER BY`、`LIMIT`、`LIMIT BY`、`ARRAY JOIN`、`JOIN`、`UNION` 或窗口函数。只有用 `AND` 连接的条件才会被下推。请使用 `k IN (1, 2)`，而不是 `k = 1 OR k = 2`。`key > constant` 这类范围条件不会被下推。
-
-<Warning>
-  `key_lookup` 以牺牲隔离性为代价换取性能。用户可以通过比较自己的查询所读取的数据量，推断隐藏行中是否包含某个特定键值。如果您的键值属于机密信息，请勿使用此设置。
-</Warning>
-
-请在 definer 的设置中配置此项。对于 `SQL SECURITY NONE` 视图，请在默认配置文件中设置；如果设置了 `system_profile` 服务端设置，则在其指定的 profile 中设置。读取器一方的设置值会被忽略，读取器一方的 `compatibility` 同样会被忽略：只有 definer 设置中的 `compatibility` (对于 `SQL SECURITY NONE` 视图，则为相应 profile 中的 `compatibility`) 才能启用 `transparent`。在此处显式设置的值优先于 `compatibility`：当 `compatibility = '26.8'` 且 `sql_security_view_isolation = 'opaque'` 时，视图仍保持封存。
-
-### 哪些视图会隐藏行 {#which-views-hide-rows}
-
-自 26.10 起，ClickHouse 会将所有普通的 `DEFINER` 或 `NONE` 视图视为会隐藏行，除非该视图同时满足以下条件：
-
-* 仅按普通名称 (`k`，而非 `t.k`) 选择单个 `MergeTree` 表中的已存储列；若该表没有 `ALIAS` 列，也可以使用单独的 `*` 或 `t.*`；
-* 不包含任何其他子句 (例如 `WHERE`、`FINAL`、`SAMPLE`、`GROUP BY` 或 `LIMIT`) ，也不包含计算列；
-* 表上没有来自 definer 的行策略，视图上也没有来自读取器的行策略。
-
-自 26.10.5 起，如果 definer 直接查询某个 `DEFINER` 视图，且满足以下条件，该视图同样不会被视为会隐藏行：恰好使用其默认角色，查询为初始查询 (而非从其他服务端发来的查询) ，视图上没有行策略，也没有基于身份验证方法的 `GRANTS` 限制。
-
-`SQL SECURITY INVOKER` 视图从不按这种方式处理，但读取器需要拥有底层表的 `SELECT` 权限。
-
-设置为 `transparent` 时，任何视图都不会被视为会隐藏行。
+读取视图的用户所设置的值会被忽略。此设置仅在视图定义者的设置中生效；对于 `SQL SECURITY NONE` 视图，则仅在默认配置文件中生效。
 
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 

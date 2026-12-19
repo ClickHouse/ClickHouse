@@ -12,7 +12,9 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 
 이 설정은 ClickHouse 서버를 구성하며 ClickHouse 소스 코드에서 자동 생성됩니다.
 
-## format_parsing_thread_pool_queue_size {#format_parsing_thread_pool_queue_size}
+<div id="format_parsing_thread_pool_queue_size">
+  ## format_parsing_thread_pool_queue_size
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
 
@@ -22,13 +24,9 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
   값이 `0`이면 무제한을 의미합니다.
 </Note>
 
-## format_schema_cache_max_entries {#format_schema_cache_max_entries}
-
-<SettingsInfoBlock type="UInt64" default_value="1000" changeable_without_restart="No" />
-
-[`format_schema_source`](/ko/reference/settings/formats/format-schema#format_schema_source) = `'string'` 또는 `'query'`일 때 `format_schema` 설정에 지정된 스키마(schemas)를 [`format_schema_path`](/ko/reference/settings/server-settings/settings/format#format_schema_path)의 `__cache__` 하위 디렉터리에 파일로 보관하는 최대 개수이자, 메모리에 보관하는 컴파일된 [Protobuf](/ko/reference/formats/Protobuf/Protobuf) 스키마(schemas)의 최대 개수입니다. 이 개수를 초과하면 가장 오랫동안 사용되지 않은 스키마(schemas)부터 삭제됩니다. 0은 제한이 없음을 의미합니다. 서버 시작 시 적용됩니다.
-
-## format_schema_path {#format_schema_path}
+<div id="format_schema_path">
+  ## format_schema_path
+</div>
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/format_schemas/" changeable_without_restart="No" />
 

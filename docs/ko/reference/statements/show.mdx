@@ -684,20 +684,19 @@ SHOW FUNCTIONS [LIKE | ILIKE '<pattern>']
 
 ## SHOW MERGES {#show-merges}
 
-`SHOW MERGES` SQL 문은 머지 목록을 반환합니다.
+`SHOW MERGES` 문은 머지 목록을 반환합니다.
 모든 머지는 [`system.merges`](/ko/reference/system-tables/merges) 테이블에 나열됩니다:
 
-| 컬럼              | 설명                                                                 |
-| ------------------- | --------------------------------------------------------------------------- |
-| `table`             | 테이블 이름입니다.                                                                  |
-| `database`          | 테이블이 속한 데이터베이스의 이름입니다.                                                      |
-| `estimate_complete` | 완료까지의 예상 시간(초)입니다.                                                          |
-| `elapsed`           | 머지가 시작된 후 경과한 시간(초)입니다.                                                     |
-| `progress`          | 완료된 작업의 비율(0~100%)입니다.                                                      |
-| `is_mutation`       | 이 프로세스가 파트 mutation인 경우 1입니다.                                               |
-| `size_compressed`   | 병합된 파트의 압축된 데이터 총크기입니다.                                                     |
-| `memory_usage`      | 머지 프로세스의 메모리 사용량입니다.                                                        |
-| `state`             | `Running`이거나, 백그라운드 풀의 빈 슬롯을 기다리느라 머지가 실행되지 않고 있으면 `WaitingForPoolSlot`입니다. |
+| Column              | Description                   |
+| ------------------- | ----------------------------- |
+| `table`             | 테이블 이름입니다.                    |
+| `database`          | 테이블이 속한 데이터베이스의 이름입니다.        |
+| `estimate_complete` | 완료까지의 예상 시간(초)입니다.            |
+| `elapsed`           | 머지가 시작된 후 경과한 시간(초)입니다.       |
+| `progress`          | 완료된 작업의 비율(0~100%)입니다.        |
+| `is_mutation`       | 이 프로세스가 파트 mutation인 경우 1입니다. |
+| `size_compressed`   | 병합된 파트의 압축된 데이터 총크기입니다.       |
+| `memory_usage`      | 머지 프로세스의 메모리 사용량입니다.          |
 
 ### 구문 {#syntax-25}
 
@@ -712,9 +711,9 @@ SHOW MERGES;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
 ```
 
 ```sql title="Query"
@@ -722,9 +721,9 @@ SHOW MERGES LIKE 'your_t%' LIMIT 1;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
 ```
 
 ## SHOW CREATE MASKING POLICY {#show-create-masking-policy}

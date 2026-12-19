@@ -2702,9 +2702,7 @@ SELECT ngramDistanceUTF8('abcde','cde')
 
 도입 버전: v20.1.0
 
-[`ngramDistance`](#ngramDistance)와 유사하지만, `needle` 문자열과 `haystack` 문자열 간의 비대칭 차이를 계산합니다. 결과는 검색 패턴의 4-gram 중 검색 대상 문자열에도 포함된 4-gram의 비율입니다.
-반환 값이 클수록 검색 패턴이 검색 대상 문자열에 포함되어 있을 가능성이 높습니다.
-이 함수는 퍼지(fuzzy) 문자열 검색에 유용합니다.
+두 문자열 간의 4-그램 거리가 지정된 임계값 이하인지 확인합니다.
 
 대소문자를 구분하지 않는 검색을 수행하거나 UTF8 포맷을 사용하는 경우 `ngramSearchCaseInsensitive`, `ngramSearchUTF8`, `ngramSearchCaseInsensitiveUTF8` 함수를 사용하십시오.
 
@@ -2721,11 +2719,11 @@ ngramSearch(haystack, needle)
 
 **반환 값**
 
-`0`과 `1` 사이의 `Float32` 숫자를 반환합니다. 반환 값이 클수록 검색 패턴이 검색 대상 문자열에 포함되어 있을 가능성이 높습니다. [`Float32`](/ko/reference/data-types/float)
+문자열 사이의 4-그램 거리가 임계값(기본값 `1.0`) 이하이면 `1`을 반환하고, 그렇지 않으면 `0`을 반환합니다. [`UInt8`](/ko/reference/data-types/int-uint)
 
 **예시**
 
-**4-gram을 사용한 검색**
+**4-그램을 사용한 검색**
 
 ```sql title=Query
 SELECT ngramSearch('ClickHouse', 'Click')
@@ -2742,8 +2740,8 @@ SELECT ngramSearch('ClickHouse', 'Click')
 도입 버전: v20.1.0
 
 [`ngramSearch`](#ngramSearch)의 대소문자를 구분하지 않는 변형을 제공합니다.
-대소문자를 무시하고 검색 패턴 문자열과 검색 대상 문자열 사이의 비대칭 차이를 계산합니다. 결과는 검색 패턴의 4-gram 중 검색 대상 문자열에도 존재하는 4-gram의 비율입니다.
-반환 값이 클수록 검색 패턴이 검색 대상 문자열에 포함되어 있을 가능성이 높습니다.
+needle 문자열과 haystack 문자열 사이의 비대칭 차이를 계산합니다. 즉, needle의 n-그램 수에서 공통 n-그램 수를 뺀 뒤 이를 needle n-그램 수로 정규화한 값입니다.
+대소문자를 무시하고 두 문자열 사이의 4-그램 거리가 지정된 임계값 이하인지 확인합니다.
 
 **구문**
 
@@ -2753,16 +2751,16 @@ ngramSearchCaseInsensitive(haystack, needle)
 
 **인수**
 
-* `haystack` — 비교할 문자열입니다. [`String`](/ko/reference/data-types/string)
-* `needle` — 비교할 문자열입니다. [`String`](/ko/reference/data-types/string)
+* `haystack` — 비교 대상 문자열입니다. [`String`](/ko/reference/data-types/string)
+* `needle` — 비교 대상 문자열입니다. [`String`](/ko/reference/data-types/string)
 
 **반환 값**
 
-`0`과 `1` 사이의 `Float32` 숫자를 반환합니다. 반환 값이 클수록 검색 패턴이 검색 대상 문자열에 포함되어 있을 가능성이 높습니다. [`Float32`](/ko/reference/data-types/float)
+문자열 간 4-그램 거리가 임계값(기본값은 `1.0`) 이하이면 `1`을, 그렇지 않으면 `0`을 반환합니다. [`UInt8`](/ko/reference/data-types/int-uint)
 
 **예시**
 
-**4-gram을 사용한 대소문자 비구분 검색**
+**4-그램을 사용한 대소문자 비구분 검색**
 
 ```sql title=Query
 SELECT ngramSearchCaseInsensitive('Hello World','hello')
@@ -2780,10 +2778,7 @@ SELECT ngramSearchCaseInsensitive('Hello World','hello')
 
 [`ngramSearch`](#ngramSearch)의 대소문자를 구분하지 않는 UTF-8 버전을 제공합니다.
 `haystack`과 `needle`은 UTF-8 문자열이라고 가정하며, 대소문자를 구분하지 않습니다.
-검색 패턴의 3-gram 중 검색 대상 문자열에도 존재하는 3-gram의 비율을 계산합니다.
-반환 값이 클수록 검색 패턴이 검색 대상 문자열에 포함되어 있을 가능성이 높습니다.
-
-비ASCII 문자의 대소문자 접기는 근사적으로 동작합니다. 대부분의 키릴 문자에는 적용되지만, 예를 들어 `ё`와 `Ё`는 서로 다른 문자로 처리됩니다.
+대소문자를 구분하지 않고 두 UTF-8 문자열 사이의 3-그램 거리가 지정된 임계값 이하인지 확인합니다.
 
 **구문**
 
@@ -2798,19 +2793,19 @@ ngramSearchCaseInsensitiveUTF8(haystack, needle)
 
 **반환 값**
 
-`0`과 `1` 사이의 `Float32` 숫자를 반환합니다. 반환 값이 클수록 검색 패턴이 검색 대상 문자열에 포함되어 있을 가능성이 높습니다. [`Float32`](/ko/reference/data-types/float)
+문자열 간 3-그램 거리가 임계값(기본값 `1.0`) 이하이면 `1`을, 그렇지 않으면 `0`을 반환합니다. [`UInt8`](/ko/reference/data-types/int-uint)
 
 **예시**
 
-**3-gram을 사용한 대소문자를 구분하지 않는 UTF-8 검색**
+**3-그램을 사용한 대소문자를 구분하지 않는 UTF-8 검색**
 
 ```sql title=Query
-SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')
+SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')
 ```
 
 ```response title=Response
-┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')─┐
-│                                                        1 │
+┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')─┐
+│                                               0.57142854 │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -2820,8 +2815,7 @@ SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз'
 
 `ngramSearch`의 UTF-8 변형을 제공합니다.
 `haystack`과 `needle`이 UTF-8 문자열이라고 가정합니다.
-검색 패턴의 3-gram 중 검색 대상 문자열에도 포함된 3-gram의 비율을 계산합니다.
-반환 값이 클수록 검색 패턴이 검색 대상 문자열에 포함되어 있을 가능성이 높습니다.
+두 UTF-8 문자열 사이의 3-그램 거리가 지정된 임계값 이하인지 확인합니다.
 
 **구문**
 
@@ -2831,16 +2825,16 @@ ngramSearchUTF8(haystack, needle)
 
 **인수**
 
-* `haystack` — 비교용 UTF-8 문자열입니다. [`String`](/ko/reference/data-types/string)
-* `needle` — 비교용 UTF-8 문자열입니다. [`String`](/ko/reference/data-types/string)
+* `haystack` — 비교할 UTF-8 문자열입니다. [`String`](/ko/reference/data-types/string)
+* `needle` — 비교할 UTF-8 문자열입니다. [`String`](/ko/reference/data-types/string)
 
 **반환 값**
 
-`0`과 `1` 사이의 `Float32` 숫자를 반환합니다. 반환 값이 클수록 검색 대상 문자열에 검색 패턴이 포함되어 있을 가능성이 높습니다. [`Float32`](/ko/reference/data-types/float)
+문자열 간의 3-그램 거리가 임계값(기본값은 `1.0`)보다 작거나 같으면 `1`을 반환하고, 그렇지 않으면 `0`을 반환합니다. [`UInt8`](/ko/reference/data-types/int-uint)
 
 **예시**
 
-**3-gram을 사용한 UTF-8 검색**
+**3-그램을 사용한 UTF-8 검색**
 
 ```sql title=Query
 SELECT ngramSearchUTF8('абвгдеёжз', 'гдеёзд')

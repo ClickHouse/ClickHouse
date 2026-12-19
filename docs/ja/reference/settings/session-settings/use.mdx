@@ -129,9 +129,9 @@ SELECT * FROM t WHERE (a = 1 AND b >= 1) OR (a = 2 AND b > 10) OR (a = 3 AND b >
 
 ## use_datalake_metadata_statistics {#use_datalake_metadata_statistics}
 
-<SettingsInfoBlock type="Bool" default_value="1" />
+<SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "デフォルトで有効化。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "結合順序の変更に用いるため、データレイクの読み取り（現時点では Iceberg のみ）の行数およびカラム統計をテーブルのメタデータから推定する新しい設定。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "結合順序の変更に用いるため、データレイクの読み取り（現時点では Iceberg のみ）の行数およびカラム統計をテーブルのメタデータから推定する新しい設定。"}]}]} />
 
 [`use_statistics`](/ja/reference/settings/session-settings/use-statistics#use_statistics) が有効な場合、結合順序の変更に用いるデータレイクの読み取りの推定を、データを読み取らずにテーブルのメタデータから行います。サポートされているのは Iceberg のみです。推定には、クエリのフィルタによるパーティションの枝刈りおよび min-max の枝刈りの後に残ったデータファイルのマニフェストファイルを使用します。行数はそれらの `record_count` から求め、返されるカラムの異なる値の数、最小値/最大値、NULL の割合は、それらのアイデンティティパーティション値、値の上限と下限、NULL の数から求めます。読み取りのフィルタ、`PREWHERE`、行ポリシーは、カラム統計を持つ MergeTree テーブルの場合と同様に、これらの統計に基づいて推定されます。要求されたカラムのいずれにも統計がない場合、ファイルを 1 つも除外しないフィルタについては、統計を持たない MergeTree テーブルの場合と同様に推定値は得られません。フィルタも削除ファイルもない場合、行数の推定値は正確な値になります。フィルタによる枝刈りを行うには、[use&#95;iceberg&#95;partition&#95;pruning](/ja/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning) を有効にする必要があります。
 

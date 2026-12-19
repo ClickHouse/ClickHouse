@@ -12,28 +12,28 @@ import SettingsInfoBlock from "/snippets/fr/components/SettingsInfoBlock/Setting
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [code source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## max_hyperscan_regexp_length {#max_hyperscan_regexp_length}
+<div id="max_hyperscan_regexp_length">
+  ## max_hyperscan_regexp_length
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 Définit la longueur maximale de chaque expression régulière dans les [fonctions multi-match Hyperscan](/fr/reference/functions/regular-functions/string-search-functions#multiMatchAny).
 
-La limite s’applique également aux motifs d’un dictionnaire `regexp_tree` compilés avec Vectorscan (voir `regexp_dict_allow_hyperscan`), selon les paramètres du contexte de chargement du dictionnaire, qui incluent la clause `SETTINGS` du dictionnaire.
-
-Valeurs possibles :
+Valeurs possibles :
 
 * Entier positif.
 * 0 - La longueur n’est pas limitée.
 
 **Exemple**
 
-Requête :
+Requête :
 
 ```sql
 SELECT multiMatchAny('abcd', ['ab','bcd','c','d']) SETTINGS max_hyperscan_regexp_length = 3;
 ```
 
-Résultat :
+Résultat :
 
 ```text
 ┌─multiMatchAny('abcd', ['ab', 'bcd', 'c', 'd'])─┐
@@ -41,13 +41,13 @@ Résultat :
 └────────────────────────────────────────────────┘
 ```
 
-Requête :
+Requête :
 
 ```sql
 SELECT multiMatchAny('abcd', ['ab','bcd','c','d']) SETTINGS max_hyperscan_regexp_length = 2;
 ```
 
-Résultat :
+Résultat :
 
 ```text
 Exception: Regexp length too large.
@@ -57,28 +57,28 @@ Exception: Regexp length too large.
 
 * [max&#95;hyperscan&#95;regexp&#95;total&#95;length](/fr/reference/settings/session-settings/max-hyperscan#max_hyperscan_regexp_total_length)
 
-## max_hyperscan_regexp_total_length {#max_hyperscan_regexp_total_length}
+<div id="max_hyperscan_regexp_total_length">
+  ## max_hyperscan_regexp_total_length
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 Définit la longueur totale maximale de l’ensemble des expressions régulières pour chaque [fonction multi-match Hyperscan](/fr/reference/functions/regular-functions/string-search-functions#multiMatchAny).
 
-Cette limite s’applique également aux motifs d’un dictionnaire `regexp_tree` qui sont compilés avec Vectorscan (voir `regexp_dict_allow_hyperscan`), en tenant compte des paramètres du contexte de chargement du dictionnaire, qui incluent la clause `SETTINGS` du dictionnaire.
-
-Valeurs possibles :
+Valeurs possibles :
 
 * Entier positif.
 * 0 - La longueur n&#39;est pas limitée.
 
 **Exemple**
 
-Requête :
+Requête :
 
 ```sql
 SELECT multiMatchAny('abcd', ['a','b','c','d']) SETTINGS max_hyperscan_regexp_total_length = 5;
 ```
 
-Résultat :
+Résultat :
 
 ```text
 ┌─multiMatchAny('abcd', ['a', 'b', 'c', 'd'])─┐
@@ -86,13 +86,13 @@ Résultat :
 └─────────────────────────────────────────────┘
 ```
 
-Requête :
+Requête :
 
 ```sql
 SELECT multiMatchAny('abcd', ['ab','bc','c','d']) SETTINGS max_hyperscan_regexp_total_length = 5;
 ```
 
-Résultat :
+Résultat :
 
 ```text
 Exception: Total regexp lengths too large.

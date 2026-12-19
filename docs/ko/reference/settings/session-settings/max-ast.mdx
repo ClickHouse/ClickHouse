@@ -13,7 +13,7 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 이 설정은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며, [소스 코드](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)로부터 자동 생성됩니다.
 
 <div id="max_ast_depth">
-  ## max&#95;ast&#95;depth {#max_ast_depth}
+  ## max_ast_depth
 </div>
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
@@ -26,10 +26,8 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
   쿼리는 실패합니다.
 </Note>
 
-SQL 사용자 정의 함수(user-defined function) 호출이 해당 함수의 본문으로 대체된 후에도 동일한 제한이 적용됩니다. 이러한 대체는 `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE`, `DELETE`처럼 표현식을 저장하는 쿼리에서 이루어집니다. 이 대체 과정에서 표현식이 쿼리 텍스트에 작성된 것보다 훨씬 깊어질 수 있습니다.
-
 <div id="max_ast_elements">
-  ## max_ast_elements {#max_ast_elements}
+  ## max_ast_elements
 </div>
 
 <SettingsInfoBlock type="UInt64" default_value="50000" />

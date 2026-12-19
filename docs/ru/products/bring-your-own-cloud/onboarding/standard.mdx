@@ -94,17 +94,6 @@ doc_type: 'reference'
     <Note>
       Для обратной совместимости инфраструктуры BYOC, прошедшие онбординг до появления внешних ID, используют значение-заполнитель `emptyid`. Консоль показывает это значение при добавлении инфраструктуры в аккаунт AWS с существующим legacy-развертыванием, чтобы все инфраструктуры в аккаунте сохраняли согласованную конфигурацию доверия. Если вы хотите перейти на уникальный внешний ID, обратитесь в ClickHouse Support.
     </Note>
-
-#### Разрешения для применения модуля Azure {#azure-module-permissions}
-
-    Модуль Terraform для Azure добавляет приложение ClickHouse BYOC, зарегистрированное в тенанте Microsoft Entra компании ClickHouse, в ваш тенант в качестве сервисного субъекта (корпоративного приложения). Модуль предоставляет этому сервисному субъекту разрешение приложения Microsoft Graph `Application.ReadWrite.OwnedBy` и создаёт пользовательскую роль `ClickHouse BYOC Provisioner`, назначенную ему на уровне подписки. Поэтому идентичности, от имени которой выполняется `terraform apply`, требуется следующее:
-
-    * **В Microsoft Entra ID**: для пользователя — роль Global Administrator либо роль Application Administrator или Cloud Application Administrator в сочетании с Privileged Role Administrator. Ролей Application Administrator и Cloud Application Administrator самих по себе недостаточно для предоставления разрешений приложений Microsoft Graph. Для сервисного субъекта (например, идентичности конвейера CI/CD) — разрешения приложений Microsoft Graph `Application.ReadWrite.All` и `AppRoleAssignment.ReadWrite.All`.
-    * **На уровне подписки**: роль Owner или User Access Administrator.
-
-    Эти права нужны только один раз — идентичности, которая выполняет первоначальную настройку, — и ClickHouse их не сохраняет. Вы можете активировать роли через Microsoft Entra Privileged Identity Management (PIM) на время выполнения `terraform apply` или попросить администратора тенанта выполнить эту команду. В итоге сервисный субъект ClickHouse получает в вашем тенанте только `Application.ReadWrite.OwnedBy`, а также пользовательскую роль в подключённой подписке. См. [Сервисный субъект для первоначальной настройки](/ru/products/bring-your-own-cloud/reference/privilege#onboarding-service-principal).
-
-    Если `terraform apply` завершается ошибкой на ресурсе `azuread_service_principal.this` с сообщением `Authorization_RequestDenied: When using this permission, the backing application of the service principal being created must in the local tenant`, значит, Terraform запущен от имени сервисного субъекта с разрешением `Application.ReadWrite.OwnedBy`, которое распространяется только на приложения, зарегистрированные в вашем собственном тенанте. Попросите администратора тенанта применить модуль самостоятельно или предоставить указанные выше разрешения идентичности, от имени которой он запускается.
   </Step>
 
   <Step title="Настройте инфраструктуру BYOC" id="setup-byoc-infrastructure">

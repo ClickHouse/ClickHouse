@@ -80,15 +80,12 @@ ClickHouse Keeper のメイン設定タグは `<keeper_server>` で、以下の�
 | `snapshots_to_keep`                                    | 保持するスナップショットの数。                                                                                                                                                                                                                                                                                                                                                                                             | `3`              |
 | `compress_snapshots_with_zstd_format`                  | ClickHouse 独自の LZ4 ブロックフォーマットではなく、ZSTD フォーマットでスナップショットを書き込みます。                                                                                                                                                                                                                                                                                                                                              | `true`           |
 | `snapshot_zstd_compression_level`                      | スナップショットの ZSTD 圧縮レベル。レベルを下げると CPU 使用量は減りますが、スナップショットは大きくなります。負の値は ZSTD の fast レベルを選択します。`compress_snapshots_with_zstd_format` が有効な場合にのみ使用されます。                                                                                                                                                                                                                                                              | `3`              |
-| `snapshot_nodes_per_chunk`                             | 書き込まれるスナップショットの各 ZSTD フレームに含めるノード数。これにより、スナップショットを複数のスレッドで読み込めるようになります。古いバージョンでも、このようなスナップショットは通常どおり読み取れます。`0` = 1 つのフレーム。`0` または `1000` 以上である必要があります。`compress_snapshots_with_zstd_format` が有効な場合にのみ使用されます。                                                                                                                                                                                                | `100000`         |
-| `snapshot_load_threads`                                | スナップショットを読み込むスレッド数。`0` = CPU コア数 (最大 `16`)。上限は `256` です。`use_lsmt_storage` 使用時は無視されます。読み込み時には、`1` の場合でも、古いバージョンよりノードあたり約 16 バイト多くメモリを消費します。                                                                                                                                                                                                                                                                 | `0`              |
 | `snapshot_transfer_chunk_size`                         | スナップショット送信時の object あたりのバイト数。すべての Keeper サーバーが chunk 分割に対応するまでは `0` (スナップショット全体を一度に送信) のままにしてください。                                                                                                                                                                                                                                                                                                          | `0`              |
 | `snapshot_transfer_remote_disk_streaming`              | リモートディスク上のスナップショットを、ファイル全体をメモリに cache せずにフォロワーへ送信します。リーダーはフォロワーごとに 1 回リモートストレージを読み取ります。`snapshot_transfer_chunk_size` を 0 以外に設定する必要があります。                                                                                                                                                                                                                                                                   | `false`          |
 | `stale_log_gap`                                        | リーダーがフォロワーを stale と見なし、ログの代わりにスナップショットを送信するしきい値。                                                                                                                                                                                                                                                                                                                                                            | `10000`          |
 | `fresh_log_gap`                                        | ノードが fresh と見なされるしきい値。                                                                                                                                                                                                                                                                                                                                                                                      | `200`            |
 | `max_requests_batch_size`                              | RAFT に送信する前の、リクエスト数ベースの Batch の最大サイズ。                                                                                                                                                                                                                                                                                                                                                                       | `100`            |
 | `force_sync`                                           | 協調ログへの書き込みごとに `fsync` を呼び出します。                                                                                                                                                                                                                                                                                                                                                                              | `true`           |
-| `changelog_prefill_next_file`                          | ライターが必要とする前に、バックグラウンドスレッドが次の changelog ファイルにゼロを書き込みます。これにより、changelog の `fsync` がファイルシステムのジャーナルのコミットを待たずに済みます。ネットワークブロックストレージ (EBS) など、`fsync` が遅い環境で `force_sync` を使用する場合に効果があります。Linux 上で、最新ログのディスクがローカルにあり、`max_log_file_size` が 0 以外で、changelog が非圧縮の場合に動作します。コストとダウングレード前の手順については、表の下の注記を参照してください。                                                                                                     | `false`          |
 | `quorum_reads`                                         | 読み取りリクエストを、同程度の速度で RAFT コンセンサス全体を通る書き込みとして実行します。                                                                                                                                                                                                                                                                                                                                                            | `false`          |
 | `raft_logs_level`                                      | 協調に関するテキストログのログレベル (trace、debug など) 。                                                                                                                                                                                                                                                                                                                                                                       | `system default` |
 | `auto_forwarding`                                      | フォロワーからリーダーへの書き込みリクエストの転送を許可します。                                                                                                                                                                                                                                                                                                                                                                            | `true`           |
@@ -114,25 +111,6 @@ ClickHouse Keeper のメイン設定タグは `<keeper_server>` で、以下の�
 | `experimental_use_rocksdb`                             | バックエンドストレージとして rocksdb を使用します                                                                                                                                                                                                                                                                                                                                                                               | `0`              |
 | `slow_member_backpressure_no_progress_timeout_ms`      | [`bpon`](#four-letter-word-commands) でバックプレッシャーが有効になっている間、まったく progress のないレプリカを見限るまでにリーダーが待機し続ける時間。progress とは受理された応答 (log entries が取り込まれた、またはスナップショット object が保存された) を指すため、単に遅いだけのレプリカはこの値を reset し続け、完全に停止しているレプリカだけが待機対象から外れます。デフォルトは 5 分で、これは意図的に大きな値です。大きなスナップショットを適用中のレプリカは数分間応答がないことがありますが、まさにそれこそ待つ価値のあるレプリカだからです。リーダーがまったく到達できないレプリカは、この時間を待たずに直ちに除外されます。`0` は、到達可能なレプリカに対してリーダーが待機をやめないことを意味します。 | `300000`         |
 | `slow_member_backpressure_max_uncommitted_log_entries` | [`bpon`](#four-letter-word-commands) で slow member バックプレッシャーが有効になっている間に `nuraft_max_uncommitted_log_entries` が取る値。commit インデックスを抑えてもリーダーの append は止まらないため、より厳しい上限がなければログはさらに先行し、レプリカは追いつくどころかさらに遅れます。これを厳しくすると、レプリカが差を埋めるまでリーダーは再試行可能なエラーで新しいリクエストを拒否します。`0` の場合は上限を変更しません。                                                                                                                                 | `0`              |
-
-<Note>
-  `changelog_prefill_next_file` には次のコストがあります。
-
-  * changelog ディスクに書き込まれるバイト数がおよそ 2 倍になります (ゼロの書き込みと、その上へのレコードの書き込み) 。
-  * changelog ファイル 1 つ分 (最大 `max_log_file_size + log_file_overallocate_size`) のディスク容量が追加で予約されます。
-  * 起動時に最初の事前補完ファイルを最大 10 秒待つことがあり、また起動時には新しい changelog ファイルが開始されます (最後のファイルには追記されません) 。
-
-  クラッシュすると最後の changelog の最終レコードの後にゼロが残りますが、このバージョンでは次回起動時にそれらが切り詰められます。ログ内の欠落箇所より前にゼロがある場合、起動は `CORRUPTED_DATA` で停止します。
-
-  `changelog_prefill_next_file` をサポートしないバージョンへ Keeper をダウングレードする前に、クラスター内の各 Keeper に対して 1 台ずつ次の手順を実行してください。
-
-  1. `changelog_prefill_next_file` を `false` に設定します。
-  2. Keeper を再起動し、起動が完了するまで待ちます。
-  3. ログに `Cannot truncate the zero` で始まるメッセージがないことを確認します。存在する場合は、Keeper をもう一度再起動します。それでもメッセージが残る場合は、ダウングレードしないでください。
-  4. この設定を削除します。
-
-  古いバージョンは、changelog の最終レコードの後にあるゼロを破損したレコードとして読み取ります。そのため、そのようなファイルのゼロの後ろにレコードを追記することがあり、それらは次回起動時に読み込まれないため失われます。
-</Note>
 
 クォーラムの設定は `<keeper_server>.<raft_configuration>` セクションにあり、サーバーの定義が含まれます。
 
@@ -539,14 +517,13 @@ Keeper クラスターで新しい機能を有効にする場合は、まずク�
 | Feature                | Description                                                                                  | Default |
 | ---------------------- | -------------------------------------------------------------------------------------------- | ------- |
 | `multi_read`           | 複数の読み取りリクエストをサポート                                                                            | `1`     |
-| `filtered_list`        | ノードの種類 (一時的 または persistent) で結果を絞り込む list リクエストをサポート                                         | `1`     |
+| `filtered_list`        | ノードの種類 (一時的 または persistent) で結果を絞り込む list リクエストをサポート                                   | `1`     |
 | `check_not_exists`     | ノードが存在しないことを確認する `CheckNotExists` リクエストをサポート                                                 | `1`     |
 | `create_if_not_exists` | `CreateIfNotExists` リクエストをサポートします。ノードが存在しない場合は作成を試み、存在する場合は変更を加えずに `ZOK` を返します。              | `1`     |
 | `remove_recursive`     | ノードとそのサブツリーをまとめて削除する `RemoveRecursive` リクエストをサポート                                            | `1`     |
 | `persistent_watches`   | `PERSISTENT` ウォッチを指定した ZooKeeper の `addWatch`、および `removeWatches` と `removeAllWatches` をサポート | `1`     |
 | `create_with_stats`    | 作成したノードの `Stat` を返す ZooKeeper の `create` (`Create2` リクエスト) をサポート                             | `0`     |
 | `create_ttl`           | `PERSISTENT_WITH_TTL` ノードを作成する ZooKeeper の `create` をサポート。有効期限 (TTL) 付きノードは子ノードを持てません。       | `0`     |
-| `pipelined_requests`   | `EnablePipelinedRequests` リクエストをサポート。クライアントは、キューに入った複数のリクエストを 1 回の socket 書き込みでまとめて送信できます    | `1`     |
 
 <Note>
   一部の機能フラグは、バージョン 25.7 以降でデフォルトで有効になります。

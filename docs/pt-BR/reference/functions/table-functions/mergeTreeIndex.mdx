@@ -27,7 +27,6 @@ mergeTreeIndex(database, table [, with_marks = true] [, with_minmax = true])
 | `with_minmax` | Se deve incluir o índice min-max no resultado.             |
 
 Para resolver a estrutura do resultado, por exemplo, com `DESCRIBE`, é necessário o privilégio `SHOW COLUMNS` na tabela de origem; para ler dados dela, é necessário `SELECT` nas colunas lidas.
-Uma coluna de expressão de chave requer `SELECT` nas colunas a partir das quais é calculada, e as colunas de marcas exigem `SELECT` em todas as colunas físicas da tabela.
 
 ## Valor retornado {#returned-value}
 

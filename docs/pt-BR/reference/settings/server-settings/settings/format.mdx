@@ -12,7 +12,9 @@ import SettingsInfoBlock from "/snippets/pt-BR/components/SettingsInfoBlock/Sett
 
 Essas configurações definem o servidor ClickHouse e são geradas automaticamente a partir do código-fonte do ClickHouse.
 
-## format_parsing_thread_pool_queue_size {#format_parsing_thread_pool_queue_size}
+<div id="format_parsing_thread_pool_queue_size">
+  ## format_parsing_thread_pool_queue_size
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Sim" />
 
@@ -22,13 +24,9 @@ O número máximo de tarefas que podem ser agendadas no pool de threads para an�
   Um valor de `0` significa ilimitado.
 </Note>
 
-## format_schema_cache_max_entries {#format_schema_cache_max_entries}
-
-<SettingsInfoBlock type="UInt64" default_value="1000" changeable_without_restart="No" />
-
-Número máximo de esquemas fornecidos na configuração `format_schema` com [`format_schema_source`](/pt-BR/reference/settings/formats/format-schema#format_schema_source) = `'string'` ou `'query'` que são mantidos como arquivos no subdiretório `__cache__` de [`format_schema_path`](/pt-BR/reference/settings/server-settings/settings/format#format_schema_path), e número máximo de esquemas [Protobuf](/pt-BR/reference/formats/Protobuf/Protobuf) compilados mantidos em memória. Quando esse limite é excedido, os esquemas usados menos recentemente são excluídos. 0 significa sem limite. Aplicada na inicialização do servidor.
-
-## format_schema_path {#format_schema_path}
+<div id="format_schema_path">
+  ## format_schema_path
+</div>
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/format_schemas/" changeable_without_restart="Não" />
 

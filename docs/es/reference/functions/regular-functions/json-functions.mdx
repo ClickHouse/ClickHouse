@@ -1274,26 +1274,6 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 1
 ```
 
-**Uso de integers para acceder tanto a arrays JSON como a objetos JSON**
-
-```sql title=Query
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
-```
-
-```response title=Response
-0
-1
-1
-1
-1
-0
-```
-
 ## JSONKey {#JSONKey}
 
 Introducido en: v20.1.0
@@ -1848,6 +1828,26 @@ SELECT isValidJSON('not JSON') = 0;
 1
 ```
 
+**Uso de enteros para acceder tanto a arrays JSON como a objetos JSON**
+
+```sql title=Query
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
+```
+
+```response title=Response
+0
+1
+1
+1
+1
+0
+```
+
 ## prettyPrintJSON {#prettyPrintJSON}
 
 Introducido en: v26.4.0
@@ -1874,26 +1874,21 @@ Una cadena JSON con formato legible. [`String`](/es/reference/data-types/string)
 **Objeto simple**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1,"b":"hello"}') FORMAT TSVRaw;
+SELECT prettyPrintJSON('{"a":1,"b":"hello"}');
 ```
 
 ```response title=Response
-{
-    "a": 1,
-    "b": "hello"
-}
+{\n    "a": 1,\n    "b": "hello"\n}
 ```
 
 **Sangría personalizada**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1}', 8) FORMAT TSVRaw;
+SELECT prettyPrintJSON('{"a":1}', 8);
 ```
 
 ```response title=Response
-{
-        "a": 1
-}
+{\n        "a": 1\n}
 ```
 
 ## simpleJSONExtractBool {#simpleJSONExtractBool}

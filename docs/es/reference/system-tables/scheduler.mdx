@@ -25,7 +25,7 @@ Esta tabla puede usarse para la monitorización. La tabla contiene una fila por 
 * `type` ([String](/es/reference/data-types/string)) — Tipo de nodo de planificación.
 * `weight` ([Float64](/es/reference/data-types/float)) — Peso de un nodo, utilizado por un nodo padre de tipo `fair`.
 * `priority` ([Int64](/es/reference/data-types/int-uint)) — Prioridad de un nodo, utilizada por un nodo padre de tipo &#39;priority&#39; (un valor menor implica una prioridad mayor).
-* `precedence` ([Int64](/es/reference/data-types/int-uint)) — Precedencia de un nodo, utilizada por nodos padre de espacio compartido (reservas de memoria y cupos de ejecución de consultas) para ordenar la admisión y la expulsión (un valor menor implica una precedencia mayor).
+* `precedence` ([Int64](/es/reference/data-types/int-uint)) — Precedencia de un nodo, utilizada por nodos padre de espacio compartido (memoria) para ordenar la admisión y la expulsión (un valor menor implica una precedencia mayor).
 * `is_active` ([Nullable(UInt8)](/es/reference/data-types/nullable)) — Indica si este nodo está activo actualmente; es decir, tiene solicitudes de recursos pendientes de desencolar y se cumplen sus restricciones.
 * `active_children` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Número de hijos en estado activo.
 * `dequeued_requests` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Número total de solicitudes de recursos desencoladas de este nodo.
@@ -45,26 +45,26 @@ Esta tabla puede usarse para la monitorización. La tabla contiene una fila por 
 * `inflight_requests` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos `inflight_limit`. Número de solicitudes de recursos desencoladas de este nodo que se encuentran actualmente en estado de consumo.
 * `inflight_cost` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos `inflight_limit`. Suma de los costes (p. ej., bytes) de todas las solicitudes de recursos desencoladas de este nodo que se encuentran actualmente en estado de consumo.
 * `max_requests` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos `inflight_limit`. Límite superior de inflight&#95;requests que provoca una infracción de restricción.
-* `max_cost` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Para los nodos `inflight_limit`, límite superior de inflight&#95;cost cuya superación provoca una violación de la restricción. Para los nodos `allocation_limit`, límite superior de `allocated`.
-* `max_speed` ([Nullable(Float64)](/es/reference/data-types/nullable)) — Solo para los nodos `bandwidth_limit` y `allocation_rate_limit`. Límite superior de velocidad en tokens por segundo (consultas por segundo para un recurso `QUERY`).
-* `max_burst` ([Nullable(Float64)](/es/reference/data-types/nullable)) — Solo para los nodos `bandwidth_limit` y `allocation_rate_limit`. Límite superior de tokens disponibles en el limitador de tasa de tipo token-bucket.
-* `throttling_us` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para los nodos `bandwidth_limit` y `allocation_rate_limit`. Número total de microsegundos que este nodo ha permanecido en estado de limitación de tasa.
-* `tokens` ([Nullable(Float64)](/es/reference/data-types/nullable)) — Solo para los nodos `bandwidth_limit` y `allocation_rate_limit`. Número de tokens disponibles actualmente en el limitador de tasa de tipo token-bucket.
-* `allocated` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Cantidad de recurso asignada actualmente bajo este nodo.
-* `reclaimable` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Memoria disponible para nuevas solicitudes de volcado a disco bajo este nodo. Para cada asignación, las solicitudes pendientes se restan de la memoria recuperable que esta notifica y el resultado se limita a cero antes de sumarse.
-* `reclaiming` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Memoria solicitada para volcado a disco que aún no se ha liquidado bajo este nodo, incluidas las solicitudes que todavía no han comenzado a ejecutarse. La liquidación retira la cantidad solicitada con independencia de la cantidad realmente liberada.
-* `allocations` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número actual de asignaciones de recursos en ejecución bajo este nodo.
+* `max_cost` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos `inflight_limit`. Límite superior de inflight&#95;cost que provoca una infracción de restricción.
+* `max_speed` ([Nullable(Float64)](/es/reference/data-types/nullable)) — Solo para nodos `bandwidth_limit`. Límite superior del ancho de banda en tokens por segundo.
+* `max_burst` ([Nullable(Float64)](/es/reference/data-types/nullable)) — Solo para nodos `bandwidth_limit`. Límite superior de tokens disponibles en el limitador token-bucket.
+* `throttling_us` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos `bandwidth_limit`. Número total de microsegundos durante los que este nodo estuvo en estado de limitación.
+* `tokens` ([Nullable(Float64)](/es/reference/data-types/nullable)) — Solo para nodos `bandwidth_limit`. Número de tokens disponibles actualmente en el limitador token-bucket.
+* `allocated` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Cantidad de recurso asignada actualmente en este nodo.
+* `reclaimable` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Memoria disponible para nuevas solicitudes de volcado a disco en este nodo. Para cada asignación, las solicitudes pendientes se restan de la memoria recuperable que notifica y el resultado se limita a cero antes de sumarse.
+* `reclaiming` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Memoria solicitada para volcado a disco pero aún no liquidada en este nodo, incluidas las solicitudes que todavía no han empezado a ejecutarse. La liquidación retira la cantidad solicitada independientemente de la cantidad realmente liberada.
+* `allocations` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número actual de asignaciones de recursos en ejecución en este nodo.
 * `updates` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de actualizaciones propagadas a través de este nodo.
 * `increases` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de solicitudes de aumento aprobadas por este nodo.
-* `decreases` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de solicitudes de disminución aprobadas por este nodo.
+* `decreases` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de solicitudes de reducción aprobadas por este nodo.
 * `admits` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de asignaciones admitidas por este nodo.
 * `removes` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de asignaciones eliminadas de este nodo.
-* `killers` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de desalojos iniciados por este nodo a raíz de solicitudes de aumento.
-* `victims` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de asignaciones desalojadas de este nodo.
-* `spills` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de solicitudes de volcado a disco emitidas por este nodo al superarse su límite flexible de memoria.
-* `soft_limit` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para los nodos `allocation_limit`. Límite flexible de memoria efectivo a partir del cual se solicita a las asignaciones recuperables que realicen un volcado a disco (el menor entre `max_memory_before_spill` y `max_memory_to_spill_ratio * max_memory`). Si el valor no es inferior al límite estricto, el volcado a disco está deshabilitado.
-* `rejects` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para los nodos `allocation_queue`. Número total de asignaciones de recursos rechazadas por este nodo.
-* `pending` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para los nodos `allocation_queue`. Número actual de asignaciones de recursos pendientes en este nodo.
+* `killers` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de expulsiones iniciadas por este nodo debido a solicitudes de aumento.
+* `victims` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de asignaciones expulsadas de este nodo.
+* `spills` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos de espacio compartido. Número total de solicitudes de volcado a disco emitidas por este nodo debido a que se superó su límite flexible de memoria.
+* `soft_limit` ([Nullable(Int64)](/es/reference/data-types/nullable)) — Solo para nodos `allocation_limit`. Límite flexible de memoria efectivo por encima del cual se solicita a las asignaciones recuperables que realicen volcado a disco (el menor entre `max_memory_before_spill` y `max_memory_to_spill_ratio * max_memory`). Los valores no inferiores al límite estricto indican que el volcado a disco está deshabilitado.
+* `rejects` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos `allocation_queue`. Número total de asignaciones de recursos rechazadas por este nodo.
+* `pending` ([Nullable(UInt64)](/es/reference/data-types/nullable)) — Solo para nodos `allocation_queue`. Número actual de asignaciones de recursos pendientes en este nodo.
 
 ## Ejemplos {#examples}
 

@@ -212,7 +212,7 @@ Materialized view 的实现方式如下：当向 `SELECT` 中指定的表插入�
 * `SQL SECURITY`：普通视图为 `INVOKER` (可通过 [`default_normal_view_sql_security`](/zh/reference/settings/session-settings/default#default_normal_view_sql_security) 配置) ，materialized view 为 `DEFINER` (可通过 [`default_materialized_view_sql_security`](/zh/reference/settings/session-settings/default#default_materialized_view_sql_security) 配置)
 * `DEFINER`：`CURRENT_USER` (可通过 [`default_view_definer`](/zh/reference/settings/session-settings/default#default_view_definer) 配置)
 
-无论该设置为何值，可刷新物化视图 始终会获得这些默认值。
+无论该设置为何值，可刷新materialized view 始终会获得这些默认值。
 
 视图在服务器启动时附加或重新加载时，会保留其存储定义中的 SQL 安全类型，因此，未指定 `DEFINER`/`SQL SECURITY` 而存储的视图会保留空的 SQL 安全类型。
 
@@ -224,13 +224,6 @@ ALTER TABLE MODIFY SQL SECURITY { DEFINER | INVOKER | NONE } [DEFINER = { user |
 
 如果 `DEFINER` 不是当前用户，则无论是在创建视图时还是使用 `MODIFY SQL SECURITY` 时，都需要拥有针对该用户的 `SET DEFINER` 授权。
 要通过 [`ALTER TABLE ... MODIFY QUERY`](/zh/reference/statements/alter/view#required-privileges) 更改 `SQL SECURITY DEFINER` 或 `SQL SECURITY NONE` 视图的查询，所需的授权与声明其 SQL 安全设置时相同。
-
-从 26.10 版本开始，对于带有 `SQL SECURITY DEFINER` 或 `SQL SECURITY NONE` 的普通视图，如果其操作不只是从单个 `MergeTree` 表中选取已存储的列，则该视图会被完整读取。
-例如，包含 `FINAL`、`GROUP BY` 或计算列的视图会被完整读取。
-此时，你的查询条件将作用于视图的结果，因此查询读取的数据量可能会大得多。
-从 26.10.5 版本开始，在满足特定条件时，definer 查询 `SQL SECURITY DEFINER` 视图时无需完整读取该视图。
-如果 definer 的设置中 (对于 `SQL SECURITY NONE` 视图，则为默认配置文件中) 将 `compatibility` 设置为 26.10 之前的版本，则此类视图会按照 26.10 之前的方式读取。
-有关具体条件和解决方法，请参阅 [`sql_security_view_isolation`](/zh/reference/settings/session-settings/other#sql_security_view_isolation)。
 
 ### 示例 {#examples}
 

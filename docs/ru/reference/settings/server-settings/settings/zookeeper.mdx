@@ -12,13 +12,15 @@ import SystemLogParameters from '/snippets/ru/_system-log-parameters.mdx';
 
 Эти настройки настраивают сервер ClickHouse и автоматически сгенерированы на основе исходного кода ClickHouse.
 
-## zookeeper {#zookeeper}
+<div id="zookeeper">
+  ## zookeeper
+</div>
 
 Содержит настройки, которые позволяют ClickHouse взаимодействовать с кластером [ZooKeeper](http://zookeeper.apache.org/). ClickHouse использует ZooKeeper для хранения метаданных реплик при работе с реплицируемыми таблицами. Если реплицируемые таблицы не используются, этот раздел параметров можно опустить.
 
 Следующие настройки можно задать с помощью под-тегов:
 
-| Настройка                                         | Description                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Setting                                         | Description                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `node`                                          | Конечная точка ZooKeeper. Можно указать несколько конечных точек. Например: `<node index="1"><host>example_host</host><port>2181</port></node>`. Атрибут `index` задаёт порядок узлов при попытке подключения к кластеру ZooKeeper.                                                                                                                                                                                            |
 | `operation_timeout_ms`                          | Максимальный тайм-аут для одной операции в миллисекундах.                                                                                                                                                                                                                                                                                                                                                                      |
@@ -28,7 +30,6 @@ import SystemLogParameters from '/snippets/ru/_system-log-parameters.mdx';
 | `fallback_session_lifetime.max` (optional)      | Максимальное время жизни сеанса ZooKeeper на резервном узле, когда основной недоступен (load-balancing). Задаётся в секундах. По умолчанию: 6 часов.                                                                                                                                                                                                                                                                           |
 | `identity` (optional)                           | Пользователь и пароль, необходимые ZooKeeper для доступа к запрошенным `znodes`.                                                                                                                                                                                                                                                                                                                                               |
 | `use_compression` (optional)                    | Включает сжатие в протоколе Keeper, если установлено значение `true`.                                                                                                                                                                                                                                                                                                                                                          |
-| `pipelined_requests` (optional)                 | Включает конвейерную передачу запросов в протоколе Keeper: клиент отправляет несколько запросов из очереди за одну операцию записи в сокет. Используется, только если Keeper поддерживает флаг возможности `pipelined_requests`. По умолчанию: `true`.                                                                                                                                                                         |
 | `use_xid_64` (optional)                         | Включает 64-битные идентификаторы транзакций. Установите `true`, чтобы включить расширенный формат идентификатора транзакции. По умолчанию: `false`.                                                                                                                                                                                                                                                                           |
 | `pass_opentelemetry_tracing_context` (optional) | Включает передачу контекста трассировки OpenTelemetry в запросы Keeper. Когда параметр включён, для операций Keeper будут создаваться спаны трассировки, что позволяет использовать распределённую трассировку между ClickHouse и Keeper. Подробнее см. в разделе [Tracing ClickHouse Keeper Requests](/ru/guides/oss/deployment-and-scaling/monitoring/opentelemetry#tracing-clickhouse-keeper-requests). По умолчанию: `false`. |
 
@@ -73,10 +74,12 @@ import SystemLogParameters from '/snippets/ru/_system-log-parameters.mdx';
 **См. также**
 
 * [Репликация](/ru/reference/engines/table-engines/mergetree-family/replication)
-* [Руководство программиста ZooKeeper](http://zookeeper.apache.org/doc/current/zookeeperProgrammers.html)
-* [Необязательная защита соединения между ClickHouse и Zookeeper](/ru/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
+* [Руководство программиста по ZooKeeper](http://zookeeper.apache.org/doc/current/zookeeperProgrammers.html)
+* [Необязательное защищенное соединение между ClickHouse и ZooKeeper](/ru/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
 
-## zookeeper_log {#zookeeper_log}
+<div id="zookeeper_log">
+  ## zookeeper_log
+</div>
 
 Настройки системной таблицы [`zookeeper_log`](/ru/reference/system-tables/zookeeper_log).
 

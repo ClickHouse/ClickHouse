@@ -878,10 +878,6 @@ Merge モードでパッチパートを適用するための索引の構築に�
 
 ライトスルーキャッシュが、新しい file segment でキャッシュを継続するために、書き込み中の offset より後方に残っていたカバリングファイルセグメント (その間の範囲は別の分散キャッシュサーバーへ送られた) を縮小した回数
 
-### CachedWriteBufferIgnoredBytes {#cachedwritebufferignoredbytes}
-
-分散キャッシュへのライトスルーキャッシュにおいて、ファイルセグメントに既に存在していたため書き込まれなかったバイト数 (再試行されたリクエストでは同じデータが再送されるため)
-
 ### CacheWarmerBytesDownloaded {#cachewarmerbytesdownloaded}
 
 専用のバックグラウンドスレッドがファイルシステムキャッシュに取得したデータ量。
@@ -1441,6 +1437,10 @@ GCS ディスクに対する GCS API の ListObjects 呼び出し回数。
 
 GCS ディスクに対する GCS API の再開可能なアップロード (WriteObject) の呼び出し回数。
 
+### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
+
+メタデータトランザクションのコミット後、保留中のブロブ削除の完了を待機した時間
+
 ### DiskPlainRewritableAzureDirectoryCreated {#diskplainrewritableazuredirectorycreated}
 
 AzureObjectStorage 用の &#39;plain&#95;rewritable&#39; メタデータストレージによって作成されたディレクトリの数。
@@ -1635,7 +1635,7 @@ write syscall の待機に費やされた合計時間です。これには page 
 
 ### DistrCacheBackgroundWrites {#distrcachebackgroundwrites}
 
-分散キャッシュの書き込みバッファに関するイベント。分散キャッシュに書き込むためにバックグラウンドスレッドへ渡された chunk の数
+分散キャッシュの書き込みバッファに関するイベント。バックグラウンドスレッドで実行されたキャッシュ書き込みの回数 (バックグラウンド書き込み用の slot を取得したもの)
 
 ### DistrCacheConnectAttempts {#distrcacheconnectattempts}
 
@@ -1679,7 +1679,7 @@ write syscall の待機に費やされた合計時間です。これには page 
 
 ### DistrCacheInlineWrites {#distrcacheinlinewrites}
 
-分散キャッシュの書き込みバッファに関するイベント。クエリスレッド上で分散キャッシュに書き込まれた chunk の数 (一時データの書き込みであり、並列に実行されるオブジェクトストレージへの書き込みが存在しないもの)
+分散キャッシュの書き込みバッファに関するイベント。呼び出し元スレッド上でインラインに実行されたキャッシュ書き込みの回数 (一時データの書き込みであり、並行して実行されるオブジェクトストレージへの書き込みが存在しないもの)
 
 ### DistrCacheKeptConnectionsInflightBytes {#distrcachekeptconnectionsinflightbytes}
 
@@ -2031,7 +2031,7 @@ Distributed Cache イベント。最終的な受信確認の前に接続が切�
 
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
-分散キャッシュの書き込みバッファに関するイベント。バックグラウンド書き込みslotに空きがなかった (`distributed_cache_write_pool_size` server settingで設定された上限に達した) 、またはバックグラウンド書き込みを開始できなかったため、書き込みバッファがライトスルーcacheへの書き込みをスキップした回数。データはオブジェクトストレージには書き込まれます
+分散キャッシュの書き込みバッファに関するイベント。バックグラウンド書き込みslotに空きがなかった (`distributed_cache_write_pool_size` server settingで設定された上限に達した) 、またはバックグラウンド書き込みを開始できなかったため、ライトスルーcacheへの書き込みをスキップした書き込みバッファの数。データはobject storageには書き込まれます
 
 ### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
 
@@ -2055,7 +2055,7 @@ Distributed Cache イベント。最終的な受信確認の前に接続が切�
 
 ### DistrCacheSystemTablesErrors {#distrcachesystemtableserrors}
 
-分散キャッシュのクライアントイベント。イントロスペクション用システムテーブル (`system.distributed_cache`、`system.distributed_cache_metrics`、`system.distributed_cache_events`、`system.distributed_cache_usage`) へのリクエスト時に発生した分散キャッシュエラー数。これらのリクエストは再試行されないため、再試行可能なエラーと再試行不可のエラーはまとめてカウントされます
+分散キャッシュのクライアントイベント。イントロスペクション用システムテーブル (system.distributed&#95;cache、system.distributed&#95;cache&#95;metrics、system.distributed&#95;cache&#95;events) へのリクエスト時に発生した分散キャッシュのエラー数。これらのリクエストは再試行されないため、再試行可能なエラーと再試行不可能なエラーはまとめてカウントされます
 
 ### DistrCacheTemporaryDataRegistryCallbackFailures {#distrcachetemporarydataregistrycallbackfailures}
 
@@ -2189,18 +2189,6 @@ Distributed Cache 接続イベント。分散キャッシュサーバーが、�
 
 クエリが &#39;max&#95;distributed&#95;cache&#95;write&#95;bandwidth&#95;for&#95;server&#39; のスロットリングに従うためにスリープしていた合計時間。
 
-### DistrCacheWriteThroughChunksWritten {#distrcachewritethroughchunkswritten}
-
-分散キャッシュの書き込みバッファに関するイベント。バックグラウンドスレッドまたはクエリスレッド上で、分散キャッシュへの書き込みが完了した chunk の数
-
-### DistrCacheWriteThroughSegmentResumes {#distrcachewritethroughsegmentresumes}
-
-分散キャッシュの書き込みバッファに関するイベント。ファイルセグメントが破棄された後、後続のファイルセグメントでキャッシュ処理が再開された回数
-
-### DistrCacheWriteThroughSegmentSuspends {#distrcachewritethroughsegmentsuspends}
-
-分散キャッシュの書き込みバッファに関するイベント。ファイルセグメントのキャッシュへの書き込みを断念した回数 (キャッシュサーバーが `Stop` または `SlowDown` を送信した場合、あるいは `distributed_cache_retry_range` が 0 以外の値に設定されている状態で、空いているバックグラウンド書き込みスロットがなかった場合やクライアント側で書き込みに失敗した場合) 。キャッシュはファイル内の後続の位置から再開されます
-
 ### DistributedAsyncInsertionFailures {#distributedasyncinsertionfailures}
 
 分散テーブルへの非同期挿入の失敗回数 (`distributed_foreground_insert` = 0 の場合)
@@ -2257,10 +2245,6 @@ Distributed Cache 接続イベント。分散キャッシュサーバーが、�
 
 分散索引解析で不足し、ローカルで解決されるパーツ数
 
-### DistributedIndexAnalysisOnWorkersAnalysisThreads {#distributedindexanalysisonworkersanalysisthreads}
-
-ステートレスワーカーが索引解析タスクのパーツを解析する際に使用できるスレッド数。実際に使用したスレッド数ではなく、実効的な `max_threads` の値を示します
-
 ### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
 
 ステートレスワーカーが索引解析の対象として解析したパーツの数
@@ -2293,33 +2277,9 @@ make&#95;distributed&#95;plan を使用したクエリの実行時に、少な�
 
 `make_distributed_plan` クエリが、リモートワーカーに送出されるのではなく、ローカル executor (`distributed_plan_execute_locally`) によってインプロセスで実行された場合は 1 に設定されます。
 
-### DistributedPlanQueryCancelRequests {#distributedplanquerycancelrequests}
-
-ステートレスワーカー上のタスクが未完了のまま分散クエリが終了された際に、そのクエリがステートレスワーカーへ送信した `cancel_query` リクエストの数。
-
-### DistributedPlanQueryCleanupRequests {#distributedplanquerycleanuprequests}
-
-分散クエリが、そのクエリをオープンしていたステートレスワーカーに送信した `cleanup_query` リクエストの数。
-
-### DistributedPlanQueryOpenRequests {#distributedplanqueryopenrequests}
-
-分散クエリが (`open_query` で) オープンされたステートレスworkerの数。各workerで最初の `start_tasks` が実行される前の時点で計上されます。
-
 ### DistributedPlanRemoteTasks {#distributedplanremotetasks}
 
-make&#95;distributed&#95;plan を使用してクエリを実行する際に、リモートworker向けにキューに投入され、`start_tasks` バッチで送信されるタスク数。0 以外の値は、そのクエリが実際に分散実行されたことを意味します。
-
-### DistributedPlanRemoteTasksSent {#distributedplanremotetaskssent}
-
-`start_tasks` バッチに含まれるクエリのタスクのうち、ステートレスワーカーが受け付けたタスクの数です。すべてのバッチが送信される前にクエリが終了した場合、この値は `DistributedPlanRemoteTasks` を下回ります。
-
-### DistributedPlanTaskBatches {#distributedplantaskbatches}
-
-ステートレスワーカーが受け付けた、クエリの `start_tasks` バッチの数。各バッチには 1 つの worker のタスクが含まれます。
-
-### DistributedPlanTaskStatusRequests {#distributedplantaskstatusrequests}
-
-分散クエリがステートレスワーカーに送信した `get_statuses` リクエストの数です。各リクエストは、1 つの worker 上で実行されているそのクエリのタスクをポーリングします。
+make&#95;distributed&#95;plan を使用してクエリを実行する際に、リモートワーカーに送出されるタスク数。0 以外の値は、そのクエリが実際に分散実行されたことを意味します。
 
 ### DistributedPlanWorkerPartsPruned {#distributedplanworkerpartspruned}
 
@@ -2332,22 +2292,6 @@ make&#95;distributed&#95;plan を使用してクエリを実行する際に、�
 ### DistributedPlanWorkerPartsScanned {#distributedplanworkerpartsscanned}
 
 worker が読み取り対象として保持している、割り当て済みパーツの数。
-
-### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
-
-サーバー停止時に削除待ちのままだった分散クエリの一時ファイルの数。
-
-### DistributedQueryTemporaryFilesRemoved {#distributedquerytemporaryfilesremoved}
-
-削除された分散クエリの一時ファイル数。
-
-### DistributedQueryTemporaryFilesRemovedByQuery {#distributedquerytemporaryfilesremovedbyquery}
-
-バックグラウンドでの削除が無効になっていたか、削除対象のファイルが多すぎたために、クエリ自身が削除した分散クエリの一時ファイルの数。
-
-### DistributedQueryTemporaryFilesRemoveFailed {#distributedquerytemporaryfilesremovefailed}
-
-削除できなかった分散クエリの一時ファイルの数。
 
 ### DistributedRejectedInserts {#distributedrejectedinserts}
 
@@ -3101,14 +3045,6 @@ GCS API の再開可能なアップロード (WriteObject) の呼び出し回数
 
 実験的な GPU 集約により GPU 上で集計された行数。
 
-### GPUDecompressionBytes {#gpudecompressionbytes}
-
-実験的なGPU集約において、GPU上で伸長するためにGPUへ送信された圧縮バイト数。
-
-### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
-
-実験的なGPU集約において、ホスト側で伸長されたバイト数です。対象となるのは、GPUが伸長に対応していないコーデックのブロックで、カラムのコーデックを変更する `ALTER` の実行前に書き込まれたデータパートに含まれるものです。
-
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 索引解析時に、パーティションキーとその min-max 索引によって MergeTreeテーブルの読み取り対象から除外されたマーク (インデックスグラニュール) の数。
@@ -3329,10 +3265,6 @@ Iceberg のパーティションプルーニングでスキップされたファ
 
 マニフェストに記録された上限と下限から、JOIN実行時フィルターのキーを含み得ないと判断されたためにスキップされた Iceberg データファイルの数
 
-### IcebergTopKPrunedFiles {#icebergtopkprunedfiles}
-
-ORDER BY ... LIMIT の読み取りにおいて、マニフェストに記録されたソートカラムの境界値が top-K のしきい値の範囲外であったため、開かずにスキップされた Iceberg データファイルの数
-
 ### IcebergTrivialCountOptimizationApplied {#icebergtrivialcountoptimizationapplied}
 
 Iceberg の読み取り時に単純な COUNT 最適化が適用されました
@@ -3533,10 +3465,6 @@ JOIN プラン最適化の実行に費やされた合計時間。
 
 ハッシュ結合がハッシュテーブルにインラインで挿入した、15バイト以下の単一の `String` 結合キーの数です (`enable_packed_string_keys_in_hash_join` を参照) 。`OR` を含む結合では、条件ごとに1つのキーが挿入されます。同じ行が再度挿入された場合は、改めてカウントされます。これは、`grace_hash` 結合がバケットを分割した後や、スピルが発生した結合が `grace_hash` に切り替わった後に発生します。
 
-### JoinProbeAmacRows {#joinprobeamacrows}
-
-AMAC によって処理されたハッシュ結合のプローブ側の行数で、スキップされた行も含みます (`enable_amac_in_hash_join` を参照) 。
-
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 JOIN演算におけるプローブ側テーブルの行の総数。
@@ -3669,14 +3597,6 @@ Keeper changelog の fsync にかかった時間 (非圧縮ログのみ)
 
 Keeper changelog lock の取得待ちに費やした時間
 
-### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
-
-Keeper の変更ログのローテーションのうち、事前割り当て済みのファイルを必要としたが、準備済みのファイルがなかった回数
-
-### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
-
-ローテーション時に事前割り当て済みのファイルだった、新しい Keeper の changelog ファイルの数
-
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 並列 Keeper 起動時リーダーが changelog ファイルから読み取った物理バイト数 (checksum + ヘッダー + ブロブ)
@@ -3696,18 +3616,6 @@ Keeper 起動時の並列 changelog 読み取りに費やされた実時間 (wal
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 Keeper の changelog に書き込まれたバイト数
-
-### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
-
-Keeper スレッドが事前割り当て済みの changelog ファイルに書き込んだゼロバイト数
-
-### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
-
-Keeper スレッドが事前割り当て済みの changelog ファイルの準備 (事前割り当て、ゼロ埋め、同期) に費やした時間
-
-### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
-
-最後のレコードの後ろがゼロバイトのまま終わっていた (事前割り当て済みのファイルでクラッシュが発生した際に残ったもの。changelog&#95;prefill&#95;next&#95;file を参照) ために、起動時に切り詰められた Keeper の changelog ファイルの数
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -3740,10 +3648,6 @@ exists リクエストの数
 ### KeeperGetRequest {#keepergetrequest}
 
 get リクエストの数
-
-### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
-
-Keeper の接続ハンドラーがパイプライン化された接続から読み取ったリクエストのうち、すでにバッファリングされていたため、socket のポーリングを間に挟まずに読み取られたもの
 
 ### KeeperLatency {#keeperlatency}
 
@@ -4197,14 +4101,6 @@ Keeper がバッチ処理した書き込みリクエストの総数
 
 読み込まれたマークのインメモリ表現のサイズ。
 
-### LoadedPartStatistics {#loadedpartstatistics}
-
-パーツごと、カラムごとの統計情報の読み込み回数
-
-### LoadedPartStatisticsMicroseconds {#loadedpartstatisticsmicroseconds}
-
-パーツごと・カラムごとの統計情報の読み込みにかかった経過時間
-
 ### LoadedPrimaryIndexBytes {#loadedprimaryindexbytes}
 
 読み込まれた主キーの行数。
@@ -4452,10 +4348,6 @@ MergeTree のマージ中にマージされた (再構築は除く) プロジェ
 ### MergedRows {#mergedrows}
 
 バックグラウンドマージのために読み取られた行数です。マージ前の行数を表します。
-
-### MergedTextIndexes {#mergedtextindexes}
-
-MergeTreeのマージ中に、再構築されずにマージされたテキストインデックスの数。
 
 ### MergedUncompressedBytes {#mergeduncompressedbytes}
 
@@ -4857,10 +4749,6 @@ ReplicatedMergeTree でパーツをマージするためのログエントリは
 
 別のレプリカによってログが同時に更新されたため、ReplicatedMergeTree でパーツにミューテーションを適用するためのログエントリは作成されません。
 
-### NullableNullMapMaterializations {#nullablenullmapmaterializations}
-
-null マップを持たない `Nullable` カラムが、null マップを必要とするコードによって変更されたために、ゼロで埋められた null マップが作成された回数。
-
 ### ObjectStorageExclusiveLeasesAcquired {#objectstorageexclusiveleasesacquired}
 
 このサーバーがオブジェクトストレージ上で取得した、キーに対する排他的リース (Icebergテーブルのコンパクション用など) の数。
@@ -4872,10 +4760,6 @@ null マップを持たない `Nullable` カラムが、null マップを必要�
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 オブジェクトストレージから削除された、期限切れのリースオブジェクトおよび廃棄対象マーカーの数。
-
-### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
-
-オブジェクトストレージソースが処理を終えたオブジェクトの合計サイズです。処理を終えたオブジェクトとは、末尾まで読み取られたもの、または読み取られずにスキップされたもの (例: クエリ条件キャッシュによるもの) を指します。この値は、実際に読み取られた部分にかかわらず、保存されているオブジェクト全体のサイズを表すため、最終的にはクエリの対象となるオブジェクトの合計サイズまで増加します。総行数が不明なクエリの進捗を把握するには、この値を `system.processes` の `total_bytes_approx` と比較してください。
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -5361,10 +5245,6 @@ Parquet の PREWHERE 入力カラムのうち、辞書索引として読み取�
 
 カラム統計から JOIN実行時フィルターのキーを含み得ないと判断され、スキップされた Parquet の行グループ数
 
-### ParquetTopKPrunedPages {#parquettopkprunedpages}
-
-カラムインデックスにより、ページ内の `ORDER BY ... LIMIT` のソート対象カラムの値が top-K のしきい値の範囲外であると判定され、スキップされた Parquet ページの数です (`use_top_k_dynamic_filtering` を参照) 。バージョン 26.12 以降で利用可能です。
-
 ### ParquetTopKRowGroupsBoundedByDictionary {#parquettopkrowgroupsboundedbydictionary}
 
 min/max 統計情報では範囲を絞り込めなかったため、`ORDER BY ... LIMIT` のソートカラムの範囲を、辞書内の値のうちフィルタを通過し得るものから求めた Parquet 行グループの数 (`use_top_k_dynamic_filtering` を参照)
@@ -5709,10 +5589,6 @@ Prometheus remote-write プロトコル経由で受信したネイティブヒ�
 
 すべてのクエリの総実行時間。
 
-### QueryTreeHashedNodes {#querytreehashednodes}
-
-クエリの解析および実行計画の作成中に、クエリツリーのハッシュ値を計算するために走査されたクエリツリーノードの数です。アナライザとプランナーは、等価な式を見つけるために式のハッシュ値を計算します。この値がクエリツリーのサイズを大幅に上回る場合、同じ部分木のハッシュ値が何度も計算されていることを意味します。
-
 ### QuorumFailedInserts {#quorumfailedinserts}
 
 クォーラムに達しなかったために失敗した挿入数。
@@ -5929,10 +5805,6 @@ ReadWriteBufferFromHTTP が送信した HTTP リクエスト数
 
 MergeTree のマージ時に一から再構築されたプロジェクションの数。
 
-### RebuiltTextIndexes {#rebuilttextindexes}
-
-MergeTreeのマージ中に一から再構築されたテキストインデックスの数。
-
 ### RefreshableViewLockTableRetry {#refreshableviewlocktableretry}
 
 古いテーブルが削除されたため、リフレッシャブルmaterialized view からの SELECT が新しいテーブルへの切り替えを余儀なくされた回数
@@ -6060,10 +5932,6 @@ patches 内の非圧縮バイト数が多すぎるため、論理更新が拒否
 ### ReplicaPartialShutdown {#replicapartialshutdown}
 
 ZooKeeper でセッションの有効期限が切れたために、レプリケートテーブルが状態を破棄しなければならなかった回数。ZooKeeper が再び利用可能になるたびに、状態は再初期化されます。
-
-### ReplicatedColumnsRepeatedRowsSkipped {#replicatedcolumnsrepeatedrowsskipped}
-
-集約関数を伴わない `GROUP BY`、`DISTINCT`、`LIMIT BY`、および重複値を無視する集約関数で処理されなかった行の数です。これらの行は、レプリケーションされたカラムにおいて、ブロック内の他の行と同じ値を参照していたため、処理がスキップされました。
 
 ### ReplicatedCoveredPartsInZooKeeperOnStart {#replicatedcoveredpartsinzookeeperonstart}
 
@@ -6459,7 +6327,7 @@ cache 内のスキーマが、データの変更により無効化された回�
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-要求されたデータソースは cache 内にあるものの、ファイルから件数を数える際に行数が cache 内にないか、別のカラム名で数えられていた回数
+要求されたソースは cache 内にあるものの、ファイルから件数を数える際に行数が cache 内になかった回数
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6508,10 +6376,6 @@ Setのサイズが `statistics_max_set_size_for_exact_selectivity_estimation` �
 ### SelectivityEstimatorInSetNotBuilt {#selectivityestimatorinsetnotbuilt}
 
 Set がまだ構築されておらず、かつ Set を補完するためのサブクエリを実行できないため、selectivity estimator が解析できなかった `IN` 条件の数
-
-### SelectivityEstimatorMergedStatistics {#selectivityestimatormergedstatistics}
-
-選択度推定器にマージされた、データパーツまたはデータレイクファイルのカラムの統計情報の数。バージョン 26.12 以降で利用できます。
 
 ### SelectQueriesWithPrimaryKeyUsage {#selectquerieswithprimarykeyusage}
 
@@ -6873,10 +6737,6 @@ MergeTree テーブルで共有データパーツのロックが取得された�
 
 MergeTree テーブルで共有データパーツのロック待機に費やされた合計時間
 
-### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
-
-MergeTreeテーブルに対して、クエリが既に取得済みのストレージスナップショットが再利用された回数です。`enable_shared_storage_snapshot_in_query` を参照してください。
-
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 `and` または `or` 関数が、クエリ内の記述順とは異なる順序で引数を評価したブロックの数です。具体的には、コストの低い引数をコストの高い引数より先に評価した場合や、前のブロックで収集した統計情報に基づいて評価順序を決定した場合 (設定 `short_circuit_function_evaluation_reorder_arguments`) が該当します。`WHERE` / `HAVING` における AND チェーンの要素の並べ替えは、`FilterStep` がパイプラインを構築する際に一度だけ決定されるものであり、カウントの対象外です。
@@ -7231,11 +7091,11 @@ streaming exchange のソースが、ストリームを最後まで読み切る�
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-streaming exchange から読み取られた Data パケット数。chunk ごとに 1 つ以上、さらにストリームごとに end-of-stream パケットが 1 つ加算されます。
+streaming exchange から読み取られた Data パケット数。chunk ごとに 1 つ、さらにストリームごとに end-of-stream パケットが 1 つ加算されます。
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-streaming exchange の socket に丸ごと書き込まれた Data パケット数。chunk ごとに 1 つ以上、さらにストリームごとに end-of-stream パケットが 1 つ計上されます。1 つのバッファでまとめて送出されるパケットは、そのうち最後のパケットが丸ごと書き込まれた時点でカウントされます。receiver がそれ以上のデータを必要としなかったためにバッファが丸ごと書き込まれなかった場合、そのバッファのパケットはカウントされません。
+streaming exchange の socket に丸ごと書き込まれた Data パケット数。chunk ごとに 1 つ、さらにストリームごとに end-of-stream パケットが 1 つ計上されます。1 つのバッファでまとめて送出されるパケットは、そのうち最後のパケットが丸ごと書き込まれた時点でカウントされます。receiver がそれ以上のデータを必要としなかったためにバッファが丸ごと書き込まれなかった場合、そのバッファのパケットはカウントされません。
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -7403,7 +7263,7 @@ lazy posting list モードで、出力領域の値がすでに確定してい�
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-パーツに対するテキスト索引のパターン辞書スキャンが、コストを理由にスキップされた回数、またはデコード済みトークンが上限を超えた時点で中断された回数です。スキャン対象の辞書ブロックのトークンを照合するコストが、主キーおよびそれより前に適用されたスキップ索引による絞り込み後もなお読み取り対象として残る、索引付きカラムの行をフィルタリングするコストを上回る場合に、スキップまたは中断されます。
+データパートに対するテキスト索引のパターン辞書スキャンが、コストを理由にスキップされた回数です。スキャン対象の辞書ブロックのバイト数が、主キーおよびそれより前に適用されたスキップ索引による絞り込み後もなお読み取り対象として残る行の、索引付きカラムにおけるバイト数を上回る場合にスキップされます。
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 
@@ -7869,10 +7729,6 @@ Vortex のスキャンが ClickHouse の読み取りバッファを介して発�
 
 プッシュダウンされたフィルタによってすべての行が除外された Vortex スキャンの分割の数。このような分割が配信され、カウントの対象となるのは、スキャンがファイルの順序を保持する場合 (`input_format_vortex_preserve_order`) のみです。このような分割を扱うのは、そのリーダーだけであるためです
 
-### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
-
-条件を満たす行が存在しないことがクエリ条件キャッシュによって判明しているため、リーダーが読み取らなかった Vortex ファイルのバケット (65536 行単位の範囲) の数
-
 ### VortexScanSplits {#vortexscansplits}
 
 Vortex のスキャンによって提供された分割の数
@@ -7980,10 +7836,6 @@ ZooKeeper への &#39;check&#39; リクエスト数。通常、これ単体で�
 ### ZooKeeperClose {#zookeeperclose}
 
 ZooKeeper との接続が意図的に閉じられた回数。
-
-### ZooKeeperCoalescedRequests {#zookeepercoalescedrequests}
-
-パイプライン化されたリクエストを使用する接続において、先行するリクエストと同じ socket の flush で送信された ZooKeeper リクエストの数。
 
 ### ZooKeeperCreate {#zookeepercreate}
 

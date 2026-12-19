@@ -43,13 +43,11 @@ Valores possíveis:
 
 O número máximo de resultados de consulta que o usuário atual pode armazenar no [cache de consultas](/pt-BR/concepts/features/performance/caches/query-cache) em memória. 0 significa ilimitado.
 
-Se um novo resultado de consulta fizer com que o limite seja excedido, os resultados de consulta inativos do usuário são removidos primeiro do cache de consultas e, em seguida, os usados menos recentemente.
-
 Esse limite não se aplica ao cache de consultas em disco (configuração `query_cache_on_disk_cache_name`), cujas entradas são limitadas pelo tamanho do cache do sistema de arquivos subjacente.
 
 Valores possíveis:
 
-* Inteiro positivo maior ou igual a 0.
+* Número inteiro maior ou igual a 0.
 
 ## query_cache_max_size_in_bytes {#query_cache_max_size_in_bytes}
 
@@ -57,13 +55,11 @@ Valores possíveis:
 
 A quantidade máxima de memória (em bytes) que o usuário atual pode alocar no [cache de consultas](/pt-BR/concepts/features/performance/caches/query-cache) em memória. 0 significa sem limite.
 
-Se um novo resultado de consulta ultrapassar o limite, os resultados de consulta inativos do usuário e, em seguida, os usados menos recentemente serão removidos do cache de consultas. Um resultado de consulta maior que o limite não é armazenado em cache.
-
 Esse limite não se aplica ao cache de consultas em disco (configuração `query_cache_on_disk_cache_name`), cujas entradas são limitadas pelo tamanho do cache do sistema de arquivos subjacente.
 
 Valores possíveis:
 
-* Inteiro positivo &gt;= 0.
+* Número inteiro positivo &gt;= 0.
 
 ## query_cache_min_query_duration {#query_cache_min_query_duration}
 

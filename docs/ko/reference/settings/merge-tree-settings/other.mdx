@@ -432,8 +432,6 @@ shared data 직렬화 버전을 변경할 수 있는 버전은 `v3`뿐입니다.
 
 JSON 데이터 타입(data type) 내부에 있는 타입이 지정된 공유 데이터의 직렬화 버전(serialization version)입니다. 타입이 지정된 공유 데이터는 데이터 파트(part)에서 `SHARED`로 선언된 타입이 지정된 경로들을 경로별로 별도의 파일 집합에 나누어 저장하지 않고, 일정한 개수의 파일에 함께 저장하는 구조입니다.
 
-와이드 파트(wide parts)와, `SHARED` 경로를 별도로 저장하지 않는 컴팩트 파트(compact parts)에 적용됩니다(`max_shared_typed_paths_to_store_separately_in_compact_parts` 참조).
-
 가능한 값:
 
 * `v1` - 각 그래뉼(granule)마다 모든 `SHARED` 경로의 데이터를 경로 순서대로 저장하고, 각 경로 데이터의 시작 위치를 마크 스트림에 기록합니다. 따라서 일부 경로만 읽을 때는 해당 경로만 디코딩합니다.
@@ -616,7 +614,7 @@ below the threshold)`에 비례합니다.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "마지막 TTL 머지 시간을 파트에 저장하여 재시작 후에도 `merge_with_ttl_timeout`이 유지되도록 하는 새로운 설정입니다."}]}]} />
 
-삭제 TTL, `GROUP BY` TTL, 재압축 TTL을 사용한 마지막 머지 시간을 파트의
+삭제 TTL을 사용한 마지막 머지 시간과 재압축 TTL을 사용한 마지막 머지 시간을 파트의
 `ttl.txt` 파일에 저장하고, 이 시간을 기준으로 `merge_with_ttl_timeout` 및 `merge_with_recompression_ttl_timeout`을
 계산합니다. 이 설정을 사용하지 않으면 시간은 메모리에만 보관됩니다. 따라서 서버를 재시작하면 만료된
 행(rows)이 있는 모든 파티션에서 TTL 머지가 한꺼번에 수행되며, `ReplicatedMergeTree` 테이블의 각 레플리카는 자신이 직접 할당한 TTL 머지를 기준으로 타임아웃을
@@ -837,12 +835,11 @@ ClickHouse는 정책에 포함되지 않은 정의되지 않은 디스크의 데
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.4"},{"label": "1"},{"label": "false로 설정하면 공통 접두사를 가진 점 표기 이름의 Array 컬럼은 레거시 Nested 시맨틱에 따라 offset 파일을 공유하지 않고 서로 독립적인 컬럼으로 처리됩니다"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.4"},{"label": "1"},{"label": "false로 설정하면 공통 접두사를 가진 점 표기 이름의 Array 컬럼은 legacy Nested 시맨틱에 따라 offset 파일을 공유하지 않고 서로 독립적인 컬럼으로 처리됩니다"}]}]} />
 
 활성화된 경우(기본값), 공통 접두사를 가진 점 표기 이름의 Array 컬럼(예: n.a 및 n.b)은
 Nested 구조의 일부로 처리됩니다. 즉, 디스크에서 하나의 offsets 파일(예: n.size0)을 공유하며,
-INSERT 중에는 배열 크기가 서로 같은지 검증합니다. n.size0은 공유되는 배열 크기를 가리키는 이름이므로,
-이 경우 어떤 Array 컬럼에도 n.size0이라는 이름을 사용할 수 없습니다.
+INSERT 중에는 배열 크기가 서로 같은지 검증합니다.
 비활성화된 경우 각 Array 컬럼은 자체적인 독립 offset 파일을 가지며, 점 표기 이름은 더 이상 특별한
 시맨틱을 갖지 않습니다. 또한 동일한 접두사를 공유하는 점 표기 Array 컬럼과 스칼라 컬럼이 함께 존재할 수 있습니다
 (예: n UInt32와 n.a Array(String)). 이 설정은 테이블 생성 후에는 변경할 수 없습니다.
@@ -932,25 +929,6 @@ tmp&#95;-directories를 유지하는 기간(초)입니다. 이 값을 낮추지 
 가능한 값:
 
 * 임의의 양의 정수.
-
-## ttl_group_by_only_fully_expired_parts {#ttl_group_by_only_fully_expired_parts}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "테이블 `TTL`의 `GROUP BY` 규칙을 데이터 파트(part)의 모든 행이 해당 규칙에 대해 만료되었을 때 한 번만 적용하는 새로운 설정입니다."}]}]} />
-
-테이블 `TTL`의 `GROUP BY` 규칙을 적용하기 위한 백그라운드 병합(background merge)을 언제 시작할지 제어합니다.
-
-비활성화된 경우(기본값), 파트는 일부 행이 규칙에 대해 만료되는 즉시 머지되며,
-만료된 행과 만료되지 않은 행이 함께 존재하는 동안에는 `merge_with_ttl_timeout`마다 다시 머지됩니다. 이러한 머지는 매번 파트 전체를 재작성합니다.
-`ttl_only_drop_parts`를 사용하면 파트는 행이 `TTL`의 모든 규칙에 대해 만료되었을 때에만 머지됩니다.
-
-활성화된 경우, 파트는 모든 행이 규칙에 대해 만료되었을 때에만 머지되므로 규칙당 한 번만 재작성됩니다. 각 규칙은 개별적으로 판단됩니다.
-즉, `TTL`의 다른 규칙이 아직 해당 파트에 적용될 시점이 아니더라도 파트는 머지됩니다.
-`TTL`이 0인 행은 만료되지 않으므로 해당 행은 기다리지 않습니다. 즉, 나머지 모든 행이 규칙에 대해 만료되면 파트가 머지됩니다.
-이러한 머지는 `ttl_only_drop_parts`를 사용하는 경우에도 시작됩니다. 이 머지는 어차피 파트를 재작성하므로, 파트 내에서 만료된 행도 함께 제거합니다.
-
-이 설정은 머지를 시작하는 시점만 결정합니다. 다른 이유로 시작된 머지에서도 만료된 행에는 `GROUP BY` 규칙이 적용됩니다.
 
 ## ttl_only_drop_parts {#ttl_only_drop_parts}
 

@@ -75,7 +75,31 @@ Para mais detalhes sobre a configuração de TLS e as opções de conexão, cons
 
 O AWS PrivateLink permite conectividade privada entre sua instância do ClickHouse Managed Postgres e sua AWS Virtual Private Cloud (VPC), sem expor o tráfego à internet pública. Isso oferece uma camada adicional de isolamento e segurança de rede.
 
-Você pode configurar o AWS PrivateLink para sua instância por conta própria, na aba **configurações** do console do ClickHouse Cloud ou por meio da API. Consulte [AWS PrivateLink para o ClickHouse Managed Postgres](/pt-BR/products/managed-postgres/aws-privatelink) para obter instruções passo a passo.
+<Info>
+  **Configuração manual necessária**
+
+  O suporte a AWS PrivateLink está disponível, mas requer configuração manual pelo suporte do ClickHouse. Esse recurso é ideal para clientes Enterprise com requisitos rigorosos de isolamento de rede.
+</Info>
+
+### Solicitando a configuração do AWS PrivateLink {#requesting-private-link}
+
+Para habilitar o AWS PrivateLink para sua instância de ClickHouse Managed Postgres:
+
+1. **Entre em contato com o suporte do ClickHouse** criando um ticket de suporte
+
+2. **Forneça as seguintes informações**:
+   * Seu Organization ID do ClickHouse
+   * ID/hostname do serviço Postgres
+   * IDs/ARNs da conta AWS à qual você deseja conectar o Private Link
+     * (Opcional) Quaisquer regiões, além da região da instância do Postgres, das quais você deseja se conectar
+
+3. **O suporte do ClickHouse irá**:
+   * Provisionar o endpoint do Private Link no lado do ClickHouse Managed Postgres
+   * Fornecer os detalhes de conexão do endpoint, que você poderá usar para criar uma interface de endpoint.
+
+4. **Configure seu AWS PrivateLink**:
+   * Crie o AWS PrivateLink acessando a interface de endpoint nas configurações da AWS e usando a configuração fornecida pelo suporte do ClickHouse.
+   * Quando seu AWS PrivateLink estiver no estado &quot;Available&quot;, você poderá se conectar a ele usando o nome DNS privado fornecido na UI da AWS.
 
 ## GCP Private Service Connect {#gcp-private-service-connect}
 

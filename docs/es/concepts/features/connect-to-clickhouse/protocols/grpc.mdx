@@ -54,13 +54,6 @@ Para usar la interfaz gRPC, configure `grpc_port` en la [configuración del serv
     </grpc>
 ```
 
-## Límites {#grpc-limits}
-
-Desde la versión 26.12, las llamadas gRPC se atienden igual que las conexiones de los demás protocolos:
-
-* Se ejecutan en los thread que atienden las conexiones de clientes, con un máximo de [`max_connections`](/es/reference/settings/server-settings/settings/max#max_connections) simultáneos. Cuando todos están ocupados, las nuevas llamadas quedan en espera, y si ya hay [`listen_backlog`](/es/reference/settings/server-settings/settings/listen#listen_backlog) llamadas esperando, la nueva llamada se cancela.
-* Una llamada de streaming cuyo primer `QueryInfo` no llegue en el plazo de [`handshake_timeout_milliseconds`](/es/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds) se cancela. Una llamada que falla antes de la autenticación, por ejemplo por una contraseña incorrecta, se cancela del mismo modo si su cliente no recibe el error dentro de ese plazo.
-
 ## Autenticación {#grpc-authentication}
 
 Una consulta se autentica con los campos `user_name` y `password` de `QueryInfo` (el campo `quota` establece la clave de cuota). El campo `user_name` es opcional: si está vacío, la consulta se autentica como el usuario indicado por el [ajuste del servidor](/es/reference/settings/server-settings/settings) `default_session_user` (`default`, salvo que se configure otro) con la contraseña proporcionada, que puede estar vacía, exactamente igual que una solicitud HTTP sin el parámetro `user`. El nombre de usuario vacío es solo un alias de ese usuario: su contraseña, `networks` y las demás comprobaciones de acceso se aplican como de costumbre, por lo que es la configuración de ese usuario la que determina si se acepta una consulta sin credenciales. Si `default_session_user` se establece en una cadena vacía, las consultas sin `user_name` se rechazan y, cuando la sección `session_log` está habilitada en la configuración del servidor, el rechazo se registra en [`system.session_log`](/es/reference/system-tables/session_log) como un evento `LoginFailure` con un `user` vacío.

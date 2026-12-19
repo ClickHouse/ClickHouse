@@ -1057,7 +1057,7 @@ spec:
 
 Quando ativado, o operador sincroniza as tabelas Replicated e de integração para novas réplicas.
 
-Cada pod do Kubernetes de réplica tem a gate de readiness `clickhouse.com/ReplicaInitialized`; portanto, uma nova réplica é publicada pelo Service headless público somente depois que o operador conclui sua inicialização: o banco de dados `default` é convertido para o engine Replicated, uma réplica que retorna com seu volume anterior é registrada novamente no Keeper e o schema é sincronizado. Até então, o operador e as outras réplicas a acessam por meio de seu Service interno. Com `enableDatabaseSync: false`, o operador marca as réplicas como inicializadas imediatamente; portanto, a readiness depende apenas das sondas do contêiner.
+Cada pod do Kubernetes de réplica tem a gate de readiness `clickhouse.com/ReplicaInitialized`; portanto, uma nova réplica é publicada pelo Service headless público somente depois que o operador conclui sua inicialização: o banco de dados `default` é convertido para o engine Replicated e o schema é sincronizado. Até então, o operador e as outras réplicas a acessam por meio de seu Service interno. Com `enableDatabaseSync: false`, o operador marca as réplicas como inicializadas imediatamente; portanto, a readiness depende apenas das sondas do contêiner.
 
 O operador nunca exclui um banco de dados `default` não Replicated que contém dados. Essa réplica ainda começa a atender ao tráfego de clientes após a preparação do schema, mas o cluster informa `SchemaInSync=False` com o motivo `DefaultDatabaseNotReplicated` até que você resolva esse banco de dados por conta própria.
 
@@ -1315,19 +1315,6 @@ O operador reconcilia os clusters simultaneamente; o número de reconciliações
 Fora do loop de reconciliação, o operador observa periodicamente o estado visível externamente de cada cluster: o quórum do Keeper, por meio do comando `mntr`, e, no ClickHouse, a acessibilidade das réplicas, as revisões de recarga de configuração aplicadas e `system.warnings`. Quando o estado observado muda, o cluster afetado é reconciliado imediatamente. Assim, as transições de saúde e as recargas de configuração concluídas se refletem nas condições de status dentro do intervalo de observação, sem precisar aguardar um evento do Kubernetes ou a próxima ressincronização.
 
 O intervalo é controlado pela variável de ambiente `OBSERVE_INTERVAL` do operador (padrão: `15s`). Defini-la como `0` desativa a observação: nesse caso, as transições do estado observado passam a aparecer apenas na cadência de `RESYNC_PERIOD`.
-
-## Cache de objetos {#object-cache}
-
-O operador armazena em cache apenas os objetos integrados do Kubernetes rotulados com `clickhouse.com/cluster`, rótulo que ele define em todos os recursos que cria, e lê Secrets, PersistentVolumeClaims e Jobs diretamente do servidor de API. Assim, seu uso de memória não aumenta por causa de objetos não relacionados nos namespaces monitorados.
-
-Versões do operador até a v0.0.8 não definem esse rótulo em todos os recursos. Ao atualizar a partir dessas versões, defina a variável de ambiente `ENABLE_FILTERED_CACHE` como `false` para armazenar todos os objetos em cache e retome os clusters pausados. As réplicas do Keeper são reiniciadas uma de cada vez para receber o rótulo. Remova a variável assim que a nova versão tiver reconciliado todos os clusters e cada um deles indicar `ConfigurationInSync=True` e `ClusterSizeAligned=True`.
-
-```yaml
-# in the operator Deployment spec
-env:
-- name: ENABLE_FILTERED_CACHE
-  value: "false"
-```
 
 ## Pausando a reconciliação {#pausing-reconciliation}
 

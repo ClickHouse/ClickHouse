@@ -670,14 +670,6 @@ UUID 在 MsgPack 格式中的输出方式。
 
 以扁平化格式写入 [JSON](/zh/reference/data-types/newjson) 和 [Dynamic](/zh/reference/data-types/dynamic) 列中的数据 (所有类型/路径均作为独立的子列) 。
 
-## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "对于没有行的结果，在 `Native` 输出格式中写入一个包含列名和类型的块"}]}]} />
-
-当结果没有任何行时，在 `Native` 输出格式中写入一个仅包含列名和类型、不含任何行的块，使读取器仍能获知结果的结构，这与原生协议的行为一致。若禁用此设置，此类结果的输出将为空。
-
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -943,7 +935,7 @@ Parquet 输出格式的压缩方法。支持的编解码器：snappy、lz4、bro
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "auto"},{"label": "此设置已调整，现也支持 auto 值；如果输出不是 tty，则禁用 ANSI 转义序列"}]}]} />
 
-在 Pretty 格式以及 `Chart` 格式的 `unicode` 输出中使用 ANSI 转义序列。0 - 禁用，1 - 启用，&#39;auto&#39; - 在输出为终端时启用。`Chart` 格式的热力图需要支持 24 位色彩的终端。
+在 Pretty 格式 中使用 ANSI 转义序列。0 - 禁用，1 - 启用，&#39;auto&#39; - 在输出为终端时启用。
 
 ## output_format_pretty_display_control_characters {#output_format_pretty_display_control_characters}
 
@@ -951,18 +943,9 @@ Parquet 输出格式的压缩方法。支持的编解码器：snappy、lz4、bro
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "新增设置，用于在 `Vertical` 和 `Pretty*` 输出格式中将不可打印的控制字符显示为 Unicode \"Control Pictures\"。"}]}]} />
 
-启用后，`Vertical` 和 `Pretty*` 输出格式会将值和列名中的控制字符显示为可见符号。否则，终端会吞掉或解释这些原始字节。
+启用后，`Vertical` 和 `Pretty*` 输出格式中的值和列名所含的不可打印控制字符 (NUL、SOH、CR、DEL 等) 将显示为 Unicode “Control Pictures” (例如 ␀、␁、␍、␡) ，而不是作为原始字节直接输出 (这类字节通常会被终端吞掉) 。
 
-* C0 控制字符 (例如 NUL、SOH、CR 和 `ESC`) 以及 DEL 会显示为 Unicode “Control Pictures”，例如 ␀、␁、␍、␛ 和 ␡。
-* C1 控制字符 (U+0080 至 U+009F) 以及无效 UTF-8 字节会显示为 U+FFFD (�)。
-
-以下三种情况例外：
-
-* `TAB` 按原样输出，跳到下一个制表位。
-* 值中的换行符按原样输出，使多行值便于阅读和复制粘贴。列名中的换行符会被替换，因为列名始终在单行中渲染。
-* 完整的 SGR 序列 (`ESC [`，后跟数字、`;` 或 `:`，最后是 `m`) 按原样输出。这类序列仅设置文本的颜色和样式，可视化正是依赖这一点。其他任何 `ESC` 都会被替换，其后的字节则作为文本输出。因此，数据无法移动光标、清屏或将终端切换到其他模式。
-
-从 26.12 版本起，`ESC` (SGR 序列中的除外) 、C1 控制字符以及无效 UTF-8 字节也会被替换，而此前它们会按原样输出。
+`TAB`、换行符和 `ESC` 例外：它们始终按原样输出，因为终端会对其进行解释，而不会将其吞掉。制表符会跳到下一个制表位；多行值仍会分行显示，便于阅读和复制粘贴；数据中的 ANSI 转义序列也仍会被解释，这是可视化所必需的。列名则是例外中的例外：列名始终在单行中渲染，因此列名中的换行符会像其他控制字符一样被替换。
 
 ## output_format_pretty_display_footer_column_names {#output_format_pretty_display_footer_column_names}
 
@@ -1053,7 +1036,7 @@ SELECT *, toTypeName(*) FROM (SELECT * FROM system.numbers LIMIT 1000);
 
 <SettingsInfoBlock type="String" default_value="UTF-8" />
 
-用于打印网格边框的字符集。可用字符集：ASCII、UTF-8 (默认) 。该设置同时决定 [`Chart`](/zh/reference/formats/Chart) 格式 `unicode` 输出所用的字符集：设为 `ASCII` 时，图表仅使用 ASCII 字符绘制。
+用于打印网格边框的字符集。可用字符集：ASCII、UTF-8 (默认) 。
 
 在交互模式下，`clickhouse-client` 会在终端不支持 UTF-8 时自动切换为 `ASCII` (依据 `LC_ALL`、`LC_CTYPE` 和 `LANG` 环境变量判断) ，除非已显式指定此设置。
 
@@ -1320,14 +1303,6 @@ SQLite 输出中使用的表名
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "新增设置，用于为单个列选择 `Vortex` 压缩器的预设。"}]}]} />
 
 按列覆盖顶层输出列的 `Vortex` 压缩预设。键为与输出列名完全一致的名称 (包括别名) ，值为 `default` 或 `compact`。未在该 Map 中列出的列将使用 [output&#95;format&#95;vortex&#95;compression](/zh/reference/settings/formats/output-format#output_format_vortex_compression) 的设置。
-
-## output_format_vortex_parallel_encoding {#output_format_vortex_parallel_encoding}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置，支持使用多个线程压缩 `Vortex` 文件。此前所有内容均由写入文件的线程压缩。"}]}]} />
-
-使用最多 [max&#95;threads](/zh/reference/settings/session-settings/max-threads#max_threads) 个线程 (包括写入文件的线程) 压缩 `Vortex` 文件的数据。生成的文件与禁用该设置时逐字节相同；禁用该设置时，所有内容均在写入文件的线程上压缩。
 
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 

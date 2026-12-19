@@ -19,7 +19,6 @@ Aplicar ese cambio en una tabla de producción exige contar con un plan, validar
 Schema Advisor le ayuda con esa tarea. Las recomendaciones proceden de sus registros de consultas en [Monitorización](/es/products/cloud/features/monitoring/recommendations#schema-recommendations) y se basan en pruebas deterministas, no en IA generativa.
 Si desea aplicar esas recomendaciones, Schema Advisor le propone el plan para hacerlo.
 Un flujo de trabajo duradero ejecuta el SQL y usted aprueba cada paso antes de que el flujo de trabajo continúe.
-La misma secuencia está disponible a través de la Cloud API. Consulte [Usar Schema Advisor a través de la API](/es/products/cloud/features/ai-ml/schema-advisor-api).
 
 <Warning>
   Schema Advisor es una funcionalidad en versión preliminar. Puede sufrir cambios y no está cubierta por el SLA estándar de ClickHouse Cloud.
@@ -89,7 +88,7 @@ Schema Advisor elabora un plan y muestra el SQL de cada paso. Una vez que lo apr
 Puede elegir dónde se ejecuta el análisis:
 
 * **En el servicio actual.** El análisis utiliza el servicio en el que ya se encuentra.
-* **En un servicio aislado.** Schema Advisor crea un servicio efímero independiente restaurado a partir de su copia de seguridad más reciente. Para usar esta opción, debe tener configuradas las copias de seguridad, así como permiso para crear servicios en la organización y para administrar las copias de seguridad del servicio.
+* **En un servicio aislado.** Schema Advisor crea un servicio efímero independiente restaurado a partir de su copia de seguridad más reciente. Para usar esta opción, debe tener configuradas las copias de seguridad.
   Las consultas de pruebas comparativas de rendimiento se ejecutan sobre esa copia de los datos. Esto es distinto de un [almacén](/es/products/cloud/features/infrastructure/warehouses), en el que los servicios comparten el mismo almacenamiento.
 
 ## Desplegar un cambio {#deploy-a-change}
@@ -112,6 +111,7 @@ Al hacer clic en él, Schema Advisor elimina las tablas de copia de seguridad ex
 ## Modelos y tratamiento de datos {#models-and-data-handling}
 
 De forma predeterminada, las llamadas al modelo desde Schema Advisor pasan por ClickHouse Inference Gateway en Amazon Bedrock.
+
 No entrenamos modelos con sus datos. La única información que se envía al modelo son los metadata de su esquema de tabla y la recomendación.
 
 ## Limitaciones {#limitations}
@@ -124,7 +124,6 @@ En esta vista previa privada, no es posible desplegar un cambio que requiera rec
 
 ## Páginas relacionadas {#related-pages}
 
-* [Usar Schema Advisor a través de la API](/es/products/cloud/features/ai-ml/schema-advisor-api)
 * [Monitorización en la consola de ClickHouse Cloud](/es/products/cloud/features/monitoring/cloud-console)
 * [Query insights](/es/products/cloud/features/sql-console-features/query-insights)
 * [Almacenes](/es/products/cloud/features/infrastructure/warehouses)

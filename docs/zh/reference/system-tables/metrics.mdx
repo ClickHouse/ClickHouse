@@ -674,14 +674,6 @@ S3ObjectStorage 的 &#39;plain&#95;rewritable&#39; 内存映射中的文件条�
 
 当前已使用的 分布式缓存 连接数
 
-### DistrCacheUsedConnectionsForBackgroundOperations {#distrcacheusedconnectionsforbackgroundoperations}
-
-当前被合并、变更及其他非查询任务占用的 分布式缓存 连接数
-
-### DistrCacheUsedConnectionsForQueries {#distrcacheusedconnectionsforqueries}
-
-当前被查询占用的 分布式缓存 连接数
-
 ### DistrCacheWriteBuffers {#distrcachewritebuffers}
 
 分布式缓存写入缓冲区数量
@@ -721,34 +713,6 @@ S3ObjectStorage 的 &#39;plain&#95;rewritable&#39; 内存映射中的文件条�
 ### DistributedInsertThreadsScheduled {#distributedinsertthreadsscheduled}
 
 用于向 Distributed 执行 INSERT 的排队或正在运行的作业数量。
-
-### DistributedPlanTaskDispatchThreads {#distributedplantaskdispatchthreads}
-
-用于将分布式查询的 `start_tasks` 批次发送到无状态工作节点的线程数。
-
-### DistributedPlanTaskDispatchThreadsActive {#distributedplantaskdispatchthreadsactive}
-
-正在向无状态工作线程发送分布式查询 `start_tasks` 批次的线程数。
-
-### DistributedPlanTaskDispatchThreadsScheduled {#distributedplantaskdispatchthreadsscheduled}
-
-正在向无状态工作节点发送分布式查询 `start_tasks` 批次的已排队或活跃作业数量。
-
-### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
-
-分布式查询中等待后台线程移除的临时 File 数量
-
-### DistributedQueryTemporaryFilesRemoverThreads {#distributedquerytemporaryfilesremoverthreads}
-
-用于删除分布式查询临时 File 的线程数。
-
-### DistributedQueryTemporaryFilesRemoverThreadsActive {#distributedquerytemporaryfilesremoverthreadsactive}
-
-用于删除分布式查询临时 File 且正在运行任务的线程数。
-
-### DistributedQueryTemporaryFilesRemoverThreadsScheduled {#distributedquerytemporaryfilesremoverthreadsscheduled}
-
-用于删除分布式查询临时 File 的排队中或活跃作业数量。
 
 ### DistributedSend {#distributedsend}
 
@@ -1242,18 +1206,6 @@ Keeper server 读取线程池中的线程数量。
 
 用于 Keeper server 读取操作的线程池中，处于排队或活跃状态的作业数量。该指标没有实际意义，因为此线程池中的实际读取任务是通过另一种机制调度的。
 
-### KeeperSnapshotLoadThreads {#keepersnapshotloadthreads}
-
-用于加载 Keeper 快照的线程池中的线程数。
-
-### KeeperSnapshotLoadThreadsActive {#keepersnapshotloadthreadsactive}
-
-用于加载 Keeper 快照的线程池中正在运行任务的线程数。
-
-### KeeperSnapshotLoadThreadsScheduled {#keepersnapshotloadthreadsscheduled}
-
-用于加载 Keeper 快照的线程池中排队中或活跃的作业数。
-
 ### KeeperTTLNodes {#keeperttlnodes}
 
 当前存储在 Keeper 中、已设置生存时间 (TTL) 的节点数。
@@ -1326,9 +1278,9 @@ DDLWorker 推送到 ZooKeeper 的最大 DDL 条目 ID。
 
 全局内存跟踪器未经测量结果校正时的值：它是一个普通计数器，发生内存分配时递增，发生内存释放时递减。后台内存工作线程每个 tick 对该值采集一次快照 (参见 `memory_worker_period_ms`) ，因此该值最多比计数器滞后一个 tick；工作线程未运行时，该值保持为 `0`。该值与实测用量之间的差额，反映了普通计数器与实测用量当前的偏差：除了内存统计误差，还包括进程使用但从未计入该计数器的内存，例如内存分配器保留的内存页。
 
-### 合并 {#merge}
+### Merge {#merge}
 
-`system.merges` 中列出的后台合并与变更的数量，包括正在执行的任务，以及正在等待后台线程池空闲槽位的任务
+正在执行的后台合并操作数量
 
 ### MergeJoinBlocksCacheBytes {#mergejoinblockscachebytes}
 
@@ -1385,18 +1337,6 @@ ALTER TABLE FETCH PARTITION 使用的线程数
 ### MergeTreeFetchPartitionThreadsScheduled {#mergetreefetchpartitionthreadsscheduled}
 
 ALTER TABLE FETCH PARTITION 中排队中或正在进行的数据分片拉取数量
-
-### MergeTreeIndexAnalysisThreads {#mergetreeindexanalysisthreads}
-
-无状态工作节点上用于对 MergeTree parts 执行索引分析的线程池中的线程数。
-
-### MergeTreeIndexAnalysisThreadsActive {#mergetreeindexanalysisthreadsactive}
-
-无状态工作节点上用于 MergeTree parts 索引分析的线程池中，正在执行任务的线程数。
-
-### MergeTreeIndexAnalysisThreadsScheduled {#mergetreeindexanalysisthreadsscheduled}
-
-无状态工作节点上用于对 MergeTree parts 执行索引分析的线程池中，排队中或活跃的作业数量。
 
 ### MergeTreeOutdatedPartsLoaderThreads {#mergetreeoutdatedpartsloaderthreads}
 
@@ -2368,15 +2308,15 @@ TCP 服务器的连接数 (使用原生接口的客户端) ，也包括服务器
 
 ### TCPServerThreads {#tcpserverthreads}
 
-线程池中的线程数，该线程池负责处理基于 TCP 的监听器的连接，包括原生、HTTP、MySQL、PostgreSQL、服务端间、Keeper 以及其他基于 `TCPServer` 构建的服务端，以及 gRPC 服务端的调用。
+线程池中的线程数，该线程池负责处理基于 TCP 的监听器的连接，包括原生、HTTP、MySQL、PostgreSQL、服务端间、Keeper 以及其他基于 `TCPServer` 构建的服务端。
 
 ### TCPServerThreadsActive {#tcpserverthreadsactive}
 
-基于 TCP 的监听器线程池中正在为连接或 gRPC 调用提供服务的线程数。
+基于 TCP 的监听器线程池中正在为连接提供服务的线程数。
 
 ### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
 
-基于 TCP 的监听器线程池中处于排队或活跃状态的作业数量。每个作业处理一个连接或一次 gRPC 调用；如果监听器在作业启动前就已停止，该作业会立即结束。
+基于 TCP 的监听器线程池中处于排队或活跃状态的作业数量。每个作业处理一个连接；如果监听器在作业启动前就已停止，该作业会立即结束。
 
 ### 外部聚合产生的临时 File 数量 {#temporaryfilesforaggregation}
 
@@ -2490,21 +2430,13 @@ TimeSeries 表的 tags 表中去重缓存的条目数量
 
 创建的临时 File 数量
 
-### TransactionLatestSnapshot {#transactionlatestsnapshot}
-
-从事务日志中加载的最新 CSN，即新事务 TID 中的 `start_csn`
-
 ### TransactionLogEntries {#transactionlogentries}
 
-此副本已加载的事务日志 (`/log`) 中的提交条目数
+事务日志 (`/log`) 中最近一次列出时的条目数
 
 ### TransactionsRunning {#transactionsrunning}
 
 在此副本上启动且正在运行的事务数
-
-### TransactionWatermark {#transactionwatermark}
-
-全局水位线，即新事务所读取的快照
 
 ### TransactionWatermarkLag {#transactionwatermarklag}
 

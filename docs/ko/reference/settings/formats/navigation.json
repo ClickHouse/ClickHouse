@@ -1,12 +1,9 @@
 {
-  "group": "형식 설정",
+  "group": "Format Settings",
   "root": "ko/reference/settings/formats",
   "directory": "none",
   "pages": [
     "ko/reference/settings/formats/bool",
-    "ko/reference/settings/formats/chart",
-    "ko/reference/settings/formats/chart-image",
-    "ko/reference/settings/formats/chart-text",
     "ko/reference/settings/formats/date-time",
     "ko/reference/settings/formats/format",
     "ko/reference/settings/formats/format-avro",

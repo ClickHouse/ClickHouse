@@ -36,12 +36,7 @@ x: 1
 y: ᴺᵁᴸᴸ
 ```
 
-De forma predeterminada, los caracteres de control presentes en los valores y en los nombres de columna se muestran como símbolos visibles, de modo que el terminal ni los descarta ni los interpreta:
-
-* Los controles C0 `0x00`-`0x1F` y `DEL` `0x7F` se muestran como sus correspondientes &quot;Control Pictures&quot; de Unicode (`U+2400`-`U+2421`).
-* Los controles C1 (`U+0080`-`U+009F`) y los bytes que no son UTF-8 válido se muestran como `U+FFFD` (`�`).
-
-Por ejemplo, un NUL se muestra como `␀`:
+De forma predeterminada, los caracteres de control no imprimibles (controles C0 `0x00`–`0x1F` y `DEL` `0x7F`) presentes en los valores y en los nombres de columna se muestran como sus correspondientes &quot;Control Pictures&quot; de Unicode (`U+2400`–`U+2421`), de modo que siguen siendo visibles en lugar de que el terminal los descarte sin dejar rastro. Por ejemplo, un NUL se muestra como `␀`:
 
 ```sql
 SELECT 'string with a NUL \0 character' AS test FORMAT Vertical
@@ -53,13 +48,7 @@ Row 1:
 test: string with a NUL ␀ character
 ```
 
-Hay tres excepciones:
-
-* `TAB` se imprime tal cual. Avanza hasta la siguiente posición de tabulación.
-* Un salto de línea en un valor se imprime tal cual e inicia una nueva línea. Un salto de línea en un nombre de columna se reemplaza, porque el nombre se representa en una sola línea.
-* Una secuencia SGR completa (`ESC [`, seguida de dígitos, `;` o `:`, y luego `m`) se imprime tal cual. Solo establece los colores y el estilo del texto, que es lo que permite que los datos incluyan una visualización. Cualquier otro `ESC` se muestra como `␛`, y los bytes que lo siguen se imprimen como texto.
-
-Desde la versión 26.12, `ESC` (excepto dentro de una secuencia SGR), los controles C1 y los bytes que no son UTF-8 válido también se reemplazan. Antes, se imprimían tal cual.
+`TAB`, el salto de línea y `ESC` son excepciones: siempre se imprimen tal cual, porque el terminal los interpreta en lugar de descartarlos (un tabulador avanza hasta la siguiente posición de tabulación, un salto de línea inicia una nueva línea y una secuencia de escape ANSI es lo que permite que los datos incluyan una visualización). El nombre de columna es la excepción a esa excepción: se representa en una sola línea, por lo que un salto de línea en un nombre se reemplaza como cualquier otro carácter de control.
 
 Para imprimir, en cambio, los caracteres de control de forma literal, desactive [`output_format_pretty_display_control_characters`](/es/reference/settings/formats#output_format_pretty_display_control_characters):
 

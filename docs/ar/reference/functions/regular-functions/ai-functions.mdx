@@ -24,35 +24,13 @@ doc_type: 'reference'
   يُرسل النص المُدخل إلى النموذج ويمكنه توجيه مخرجاته (حقن الموجّه). قد يحتوي النص الوارد من مصادر خارجية أو غير متحقق منها أو غير مُنقّاة على تعليمات تجعل النموذج يُرجع محتوى يتحكم فيه المهاجم، أو يتجاهل التنسيق المطلوب، أو يُصدر حمولات ضارة. تعامل مع مخرجات دالة الذكاء الاصطناعي بوصفها غير موثوقة: تحقّق منها أو نقّها قبل استخدامها في خطوات لاحقة، مثل إنشاء SQL أو أوامر الصدفة أو استعلامات إضافية أو قرارات التحكم في الوصول.
 </Warning>
 
-تشترك جميع دوال الذكاء الاصطناعي في بنية تحتية موحّدة توفّر ما يلي:
+تشترك جميع الدوال في بنية تحتية موحّدة توفّر ما يلي:
 
 * **فرض الحصص**: حدود لكل استعلام على الرموز ([`ai_function_max_input_tokens_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) واستدعاءات واجهة برمجة التطبيقات ([`ai_function_max_api_calls_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 * **إعادة المحاولة مع زيادة تدريجية في التأخير**: تتم إعادة محاولة الإخفاقات العابرة ([`ai_function_max_retries`](/ar/reference/settings/session-settings/ai-function#ai_function_max_retries)) باستخدام تأخير أُسّي متزايد ([`ai_function_retry_initial_delay_ms`](/ar/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)).
 * **الطلبات المتزامنة**: تُرسَل الطلبات من مجمّع خيوط مشترك على مستوى الخادم، عدة طلبات في آنٍ واحد (ويُتحكَّم في ذلك عبر الإعداد [`ai_function_max_concurrent_requests_per_thread`](/ar/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)).
 * **إزالة المسافات البيضاء**: تطلب الدوال `aiClassify` و`aiExtract` و`aiFilter` مخرجات مهيكلة، وتزيل المسافات البيضاء البادئة واللاحقة من رد النموذج، بحيث يتحوّل ردٌّ مثل `\n\nbug` إلى `bug`.
 * **ذاكرة التخزين المؤقت للنتائج**: إذا سبق للخادم أن أرسل الطلب نفسه، فإنه يعيد استخدام الاستجابة التي تلقّاها له بدلًا من إرساله مرة أخرى (راجع [ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي](#ai-call-result-cache)).
-
-## عمليات الخلفية {#background-operations}
-
-لا تُنفَّذ دوال الذكاء الاصطناعي إلا في الاستعلامات التي يشغّلها المستخدم. أما في عمليات الخلفية فإنها ترفع استثناءً: إذ تُعاد محاولة عمليات الدمج والتعديل، وتؤدي عملية تفريغ `Buffer` إلى تجاهل الصفوف المخزَّنة مؤقتًا. تُقيَّم أعمدة `DEFAULT` و`MATERIALIZED` أثناء عملية الإدراج، ولذا يمكن استخدام دوال الذكاء الاصطناعي فيها. تجنّب ما يلي:
-
-* استخدام دوال الذكاء الاصطناعي في عمليات التعديل (`ALTER TABLE ... UPDATE`، و`ALTER TABLE ... DELETE`) أو في مفاتيح الجدول وTTL وفهارس تخطي البيانات والإسقاطات الخاصة به، إذ تُرفض هذه الاستخدامات.
-* الإدراج عبر جدول `Buffer` في جدول يحتوي على دالة ذكاء اصطناعي في عمود `MATERIALIZED`، أو في عمود `DEFAULT` غير موجود في جدول `Buffer`، أو في عرض مُجسَّد، إذ تُفقد الصفوف المُدرَجة.
-* إضافة أجزاء بيانات تفتقر إلى عمود يحتوي على دالة ذكاء اصطناعي في تعبير `DEFAULT` أو `MATERIALIZED` الخاص به: `ALTER TABLE ... ADD COLUMN`، بما في ذلك عندما يستدعي التعبير دالة الذكاء الاصطناعي عبر عمود `ALIAS` أو `EPHEMERAL`، و`ATTACH PARTITION ... FROM`، و`REPLACE PARTITION`، و`MOVE PARTITION ... TO TABLE`، و`ATTACH PART`.
-
-لملء عمود في الصفوف الموجودة، استخدم عملية [`UPDATE`](/ar/reference/statements/update) الخفيفة، التي يُنفّذها الاستعلام نفسه ولا تكتب سوى العمود المُحدَّث:
-
-```sql
-UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
-```
-
-أما الجداول التي لا تستوفي [متطلبات التحديث خفيف الوزن](/ar/reference/statements/update#lightweight-update-requirements)، فاستخدم معها `INSERT ... SELECT`، على سبيل المثال بمعالجة تقسيم واحد في كل مرة:
-
-```sql
-CREATE TABLE t_tmp AS t;
-INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
-ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
-```
 
 ## الإعدادات {#configuration}
 
@@ -95,50 +73,36 @@ GRANT NAMED COLLECTION ON ai_text_credentials TO ai_user_role, ai_analyst_role;
 CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restricted_role;
 ```
 
+لا تُنفَّذ دوال الذكاء الاصطناعي إلا في الاستعلامات التي يشغّلها المستخدم. فهي مرفوضة في عمليات التعديل (`ALTER TABLE ... UPDATE`، و`ALTER TABLE ... DELETE`)، وفي مفاتيح الجدول وTTL وفهارس تخطي البيانات والإسقاطات الخاصة به، إذ تُنفَّذ جميعها في الخلفية. كما ترفع عمليات تفريغ `Buffer` استثناءً عند تقييمها لدالة ذكاء اصطناعي. تُقيَّم أعمدة `DEFAULT` و`MATERIALIZED` أثناء عملية الإدراج؛ أما عند إضافة عمود من هذا النوع باستخدام `ALTER TABLE`، فتحسبه أجزاء البيانات الموجودة في الخلفية، حيث لا تُنفَّذ دوال الذكاء الاصطناعي.
+
+لملء عمود في الصفوف الموجودة، استخدم عملية [`UPDATE`](/ar/reference/statements/update) الخفيفة، التي يُنفّذها الاستعلام نفسه ولا تكتب سوى العمود المُحدَّث:
+
+```sql
+UPDATE t SET y = aiEmbed(x, 'model') WHERE empty(y) SETTINGS enable_lightweight_update = 1;
+```
+
+أما الجداول التي لا تستوفي [متطلبات التحديث خفيف الوزن](/ar/reference/statements/update#lightweight-update-requirements)، فاستخدم معها `INSERT ... SELECT`، على سبيل المثال بمعالجة تقسيم واحد في كل مرة:
+
+```sql
+CREATE TABLE t_tmp AS t;
+INSERT INTO t_tmp SELECT x, aiEmbed(x, 'model') AS y FROM t WHERE _partition_id = '202610';
+ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
+```
+
 ### معلمات المجموعة المسماة {#named-collection-parameters}
 
-| المعلمة                   | النوع  | الافتراضي | الوصف                                                                                                                                                                                    |
-| ------------------------- | ------ | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                | String | —         | مزوّد النموذج. القيم المدعومة: `'openai'` و`'anthropic'`. انظر الملاحظة أدناه.                                                                                                           |
-| `endpoint`                | String | —         | عنوان URL لنقطة نهاية واجهة برمجة التطبيقات.                                                                                                                                             |
-| `model`                   | String | —         | اسم النموذج (مثل `'gpt-4o-mini'`). تستخدمه دوال النص؛ وتتطلب دوال التضمين (`aiEmbed` و`aiSimilarity`) إدخال `model` كوسيطة موضعية، وتُرجع خطأً إذا تم تحديد `model` في المجموعة المسماة. |
-| `api_key`                 | String | —         | مفتاح المصادقة الخاص بالمزوّد. اختياري: عند عدم تحديده، لا تُرسَل ترويسة المصادقة، مما يتيح الاستهداف لخوادم متوافقة مع OpenAI لا تتطلب مصادقة.                                             |
-| `max_tokens`              | UInt64 | `1024`    | الحد الأقصى لعدد رموز الإخراج لكل استدعاء لواجهة برمجة التطبيقات.                                                                                                                        |
-| `api_version`             | String | —         | سلسلة إصدار واجهة برمجة التطبيقات. تستخدمها Anthropic (`'2023-06-01'`).                                                                                                                  |
-| `headers.<label>.name`    | String | —         | اسم ترويسة HTTP المخصصة. استخدم وسمًا مختلفًا لكل ترويسة.                                                                                                                                |
-| `headers.<label>.value`   | String | —         | قيمة ترويسة HTTP المخصصة المقابلة.                                                                                                                                                       |
-| `allow_insecure_endpoint` | Bool   | `0`       | يتيح استخدام `endpoint` بنص صريح عبر `http://` على مضيف بعيد. انظر [أمان النقل](#transport-security).                                                                                    |
+| المعلمة       | النوع  | الافتراضي | الوصف                                                                                                                                                                                      |
+| ------------- | ------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `provider`    | String | —         | موفّر النموذج. القيم المدعومة: `'openai'` و`'anthropic'`. انظر الملاحظة أدناه.                                                                                                             |
+| `endpoint`    | String | —         | عنوان URL لنقطة نهاية واجهة برمجة التطبيقات.                                                                                                                                               |
+| `model`       | String | —         | اسم النموذج (مثل `'gpt-4o-mini'`). تستخدمه الدوال النصية؛ وتتطلب دوال التضمين (`aiEmbed` و`aiSimilarity`) إدخال `model` كوسيط موضعي، وتُرجع خطأً إذا تم تحديد `model` في المجموعة المسماة. |
+| `api_key`     | String | —         | مفتاح المصادقة الخاص بالموفّر. اختياري: عند عدم تحديده، لا يُرسَل رأس المصادقة، مما يتيح الاستهداف لخوادم متوافقة مع OpenAI لا تتطلب مصادقة.                                             |
+| `max_tokens`  | UInt64 | `1024`    | الحد الأقصى لعدد رموز الإخراج لكل استدعاء لواجهة برمجة التطبيقات.                                                                                                                        |
+| `api_version` | String | —         | سلسلة إصدار واجهة برمجة التطبيقات. تستخدمها Anthropic (`'2023-06-01'`).                                                                                                                    |
 
 <Note>
   يمكن استخدام أي واجهة برمجة تطبيقات متوافقة مع OpenAI (مثل vLLM وOllama وLiteLLM) عبر ضبط `provider = 'openai'` وتوجيه `endpoint` إلى خدمتك.
 </Note>
-
-### ترويسات HTTP المخصصة {#custom-http-headers}
-
-إذا كانت البوابة تتحقق من الهوية باستخدام ترويسة مخصصة (مثل `x-api-key`) بدلًا من مصادقة Bearer،
-فاحذف `api_key` وحدِّد الترويسة ضمن المجموعة المسمّاة. تُرسَل الترويسات المخصصة
-مع طلبات النصوص وطلبات التضمين على حدٍّ سواء:
-
-```sql
-CREATE NAMED COLLECTION ai_gateway AS
-    provider = 'openai',
-    endpoint = 'https://gateway.example/v1/chat/completions',
-    model = 'gateway-model',
-    `headers.api_key.name` = 'x-api-key',
-    `headers.api_key.value` = 'gateway-key',
-    `headers.tenant.name` = 'X-Tenant',
-    `headers.tenant.value` = 'analytics-team';
-
-SELECT aiGenerate('Summarize the order status.', map('credentials', 'ai_gateway'));
-
-ALTER NAMED COLLECTION ai_gateway SET `headers.api_key.value` = 'replacement-key';
-```
-
-يمكن تعيين الجزء الفرعي `headers` نفسه في مجموعة مسمّاة تمت تهيئتها على الخادم.
-أسماء الترويسات غير حساسة لحالة الأحرف. ولا يجوز أن تكرّر الترويسات المخصصة ترويسة
-مخصصة أخرى، أو ترويسة مصادقة أو ترويسة إصدار واجهة برمجة التطبيقات التي يولّدها المزوّد.
-وتخضع جميع الترويسات للتحقق من الصحة وفق سياسة `http_forbid_headers` الخاصة بالخادم، بما في ذلك
-فحص أسماء الترويسات غير الصالحة ووجود CR/LF في القيم.
 
 ### اختيار بيانات الاعتماد {#selecting-credentials}
 
@@ -222,14 +186,14 @@ SELECT aiGenerate(body, map('temperature', '0.2', 'system_prompt', 'You are ters
 
 ### أمان النقل (HTTP مقابل HTTPS) {#transport-security}
 
-يُحدَّد النقل حصريًا من خلال scheme لعنوان URL الخاص بـ `endpoint`. لا يوجد تشفير على مستوى التطبيق لحمولة الطلب؛ إذ تعتمد حماية البيانات أثناء النقل بالكامل على هذا الـ scheme:
+يُحدَّد النقل حصريًا من خلال scheme لعنوان URL الخاص بـ `endpoint`. لا يوجد تشفير على مستوى التطبيق لحمولة الطلب؛ إذ تعتمد حماية البيانات أثناء النقل بالكامل على هذا الـ scheme:
 
-* `https://` — يستخدم الاتصال TLS. يُشفَّر جسم الطلب (النص المُدخل، والتوجيهات) و`api_key` في ترويسات الطلب أثناء النقل، كما يجري التحقق من certificate الخاصة بالمزوّد. استخدم هذا مع أي مزوّد بعيد.
-* `http://` — الاتصال **غير مشفَّر**. يُرسَل جسم الطلب و`api_key` بصيغة مكشوفة. استخدم هذا فقط مع مزوّد موثوق على private network (مثل instance محلي من `vLLM` أو `Ollama`).
+* `https://` — يستخدم الاتصال TLS. يُشفَّر جسم الطلب (النص المُدخل، والتوجيهات) و`api_key` في رأس الطلب أثناء النقل، كما يجري التحقق من certificate الخاصة بالموفّر. استخدم هذا مع أي موفّر بعيد.
+* `http://` — الاتصال **غير مشفَّر**. يُرسَل جسم الطلب و`api_key` بصيغة مكشوفة. استخدم هذا فقط مع موفّر موثوق على private network (مثل instance محلي من `vLLM` أو `Ollama`).
 
-افتراضيًا، ترفض دوال الذكاء الاصطناعي `endpoint` يؤدي إلى إرسال البيانات بصيغة مكشوفة إلى مضيف بعيد: إذ تؤدي أي نقطة نهاية غير HTTPS لا يكون مضيفها loopback إلى ظهور استثناء. تُستثنى مضيفات loopback (`localhost`، `127.0.0.0/8`، `::1`)، لذا يعمل خادم نموذج محلي على `http://localhost` مباشرةً. للسماح بنقطة نهاية `http://` ذات نص صريح على مضيف بعيد، اضبط `allow_insecure_endpoint = 1` في المجموعة المسمّاة. هذا check مستقل عن [`remote_url_allow_hosts`](/ar/reference/settings/server-settings/settings/remote#remote_url_allow_hosts): فهذا الإعداد هو allowlist للمضيفين ولا يفحص scheme الخاص بعنوان URL، لذا فإن `endpoint` من نوع `http://` والموجَّه إلى مضيف مسموح به يمر منه أيضًا.
+افتراضيًا، ترفض دوال الذكاء الاصطناعي `endpoint` يؤدي إلى إرسال البيانات بصيغة مكشوفة إلى مضيف بعيد: إذ تؤدي أي نقطة نهاية غير HTTPS لا يكون مضيفها loopback إلى ظهور استثناء. تُستثنى مضيفات loopback (`localhost`، `127.0.0.0/8`، `::1`)، لذا يعمل خادم model محلي على `http://localhost` مباشرةً. للسماح بنقطة نهاية `http://` ذات نص مكشوف على مضيف بعيد، اضبط [`ai_function_allow_insecure_endpoint`](/ar/reference/settings/session-settings/ai-function#ai_function_allow_insecure_endpoint) على `1`. هذا check مستقل عن [`remote_url_allow_hosts`](/ar/reference/settings/server-settings/settings/remote#remote_url_allow_hosts): فهذا الإعداد هو allowlist للمضيفين ولا يفحص scheme الخاص بعنوان URL، لذا فإن `endpoint` من نوع `http://` والموجَّه إلى مضيف مسموح به يمر منه أيضًا.
 
-لاحظ أنه في كلتا الحالتين يتلقى المزوّد بيانات الإدخال بصيغة مكشوفة بعد إنهاء TLS؛ إذ لا يحمي TLS البيانات إلا على مسار الشبكة بين الخادم والمزوّد.
+لاحظ أنه في كلتا الحالتين يتلقى الموفّر بيانات الإدخال بصيغة مكشوفة بعد إنهاء TLS؛ إذ لا يحمي TLS البيانات إلا على مسار الشبكة بين الخادم والموفّر.
 
 ### ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي {#ai-call-result-cache}
 

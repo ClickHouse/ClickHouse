@@ -72,7 +72,7 @@ ALTER TABLE test FREEZE SETTINGS alter_partition_verbose_result = 1;
 Cloud でのデフォルト値: `0`.
 
 <Note>
-  `alter_sync` は `MergeTree` ファミリーのテーブルに対する `ALTER` クエリに適用されます。値 `2` および `3` でレプリカの完了を待機するのは、`ReplicatedMergeTree` テーブルおよび `SharedMergeTree` テーブルの場合のみです。`SharedMergeTree` では、`REPLACE PARTITION`、`ATTACH PARTITION ... FROM`、`MOVE PARTITION ... TO TABLE` は、値の設定にかかわらず他のレプリカを待機しません。詳細は [`ALTER` とミューテーションの可視性](/ja/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility)を参照してください。
+  `alter_sync` は `MergeTree` ファミリーのテーブルに対する `ALTER` クエリに適用されます。値 `2` および `3` でレプリカの完了を待機するのは、`ReplicatedMergeTree` テーブルおよび `SharedMergeTree` テーブルの場合のみです。
 </Note>
 
 ## alter_update_mode {#alter_update_mode}

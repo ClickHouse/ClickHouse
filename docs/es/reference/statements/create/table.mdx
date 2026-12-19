@@ -64,20 +64,20 @@ CREATE TABLE [IF NOT EXISTS] [db2.]table_clone CLONE AS [db.]table [ENGINE = eng
 Esto crea una tabla con el mismo esquema y los mismos datos que una tabla existente.  Una vez creada la nueva tabla, se le adjuntan todas las particiones de `db.table`. En otras palabras, los datos de `db.table` se clonan en `db2.table_clone` en el momento de su creación.
 
 <Note>
-  `CLONE AS` no se admite con `ON CLUSTER` ni cuando la base de datos de destino utiliza el motor de base de datos [Replicated](/es/reference/engines/database-engines/replicated).
+  `CLONE AS` no se admite cuando la base de datos de destino utiliza el motor de base de datos [Replicated](/es/reference/engines/database-engines/replicated).
 
   En su lugar, use:
 
   ```sql
-  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone [ON CLUSTER cluster] AS [db.]table [ENGINE = engine];
-  ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db.]table;
+  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone AS [db.]table [ENGINE = engine];
+  ALTER TABLE [db2.]table_clone ATTACH PARTITION ALL FROM [db.]table;
   ```
 </Note>
 
 Para ambas funcionalidades, puede especificar un motor diferente para la tabla.
 Si no se especifica el motor, se usará el mismo motor que para la tabla original (`db.table`).
 
-Para copiar el esquema se necesita el privilegio `SHOW COLUMNS` sobre `db.table`. Si la definición heredada contiene credenciales, que `SHOW CREATE TABLE` enmascara, la copia también requiere el privilegio `SELECT`, ya que la nueva tabla puede leer los datos con esas credenciales. A partir de la versión 26.12, dicha copia también se rechaza cuando al usuario se le aplica una política de filas sobre `db.table`. De lo contrario, la nueva tabla leería las filas que oculta la política. Si el ajuste del servidor [`inherit_table_secrets_requires_grant`](/es/reference/settings/server-settings/settings/access-control#access_control_improvements) está activado, dicha copia requiere el privilegio [`INHERIT TABLE SECRETS`](/es/reference/statements/grant#inherit-table-secrets) sobre `db.table`, en lugar del privilegio `SELECT` y de la ausencia de políticas de filas.
+Para copiar el esquema se necesita el privilegio `SHOW COLUMNS` sobre `db.table`. Si la definición heredada contiene credenciales, que `SHOW CREATE TABLE` enmascara, la copia también requiere el privilegio `SELECT`, ya que la nueva tabla puede leer los datos con esas credenciales.
 
 ### Crear una tabla con una función de tabla {#from-a-table-function}
 

@@ -101,9 +101,9 @@ ClickHouse BYOC の VPC ピアリングを作成または削除するには、�
 ClickHouse にプライベートにアクセスするために、ユーザーのピアリングされた VPC から安全に接続できるよう、プライベートロードバランサーとエンドポイントがプロビジョニングされます。プライベート エンドポイントは、パブリックエンドポイントの形式に `-private` 接尾辞を付けたものです。たとえば、次のとおりです。
 
 * **パブリックエンドポイント**: `h5ju65kv87.mhp0y4dmph.us-west-2.aws.clickhouse-byoc.com`
-* **プライベート エンドポイント**: `h5ju65kv87-private.mhp0y4dmph.us-west-2.aws.clickhouse-byoc.com`
+* **Private endpoint**: `h5ju65kv87-private.mhp0y4dmph.us-west-2.aws.clickhouse-byoc.com`
 
-必要に応じて、ピアリングが機能していることを確認した後、ClickHouse Cloud コンソールで BYOC インフラストラクチャの **パブリックロードバランサー** を無効化できます。詳しくは [ロードバランサー](/ja/products/bring-your-own-cloud/configuration/configurations#load-balancers) を参照してください。
+任意ですが、ピアリングが機能していることを確認した後、ClickHouse BYOC のパブリックロードバランサーの削除を依頼できます。
 
 <div id="setup-privatelink">
   ## PrivateLink を設定する {#setup-privatelink}

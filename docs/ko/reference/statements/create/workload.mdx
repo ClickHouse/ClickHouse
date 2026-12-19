@@ -26,7 +26,7 @@ CREATE [OR REPLACE] WORKLOAD [IF NOT EXISTS] name [ON CLUSTER cluster] [IN paren
 워크로드(workloads)와 리소스는 네임스페이스가 서로 분리되어 있으므로 워크로드와 리소스에 같은 이름을 사용할 수 있습니다. 쿼리는 [`workload`](/ko/reference/settings/session-settings/other#workload) 설정에 지정된 워크로드에서 실행됩니다. 자세한 내용은 [워크로드 마크업](/ko/concepts/features/configuration/server-config/workload-scheduling#workload-markup)을 참고하십시오.
 
 <Note>
-  메모리 예약 스케줄링은 베타 기능입니다. 여기에는 `MEMORY RESERVATION` 리소스와 워크로드 설정 `max_memory`, `max_memory_ratio`, `max_memory_before_spill`, `max_memory_to_spill_ratio`가 포함됩니다. 자세한 내용은 [메모리 예약](/ko/concepts/features/configuration/server-config/workload-scheduling#memory-reservations)을 참고하십시오.
+  메모리 예약 스케줄링은 Experimental 기능입니다. 여기에는 `MEMORY RESERVATION` 리소스와 워크로드 설정 `max_memory`, `max_memory_ratio`, `max_memory_before_spill`, `max_memory_to_spill_ratio`가 포함됩니다. 자세한 내용은 [메모리 예약](/ko/concepts/features/configuration/server-config/workload-scheduling#memory-reservations)을 참고하십시오.
 </Note>
 
 ## 저장소 {#storage}

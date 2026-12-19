@@ -64,20 +64,20 @@ CREATE TABLE [IF NOT EXISTS] [db2.]table_clone CLONE AS [db.]table [ENGINE = eng
 これにより、既存のテーブルと同じスキーマとデータを持つテーブルが作成されます。新しいテーブルの作成後、`db.table` のすべてのパーティションがそのテーブルにアタッチされます。つまり、`db.table` のデータは作成時に `db2.table_clone` に複製されます。
 
 <Note>
-  `ON CLUSTER` と併用する場合、または宛先データベースが [Replicated](/ja/reference/engines/database-engines/replicated) データベースエンジンを使用している場合、`CLONE AS` はサポートされていません。
+  宛先データベースが [Replicated](/ja/reference/engines/database-engines/replicated) データベースエンジンを使用している場合、`CLONE AS` はサポートされていません。
 
   代わりに次を使用してください:
 
   ```sql
-  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone [ON CLUSTER cluster] AS [db.]table [ENGINE = engine];
-  ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db.]table;
+  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone AS [db.]table [ENGINE = engine];
+  ALTER TABLE [db2.]table_clone ATTACH PARTITION ALL FROM [db.]table;
   ```
 </Note>
 
 どちらの機能でも、テーブルには別のエンジンを指定できます。
 エンジンを指定しない場合は、元のテーブル (`db.table`) と同じエンジンが使用されます。
 
-スキーマをコピーするには、`db.table` に対する `SHOW COLUMNS` 権限が必要です。継承する定義に認証情報 (`SHOW CREATE TABLE` ではマスクされます) が含まれている場合は、新しいテーブルがその認証情報を使ってデータを読み取れるようになるため、`SELECT` 権限も必要です。バージョン 26.12 以降では、`db.table` に対してそのユーザーに行ポリシーが適用されている場合も、このようなコピーは拒否されます。ポリシーによって非表示になっている行を、新しいテーブルが読み取れてしまうためです。[`inherit_table_secrets_requires_grant`](/ja/reference/settings/server-settings/settings/access-control#access_control_improvements) サーバー設定が有効な場合、このようなコピーには、`SELECT` 権限と行ポリシーが存在しないことに代えて、`db.table` に対する [`INHERIT TABLE SECRETS`](/ja/reference/statements/grant#inherit-table-secrets) 権限が必要になります。
+スキーマをコピーするには、`db.table` に対する `SHOW COLUMNS` 権限が必要です。継承する定義に認証情報 (`SHOW CREATE TABLE` ではマスクされます) が含まれている場合は、新しいテーブルがその認証情報を使ってデータを読み取れるようになるため、`SELECT` 権限も必要です。
 
 ### table function を使用してテーブルを作成する {#from-a-table-function}
 

@@ -41,12 +41,7 @@ SELECT * FROM t_null
 └───┴──────┘
 ```
 
-Les lignes ne sont pas échappées dans les formats `Pretty`. Par défaut, les caractères de contrôle présents dans les valeurs et dans les noms de colonnes sont en revanche affichés sous forme de symboles visibles, afin qu’ils ne déforment pas la table et ne prennent pas le contrôle du terminal :
-
-* Les contrôles C0 `0x00`-`0x1F` et `DEL` `0x7F` sont affichés sous la forme des « Control Pictures » Unicode correspondantes (`U+2400`-`U+2421`).
-* Les contrôles C1 (`U+0080`-`U+009F`) et les octets qui ne sont pas de l’UTF-8 valide sont affichés sous la forme `U+FFFD` (`�`).
-
-Par exemple, un caractère NUL est affiché sous la forme `␀` :
+Les lignes ne sont pas échappées dans les formats `Pretty`. Les caractères de contrôle non imprimables (contrôles C0 `0x00`-`0x1F` et `DEL` `0x7F`) présents dans les valeurs et dans les noms de colonnes sont en revanche affichés par défaut sous la forme des « Control Pictures » Unicode correspondantes (`U+2400`-`U+2421`), afin qu’ils restent visibles et ne déforment pas la table. Par exemple, un caractère NUL est affiché sous la forme `␀` :
 
 ```sql title="Query"
 SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
@@ -58,13 +53,7 @@ SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
 └───────────────────────────────┘
 ```
 
-Il existe trois exceptions :
-
-* `TAB` est affiché tel quel. Il fait avancer le curseur jusqu’au taquet de tabulation suivant.
-* Un saut de ligne provoque un retour à la ligne : à l’intérieur d’une cellule de table lorsque [`output_format_pretty_multiline_fields`](/fr/reference/settings/formats#output_format_pretty_multiline_fields) est activé, et tel quel dans le cas contraire. Un saut de ligne dans un nom de colonne est remplacé, car l’en-tête et le pied de table tiennent sur une seule ligne.
-* Une séquence SGR complète (`ESC [`, puis des chiffres, `;` ou `:`, puis `m`) est affichée telle quelle. Elle ne définit que les couleurs et le style du texte, et c’est ce qui permet aux données d’embarquer une visualisation. Tout autre `ESC` est affiché sous la forme `␛`, et les octets qui le suivent sont affichés comme du texte.
-
-Depuis la version 26.12, `ESC` (sauf dans une séquence SGR), les caractères de contrôle C1 et les octets qui ne constituent pas de l’UTF-8 valide sont également remplacés. Auparavant, ils étaient affichés tels quels.
+`TAB`, le saut de ligne et `ESC` font exception : ils sont toujours affichés tels quels, car un terminal les interprète au lieu de les ignorer — une tabulation fait avancer le curseur jusqu’au taquet de tabulation suivant, et c’est grâce à une séquence d’échappement ANSI que les données peuvent embarquer une visualisation. Un saut de ligne continue lui aussi de provoquer un retour à la ligne : à l’intérieur d’une cellule de table lorsque [`output_format_pretty_multiline_fields`](/fr/reference/settings/formats#output_format_pretty_multiline_fields) est activé, et tel quel dans le cas contraire. Les noms de colonnes constituent l’exception à cette exception : l’en-tête et le pied de table tiennent sur une seule ligne, si bien qu’un saut de ligne dans un nom est remplacé comme n’importe quel autre caractère de contrôle.
 
 Pour afficher à la place les caractères de contrôle tels quels, désactivez [`output_format_pretty_display_control_characters`](/fr/reference/settings/formats#output_format_pretty_display_control_characters) :
 

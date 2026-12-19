@@ -1012,9 +1012,8 @@ SELECT currentQueryID();
 
 도입 버전: v26.8.0
 
-쿼리를 호출한 HTTP 요청 URL(경로 및 쿼리 문자열)을 클라이언트가 보낸 그대로 반환합니다.
+쿼리를 호출한 HTTP 요청 URL(경로 및 쿼리 문자열)을 반환합니다.
 쿼리가 HTTP를 통해 호출되지 않은 경우에는 빈 문자열을 반환합니다.
-`password` 매개변수처럼 URL에 포함되어 전달된 자격 증명도 그대로 반환됩니다.
 
 SQL로 정의된 HTTP 핸들러(`CREATE HANDLER`)와 함께 사용하면 요청 경로에
 내장된 매개변수를 추출하는 데 유용합니다.
@@ -2659,11 +2658,11 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 
 도입 버전: v20.1.0
 
-서버 설정 파일에서 매크로의 값을 반환합니다.
+서버 구성 파일에서 매크로의 값을 반환합니다.
 매크로는 설정 파일의 [`<macros>`](/ko/reference/settings/server-settings/settings/other#macros) 섹션에 정의되며, 호스트명이 복잡하더라도 서버를 알기 쉬운 이름으로 구분하는 데 사용할 수 있습니다.
 이 함수가 분산 테이블에서 실행되면 각 세그먼트에 해당하는 값을 가진 일반 컬럼을 생성합니다.
 
-서버 설정 [`public_macros`](/ko/reference/settings/server-settings/settings/other#public_macros)에 나열된 매크로(기본값: `replica`, `shard`, `cluster`)는 모든 사용자가 읽을 수 있습니다. 그 외의 매크로를 읽으려면 `system.macros`에 대한 `SELECT` 권한이 필요하며, `system.macros`는 이 권한이 있는 사용자에게만 해당 매크로를 표시합니다.
+해당 테이블을 읽을 때와 마찬가지로 `system.macros`에 대한 `SELECT` 권한이 필요합니다.
 `system.macros`에 행 정책(row policy)이 없거나, 조건이 상수 `1`(`true`)인 행 정책만 있어야 합니다. 그렇지 않으면 `ACCESS_DENIED` 오류가 반환됩니다.
 
 <Note>
@@ -2738,7 +2737,7 @@ SELECT getMaxTableNameLengthForDatabase('default');
 
 MergeTree 설정의 현재 값을 반환합니다.
 
-모든 사용자가 `system.merge_tree_settings`를 읽을 수 있는 것과 마찬가지로, 모든 사용자가 이 함수를 호출할 수 있습니다.
+해당 테이블을 직접 읽을 때와 마찬가지로 `system.merge_tree_settings`에 대한 `SELECT` 권한이 필요합니다.
 `system.merge_tree_settings`에 행 정책(row policy)이 없거나, 조건이 상수 `1`(`true`)인 행 정책만 있어야 합니다. 그렇지 않으면 `ACCESS_DENIED` 오류가 반환됩니다.
 
 <Note>
@@ -2855,7 +2854,7 @@ SELECT getServerPort('tcp_port');
 
 서버 설정 이름이 주어지면 현재 설정된 값을 반환합니다.
 
-모든 사용자가 `system.server_settings`를 읽을 수 있는 것과 마찬가지로, 모든 사용자가 이 함수를 호출할 수 있습니다.
+해당 테이블을 직접 읽을 때와 마찬가지로 `system.server_settings`에 대한 `SELECT` 권한이 필요합니다.
 또한 `system.server_settings`에 행 정책(row policy)이 없거나, 조건이 상수 `1`(`true`)인 행 정책만 있어야 합니다. 그렇지 않으면 `ACCESS_DENIED` 오류가 반환됩니다.
 
 <Note>
@@ -4634,33 +4633,31 @@ obfuscateQuery(query[, tag])
 **기본 사용법**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
+SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
 ```
 
 ```response title=Response
-SELECT verification, demur FROM riding WHERE demur > 27
+SELECT fruit, number FROM table WHERE number > 12
 ```
 
 **공통 하위 표현식 제거 방지를 위한 tag 사용**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
+SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
 ```
 
 ```response title=Response
-SELECT woodland FROM privilege	SELECT phrase FROM offense
+SELECT a FROM b, SELECT c FROM d
 ```
 
 **행에 따라 결과가 달라집니다**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
+SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
 ```
 
 ```response title=Response
-SELECT carrier FROM repair
-SELECT indigence FROM fav
-SELECT act FROM online
+SELECT 1	SELECT 1
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
@@ -4695,38 +4692,38 @@ obfuscateQueryWithSeed(query, seed)
 **인수**
 
 * `query` — 난독화할 SQL 쿼리입니다. [`String`](/ko/reference/data-types/string)
-* `seed` — 난독화에 사용할 seed입니다. 동일한 seed를 사용하면 항상 같은 결과가 생성됩니다. [`Integer`](/ko/reference/data-types/int-uint) 또는 [`String`](/ko/reference/data-types/string)
+* `seed` — 난독화에 사용할 시드입니다. 동일한 시드를 사용하면 항상 같은 결과가 생성됩니다. [`Integer`](/ko/reference/data-types/int-uint) 또는 [`String`](/ko/reference/data-types/string)
 
 **반환 값**
 
-제공된 seed를 기준으로 동일하게 생성되는 난독화된 쿼리입니다. [`String`](/ko/reference/data-types/string)
+제공된 시드를 기준으로 동일하게 생성되는 난독화된 쿼리입니다. [`String`](/ko/reference/data-types/string)
 
 **예시**
 
-**정수 seed를 사용한 결정론적 난독화**
+**정수 시드를 사용한 결정적 난독화**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
+SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
 ```
 
 ```response title=Response
-SELECT basin, diction FROM squeegee WHERE diction > 25
+SELECT name FROM users
 ```
 
-**문자열 seed를 사용한 결정론적 난독화**
+**문자열 시드를 사용한 결정론적 난독화**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
 ```
 
 ```response title=Response
-SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
+SELECT id, value FROM data
 ```
 
-**같은 seed를 사용하면 같은 결과가 나옵니다**
+**같은 시드를 사용하면 같은 결과가 나옵니다**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
+SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
 ```
 
 ```response title=Response
@@ -5173,7 +5170,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToString {#planToString}
+## planToASCII {#planToASCII}
 
 도입 버전: v26.12.0
 
@@ -5186,7 +5183,7 @@ SELECT pg_table_is_visible(0)
 **구문**
 
 ```sql
-planToString(query_plan)
+planToASCII(query_plan)
 ```
 
 **인수**
@@ -5205,7 +5202,7 @@ planToString(query_plan)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToString(query_plan)
+SELECT planToASCII(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC
@@ -6845,64 +6842,6 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
-
-## windowEnd {#windowEnd}
-
-도입 버전: v26.12.0
-
-스트림에서 현재 행(current row)이 속한 윈도우의 끝을 반환합니다. 끝 지점은 윈도우에 포함되지 않습니다.
-
-스트림을 `STREAM ... WATERMARK ... TUMBLE` 또는 `STREAM ... WATERMARK ... HOP`으로 읽으면 스트림에 윈도우가 생성됩니다.
-윈도우가 있는 행은 윈도우 집계가 반환하는 행뿐입니다. 그 외의 행에 대해서는 이 함수가 예외를 발생시킵니다.
-
-<Note>
-  이 함수는 비결정적입니다. 동일한 인수에 대해 서로 다른 결과를 반환할 수 있습니다.
-</Note>
-
-**구문**
-
-```sql
-windowEnd()
-```
-
-**인수**
-
-* 없음.
-
-**반환 값**
-
-현재 행(current row)이 속한 윈도우의 종료 시점을 반환합니다. 반환 타입은 `WATERMARK FOR` 컬럼의 타입과 같습니다. [`Date`](/ko/reference/data-types/date), [`Date32`](/ko/reference/data-types/date32), [`DateTime`](/ko/reference/data-types/datetime) 또는 [`DateTime64`](/ko/reference/data-types/datetime64)
-
-**예시**
-
-## windowStart {#windowStart}
-
-도입 버전: v26.12.0
-
-스트림의 현재 행(current row)이 속한 윈도우의 시작 시점을 반환합니다. 시작 시점은 해당 윈도우에 포함됩니다.
-
-스트림을 `STREAM ... WATERMARK ... TUMBLE` 또는 `STREAM ... WATERMARK ... HOP`으로 읽으면 스트림에 윈도우가 생깁니다.
-윈도우가 있는 행은 윈도우 집계가 반환하는 행뿐입니다. 그 외의 행에 대해서는 이 함수가 예외를 발생시킵니다.
-
-<Note>
-  이 함수는 비결정적입니다. 동일한 인수에 대해서도 서로 다른 결과를 반환할 수 있습니다.
-</Note>
-
-**구문**
-
-```sql
-windowStart()
-```
-
-**인수**
-
-* 없음.
-
-**반환 값**
-
-현재 행(current row)이 속한 윈도우의 시작 시점을 `WATERMARK FOR` 컬럼의 타입으로 반환합니다. [`Date`](/ko/reference/data-types/date), [`Date32`](/ko/reference/data-types/date32), [`DateTime`](/ko/reference/data-types/datetime) 또는 [`DateTime64`](/ko/reference/data-types/datetime64)
-
-**예시**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

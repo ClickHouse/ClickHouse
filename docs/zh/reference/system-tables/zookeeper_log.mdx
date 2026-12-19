@@ -32,7 +32,7 @@ doc_type: 'reference'
 * `duration_microseconds` ([UInt64](/zh/reference/data-types/int-uint)) — ZooKeeper 执行该请求所耗费的时间。
 * `xid` ([Int64](/zh/reference/data-types/int-uint)) — 会话中请求的 ID。通常是按顺序递增的请求编号。对于请求行及与之配对的响应/完成行，该值相同。
 * `has_watch` ([UInt8](/zh/reference/data-types/int-uint)) — 请求中是否已设置 watch。
-* `op_num` ([Enum16(&#39;Close&#39; = -11, &#39;Error&#39; = -1, &#39;Watch&#39; = 0, &#39;Create&#39; = 1, &#39;Remove&#39; = 2, &#39;Exists&#39; = 3, &#39;Get&#39; = 4, &#39;Set&#39; = 5, &#39;GetACL&#39; = 6, &#39;SetACL&#39; = 7, &#39;SimpleList&#39; = 8, &#39;Sync&#39; = 9, &#39;Heartbeat&#39; = 11, &#39;List&#39; = 12, &#39;Check&#39; = 13, &#39;Multi&#39; = 14, &#39;Create2&#39; = 15, &#39;Reconfig&#39; = 16, &#39;CheckWatch&#39; = 17, &#39;RemoveWatch&#39; = 18, &#39;CreateContainer&#39; = 19, &#39;CreateTTL&#39; = 21, &#39;MultiRead&#39; = 22, &#39;Auth&#39; = 100, &#39;SetWatch&#39; = 101, &#39;SetWatch2&#39; = 105, &#39;AddWatch&#39; = 106, &#39;FilteredList&#39; = 500, &#39;CheckNotExists&#39; = 501, &#39;CreateIfNotExists&#39; = 502, &#39;RemoveRecursive&#39; = 503, &#39;CheckStat&#39; = 504, &#39;TryRemove&#39; = 505, &#39;FilteredListWithStatsAndData&#39; = 506, &#39;ListRecursive&#39; = 507, &#39;ListWithOptions&#39; = 508, &#39;EnablePipelinedRequests&#39; = 509, &#39;SessionID&#39; = 997)](/zh/reference/data-types/enum)) — 表示请求或响应的类型。
+* `op_num` ([Enum16(&#39;Close&#39; = -11, &#39;Error&#39; = -1, &#39;Watch&#39; = 0, &#39;Create&#39; = 1, &#39;Remove&#39; = 2, &#39;Exists&#39; = 3, &#39;Get&#39; = 4, &#39;Set&#39; = 5, &#39;GetACL&#39; = 6, &#39;SetACL&#39; = 7, &#39;SimpleList&#39; = 8, &#39;Sync&#39; = 9, &#39;Heartbeat&#39; = 11, &#39;List&#39; = 12, &#39;Check&#39; = 13, &#39;Multi&#39; = 14, &#39;Create2&#39; = 15, &#39;Reconfig&#39; = 16, &#39;CheckWatch&#39; = 17, &#39;RemoveWatch&#39; = 18, &#39;CreateContainer&#39; = 19, &#39;CreateTTL&#39; = 21, &#39;MultiRead&#39; = 22, &#39;Auth&#39; = 100, &#39;SetWatch&#39; = 101, &#39;SetWatch2&#39; = 105, &#39;AddWatch&#39; = 106, &#39;FilteredList&#39; = 500, &#39;CheckNotExists&#39; = 501, &#39;CreateIfNotExists&#39; = 502, &#39;RemoveRecursive&#39; = 503, &#39;CheckStat&#39; = 504, &#39;TryRemove&#39; = 505, &#39;FilteredListWithStatsAndData&#39; = 506, &#39;ListRecursive&#39; = 507, &#39;ListWithOptions&#39; = 508, &#39;SessionID&#39; = 997)](/zh/reference/data-types/enum)) — 表示请求或响应的类型。
 * `path` ([String](/zh/reference/data-types/string)) — 请求中指定的 ZooKeeper 节点路径；如果该请求无需指定路径，则为空字符串。
 * `data` ([String](/zh/reference/data-types/string)) — 写入 ZooKeeper 节点的数据 (对于 SET 和 CREATE 请求，即请求要写入的内容；对于 GET 请求的响应，即读取到的内容) ，或者是空字符串。
 * `is_ephemeral` ([UInt8](/zh/reference/data-types/int-uint)) — ZooKeeper 节点是否为临时节点。
@@ -44,15 +44,15 @@ doc_type: 'reference'
 * `error` ([Nullable(Enum8(&#39;ZNOWATCHER&#39; = -121, &#39;ZNOTREADONLY&#39; = -119, &#39;ZSESSIONMOVED&#39; = -118, &#39;ZNOTHING&#39; = -117, &#39;ZCLOSING&#39; = -116, &#39;ZAUTHFAILED&#39; = -115, &#39;ZINVALIDACL&#39; = -114, &#39;ZINVALIDCALLBACK&#39; = -113, &#39;ZSESSIONEXPIRED&#39; = -112, &#39;ZNOTEMPTY&#39; = -111, &#39;ZNODEEXISTS&#39; = -110, &#39;ZNOCHILDRENFOREPHEMERALS&#39; = -108, &#39;ZBADVERSION&#39; = -103, &#39;ZNOAUTH&#39; = -102, &#39;ZNONODE&#39; = -101, &#39;ZAPIERROR&#39; = -100, &#39;ZOUTOFMEMORY&#39; = -10, &#39;ZINVALIDSTATE&#39; = -9, &#39;ZBADARGUMENTS&#39; = -8, &#39;ZOPERATIONTIMEOUT&#39; = -7, &#39;ZUNIMPLEMENTED&#39; = -6, &#39;ZMARSHALLINGERROR&#39; = -5, &#39;ZCONNECTIONLOSS&#39; = -4, &#39;ZDATAINCONSISTENCY&#39; = -3, &#39;ZRUNTIMEINCONSISTENCY&#39; = -2, &#39;ZSYSTEMERROR&#39; = -1, &#39;ZOK&#39; = 0))](/zh/reference/data-types/nullable)) — 错误代码。可取很多值，这里仅列出其中一部分：ZOK — 请求已成功执行，ZCONNECTIONLOSS — 连接已丢失，ZOPERATIONTIMEOUT — 请求执行已超时，ZSESSIONEXPIRED — 会话已过期，NULL — 请求已完成。
 * `watch_type` ([Nullable(Enum8(&#39;NOTWATCHING&#39; = -2, &#39;SESSION&#39; = -1, &#39;CREATED&#39; = 1, &#39;DELETED&#39; = 2, &#39;CHANGED&#39; = 3, &#39;CHILD&#39; = 4))](/zh/reference/data-types/nullable)) — watch 事件类型 (用于 op&#95;num = Watch 的响应) ，其余响应为 NULL。
 * `watch_state` ([Nullable(Enum16(&#39;AUTH&#95;FAILED&#39; = -113, &#39;EXPIRED&#95;SESSION&#39; = -112, &#39;CONNECTING&#39; = 1, &#39;ASSOCIATING&#39; = 2, &#39;CONNECTED&#39; = 3, &#39;READONLY&#39; = 5, &#39;NOTCONNECTED&#39; = 999))](/zh/reference/data-types/nullable)) — watch 事件的状态 (适用于 op&#95;num = Watch 的响应) ；其余响应中该值为 NULL。
-* `path_created` ([String](/zh/reference/data-types/string)) — 所创建 ZooKeeper 节点的路径 (适用于 CREATE 请求的响应) ；如果节点以顺序模式创建，该值可能与 path 不同。
-* `stat_czxid` ([Int64](/zh/reference/data-types/int-uint)) — 创建此 ZooKeeper 节点的那次变更的 zxid。
-* `stat_mzxid` ([Int64](/zh/reference/data-types/int-uint)) — 最后一次修改此 ZooKeeper 节点的变更的 zxid。
-* `stat_pzxid` ([Int64](/zh/reference/data-types/int-uint)) — 最后一次修改此 ZooKeeper 节点子节点的变更的事务 ID。
-* `stat_version` ([Int32](/zh/reference/data-types/int-uint)) — 此 ZooKeeper 节点数据的变更次数。
-* `stat_cversion` ([Int32](/zh/reference/data-types/int-uint)) — 此 ZooKeeper 节点子节点的变更次数。
-* `stat_dataLength` ([Int32](/zh/reference/data-types/int-uint)) — 此 ZooKeeper 节点数据字段的长度。
-* `stat_numChildren` ([Int32](/zh/reference/data-types/int-uint)) — 此 ZooKeeper 节点的子节点数量。
-* `children` ([Array(String)](/zh/reference/data-types/array)) — 子 ZooKeeper 节点列表 (适用于 LIST 请求的响应) 。
+* `path_created` ([String](/zh/reference/data-types/string)) — 已创建的 ZooKeeper 节点的路径 (在对 CREATE 请求的响应中返回) ；如果该节点以 sequential 模式创建，则该路径可能与 `path` 不同。
+* `stat_czxid` ([Int64](/zh/reference/data-types/int-uint)) — 导致此 ZooKeeper 节点被创建的变更的 zxid。
+* `stat_mzxid` ([Int64](/zh/reference/data-types/int-uint)) — 最后一次修改此 ZooKeeper 节点的变更对应的 zxid。
+* `stat_pzxid` ([Int64](/zh/reference/data-types/int-uint)) — 最后一次修改此 ZooKeeper 节点子节点的变更事务 ID。
+* `stat_version` ([Int32](/zh/reference/data-types/int-uint)) — 此 ZooKeeper 节点数据的更改次数。
+* `stat_cversion` ([Int32](/zh/reference/data-types/int-uint)) — 此 ZooKeeper 节点的子节点变更次数。
+* `stat_dataLength` ([Int32](/zh/reference/data-types/int-uint)) — 此 ZooKeeper 节点中 data field 的长度。
+* `stat_numChildren` ([Int32](/zh/reference/data-types/int-uint)) — 此 ZooKeeper 节点的子节点数。
+* `children` ([Array(String)](/zh/reference/data-types/array)) — 子 ZooKeeper 节点列表 (用于响应 LIST 请求) 。
 
 ## 示例 {#example}
 

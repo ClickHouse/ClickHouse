@@ -137,10 +137,6 @@ Trino의 `JSON` 값은 ClickHouse [`JSON`](/ko/reference/data-types/newjson) 타
 
 일부 Trino 의미는 변환된 쿼리 텍스트로 표현할 수 없어 대신 쿼리 Context에 적용됩니다. 즉, OUTER JOIN은 `NULL`을 생성하고(`join_use_nulls`), set operation은 `Variant` 대신 숫자 supertype을 사용하며(`use_variant_as_common_type`), 쿼리 분석기가 필요합니다(`enable_analyzer`). 쿼리에 명시적인 `SETTINGS` 절이 있으면 이 설정들보다 우선합니다.
 
-버전 27.1부터 이 방언은 `sql_compatible_division_for_integers`도 활성화합니다. 이에 따라 두 피연산자가 모두 정수이면 나눗셈 연산자 `/`는 Trino와 마찬가지로 0 방향으로 소수부가 버려진 몫을 반환합니다. 예를 들어 `SELECT 5 / 2, -7 / 2`는 `2, -3`을 반환합니다. 0으로 정수 나누기를 수행하면 예외가 발생합니다.
-
-몫의 너비는 첫 번째 피연산자와 같으며, 피연산자 중 하나라도 부호 있는 타입이면 몫도 부호 있는 타입이 됩니다. 정수 리터럴은 ClickHouse 타입을 그대로 유지하므로 `SELECT 200 / CAST(1 AS INTEGER)`는 예외를 발생시킵니다. 리터럴 `200`은 `UInt8`이고, 몫이 `Int8`에 들어가지 않기 때문입니다. 반면 Trino는 `200`을 반환합니다.
-
-쿼리 수준의 변환으로 해결할 수 없는 의미는 ClickHouse의 방식을 그대로 따릅니다. 대표적으로 `round`는 ClickHouse에서 `Float` 인수에 대해 은행가 rounding을 사용합니다.
+쿼리 수준의 변환으로 해결할 수 없는 의미는 ClickHouse의 방식을 그대로 따릅니다. 대표적으로 나눗셈 연산자 `/`는 Trino에서는 정수 나눗셈을 수행하지만 ClickHouse에서는 부동소수점 나눗셈을 수행하며, `round`는 ClickHouse에서 `Float` 인수에 대해 은행가 rounding을 사용합니다.
 
 쿼리가 어떻게 변환되는지 확인하려면 `EXPLAIN SYNTAX`를 사용하십시오.

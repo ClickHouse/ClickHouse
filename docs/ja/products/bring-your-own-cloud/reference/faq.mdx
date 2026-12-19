@@ -87,21 +87,21 @@ doc_type: 'reference'
 ### ネットワークとセキュリティ {#network-and-security}
 
 <Accordion title="インストール時に付与される権限を制限または取り消すことはできますか？">
-  AWS と GCP では、最初から付与する権限を減らせます。オンボーディングアーティファクトはパラメーター化されているため、自身の VPC を使用する場合、VPC のネットワークトポロジーを管理する権限を付与しないようにできます (CloudFormation では `IncludeVPCWritePermissions`、Terraform モジュールでは `include_vpc_write_permissions`) 。GCP では、制限されるのはトポロジー管理のみです。ClickHouse は、Private Service Connect のサービスアタッチメントやイングレスアドレスなど、VPC 内で所有するネットワーキングリソースへの書き込みアクセスを維持します。Private Service Connect NAT サブネットはこれに含まれません。BYO-VPC では、プライベートリンクを有効化する前に[お客様自身で作成](/ja/products/bring-your-own-cloud/onboarding/network-gcp#setup-psc)します。AWS ではさらに、サポートを通じて有効化されるプライベートプレビューで、IAM ロールを自身で管理できます (`IncludeIAMWritePermissions=false`、[顧客管理 IAM ロール](/ja/products/bring-your-own-cloud/onboarding/customization-aws)を参照) 。また、クロスアカウントロールは、混乱した代理人問題によるアクセスを防ぐため、外部 ID で保護されています。Azure では、[オンボーディングモジュール](https://github.com/ClickHouse/terraform-azurerm-byoc-onboarding)にも同様の `include_vpc_write_permissions` および `include_iam_write_permissions` 入力が用意されていますが、使用する前にサポートにお問い合わせください。IAM 書き込み権限を付与しない場合は、各インフラストラクチャのリソースグループ、マネージドID、ロール割り当てをモジュールの `per-infra-iam` サブモジュールを使用してお客様自身で作成することになり、サブスクリプションスコープのロールにはサブスクリプションレベルのアクションのみが残ります。すべてのクラウドにおいて、一部の権限は特定の機能でのみ必要であり、その機能を使用しない場合は削除できます。アーティファクトで指定可能な範囲を超えて権限を制限する必要がある場合は、サポートにお問い合わせください。
+  AWS と GCP では、最初から付与する権限を減らせます。オンボーディングアーティファクトはパラメーター化されているため、自身の VPC を使用する場合、VPC のネットワークトポロジーを管理する権限を付与しないようにできます (CloudFormation では `IncludeVPCWritePermissions`、Terraform モジュールでは `include_vpc_write_permissions`) 。GCP では、制限されるのはトポロジー管理のみです。ClickHouse は、Private Service Connect のサービスアタッチメントやイングレスアドレスなど、VPC 内で所有するネットワーキングリソースへの書き込みアクセスを維持します。Private Service Connect NAT サブネットはこれに含まれません。BYO-VPC では、プライベートリンクを有効化する前に[お客様自身で作成](/ja/products/bring-your-own-cloud/onboarding/network-gcp#setup-psc)します。AWS ではさらに、サポートを通じて有効化されるプライベートプレビューで、IAM ロールを自身で管理できます (`IncludeIAMWritePermissions=false`、[顧客管理 IAM ロール](/ja/products/bring-your-own-cloud/onboarding/customization-aws)を参照) 。また、クロスアカウントロールは、混乱した代理人問題によるアクセスを防ぐため、外部 ID で保護されています。Azure では、オンボーディングモジュールは現時点で、スコープ設定パラメーターのない固定のサブスクリプションスコープのロールを付与します。すべてのクラウドにおいて、一部の権限は特定の機能でのみ必要であり、その機能を使用しない場合は削除できます。アーティファクトで指定可能な範囲を超えて権限を制限する必要がある場合は、サポートにお問い合わせください。
 
   プロビジョニング後は、管理アイデンティティから一方的に権限を削除しないでください。ClickHouse はインフラストラクチャを継続的にリコンサイルしているため、権限が不足するとプロビジョニング、アップグレード、サポートに支障が生じます。付与済みの権限を変更する場合や完全にオフボードする場合は、サポートと調整してください (下記の廃止に関する質問を参照) 。
 </Accordion>
 
 <Accordion title="ClickHouse は当社のクラウドアカウントで具体的に何ができますか？セキュリティチームは権限を確認できますか？">
-  [権限リファレンス](/ja/products/bring-your-own-cloud/reference/privilege)では、AWS、GCP、Azure におけるすべてのロールとアイデンティティ、およびその目的の概要を確認できます。オンボーディング (ブートストラップ) アイデンティティについては、正確なポリシー範囲が公開アーティファクト、すなわち [CloudFormation template](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml) と [AWS](https://github.com/ClickHouse/terraform-aws-byoc-onboarding)、[GCP](https://github.com/ClickHouse/terraform-google-byoc-onboarding)、[Azure](https://github.com/ClickHouse/terraform-azurerm-byoc-onboarding) 向けの Terraform モジュールによって定義されており、セキュリティチームが直接監査できます。オンボーディング後に ClickHouse が作成する追加のアイデンティティ (コントローラーロール、サービスアカウント、マネージドID) は、権限リファレンスでクラウドプロバイダーごとに説明されています。これらはお客様のアカウント内に存在するため、クラウドコンソールで実際のポリシーを確認し、CloudTrail または GCP/Azure の同等のサービスで作成および使用状況を確認できます。AWS では、管理ロールの書き込み権限の大半は、`clickhouse-cloud-*` などのリソースタグと名前プレフィックスでスコープ設定されているため、通常は自身が作成していないリソースを変更できません (一部の EC2 アクションはタグでスコープ設定できません) 。また、**お客様のデータバケットに対するオブジェクトレベルのアクセス権はありません**。オブジェクトへのアクセスは、ClickHouse ワークロードにスコープ設定されたクラスター内アイデンティティに限定されます。GCP と Azure では、オンボーディング用のIDが代わりにプロジェクトまたはサブスクリプションスコープの権限を保持します。このため、専用のプロジェクトまたはサブスクリプションを強く推奨しています。継続的なリコンサイルに必要なため、読み取り権限の範囲はより広くなります。
+  [権限リファレンス](/ja/products/bring-your-own-cloud/reference/privilege)では、AWS、GCP、Azure におけるすべてのロールとアイデンティティ、およびその目的の概要を確認できます。オンボーディング (ブートストラップ) アイデンティティについては、正確なポリシー範囲が公開アーティファクト、すなわち [CloudFormation template](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml) と [AWS](https://github.com/ClickHouse/terraform-aws-byoc-onboarding)、[GCP](https://github.com/ClickHouse/terraform-google-byoc-onboarding)、[Azure](https://github.com/ClickHouse/terraform-azurerm-byoc-onboarding) 向けの Terraform モジュールによって定義されており、セキュリティチームが直接監査できます。オンボーディング後に ClickHouse が作成する追加のアイデンティティ (コントローラーロール、サービスアカウント、マネージドアイデンティティ) は、権限リファレンスでクラウドプロバイダーごとに説明されています。これらはお客様のアカウント内に存在するため、クラウドコンソールで実際のポリシーを確認し、CloudTrail または GCP/Azure の同等のサービスで作成および使用状況を確認できます。AWS では、管理ロールの書き込み権限の大半は、`clickhouse-cloud-*` などのリソースタグと名前プレフィックスでスコープ設定されているため、通常は自身が作成していないリソースを変更できません (一部の EC2 アクションはタグでスコープ設定できません) 。また、**お客様のデータバケットに対するオブジェクトレベルのアクセス権はありません**。オブジェクトへのアクセスは、ClickHouse ワークロードにスコープ設定されたクラスター内アイデンティティに限定されます。GCP と Azure では、オンボーディング用のIDが代わりにプロジェクトまたはサブスクリプションスコープの権限を保持します。このため、専用のプロジェクトまたはサブスクリプションを強く推奨しています。継続的なリコンサイルに必要なため、読み取り権限の範囲はより広くなります。
 </Accordion>
 
 <Accordion title="ClickHouse の従業員は当社の環境とデータにどのようなアクセス権を持ちますか？">
   デフォルトでは、お客様のデータには一切アクセスできません。トラブルシューティングのため、エンジニアは内部のジャストインタイム・エスカレーションプロセスを経る必要があります。アクセスは期間限定かつ証明書ベースで、`system.*` テーブル (顧客データテーブルを除く) に限定され、ログに記録され、セキュリティチームによって監査されます。ClickHouse のエンジニアが実行するクエリはすべて、お客様自身の `system.query_log` で確認できます。インフラストラクチャの診断では、同じく承認を要するエスカレーションにより、Tailscale 経由で Kubernetes API server およびクラスター内の監視スタックへの期間限定アクセスを付与することもできます。データアクセスモデルについては [ClickHouse data access](/ja/products/bring-your-own-cloud/reference/clickhouse-data-access)、接続モデルについては [ネットワークセキュリティ](/ja/products/bring-your-own-cloud/reference/network-security)を参照してください。
 </Accordion>
 
-<Accordion title="ClickHouse エンジニアがトラブルシューティングのためにお客様のインフラにアクセスする際の、今後のセキュリティ制御について検討していますか？">
-  はい。お客様がエンジニアによるクラスターへのアクセスを承認できる、お客様管理型の仕組みの実装をロードマップに含めています。現時点では、エンジニアがクラスターへのジャストインタイムアクセスを取得するには、社内のエスカレーションプロセスを経る必要があります。このアクセスはログに記録され、当社のセキュリティチームによって監査されます。
+<Accordion title="トラブルシューティングのために ClickHouse のエンジニアが顧客インフラにアクセスする際の、将来的なセキュリティ制御を検討していますか？">
+  はい。お客様がエンジニアによるクラスターへのアクセスを承認できる、お客様管理の仕組みの実装はロードマップに含まれています。現在、エンジニアはクラスターへのジャストインタイムアクセスを取得するために、内部エスカレーションプロセスを経る必要があります。これはログに記録され、セキュリティチームによって監査されます。
 </Accordion>
 
 <Accordion title="当社アカウントから外部に送信されるデータは何ですか？">
@@ -183,7 +183,7 @@ doc_type: 'reference'
 </Accordion>
 
 <Accordion title="災害復旧要件（RPO/RTO）を満たすにはどうすればよいですか？">
-  BYOC は3つのアベイラビリティゾーンにまたがってデプロイされ、書き込みはオブジェクトストレージによる確認後にのみ確認応答されます。現時点では BYOC でクロスリージョンレプリケーションは利用できないため、リージョンレベルの災害復旧はバックアップに基づいて行われ、達成可能な RPO はバックアップ頻度によって決まります。別のリージョンのバケットへのバックアップを含め、目標に合わせてバックアップ頻度と宛先を設定できます。設定についてはサポートにお問い合わせください。
+  BYOC は3つのアベイラビリティゾーンにまたがってデプロイされ、書き込みはオブジェクトストレージによる確認後にのみ確認応答されます。現時点ではクロスリージョンレプリケーションは利用できないため、リージョンレベルの災害復旧はバックアップに基づいて行われ、達成可能な RPO はバックアップ頻度によって決まります。別のリージョンのバケットへのバックアップを含め、目標に合わせてバックアップ頻度と宛先を設定できます。設定についてはサポートにお問い合わせください。
 </Accordion>
 
 ### オブザーバビリティ {#observability}

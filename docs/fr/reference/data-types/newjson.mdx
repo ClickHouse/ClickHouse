@@ -215,13 +215,10 @@ SELECT json['a']['b'], json['c'], json['d'] FROM test;
 └────────────────────────────────────────────┴─────────────────────────┴─────────────────────────┘
 ```
 
-La syntaxe à crochets `json['key']` renvoie la valeur de la [sous-colonne combinée](#reading-json-combined-sub-columns) `json.@key`,
-et non celle de la sous-colonne littérale `json.key`.
-Par exemple, pour `{"a" : {"b" : 1}}`, `json['a']` renvoie `{"b":1}`, tandis que `json.a` renvoie `NULL`.
-
-La syntaxe à crochets fonctionne également pour `Nullable(JSON)`, avec les mêmes règles de nullabilité que `json.key`.
-Un chemin pouvant représenter `NULL` (`Dynamic`, ou un typed path pouvant être encapsulé dans `Nullable`) donne `NULL` pour une ligne `NULL`.
-Un typed path non nullable tel que `Array` ou `Map` y conserve sa valeur par défaut.
+La syntaxe à crochets fonctionne également pour `Nullable(JSON)` et renvoie la même valeur et le même type que la
+dot syntax équivalente, en suivant les mêmes règles de nullabilité que `json.key` : un chemin pouvant représenter
+`NULL` (`Dynamic`, ou un typed path pouvant être encapsulé dans `Nullable`) donne `NULL` pour une ligne `NULL`,
+tandis qu’un typed path non nullable tel que `Array` ou `Map` y conserve sa valeur par défaut.
 
 Les accès à crochets chaînés sont aplatis en un seul chemin JSON lorsque `optimize_functions_to_subcolumns`
 est activé, de sorte que `json['a']['b']` lit le chemin `a.b` exactement comme le fait `json.a.b` : une ligne où `a` contient
@@ -231,11 +228,11 @@ s’applique à la valeur `Dynamic` de `json['a']`, et une telle ligne suit alor
 
 Si le chemin demandé n’a pas été trouvé dans les données, il sera rempli avec des valeurs `NULL` :
 
-```sql title="Query"
+```sql title="requête"
 SELECT json.non.existing.path FROM test;
 ```
 
-```text title="Response"
+```text title="réponse"
 ┌─json.non.existing.path─┐
 │ ᴺᵁᴸᴸ                   │
 │ ᴺᵁᴸᴸ                   │
@@ -245,11 +242,11 @@ SELECT json.non.existing.path FROM test;
 
 Vérifions les types de données des sous-colonnes retournées :
 
-```sql title="Query"
+```sql title="requête"
 SELECT toTypeName(json.a.b), toTypeName(json.a.g), toTypeName(json.c), toTypeName(json.d) FROM test;
 ```
 
-```text title="Response"
+```text title="réponse"
 ┌─toTypeName(json.a.b)─┬─toTypeName(json.a.g)─┬─toTypeName(json.c)─┬─toTypeName(json.d)─┐
 │ UInt32               │ Dynamic              │ Dynamic            │ Dynamic            │
 │ UInt32               │ Dynamic              │ Dynamic            │ Dynamic            │
@@ -262,7 +259,7 @@ et pour toutes les autres sous-colonnes, le type est `Dynamic`.
 
 Il est également possible de lire les sous-colonnes d’un type `Dynamic` à l’aide de la syntaxe spéciale `json.some.path.:TypeName` :
 
-```sql title="Query"
+```sql title="requête"
 SELECT
     json.a.g.:Float64,
     dynamicType(json.a.g),
@@ -271,7 +268,7 @@ SELECT
 FROM test
 ```
 
-```text title="Response"
+```text title="réponse"
 ┌─json.a.g.:`Float64`─┬─dynamicType(json.a.g)─┬─json.d.:`Date`─┬─dynamicType(json.d)─┐
 │               42.42 │ Float64               │     2020-01-01 │ Date                │
 │                ᴺᵁᴸᴸ │ None                  │     2020-01-02 │ Date                │
@@ -281,12 +278,12 @@ FROM test
 
 Les sous-colonnes `Dynamic` peuvent être converties dans n’importe quel type de données. Dans ce cas, une exception sera levée si le type interne de `Dynamic` ne peut pas être converti dans le type demandé :
 
-```sql title="Query"
+```sql title="requête"
 SELECT json.a.g::UInt64 AS uint
 FROM test;
 ```
 
-```text title="Response"
+```text title="réponse"
 ┌─uint─┐
 │   42 │
 │    0 │
@@ -294,12 +291,12 @@ FROM test;
 └──────┘
 ```
 
-```sql title="Query"
+```sql title="requête"
 SELECT json.a.g::UUID AS float
 FROM test;
 ```
 
-```text title="Response"
+```text title="réponse"
 Received exception from server:
 Code: 48. DB::Exception: Received from localhost:9000. DB::Exception:
 Conversion between numeric types and UUID is not supported.
@@ -945,9 +942,7 @@ ALTER TABLE test MODIFY COLUMN json JSON(SHARED a UInt32, SHARED b.c Array(Strin
 
 Lorsque les [indications de type différées](#lazy-type-hints) sont activées, cette modification est limitée aux métadonnées : les parties de données existantes conservent leur disposition jusqu&#39;à leur fusion. Dans le cas contraire, les parties de données sont réécrites. Les parties de données de l&#39;une et l&#39;autre disposition sont lues conjointement.
 
-Une partie de données Compact ne comporte qu&#39;un seul fichier de données : le nombre de fichiers n&#39;y a donc pas d&#39;importance. Dans une partie de données Compact dont la colonne comporte au plus `max_shared_typed_paths_to_store_separately_in_compact_parts` (256 par défaut) chemins `SHARED`, chacun d&#39;eux est stocké comme un chemin typé à part entière, et la lecture d&#39;un chemin ne décompresse que ses propres données. Chaque chemin ajoute alors des marques et une entrée à la liste des sous-flux de la partie de données, d&#39;où la limitation du nombre de chemins. Lorsque ce paramètre vaut `0`, les chemins sont également stockés ensemble dans les parties de données Compact, soit la disposition que lisent les versions antérieures à 26.12.
-
-Le format sur disque des données partagées typées dans les autres parties de données est versionné par le paramètre MergeTree `object_typed_shared_data_serialization_version` ; `v1` est pour l&#39;instant la seule version disponible.
+Le format sur disque des données partagées typées est versionné par le paramètre MergeTree `object_typed_shared_data_serialization_version` ; `v1` est pour l&#39;instant la seule version disponible.
 
 ## Contrôle du nombre de chemins dynamiques dans JSON au sein des parts MergeTree {#controlling-the-number-of-dynamic-paths}
 

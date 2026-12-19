@@ -573,8 +573,6 @@ Nous protégeons également manuellement les régions mémoire qui sont censées
 
 Dans chaque construction, nous utilisons également une personnalisation de libc qui garantit qu’aucune fonction « nocive » (obsolète, non sécurisée, non thread-safe) n’est appelée : l’appel d’une telle fonction met fin au programme. La libc que nous lions statiquement sous Linux (musl) ne contient pas du tout ces fonctions.
 
-Avec cette même libc, les bibliothèques tierces ne voient pas les variables d’environnement : `getenv` et `secure_getenv` répondent qu’aucune variable n’est définie, afin qu’une bibliothèque ne puisse pas être pilotée par une variable que ClickHouse ne connaît pas (un proxy, l’emplacement d’un fichier de configuration ou d’un plugin, un commutateur de débogage). Le code de ClickHouse lit l’environnement à l’aide de `clickhouseGetEnv`, défini dans `base/base/clickhouseGetEnv.h`, et la vérification du style interdit `getenv`. Les quelques endroits du code tiers qui doivent lire l’environnement sont signalés par `clickhouse_allow_getenv` dans les fichiers CMake sous `contrib`.
-
 Les assertions de débogage sont largement utilisées.
 
 Dans la version de débogage, si une exception avec le code « logical error » (ce qui indique un bogue) est levée, le programme est arrêté prématurément.
@@ -626,8 +624,6 @@ Elle est mesurée quotidiennement.
 Il existe une vérification automatisée pour détecter les tests instables.
 Elle exécute tous les nouveaux tests 100 fois (pour les tests fonctionnels) ou 10 fois (pour les tests d&#39;intégration).
 Si un test échoue ne serait-ce qu&#39;une seule fois, il est considéré comme instable.
-Pour les tests fonctionnels, l&#39;un des jobs de vérification d&#39;instabilité (`amd_debug, ParallelReplicas, s3 storage, flaky check`) s&#39;exécute avec les répliques parallèles et le stockage S3, de sorte qu&#39;un test instable uniquement dans cette configuration échoue dans la pull request et non sur `master`.
-Si un test ne peut pas fonctionner avec les répliques parallèles, désactivez-les dans ses requêtes (`SET enable_parallel_replicas = 0`) ou ajoutez l&#39;étiquette `no-parallel-replicas`.
 
 ## Automatisation des tests {#test-automation}
 

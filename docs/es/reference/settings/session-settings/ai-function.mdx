@@ -14,6 +14,16 @@ import { BetaBadge } from "/snippets/es/components/BetaBadge/BetaBadge.jsx";
 
 Estos ajustes están disponibles en [system.settings](/es/reference/system-tables/settings) y se generan automáticamente a partir del [código fuente](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## ai_function_allow_insecure_endpoint {#ai_function_allow_insecure_endpoint}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Las funciones de IA ahora rechazan de forma predeterminada los endpoints inseguros (http) en hosts remotos."}]}]} />
+
+Si es false (valor predeterminado), las funciones de IA no permiten usar un `endpoint` de una colección con nombre que enviaría prompts y claves de API mediante una conexión sin cifrar a un host remoto: se rechaza con una excepción cualquier endpoint que no sea HTTPS y cuyo host no sea de loopback. Los endpoints de loopback (por ejemplo, un servidor de modelos local en `http://localhost`) siempre están permitidos. Establézcalo en true para permitir endpoints `http://` sin cifrar en hosts remotos.
+
 ## ai_function_embedding_default_credentials {#ai_function_embedding_default_credentials}
 
 <BetaBadge />

@@ -12,15 +12,15 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 
 이러한 설정은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며, [소스](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)로부터 자동 생성됩니다.
 
-## max_hyperscan_regexp_length {#max_hyperscan_regexp_length}
+<div id="max_hyperscan_regexp_length">
+  ## max_hyperscan_regexp_length
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 [hyperscan multi-match 함수](/ko/reference/functions/regular-functions/string-search-functions#multiMatchAny)의 각 정규식에 대해 허용되는 최대 길이를 정의합니다.
 
-이 제한은 Vectorscan으로 컴파일된 `regexp_tree` 딕셔너리의 패턴에도 적용됩니다(`regexp_dict_allow_hyperscan` 참조). 이때는 딕셔너리의 `SETTINGS` 절을 포함한 딕셔너리 로딩 컨텍스트의 설정이 사용됩니다.
-
-가능한 값:
+Possible values:
 
 * 양의 정수입니다.
 * 0 - 길이에 제한이 없습니다.
@@ -57,13 +57,13 @@ Exception: Regexp length too large.
 
 * [max&#95;hyperscan&#95;regexp&#95;total&#95;length](/ko/reference/settings/session-settings/max-hyperscan#max_hyperscan_regexp_total_length)
 
-## max_hyperscan_regexp_total_length {#max_hyperscan_regexp_total_length}
+<div id="max_hyperscan_regexp_total_length">
+  ## max_hyperscan_regexp_total_length
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 각 [hyperscan multi-match 함수](/ko/reference/functions/regular-functions/string-search-functions#multiMatchAny)에서 사용되는 모든 정규식의 총 길이 최댓값을 설정합니다.
-
-이 제한은 Vectorscan으로 컴파일되는 `regexp_tree` 딕셔너리의 패턴에도 적용됩니다(`regexp_dict_allow_hyperscan` 참조). 이때는 딕셔너리 로딩 컨텍스트의 설정이 사용되며, 여기에는 딕셔너리의 `SETTINGS` 절도 포함됩니다.
 
 가능한 값:
 

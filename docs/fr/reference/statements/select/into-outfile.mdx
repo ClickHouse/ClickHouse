@@ -26,22 +26,12 @@ La compression `'gzip'` utilise jusqu’à `max_generic_compression_threads` fil
 
 ## Détails d’implémentation {#implementation-details}
 
-* Cette fonctionnalité est disponible dans le [client en ligne de commande](/fr/concepts/features/interfaces/client) et [clickhouse-local](/fr/concepts/features/tools-and-utilities/clickhouse-local). Via l’[interface HTTP](/fr/concepts/features/interfaces/http), la réponse est le fichier lui-même (voir ci-dessous).
+* Cette fonctionnalité est disponible dans le [client en ligne de commande](/fr/concepts/features/interfaces/client) et [clickhouse-local](/fr/concepts/features/tools-and-utilities/clickhouse-local). Par conséquent, une requête envoyée via l’[interface HTTP](/fr/concepts/features/interfaces/http) échouera.
 * La requête échouera si un fichier portant le même nom existe déjà.
 * Le [format de sortie](/fr/reference/formats/index) par défaut est `TabSeparated` (comme dans le mode batch du client en ligne de commande). Utilisez la clause [FORMAT](/fr/reference/statements/select/format) pour le modifier.
 * Si `AND STDOUT` est mentionné dans la requête, la sortie écrite dans le fichier est également affichée sur la sortie standard. En cas d’utilisation de la compression, le texte en clair est affiché sur la sortie standard.
 * Si `APPEND` est mentionné dans la requête, la sortie est ajoutée à un fichier existant. Si la compression est utilisée, `APPEND` ne peut pas être utilisé. Avec les formats qui ne prennent pas en charge l’ajout en fin de fichier, tels que `JSON`, `Parquet`, `Arrow`, `ORC` et `Avro`, il est impossible d’ajouter des données à un fichier non vide : la requête échoue avec `CANNOT_APPEND_TO_FILE`. Lors d’un ajout à un fichier non vide, l’en-tête des formats tels que `CSVWithNames` n’est pas réécrit.
 * Lors de l’écriture dans un fichier qui existe déjà, `APPEND` ou `TRUNCATE` doit être utilisé.
-
-## Interface HTTP {#http-interface}
-
-Via l’[interface HTTP](/fr/concepts/features/interfaces/http), le serveur n’écrit pas de fichier. La réponse constitue elle-même le fichier, de sorte qu’une requête écrite pour le client en ligne de commande peut être collée dans une UI de navigateur :
-
-* La réponse contient l’en-tête `Content-Disposition: attachment` avec le nom de fichier, sans les répertoires. Le navigateur l’enregistre comme un téléchargement.
-* Le format et la compression sont déduits du nom de fichier, comme dans le client en ligne de commande. Une clause `FORMAT` ou le paramètre `format` ou `output_format` l’emporte sur l’extension du fichier.
-* La réponse n’est jamais encapsulée en trames, même si [framing&#95;output&#95;format](/fr/reference/settings/session-settings/other#framing_output_format) est défini.
-* `AND STDOUT`, `APPEND` et `TRUNCATE` n’ont aucun effet.
-* Si la requête échoue après le début de la réponse, le transfert est interrompu. Supprimez le fichier incomplet.
 
 **Exemple**
 

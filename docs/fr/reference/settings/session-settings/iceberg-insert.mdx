@@ -88,15 +88,11 @@ Nombre maximal de partitions autorisé pour une seule opération d’insertion a
 
 ## iceberg_insert_max_rows_in_data_file {#iceberg_insert_max_rows_in_data_file}
 
-<SettingsInfoBlock type="UInt64" default_value="100000000000" />
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "100000000000"},{"label": "Les fichiers de données sont limités par leur taille (`iceberg_insert_max_bytes_in_data_file`), et non par leur nombre de lignes : avec 1 million de lignes, un fichier de données compressé d’une table wide pesait environ 37 Mio, et une insertion de quelques millions de lignes produisait plusieurs petits fichiers."}]}, {"id": "row-2","items": [{"label": "25.9"},{"label": "1000000"},{"label": "Nouveau paramètre."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1000000"},{"label": "Nouveau paramètre."}]}]} />
 
-Nombre maximal de lignes d’un fichier de données Parquet Iceberg lors d’une opération d’insertion.
-
-La taille d’un fichier de données étant limitée par `iceberg_insert_max_bytes_in_data_file`, la valeur par défaut ne limite pas le nombre de lignes.
-Une valeur plus faible répartit les données d’une insertion sur davantage de fichiers, et une table sur davantage de fichiers à ouvrir, à lister dans ses manifests
-et à fusionner lors du compactage.
+Nombre maximal de lignes dans le fichier de données Parquet Iceberg lors d&#39;une opération d&#39;insertion.
 
 ## iceberg_insert_max_sort_buffer_bytes {#iceberg_insert_max_sort_buffer_bytes}
 

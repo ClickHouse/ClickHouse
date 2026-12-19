@@ -61,17 +61,17 @@ two    : [3]
 
 À partir d’un jeton de recherche, cette structure d’index permet de retrouver rapidement toutes les lignes correspondantes.
 
-## Création d’un index textuel {#creating-a-text-index}
+## Création d’un index de texte {#creating-a-text-index}
 
-Les index textuels sont disponibles de manière générale (GA) à partir de ClickHouse version 26.2.
-Dans ces versions, aucun paramètre particulier n’est nécessaire pour utiliser l’index textuel.
+Les index de texte sont disponibles de façon générale (GA) à partir de ClickHouse version 26.2.
+Dans ces versions, aucun paramètre particulier n’est nécessaire pour utiliser l’index de texte.
 Nous recommandons vivement d’utiliser ClickHouse version 26.2 ou ultérieure pour les cas d’usage en production.
 
 <Note>
-  Les index textuels peuvent être utilisés avec n’importe quelle version de ClickHouse &gt;= 26.2, quel que soit le paramètre de [compatibilité](/fr/reference/settings/session-settings/compatibility#compatibility).
+  Les index de texte peuvent être utilisés avec n’importe quelle version de ClickHouse &gt;= 26.2, quel que soit le paramètre de [compatibilité](/fr/reference/settings/session-settings/compatibility#compatibility).
 </Note>
 
-Pour créer un index textuel, utilisez la syntaxe suivante :
+Pour créer un index de texte, utilisez la syntaxe suivante :
 
 ```sql title="Query"
 CREATE TABLE table
@@ -107,7 +107,7 @@ ENGINE = MergeTree
 ORDER BY key
 ```
 
-Les index textuels peuvent être définis sur des colonnes des types suivants :
+Les index de texte peuvent être définis sur des colonnes des types suivants :
 
 * [String](/fr/reference/data-types/string) et [FixedString](/fr/reference/data-types/fixedstring),
 * [Array(String)](/fr/reference/data-types/array) et [Array(FixedString)](/fr/reference/data-types/array),
@@ -116,10 +116,7 @@ Les index textuels peuvent être définis sur des colonnes des types suivants :
 
 Les colonnes de type [Nullable(T)](/fr/reference/data-types/nullable) et [LowCardinality()](/fr/reference/data-types/lowcardinality) sont également prises en charge, y compris `Array(Nullable(String or FixedString))`.
 
-Les tableaux imbriqués tels que `Array(Array(String))` ne sont pas pris en charge.
-Indexez plutôt un tableau aplati, obtenu par exemple avec [arrayFlatten](/fr/reference/functions/regular-functions/array-functions#arrayFlatten).
-
-Autrement, pour ajouter un index textuel à une table existante :
+Autrement, pour ajouter un index de texte à une table existante :
 
 ```sql title="Query"
 ALTER TABLE table
@@ -156,7 +153,7 @@ Si vous ajoutez un index à une table existante, nous vous recommandons de maté
 ALTER TABLE table MATERIALIZE INDEX text_idx SETTINGS mutations_sync = 2;
 ```
 
-Pour supprimer un index textuel, exécutez
+Pour supprimer un index de texte, exécutez
 
 ```sql title="Query"
 ALTER TABLE table DROP INDEX text_idx;
@@ -193,26 +190,7 @@ ALTER TABLE table DROP INDEX text_idx;
 * `array` ne réalise aucune tokenisation, c.-à-d. que chaque valeur de ligne constitue un token (voir la fonction [array](/fr/reference/functions/regular-functions/array-functions#array)). Pour assurer la compatibilité avec d’autres systèmes, `keyword` est disponible comme alias de `array`.
 * `keyValuePairs` combine les key-value pairs d’une colonne `Map` en un seul token. Cela permet d’effectuer des lookups combinés clé-valeur tels que `WHERE map['key'] = 'value'`, `WHERE map['key'] IN ('value1', 'value2')` ou `WHERE mapContainsKeyValue(map, 'key', 'value')` (voir [le tokenizer `keyValuePairs`](#tokenizer-key-value-pairs)).
 
-Tous les tokeniseurs disponibles sont répertoriés dans [system.tokenizers](/fr/reference/system-tables/tokenizers).
-
-Les tokeniseurs sont disponibles à partir des versions suivantes :
-
-| Segmenteur lexical | Disponible depuis                          |
-| ------------------ | ------------------------------------------ |
-| `splitByNonAlpha`  | 25.10                                      |
-| `splitByString`    | 25.10                                      |
-| `ngrams`           | 25.10                                      |
-| `sparseGrams`      | 25.10                                      |
-| `array`            | 25.10 (alias `keyword` depuis 26.8)        |
-| `asciiCJK`         | 26.4 (nommé `unicode_word` en 26.3)        |
-| `japanese`         | 26.8                                       |
-| `icu`              | 26.8                                       |
-| `chinese`          | 26.8                                       |
-| `splitByRegexp`    | 26.8 (argument `match_tokens` depuis 26.9) |
-| `keyValuePairs`    | 26.9                                       |
-
-Les index textuels sont expérimentaux jusqu&#39;à la version 25.11 et en bêta dans les versions 25.12 et 26.1.
-Ils sont disponibles de manière générale depuis la version 26.2.
+Tous les tokenizers disponibles sont répertoriés dans [system.tokenizers](/fr/reference/system-tables/tokenizers).
 
 ### Dictionnaire du tokenizer japonais {#japanese-tokenizer-dictionary}
 
@@ -597,7 +575,7 @@ Pour les fonctions de recherche de tokens (`hasToken`, `hasAllTokens`, `hasAnyTo
 Sans `support_phrase_search`, `hasPhrase` utilise l’index uniquement comme indication et vérifie chaque ligne conservée à l’aide du prédicat d’origine ; un postprocesseur normalise en outre l’expression et les tokens du haystack de la même manière, afin que le résultat soit indépendant du chemin de lecture, et les tokens supprimés par le postprocesseur ne rompent pas l’adjacence de l’expression. Avec `support_phrase_search = 1`, `hasPhrase` utilise des lectures directes exactes (tout en appliquant le postprocesseur, le cas échéant). Cette prise en charge du postprocesseur ne s’étend pas au tokenizer `splitByRegexp` : `hasPhrase` sur un index `splitByRegexp` associé à un postprocesseur est rejeté (voir la note de bas de page ³ ci-dessous).
 Les tokens de recherche que le postprocesseur transforme en chaîne vide sont ignorés, c’est-à-dire traités comme absents de l’expression de recherche.
 
-| Fonction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Prend en charge un préprocesseur                                    | Tokeniseurs compatibles⁵                                                           | Prend en charge un postprocesseur |
+| Fonction                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Prend en charge un préprocesseur                                    | Tokenizers compatibles⁵                                                           | Prend en charge un postprocesseur |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------- |
 | `=`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | oui                                                                 | tous                                                                              | oui                               |
 | `IN`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | oui                                                                 | tous                                                                              | oui                               |
@@ -612,7 +590,7 @@ Les tokens de recherche que le postprocesseur transforme en chaîne vide sont ig
 | [like](/fr/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                             | oui¹                                                                | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | oui¹                              |
 | [match](/fr/reference/functions/regular-functions/string-search-functions#match)                                                                                                                                                                                                                                                                                                                                                                                                                                                           | oui¹                                                                | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | oui¹                              |
 | [ilike](/fr/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                            | oui² (`lower`/`upper` uniquement)                                   | `splitByNonAlpha`, `array`²                                                       | non²                              |
-| [position](/fr/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/fr/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/fr/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`, voir [ci-dessous](#functions-example-position))                                                                                                                                                                                       | `lower`/`upper` uniquement                                          | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`¹                  | oui¹                              |
+| [position](/fr/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/fr/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/fr/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`, voir [ci-dessous](#functions-example-position))                                                                                                                                                                                       | `lower`/`upper` uniquement                                          | `splitByNonAlpha`, `array`                                                        | oui¹                              |
 | [positionCaseInsensitive](/fr/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive), [positionCaseInsensitiveUTF8](/fr/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/fr/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive), [countSubstringsCaseInsensitiveUTF8](/fr/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) (`> 0`) | `lower`/`upper` uniquement²                                         | `splitByNonAlpha`, `array`²                                                       | non²                              |
 | [mapContainsKey](/fr/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)                                                                                                                                                                                                                                                                                                                                                                                                                                             | oui                                                                 | tous                                                                              | oui                               |
 | [mapContainsValue](/fr/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)                                                                                                                                                                                                                                                                                                                                                                                                                                         | oui                                                                 | tous                                                                              | oui                               |
@@ -624,7 +602,7 @@ Les tokens de recherche que le postprocesseur transforme en chaîne vide sont ig
 
 ¹ `LIKE` et `match` utilisent la lecture directe comme indice pour les segmenteurs lexicaux listés ; sinon, ils se rabattent sur un parcours exhaustif.
 `LIKE` prend également en charge l’évaluation par un dictionary scan (activée via `use_text_index_like_evaluation_by_dictionary_scan`) pour les segmenteurs lexicaux `splitByNonAlpha` et `array` sans préprocesseur ni postprocesseur ; voir la section [requêtes LIKE/ILIKE](#like-ilike-queries-perf) ci-dessous.
-Le dictionary scan prend également en charge les [vérifications `position` et `countSubstrings`](#functions-example-position), évaluées comme `LIKE '%needle%'`, y compris avec le segmenteur lexical `array`.
+Les [comparaisons `position`](#functions-example-position) sont évaluées comme `LIKE '%needle%'` ; ce dictionary scan les prend donc également en charge, y compris avec le segmenteur lexical `array`.
 
 ² `ILIKE` n’est pris en charge que via l’évaluation par un dictionary scan (`use_text_index_like_evaluation_by_dictionary_scan = 1`, segmenteur lexical `splitByNonAlpha` ou `array`).
 Il n’existe aucun repli consistant à utiliser l’index comme indice pour les motifs que le dictionary scan ne prend pas en charge : si le paramètre est désactivé ou si le segmenteur lexical ne fait pas partie de l’ensemble pris en charge, l’index n’est pas utilisé pour `ILIKE`.
@@ -637,7 +615,7 @@ Certains needles ne sont en outre pas éligibles ; voir [requêtes LIKE/ILIKE](#
 Ce dernier est alors évalué par un dictionary scan (`use_text_index_like_evaluation_by_dictionary_scan = 1`, segmenteur lexical `splitByNonAlpha` ou `array`, sans préprocesseur ni postprocesseur), qui est également le chemin emprunté par `col LIKE 'ClickHouse%'`, car la passe de l&#39;analyzer [optimize&#95;rewrite&#95;like&#95;perfect&#95;affix](/fr/reference/settings/session-settings/optimize-rewrite#optimize_rewrite_like_perfect_affix) la réécrit en `startsWith`.
 Voir [requêtes LIKE/ILIKE](#like-ilike-queries-perf).
 
-⁵ La colonne *Tokeniseurs compatibles* ignore le segmenteur lexical [`keyValuePairs`](#tokenizer-key-value-pairs), qui est un segmenteur lexical spécialisé pour les colonnes `Map`.
+⁵ La colonne *segmenteurs lexicaux compatibles* ignore le segmenteur lexical [`keyValuePairs`](#tokenizer-key-value-pairs), qui est un segmenteur lexical spécialisé pour les colonnes `Map`.
 
 **Prise en charge de la recherche d’expression (facultatif)**.
 
@@ -647,7 +625,7 @@ Le paramètre `support_phrase_search` (par défaut : `0`) contrôle si l’index
 Lorsqu’il est défini sur `1`, l’index stocke également des données de position (dans un fichier `.pos`), ce qui permet une correspondance exacte des expressions via des lectures directes pour la fonction [`hasPhrase`](#functions-example-hasphrase).
 Le stockage des positions augmente la taille de l’index sur disque et le coût d’écriture ; il est donc optionnel.
 La création d’un index avec `support_phrase_search = 1` nécessite le paramètre MergeTree `enable_text_index_phrase_search` (activé par défaut).
-Définissez `support_phrase_search = 0` (la valeur par défaut) pour conserver un stockage reposant uniquement sur des listes de postings ; les index textuels créés sans cet argument restent sans positions.
+Définissez `support_phrase_search = 0` (la valeur par défaut) pour conserver un stockage reposant uniquement sur des listes de postings ; les index de texte créés sans cet argument restent sans positions.
 Les positions stockées peuvent être consultées dans la colonne `positions` de la fonction de table [mergeTreeTextIndex](/fr/reference/functions/table-functions/mergeTreeTextIndex).
 
 <details markdown="1">
@@ -730,46 +708,6 @@ SHOW CREATE TABLE table;
 
 Cette granularité d&#39;index énorme garantit que l&#39;index de texte est créé pour la part entière.
 Une granularité d&#39;index spécifiée explicitement est ignorée.
-
-### Plusieurs index textuels sur une même colonne {#multiple-text-indexes}
-
-Chaque expression d&#39;index peut avoir au plus un index textuel.
-Un second index textuel sur la même expression est rejeté, même s&#39;il utilise un autre segmenteur lexical ou un préprocesseur :
-
-```sql
-CREATE TABLE tab
-(
-    key UInt64,
-    str String,
-    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
-    INDEX idx_ngrams str TYPE text(tokenizer = ngrams(3))
-)
-ENGINE = MergeTree
-ORDER BY key; -- fails: Column `str` must not have more than one text index
-```
-
-Il est possible de créer plusieurs index textuels sur différentes expressions d&#39;une même colonne :
-
-```sql
-CREATE TABLE tab
-(
-    key UInt64,
-    str String,
-    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
-    INDEX idx_ngrams lower(str) TYPE text(tokenizer = ngrams(3))
-)
-ENGINE = MergeTree
-ORDER BY key;
-```
-
-Chaque requête utilise l&#39;index de l&#39;expression sur laquelle porte sa recherche :
-
-```sql
-SELECT count() FROM tab WHERE hasToken(str, 'ClickHouse'); -- uses idx_words
-SELECT count() FROM tab WHERE hasAnyTokens(lower(str), 'cli'); -- uses idx_ngrams
-```
-
-Par exemple, une même colonne `Map` peut comporter simultanément un index `keyValuePairs`, un index `mapKeys` et un index `mapValues`.
 
 ## Utiliser un index de texte {#using-a-text-index}
 
@@ -911,18 +849,19 @@ SELECT count() FROM table WHERE endsWith(comment, ' olap engine');
 
 #### `position` et `countSubstrings` {#functions-example-position}
 
-`position(col, 'value') > 0` ([position](/fr/reference/functions/regular-functions/string-search-functions#position)) est vrai exactement lorsque `col LIKE '%value%'` l’est ; ainsi, la fonction utilise l’index de texte de la même manière que cette requête `LIKE`, y compris l’évaluation par parcours du dictionnaire (voir [Requêtes LIKE/ILIKE](#like-ilike-queries-perf)).
-Il en va de même pour `!= 0`, `>= 1` et les autres comparaisons avec une constante qui rejettent 0 et acceptent toute valeur à partir de 1, pour les comparaisons inversées telles que `0 < position(col, 'value')`, ainsi que pour [positionUTF8](/fr/reference/functions/regular-functions/string-search-functions#positionUTF8) et [countSubstrings](/fr/reference/functions/regular-functions/string-search-functions#countSubstrings).
-Une condition qui implique seulement que la sous-chaîne recherchée est trouvée, comme `position(col, 'value') = 5` ou `position(col, 'value')` utilisée directement comme condition, n’utilise l’index que pour ignorer des granules, à l’aide des jetons contenus dans la sous-chaîne recherchée.
+`position(col, 'value') > 0` ([position](/fr/reference/functions/regular-functions/string-search-functions#position)) est vrai exactement lorsque `col LIKE '%value%'` l’est ; ainsi, avec le paramètre `use_text_index_for_substring_search`, la fonction utilise l’index de texte de la même manière que cette requête `LIKE` (voir [Requêtes LIKE/ILIKE](#like-ilike-queries-perf)).
+Ce paramètre est désactivé par défaut : lorsque la plupart des lignes possèdent leur propre jeton, comme un identifiant unique, le parcours du dictionnaire est plus lent que la recherche dans la colonne.
+Il en va de même pour `!= 0`, `>= 1` et les comparaisons inversées telles que `0 < position(col, 'value')`, ainsi que pour [positionUTF8](/fr/reference/functions/regular-functions/string-search-functions#positionUTF8) et [countSubstrings](/fr/reference/functions/regular-functions/string-search-functions#countSubstrings).
 [positionCaseInsensitive](/fr/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive) (alias `instr`), [positionCaseInsensitiveUTF8](/fr/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/fr/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive) et [countSubstringsCaseInsensitiveUTF8](/fr/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) utilisent l’index comme `col ILIKE '%value%'`.
-`positionCaseInsensitive` et `countSubstringsCaseInsensitive` n’ignorent la casse que pour les lettres ASCII ; ainsi, contrairement à `ILIKE`, elles utilisent également l’index lorsque la sous-chaîne recherchée contient `k` ou `s`, et avec le segmenteur lexical `array` lorsque la sous-chaîne recherchée contient des caractères non ASCII.
+`positionCaseInsensitive` et `countSubstringsCaseInsensitive` n’ignorent la casse que pour les lettres ASCII ; ainsi, contrairement à `ILIKE`, elles utilisent également l’index avec le segmenteur lexical `array` lorsque la sous-chaîne recherchée contient des caractères non ASCII.
 
-L’index n’est pas utilisé pour la forme comportant un argument de position de départ, pour une sous-chaîne recherchée vide, ou si l’index possède un préprocesseur autre que `lower` ou `upper`.
+L’index n’est pas utilisé pour la forme comportant un argument de position de départ, pour une sous-chaîne recherchée qui n’est pas de l’UTF-8 valide, pour une colonne `Nullable`, si l’index possède un préprocesseur autre que `lower` ou `upper`, ou si son segmenteur lexical n’est ni `splitByNonAlpha` ni `array`.
+En effet, ces fonctions recherchent des octets, tandis que les autres segmenteurs lexicaux décodent l’UTF-8 et pourraient manquer une correspondance dans une valeur qui n’est pas de l’UTF-8 valide.
 
 Exemple :
 
 ```sql
-SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0;
+SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0 SETTINGS use_text_index_for_substring_search = 1;
 ```
 
 #### `hasToken` {#functions-example-hastoken}
@@ -1145,9 +1084,6 @@ L’index à créer dépend de ce que vous recherchez : une clé avec sa valeur,
 
 #### Recherches clé-valeur combinées avec le tokenizer `keyValuePairs` {#tokenizer-key-value-pairs}
 
-Le tokenizer `keyValuePairs` est disponible depuis la version 26.9.
-Depuis la version 26.10, les recherches avec `IN` et la fonction `mapContainsKeyValue` sont résolues à partir de l&#39;index.
-
 Utilisez le tokenizer `keyValuePairs` directement sur la colonne `Map` lorsque vous recherchez une clé précise contenant une valeur précise :
 
 ```sql
@@ -1179,7 +1115,7 @@ Les restrictions suivantes s&#39;appliquent :
 * Les arguments `preprocessor`, `postprocessor` et `support_phrase_search` sont rejetés à la création de la table.
 * Seuls `=` et `IN` sur un élément de map et `mapContainsKeyValue` sont pour l&#39;instant résolus à partir de l&#39;index.
   Les autres recherches sur map, telles que `mapContainsKey`, `mapContainsValue` et leurs variantes `*Like`, basculent vers un balayage exhaustif.
-  Il en va de même pour une sous-chaîne recherchée de type `FixedString`, dont l&#39;index ne stocke pas les octets de complétion.
+  Il en va de même pour une valeur recherchée de type `FixedString`, dont l&#39;index ne stocke pas les octets de complétion.
 * `map['key'] IN (...)` n&#39;utilise l&#39;index que si l&#39;élément de map est comparé seul : `(map['key'], id) IN (('error', 1))` bascule vers un balayage exhaustif, car une union de tokens ne permet pas de déterminer si une ligne correspond aussi aux autres composantes du tuple au sein du même élément du set.
   Un set issu d&#39;une sous-requête sert à ignorer des granules, mais pas à la lecture directe.
   Un set issu d&#39;une table `ENGINE = Set` n&#39;est pas utilisé du tout, car un `INSERT` concurrent dans cette table modifie le set pendant l&#39;exécution de la requête.
@@ -1637,7 +1573,7 @@ Cas particulier : si le tokenizer de l&#39;index est `array`, alors *tout* motif
 
 Lorsque l&#39;optimisation est activée, les requêtes LIKE/ILIKE devraient être nettement plus rapides qu&#39;un parcours complet de la table. En revanche, lorsque le motif correspond à la majorité des tokens du dictionnaire, les performances peuvent être moins bonnes qu&#39;avec un parcours complet de la table. Heureusement, un mécanisme de fallback permet d&#39;éviter cela.
 
-Le gain de performance d&#39;un motif `value%` ou `%value` provient du saut de données de granules ; il dépend donc de la répartition des lignes correspondantes. Les sous-chaînes recherchées qui correspondent à des lignes dans chaque granule n&#39;en éliminent aucun, et la requête paie alors le coût du dictionary parcours en plus du parcours complet qu&#39;elle aurait effectué de toute façon. Désactivez [use&#95;text&#95;index&#95;like&#95;evaluation&#95;by&#95;dictionary&#95;scan](/fr/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan) pour de tels workloads.
+Le gain de performance d&#39;un motif `value%` ou `%value` provient du skipping de granules ; il dépend donc de la répartition des lignes correspondantes. Les sous-chaînes recherchées qui correspondent à des lignes dans chaque granule n&#39;en éliminent aucun, et la requête paie alors le coût du dictionary parcours en plus du parcours complet qu&#39;elle aurait effectué de toute façon. Désactivez [use&#95;text&#95;index&#95;like&#95;evaluation&#95;by&#95;dictionary&#95;scan](/fr/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan) pour de tels workloads.
 
 L&#39;optimisation est contrôlée par un paramètre :
 
@@ -1648,7 +1584,7 @@ Le mécanisme de fallback est contrôlé par deux paramètres :
 * [text&#95;index&#95;like&#95;min&#95;pattern&#95;length](/fr/reference/settings/session-settings/text-index#text_index_like_min_pattern_length)
 * [text&#95;index&#95;like&#95;max&#95;postings&#95;to&#95;read](/fr/reference/settings/session-settings/text-index#text_index_like_max_postings_to_read)
 
-Cette optimisation ne prend en charge que les fonctions `like`, `ilike`, `startsWith` et `endsWith`, les [vérifications `position` et `countSubstrings`](#functions-example-position), ainsi que les fonctions `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` et `multiSearchAnyCaseInsensitiveUTF8` avec une seule sous-chaîne recherchée.
+Cette optimisation ne prend en charge que les fonctions `like`, `ilike`, `startsWith` et `endsWith`, les [comparaisons `position`](#functions-example-position) évaluées comme `like` ou `ilike`, ainsi que les fonctions `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` et `multiSearchAnyCaseInsensitiveUTF8` avec une seule sous-chaîne recherchée.
 Elle nécessite généralement un index sans preprocessor ni postprocessor (`ilike` accepte également `lower` ou `upper` comme fonction de preprocessor).
 
 Pour `ilike`, la recherche bascule vers un parcours complet de la table dans un cas particulier, aussi bien avec le tokenizer `splitByNonAlpha` qu&#39;avec le tokenizer `array` :

@@ -30,22 +30,6 @@ AI関数 (`aiGenerate`、`aiEmbed`、`aiSimilarity` など) で、`CREATE NAMED 
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Iceberg で使用できるディスクの一覧
 
-## apply_default_sql_security_to_streaming_tables {#apply_default_sql_security_to_streaming_tables}
-
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
-
-true の場合、ストリーミングエンジン (`Kafka`、`RabbitMQ`、`NATS`、`Pulsar`、`FileLog`、`S3Queue`、`AzureQueue`) のテーブルに対する `CREATE TABLE` クエリで `DEFINER` と `SQL SECURITY` のいずれも指定されていなければ、[`default_streaming_table_sql_security`](/ja/reference/settings/session-settings/default#default_streaming_table_sql_security) 設定の値がデフォルトとして適用されます。その設定がデフォルト値のままであれば、テーブルは作成したユーザーを定義者として記録し、バックグラウンドで消費するデータをそのユーザーのアクセス許可でパースします。
-
-false の場合、このようなクエリは記述されたとおりに保存されます。テーブルは `SQL SECURITY INVOKER` の場合と同様に、ユーザーを伴わずに消費データをパースするため、フォーマットが expression を評価する箇所ではリテラルしか受け付けられません。作成したユーザーのアクセス許可でパースするには、`SQL SECURITY DEFINER` を指定してください。
-
-データのソースまたはフォーマットを[名前付きコレクション](/ja/reference/statements/create/named-collection)から取得するテーブルは、定義者を持つことができません。この設定を有効にすると、句を何も記述していなくても、自動的に付与されるデフォルトの `DEFINER` によって、そのようなテーブルの `CREATE TABLE` は失敗します。名前付きコレクションを使わずにテーブル定義でソースとフォーマットを指定するか、`SQL SECURITY INVOKER` を指定してテーブルを作成してください。句を指定できない `CREATE TABLE ... AS` の場合は、そのクエリで [`default_streaming_table_sql_security`](/ja/reference/settings/session-settings/default#default_streaming_table_sql_security) を `INVOKER` に設定してください。
-
-バージョン 26.11 以前のサーバーは、`SQL SECURITY` 句を含むテーブルを読み込めません。この設定は、クラスターまたは `Replicated` データベース内にそのようなバージョンで稼働するサーバーが存在せず、かつそのバージョンへのダウングレードも予定されていない場合にのみ有効にしてください。
-
-<Note>
-  この設定の変更は、変更後に作成されるテーブルにのみ影響します。既存のテーブルの保存済み定義は変更されません。
-</Note>
-
 ## auth_use_forwarded_address {#auth_use_forwarded_address}
 
 プロキシ経由で接続するクライアントの認証に、接続元アドレスを使用します。
@@ -324,7 +308,10 @@ ClickHouse が設定を再読み込みし、新たな変更があるかどうか
 
 ## disk_transaction_wait_for_blob_removal {#disk_transaction_wait_for_blob_removal}
 
-<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />ディスクごとの `wait_for_blob_removal` 設定の以前のデフォルト値です。この設定は非推奨であり、何の効果もありません。ディスクトランザクションはバックグラウンドでのブロブ削除を待機しません。削除待ちのBlobのキューは、代わりに `persistent_removal_log` ディスク設定によって永続化されます。
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
+
+ディスクごとの `wait_for_blob_removal` 設定のデフォルト値です。
+有効にすると、server は操作を完了として通知する前に、バックグラウンドでのブロブ削除が完了するまで待機します。
 
 ## display_secrets_in_show_and_select {#display_secrets_in_show_and_select}
 
@@ -374,7 +361,7 @@ ClickHouse が設定を再読み込みし、新たな変更があるかどうか
 
 **例**
 
-設定から読み込む場合:
+config から読み込む場合:
 
 ```xml
 <encryption_codecs>
@@ -434,12 +421,12 @@ ClickHouse が設定を再読み込みし、新たな変更があるかどうか
 </encryption_codecs>
 ```
 
-また、24桁の16進数で設定することもできます:
+また、16進数で設定することもできます:
 
 ```xml
 <encryption_codecs>
     <aes_128_gcm_siv>
-        <nonce_hex>abcdefabcdefabcdefabcdef</nonce_hex>
+        <nonce_hex>abcdefabcdef</nonce_hex>
     </aes_128_gcm_siv>
 </encryption_codecs>
 ```
@@ -581,7 +568,7 @@ Protobuf 型の proto ファイルが含まれるディレクトリを指定し�
 
 ## handshake_timeout_milliseconds {#handshake_timeout_milliseconds}
 
-<SettingsInfoBlock type="UInt64" default_value="30000" changeable_without_restart="No" />ネイティブプロトコル (Hello および Addendum)、MySQL、または PostgreSQL の接続におけるハンドシェイク全体 (TLS ネゴシエーションを含む) に対する、ミリ秒単位の実時間タイムアウトです。認証前の接続がスレッドを占有できる時間を制限します。デッドラインは読み取りのたびに確認され、ソケットの受信タイムアウトもこの値を上限として制限されるため、何も送信しないクライアントであっても、許容時間を超えて接続を維持することはできません。なお、この制限には 100 ミリ秒の下限があるため、小さな値を設定した場合は、読み取りを短く打ち切りすぎるのではなく、許容時間をわずかに超過する動作となります。無効にするには 0 に設定します。バージョン 26.12 以降では、gRPC 呼び出しが最初の `QueryInfo` を待機できる時間と、認証前に失敗した gRPC 呼び出しがクライアントによるエラーの受信を待機する時間もこの設定で制限されます。いずれかがこの時間を超えた場合、呼び出しはキャンセルされます。
+<SettingsInfoBlock type="UInt64" default_value="30000" changeable_without_restart="No" />ネイティブプロトコル (Hello および Addendum)、MySQL、または PostgreSQL の接続におけるハンドシェイク全体 (TLS ネゴシエーションを含む) に対する、ミリ秒単位の実時間タイムアウトです。認証前の接続がスレッドを占有できる時間を制限します。デッドラインは読み取りのたびに確認され、ソケットの受信タイムアウトもこの値を上限として制限されるため、何も送信しないクライアントであっても、許容時間を超えて接続を維持することはできません。なお、この制限には 100 ミリ秒の下限があるため、小さな値を設定した場合は、読み取りを短く打ち切りすぎるのではなく、許容時間をわずかに超過する動作となります。無効にするには 0 に設定します。
 
 ## hdfs.libhdfs3_conf {#hdfs.libhdfs3_conf}
 
@@ -655,16 +642,6 @@ false の場合、作成時に [`default_normal_view_sql_security`](/ja/referenc
 ```xml
 <include_from>/etc/clickhouse-server/substitutions.xml</include_from>
 ```
-
-## index_analysis_thread_pool_queue_size {#index_analysis_thread_pool_queue_size}
-
-<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
-
-索引解析スレッドプールにスケジュールできるジョブの最大数です。
-
-<Note>
-  `0` を指定すると無制限になります。
-</Note>
 
 ## insert_deduplication_version {#insert_deduplication_version}
 
@@ -974,10 +951,6 @@ JSONログを有効にするには、次のスニペットを使用します。
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />ログファイルのパス。
 
-## logger.max_message_size {#logger.max_message_size}
-
-<SettingsInfoBlock type="UInt64" default_value="1048576" changeable_without_restart="No" />1つのログメッセージ、およびその書式文字列の各引数の最大サイズ (バイト単位) です。これを超えるものは切り詰められ、先頭と末尾が保持されたうえで、中間部分は削除されたバイト数を示すマーカーに置換されます。機密データは切り詰めの前にマスキングされます。この設定は、すべてのログ出力、`system.text_log`、およびクライアントに送信されるログに適用されます。`0` の場合は無制限です。
-
 ## logger.rotation {#logger.rotation}
 
 <SettingsInfoBlock type="String" default_value="100M" changeable_without_restart="No" />ローテーションポリシー: ログファイルをローテーションするタイミングを制御します。ローテーションは、サイズ、時間、またはその両方の組み合わせに基づいて実行できます。例: 100M, daily, 100M,daily。ログファイルが指定したサイズを超えるか、指定した時間間隔に達すると、ファイルはリネームされてアーカイブされ、新しいログファイルが作成されます。
@@ -1123,9 +1096,9 @@ SSL のサポートは `libpoco` ライブラリによって提供されてい�
 | `preferServerCiphers`         | クライアント優先のサーバー暗号スイート。                                                                                                                                                                                                                                                                                                                                                                                                                                      | `false`                                                                                    |
 | `privateKeyFile`              | PEM証明書の秘密鍵が格納されたファイルへのパス。ファイルには秘密鍵と証明書の両方を含めることもできます。                                                                                                                                                                                                                                                                                                                                                                                                     |                                                                                            |
 | `privateKeyPassphraseHandler` | 秘密鍵にアクセスするためのパスフレーズの入力を求めるクラス (PrivateKeyPassphraseHandler のサブクラス) 。例: `<privateKeyPassphraseHandler>`, `<name>KeyFileHandler</name>`, `<options><password>test</password></options>`, `</privateKeyPassphraseHandler>`。                                                                                                                                                                                                                                  | `KeyConsoleHandler`                                                                        |
-| `requireTLSv1`                | TLSv1.2 以降のみ (デフォルト) ではなく、TLSv1 以降を許可します。TLSv1 および TLSv1.1 を使用するには、OpenSSL のセキュリティレベルを下げる必要もあります (例: `cipherList` に `@SECLEVEL=0` を指定) 。バージョン 27.1 以降で利用可能です。有効な値: `true`、`false`。                                                                                                                                                                                                                                                                        | `false`                                                                                    |
-| `requireTLSv1_1`              | TLSv1.2 以降のみを受け入れる(デフォルト)代わりに、TLSv1.1 以降を受け入れます。TLSv1.1 を使用するには、OpenSSL のセキュリティレベルを下げる必要もあります(例: `cipherList` に `@SECLEVEL=0` を指定)。バージョン 27.1 以降で利用できます。有効な値: `true`、`false`。                                                                                                                                                                                                                                                                             | `false`                                                                                    |
-| `requireTLSv1_2`              | TLSv1.2 以降を必須にします。バージョン 27.1 以降では、OpenSSL のセキュリティレベルにかかわらず、これがデフォルトの動作です。有効な値: `true`, `false`。                                                                                                                                                                                                                                                                                                                                                           | `false`                                                                                    |
+| `requireTLSv1`                | TLSv1 接続を必須とします。有効な値: `true`, `false`。                                                                                                                                                                                                                                                                                                                                                                                                                    | `false`                                                                                    |
+| `requireTLSv1_1`              | TLSv1.1での接続を必須にします。有効な値: `true`, `false`。                                                                                                                                                                                                                                                                                                                                                                                                                 | `false`                                                                                    |
+| `requireTLSv1_2`              | TLSv1.2 接続を必須にします。有効な値: `true`, `false`。                                                                                                                                                                                                                                                                                                                                                                                                                  | `false`                                                                                    |
 | `sessionCacheSize`            | サーバーがcacheするセッションの最大数です。`0` はセッション数が無制限であることを意味します。                                                                                                                                                                                                                                                                                                                                                                                                       | [1024*20](https://github.com/ClickHouse/boringssl/blob/master/include/openssl/ssl.h#L1978) |
 | `sessionIdContext`            | サーバーが生成する各識別子に付加する、一意のランダムな文字列のセットです。文字列の長さは `SSL_MAX_SSL_SESSION_ID_LENGTH` を超えてはいけません。サーバーがセッションをキャッシュする場合でも、client がキャッシュを要求した場合でも問題の発生を防ぐのに役立つため、このパラメータは常に推奨されます。                                                                                                                                                                                                                                                                                    | `$\{application.name\}`                                                                    |
 | `sessionTimeout`              | サーバー上でセッションをキャッシュする時間 (時間単位) 。                                                                                                                                                                                                                                                                                                                                                                                                                            | `2`                                                                                        |
@@ -1638,12 +1611,6 @@ ClickHouse は、リクエストのプロトコルに対して最も優先度の
 環境リゾルバに達するまで、次に優先度の高い種類のリゾルバを順に確認します。
 これにより、複数の種類のリゾルバを組み合わせて使用することもできます。
 
-## public_macros {#public_macros}
-
-<SettingsInfoBlock type="String" default_value="replica,shard,cluster" changeable_without_restart="Yes" />
-
-`system.macros` に対する `SELECT` 権限がなくても、すべてのユーザーが関数 [`getMacro`](/ja/reference/functions/regular-functions/other-functions#getMacro) およびテーブル [`system.macros`](/ja/reference/system-tables/macros) から参照できる[マクロ](/ja/reference/settings/server-settings/settings/other#macros)を、カンマ区切りで指定します。それ以外のマクロを参照するには、この権限が必要です。空の値を指定した場合は、すべてのマクロでこの権限が必要になります。
-
 ## quick_startup {#quick_startup}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
@@ -1658,8 +1625,6 @@ ClickHouse は、リクエストのプロトコルに対して最も優先度の
 設定の検証はスキップされません。
 
 実行可能コードは約 500 MiB あり、`<mlock>` と整合性チェックはいずれもその全体を読み込みます。ページキャッシュがコールドな状態でネットワークディスクを使用している場合、この処理には数秒かかり、起動時間の大半を占めます。この設定は、テスト、ベンチマーク、短時間しか稼働しないインスタンスなど、サーバーが頻繁に再起動される環境で有用です。ただしその代償として、メモリ逼迫時にコードがページアウトされる可能性があるほか、破損した実行可能ファイルを起動時に検出できなくなります。
-
-サーバーが接続を受け付けられる状態になると、バックグラウンドスレッドがカーネルに対し、コードをページキャッシュへ読み込むよう要求します (`MADV_WILLNEED` を指定した `madvise`) 。これにより、最初のクエリでディスクからのコード読み込みを待つ時間が短縮されます。
 
 **例**
 

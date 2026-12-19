@@ -30,22 +30,6 @@ Esto se aplica tanto al parámetro `credentials` como a los ajustes `ai_function
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Lista de discos permitidos para su uso con Iceberg
 
-## apply_default_sql_security_to_streaming_tables {#apply_default_sql_security_to_streaming_tables}
-
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
-
-Si es true, una consulta `CREATE TABLE` de una tabla con un motor de procesamiento de flujos (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`) que no especifique ni `DEFINER` ni `SQL SECURITY` toma el valor predeterminado del parámetro de configuración [`default_streaming_table_sql_security`](/es/reference/settings/session-settings/default#default_streaming_table_sql_security). Con su valor predeterminado, la tabla registra como definidor al usuario que la crea y analiza en segundo plano los datos que consume con los permisos de ese usuario.
-
-Si es false, dicha consulta se almacena tal como está escrita. La tabla analiza los datos que consume sin ningún usuario, como ocurre con `SQL SECURITY INVOKER`, por lo que solo se aceptan literales allí donde el formato evaluaría una expresión. Para analizar con los permisos del usuario que crea la tabla, especifique `SQL SECURITY DEFINER`.
-
-Una tabla no puede tener un definidor si toma la fuente de los datos o el formato de una [colección con nombre](/es/reference/statements/create/named-collection). Con este parámetro de configuración activado, el `DEFINER` predeterminado que se añade automáticamente hace que falle el `CREATE TABLE` de dicha tabla, aunque no se haya escrito ninguna cláusula. Defina la fuente y el formato en la definición de la tabla en lugar de en la colección con nombre, o cree la tabla con `SQL SECURITY INVOKER`. Para `CREATE TABLE ... AS`, que no admite la cláusula, establezca [`default_streaming_table_sql_security`](/es/reference/settings/session-settings/default#default_streaming_table_sql_security) en `INVOKER` para esa consulta.
-
-Los servidores con la versión 26.11 o anterior no pueden cargar una tabla con la cláusula `SQL SECURITY`. Active este parámetro de configuración solo cuando ningún servidor de un cluster, o de una base de datos `Replicated`, ejecute una de esas versiones y no esté prevista una reversión a una versión anterior a ellas.
-
-<Note>
-  Cambiar este parámetro de configuración solo afecta a las tablas creadas posteriormente; las definiciones almacenadas de las tablas existentes no se modifican.
-</Note>
-
 ## auth_use_forwarded_address {#auth_use_forwarded_address}
 
 Usa la dirección de origen para autenticar a los client conectados a través de un proxy.
@@ -323,7 +307,10 @@ Los ajustes predeterminados son:
 
 ## disk_transaction_wait_for_blob_removal {#disk_transaction_wait_for_blob_removal}
 
-<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />Antiguo valor predeterminado de la configuración `wait_for_blob_removal` para cada disco. La configuración está obsoleta y no tiene ningún efecto: las transacciones de disco no esperan a que se complete la eliminación de blobs en segundo plano, y la cola de blobs pendientes de eliminación se persiste, en su lugar, mediante la configuración de disco `persistent_removal_log`.
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
+
+Valor predeterminado de la configuración `wait_for_blob_removal` para cada disco.
+Cuando está habilitada, el servidor espera a que se complete la eliminación de blobs en segundo plano antes de confirmar la operación.
 
 ## display_secrets_in_show_and_select {#display_secrets_in_show_and_select}
 
@@ -432,12 +419,12 @@ Además, los usuarios pueden añadir un nonce, que debe tener una longitud de 12
 </encryption_codecs>
 ```
 
-O se puede especificar en hexadecimal, como 24 dígitos hexadecimales:
+O se puede especificar en hexadecimal:
 
 ```xml
 <encryption_codecs>
     <aes_128_gcm_siv>
-        <nonce_hex>abcdefabcdefabcdefabcdef</nonce_hex>
+        <nonce_hex>abcdefabcdef</nonce_hex>
     </aes_128_gcm_siv>
 </encryption_codecs>
 ```
@@ -579,7 +566,7 @@ Define un directorio que contiene archivos proto para tipos Protobuf.
 
 ## handshake_timeout_milliseconds {#handshake_timeout_milliseconds}
 
-<SettingsInfoBlock type="UInt64" default_value="30000" changeable_without_restart="No" />Tiempo de espera real en milisegundos para toda la fase de handshake de una conexión de protocolo nativo (Hello y Addendum), MySQL o PostgreSQL, incluida la negociación TLS. Limita cuánto tiempo una conexión no autenticada puede ocupar un thread: el plazo se comprueba en cada lectura y el tiempo de espera de recepción del socket se ajusta para no superarlo, de modo que un Client que no envíe nada tampoco puede exceder el margen de tiempo asignado. Ese ajuste mantiene un mínimo de 100 milisegundos, por lo que un valor pequeño excede ligeramente el margen en lugar de acortar demasiado las lecturas. Establézcalo en 0 para desactivarlo. Desde la versión 26.12, también limita cuánto tiempo puede esperar una llamada gRPC a recibir su primer `QueryInfo` y cuánto tiempo espera una llamada gRPC que falla antes de la autenticación a que el Client reciba el error: la llamada se cancela si cualquiera de las dos esperas supera ese límite.
+<SettingsInfoBlock type="UInt64" default_value="30000" changeable_without_restart="No" />Tiempo de espera real en milisegundos para toda la fase de handshake de una conexión de protocolo nativo (Hello y Addendum), MySQL o PostgreSQL, incluida la negociación TLS. Limita cuánto tiempo una conexión no autenticada puede ocupar un hilo: el plazo se comprueba en cada lectura y el tiempo de espera de recepción del socket se ajusta para no superarlo, de modo que un Client que no envíe nada tampoco puede exceder el margen de tiempo asignado. Ese ajuste mantiene un mínimo de 100 milisegundos, por lo que un valor pequeño excede ligeramente el margen en lugar de acortar demasiado las lecturas. Establézcalo en 0 para desactivarlo.
 
 ## hdfs.libhdfs3_conf {#hdfs.libhdfs3_conf}
 
@@ -653,16 +640,6 @@ Tenga en cuenta que los archivos de configuración que se cargan por separado de
 ```xml
 <include_from>/etc/clickhouse-server/substitutions.xml</include_from>
 ```
-
-## index_analysis_thread_pool_queue_size {#index_analysis_thread_pool_queue_size}
-
-<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
-
-Número máximo de trabajos que se pueden programar en el pool de hilos de análisis de índices.
-
-<Note>
-  Un valor de `0` significa que no hay límite.
-</Note>
 
 ## insert_deduplication_version {#insert_deduplication_version}
 
@@ -972,10 +949,6 @@ Las propiedades del log pueden omitirse comentando la propiedad correspondiente.
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />La ruta del archivo de registro.
 
-## logger.max_message_size {#logger.max_message_size}
-
-<SettingsInfoBlock type="UInt64" default_value="1048576" changeable_without_restart="No" />Tamaño máximo, en bytes, de un mensaje de registro y de cada argumento de su cadena de formato. Si se supera, el contenido se trunca: se conservan el inicio y el final, y la parte central se reemplaza por un marcador que indica el número de bytes eliminados. Los datos sensibles se enmascaran antes de truncar. Se aplica a todas las salidas del registro, a `system.text_log` y a los logs enviados a los Clients. `0` significa sin límite.
-
 ## logger.rotation {#logger.rotation}
 
 <SettingsInfoBlock type="String" default_value="100M" changeable_without_restart="No" />Política de rotación: controla cuándo se rotan los archivos de registro. La rotación puede basarse en el tamaño, el tiempo o una combinación de ambos. Ejemplos: 100M, daily, 100M,daily. Una vez que el archivo de registro supera el tamaño especificado o se alcanza el intervalo de tiempo indicado, se renombra y se archiva, y se crea un nuevo archivo de registro.
@@ -1121,9 +1094,9 @@ Claves para la configuración de servidor/client:
 | `preferServerCiphers`         | Cifrados del servidor preferidos por el client.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `false`                                                                                    |
 | `privateKeyFile`              | Ruta al archivo con la clave privada del certificado PEM. El archivo puede contener una clave y un certificado al mismo tiempo.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |                                                                                            |
 | `privateKeyPassphraseHandler` | Clase (subclase de PrivateKeyPassphraseHandler) que solicita la frase de contraseña para acceder a la clave privada. Por ejemplo: `<privateKeyPassphraseHandler>`, `<name>KeyFileHandler</name>`, `<options><password>test</password></options>`, `</privateKeyPassphraseHandler>`.                                                                                                                                                                                                                                                                                                                                                                                                                                       | `KeyConsoleHandler`                                                                        |
-| `requireTLSv1`                | Acepta TLSv1 y versiones posteriores, en lugar de solo TLSv1.2 y posteriores (comportamiento predeterminado). TLSv1 y TLSv1.1 también requieren un nivel de seguridad de OpenSSL más bajo, p. ej., `@SECLEVEL=0` en `cipherList`. Disponible desde la versión 27.1. Valores aceptados: `true`, `false`.                                                                                                                                                                                                                                                                                                                                                                                                                   | `false`                                                                                    |
-| `requireTLSv1_1`              | Acepta TLSv1.1 y versiones posteriores, en lugar de solo TLSv1.2 y posteriores (el comportamiento predeterminado). TLSv1.1 también requiere un nivel de seguridad de OpenSSL más bajo, p. ej., `@SECLEVEL=0` en `cipherList`. Disponible desde la versión 27.1. Valores aceptados: `true`, `false`.                                                                                                                                                                                                                                                                                                                                                                                                                       | `false`                                                                                    |
-| `requireTLSv1_2`              | Requiere TLSv1.2 o una versión posterior. A partir de la versión 27.1, este es también el comportamiento predeterminado, independientemente del nivel de seguridad de OpenSSL. Valores aceptables: `true`, `false`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `false`                                                                                    |
+| `requireTLSv1`                | Requiere una conexión TLSv1. Valores aceptables: `true`, `false`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `false`                                                                                    |
+| `requireTLSv1_1`              | Requiere una conexión con TLSv1.1. Valores aceptables: `true`, `false`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `false`                                                                                    |
+| `requireTLSv1_2`              | Requiere una conexión TLSv1.2. Valores aceptables: `true`, `false`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `false`                                                                                    |
 | `sessionCacheSize`            | El número máximo de sesiones que el servidor mantiene en caché. Un valor de `0` significa un número ilimitado de sesiones.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | [1024*20](https://github.com/ClickHouse/boringssl/blob/master/include/openssl/ssl.h#L1978) |
 | `sessionIdContext`            | Un conjunto único de caracteres aleatorios que el servidor añade a cada identificador generado. La longitud de la cadena no debe superar `SSL_MAX_SSL_SESSION_ID_LENGTH`. Este parámetro siempre es recomendable, ya que ayuda a evitar problemas tanto si el servidor almacena la sesión en caché como si el client solicitó el almacenamiento en caché.                                                                                                                                                                                                                                                                                                                                                                 | `$\{application.name\}`                                                                    |
 | `sessionTimeout`              | Tiempo de almacenamiento en caché de la sesión en el servidor, en horas.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `2`                                                                                        |
@@ -1638,12 +1611,6 @@ ClickHouse comprobará el tipo de resolver de mayor prioridad para el protocolo 
 comprobará el siguiente tipo de resolver de mayor prioridad, hasta llegar al resolver de entorno.
 Esto también permite usar una combinación de tipos de resolver.
 
-## public_macros {#public_macros}
-
-<SettingsInfoBlock type="String" default_value="replica,shard,cluster" changeable_without_restart="Yes" />
-
-Lista separada por comas de las [macros](/es/reference/settings/server-settings/settings/other#macros) que cualquier usuario puede leer con la función [`getMacro`](/es/reference/functions/regular-functions/other-functions#getMacro) y en la tabla [`system.macros`](/es/reference/system-tables/macros) sin necesidad del permiso `SELECT` sobre `system.macros`. El resto de macros requieren ese permiso. Si el valor está vacío, todas las macros lo requieren.
-
 ## quick_startup {#quick_startup}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
@@ -1658,8 +1625,6 @@ Inicia el servidor lo más rápido posible omitiendo el trabajo opcional que rea
 La validación de la configuración no se omite.
 
 El código ejecutable ocupa unos 500 MiB, y tanto `<mlock>` como la comprobación de integridad lo leen por completo. Con la caché de páginas en frío y un disco de red, esto tarda varios segundos, que suponen la mayor parte del tiempo de inicio. Resulta útil cuando el servidor se reinicia con frecuencia, como en pruebas, pruebas de rendimiento e instancias de corta duración. La contrapartida es que el código puede paginarse fuera de la memoria cuando hay presión de memoria y que un ejecutable corrupto no se detecta durante el inicio.
-
-Cuando el servidor está listo para aceptar conexiones, un hilo en segundo plano pide al kernel que cargue el código en la caché de páginas (`madvise` con `MADV_WILLNEED`), de modo que las primeras consultas esperen menos a que el código se lea del disco.
 
 **Ejemplo**
 

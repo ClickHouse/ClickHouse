@@ -36,12 +36,7 @@ x: 1
 y: ᴺᵁᴸᴸ
 ```
 
-默认情况下，值和列名中的控制字符会显示为可见字符，从而既不会被终端吞掉，也不会被终端解释：
-
-* C0 控制字符 `0x00`-`0x1F` 以及 `DEL` `0x7F` 会显示为对应的 Unicode &quot;Control Pictures&quot; (控制符号图形，`U+2400`-`U+2421`) 。
-* C1 控制字符 (`U+0080`-`U+009F`) 以及不属于有效的 UTF-8 的字节会显示为 `U+FFFD` (`�`) 。
-
-例如，NUL 会显示为 `␀`：
+默认情况下，值和列名中的不可打印控制字符 (C0 控制字符 `0x00`–`0x1F` 以及 `DEL` `0x7F`) 会显示为对应的 Unicode &quot;Control Pictures&quot; (控制符号图形，`U+2400`–`U+2421`) ，使其保持可见，而不会被终端悄无声息地吞掉。例如，NUL 会显示为 `␀`：
 
 ```sql
 SELECT 'string with a NUL \0 character' AS test FORMAT Vertical
@@ -53,13 +48,7 @@ Row 1:
 test: string with a NUL ␀ character
 ```
 
-有三种例外情况：
-
-* `TAB` 按原样输出，会跳到下一个制表位。
-* 值中的换行符按原样输出并换行。列名中的换行符则会被替换，因为名称会渲染在单行中。
-* 完整的 SGR 序列 (`ESC [`，后跟数字位、`;` 或 `:`，再跟 `m`) 按原样输出。它仅设置文本的颜色和样式，而数据之所以能够呈现可视化效果，靠的正是它。其他任何 `ESC` 都显示为 `␛`，其后的字节则作为文本输出。
-
-自 26.12 版本起，`ESC` (SGR 序列中的除外) 、C1 控制字符以及非有效 UTF-8 的字节也会被替换。在此之前，它们会按原样输出。
+`TAB`、换行符和 `ESC` 是例外：它们始终按原样输出，因为终端会解释这些字符，而不是将其吞掉——制表符会跳到下一个制表位，换行符会换行，而数据之所以能够呈现可视化效果，靠的正是 ANSI 转义序列。列名则是这一例外中的例外：列名会渲染在单行中，因此名称中的换行符会像其他控制字符一样被替换。
 
 如需按原样输出控制字符，请禁用 [`output_format_pretty_display_control_characters`](/zh/reference/settings/formats#output_format_pretty_display_control_characters)：
 

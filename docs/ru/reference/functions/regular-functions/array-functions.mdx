@@ -16,24 +16,25 @@ doc_type: 'reference'
 
 ## array {#array}
 
-Добавлено в: v1.1.0
+Добавленный в: v1.1.0
 
 Создаёт массив из аргументов функции.
 
-Аргументы могут быть константами или столбцами. Если у их типов нет общего супертипа, то при включённой настройке `use_variant_as_common_type` (по умолчанию) результатом будет массив типа `Variant`, в противном случае будет сгенерировано исключение.
-При вызове без аргументов функция возвращает пустой массив типа `Array(Nothing)`. Чтобы создать пустой массив другого типа, используйте функции `emptyArray*`.
+Аргументы должны быть константами и иметь типы с общим супертипом.
+Нужно передать как минимум один аргумент, иначе будет неясно, массив какого типа создавать.
+Это означает, что эту функцию нельзя использовать для создания пустого массива. Для этого используйте функцию `emptyArray*`.
 
 Для той же цели используйте оператор `[ ]`.
 
 **Синтаксис**
 
 ```sql
-array([x1, x2, ..., xN])
+array(x1 [, x2, ..., xN])
 ```
 
 **Аргументы**
 
-* `x1` — Значение любого типа T. Если указан только этот аргумент, массив будет иметь тип `Array(T)`. - `[, x2, ..., xN]` — Дополнительные N значений с общим супертипом с `x1`
+* `x1` — Константное значение любого типа T. Если указан только этот аргумент, массив будет иметь тип T. - `[, x2, ..., xN]` — Дополнительные N константных значений с общим супертипом с `x1`
 
 **Возвращаемое значение**
 
@@ -53,7 +54,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 └─────────┴───────────────┘
 ```
 
-**Аргументы без общего супертипа**
+**Недопустимое использование**
 
 ```sql title=Query
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
@@ -766,7 +767,7 @@ SELECT dotProduct((1::UInt16, 2::UInt8, 3::Float32),(4::Int16, 5::Float32, 6::UI
 
 * [`Map`](/ru/reference/data-types/map): `m['key']` возвращает значение, сохранённое для `key`, или значение по умолчанию типа значения, если ключ отсутствует.
 * [`QBit`](/ru/reference/data-types/qbit): `q[n]` восстанавливает `n`-й элемент вектора с полной точностью типа элемента QBit, при этом считываются только битовые плоскости группы stride, содержащей этот элемент.
-* [`JSON`](/ru/reference/data-types/newjson) или `Nullable(JSON)`: `json['key']` возвращает значение [комбинированного подстолбца](/ru/reference/data-types/newjson#reading-json-combined-sub-columns) `json.@key`, а не литерального подстолбца `json.key`. Например, для `{"a" : {"b" : 1}}` выражение `json['a']` возвращает `{"b":1}`, тогда как `json.a` возвращает `NULL`. Ключ должен быть константной строкой. Для `Nullable(JSON)` результат подчиняется тем же правилам nullability, что и `json.key`. Путь, способный представлять `NULL` (`Dynamic` или типизированный путь, который можно обернуть в `Nullable`), даёт `NULL` для внешних строк со значением `NULL`. Ненуллируемый типизированный путь, такой как `Array` или `Map`, сохраняет там своё значение по умолчанию. Ключ также может быть константой типа `Nullable(String)`; ключ `NULL` даёт `NULL`. Вложенный доступ можно объединять в цепочку: `json['a']['b']`.
+* [`JSON`](/ru/reference/data-types/newjson) или `Nullable(JSON)`: `json['key']` возвращает значение, сохранённое по пути `key`, который должен быть константной строкой, — точно так же, как и точечная нотация `json.key`. Для `Nullable(JSON)` результат подчиняется тем же правилам nullability, что и `json.key`: путь, способный представлять `NULL` (`Dynamic` или типизированный путь, который можно обернуть в `Nullable`), даёт `NULL` для внешних строк со значением `NULL`, тогда как ненуллируемый типизированный путь, такой как `Array` или `Map`, сохраняет там своё значение по умолчанию. Ключ также может быть константой типа `Nullable(String)`; ключ `NULL` даёт `NULL`. Вложенный доступ можно объединять в цепочку: `json['a']['b']`.
 
 **Синтаксис**
 
@@ -780,7 +781,7 @@ arrayElement(arr, n)
 
 **Возвращаемое значение**
 
-Если `n` — скаляр, возвращает элемент типа `T`. Если `n` — массив, возвращает `Array(Nullable(T))`, если элементы индекса могут быть Nullable и `T` можно обернуть в `Nullable`, в противном случае — `Array(T)`. Для `Map` возвращает значение типа `V`, для `JSON` — значение комбинированного подстолбца по указанному пути. [`Any`](/ru/reference/data-types/index) или [`Array(T)`](/ru/reference/data-types/array) или [`Array(Nullable(T))`](/ru/reference/data-types/array)
+Если `n` — скаляр, возвращает элемент типа `T`. Если `n` — массив, возвращает `Array(Nullable(T))`, если элементы индекса могут быть Nullable и `T` можно обернуть в `Nullable`, в противном случае — `Array(T)`. Для `Map` возвращает значение типа `V`, для `JSON` — значение, сохранённое по указанному пути. [`Any`](/ru/reference/data-types/index) или [`Array(T)`](/ru/reference/data-types/array) или [`Array(Nullable(T))`](/ru/reference/data-types/array)
 
 **Примеры**
 
@@ -1228,8 +1229,8 @@ SELECT arrayEnumerateUniqRanked(1, [1, 2, 1], 1);
 **Пример 2**
 
 ```sql title=Query
--- With clear_depth=1 and max_array_depth=2, the elements of a two-dimensional array
--- are enumerated together, across all of its rows.
+-- with clear_depth=1 and max_array_depth=1, the result of arrayEnumerateUniqRanked
+-- is identical to that which arrayEnumerateUniqwould give for the same array.
 
 SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 ```
@@ -1245,7 +1246,7 @@ SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 -- for each element of the multidimensional array, what its position is among elements
 -- of the same value. For the first row of the passed array, [1, 2, 3], the corresponding
 -- result is [1, 1, 1], indicating that this is the first time 1, 2 and 3 are encountered.
--- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 2],
+-- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 3],
 -- indicating that 2 is encountered for a second and third time, and 1 is encountered
 -- for the second time. Likewise, for the third row of the provided array [3] the
 -- corresponding result is [2] indicating that 3 is encountered for the second time.
@@ -2085,7 +2086,7 @@ ORDER BY
 
 Добавленный в: v1.1.0
 
-Возвращает последний элемент исходного массива, для которого лямбда-функция `func(x [, y1, y2, ... yN])` возвращает true; в противном случае возвращает значение по умолчанию.
+Возвращает последний элемент исходного массива, для которого лямбда `func(x [, y1, y2, ... yN])` возвращает true; в противном случае возвращает значение по умолчанию.
 
 **Синтаксис**
 
@@ -2116,7 +2117,7 @@ c
 **Нет совпадений**
 
 ```sql title=Query
-SELECT arrayLast(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
+SELECT arrayFirst(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
 ```
 
 ```response title=Response
@@ -2527,8 +2528,6 @@ SELECT arrayMinIndex(x, y -> x/y, [4, 8, 12, 16], [1, 2, 1, 2]);
 Добавленный в: v25.1.0
 
 Вычисляет нормализованный коэффициент Джини.
-
-Если предсказанное значение равно `NaN`, то первый и третий элементы результата равны `NaN`. Если метка равна `NaN`, все три элемента равны `NaN`.
 
 **Синтаксис**
 

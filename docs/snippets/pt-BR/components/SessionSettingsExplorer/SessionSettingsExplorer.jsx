@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // O renderizador de produção do Mintlify avalia o componente exportado sem
-  // preservar os bindings no escopo do módulo. O estado lazy mantém os dados gerados
-  // nesse escopo de avaliação e os constrói apenas uma vez por montagem.
+  // Mintlify's production renderer evaluates the exported component without
+  // preserving module-scope bindings. Lazy state keeps the generated data in
+  // that evaluation scope while constructing it only once per mount.
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -32,8 +32,9 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "ai_function_*",
-      count: 12,
+      count: 13,
       settings: [
+        { name: "ai_function_allow_insecure_endpoint", path: "/ai-function#ai_function_allow_insecure_endpoint", default: "0" },
         { name: "ai_function_embedding_default_credentials", path: "/ai-function#ai_function_embedding_default_credentials", default: '""' },
         { name: "ai_function_embedding_max_batch_size", path: "/ai-function#ai_function_embedding_max_batch_size", default: "100" },
         { name: "ai_function_max_api_calls_per_query", path: "/ai-function#ai_function_max_api_calls_per_query", default: "0" },
@@ -123,11 +124,9 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "allow_experimental_*",
-      count: 8,
+      count: 6,
       settings: [
         { name: "allow_experimental_analyzer", path: "/allow-experimental#allow_experimental_analyzer", default: "1" },
-        { name: "allow_experimental_codecs_in_received_data", path: "/allow-experimental#allow_experimental_codecs_in_received_data", default: "0" },
-        { name: "allow_experimental_gpu_aggregation", path: "/allow-experimental#allow_experimental_gpu_aggregation", default: "0" },
         { name: "allow_experimental_hash_functions", path: "/allow-experimental#allow_experimental_hash_functions", default: "0" },
         { name: "allow_experimental_iceberg_compaction", path: "/allow-experimental#allow_experimental_iceberg_compaction", default: "0" },
         { name: "allow_experimental_nlp_functions", path: "/allow-experimental#allow_experimental_nlp_functions", default: "0" },
@@ -174,9 +173,8 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "allow_suspicious_*",
-      count: 10,
+      count: 9,
       settings: [
-        { name: "allow_suspicious_aggregate_function_version_0", path: "/allow-suspicious#allow_suspicious_aggregate_function_version_0", default: "0" },
         { name: "allow_suspicious_codecs", path: "/allow-suspicious#allow_suspicious_codecs", default: "0" },
         { name: "allow_suspicious_fixed_string_types", path: "/allow-suspicious#allow_suspicious_fixed_string_types", default: "0" },
         { name: "allow_suspicious_indexes", path: "/allow-suspicious#allow_suspicious_indexes", default: "0" },
@@ -591,13 +589,12 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "default_*",
-      count: 8,
+      count: 7,
       settings: [
         { name: "default_format", path: "/default#default_format", default: '""' },
         { name: "default_materialized_view_sql_security", path: "/default#default_materialized_view_sql_security", default: "DEFINER" },
         { name: "default_max_bytes_in_join", path: "/default#default_max_bytes_in_join", default: "1000000000" },
         { name: "default_normal_view_sql_security", path: "/default#default_normal_view_sql_security", default: "INVOKER" },
-        { name: "default_streaming_table_sql_security", path: "/default#default_streaming_table_sql_security", default: "DEFINER" },
         { name: "default_table_engine", path: "/default#default_table_engine", default: "MergeTree" },
         { name: "default_temporary_table_engine", path: "/default#default_temporary_table_engine", default: "Memory" },
         { name: "default_view_definer", path: "/default#default_view_definer", default: "CURRENT_USER" }
@@ -606,7 +603,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "delta_lake_*",
-      count: 12,
+      count: 11,
       settings: [
         { name: "delta_lake_accurate_write_cast", path: "/delta-lake#delta_lake_accurate_write_cast", default: "1" },
         { name: "delta_lake_enable_engine_predicate", path: "/delta-lake#delta_lake_enable_engine_predicate", default: "1" },
@@ -615,7 +612,6 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "delta_lake_insert_max_rows_in_data_file", path: "/delta-lake#delta_lake_insert_max_rows_in_data_file", default: "1000000" },
         { name: "delta_lake_log_metadata", path: "/delta-lake#delta_lake_log_metadata", default: "0" },
         { name: "delta_lake_reload_schema_for_consistency", path: "/delta-lake#delta_lake_reload_schema_for_consistency", default: "0" },
-        { name: "delta_lake_report_scan_totals_upfront", path: "/delta-lake#delta_lake_report_scan_totals_upfront", default: "1" },
         { name: "delta_lake_snapshot_end_version", path: "/delta-lake#delta_lake_snapshot_end_version", default: "-1" },
         { name: "delta_lake_snapshot_start_version", path: "/delta-lake#delta_lake_snapshot_start_version", default: "-1" },
         { name: "delta_lake_snapshot_version", path: "/delta-lake#delta_lake_snapshot_version", default: "-1" },
@@ -671,7 +667,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "distributed_cache_*",
-      count: 32,
+      count: 31,
       settings: [
         { name: "distributed_cache_alignment", path: "/distributed-cache#distributed_cache_alignment", default: "0" },
         { name: "distributed_cache_bypass_connection_pool", path: "/distributed-cache#distributed_cache_bypass_connection_pool", default: "0" },
@@ -702,7 +698,6 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "distributed_cache_receive_timeout_milliseconds", path: "/distributed-cache#distributed_cache_receive_timeout_milliseconds", default: "10000" },
         { name: "distributed_cache_receive_timeout_ms", path: "/distributed-cache#distributed_cache_receive_timeout_ms", default: "3000" },
         { name: "distributed_cache_registry_show_certificate_and_signature", path: "/distributed-cache#distributed_cache_registry_show_certificate_and_signature", default: "0" },
-        { name: "distributed_cache_retry_range", path: "/distributed-cache#distributed_cache_retry_range", default: "16777216" },
         { name: "distributed_cache_send_timeout_ms", path: "/distributed-cache#distributed_cache_send_timeout_ms", default: "3000" },
         { name: "distributed_cache_tcp_keep_alive_timeout_ms", path: "/distributed-cache#distributed_cache_tcp_keep_alive_timeout_ms", default: "2900" },
         { name: "distributed_cache_throw_on_error", path: "/distributed-cache#distributed_cache_throw_on_error", default: "0" },
@@ -735,13 +730,12 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "distributed_plan_*",
-      count: 22,
+      count: 20,
       settings: [
         { name: "distributed_plan_default_reader_bucket_count", path: "/distributed-plan#distributed_plan_default_reader_bucket_count", default: "0" },
         { name: "distributed_plan_default_shuffle_join_bucket_count", path: "/distributed-plan#distributed_plan_default_shuffle_join_bucket_count", default: "8" },
         { name: "distributed_plan_exchange_compression_method", path: "/distributed-plan#distributed_plan_exchange_compression_method", default: "LZ4" },
         { name: "distributed_plan_exchange_max_held_state_packet_bytes", path: "/distributed-plan#distributed_plan_exchange_max_held_state_packet_bytes", default: "65536" },
-        { name: "distributed_plan_exchange_max_packet_bytes", path: "/distributed-plan#distributed_plan_exchange_max_packet_bytes", default: "268435456" },
         { name: "distributed_plan_exchange_zstd_compression_level", path: "/distributed-plan#distributed_plan_exchange_zstd_compression_level", default: "1" },
         { name: "distributed_plan_execute_locally", path: "/distributed-plan#distributed_plan_execute_locally", default: "0" },
         { name: "distributed_plan_fallback_to_local_execution", path: "/distributed-plan#distributed_plan_fallback_to_local_execution", default: "1" },
@@ -756,7 +750,6 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "distributed_plan_prefer_replicas_over_workers", path: "/distributed-plan#distributed_plan_prefer_replicas_over_workers", default: "0" },
         { name: "distributed_plan_read_in_order", path: "/distributed-plan#distributed_plan_read_in_order", default: "0" },
         { name: "distributed_plan_worker_cluster", path: "/distributed-plan#distributed_plan_worker_cluster", default: '""' },
-        { name: "distributed_plan_worker_query_lease_ms", path: "/distributed-plan#distributed_plan_worker_query_lease_ms", default: "10000" },
         { name: "distributed_plan_workers_num", path: "/distributed-plan#distributed_plan_workers_num", default: "0" },
         { name: "distributed_plan_workers_provisioning_timeout_ms", path: "/distributed-plan#distributed_plan_workers_provisioning_timeout_ms", default: "10000" }
       ],
@@ -773,6 +766,16 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       children: []
     },
     {
+      label: "dynamic_disk_*",
+      count: 3,
+      settings: [
+        { name: "dynamic_disk_allow_from_env", path: "/dynamic-disk#dynamic_disk_allow_from_env", default: "0" },
+        { name: "dynamic_disk_allow_from_zk", path: "/dynamic-disk#dynamic_disk_allow_from_zk", default: "0" },
+        { name: "dynamic_disk_allow_include", path: "/dynamic-disk#dynamic_disk_allow_include", default: "0" }
+      ],
+      children: []
+    },
+    {
       label: "empty_result_*",
       count: 2,
       settings: [
@@ -783,11 +786,10 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 89,
+      count: 86,
       settings: [
         { name: "enable_adaptive_aggregator", path: "/enable#enable_adaptive_aggregator", default: "1" },
         { name: "enable_add_distinct_to_in_subqueries", path: "/enable#enable_add_distinct_to_in_subqueries", default: "0" },
-        { name: "enable_amac_in_hash_join", path: "/enable#enable_amac_in_hash_join", default: "auto" },
         { name: "enable_automatic_decision_for_merging_across_partitions_for_final", path: "/enable#enable_automatic_decision_for_merging_across_partitions_for_final", default: "1" },
         { name: "enable_cascades_optimizer", path: "/enable#enable_cascades_optimizer", default: "0" },
         { name: "enable_cleanup_old_data_files_compaction", path: "/enable#enable_cleanup_old_data_files_compaction", default: "0" },
@@ -814,7 +816,6 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_job_stack_trace", path: "/enable#enable_job_stack_trace", default: "0" },
         { name: "enable_json_ast_dialect", path: "/enable#enable_json_ast_dialect", default: "0" },
         { name: "enable_json_lazy_type_hints", path: "/enable#enable_json_lazy_type_hints", default: "0" },
-        { name: "enable_keyed_recursive_cte", path: "/enable#enable_keyed_recursive_cte", default: "0" },
         { name: "enable_kusto_dialect", path: "/enable#enable_kusto_dialect", default: "0" },
         { name: "enable_lateral_join", path: "/enable#enable_lateral_join", default: "0" },
         { name: "enable_lazy_columns_replication", path: "/enable#enable_lazy_columns_replication", default: "1" },
@@ -853,7 +854,6 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_sharing_sets_for_mutations", path: "/enable#enable_sharing_sets_for_mutations", default: "1" },
         { name: "enable_streaming_queries", path: "/enable#enable_streaming_queries", default: "0" },
         { name: "enable_subcolumn_codecs", path: "/enable#enable_subcolumn_codecs", default: "0" },
-        { name: "enable_substrait", path: "/enable#enable_substrait", default: "0" },
         { name: "enable_sz3_codec", path: "/enable#enable_sz3_codec", default: "0" },
         { name: "enable_t64_codec_mask_variants", path: "/enable#enable_t64_codec_mask_variants", default: "0" },
         { name: "enable_table_namespaces", path: "/enable#enable_table_namespaces", default: "0" },
@@ -1091,16 +1091,6 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       children: []
     },
     {
-      label: "gpu_aggregation_*",
-      count: 3,
-      settings: [
-        { name: "gpu_aggregation_batch_bytes", path: "/gpu-aggregation#gpu_aggregation_batch_bytes", default: "268435456" },
-        { name: "gpu_aggregation_hash_table", path: "/gpu-aggregation#gpu_aggregation_hash_table", default: "1" },
-        { name: "gpu_aggregation_readers", path: "/gpu-aggregation#gpu_aggregation_readers", default: "0" }
-      ],
-      children: []
-    },
-    {
       label: "grace_hash_*",
       count: 2,
       settings: [
@@ -1111,14 +1101,13 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "group_by_*",
-      count: 7,
+      count: 6,
       settings: [
         { name: "group_by_overflow_mode", path: "/group-by#group_by_overflow_mode", default: "throw" },
         { name: "group_by_top_k_optimization_observation_rows", path: "/group-by#group_by_top_k_optimization_observation_rows", default: "65536" },
         { name: "group_by_top_k_optimization_shared_boundary", path: "/group-by#group_by_top_k_optimization_shared_boundary", default: "1" },
         { name: "group_by_two_level_threshold", path: "/group-by#group_by_two_level_threshold", default: "100000" },
         { name: "group_by_two_level_threshold_bytes", path: "/group-by#group_by_two_level_threshold_bytes", default: "50000000" },
-        { name: "group_by_unwrap_nested_tuples", path: "/group-by#group_by_unwrap_nested_tuples", default: "1" },
         { name: "group_by_use_nulls", path: "/group-by#group_by_use_nulls", default: "0" }
       ],
       children: []
@@ -1256,7 +1245,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "iceberg_insert_max_bytes_in_data_file", path: "/iceberg-insert#iceberg_insert_max_bytes_in_data_file", default: "536870912" },
         { name: "iceberg_insert_max_data_files_in_upload", path: "/iceberg-insert#iceberg_insert_max_data_files_in_upload", default: "8" },
         { name: "iceberg_insert_max_partitions", path: "/iceberg-insert#iceberg_insert_max_partitions", default: "100" },
-        { name: "iceberg_insert_max_rows_in_data_file", path: "/iceberg-insert#iceberg_insert_max_rows_in_data_file", default: "100000000000" },
+        { name: "iceberg_insert_max_rows_in_data_file", path: "/iceberg-insert#iceberg_insert_max_rows_in_data_file", default: "1000000" },
         { name: "iceberg_insert_max_sort_buffer_bytes", path: "/iceberg-insert#iceberg_insert_max_sort_buffer_bytes", default: "1073741824" },
         { name: "iceberg_insert_merge_manifests", path: "/iceberg-insert#iceberg_insert_merge_manifests", default: "1" },
         { name: "iceberg_insert_single_manifest_for_all_partitions", path: "/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions", default: "0" },
@@ -2130,7 +2119,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "optimize_*",
-      count: 34,
+      count: 33,
       settings: [
         { name: "optimize_aggregators_of_group_by_keys", path: "/optimize#optimize_aggregators_of_group_by_keys", default: "1" },
         { name: "optimize_append_index", path: "/optimize#optimize_append_index", default: "0" },
@@ -2145,7 +2134,6 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "optimize_empty_string_comparisons", path: "/optimize#optimize_empty_string_comparisons", default: "1" },
         { name: "optimize_extract_common_expressions", path: "/optimize#optimize_extract_common_expressions", default: "1" },
         { name: "optimize_functions_to_subcolumns", path: "/optimize#optimize_functions_to_subcolumns", default: "1" },
-        { name: "optimize_insert_select_in_order", path: "/optimize#optimize_insert_select_in_order", default: "1" },
         { name: "optimize_inverse_dictionary_lookup", path: "/optimize#optimize_inverse_dictionary_lookup", default: "1" },
         { name: "optimize_multiif_to_if", path: "/optimize#optimize_multiif_to_if", default: "1" },
         { name: "optimize_mutations_with_partition_pruning", path: "/optimize#optimize_mutations_with_partition_pruning", default: "1" },
@@ -2267,9 +2255,8 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "optimize_rewrite_*",
-      count: 8,
+      count: 7,
       settings: [
-        { name: "optimize_rewrite_aggregate_function_or_null", path: "/optimize-rewrite#optimize_rewrite_aggregate_function_or_null", default: "1" },
         { name: "optimize_rewrite_aggregate_function_with_if", path: "/optimize-rewrite#optimize_rewrite_aggregate_function_with_if", default: "1" },
         { name: "optimize_rewrite_array_exists_to_has", path: "/optimize-rewrite#optimize_rewrite_array_exists_to_has", default: "1" },
         { name: "optimize_rewrite_array_filter_length_to_array_count", path: "/optimize-rewrite#optimize_rewrite_array_filter_length_to_array_count", default: "1" },
@@ -2327,12 +2314,11 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "page_cache_*",
-      count: 5,
+      count: 4,
       settings: [
         { name: "page_cache_block_size", path: "/page-cache#page_cache_block_size", default: "1048576" },
         { name: "page_cache_inject_eviction", path: "/page-cache#page_cache_inject_eviction", default: "0" },
         { name: "page_cache_lookahead_blocks", path: "/page-cache#page_cache_lookahead_blocks", default: "16" },
-        { name: "page_cache_max_blocks_per_read", path: "/page-cache#page_cache_max_blocks_per_read", default: "256" },
         { name: "page_cache_max_coalesced_bytes", path: "/page-cache#page_cache_max_coalesced_bytes", default: "16777216" }
       ],
       children: []
@@ -2372,7 +2358,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "parallel_replicas_mark_segment_size", path: "/parallel-replicas#parallel_replicas_mark_segment_size", default: "0" },
         { name: "parallel_replicas_min_number_of_rows_per_replica", path: "/parallel-replicas#parallel_replicas_min_number_of_rows_per_replica", default: "0" },
         { name: "parallel_replicas_mode", path: "/parallel-replicas#parallel_replicas_mode", default: "read_tasks" },
-        { name: "parallel_replicas_plan_based", path: "/parallel-replicas#parallel_replicas_plan_based", default: "1" },
+        { name: "parallel_replicas_plan_based", path: "/parallel-replicas#parallel_replicas_plan_based", default: "0" },
         { name: "parallel_replicas_prefer_local_join", path: "/parallel-replicas#parallel_replicas_prefer_local_join", default: "1" },
         { name: "parallel_replicas_prefer_local_replica", path: "/parallel-replicas#parallel_replicas_prefer_local_replica", default: "1" },
         { name: "parallel_replicas_support_projection", path: "/parallel-replicas#parallel_replicas_support_projection", default: "1" }
@@ -2796,12 +2782,19 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       ],
       children: []
     },
-    { label: "serialize_*", count: 1, settings: [{ name: "serialize_query_plan", path: "/serialize#serialize_query_plan", default: "0" }], children: [] },
+    {
+      label: "serialize_*",
+      count: 2,
+      settings: [
+        { name: "serialize_query_plan", path: "/serialize#serialize_query_plan", default: "0" },
+        { name: "serialize_string_in_memory_with_zero_byte", path: "/serialize#serialize_string_in_memory_with_zero_byte", default: "1" }
+      ],
+      children: []
+    },
     {
       label: "shared_merge_*",
-      count: 5,
+      count: 4,
       settings: [
-        { name: "shared_merge_tree_max_replica_delay_for_sequential_consistency", path: "/shared-merge#shared_merge_tree_max_replica_delay_for_sequential_consistency", default: "0" },
         {
           name: "shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms",
           path: "/shared-merge#shared_merge_tree_sequential_consistency_initial_parts_update_backoff_ms",
@@ -3017,7 +3010,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "use_concurrency_control_for_indexes", path: "/use#use_concurrency_control_for_indexes", default: "1" },
         { name: "use_concurrency_control_for_max_threads", path: "/use#use_concurrency_control_for_max_threads", default: "1" },
         { name: "use_constant_folding_in_index_analysis", path: "/use#use_constant_folding_in_index_analysis", default: "0" },
-        { name: "use_datalake_metadata_statistics", path: "/use#use_datalake_metadata_statistics", default: "1" },
+        { name: "use_datalake_metadata_statistics", path: "/use#use_datalake_metadata_statistics", default: "0" },
         { name: "use_hash_table_stats_for_join_reordering", path: "/use#use_hash_table_stats_for_join_reordering", default: "1" },
         { name: "use_hedged_requests", path: "/use#use_hedged_requests", default: "1" },
         { name: "use_hive_partitioning", path: "/use#use_hive_partitioning", default: "1" },
@@ -3042,13 +3035,12 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_iceberg_*",
-      count: 5,
+      count: 4,
       settings: [
         { name: "use_iceberg_manifest_list_partition_pruning", path: "/use-iceberg#use_iceberg_manifest_list_partition_pruning", default: "1" },
         { name: "use_iceberg_metadata_files_cache", path: "/use-iceberg#use_iceberg_metadata_files_cache", default: "1" },
         { name: "use_iceberg_partition_pruning", path: "/use-iceberg#use_iceberg_partition_pruning", default: "1" },
-        { name: "use_iceberg_table_statistics_ndv", path: "/use-iceberg#use_iceberg_table_statistics_ndv", default: "1" },
-        { name: "use_iceberg_top_k_file_pruning", path: "/use-iceberg#use_iceberg_top_k_file_pruning", default: "1" }
+        { name: "use_iceberg_table_statistics_ndv", path: "/use-iceberg#use_iceberg_table_statistics_ndv", default: "0" }
       ],
       children: []
     },
@@ -3129,8 +3121,9 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_text_*",
-      count: 6,
+      count: 7,
       settings: [
+        { name: "use_text_index_for_substring_search", path: "/use-text#use_text_index_for_substring_search", default: "0" },
         { name: "use_text_index_header_cache", path: "/use-text#use_text_index_header_cache", default: "1" },
         { name: "use_text_index_like_evaluation_by_dictionary_scan", path: "/use-text#use_text_index_like_evaluation_by_dictionary_scan", default: "1" },
         { name: "use_text_index_negative_tokens_cache", path: "/use-text#use_text_index_negative_tokens_cache", default: "1" },
@@ -3637,7 +3630,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
           type="search"
           value={searchTerm}
           onChange={(event) => setSearchTerm(event.target.value)}
-          placeholder="Pesquisar configurações, por exemplo, parallel replicas ou %materialized%"
+          placeholder="Pesquisar configurações, p. ex.: parallel replicas ou %materialized%"
           className="w-full rounded-lg border border-gray-500 bg-gray-50 py-2 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-600 focus:border-gray-600 focus:outline-0 focus-visible:outline-0 dark:border-white/30 dark:bg-white/5 dark:text-white dark:placeholder:text-gray-400 dark:focus:border-[#fdff75]"
         />
       </div>

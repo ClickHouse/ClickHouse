@@ -53,7 +53,6 @@ Os motores de tabela a seguir também têm suporte e são usados exatamente como
 * Null
 * Buffer
 * Memory
-* [RemoteSecure](/pt-BR/reference/engines/table-engines/special/remote)
 * `IcebergS3` e `IcebergAzure`
 * Deltalake
 * Hudi
@@ -81,7 +80,6 @@ Ao criar um dicionário que lê dados de uma tabela do ClickHouse, inclua o nome
 
 Oferecemos suporte a consultas federadas do ClickHouse para comunicação entre clusters na nuvem e com clusters ClickHouse autogerenciados externos. No momento, o ClickHouse Cloud oferece suporte a consultas federadas com os seguintes motores de integração:
 
-* Motor de tabela [`RemoteSecure`](/pt-BR/reference/engines/table-engines/special/remote), para consultar serviços ClickHouse ou clusters remotos com shards
 * `IcebergS3` e `IcebergAzure`
 * `PaimonS3` e `PaimonAzure` (experimental; entre em contato com o Suporte para verificar a disponibilidade)
 * Deltalake
@@ -119,7 +117,7 @@ Os recursos experimentais são desativados nos serviços do ClickHouse Cloud par
 
 ### Coleções nomeadas {#named-collections}
 
-[Coleções nomeadas](/pt-BR/concepts/features/configuration/server-config/named-collections) criadas por DDL estão em prévia privada no ClickHouse Cloud. A habilitação é feita por serviço: todo novo serviço começa com as coleções nomeadas criadas por DDL Disabled, mesmo que outros serviços da mesma organização já as tenham habilitado. Entre em contato com o Suporte para habilitá-las em cada serviço que precisar delas. Coleções nomeadas definidas em arquivos de configuração não estão disponíveis porque os usuários não podem modificar os arquivos de configuração do servidor no ClickHouse Cloud.
+[Coleções nomeadas](/pt-BR/concepts/features/configuration/server-config/named-collections) criadas por DDL estão em prévia privada no ClickHouse Cloud. Entre em contato com o Suporte para habilitá-las no seu serviço. Coleções nomeadas definidas em arquivos de configuração não estão disponíveis porque os usuários não podem modificar os arquivos de configuração do servidor no ClickHouse Cloud.
 
 Os backups ainda não oferecem suporte a coleções nomeadas; por isso, a restauração de um backup com tabelas ou dicionários que as utilizem falhará. Para verificar se o seu serviço usa coleções nomeadas, execute `SELECT name FROM system.named_collections` com um usuário que consiga ver todas as coleções nomeadas (por exemplo, um administrador). Se a consulta retornar alguma linha, entre em contato com o Suporte antes de restaurar um backup. Um resultado vazio não é conclusivo se privilégios `SHOW NAMED COLLECTIONS` com escopo restrito ocultarem uma ou mais coleções. Isso será resolvido no ClickHouse 26.12.
 

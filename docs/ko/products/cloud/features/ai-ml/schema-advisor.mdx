@@ -19,7 +19,6 @@ ClickHouse에서는 스키마가 테이블의 저장 방식을 결정합니다. 
 Schema Advisor는 이 작업을 돕습니다. 권장 사항은 [모니터링](/ko/products/cloud/features/monitoring/recommendations#schema-recommendations)의 쿼리 로그(query logs)를 바탕으로 하며, AI가 생성한 것이 아니라 결정적 테스트를 통해 도출됩니다.
 이러한 권장 사항을 적용하려는 경우 Schema Advisor가 이를 위한 계획을 제안합니다.
 내구성 있는(durable) 워크플로가 SQL을 실행하며, 각 단계는 사용자가 승인해야 워크플로가 다음 단계로 진행됩니다.
-동일한 절차는 클라우드 API를 통해서도 사용할 수 있습니다. 자세한 내용은 [API를 통해 Schema Advisor 사용하기](/ko/products/cloud/features/ai-ml/schema-advisor-api)를 참조하십시오.
 
 <Warning>
   Schema Advisor는 프리뷰 기능입니다. 향후 변경될 수 있으며, 표준 ClickHouse Cloud SLA가 적용되지 않습니다.
@@ -89,7 +88,7 @@ Schema Advisor는 계획을 수립하고 각 단계의 SQL을 보여줍니다. �
 분석을 실행할 위치는 다음 중에서 선택할 수 있습니다.
 
 * **현재 서비스에서 실행.** 현재 사용 중인 서비스에서 분석을 수행합니다.
-* **격리된 서비스에서 실행.** Schema Advisor가 최신 백업에서 복원한 별도의 일시적 서비스를 생성합니다. 이 옵션을 사용하려면 백업이 설정되어 있어야 하며, 조직에서 서비스를 생성할 수 있는 권한(permission)과 해당 서비스의 백업을 관리할 수 있는 권한이 필요합니다.
+* **격리된 서비스에서 실행.** Schema Advisor가 최신 백업에서 복원한 별도의 일시적 서비스를 생성합니다. 이 옵션을 사용하려면 백업이 설정되어 있어야 합니다.
   벤치마킹 쿼리는 이 데이터 사본에서 실행됩니다. 이는 여러 서비스가 동일한 저장소를 공유하는 [웨어하우스(warehouse)](/ko/products/cloud/features/infrastructure/warehouses)와는 다른 방식입니다.
 
 ## 변경 사항 배포 {#deploy-a-change}
@@ -112,6 +111,7 @@ Schema Advisor는 계획을 수립하고 각 단계의 SQL을 보여줍니다. �
 ## 모델 및 데이터 처리 {#models-and-data-handling}
 
 기본적으로 Schema Advisor의 모델 호출은 Amazon Bedrock 기반의 ClickHouse Inference Gateway를 통해 처리됩니다.
+
 ClickHouse는 사용자 데이터를 모델 학습에 사용하지 않습니다. 모델에 전송되는 정보는 테이블 스키마(table schema)에 대한 메타데이터와 권장 사항뿐입니다.
 
 ## 제한 사항 {#limitations}
@@ -124,7 +124,6 @@ ClickHouse는 사용자 데이터를 모델 학습에 사용하지 않습니다.
 
 ## 관련 페이지 {#related-pages}
 
-* [API를 통해 Schema Advisor 사용하기](/ko/products/cloud/features/ai-ml/schema-advisor-api)
 * [클라우드 콘솔의 모니터링](/ko/products/cloud/features/monitoring/cloud-console)
 * [쿼리 인사이트](/ko/products/cloud/features/sql-console-features/query-insights)
 * [웨어하우스(warehouse)](/ko/products/cloud/features/infrastructure/warehouses)

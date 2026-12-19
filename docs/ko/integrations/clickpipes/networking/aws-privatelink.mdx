@@ -41,7 +41,7 @@ ClickPipes 역방향 Private Endpoint는 다음 AWS PrivateLink 방식 중 하�
 ### VPC 리소스 {#vpc-resource}
 
 <Info>
-  cross-region 연결은 지원되지 않습니다.
+  리전 간 연결은 지원되지 않습니다.
 </Info>
 
 [PrivateLink](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html)를 사용하면 ClickPipes에서 VPC 리소스에 액세스할 수 있습니다. 이 방식에서는 데이터 소스 앞에 로드 밸런서를 설정할 필요가 없습니다.
@@ -52,73 +52,11 @@ RDS 클러스터에서 데이터를 수집하는 Postgres CDC에 권장되는 �
 
 VPC 리소스와 함께 PrivateLink를 설정하려면 다음을 수행하십시오.
 
-1. 보안 그룹 구성
-2. 리소스 게이트웨이 생성
-3. 리소스 구성 생성
-4. 리소스 공유 생성
+1. 리소스 게이트웨이 생성
+2. 리소스 구성 생성
+3. 리소스 공유 생성
 
 <Steps>
-  <Step title="보안 그룹 구성" id="configure-security-groups">
-    ClickPipes의 트래픽은 ClickPipes → 리소스 게이트웨이 → 데이터베이스의 두 단계를 거쳐 데이터베이스에 도달합니다.
-    리소스 게이트웨이는 자체 네트워크 인터페이스에서 데이터베이스로 새 연결을 열기 때문에, 데이터베이스는 ClickPipes가 아닌 리소스 게이트웨이의 IP 주소를 소스로 인식합니다.
-    이 연결은 두 개의 보안 그룹에서 검사하며, 두 보안 그룹 모두 연결을 허용해야 합니다.
-
-    | 보안 그룹           | 방향    | 프로토콜 및 포트       | 대상 또는 소스                              |
-    | --------------- | ----- | --------------- | ------------------------------------- |
-    | 리소스 게이트웨이 보안 그룹 | 아웃바운드 | TCP `<DB_PORT>` | 데이터베이스 보안 그룹 또는 데이터베이스 서브넷 CIDR       |
-    | 데이터베이스 보안 그룹    | 인바운드  | TCP `<DB_PORT>` | 리소스 게이트웨이 보안 그룹 또는 리소스 게이트웨이 서브넷 CIDR |
-
-    `<DB_PORT>`는 데이터베이스가 수신 대기하는 포트입니다. 예를 들어 Postgres는 `5432`, MySQL은 `3306`, MongoDB는 `27017`입니다.
-    보안 그룹은 상태 유지형(stateful)이므로 응답 트래픽에 대한 규칙은 필요하지 않습니다.
-
-    <Note>
-      리소스 게이트웨이의 보안 그룹은 리소스 게이트웨이에서 리소스로 나가는 아웃바운드 트래픽만 제어합니다. ClickPipes를 위해 이 보안 그룹에 인바운드 규칙을 추가할 필요는 없습니다.
-      새로 만든 보안 그룹은 기본적으로 모든 아웃바운드 트래픽을 허용합니다. 이 규칙을 그대로 두면 리소스 게이트웨이가 이미 데이터베이스에 접근할 수 있습니다. 접근을 제한하려면 이 규칙을 위의 아웃바운드 규칙으로 대체하십시오.
-      자세한 내용은 [AWS 문서](https://docs.aws.amazon.com/vpc/latest/privatelink/resource-gateway.html#resource-gateway-security-groups)를 참조하십시오.
-    </Note>
-
-    보안 그룹은 [AWS 콘솔](https://docs.aws.amazon.com/vpc/latest/userguide/creating-security-groups.html)에서 구성하거나 다음 명령어로 구성할 수 있습니다.
-
-    리소스 게이트웨이용 보안 그룹을 생성합니다.
-
-    ```bash
-    aws ec2 create-security-group \
-        --vpc-id <VPC_ID> \
-        --group-name <RESOURCE_GATEWAY_SG_NAME> \
-        --description "ClickPipes resource gateway"
-    ```
-
-    출력에는 다음 단계에서 필요한 보안 그룹 ID가 포함됩니다.
-
-    리소스 게이트웨이에서 데이터베이스로 나가는 아웃바운드 트래픽을 허용하십시오:
-
-    ```bash
-    aws ec2 authorize-security-group-egress \
-        --group-id <RESOURCE_GATEWAY_SG_ID> \
-        --ip-permissions 'IpProtocol=tcp,FromPort=<DB_PORT>,ToPort=<DB_PORT>,UserIdGroupPairs=[{GroupId=<DB_SG_ID>}]'
-    ```
-
-    리소스 게이트웨이에서 데이터베이스로 향하는 인바운드 트래픽을 허용하세요:
-
-    ```bash
-    aws ec2 authorize-security-group-ingress \
-        --group-id <DB_SG_ID> \
-        --protocol tcp \
-        --port <DB_PORT> \
-        --source-group <RESOURCE_GATEWAY_SG_ID>
-    ```
-
-    <Note>
-      리소스 게이트웨이(resource gateway) 또는 데이터베이스 서브넷에서 사용자 정의 네트워크 접근 제어 목록(ACLs)을 사용하는 경우, 해당 ACL에서도 이 트래픽을 허용해야 합니다.
-      네트워크 ACL은 상태 비저장 방식이므로 데이터베이스 서브넷에서 인바운드 TCP `<DB_PORT>`를 허용하고, 반환 트래픽을 위해 아웃바운드 TCP `1024-65535`도 허용하십시오.
-    </Note>
-
-    <Tip>
-      VPC 리소스를 사용하는 ClickPipe가 `dial error: timeout` 오류로 실패하면 두 보안 그룹을 모두 확인하십시오.
-      리소스 게이트웨이 보안 그룹에서 `<DB_PORT>`를 허용하는 것만으로는 충분하지 않습니다. 데이터베이스 보안 그룹에서도 리소스 게이트웨이에서 들어오는 인바운드 트래픽을 허용해야 합니다.
-    </Tip>
-  </Step>
-
   <Step title="리소스 게이트웨이 만들기" id="create-resource-gateway">
     리소스 게이트웨이는 VPC에서 지정한 리소스로 향하는 트래픽을 수신하는 지점입니다.
 
@@ -130,13 +68,13 @@ VPC 리소스와 함께 PrivateLink를 설정하려면 다음을 수행하십시
       이 요구 사항을 충족하지 않으면 Reverse Private Endpoint가 실패 상태로 전환됩니다.
     </Note>
 
-    [AWS 콘솔](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html)에서 생성하거나, [이전 단계](#configure-security-groups)에서 만든 리소스 게이트웨이 보안 그룹을 사용하여 다음 명령어로 리소스 게이트웨이를 생성할 수 있습니다:
+    [AWS 콘솔](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) 또는 다음 명령어를 사용하여 리소스 게이트웨이를 생성할 수 있습니다:
 
     ```bash
     aws vpc-lattice create-resource-gateway \
         --vpc-identifier <VPC_ID> \
         --subnet-ids <SUBNET_IDS> \
-        --security-group-ids <RESOURCE_GATEWAY_SG_ID> \
+        --security-group-ids <SG_IDs> \
         --name <RESOURCE_GATEWAY_NAME>
     ```
 
@@ -215,8 +153,8 @@ VPC 리소스와 함께 PrivateLink를 설정하려면 다음을 수행하십시
     이제 VPC 리소스를 사용하여 [Reverse private endpoint가 있는 ClickPipe를 생성](#creating-clickpipe)할 준비가 되었습니다. 다음을 수행하십시오.
 
     * `VPC endpoint type`을 `VPC Resource`로 설정합니다.
-    * `Resource configuration ID`를 3단계에서 생성한 Resource-Configuration의 ID로 설정합니다.
-    * `Resource share ARN`을 4단계에서 생성한 Resource-Share의 ARN으로 설정합니다.
+    * `Resource configuration ID`를 2단계에서 생성한 Resource-Configuration의 ID로 설정합니다.
+    * `Resource share ARN`을 3단계에서 생성한 Resource-Share의 ARN으로 설정합니다.
 
     VPC 리소스를 사용하는 PrivateLink에 대한 자세한 내용은 [AWS 설명서](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html)를 참조하십시오.
   </Step>
@@ -244,15 +182,11 @@ ClickPipes for MSK에 권장되는 옵션입니다.
 데이터 소스 앞에 NLB(Network Load Balancer)를 설정하고
 VPC 엔드포인트 서비스에서 NLB를 사용하도록 구성해야 합니다.
 
-<Note>
-  일부 관리형 서비스는 VPC 엔드포인트 서비스를 자동으로 생성하므로 NLB나 엔드포인트 서비스를 직접 설정할 필요가 없습니다. MongoDB Atlas는 [MongoDB ClickPipes용 AWS PrivateLink 설정 가이드](/ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas)를 따르십시오.
-</Note>
-
 VPC 엔드포인트 서비스는 [Private DNS로 구성](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html)할 수 있으며, ClickPipes VPC에서 이를 사용할 수 있습니다.
 AWS PrivateLink 관리형 Private DNS가 항상 적합한 옵션은 아닙니다.
 
 * 데이터 소스의 도메인 이름을 소유하지 않아 AWS에서 검증할 수 없는 경우
-* Confluent Cloud처럼 공급자가 컨슈머에게 DNS 해석 관리를 요구하는 경우
+* Confluent Cloud처럼 공급자가 소비자에게 DNS 해석 관리를 요구하는 경우
 
 이러한 경우 [Custom private DNS](#custom-private-dns)를 참조하십시오.
 
@@ -260,8 +194,8 @@ AWS PrivateLink 관리형 Private DNS가 항상 적합한 옵션은 아닙니다
 
 * Private DNS 지원이 필요한 온프레미스 Kafka 설정
 * [Confluent Cloud 프라이빗 연결](/ko/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes)
-* [Postgres CDC를 위한 cross-region 연결](/ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
-* [MSK 클러스터를 위한 cross-region 연결](/ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
+* [Postgres CDC를 위한 교차 리전 연결](/ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
+* [MSK 클러스터를 위한 교차 리전 연결](/ko/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
 
 자세한 내용은 [시작하기](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) 가이드를 참조하십시오.
 
@@ -271,7 +205,7 @@ AWS PrivateLink 관리형 Private DNS가 항상 적합한 옵션은 아닙니다
 </Info>
 
 <Info>
-  ClickPipes용 [cross-region 액세스](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html#endpoint-service-cross-region)를
+  ClickPipes용 [교차 리전 액세스](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html#endpoint-service-cross-region)를
   구성할 수 있습니다. VPC 엔드포인트 서비스의 허용된 리전에 [ClickPipe 리전](#aws-privatelink-regions)을 추가하십시오.
 </Info>
 
@@ -374,9 +308,9 @@ AWS PrivateLink는 검증된 도메인이 있는 VPC 엔드포인트 서비스�
 </div>
 
 * VPC 리소스에는 구성 공유 ARN과 구성 ID를 입력합니다.
-* MSK 다중 VPC에는 클러스터 ARN과 생성된 엔드포인트에 사용할 인증 메서드를 입력합니다.
+* MSK multi-VPC에는 클러스터 ARN과 생성된 엔드포인트에 사용할 인증 메서드를 입력합니다.
 * VPC 엔드포인트 서비스에는 서비스 이름을 입력합니다.
-* 필요에 따라 [사용자 지정 프라이빗 DNS](#custom-private-dns) 이름을 입력합니다.
+* 필요에 따라 [custom private DNS](#custom-private-dns) 이름을 입력합니다.
 
 7. `Create`를 클릭하고 역방향 프라이빗 엔드포인트가 Ready 상태가 될 때까지 기다립니다.
 
@@ -394,11 +328,9 @@ AWS PrivateLink는 검증된 도메인이 있는 VPC 엔드포인트 서비스�
 
    엔드포인트 목록에서 사용 가능한 엔드포인트의 DNS 이름을 확인할 수 있습니다.
    이 이름은 ClickPipes에서 내부적으로 프로비저닝한 DNS 이름, PrivateLink 서비스에서 제공하는 Private DNS 이름
-   또는 [사용자 지정 프라이빗 DNS 이름](#custom-private-dns)일 수 있습니다.
+   또는 [custom private DNS name](#custom-private-dns)일 수 있습니다.
    DNS 이름만으로는 완전한 네트워크 주소가 되지 않습니다.
    데이터 소스에 맞는 포트를 추가하십시오.
-
-   Postgres, MySQL 또는 MongoDB 소스의 인증서에 이 DNS 이름이 포함되어 있지 않으면 ClickPipe의 TLS 설정([Postgres](/ko/integrations/clickpipes/postgres#optional-changing-tls-settings), [MySQL](/ko/integrations/clickpipes/mysql#optional-changing-tls-settings), [MongoDB](/ko/integrations/clickpipes/mongodb#optional-changing-tls-settings))에서 `TLS Host`를 설정하십시오.
 
    MSK connection string은 AWS 콘솔에서 확인할 수 있습니다.
 

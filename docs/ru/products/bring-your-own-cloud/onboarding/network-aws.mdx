@@ -55,7 +55,7 @@ ClickHouse BYOC на AWS поддерживает два варианта при
     </div>
   </Step>
 
-  <Step title="Добавьте пункт назначения в таблицы маршрутизации VPC ClickHouse" id="step-3-add-destination-to-clickhouse-vpc-route-tables">
+  <Step title="Добавьте пункт назначения в таблицы маршрутизации ClickHouse VPC" id="step-3-add-destination-to-clickhouse-vpc-route-tables">
     В аккаунте ClickHouse BYOC,
 
     1. Выберите Таблицы маршрутизации в панели мониторинга VPC.
@@ -79,7 +79,7 @@ ClickHouse BYOC на AWS поддерживает два варианта при
     2. Найдите идентификатор целевой VPC.
     3. Нажмите кнопку Edit на вкладке Routes.
     4. Нажмите Add another route.
-    5. Введите CIDR-диапазон VPC ClickHouse в поле Destination.
+    5. Введите CIDR-диапазон ClickHouse VPC в поле Destination.
     6. Выберите “Пиринговое соединение” и ID пирингового соединения в поле Target.
 
     <div className="ch-image-lg">
@@ -103,7 +103,7 @@ ClickHouse BYOC на AWS поддерживает два варианта при
 * **Публичная конечная точка**: `h5ju65kv87.mhp0y4dmph.us-west-2.aws.clickhouse-byoc.com`
 * **Частная конечная точка**: `h5ju65kv87-private.mhp0y4dmph.us-west-2.aws.clickhouse-byoc.com`
 
-При необходимости, убедившись, что пиринг работает, можно отключить **Публичный балансировщик нагрузки** для вашей BYOC infrastructure в консоли ClickHouse Cloud. См. раздел [Балансировщики нагрузки](/ru/products/bring-your-own-cloud/configuration/configurations#load-balancers).
+При необходимости, после того как вы убедитесь, что пиринг работает, можно запросить удаление публичного балансировщика нагрузки для ClickHouse BYOC.
 
 <div id="setup-privatelink">
   ## Настройка PrivateLink {#setup-privatelink}

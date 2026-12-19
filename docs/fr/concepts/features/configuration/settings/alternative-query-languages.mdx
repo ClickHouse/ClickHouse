@@ -149,15 +149,8 @@ au contexte de la requête : les jointures externes produisent `NULL` (`join_use
 `Variant` (`use_variant_as_common_type`), et l&#39;analyseur de requêtes est requis (`enable_analyzer`). Une clause
 `SETTINGS` explicite dans la requête garde toutefois la préséance sur ces réglages.
 
-Depuis la version 27.1, le dialecte active également `sql_compatible_division_for_integers`. L&#39;opérateur de division `/`
-appliqué à deux opérandes entiers renvoie alors le quotient tronqué vers zéro, comme dans Trino : `SELECT 5 / 2, -7 / 2`
-renvoie `2, -3`. Une division entière par zéro lève une exception.
-
-Le quotient a la largeur du premier opérande et est signé dès que l&#39;un des opérandes est signé. Les littéraux entiers conservent
-leurs types ClickHouse : `SELECT 200 / CAST(1 AS INTEGER)` lève donc une exception, car le littéral `200` est un `UInt8`
-et le quotient ne tient pas dans un `Int8`. Trino, lui, renvoie `200`.
-
 La sémantique qui ne peut pas être corrigée par une traduction au niveau de la requête reste celle de ClickHouse. En particulier,
+l&#39;opérateur de division `/` effectue une division entière dans Trino, mais une division en virgule flottante dans ClickHouse, et
 `round` utilise l&#39;arrondi du banquier dans ClickHouse pour les arguments `Float`.
 
 Utilisez `EXPLAIN SYNTAX` pour voir comment une requête est traduite.

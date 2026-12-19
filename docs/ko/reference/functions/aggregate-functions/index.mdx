@@ -13,12 +13,13 @@ ClickHouse는 다음도 지원합니다:
 * 컬럼 외에 다른 매개변수도 받는 [매개변수화된 집계 함수](/ko/reference/functions/aggregate-functions/parametric-functions)
 * 집계 함수의 동작 방식을 변경하는 [조합자](/ko/reference/functions/aggregate-functions/combinators)
 
-## NULL 처리 {#null-processing}
+<div id="null-processing">
+  ## NULL 처리
+</div>
 
 집계 중에는 `NULL` 인수를 모두 건너뜁니다. 집계에 인수가 여러 개 있는 경우, 그중 하나 이상이 `NULL`인 행은 모두 무시됩니다.
 
 이 규칙에는 예외가 있습니다. [`first_value`](/ko/reference/functions/aggregate-functions/first_value), [`last_value`](/ko/reference/functions/aggregate-functions/last_value) 함수와 그 별칭(`any`, `anyLast`)은 수정자 `RESPECT NULLS`가 뒤에 오면 이 규칙의 예외로 처리됩니다. 예를 들어 `FIRST_VALUE(b) RESPECT NULLS`가 있습니다.
-버전 27.1부터는 [`groupArray`](/ko/reference/functions/aggregate-functions/groupArray)와 그 별칭 `array_agg`도 `RESPECT NULLS` 수정자를 지원합니다(예: `array_agg(b) RESPECT NULLS`).
 
 **예시:**
 

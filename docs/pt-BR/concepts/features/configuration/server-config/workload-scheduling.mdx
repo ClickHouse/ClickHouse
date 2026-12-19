@@ -47,8 +47,8 @@ CREATE RESOURCE all_io (READ ANY DISK, WRITE ANY DISK);
 
 Os recursos são classificados por modo de compartilhamento:
 
-* **Recursos compartilhados no tempo** (CPU, E/S) - gerenciam solicitações de recursos enfileiradas nas folhas da hierarquia de escalonamento. As solicitações são agendadas de acordo com as políticas e restrições definidas pela hierarquia. As solicitações de recursos são criadas quando uma consulta acessa o recurso correspondente. Por exemplo, quando uma consulta lê dados do disco ou usa a CPU para processamento, são criadas solicitações de recursos para cada quantum de trabalho realizado ou para a quantidade de bytes enviados ou recebidos por um socket.
-* **Recursos compartilhados no espaço** (Memória, slots de consulta) - gerenciam alocações de recursos nas folhas da hierarquia de escalonamento. As alocações podem estar em execução ou pendentes. As alocações pendentes ficam bloqueadas até que espaço suficiente seja liberado ou que outra alocação seja interrompida. As decisões se baseiam nos limites e nas políticas definidos pela hierarquia. Há uma correspondência de um para um entre alocações e consultas (ou atividades em segundo plano). Uma alocação é criada quando uma consulta começa a ser executada e é liberada quando termina. As alocações em execução podem aumentar ou diminuir de tamanho dinamicamente.
+* **Recursos compartilhados no tempo** (CPU, E/S, slots de consulta) - gerenciam solicitações de recursos enfileiradas nas folhas da hierarquia de escalonamento. As solicitações são agendadas de acordo com as políticas e restrições definidas pela hierarquia. As solicitações de recursos são criadas quando uma consulta acessa o recurso correspondente. Por exemplo, quando uma consulta lê dados do disco ou usa a CPU para processamento, são criadas solicitações de recursos para cada quantum de trabalho realizado ou para a quantidade de bytes enviados ou recebidos por um socket.
+* **Recursos compartilhados no espaço** (Memória) - gerenciam alocações de recursos nas folhas da hierarquia de escalonamento. As alocações podem estar em execução ou pendentes. As alocações pendentes ficam bloqueadas até que espaço suficiente seja liberado ou que outra alocação seja interrompida. As decisões se baseiam nos limites e nas políticas definidos pela hierarquia. Há uma correspondência de um para um entre alocações e consultas (ou atividades em segundo plano). Uma alocação é criada quando uma consulta começa a ser executada e é liberada quando termina. As alocações em execução podem aumentar ou diminuir de tamanho dinamicamente.
 
 ## Hierarquia de cargas de trabalho {#workloads}
 
@@ -106,21 +106,21 @@ O nome de uma carga de trabalho folha, sem filhos, pode ser usado nas configura�
 
 Para personalizar a carga de trabalho, as seguintes configurações podem ser usadas:
 
-* `priority` - (somente compartilhado no tempo) cargas de trabalho irmãs são atendidas de acordo com valores de prioridade estáticos (um valor menor significa prioridade mais alta). Determina a preempção. Para slots de consulta, consulte [Agendamento de slots de consulta](#query_scheduling).
-* `precedence` - (somente compartilhado no espaço) cargas de trabalho irmãs são admitidas de acordo com valores estáticos (um valor menor significa precedência mais alta). Determina a evicção e a admissão.
+* `priority` - (somente compartilhamento por tempo) cargas de trabalho irmãs são atendidas de acordo com valores de prioridade estáticos (um valor menor significa prioridade mais alta). Determina a preempção.
+* `precedence` - (somente compartilhamento por espaço) cargas de trabalho irmãs são admitidas de acordo com valores estáticos (um valor menor significa precedência mais alta). Determina a evicção e a admissão.
 * `weight` - cargas de trabalho irmãs com a mesma prioridade estática ou precedência compartilham recursos de acordo com os pesos, de forma justa. Afeta a preempção, a evicção e a admissão.
 * `max_io_requests` - o limite para o número de solicitações de E/S concorrentes nesta carga de trabalho.
 * `max_bytes_inflight` - o limite para o total de bytes em trânsito de solicitações concorrentes nesta carga de trabalho.
 * `max_bytes_per_second` - o limite da taxa de leitura ou gravação de bytes desta carga de trabalho.
-* `max_burst_bytes` - o número máximo de bytes que pode ser processado pela carga de trabalho sem ficar com taxa limitada (para cada recurso de forma independente).
+* `max_burst_bytes` - o número máximo de bytes que pode ser processado pela carga de trabalho sem sofrer limitação de taxa (para cada recurso de forma independente).
 * `max_concurrent_threads` - o limite para o número de threads de consultas nesta carga de trabalho.
 * `max_concurrent_threads_ratio_to_cores` - o mesmo que `max_concurrent_threads`, mas normalizado em relação ao número de núcleos de CPU disponíveis.
 * `max_cpus` - o limite para o número de núcleos de CPU para atender consultas nesta carga de trabalho.
 * `max_cpu_share` - o mesmo que `max_cpus`, mas normalizado em relação ao número de núcleos de CPU disponíveis.
-* `max_burst_cpu_seconds` - o número máximo de segundos de CPU que pode ser consumido pela carga de trabalho sem ficar com taxa limitada devido a `max_cpus`.
-* `scheduler` - (somente compartilhado no tempo) o algoritmo de escalonamento usado entre as consultas desta carga de trabalho: `fifo` (padrão, primeiro a chegar, primeiro a ser atendido), `fair` (enfileiramento justo ponderado), `las` (menor serviço obtido) ou `priority` (ordem estrita pela configuração `workload_priority` da consulta). Consulte [Escalonamento com reconhecimento de consultas](#query_aware_scheduling).
+* `max_burst_cpu_seconds` - o número máximo de segundos de CPU que pode ser consumido pela carga de trabalho sem sofrer limitação devido a `max_cpus`.
+* `scheduler` - (somente compartilhamento por tempo) o algoritmo de escalonamento usado entre as consultas desta carga de trabalho: `fifo` (padrão, primeiro a chegar, primeiro a ser atendido), `fair` (enfileiramento justo ponderado), `las` (menor serviço obtido) ou `priority` (ordem estrita pela configuração `workload_priority` da consulta). Consulte [Escalonamento com reconhecimento de consultas](#query_aware_scheduling).
 * `max_memory` - o limite para o total de memória reservada para esta carga de trabalho.
-* `max_memory_before_spill` - o limite flexível de memória acima do qual as consultas da carga de trabalho devem fazer spill da memória recuperável para o disco, antes que o limite rígido `max_memory` force a evicção. Beta; consulte [Spill de memória recuperável](#spilling-reclaimable-memory).
+* `max_memory_before_spill` - o limite flexível de memória acima do qual as consultas da carga de trabalho devem fazer spill da memória recuperável para o disco, antes que o limite rígido `max_memory` force a evicção. Experimental; consulte [Spill de memória recuperável](#spilling-reclaimable-memory).
 * `max_memory_to_spill_ratio` - o mesmo limite flexível que `max_memory_before_spill`, mas normalizado em relação ao `max_memory` desta carga de trabalho. Quando ambos são definidos, prevalece o menor limiar resultante.
 
 Todos os limites especificados por meio das configurações de carga de trabalho são independentes para cada recurso. Por exemplo, uma carga de trabalho com `max_bytes_per_second = '10Mi'` terá um limite de largura de banda de 10 MB/s para cada recurso de leitura e gravação, de forma independente. Se for necessário um limite comum para leitura e gravação, considere usar o mesmo recurso para os acessos READ e WRITE.
@@ -197,17 +197,21 @@ Para excluir uma consulta do agendamento de CPU, defina a configuração de cons
 
 O agendamento de CPU ainda não é compatível com mesclagens e mutações.
 
-Para fornecer alocações justas para as cargas de trabalho, é necessário realizar preempção e redução de escala durante a execução da consulta. Cada thread renova periodicamente seu slot de CPU (de acordo com a configuração do servidor `cpu_slot_quantum_ns`). Essa renovação pode bloquear a execução se a CPU estiver sobrecarregada. Quando a execução fica bloqueada por muito tempo (consulte a configuração do servidor `cpu_slot_preemption_timeout_ms`), a consulta reduz o número de threads em execução, que diminui dinamicamente. Observe que a distribuição justa de tempo de CPU é garantida entre cargas de trabalho, mas, entre consultas dentro da mesma carga de trabalho, isso pode falhar em alguns casos extremos.
+Para fornecer alocações justas para as cargas de trabalho, é necessário realizar preempção e redução de escala durante a execução da consulta. A preempção é habilitada com a configuração de servidor `cpu_slot_preemption`. Se ela estiver habilitada, cada thread renova periodicamente seu slot de CPU (de acordo com a configuração de servidor `cpu_slot_quantum_ns`). Essa renovação pode bloquear a execução se a CPU estiver sobrecarregada. Quando a execução fica bloqueada por muito tempo (consulte a configuração de servidor `cpu_slot_preemption_timeout_ms`), a consulta reduz o número de threads em execução, que diminui dinamicamente. Observe que a distribuição justa de tempo de CPU é garantida entre cargas de trabalho, mas, entre consultas dentro da mesma carga de trabalho, isso pode falhar em alguns casos extremos.
 
-Enquanto uma thread mantém um slot de CPU, ela nem sempre usa a CPU e, por padrão, o slot permanece retido mesmo quando não está em uso — de modo que outras consultas não podem utilizá-lo, ainda que a CPU esteja ociosa. Habilitar a configuração do servidor `cpu_slot_parking` permite que uma thread libere (&quot;estacione&quot;) seu slot de CPU em determinadas esperas em que não está usando a CPU — um worker idle sem tarefa para executar, uma thread aguardando uma fonte remota ou assíncrona, uma leitura armazenada em cache obtendo dados do armazenamento ou uma thread pausada por throttling de largura de banda de leitura — e volte a adquirir um slot ao retomar o trabalho de CPU. Nem toda espera que não envolve CPU libera o slot; uma leitura comum de arquivo local, por exemplo, não o libera. Com isso, outras consultas podem usar a capacidade de CPU liberada enquanto uma consulta está parada, o que melhora a utilização da CPU e a latência das consultas em situações de sobrecarga. O estacionamento só se aplica quando um único recurso de CPU define tanto `MASTER THREAD` quanto `WORKER THREAD` (como no exemplo `CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)` acima); em outras configurações, não tem efeito.
+Enquanto uma thread mantém um slot de CPU, ela nem sempre usa a CPU e, por padrão, o slot permanece retido mesmo quando não está em uso — de modo que outras consultas não podem utilizá-lo, ainda que a CPU esteja ociosa. Habilitar a configuração do servidor `cpu_slot_parking` permite que uma thread libere (&quot;estacione&quot;) seu slot de CPU em determinadas esperas em que não está usando a CPU — um worker idle sem tarefa para executar, uma thread aguardando uma fonte remota ou assíncrona, uma leitura armazenada em cache obtendo dados do armazenamento ou uma thread pausada por throttling de largura de banda de leitura — e volte a adquirir um slot ao retomar o trabalho de CPU. Nem toda espera que não envolve CPU libera o slot; uma leitura comum de arquivo local, por exemplo, não o libera. Com isso, outras consultas podem usar a capacidade de CPU liberada enquanto uma consulta está parada, o que melhora a utilização da CPU e a latência das consultas em situações de sobrecarga. O estacionamento só se aplica quando `cpu_slot_preemption` está habilitado e um único recurso de CPU define tanto `MASTER THREAD` quanto `WORKER THREAD` (como no exemplo `CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD)` acima); em outras configurações, não tem efeito.
+
+<Warning>
+  O agendamento de slots oferece uma forma de controlar a [concorrência de consultas](/pt-BR/reference/settings/session-settings/max-threads#max_threads), mas não garante uma alocação justa de tempo de CPU, a menos que a configuração do servidor `cpu_slot_preemption` esteja definida como `true`; caso contrário, a justiça é baseada no número de alocações de slots de CPU entre as cargas de trabalho concorrentes. Isso não implica uma quantidade igual de segundos de CPU, pois, sem preempção, um slot de CPU pode ser mantido indefinidamente. Uma thread adquire um slot no início e o libera quando o trabalho é concluído.
+</Warning>
 
 <Note>
-  Definir um recurso de CPU desabilita o efeito das configurações [`concurrent_threads_soft_limit_num`](/pt-BR/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_soft_limit_num) e [`concurrent_threads_soft_limit_ratio_to_cores`](/pt-BR/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_soft_limit_ratio_to_cores). Em vez disso, a configuração de carga de trabalho `max_concurrent_threads` é usada para limitar o número de CPUs alocadas a uma carga de trabalho específica. Para obter um limite de threads semelhante, crie apenas o recurso WORKER THREAD, defina `max_concurrent_threads` para a carga de trabalho `all` com o mesmo valor de `concurrent_threads_soft_limit_num` e use a configuração de consulta `workload = "all"`. Assim como a configuração [`concurrent_threads_scheduler`](/pt-BR/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_scheduler) definida com o valor &quot;fair&#95;round&#95;robin&quot;, isso concede à thread principal um slot livre, mas, diferentemente dela, as threads de trabalho sofrem preempção e redução de escala.
+  Definir um recurso de CPU desabilita o efeito das configurações [`concurrent_threads_soft_limit_num`](/pt-BR/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_soft_limit_num) e [`concurrent_threads_soft_limit_ratio_to_cores`](/pt-BR/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_soft_limit_ratio_to_cores). Em vez disso, a configuração de carga de trabalho `max_concurrent_threads` é usada para limitar o número de CPUs alocadas a uma carga de trabalho específica. Para obter o comportamento anterior, crie apenas o recurso WORKER THREAD, defina `max_concurrent_threads` para a carga de trabalho `all` com o mesmo valor de `concurrent_threads_soft_limit_num` e use a configuração de consulta `workload = "all"`. Essa configuração corresponde à configuração [`concurrent_threads_scheduler`](/pt-BR/reference/settings/server-settings/settings/concurrent-threads#concurrent_threads_scheduler) definida com o valor &quot;fair&#95;round&#95;robin&quot;.
 </Note>
 
 ## Escalonamento com reconhecimento de consultas {#query_aware_scheduling}
 
-As configurações de carga de trabalho `weight` e `priority` distribuem recursos *entre* cargas de trabalho. Para controlar como as consultas *dentro de uma única carga de trabalho* compartilham um recurso compartilhado no tempo, escolha o `scheduler` da carga de trabalho:
+As configurações de carga de trabalho `weight` e `priority` distribuem recursos *entre* cargas de trabalho. Para controlar como as consultas *dentro de uma única carga de trabalho* compartilham um recurso de tempo compartilhado, escolha o `scheduler` da carga de trabalho:
 
 ```sql
 CREATE WORKLOAD all SETTINGS scheduler = 'fair'
@@ -218,7 +222,9 @@ CREATE WORKLOAD all SETTINGS scheduler = 'fair'
 * **`las`** — menor serviço obtido: a consulta que consumiu menos deste recurso até o momento é atendida primeiro (agrupada em níveis, de modo que uma consulta desce um nível cada vez que seu consumo dobra). Isso minimiza a latência de consultas curtas em cargas de trabalho mistas, mas uma consulta de longa duração pode sofrer inanição diante de um fluxo contínuo de consultas curtas — prefira `fair` quando for necessária a garantia de que não haverá inanição.
 * **`priority`** — prioridade estrita definida pela configuração `workload_priority` da consulta (um `Int64`; quanto menor o valor, maior a prioridade). As consultas são atendidas em ordem de prioridade e, dentro da mesma prioridade, em FIFO. O padrão `0` é a referência neutra; um valor negativo eleva a consulta acima do padrão, e um valor positivo a rebaixa. Como todo esquema de prioridade estrita, pode causar inanição em consultas de baixa prioridade.
 
-O `scheduler` se aplica apenas a recursos compartilhados no tempo (CPU e E/S) e pode ser definido por recurso com a cláusula `FOR <resource>`. Alterá-lo em uma carga de trabalho existente troca o algoritmo diretamente, sem interromper outros recursos.
+O `scheduler` se aplica apenas a recursos de tempo compartilhado (CPU e E/S) e pode ser definido por recurso com a cláusula `FOR <resource>`. Alterá-lo em uma carga de trabalho existente troca o algoritmo diretamente, sem interromper outros recursos.
+
+Para recursos de CPU, o `scheduler` e as configurações por consulta abaixo só fazem sentido com a preempção de slots de CPU (`cpu_slot_preemption = 1`, o padrão). Sem preempção, os slots de CPU têm um custo fixo por slot, e não o tempo real de CPU, de modo que essas configurações deixam de refletir o consumo real de CPU.
 
 Com o scheduler `fair`, o peso efetivo de uma consulta pode ser **reduzido ao longo da execução**, para que consultas mais curtas ou mais recentes recebam uma parcela maior. Isso é controlado por configurações por consulta (todas desabilitadas por padrão):
 
@@ -245,6 +251,10 @@ Há duas maneiras de controlar o consumo de CPU de uma carga de trabalho:
 * Limite no número de threads: `max_concurrent_threads` e `max_concurrent_threads_ratio_to_cores`
 * Limitação de CPU: `max_cpus`, `max_cpu_share` e `max_burst_cpu_seconds`
 
+<Warning>
+  As configurações de limitação de CPU ficam ativas somente se a configuração de servidor `cpu_slot_preemption` estiver habilitada; caso contrário, serão ignoradas.
+</Warning>
+
 A primeira permite controlar dinamicamente quantas threads são criadas para uma consulta, dependendo da carga atual do servidor. Na prática, ela reduz o que a configuração de consulta `max_threads` determina. A segunda limita o consumo de CPU da carga de trabalho usando o algoritmo token bucket. Ela não afeta diretamente o número de threads, mas limita o consumo total de CPU de todas as threads na carga de trabalho.
 
 A limitação por token bucket com `max_cpus` e `max_burst_cpu_seconds` significa o seguinte. Durante qualquer intervalo de `delta` segundos, o consumo total de CPU por todas as consultas na carga de trabalho não pode ser maior que `max_cpus * delta + max_burst_cpu_seconds` segundos de CPU. Isso limita o consumo médio a `max_cpus` no longo prazo, mas esse limite pode ser excedido no curto prazo. Por exemplo, com `max_burst_cpu_seconds = 60` e `max_cpus=0.001`, é permitido executar 1 thread por 60 segundos, ou 2 threads por 30 segundos, ou 60 threads por 1 segundo sem limitação. O valor padrão de `max_burst_cpu_seconds` é 1 segundo. Valores menores podem levar à subutilização dos núcleos permitidos por `max_cpus` quando há muitas threads concorrentes.
@@ -267,7 +277,7 @@ CREATE WORKLOAD ingestion IN production
 CREATE WORKLOAD development IN all SETTINGS max_cpu_share = 0.3
 ```
 
-Aqui, limitamos o número total de threads de todas as consultas a 2x o número de CPUs disponíveis. A carga de trabalho Admin fica limitada a no máximo duas threads, independentemente do número de CPUs disponíveis. Admin tem prioridade -1 (inferior ao padrão 0) e, se necessário, recebe primeiro qualquer slot de CPU. Quando o Admin não executa consultas, os recursos de CPU são divididos entre as cargas de trabalho de produção e desenvolvimento. As cotas garantidas de tempo de CPU são baseadas nos pesos (4 para 1): pelo menos 80% vai para produção (se necessário), e pelo menos 20% vai para desenvolvimento (se necessário). Embora os pesos definam garantias, a limitação de CPU define limites: produção não tem limite e pode consumir 100%, enquanto desenvolvimento tem um limite de 30%, aplicado mesmo que não haja consultas de outras cargas de trabalho. A carga de trabalho de produção não é uma folha, então seus recursos são divididos entre analytics e ingestão de acordo com os pesos (3 para 1). Isso significa que analytics tem uma garantia de pelo menos 0.8 * 0.75 = 60% e, com base em `max_cpu_share`, um limite de 70% dos recursos totais de CPU. Já a ingestão fica com uma garantia de pelo menos 0.8 * 0.25 = 20%, sem limite superior.
+Aqui, limitamos o número total de threads de todas as queries a 2x o número de CPUs disponíveis. A carga de trabalho Admin fica limitada a no máximo duas threads, independentemente do número de CPUs disponíveis. Admin tem prioridade -1 (inferior ao padrão 0) e, se necessário, recebe primeiro qualquer slot de CPU. Quando o Admin não executa queries, os recursos de CPU são divididos entre as cargas de trabalho de produção e desenvolvimento. As cotas garantidas de tempo de CPU são baseadas nos pesos (4 para 1): pelo menos 80% vai para produção (se necessário), e pelo menos 20% vai para desenvolvimento (se necessário). Embora os pesos definam garantias, o throttling de CPU define limites: produção não tem limite e pode consumir 100%, enquanto desenvolvimento tem um limite de 30%, aplicado mesmo que não haja queries de outras cargas de trabalho. A carga de trabalho de produção não é uma folha, então seus recursos são divididos entre analytics e ingestão de acordo com os pesos (3 para 1). Isso significa que analytics tem uma garantia de pelo menos 0.8 * 0.75 = 60% e, com base em `max_cpu_share`, um limite de 70% dos recursos totais de CPU. Já a ingestão fica com uma garantia de pelo menos 0.8 * 0.25 = 20%, sem limite superior.
 
 <Note>
   Se você quiser maximizar a utilização de CPU no seu servidor ClickHouse, evite usar `max_cpus` e `max_cpu_share` para a carga de trabalho raiz `all`. Em vez disso, defina um valor mais alto para `max_concurrent_threads`. Por exemplo, em um sistema com 8 CPUs, defina `max_concurrent_threads = 16`. Isso permite que 8 threads executem tarefas de CPU, enquanto outras 8 podem lidar com operações de E/S. Threads adicionais criarão pressão sobre a CPU, garantindo que as regras de agendamento sejam aplicadas. Em contraste, definir `max_cpus = 8` nunca criará pressão sobre a CPU, porque o servidor não pode exceder as 8 CPUs disponíveis.
@@ -276,7 +286,7 @@ Aqui, limitamos o número total de threads de todas as consultas a 2x o número 
 ## Reservas de memória {#memory-reservations}
 
 <Note>
-  O escalonamento de reservas de memória está em [beta](/pt-BR/reference/settings/beta-and-experimental-features#beta-features). Ele só entra em vigor quando existe um recurso `MEMORY RESERVATION`, e sua sintaxe SQL e seu comportamento podem mudar em lançamentos futuros. Ainda não há suporte para mesclagens e mutações, e a remoção de uma consulta em execução ocorre em regime de melhor esforço: ela entra em vigor no próximo ponto de sincronização de memória da consulta, e não instantaneamente.
+  O escalonamento de reserva de memória é experimental. Ele só entra em vigor quando existe um recurso `MEMORY RESERVATION`, e sua sintaxe SQL e seu comportamento podem mudar em lançamentos futuros. Ainda não há suporte para merges e mutações, e a remoção de uma consulta em execução ocorre em regime de melhor esforço: ela entra em vigor no próximo ponto de sincronização de memória da consulta, e não instantaneamente.
 </Note>
 
 Para habilitar reservas de memória para cargas de trabalho, crie um recurso MEMORY RESERVATION e defina pelo menos um limite para o total de memória reservada usando configurações de carga de trabalho:
@@ -286,7 +296,7 @@ CREATE RESOURCE memory (MEMORY RESERVATION)
 CREATE WORKLOAD all SETTINGS max_memory = '2Gi'
 ```
 
-O ClickHouse rastreia as alocações de memória de todas as consultas e atividades em segundo plano. O número de bytes alocados é agregado por toda a hierarquia de escalonamento até a raiz. Cada consulta tem uma alocação associada na carga de trabalho folha à qual pertence. Se uma consulta tiver a configuração `reserve_memory` maior que zero, a alocação será criada em estado pendente. A alocação pendente reserva a quantidade de memória solicitada na hierarquia de cargas de trabalho. Se não houver memória suficiente disponível, a alocação permanecerá pendente até que memória suficiente seja liberada ou outras alocações sejam removidas (interrompidas). Quando a alocação é admitida, ela passa para o estado de execução. Uma alocação em execução pode aumentar ou diminuir de tamanho dinamicamente, de acordo com o consumo de memória da consulta. O ciclo de vida da alocação pode ser representado pelo seguinte diagrama de estados:
+O ClickHouse rastreia as alocações de memória de todas as consultas e atividades em segundo plano. O número de bytes alocados é agregado por toda a hierarquia de agendamento até a raiz. Cada consulta tem uma alocação associada na carga de trabalho folha à qual pertence. Se uma consulta tiver a configuração `reserve_memory` maior que zero, a alocação será criada em estado pendente. A alocação pendente reserva a quantidade de memória solicitada na hierarquia de cargas de trabalho. Se não houver memória suficiente disponível, a alocação permanecerá pendente até que memória suficiente seja liberada ou outras alocações sejam removidas (interrompidas). Quando a alocação é admitida, ela passa para o estado de execução. Uma alocação em execução pode aumentar ou diminuir de tamanho dinamicamente, de acordo com o consumo de memória da consulta. O ciclo de vida da alocação pode ser representado pelo seguinte diagrama de estados:
 
 ```mermaid
 stateDiagram-v2
@@ -328,7 +338,7 @@ Toda carga de trabalho com um limite `max_memory` garante que a memória total a
 
 A configuração de carga de trabalho `max_waiting_queries` limita o número de alocações pendentes da carga de trabalho. Quando o limite é atingido, o servidor retorna o erro `SERVER_OVERLOADED`. Observe que `max_waiting_queries` não é herdado por cargas de trabalho filhas e só faz sentido para cargas de trabalho folha.
 
-O escalonamento de reservas de memória ainda não é compatível com mesclagens e mutações.
+O scheduling de reserva de memória ainda não é compatível com mesclagens e mutações.
 
 Apenas consultas com a configuração `reserve_memory` maior que zero estão sujeitas a bloqueio enquanto aguardam a reserva de memória. No entanto, consultas com `reserve_memory` igual a zero também são contabilizadas no consumo de memória da respectiva carga de trabalho e podem ser removidas, se necessário, para liberar memória para outras alocações pendentes ou em crescimento. Consultas sem a marcação adequada de carga de trabalho não estão sujeitas ao agendamento da reserva de memória e não podem ser removidas pelo scheduler.
 
@@ -352,7 +362,7 @@ Se houver pressão de memória, as alocações da carga de trabalho de teste ser
 
 Observe que a carga de trabalho do sistema tem precedência 0 (padrão), que é superior à das cargas de trabalho de produção, staging e teste, mas elas não são cargas de trabalho irmãs. O ancestral comum mais próximo é a carga de trabalho all, cujos dois filhos têm a mesma precedência. Portanto, a carga de trabalho do sistema pendente não pode desalojar nenhuma delas, e vice-versa. Isso garante que as atividades do sistema não possam ser facilmente desalojadas.
 
-### Descarregamento de memória recuperável em disco {#spilling-reclaimable-memory}
+### Spill de memória recuperável {#spilling-reclaimable-memory}
 
 Além do limite rígido `max_memory`, uma carga de trabalho pode definir um limite de memória *flexível* mais baixo, que aciona o spill da memória recuperável para o disco antes que o limite rígido force uma evicção. Memória recuperável é a parte da alocação de uma consulta que seus operadores conseguem serializar em disco e recarregar sob demanda (por exemplo, sequências ordenadas de uma ordenação externa ou estados de agregação intermediários), ao contrário da memória não recuperável, que precisa permanecer na RAM.
 
@@ -371,12 +381,12 @@ Quando a memória alocada na subárvore de uma carga de trabalho excede seu limi
 Ultrapassar o limite flexível não bloqueia nem remove consultas por si só: os operadores selecionados realizam o spill durante a execução. Configure uma lacuna entre os limites flexível e rígido para deixar margem de capacidade para o spill. Se nada na carga de trabalho for recuperável, nenhum spill é solicitado e o limite rígido `max_memory` continua sendo a única salvaguarda. Defina o limite flexível em uma carga de trabalho que englobe todas as cargas de trabalho que você deseja controlar. Um limite na carga de trabalho raiz `all` só é global em uma hierarquia com uma única raiz; raízes irmãs ficam fora do seu escopo. Cargas de trabalho aninhadas podem definir seus próprios limites flexíveis.
 
 :::note
-O spill de memória recuperável está em Beta e se baseia no escalonamento de reservas de memória. Os operadores compatíveis incluem ordenação externa, agregação, hash joins com suporte a spill, `DISTINCT` e `LIMIT BY` externos e conjuntos `IN` de subconsultas. Esses conjuntos podem fazer spill tanto durante a construção quanto durante o uso, mesmo quando os limiares de conjuntos externos por consulta estão desabilitados. A quantidade de memória que pode ser recuperada depende da fase de execução atual de cada operador. Estimativas de memória recuperável abaixo da configuração de consulta `min_bytes_to_spill` são ignoradas. Quando nenhuma memória recuperável é informada, o limite flexível não tem efeito e o comportamento é idêntico ao de usar apenas o limite rígido `max_memory`.
+O spill de memória recuperável é experimental e se baseia no escalonamento de reservas de memória (que também é experimental). Os operadores compatíveis incluem ordenação externa, agregação, hash joins com suporte a spill, `DISTINCT` e `LIMIT BY` externos e conjuntos `IN` de subconsultas. Esses conjuntos podem fazer spill tanto durante a construção quanto durante o uso, mesmo quando os limiares de conjuntos externos por consulta estão desabilitados. A quantidade de memória que pode ser recuperada depende da fase de execução atual de cada operador. Estimativas de memória recuperável abaixo da configuração de consulta `min_bytes_to_spill` são ignoradas. Quando nenhuma memória recuperável é informada, o limite flexível não tem efeito e o comportamento é idêntico ao de usar apenas o limite rígido `max_memory`.
 :::
 
 ## Agendamento de slots de consulta {#query_scheduling}
 
-Para habilitar o agendamento de slots de consulta para cargas de trabalho, crie o recurso QUERY e defina um limite para o número de consultas concorrentes ou de consultas por segundo:
+Para habilitar o agendamento de slots de consulta para cargas de trabalho, crie o recurso QUERY e defina um limite para o número de consultas simultâneas ou de consultas por segundo:
 
 ```sql
 CREATE RESOURCE query (QUERY)
@@ -388,10 +398,6 @@ A configuração de carga de trabalho `max_concurrent_queries` limita o número 
 As configurações de carga de trabalho `max_queries_per_second` e `max_burst_queries` limitam o número de consultas da carga de trabalho usando um throttler de token bucket. Isso garante que, durante qualquer intervalo de tempo `T`, não mais que `max_queries_per_second * T + max_burst_queries` novas consultas iniciarão a execução.
 
 A configuração de carga de trabalho `max_waiting_queries` limita o número de consultas em espera para a carga de trabalho. Quando o limite é atingido, o servidor retorna o erro `SERVER_OVERLOADED`. Observe que `max_waiting_queries` não é herdada por cargas de trabalho filhas e faz sentido apenas para cargas de trabalho folha.
-
-Slots de consulta são um recurso compartilhado no espaço: cada consulta mantém a alocação de um slot enquanto está em execução. O slot é adquirido na admissão e liberado assim que a execução de consulta termina, antes da limpeza final da consulta. Uma consulta que aguarda um slot é admitida quando um slot é liberado; uma consulta em execução nunca é removida para admitir outra. Quando várias cargas de trabalho têm consultas em espera, elas são admitidas de acordo com `precedence` e `weight`: cargas de trabalho com maior precedência são atendidas primeiro, e cargas de trabalho irmãs com a mesma precedência compartilham os slots de acordo com seus pesos, segundo um critério de justiça max-min (é atendida primeiro a carga de trabalho com o menor número de consultas em execução dividido pelo seu peso). As consultas de uma mesma carga de trabalho são admitidas em ordem FIFO.
-
-Para fins de compatibilidade retroativa, a configuração do servidor `query_slot_admission_uses_priority` está habilitada por padrão e, nesse caso, a configuração de carga de trabalho `priority` é usada para slots de consulta em vez de `precedence`. Defina-a como `false` para ordenar a admissão de consultas por `precedence`, da mesma forma que nas reservas de memória.
 
 <Note>
   As consultas bloqueadas ficarão em espera indefinidamente e não aparecerão em `SHOW PROCESSLIST` até que todas as restrições sejam atendidas.
@@ -491,16 +497,15 @@ graph TD
 
 **Tipos de nó com compartilhamento de tempo:**
 
-* `inflight_limit` (restrição) - bloqueia se o número de solicitações concorrentes em andamento exceder `max_requests` ou se o custo total delas exceder `max_cost`; deve ter um único filho.
+* `inflight_limit` (restrição) - bloqueia se o número de solicitações simultâneas em andamento exceder `max_requests` ou se o custo total delas exceder `max_cost`; deve ter um único filho.
 * `bandwidth_limit` (restrição) - bloqueia se a largura de banda atual exceder `max_speed` (0 significa ilimitada) ou se o pico exceder `max_burst` (por padrão, é igual a `max_speed`); deve ter um único filho.
 * `fair` (política) - seleciona a próxima solicitação a ser atendida de um de seus nós filhos de acordo com a justiça max-min; os nós filhos podem especificar `weight` (o padrão é 1).
 * `priority` (política) - seleciona a próxima solicitação a ser atendida de um de seus nós filhos de acordo com prioridades estáticas (um valor menor significa prioridade mais alta); os nós filhos devem especificar `priority` (o padrão é 0).
 * `queue` - folha da hierarquia capaz de armazenar solicitações que excedem a capacidade de recursos.
 
-**Tipos de nó compartilhado no espaço:**
+**Tipos de nó com compartilhamento de espaço:**
 
-* `limit` - garante que a alocação total do filho nunca exceda um limite, iniciando o procedimento de evicção em uma subárvore, se necessário (slots de consulta nunca são removidos; em vez disso, a alocação pendente aguarda); deve ter um único filho.
-* `allocation_rate_limit` - bloqueia a admissão e o crescimento de alocações se a taxa delas exceder `max_speed` ou se o pico exceder `max_burst` (token bucket, usado para `max_queries_per_second`); deve ter um único filho.
+* `limit` - garante que a alocação total do filho nunca exceda um limite, iniciando o procedimento de evicção em uma subárvore, se necessário; deve ter um único filho.
 * `fair_allocation` - aplica a evicção de acordo com a justiça max-min; alocações pendentes nunca removem alocações em execução; os nós filhos podem especificar `weight` (o padrão é 1).
 * `precedence_allocation` - aplica a evicção de acordo com precedência estática (um valor menor significa precedência mais alta); uma alocação pendente de maior precedência remove alocações de menor precedência; os nós filhos devem especificar `precedence` (o padrão é 0).
 * `queue` - folha da hierarquia capaz de armazenar alocações em execução e pendentes.
@@ -553,5 +558,6 @@ A configuração de restauração `create_workloads_and_resources` determina com
 * [mutation&#95;workload](/pt-BR/reference/settings/server-settings/settings/other#mutation_workload) configuração global do servidor
 * [workload&#95;path](/pt-BR/reference/settings/server-settings/settings/workload#workload_path) configuração global do servidor
 * [workload&#95;zookeeper&#95;path](/pt-BR/reference/settings/server-settings/settings/workload#workload_zookeeper_path) configuração global do servidor
+* [cpu&#95;slot&#95;preemption](/pt-BR/reference/settings/server-settings/settings/cpu-slot#cpu_slot_preemption) configuração global do servidor
 * [cpu&#95;slot&#95;quantum&#95;ns](/pt-BR/reference/settings/server-settings/settings/cpu-slot#cpu_slot_quantum_ns) configuração global do servidor
 * [cpu&#95;slot&#95;preemption&#95;timeout&#95;ms](/pt-BR/reference/settings/server-settings/settings/cpu-slot#cpu_slot_preemption_timeout_ms) configuração global do servidor

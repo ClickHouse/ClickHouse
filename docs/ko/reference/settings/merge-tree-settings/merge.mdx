@@ -51,17 +51,6 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 `0`으로 설정하면 이 기능이 비활성화되며 `max_parts_to_merge_at_once`만을 기준으로 머지를 선택합니다.
 
-## merge_text_indexes_and_projections_on_delete_only_merges {#merge_text_indexes_and_projections_on_delete_only_merges}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "행 삭제만 수행할 수 있는 머지에서 텍스트 인덱스와 프로젝션을 재구성하지 않고 `_part_offset` 컬럼을 사용해 머지하는 새로운 설정"}]}]} />
-
-활성화하면 원본 행을 삭제하기만 할 수 있는 머지(예: `ReplacingMergeTree` 및 `CollapsingMergeTree`의 머지,
-경량 삭제(lightweight deletes) 또는 `TTL ... DELETE`를 적용하는 머지)에서는 결과 파트의 텍스트 인덱스와 프로젝션을 재구성하지 않고
-`_part_offset` 컬럼을 사용해 머지합니다. 단, 수직 병합에서 원본 행 중 최대 10분의 1만 남는 경우에는
-컬럼의 텍스트 인덱스를 결과 파트에 대해 그대로 새로 구축합니다.
-
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />

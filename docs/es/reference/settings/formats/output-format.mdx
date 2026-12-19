@@ -670,14 +670,6 @@ Escribe los tipos de datos en formato binario en lugar de los nombres de tipo en
 
 Escribe los datos de las columnas [JSON](/es/reference/data-types/newjson) y [Dynamic](/es/reference/data-types/dynamic) en formato aplanado (todos los tipos/rutas como subcolumnas separadas).
 
-## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Escribe un bloque con los nombres y tipos de las columnas para un resultado sin filas en el formato de salida `Native`"}]}]} />
-
-Cuando un resultado no tiene filas, escribe en el formato de salida `Native` un bloque sin filas con los nombres y tipos de sus columnas, de modo que el lector pueda conocer igualmente la estructura del resultado, como ocurre con el protocolo nativo. Si está deshabilitado, la salida para ese resultado queda vacía.
-
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -943,7 +935,7 @@ Escribe el índice de columna y el índice de desplazamiento (es decir, estadís
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "auto"},{"label": "La configuración se ha cambiado para permitir también el valor auto, desactivando las secuencias de escape ANSI si la salida no es un tty"}]}]} />
 
-Usa secuencias de escape ANSI en los formatos Pretty y en la salida `unicode` del formato `Chart`. 0 - deshabilitado, 1 - habilitado, &#39;auto&#39; - habilitado si la salida es un terminal. Los mapas de calor del formato `Chart` requieren un terminal con colores de 24 bits.
+Usa secuencias de escape ANSI en los formatos Pretty. 0 - deshabilitado, 1 - habilitado, &#39;auto&#39; - habilitado si la salida es un terminal.
 
 ## output_format_pretty_display_control_characters {#output_format_pretty_display_control_characters}
 
@@ -951,18 +943,9 @@ Usa secuencias de escape ANSI en los formatos Pretty y en la salida `unicode` de
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Nueva configuración para mostrar los caracteres de control no imprimibles como \"Control Pictures\" de Unicode en los formatos de salida `Vertical` y `Pretty*`."}]}]} />
 
-Si está habilitada, los formatos de salida `Vertical` y `Pretty*` muestran los caracteres de control presentes en los valores y en los nombres de columna como símbolos visibles. De lo contrario, el terminal descartaría o interpretaría estos bytes sin procesar.
+Si está habilitada, los caracteres de control no imprimibles (NUL, SOH, CR, DEL, etc.) presentes en los valores y en los nombres de columna de los formatos de salida `Vertical` y `Pretty*` se muestran como &quot;Control Pictures&quot; de Unicode (por ejemplo, ␀, ␁, ␍, ␡), en lugar de imprimirse como bytes sin procesar que el terminal suele descartar.
 
-* Los controles C0 (como NUL, SOH, CR y `ESC`) y DEL se muestran como &quot;Control Pictures&quot; de Unicode, por ejemplo, ␀, ␁, ␍, ␛ y ␡.
-* Los controles C1 (de U+0080 a U+009F) y los bytes que no son UTF-8 válido se muestran como U+FFFD (�).
-
-Hay tres excepciones:
-
-* `TAB` se imprime tal cual. Avanza hasta la siguiente posición de tabulación.
-* Un salto de línea en un valor se imprime tal cual, para que un valor multi-line resulte fácil de leer y de copiar y pegar. Un salto de línea en un nombre de columna se reemplaza, porque los nombres se representan en una sola línea.
-* Una secuencia SGR completa (`ESC [`, seguido de dígitos, `;` o `:`, y luego `m`) se imprime tal cual. Solo establece los colores y el estilo del texto, que es lo que usan las visualizaciones. Cualquier otro `ESC` se reemplaza y los bytes que le siguen se imprimen como texto. Así, los datos no pueden mover el cursor, borrar la pantalla ni cambiar el terminal a otro modo.
-
-Desde la versión 26.12, `ESC` (salvo en una secuencia SGR), los controles C1 y los bytes que no son UTF-8 válido también se reemplazan. Antes se imprimían tal cual.
+`TAB`, el salto de línea y `ESC` son excepciones: siempre se imprimen tal cual, porque el terminal los interpreta en lugar de descartarlos. Una tabulación avanza hasta la siguiente posición de tabulación, un valor de varias líneas se sigue dividiendo en varias líneas para que resulte fácil de leer y de copiar y pegar, y las secuencias de escape ANSI contenidas en los datos se siguen interpretando, algo necesario para las visualizaciones. Los nombres de columna son la excepción a esta excepción: se representan en una sola línea, por lo que un salto de línea en un nombre se reemplaza como cualquier otro carácter de control.
 
 ## output_format_pretty_display_footer_column_names {#output_format_pretty_display_footer_column_names}
 
@@ -1053,7 +1036,7 @@ Si los datos mostrados en formatos Pretty llegan en varios fragmentos, incluso c
 
 <SettingsInfoBlock type="String" default_value="UTF-8" />
 
-Juego de caracteres para mostrar los bordes de la cuadrícula. Juegos de caracteres disponibles: ASCII, UTF-8 (predeterminado). También es el juego de caracteres de la salida `unicode` del formato [`Chart`](/es/reference/formats/Chart): con `ASCII`, los gráficos se dibujan únicamente con caracteres ASCII.
+Juego de caracteres para mostrar los bordes de la cuadrícula. Juegos de caracteres disponibles: ASCII, UTF-8 (predeterminado).
 
 En modo interactivo, `clickhouse-client` cambia automáticamente a `ASCII` cuando la terminal no admite UTF-8 (según lo determinen las variables de entorno `LC_ALL`, `LC_CTYPE` y `LANG`), a menos que esta configuración se haya especificado explícitamente.
 
@@ -1320,14 +1303,6 @@ Preajuste del compresor con el que se escriben los archivos `Vortex`. Valores po
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "Nueva configuración para seleccionar el preajuste del compresor `Vortex` para columnas individuales."}]}]} />
 
 Sobrescribe el preajuste de compresión de `Vortex` para columnas de salida top-level concretas. Las claves son los nombres exactos de las columnas de salida, incluidos los alias. Los valores pueden ser `default` o `compact`. Las columnas que no figuran en el mapa usan [output&#95;format&#95;vortex&#95;compression](/es/reference/settings/formats/output-format#output_format_vortex_compression).
-
-## output_format_vortex_parallel_encoding {#output_format_vortex_parallel_encoding}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para comprimir archivos `Vortex` en varios threads. Antes, el thread que escribía el archivo lo comprimía todo."}]}]} />
-
-Comprime los datos de un archivo `Vortex` en hasta [max&#95;threads](/es/reference/settings/session-settings/max-threads#max_threads) threads, incluido el thread que escribe el archivo. El archivo resultante es idéntico, byte a byte, al que se obtiene con este parámetro de configuración deshabilitado, en cuyo caso todo se comprime en el thread que escribe el archivo.
 
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 

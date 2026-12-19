@@ -16,24 +16,25 @@ doc_type: 'reference'
 
 ## array {#array}
 
-Introduit dans : v1.1.0
+Introduit dans : v1.1.0
 
 Crée un tableau à partir des arguments de la fonction.
 
-Les arguments peuvent être des constantes ou des colonnes. Si leurs types n’ont pas de supertype commun, le résultat est un tableau de `Variant` lorsque `use_variant_as_common_type` est activé (comportement par défaut) ; dans le cas contraire, une exception est levée.
-Sans argument, la fonction renvoie un tableau vide de type `Array(Nothing)`. Pour créer un tableau vide d’un autre type, utilisez les fonctions `emptyArray*`.
+Les arguments doivent être des constantes et avoir des types partageant un supertype commun.
+Au moins un argument doit être fourni, sinon le type de tableau à créer n’est pas clair.
+Cela signifie que vous ne pouvez pas utiliser cette fonction pour créer un tableau vide. Pour cela, utilisez la fonction `emptyArray*`.
 
 Utilisez l’opérateur `[ ]` pour obtenir le même résultat.
 
 **Syntaxe**
 
 ```sql
-array([x1, x2, ..., xN])
+array(x1 [, x2, ..., xN])
 ```
 
 **Arguments**
 
-* `x1` — Valeur de n’importe quel type T. Si seul cet argument est fourni, le tableau sera de type `Array(T)`. - `[, x2, ..., xN]` — N valeurs supplémentaires ayant un supertype commun avec `x1`
+* `x1` — Valeur constante de n’importe quel type T. Si seul cet argument est fourni, le tableau sera de type T. - `[, x2, ..., xN]` — N valeurs constantes supplémentaires ayant un supertype commun avec `x1`
 
 **Valeur renvoyée**
 
@@ -53,7 +54,7 @@ SELECT array(toInt32(1), toUInt16(2), toInt8(3)) AS a, toTypeName(a)
 └─────────┴───────────────┘
 ```
 
-**Arguments sans supertype commun**
+**Utilisation incorrecte**
 
 ```sql title=Query
 SELECT array(toInt32(5), toDateTime('1998-06-16'), toInt8(5)) AS a, toTypeName(a)
@@ -766,7 +767,7 @@ Le premier argument peut également être :
 
 * un [`Map`](/fr/reference/data-types/map) : `m['key']` renvoie la valeur stockée pour `key`, ou la valeur par défaut du type de valeur lorsque la clé est absente.
 * un [`QBit`](/fr/reference/data-types/qbit) : `q[n]` reconstruit le n-ième élément du vecteur avec la pleine précision du type d&#39;élément QBit, en ne lisant que les plans de bits du groupe de stride auquel il appartient.
-* un [`JSON`](/fr/reference/data-types/newjson) ou un `Nullable(JSON)` : `json['key']` renvoie la valeur de la [sous-colonne combinée](/fr/reference/data-types/newjson#reading-json-combined-sub-columns) `json.@key`, et non celle de la sous-colonne littérale `json.key`. Par exemple, pour `{"a" : {"b" : 1}}`, `json['a']` renvoie `{"b":1}`, tandis que `json.a` renvoie `NULL`. La clé doit être une chaîne constante. Pour un `Nullable(JSON)`, le résultat suit les mêmes règles de nullabilité que `json.key`. Un chemin pouvant représenter `NULL` (`Dynamic`, ou un chemin typé pouvant être encapsulé dans `Nullable`) donne `NULL` pour les lignes `NULL` externes. Un chemin typé non nullable comme `Array` ou `Map` y conserve sa valeur par défaut. La clé peut également être un `Nullable(String)` constant ; une clé `NULL` donne `NULL`. Les accès imbriqués peuvent être chaînés : `json['a']['b']`.
+* un [`JSON`](/fr/reference/data-types/newjson) ou un `Nullable(JSON)` : `json['key']` renvoie la valeur stockée au chemin `key`, qui doit être une chaîne constante, exactement comme le fait la dot syntax `json.key`. Pour un `Nullable(JSON)`, le résultat suit les mêmes règles de nullabilité que `json.key` : un chemin pouvant représenter `NULL` (`Dynamic`, ou un typed path pouvant être encapsulé dans `Nullable`) donne `NULL` pour les lignes `NULL` externes, tandis qu&#39;un typed path non nullable comme `Array` ou `Map` y conserve sa valeur par défaut. La clé peut également être un `Nullable(String)` constant ; une clé `NULL` donne `NULL`. Les accès imbriqués peuvent être chaînés : `json['a']['b']`.
 
 **Syntaxe**
 
@@ -780,7 +781,7 @@ arrayElement(arr, n)
 
 **Valeur renvoyée**
 
-Lorsque `n` est un scalaire, renvoie l&#39;élément de type `T`. Lorsque `n` est un tableau, renvoie `Array(Nullable(T))` si les éléments d&#39;indice sont nullables et que `T` peut être encapsulé dans `Nullable`, sinon `Array(T)`. Pour un `Map`, renvoie la valeur de type `V` ; pour un `JSON`, la valeur de la sous-colonne combinée de ce chemin. [`Any`](/fr/reference/data-types/index) ou [`Array(T)`](/fr/reference/data-types/array) ou [`Array(Nullable(T))`](/fr/reference/data-types/array)
+Lorsque `n` est un scalaire, renvoie l&#39;élément de type `T`. Lorsque `n` est un tableau, renvoie `Array(Nullable(T))` si les éléments d&#39;indice sont nullables et que `T` peut être encapsulé dans `Nullable`, sinon `Array(T)`. Pour un `Map`, renvoie la valeur de type `V` ; pour un `JSON`, la valeur stockée à ce chemin. [`Any`](/fr/reference/data-types/index) ou [`Array(T)`](/fr/reference/data-types/array) ou [`Array(Nullable(T))`](/fr/reference/data-types/array)
 
 **Exemples**
 
@@ -814,7 +815,7 @@ SELECT arr[2] FROM (SELECT [1, 2, 3] AS arr)
 2
 ```
 
-**Indice hors des limites du tableau**
+**Indice hors limites du tableau**
 
 ```sql title=Query
 SELECT arrayElement(arr, 4) FROM (SELECT [1, 2, 3] AS arr)
@@ -1188,7 +1189,7 @@ LIMIT 10
 
 ## arrayEnumerateUniqRanked {#arrayEnumerateUniqRanked}
 
-Introduit dans : v20.1.0
+Introduit dans : v20.1.0
 
 Renvoie un tableau (ou un tableau multidimensionnel) ayant les mêmes dimensions que le tableau source,
 en indiquant pour chaque élément sa position parmi les éléments ayant la même valeur.
@@ -1228,8 +1229,8 @@ SELECT arrayEnumerateUniqRanked(1, [1, 2, 1], 1);
 **Exemple 2**
 
 ```sql title=Query
--- With clear_depth=1 and max_array_depth=2, the elements of a two-dimensional array
--- are enumerated together, across all of its rows.
+-- with clear_depth=1 and max_array_depth=1, the result of arrayEnumerateUniqRanked
+-- is identical to that which arrayEnumerateUniqwould give for the same array.
 
 SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 ```
@@ -1245,7 +1246,7 @@ SELECT arrayEnumerateUniqRanked(1, [[1, 2, 3], [2, 2, 1], [3]], 2);
 -- for each element of the multidimensional array, what its position is among elements
 -- of the same value. For the first row of the passed array, [1, 2, 3], the corresponding
 -- result is [1, 1, 1], indicating that this is the first time 1, 2 and 3 are encountered.
--- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 2],
+-- For the second row of the provided array, [2, 2, 1], the corresponding result is [2, 3, 3],
 -- indicating that 2 is encountered for a second and third time, and 1 is encountered
 -- for the second time. Likewise, for the third row of the provided array [3] the
 -- corresponding result is [2] indicating that 3 is encountered for the second time.
@@ -2083,7 +2084,7 @@ ORDER BY
 
 ## arrayLast {#arrayLast}
 
-Introduit dans : v1.1.0
+Introduit dans : v1.1.0
 
 Renvoie le dernier élément du tableau source pour lequel une fonction lambda `func(x [, y1, y2, ... yN])` renvoie true, sinon une valeur par défaut est renvoyée.
 
@@ -2116,7 +2117,7 @@ c
 **Aucune correspondance**
 
 ```sql title=Query
-SELECT arrayLast(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
+SELECT arrayFirst(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)
 ```
 
 ```response title=Response
@@ -2524,11 +2525,9 @@ SELECT arrayMinIndex(x, y -> x/y, [4, 8, 12, 16], [1, 2, 1, 2]);
 
 ## arrayNormalizedGini {#arrayNormalizedGini}
 
-Introduit dans : v25.1.0
+Introduit dans : v25.1.0
 
 Calcule le coefficient de Gini normalisé.
-
-Si une valeur prédite est `NaN`, le premier et le troisième élément du résultat valent `NaN`. Si une étiquette est `NaN`, les trois éléments valent `NaN`.
 
 **Syntaxe**
 

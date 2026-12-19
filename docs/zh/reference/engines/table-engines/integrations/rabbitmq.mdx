@@ -30,12 +30,6 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [rabbitmq_exchange_type = 'exchange_type',]
     [rabbitmq_routing_key_list = 'key1,key2,...',]
     [rabbitmq_secure = 0,]
-    [rabbitmq_ca_file = '',]
-    [rabbitmq_client_cert_file = '',]
-    [rabbitmq_client_key_file = '',]
-    [rabbitmq_ca_pem = '',]
-    [rabbitmq_client_cert_pem = '',]
-    [rabbitmq_client_key_pem = '',]
     [rabbitmq_schema = '',]
     [rabbitmq_num_consumers = N,]
     [rabbitmq_num_queues = N,]
@@ -77,12 +71,6 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `rabbitmq_queue_settings_list` - 允许在创建队列时设置 RabbitMQ 参数。可用设置：`x-max-length`、`x-max-length-bytes`、`x-message-ttl`、`x-expires`、`x-priority`、`x-max-priority`、`x-overflow`、`x-dead-letter-exchange`、`x-queue-type`。队列的 `durable` 设置会自动启用。
 * `rabbitmq_address` - 连接地址：`amqp(s)://user:password@host:port/vhost`。使用此设置或 `rabbitmq_host_port`；如果两者都已设置，则使用 `rabbitmq_address`。其主机和端口会根据 [remote&#95;url&#95;allow&#95;hosts](/zh/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) 进行检查。
 * `rabbitmq_vhost` - RabbitMQ vhost。默认值：`'/'`。
-* `rabbitmq_ca_file` - 包含受信任的 CA 证书的文件路径。配置后将验证服务器证书。参见 [SSL 连接](#ssl-connection)。自 27.1 版本起可用。
-* `rabbitmq_client_cert_file` - 向服务器出示的客户端证书路径。需要同时配置 `rabbitmq_client_key_file`。参见 [SSL 连接](#ssl-connection)。自 27.1 版本起可用。
-* `rabbitmq_client_key_file` - `rabbitmq_client_cert_file` 对应私钥的路径。参见 [SSL 连接](#ssl-connection)。自 27.1 版本起可用。
-* `rabbitmq_ca_pem` - PEM 格式的受信任的 CA 证书，用于替代 `rabbitmq_ca_file`。参见 [SSL 连接](#ssl-connection)。自 27.1 版本起可用。
-* `rabbitmq_client_cert_pem` - PEM 格式的客户端证书，用于替代 `rabbitmq_client_cert_file`。参见 [SSL 连接](#ssl-connection)。自 27.1 版本起可用。
-* `rabbitmq_client_key_pem` - PEM 格式的客户端证书私钥，用于替代 `rabbitmq_client_key_file`。参见 [SSL 连接](#ssl-connection)。自 27.1 版本起可用。
 * `rabbitmq_queue_consume` - 使用用户定义的队列，且不执行任何 RabbitMQ 设置：声明 exchanges、队列、bindings。默认值：`false`。
 * `rabbitmq_username` - RabbitMQ 用户名。
 * `rabbitmq_password` - RabbitMQ 密码。
@@ -99,52 +87,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 
 使用 `rabbitmq_host_port` 形式时，设置 `rabbitmq_secure = 1` 以使用 TLS。
 使用 `rabbitmq_address` 形式时，传输方式由 URI 方案决定，因此请使用 `amqps`：`rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`。对于地址形式，`rabbitmq_secure` 会被忽略；同时使用 `rabbitmq_secure = 1` 和明文 `amqp://` 地址会被拒绝，而不会在未加密的情况下静默连接。
-
-从 27.1 版本开始，如果提供了 CA，表会使用该 CA 验证服务器证书，
-同时也会验证服务器的主机名。
-如果未提供 CA，则不会验证服务器证书。
-
-如果服务器要求提供客户端证书 (`ssl_options.fail_if_no_peer_cert = true`) ，则会向其提供客户端证书及其私钥。
-登录仍使用 `rabbitmq_username` 和 `rabbitmq_password`。
-
-CA、客户端证书及其私钥均可通过以下两种形式之一提供：
-
-* PEM 文件路径：`rabbitmq_ca_file`、`rabbitmq_client_cert_file` 和 `rabbitmq_client_key_file`。
-  这些设置仅在来自服务器配置文件中定义的[命名集合](/zh/concepts/features/configuration/server-config/named-collections)时才会被接受。
-  查询不得覆盖该集合的 `rabbitmq_host_port` 或 `rabbitmq_address`。
-* PEM 内容：`rabbitmq_ca_pem`、`rabbitmq_client_cert_pem` 和 `rabbitmq_client_key_pem`。
-  这些设置可在任何位置指定，包括查询的 `SETTINGS` 中，并会像 `rabbitmq_password` 一样被隐藏。
-
-```xml
-<named_collections>
-    <rabbitmq_tls>
-        <rabbitmq_host_port>rabbitmq.example.com:5671</rabbitmq_host_port>
-        <rabbitmq_secure>1</rabbitmq_secure>
-        <rabbitmq_username>root</rabbitmq_username>
-        <rabbitmq_password>clickhouse</rabbitmq_password>
-        <rabbitmq_ca_file>/etc/clickhouse-server/rabbitmq_ca.pem</rabbitmq_ca_file>
-        <rabbitmq_client_cert_file>/etc/clickhouse-server/rabbitmq_client.pem</rabbitmq_client_cert_file>
-        <rabbitmq_client_key_file>/etc/clickhouse-server/rabbitmq_client.key</rabbitmq_client_key_file>
-    </rabbitmq_tls>
-</named_collections>
-```
-
-```sql
-CREATE TABLE queue (key UInt64, value UInt64)
-ENGINE = RabbitMQ(rabbitmq_tls, rabbitmq_exchange_name = 'exchange1', rabbitmq_format = 'JSONEachRow');
-```
-
-```sql
-CREATE TABLE queue (key UInt64, value UInt64)
-ENGINE = RabbitMQ SETTINGS
-    rabbitmq_host_port = 'rabbitmq.example.com:5671',
-    rabbitmq_secure = 1,
-    rabbitmq_username = 'root',
-    rabbitmq_password = 'clickhouse',
-    rabbitmq_exchange_name = 'exchange1',
-    rabbitmq_format = 'JSONEachRow',
-    rabbitmq_ca_pem = '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n';
-```
+不会对服务器证书进行验证。无论证书已过期、为自签名、缺失还是无效，都会允许建立连接。未来可能会实现更严格的证书检查。
 
 也可以在添加 RabbitMQ 相关设置的同时，添加格式设置。
 
@@ -269,24 +212,6 @@ RabbitMQ 引擎 支持 ClickHouse 支持的所有[格式](/zh/reference/formats/
 
 * 对于按行组织的格式，可通过设置 `rabbitmq_max_rows_per_message` 控制单条 RabbitMQ 消息中的行数。
 * 对于按块组织的格式，我们无法将块进一步拆分为更小的部分，但单个块中的行数可以通过通用设置 [max&#95;block&#95;size](/zh/reference/settings/session-settings/max#max_block_size) 控制。
-
-## SQL 安全性 {#sql-security}
-
-该表在后台以其 definer 的权限解析所消费的数据，与 [materialized view](/zh/reference/statements/create/view#sql_security) 执行其查询的方式相同。这一点对会计算表达式的格式 (例如 `Values`) 尤为重要。该子句位于引擎及其设置之后：
-
-```sql
-CREATE TABLE t (...) ENGINE = RabbitMQ(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
-```
-
-* `SQL SECURITY DEFINER` — 使用 definer 的访问权限解析数据。格式设置来自表和服务器，而非 definer 的设置配置文件，因此无论 definer 是谁，相同的数据都会以相同的方式解析。
-* `SQL SECURITY INVOKER` — 在没有用户的情况下解析数据。由于后台数据消费没有调用者，其中的 SQL 表达式 (例如 `Values` 格式中的表达式) 不会被解释，只接受字面量。
-* 不支持 `SQL SECURITY NONE`。
-
-没有该子句的表 (例如在 26.12 版本之前创建的表) 会在没有用户的情况下解析数据，与 `SQL SECURITY INVOKER` 的行为相同。只有在启用了 [`apply_default_sql_security_to_streaming_tables`](/zh/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 服务器设置时，新表才会默认带有该子句，其值为 [`default_streaming_table_sql_security`](/zh/reference/settings/session-settings/default#default_streaming_table_sql_security)，即 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`。
-
-直接对该表执行 `SELECT` 时，会使用执行查询的用户的权限解析数据。可使用 `ALTER TABLE ... MODIFY SQL SECURITY` 更改该子句。如果某个用户是某张表的 definer，则无法删除该用户；但 `Ordinary` 数据库中的表除外，删除用户后该表会停止消费。26.11 或更早版本的服务器无法加载带有该子句的表。
-
-如果表从[命名集合](/zh/reference/statements/create/named-collection)中获取数据的 source (例如地址、topic 或路径) 、格式或 schema，则该表不能设置 definer：请在表定义中直接设置这些内容，以免 `ALTER NAMED COLLECTION` 更改以 definer 身份解析的内容。对于已存储的、设置了 definer 且从命名集合获取这些内容的表，仍可正常加载，但会在没有用户的情况下解析数据。
 
 ## 断电时的数据持久性 {#data-durability}
 

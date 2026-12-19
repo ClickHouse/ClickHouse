@@ -13,40 +13,6 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
       children: []
     },
     {
-      label: "chart_*",
-      count: 9,
-      settings: [
-        { name: "chart_grid_size", path: "/chart#chart_grid_size", default: "0" },
-        { name: "chart_max_rows", path: "/chart#chart_max_rows", default: "1000000" },
-        { name: "chart_output", path: "/chart#chart_output", default: "auto" },
-        { name: "chart_series", path: "/chart#chart_series", default: '""' },
-        { name: "chart_title", path: "/chart#chart_title", default: '""' },
-        { name: "chart_type", path: "/chart#chart_type", default: "auto" },
-        { name: "chart_value", path: "/chart#chart_value", default: '""' },
-        { name: "chart_x", path: "/chart#chart_x", default: '""' },
-        { name: "chart_y", path: "/chart#chart_y", default: '""' }
-      ],
-      children: []
-    },
-    {
-      label: "chart_image_*",
-      count: 2,
-      settings: [
-        { name: "chart_image_height", path: "/chart-image#chart_image_height", default: "0" },
-        { name: "chart_image_width", path: "/chart-image#chart_image_width", default: "0" }
-      ],
-      children: []
-    },
-    {
-      label: "chart_text_*",
-      count: 2,
-      settings: [
-        { name: "chart_text_height", path: "/chart-text#chart_text_height", default: "0" },
-        { name: "chart_text_width", path: "/chart-text#chart_text_width", default: "0" }
-      ],
-      children: []
-    },
-    {
       label: "date_time_*",
       count: 4,
       settings: [
@@ -166,7 +132,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "input_format_*",
-      count: 146,
+      count: 144,
       settings: [
         { name: "input_format_allow_errors_num", path: "/input-format#input_format_allow_errors_num", default: "0" },
         { name: "input_format_allow_errors_ratio", path: "/input-format#input_format_allow_errors_ratio", default: "0" },
@@ -310,8 +276,6 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
         { name: "input_format_parquet_spatial_filter_push_down", path: "/input-format#input_format_parquet_spatial_filter_push_down", default: "1" },
         { name: "input_format_parquet_use_offset_index", path: "/input-format#input_format_parquet_use_offset_index", default: "1" },
         { name: "input_format_parquet_verify_checksums", path: "/input-format#input_format_parquet_verify_checksums", default: "1" },
-        { name: "input_format_pcap_max_block_size", path: "/input-format#input_format_pcap_max_block_size", default: "65409" },
-        { name: "input_format_pcap_prefer_block_bytes", path: "/input-format#input_format_pcap_prefer_block_bytes", default: "16744704" },
         { name: "input_format_protobuf_flatten_google_wrappers", path: "/input-format#input_format_protobuf_flatten_google_wrappers", default: "0" },
         { name: "input_format_protobuf_oneof_presence", path: "/input-format#input_format_protobuf_oneof_presence", default: "0" },
         {
@@ -351,7 +315,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "output_format_*",
-      count: 132,
+      count: 130,
       settings: [
         { name: "output_format_always_write_decimal_point_in_float_and_decimal", path: "/output-format#output_format_always_write_decimal_point_in_float_and_decimal", default: "0" },
         { name: "output_format_arrow_compression_method", path: "/output-format#output_format_arrow_compression_method", default: "lz4_frame" },
@@ -404,7 +368,6 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
         { name: "output_format_msgpack_uuid_representation", path: "/output-format#output_format_msgpack_uuid_representation", default: "ext" },
         { name: "output_format_native_encode_types_in_binary_format", path: "/output-format#output_format_native_encode_types_in_binary_format", default: "0" },
         { name: "output_format_native_use_flattened_dynamic_and_json_serialization", path: "/output-format#output_format_native_use_flattened_dynamic_and_json_serialization", default: "0" },
-        { name: "output_format_native_write_header_for_empty_result", path: "/output-format#output_format_native_write_header_for_empty_result", default: "1" },
         { name: "output_format_native_write_json_as_string", path: "/output-format#output_format_native_write_json_as_string", default: "0" },
         { name: "output_format_orc_compression_block_size", path: "/output-format#output_format_orc_compression_block_size", default: "262144" },
         { name: "output_format_orc_compression_method", path: "/output-format#output_format_orc_compression_method", default: "zstd" },
@@ -480,7 +443,6 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
         { name: "output_format_values_escape_quote_with_quote", path: "/output-format#output_format_values_escape_quote_with_quote", default: "0" },
         { name: "output_format_vortex_compression", path: "/output-format#output_format_vortex_compression", default: "default" },
         { name: "output_format_vortex_compression_by_column", path: "/output-format#output_format_vortex_compression_by_column", default: "{}" },
-        { name: "output_format_vortex_parallel_encoding", path: "/output-format#output_format_vortex_parallel_encoding", default: "1" },
         { name: "output_format_vortex_string_as_string", path: "/output-format#output_format_vortex_string_as_string", default: "1" },
         { name: "output_format_write_statistics", path: "/output-format#output_format_write_statistics", default: "1" },
         { name: "output_format_xlsx_sheet_name", path: "/output-format#output_format_xlsx_sheet_name", default: "Sheet1" },

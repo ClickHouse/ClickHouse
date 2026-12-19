@@ -39,7 +39,7 @@ Las ventanas de actualización programadas están disponibles para todos los can
   Las fechas de inicio que se muestran a continuación indican cuándo ClickHouse **inicia el despliegue** de una nueva versión de la base de datos en cada canal de versiones, no cuándo se actualizará tu servicio en particular.
 
   * Los despliegues son automáticos y se realizan de forma gradual a lo largo de varias semanas
-  * Los servicios con ventanas de actualización programadas configuradas se actualizan durante su ventana programada en la semana siguiente a la finalización del despliegue del canal (a partir del lunes a las 0:00 UTC)
+  * Los servicios con ventanas de actualización programadas configuradas se actualizan durante su ventana programada en la semana siguiente a la finalización del despliegue del canal (a partir del lunes a las 10:00 UTC)
   * La finalización del despliegue puede retrasarse debido a pausas en el despliegue (por ejemplo, bloqueos por festivos) o a la supervisión del estado del sistema
   * La [fecha de fin de su vida útil (EOL)](https://clickhouse.com/legal/support-services-policy) se fija, como mínimo, 60 días después de que finalice el despliegue en el canal Slow. Para las versiones cuya fecha de finalización en el canal Slow aún no se ha programado, la fecha de EOL es `Por determinar`.
 
@@ -99,7 +99,7 @@ regular_start_date: 'Completado',
 regular_end_date: 'Completado',
 slow_start_date: 'Completado',
 slow_end_date: 'Completado',
-eol_date: '2026-12-04',
+eol_date: '2026-12-04 (estimada)',
 fast_progress: 'green',
 regular_progress: 'green',
 slow_progress: 'green',
@@ -138,11 +138,11 @@ slow_progress: 'green',
 
 En la siguiente tabla se indican las fechas de fin de su vida útil (EOL) de las versiones principales de ClickHouse incluidas en ClickHouse Private y ClickHouse Government.
 
-| Versión | Publicada  | Fecha de EOL   | Estado              |
-| ------- | ---------- | -------------- | ------------------- |
-| 26.6    | 2026-11-13 | Por determinar | Con soporte         |
-| 26.4    | 2026-10-09 | 2026-12-04     | Fin de su vida útil |
-| 26.2    | 2026-08-07 | 2026-10-04     | Fin de su vida útil |
+| Versión | Publicada  | Fecha de EOL          | Estado              |
+| ------- | ---------- | --------------------- | ------------------- |
+| 26.6    | 2026-11-13 | Por determinar        | Con soporte         |
+| 26.4    | 2026-10-09 | 2026-12-04 (estimada) | Con soporte         |
+| 26.2    | 2026-08-07 | 2026-10-04            | Fin de su vida útil |
 
 Las versiones anteriores ya han llegado al fin de su vida útil. Las fechas de EOL marcadas como estimadas pueden cambiar.
 Para obtener más información sobre el soporte de versiones y las políticas de fin de vida útil, consulte la [Política de servicios de soporte de ClickHouse](https://clickhouse.com/legal/support-services-policy).

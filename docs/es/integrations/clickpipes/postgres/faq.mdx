@@ -85,38 +85,6 @@ Es importante tener en cuenta que, si no se define ni una clave primaria ni una 
 
 Sí, las tablas particionadas son compatibles de forma nativa, siempre que tengan definida una PRIMARY KEY o REPLICA IDENTITY. La PRIMARY KEY y la REPLICA IDENTITY deben estar presentes tanto en la tabla padre como en sus particiones. Puedes obtener más información [aquí](https://blog.peerdb.io/real-time-change-data-capture-for-postgres-partitioned-tables).
 
-### ¿Puede ClickPipes actualizar datos de una vista de Postgres de forma programada? {#refresh-from-postgres-view}
-
-No. Un ClickPipe de Postgres transmite cambios (CDC), copia las tablas seleccionadas una sola vez (`Initial Load Only`) o hace ambas cosas. No vuelve a leer una fuente de forma programada.
-
-CDC tampoco puede capturar una vista. La replicación lógica de Postgres solo publica cambios en tablas, y una [publicación](https://www.postgresql.org/docs/current/sql-createpublication.html) no puede contener vistas ni vistas materializadas.
-
-En su lugar, puede:
-
-* Replicar las tablas de las que lee la vista y reconstruir la vista en ClickHouse sobre las tablas de destino.
-* Volver a leer la vista de forma programada con una [vista materializada actualizable](/es/concepts/features/materialized-views/refreshable-materialized-view) que la consulte mediante la [función de tabla `postgresql`](/es/reference/functions/table-functions/postgresql). En ese caso, su servicio de ClickHouse se conecta directamente a Postgres, por lo que Postgres debe aceptar conexiones desde él.
-
-Por ejemplo, para recargar la vista `public.orders_summary` cada hora:
-
-```sql
-CREATE MATERIALIZED VIEW orders_summary
-REFRESH EVERY 1 HOUR
-ENGINE = MergeTree ORDER BY tuple()
-AS SELECT *
-FROM postgresql('postgres-host:5432', 'mydb', 'orders_summary', 'clickhouse_user', 'password', 'public');
-```
-
-### ¿Puede un ClickPipe replicar tablas de más de un esquema? {#multiple-schemas}
-
-Sí. Un ClickPipe puede incluir tablas de cualquier esquema de la base de datos de origen. Con la [OpenAPI](/es/integrations/clickpipes/programmatic-access/openapi), cada correspondencia de tabla define su propio `sourceSchemaName`.
-
-Tenga en cuenta lo siguiente:
-
-* El usuario de ClickPipes necesita el permiso `USAGE` en cada esquema que replique y `SELECT` en sus tablas. Repita los pasos de concesión de permisos de su [guía de configuración de la fuente](/es/integrations/clickpipes/postgres#prerequisites) para cada esquema.
-* Si crea la publicación usted mismo, agregue las tablas de todos los esquemas; por ejemplo: `CREATE PUBLICATION clickpipes_publication FOR TABLE sales.orders, billing.invoices;`.
-* Todas las tablas de un ClickPipe se escriben en su base de datos de destino. Si hay tablas con el mismo nombre en esquemas diferentes, asígneles nombres de tabla de destino distintos.
-* Un ClickPipe lee de una única base de datos de Postgres. Para replicar varias bases de datos, cree un ClickPipe por cada una.
-
 <div id="can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks">
   ### ¿Puedo conectar bases de datos de Postgres que no tienen una IP pública o que están en redes privadas? {#can-i-connect-postgres-databases-that-dont-have-a-public-ip-or-are-in-private-networks}
 </div>
@@ -311,9 +279,11 @@ No puedes acelerar una carga inicial que ya esté en ejecución. Sin embargo, pu
 
 Para las versiones 13 o anteriores de Postgres, los escaneos por rango de CTID son muy lentos y, por tanto, ClickPipes no los utiliza. En su lugar, leemos toda la tabla como una sola partición, lo que en la práctica hace que el proceso sea de un solo hilo (por lo que se ignoran tanto la configuración del número de filas por partición como la de hilos paralelos). Para acelerar la carga inicial en ese caso, puedes aumentar `snapshot number of tables in parallel` o especificar una columna de particionamiento personalizada e indexada para las tablas grandes.
 
-### ¿Cómo debo delimitar mis publicaciones al configurar la replicación? {#how-should-i-scope-my-publications-when-setting-up-replication}
+<div id="how-should-i-scope-my-publications-when-setting-up-replication">
+  ### ¿Cómo debo delimitar mis publicaciones al configurar la replicación? {#how-should-i-scope-my-publications-when-setting-up-replication}
+</div>
 
-Puede dejar que ClickPipes administre sus publicaciones (requiere permisos adicionales) o crearlas usted mismo. Con las publicaciones administradas por ClickPipes, nos encargamos automáticamente de agregar y quitar tablas a medida que edita la canalización. Si las administra usted mismo, delimite cuidadosamente sus publicaciones para incluir solo las tablas que necesita replicar; incluir tablas innecesarias ralentizará la decodificación del WAL de Postgres.
+Puede dejar que ClickPipes administre sus publicaciones (requiere permisos adicionales) o crearlas usted mismo. Con las publicaciones administradas por ClickPipes, nos encargamos automáticamente de agregar y quitar tablas a medida que edita el pipe. Si las administra usted mismo, delimite cuidadosamente sus publicaciones para incluir solo las tablas que necesita replicar; incluir tablas innecesarias ralentizará la decodificación del WAL de Postgres.
 
 Si incluye alguna tabla en su publicación, asegúrese de que tenga una clave primaria o `REPLICA IDENTITY FULL`. Si tiene tablas sin clave primaria, crear una publicación para todas las tablas hará que las operaciones DELETE y UPDATE fallen en esas tablas.
 
@@ -347,12 +317,10 @@ Tiene dos opciones al trabajar con tablas sin clave primaria:
    ```
 
 <Tip>
-  Si está creando una publicación manualmente en lugar de dejar que ClickPipes la gestione, no recomendamos crear una publicación `FOR ALL TABLES`, ya que esto genera más tráfico de Postgres hacia ClickPipes (al enviar cambios de otras tablas que no están en la canalización) y reduce la eficiencia general.
+  Si está creando una publicación manualmente en lugar de dejar que ClickPipes la gestione, no recomendamos crear una publicación `FOR ALL TABLES`, ya que esto genera más tráfico de Postgres hacia ClickPipes (al enviar cambios de otras tablas que no están en el pipe) y reduce la eficiencia general.
 
-  En las publicaciones creadas manualmente, añada a la publicación todas las tablas que desee antes de agregarlas a la canalización.
+  En las publicaciones creadas manualmente, añada a la publicación todas las tablas que desee antes de agregarlas al pipe.
 </Tip>
-
-En Postgres 19 y versiones posteriores, una publicación puede excluir tablas con `FOR ALL TABLES EXCEPT (TABLE ...)`. Postgres no publica los cambios de una tabla excluida, por lo que ClickPipes no le permite seleccionarla y rechaza cualquier ClickPipe o resincronización que la incluya.
 
 <Warning>
   Si está replicando desde una réplica de lectura o un hot standby de Postgres, deberá crear su propia publicación en la instancia principal, que se propagará automáticamente al standby. En este caso, ClickPipe no podrá gestionar la publicación, ya que no es posible crear publicaciones en un standby.
@@ -403,14 +371,6 @@ Si su base de datos genera 100 GB de WAL al día, configure:
 max_slot_wal_keep_size = 200GB
 ```
 
-### ¿Es necesario establecer `wal_sender_timeout` en `0`? {#wal-sender-timeout}
-
-No. ClickPipes establece [`wal_sender_timeout`](https://www.postgresql.org/docs/current/runtime-config-replication.html#GUC-WAL-SENDER-TIMEOUT) en 120 segundos en su propia conexión de replicación. Esto sobrescribe el valor configurado en su servidor Postgres, por lo que puede dejar el ajuste del servidor tal como está.
-
-Un ClickPipe en ejecución envía actualizaciones de estado a Postgres con una frecuencia superior a una cada 120 segundos, por lo que el tiempo de espera no afecta a una canalización que funciona correctamente.
-
-El tiempo de espera cobra importancia tras una interrupción de red. En ese caso, Postgres cierra la conexión dañada que todavía retiene la ranura de replicación, para que el ClickPipe pueda volver a conectarse. Si el tiempo de espera fuera `0`, la conexión dañada podría mantener la ranura ocupada durante varios minutos y el ClickPipe no podría reanudarse hasta que Postgres la liberara.
-
 <div id="im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean">
   ### Veo un error EOF de ReceiveMessage en los logs. ¿Qué significa? {#im-seeing-a-receivemessage-eof-error-in-the-logs-what-does-it-mean}
 </div>
@@ -455,21 +415,6 @@ El error `invalid snapshot identifier` se produce cuando se interrumpe la conexi
 Se recomienda no realizar operaciones disruptivas, como actualizaciones o reinicios, en su base de datos de Postgres mientras la carga inicial esté en curso, y asegurarse de que la conexión de red con la base de datos sea estable.
 
 Para resolver este problema, puede iniciar una resincronización desde la UI de ClickPipes. Esto reiniciará el proceso de carga inicial desde el principio.
-
-### Mi ClickPipe falló por un tiempo de espera de progreso de la carga inicial. ¿Qué debo hacer? {#initial-load-progress-timeout}
-
-La carga inicial falla con este error si ninguna partición se completa en un plazo de 72 horas.
-
-De forma predeterminada, el ClickPipe de Postgres particiona una tabla por [CTID](/es/integrations/clickpipes/postgres/parallel-initial-load#ctid-pg-snapshot) durante la carga inicial en paralelo y divide la tabla en rangos de bloques del mismo tamaño. Si se agota el tiempo de espera del progreso de la carga inicial, compruebe si se da alguna de estas causas:
-
-* La base de datos de origen tarda en devolver filas. Verifique que las lecturas no estén limitadas.
-* La tabla tiene muchas filas muertas, lo que hace que las particiones por CTID queden desequilibradas.
-* El origen ejecuta Postgres 13 o una versión anterior, o la tabla es una hipertabla de TimescaleDB comprimida. ClickPipes no puede particionar estas tablas por CTID, por lo que recurre a una alternativa: una instantánea de una sola partición.
-* La tabla usa una clave de partición personalizada que no está indexada.
-
-Para resolver las tres últimas causas, seleccione una columna de clave de partición personalizada en el selector de tablas. Debe ser una columna indexada de tipo integer o de marca de tiempo.
-
-Una vez resuelta la causa, [resincronice el ClickPipe](/es/integrations/clickpipes/postgres/resync). Esto reiniciará el proceso de carga inicial desde el principio.
 
 <div id="what-happens-if-i-drop-a-publication-in-postgres">
   ### ¿Qué sucede si elimino una publicación en Postgres? {#what-happens-if-i-drop-a-publication-in-postgres}

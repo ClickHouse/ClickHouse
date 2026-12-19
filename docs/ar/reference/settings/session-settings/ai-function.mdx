@@ -14,6 +14,16 @@ import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 هذه الإعدادات متوفّرة في [system.settings](/ar/reference/system-tables/settings)، وقد أُنشئت تلقائيًا من [الشفرة المصدرية](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## ai_function_allow_insecure_endpoint {#ai_function_allow_insecure_endpoint}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "ترفض دوال الذكاء الاصطناعي الآن افتراضيًا نقاط النهاية غير الآمنة (http) للمضيفين البعيدين."}]}]} />
+
+إذا كانت القيمة false (وهي الافتراضية)، ترفض دوال الذكاء الاصطناعي استخدام `endpoint` ضمن مجموعة مسماة إذا كان سيرسل prompt ومفاتيح واجهة برمجة تطبيقات عبر اتصال غير مشفر إلى مضيف بعيد: إذ يُرفض أي endpoint غير HTTPS لا يشير مضيفه إلى عنوان loopback مع ظهور استثناء. ويُسمح دائمًا بنقاط النهاية التي تشير إلى loopback (مثل خادم نموذج محلي على `http://localhost`). اضبط القيمة على true للسماح بنقاط نهاية `http://` غير المشفرة على المضيفين البعيدين.
+
 ## ai_function_embedding_default_credentials {#ai_function_embedding_default_credentials}
 
 <BetaBadge />

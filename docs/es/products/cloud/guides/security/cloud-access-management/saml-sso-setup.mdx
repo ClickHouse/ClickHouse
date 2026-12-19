@@ -19,7 +19,7 @@ Los clientes que habilitan integraciones SAML también pueden designar el rol pr
 
 ## Antes de empezar {#before-you-begin}
 
-Necesitarás permiso para crear una aplicación SAML en tu IdP (o la ayuda del administrador de tu IdP), la capacidad de añadir un registro TXT a la configuración DNS de tu dominio y el rol de **Admin** en tu organización de ClickHouse Cloud. Te recomendamos configurar un **enlace directo a tu organización** además de tu conexión SAML para simplificar el proceso de inicio de sesión. Cada IdP lo gestiona de forma diferente. A continuación, te explicamos cómo hacerlo en tu IdP.
+Necesitarás permisos de administrador en tu IdP, la capacidad de añadir un registro TXT a la configuración DNS de tu dominio y el rol de **Admin** en tu organización de ClickHouse Cloud. Te recomendamos configurar un **enlace directo a tu organización** además de tu conexión SAML para simplificar el proceso de inicio de sesión. Cada IdP lo gestiona de forma diferente. A continuación, te explicamos cómo hacerlo en tu IdP.
 
 ## Cómo funciona {#how-it-works}
 
@@ -38,23 +38,21 @@ Si SAML ya está habilitado y necesita acceso de administrador, consulte [Config
 
 <Steps titleSize="h3">
   <Step title="Acceda a la configuración de la organización" id="access-organization-settings">
-    Abra el menú de la organización, en la esquina inferior izquierda, y seleccione **Configuración de la organización**.
+    Haga clic en el nombre de su organización, en la esquina inferior izquierda, y seleccione Detalles de la organización.
   </Step>
 
   <Step title="Habilite el inicio de sesión único con SAML" id="enable-saml-sso">
-    En **SAML Single Sign-On (SSO)**, active **Enable SAML Single Sign-On** para abrir **Configuración de SAML y SCIM**. En la pestaña **Domain setup**, empiece por **Configure your identity provider**. Mantenga este panel abierto mientras configura su IdP.
-
-    Si ya inició la configuración, haga clic en **Continue Setup** para reanudarla.
+    Haga clic en el interruptor situado junto a `Enable SAML single sign-on`. Deje esta pantalla abierta, ya que tendrá que volver a consultarla varias veces durante el proceso de configuración.
 
     <div className="ch-image-lg">
       <Frame>
-        ![Toggle Enable SAML Single Sign-On en la configuración de la organización](/images/cloud/security/saml-self-serve-1.webp)
+        ![Iniciar la configuración de SAML](/images/cloud/security/saml-self-serve-1.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="Cree una aplicación en su proveedor de identidad" id="create-idp-application">
-    Cree una aplicación SAML en su proveedor de identidad. Copie la **URL de inicio de sesión único** y el **ID de entidad del proveedor de servicios** del paso **Configure su proveedor de identidad** en la configuración de su IdP. Configure la correspondencia de los atributos de nombre de usuario y correo electrónico de la aplicación siguiendo las instrucciones de su proveedor de identidad que encontrará a continuación:
+    Cree una aplicación en su proveedor de identidad y copie en la configuración de este los valores que aparecen en la pantalla `Enable SAML single sign-on`. Para obtener más información sobre este paso, consulte a continuación el proveedor de identidad correspondiente.
 
     * [Okta](#okta)
     * [Google](#google)
@@ -62,38 +60,38 @@ Si SAML ya está habilitado y necesita acceso de administrador, consulte [Config
     * [Duo](#duo)
 
     <Tip>
-      ClickHouse no admite el inicio de sesión iniciado por el proveedor de identidad. Para facilitar el acceso de sus usuarios a ClickHouse Cloud, cree un marcador para ellos con este formato de URL de inicio de sesión: `https://console.clickhouse.cloud/?connection={orgId}`, donde `{orgID}` es el ID de su organización en la página **Configuración de la organización**.
+      ClickHouse no admite el inicio de sesión iniciado por el proveedor de identidad. Para facilitar el acceso de sus usuarios a ClickHouse Cloud, cree un marcador para ellos con este formato de URL de inicio de sesión: `https://console.clickhouse.cloud/?connection={orgId}`, donde `{orgID}` es el ID de su organización en la página de detalles de la organización.
     </Tip>
 
     <div className="ch-image-lg">
       <Frame>
-        ![Configure su proveedor de identidad con la URL de SSO, el ID de entidad y la correspondencia del atributo de correo electrónico](/images/cloud/security/saml-self-serve-2.webp)
+        ![Crear una aplicación en el proveedor de identidad](/images/cloud/security/saml-self-serve-2.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="Agrega la URL de metadatos a tu configuración de SAML" id="add-metadata-url">
-    Obtén la URL de metadatos de tu proveedor de identidad. Vuelve a ClickHouse Cloud, haz clic en **Siguiente: proporcionar URL de metadatos** y pega la URL en el campo **URL de metadatos**.
+    Obtén la `Metadata URL` de tu proveedor de SAML. Vuelve a ClickHouse Cloud, haz clic en `Next: Provide metadata URL` y pega la URL en el cuadro de texto.
 
     <div className="ch-image-lg">
       <Frame>
-        ![Proporciona la URL de metadatos del proveedor de identidad](/images/cloud/security/saml-self-serve-3.webp)
+        ![Agrega la URL de metadatos](/images/cloud/security/saml-self-serve-3.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="Obtener el código de verificación del dominio" id="get-domain-verification-code">
-    Haga clic en **Next: verify your domains**. Introduzca el dominio de correo electrónico con el que sus usuarios iniciarán sesión y haga clic en **Check domain**. La consola mostrará los campos **TXT record name** y **TXT record value** correspondientes a ese dominio. Utilice estos valores para crear un registro TXT en su proveedor de DNS.
+    Haz clic en `Next: Verify your domains`. Introduce tu dominio en el cuadro de texto y haz clic en `Check domain`. El sistema generará un código de verificación aleatorio para que lo añadas a un registro TXT con tu proveedor de DNS.
 
     <div className="ch-image-lg">
       <Frame>
-        ![Introduzca un dominio de correo electrónico y seleccione Check domain](/images/cloud/security/saml-self-serve-4.webp)
+        ![Añadir dominio para verificar](/images/cloud/security/saml-self-serve-4.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="Verifica tu dominio" id="verify-your-domain">
-    Crea un registro TXT con tu proveedor de DNS. Copia **TXT record name** (`@` en el siguiente ejemplo) en el campo Nombre o Host de tu proveedor de DNS. Copia el **TXT record value** completo, incluido el prefijo `clickhouse-verification=`, en el campo Valor o Contenido. Usa los valores de tu propia consola y, a continuación, haz clic en **Verify &amp; finish setup**.
+    Crea un registro TXT con tu proveedor de DNS. Copia `TXT record name` en el campo Nombre del registro TXT de tu proveedor de DNS. Copia `Value` en el campo Contenido de tu proveedor de DNS. Haz clic en `Verify and Finish` para completar el proceso.
 
     <Note>
       La actualización y verificación del registro DNS pueden tardar varios minutos. Puedes salir de la página de configuración y volver más tarde para completar el proceso sin tener que empezar de nuevo. El valor de verificación es válido durante 48 horas desde el momento en que se genera por primera vez.
@@ -101,13 +99,13 @@ Si SAML ya está habilitado y necesita acceso de administrador, consulte [Config
 
     <div className="ch-image-lg">
       <Frame>
-        ![Detalles de verificación del dominio con el nombre de registro TXT @ y un valor de verificación de ejemplo](/images/cloud/security/saml-self-serve-5.webp)
+        ![Verifica tu dominio](/images/cloud/security/saml-self-serve-5.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="Actualizar el rol predeterminado y el tiempo de espera de la sesión" id="update-defaults">
-    Una vez completada la configuración de SAML, abra **Rol predeterminado y tiempo de espera de la sesión** en **Configuración de SAML y SCIM** para establecer los roles predeterminados que se asignarán a los usuarios cuando inicien sesión y ajustar la configuración del tiempo de espera de la sesión. Para consultar la lista de roles del sistema disponibles que pueden asignarse, revise [Console roles and permissions](/es/products/cloud/reference/security/console-roles).
+    Una vez completada la configuración de SAML, puede establecer los roles predeterminados que se asignarán a todos los usuarios cuando inicien sesión, así como ajustar la configuración del tiempo de espera de la sesión. Para consultar la lista de roles del sistema disponibles que pueden asignarse, revise [Console roles and permissions](/es/products/cloud/reference/security/console-roles).
   </Step>
 
   <Step title="Configure su usuario administrador" id="configure-your-admin-user">

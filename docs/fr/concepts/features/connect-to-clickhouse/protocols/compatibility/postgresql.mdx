@@ -66,20 +66,6 @@ Et voilà ! Vous disposez désormais d&#39;un client PostgreSQL connecté à Cli
   Pour l&#39;instant, le protocole PostgreSQL ne prend en charge que les mots de passe en texte clair.
 </Note>
 
-## Constantes de chaîne de caractères et identifiants entre guillemets {#string-constants}
-
-Le serveur indique `standard_conforming_strings = on` et interprète les requêtes selon les règles de PostgreSQL :
-
-* Dans `'...'` et `"..."`, l&#39;antislash est un caractère ordinaire. Pour écrire un guillemet, doublez-le : `'it''s'`.
-* `E'...'` prend en charge les séquences d&#39;échappement par antislash de PostgreSQL, par exemple `E'a\tb'` et `E'it\'s'`.
-* Les chaînes délimitées par des dollars, telles que `$$a\b$$` et `$tag$...$tag$`, sont prises en charge.
-* Une constante de chaîne de caractères peut se poursuivre sur la ligne suivante, comme dans PostgreSQL : `'a'`, suivi d&#39;un saut de ligne puis de `'b'`, donne `'ab'`.
-* `U&'...'` et `U&"..."` ne sont pas pris en charge.
-* Toute syntaxe absente de PostgreSQL conserve sa signification dans ClickHouse : les commentaires `//`, ainsi que les identifiants et les chaînes entre accents graves ou entre guillemets Unicode. `#` suivi d&#39;une espace n&#39;est pas pris en charge, car il s&#39;agit d&#39;un opérateur dans PostgreSQL et d&#39;un commentaire dans ClickHouse.
-* Les données intégrées après `INSERT ... FORMAT <name>` ne sont pas prises en charge. Envoyez les lignes avec [`COPY ... FROM STDIN`](#copy). `INSERT ... VALUES` est pris en charge.
-
-Par exemple, `SELECT 'a\nb'` renvoie quatre caractères, tandis que `SELECT E'a\nb'` renvoie `a`, un saut de ligne, puis `b`.
-
 ## COPY {#copy}
 
 Introduit dans : v25.8.0

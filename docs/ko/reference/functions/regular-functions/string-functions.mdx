@@ -809,11 +809,11 @@ concatWithSeparatorAssumeInjective(sep[, exp1, exp2, ... ])
 **인수**
 
 * `sep` — 사용할 구분자입니다. [`const String`](/ko/reference/data-types/string) 또는 [`const FixedString`](/ko/reference/data-types/fixedstring)
-* `exp1, exp2, ...` — 이어 붙일 표현식입니다. `String` 또는 `FixedString` 타입이 아닌 인수는 기본 직렬화(serialization)를 사용해 문자열로 변환됩니다. 이로 인해 성능이 저하되므로 `String`/`FixedString`이 아닌 인수는 사용하지 않는 것이 좋습니다. [`String`](/ko/reference/data-types/string) 또는 [`FixedString`](/ko/reference/data-types/fixedstring)
+* `exp1, exp2, ...` — 연결할 표현식입니다. `String` 또는 `FixedString` 타입이 아닌 인수는 기본 직렬화(serialization)를 사용해 문자열로 변환됩니다. 이로 인해 성능이 저하되므로 `String`/`FixedString`이 아닌 인수는 사용하지 않는 것이 좋습니다. [`String`](/ko/reference/data-types/string) 또는 [`FixedString`](/ko/reference/data-types/fixedstring)
 
 **반환 값**
 
-인수를 이어 붙여 생성한 String을 반환합니다. 인수 값 중 하나라도 `NULL`이면 함수는 `NULL`을 반환합니다. [`String`](/ko/reference/data-types/string)
+인수를 연결해 생성한 String을 반환합니다. 인수 값 중 하나라도 `NULL`이면 함수는 `NULL`을 반환합니다. [`String`](/ko/reference/data-types/string)
 
 **예시**
 
@@ -839,8 +839,7 @@ SELECT
     concatWithSeparatorAssumeInjective('-', first_name, last_name) as full_name,
     sum(score) as total_score
 FROM user_data
-GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name)
-ORDER BY full_name;
+GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
 ```
 
 ```response title=Response
@@ -985,7 +984,7 @@ SELECT convertCharset('Café', 'UTF-8', 'ISO-8859-1');
 
 ```response title=Response
 ┌─convertCharset('Café', 'UTF-8', 'ISO-8859-1')─┐
-│ Caf�                                          │
+│ Caf�                                           │
 └───────────────────────────────────────────────┘
 ```
 
@@ -1652,13 +1651,13 @@ firstLine(s)
 **사용 예시**
 
 ```sql title=Query
-SELECT firstLine('foo\nbar\nbaz')
+SELECT firstLine('foo\\nbar\\nbaz')
 ```
 
 ```response title=Response
-┌─firstLine('foo\nbar\nbaz')─┐
-│ foo                        │
-└────────────────────────────┘
+┌─firstLine('foo\\nbar\\nbaz')─┐
+│ foo\nbar\nbaz                │
+└──────────────────────────────┘
 ```
 
 ## idnaDecode {#idnaDecode}
@@ -1888,12 +1887,12 @@ isValidUTF8(s)
 **사용 예시**
 
 ```sql title=Query
-SELECT isValidUTF8('\xc3\xb1') AS valid, isValidUTF8('\xc3\x28') AS invalid
+SELECT isValidUTF8('\\xc3\\xb1') AS valid, isValidUTF8('\\xc3\\x28') AS invalid
 ```
 
 ```response title=Response
 ┌─valid─┬─invalid─┐
-│     1 │       0 │
+│     1 │       1 │
 └───────┴─────────┘
 ```
 
@@ -3724,11 +3723,11 @@ toValidUTF8(s)
 **사용 예시**
 
 ```sql title=Query
-SELECT toValidUTF8('\x61\xF0\x80\x80\x80b')
+SELECT toValidUTF8('\\x61\\xF0\\x80\\x80\\x80b')
 ```
 
 ```response title=Response
-a�b
+\\x61\\xF0\\x80\\x80\\x80b
 ```
 
 ## trimBoth {#trimBoth}

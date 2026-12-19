@@ -24,12 +24,16 @@ Foursquare OS Places содержит более 100 миллионов комм
 * аккаунт на [портале Foursquare Places](https://places.foursquare.com/)
 * токен доступа, созданный на вкладке **Access Data** набора данных **OS Places**
 
-## Подключение к каталогу Foursquare {#connect-to-the-foursquare-catalog}
+<div id="connect-to-the-foursquare-catalog">
+  ## Подключение к каталогу Foursquare {#connect-to-the-foursquare-catalog}
+</div>
 
 Не разглашайте свой токен доступа. Запустите клиент ClickHouse, затем замените
 `<YOUR_ACCESS_TOKEN>` в следующем запросе своим токеном:
 
 ```sql title="Query"
+SET allow_database_iceberg = 1;
+
 CREATE DATABASE places
 ENGINE = DataLakeCatalog('https://catalog.h3-hub.foursquare.com/iceberg')
 SETTINGS
@@ -39,14 +43,8 @@ SETTINGS
     vended_credentials = 1;
 ```
 
-<Note>
-  В версиях с 25.8 по 26.11, а также если в настройке [`compatibility`](/ru/reference/settings/session-settings/compatibility#compatibility)
-  указана версия ниже 26.12, перед созданием базы данных включите каталоги Iceberg командой
-  `SET allow_database_iceberg = 1;`.
-</Note>
-
-База данных каталога доступна только для чтения. Таблица `places_os` отражает текущий
-опубликованный релиз Foursquare, а не date-pinned релиз Parquet, поэтому её строки и схема могут
+База данных каталога доступна только для чтения. Таблица `places_os` отражает текущую
+опубликованную версию Foursquare, а не версию Parquet, привязанную к определённой дате, поэтому её строки и схема могут
 меняться со временем. Поэтому запросы без предложения `ORDER BY` могут возвращать другие
 строки выборки, чем показанные в этом руководстве результаты.
 

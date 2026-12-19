@@ -18,26 +18,30 @@ doc_type: 'reference'
 중지하거나 종료할 쿼리의 선택은 어떤 메모리 제한에 도달했는지에 따라 전역 또는 사용자 오버커밋 트래커가 수행합니다.
 오버커밋 트래커가 중지할 쿼리를 선택할 수 없으면 MEMORY&#95;LIMIT&#95;EXCEEDED 예외가 발생합니다.
 
-## 사용자 오버커밋 트래커 {#user-overcommit-tracker}
+<div id="user-overcommit-tracker">
+  ## 사용자 오버커밋 트래커
+</div>
 
-사용자 오버커밋 트래커는 해당 사용자의 쿼리 목록에서 오버커밋 비율이 가장 높은 쿼리를 찾습니다.
-쿼리의 오버커밋 비율은 할당된 바이트 수를 `memory_overcommit_ratio_denominator` 설정 값으로 나누어 계산합니다.
+사용자 오버커밋 트래커는 사용자 쿼리 목록에서 오버커밋 비율이 가장 큰 쿼리를 찾습니다.
+쿼리의 오버커밋 비율은 할당된 바이트 수를 `memory_overcommit_ratio_denominator_for_user` 설정 값으로 나누어 계산됩니다.
 
-쿼리의 `memory_overcommit_ratio_denominator`가 0이면 오버커밋 트래커는 해당 쿼리를 선택하지 않습니다.
+쿼리의 `memory_overcommit_ratio_denominator_for_user` 값이 0이면 오버커밋 트래커는 해당 쿼리를 선택하지 않습니다.
 
 시간 제한은 `memory_usage_overcommit_max_wait_microseconds` 설정으로 지정됩니다.
 
 **예시**
 
 ```sql
-SELECT number FROM numbers(1000) GROUP BY number SETTINGS memory_overcommit_ratio_denominator=4000, memory_usage_overcommit_max_wait_microseconds=500
+SELECT number FROM numbers(1000) GROUP BY number SETTINGS memory_overcommit_ratio_denominator_for_user=4000, memory_usage_overcommit_max_wait_microseconds=500
 ```
 
-## 전역 오버커밋 트래커 {#global-overcommit-tracker}
+<div id="global-overcommit-tracker">
+  ## 전역 오버커밋 트래커
+</div>
 
-전역 오버커밋 트래커는 전체 쿼리 목록에서 오버커밋 비율이 가장 큰 쿼리를 찾습니다.
-이때 오버커밋 비율은 할당된 바이트 수를 `memory_overcommit_ratio_denominator_for_user` 설정 값으로 나누어 계산됩니다.
+전역 오버커밋 트래커는 전체 쿼리 목록에서 오버커밋 비율이 가장 높은 쿼리를 찾습니다.
+여기서 오버커밋 비율은 할당된 바이트 수를 `memory_overcommit_ratio_denominator` 설정 값으로 나누어 계산합니다.
 
-쿼리의 `memory_overcommit_ratio_denominator_for_user` 값이 0이면 오버커밋 트래커는 해당 쿼리를 선택하지 않습니다.
+쿼리의 `memory_overcommit_ratio_denominator`가 0이면 오버커밋 트래커는 해당 쿼리를 선택하지 않습니다.
 
 시간 제한은 설정 파일의 `memory_usage_overcommit_max_wait_microseconds` 매개변수로 지정됩니다.

@@ -31,12 +31,16 @@ Avant d’exécuter les requêtes de ce guide, vous avez besoin des éléments s
 * Un compte [Foursquare Places Portal](https://places.foursquare.com/)
 * Un jeton d’accès créé depuis l’onglet **Access Data** du jeu de données **OS Places**
 
-## Connectez-vous au catalogue Foursquare {#connect-to-the-foursquare-catalog}
+<div id="connect-to-the-foursquare-catalog">
+  ## Connectez-vous au catalogue Foursquare {#connect-to-the-foursquare-catalog}
+</div>
 
 Gardez votre jeton d’accès confidentiel. Démarrez votre client ClickHouse, puis remplacez
-`<YOUR_ACCESS_TOKEN>` par votre jeton dans la requête suivante :
+`<YOUR_ACCESS_TOKEN>` par votre jeton dans la requête suivante :
 
 ```sql title="Query"
+SET allow_database_iceberg = 1;
+
 CREATE DATABASE places
 ENGINE = DataLakeCatalog('https://catalog.h3-hub.foursquare.com/iceberg')
 SETTINGS
@@ -46,14 +50,8 @@ SETTINGS
     vended_credentials = 1;
 ```
 
-<Note>
-  Dans les versions 25.8 à 26.11, ou lorsque le paramètre [`compatibility`](/fr/reference/settings/session-settings/compatibility#compatibility)
-  est défini sur une version antérieure à 26.12, activez les catalogues Iceberg avec
-  `SET allow_database_iceberg = 1;` avant de créer la base de données.
-</Note>
-
 La base de données du catalogue est en lecture seule. La table `places_os` reflète la version actuellement
-publiée par Foursquare, plutôt qu’une version Parquet date-pinned ; ses lignes et son schéma peuvent
+publiée par Foursquare, plutôt qu’une version Parquet figée à une date donnée ; ses lignes et son schéma peuvent
 donc évoluer au fil du temps. Les requêtes sans clause `ORDER BY` peuvent par conséquent renvoyer des lignes d’échantillon
 différentes de celles présentées dans les réponses de ce guide.
 

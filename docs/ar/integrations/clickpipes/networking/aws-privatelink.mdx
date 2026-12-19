@@ -42,84 +42,22 @@ integration:
 ### مورد VPC {#vpc-resource}
 
 <Info>
-  لا يُدعم الاتصال بين المناطق (cross-region).
+  لا يُدعم الاتصال بين المناطق.
 </Info>
 
 يمكن الوصول إلى موارد VPC الخاصة بك في ClickPipes باستخدام [PrivateLink](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html). ولا يتطلب هذا النهج إعداد موازن تحميل أمام مصدر البيانات.
 
-يمكن أن يستهدف إعداد المورد مضيفًا محددًا أو ARN لعنقود RDS.
+يمكن أن يستهدف إعداد المورد مضيفًا محددًا أو ARN لمجموعة RDS.
 
-وهو الخيار المفضّل لـ Postgres CDC عند استيعاب البيانات من عنقود RDS.
+وهو الخيار المفضّل لـ Postgres CDC عند استيعاب البيانات من مجموعة RDS.
 
 لإعداد PrivateLink باستخدام مورد VPC:
 
-1. هيّئ مجموعات الأمان
-2. أنشئ بوابة مورد
-3. أنشئ إعداد مورد
-4. أنشئ مشاركة مورد
+1. أنشئ بوابة مورد
+2. أنشئ إعداد مورد
+3. أنشئ مشاركة مورد
 
 <Steps>
-  <Step title="تهيئة مجموعات الأمان" id="configure-security-groups">
-    تصل حركة المرور من ClickPipes إلى قاعدة البيانات عبر قفزتين: ClickPipes ← بوابة الموارد ← قاعدة البيانات.
-    تفتح بوابة الموارد اتصالاً جديداً بقاعدة البيانات من واجهات الشبكة الخاصة بها، لذا ترى قاعدة البيانات عنوان IP الخاص ببوابة الموارد على أنه المصدر، لا عنوان ClickPipes.
-    تفحص مجموعتا أمان هذا الاتصال، ويجب أن تسمح به كلتاهما:
-
-    | مجموعة الأمان              | الاتجاه | البروتوكول والمنفذ | الوجهة أو المصدر                                                          |
-    | -------------------------- | ------- | ------------------ | ------------------------------------------------------------------------- |
-    | مجموعة أمان بوابة الموارد  | صادر    | TCP `<DB_PORT>`    | مجموعة أمان قاعدة البيانات، أو نطاقات CIDR للشبكة الفرعية لقاعدة البيانات |
-    | مجموعة أمان قاعدة البيانات | وارد    | TCP `<DB_PORT>`    | مجموعة أمان بوابة الموارد، أو نطاقات CIDR للشبكة الفرعية لبوابة الموارد   |
-
-    `<DB_PORT>` هو المنفذ الذي تستمع عليه قاعدة البيانات، مثل `5432` لـ Postgres، أو `3306` لـ MySQL، أو `27017` لـ MongoDB.
-    مجموعات الأمان ذات حالة، لذا لا حاجة إلى قواعد لحركة المرور العائدة.
-
-    <Note>
-      تتحكم مجموعة أمان بوابة الموارد في حركة المرور الصادرة من بوابة الموارد إلى مواردك فقط. ولا تحتاج إلى قواعد حركة المرور الواردة عليها لكي يعمل ClickPipes.
-      تسمح مجموعة الأمان الجديدة افتراضياً بكل حركة المرور الصادرة. فإذا أبقيت على هذه القاعدة، فستتمكن بوابة الموارد من الوصول إلى قاعدة البيانات دون أي إعداد إضافي؛ ولتقييد ذلك، استبدلها بالقاعدة الصادرة الموضحة أعلاه.
-      لمزيد من المعلومات، راجع [وثائق AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/resource-gateway.html#resource-gateway-security-groups).
-    </Note>
-
-    يمكنك تهيئة مجموعات الأمان من [وحدة تحكم AWS](https://docs.aws.amazon.com/vpc/latest/userguide/creating-security-groups.html) أو باستخدام الأوامر التالية.
-
-    أنشئ مجموعة أمان لبوابة الموارد:
-
-    ```bash
-    aws ec2 create-security-group \
-        --vpc-id <VPC_ID> \
-        --group-name <RESOURCE_GATEWAY_SG_NAME> \
-        --description "ClickPipes resource gateway"
-    ```
-
-    سيتضمن الإخراج ID لمجموعة الأمان، وستحتاج إليه في الخطوة التالية.
-
-    اسمح بحركة المرور الصادرة من بوابة المورد إلى قاعدة بياناتك:
-
-    ```bash
-    aws ec2 authorize-security-group-egress \
-        --group-id <RESOURCE_GATEWAY_SG_ID> \
-        --ip-permissions 'IpProtocol=tcp,FromPort=<DB_PORT>,ToPort=<DB_PORT>,UserIdGroupPairs=[{GroupId=<DB_SG_ID>}]'
-    ```
-
-    اسمح بحركة المرور الواردة من بوابة المورد إلى قاعدة بياناتك:
-
-    ```bash
-    aws ec2 authorize-security-group-ingress \
-        --group-id <DB_SG_ID> \
-        --protocol tcp \
-        --port <DB_PORT> \
-        --source-group <RESOURCE_GATEWAY_SG_ID>
-    ```
-
-    <Note>
-      إذا كانت بوابة المورد أو الشبكات الفرعية لقاعدة البيانات تستخدم قوائم تحكم في الوصول (ACLs) مخصصة على مستوى الشبكة، فيجب أن تسمح هي الأخرى بهذه الحركة.
-      قوائم ACL للشبكة عديمة الحالة، لذا اسمح على الشبكات الفرعية لقاعدة البيانات بحركة TCP الواردة على المنفذ `<DB_PORT>`، وبحركة TCP الصادرة على المنافذ `1024-65535` لحركة الاستجابة.
-    </Note>
-
-    <Tip>
-      إذا فشل ClickPipe يستخدم مورد VPC بالخطأ `dial error: timeout`، فافحص مجموعتَي الأمان كلتيهما.
-      فالسماح بالمنفذ `<DB_PORT>` في مجموعة أمان بوابة المورد وحدها لا يكفي، إذ يجب أن تسمح مجموعة أمان قاعدة البيانات أيضًا بالحركة الواردة من بوابة المورد.
-    </Tip>
-  </Step>
-
   <Step title="إنشاء بوابة موارد" id="create-resource-gateway">
     بوابة الموارد هي نقطة استقبال حركة المرور للموارد المحددة في VPC لديك.
 
@@ -131,13 +69,13 @@ integration:
       إذا لم يُستوفَ هذا الشرط، سينتقل Reverse Private Endpoint إلى حالة فشل.
     </Note>
 
-    يمكنك إنشاء بوابة موارد من [وحدة تحكم AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) أو باستخدام الأمر التالي، مع استخدام مجموعة أمان بوابة الموارد التي أنشأتها في [الخطوة السابقة](#configure-security-groups):
+    يمكنك إنشاء بوابة موارد من [وحدة تحكم AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) أو باستخدام الأمر التالي:
 
     ```bash
     aws vpc-lattice create-resource-gateway \
         --vpc-identifier <VPC_ID> \
         --subnet-ids <SUBNET_IDS> \
-        --security-group-ids <RESOURCE_GATEWAY_SG_ID> \
+        --security-group-ids <SG_IDs> \
         --name <RESOURCE_GATEWAY_NAME>
     ```
 
@@ -217,8 +155,8 @@ integration:
     أنت الآن جاهز [لإنشاء ClickPipe باستخدام نقطة نهاية خاصة عكسية](#creating-clickpipe) عبر مورد VPC. ستحتاج إلى:
 
     * تعيين `VPC endpoint type` إلى `VPC Resource`.
-    * تعيين `Resource configuration ID` إلى معرّف تهيئة الموارد الذي أُنشئ في الخطوة 3.
-    * تعيين `Resource share ARN` إلى ARN لمشاركة الموارد التي أُنشئت في الخطوة 4.
+    * تعيين `Resource configuration ID` إلى معرّف تهيئة الموارد الذي أُنشئ في الخطوة 2.
+    * تعيين `Resource share ARN` إلى ARN لمشاركة الموارد التي أُنشئت في الخطوة 3.
 
     لمزيد من التفاصيل حول PrivateLink مع مورد VPC، راجع [وثائق AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html).
   </Step>
@@ -246,10 +184,6 @@ integration:
 ويتطلب ذلك إعداد NLB ‏(Network Load Balancer) أمام مصدر بياناتك،
 وتهيئة خدمة نقطة نهاية VPC لاستخدام NLB.
 
-<Note>
-  تُنشئ بعض الخدمات المُدارة خدمة نقطة نهاية VPC نيابةً عنك، فلا تحتاج إلى إعداد NLB أو خدمة نقطة نهاية بنفسك. بالنسبة إلى MongoDB Atlas، اتبع [دليل إعداد AWS PrivateLink لـ MongoDB ClickPipes](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas).
-</Note>
-
 يمكن [تهيئة خدمة نقطة نهاية VPC باستخدام DNS خاص](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html) يمكن الوصول إليه من خلال VPC الخاص بـ ClickPipes.
 ولا يُعد DNS الخاص المُدار بواسطة AWS PrivateLink خيارًا مناسبًا دائمًا:
 
@@ -262,7 +196,7 @@ integration:
 * أي إعداد Kafka محلي يتطلب دعم DNS خاص
 * [الاتصال الخاص بـ Confluent Cloud](/ar/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes)
 * [الاتصال عبر المناطق لـ Postgres CDC](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
-* [الاتصال عبر المناطق لعناقيد MSK](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
+* [الاتصال عبر المناطق لمجموعات MSK](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
 
 راجع دليل [البدء](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) لمزيد من التفاصيل.
 
@@ -276,7 +210,7 @@ integration:
   لـ ClickPipes. أضف [منطقة ClickPipe الخاصة بك](#aws-privatelink-regions) إلى المناطق المسموح بها في خدمة نقطة نهاية VPC الخاصة بك.
 </Info>
 
-بالنسبة إلى عناقيد MSK، راجع [خدمة نقطة نهاية AWS PrivateLink VPC لعنقود MSK](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
+بالنسبة إلى مجموعات MSK، راجع [خدمة نقطة نهاية AWS PrivateLink VPC لمجموعة MSK](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
 لإعداد وسيط لكل خدمة نقطة نهاية يستخدم أسماء DNS خاصة مخصصة.
 
 ## DNS خاص مخصص {#custom-private-dns}
@@ -400,8 +334,6 @@ PrivateLink لديك توفر بالفعل أسماء DNS خاصة، فلست ب
    أو [اسم DNS خاصًا مخصصًا](#custom-private-dns).
    اسم DNS ليس عنوان شبكة كاملًا.
    أضف المنفذ المناسب لمصدر البيانات.
-
-   إذا كانت شهادة مصدر Postgres أو MySQL أو MongoDB لا تتضمن اسم DNS هذا، فاضبط `TLS Host` في إعدادات TLS الخاصة بـ ClickPipe ([Postgres](/ar/integrations/clickpipes/postgres#optional-changing-tls-settings)، [MySQL](/ar/integrations/clickpipes/mysql#optional-changing-tls-settings)، [MongoDB](/ar/integrations/clickpipes/mongodb#optional-changing-tls-settings)).
 
    يمكنك الوصول إلى سلسلة اتصال MSK من وحدة تحكم AWS.
 

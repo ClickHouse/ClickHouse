@@ -30,12 +30,6 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [rabbitmq_exchange_type = 'exchange_type',]
     [rabbitmq_routing_key_list = 'key1,key2,...',]
     [rabbitmq_secure = 0,]
-    [rabbitmq_ca_file = '',]
-    [rabbitmq_client_cert_file = '',]
-    [rabbitmq_client_key_file = '',]
-    [rabbitmq_ca_pem = '',]
-    [rabbitmq_client_cert_pem = '',]
-    [rabbitmq_client_key_pem = '',]
     [rabbitmq_schema = '',]
     [rabbitmq_num_consumers = N,]
     [rabbitmq_num_queues = N,]
@@ -77,12 +71,6 @@ Parâmetros opcionais:
 * `rabbitmq_queue_settings_list` - permite definir configurações do RabbitMQ ao criar uma fila. Configurações disponíveis: `x-max-length`, `x-max-length-bytes`, `x-message-ttl`, `x-expires`, `x-priority`, `x-max-priority`, `x-overflow`, `x-dead-letter-exchange`, `x-queue-type`. A configuração `durable` é ativada automaticamente para a fila.
 * `rabbitmq_address` - Endereço para conexão: `amqp(s)://user:password@host:port/vhost`. Use esta configuração ou `rabbitmq_host_port`; se ambas estiverem definidas, `rabbitmq_address` será usada. O host e a porta dela são verificados em [remote&#95;url&#95;allow&#95;hosts](/pt-BR/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
 * `rabbitmq_vhost` - vhost do RabbitMQ. Padrão: `'/'`.
-* `rabbitmq_ca_file` - Caminho para um arquivo com os certificados de autoridades certificadoras confiáveis, usados para verificar o certificado do servidor. Consulte [Conexão SSL](#ssl-connection). Disponível desde a versão 27.1.
-* `rabbitmq_client_cert_file` - Caminho para o certificado do cliente apresentado ao servidor. Requer `rabbitmq_client_key_file`. Consulte [Conexão SSL](#ssl-connection). Disponível desde a versão 27.1.
-* `rabbitmq_client_key_file` - Caminho para a chave privada de `rabbitmq_client_cert_file`. Consulte [Conexão SSL](#ssl-connection). Disponível desde a versão 27.1.
-* `rabbitmq_ca_pem` - Os certificados de autoridades certificadoras confiáveis no formato PEM, em vez de `rabbitmq_ca_file`. Consulte [Conexão SSL](#ssl-connection). Disponível desde a versão 27.1.
-* `rabbitmq_client_cert_pem` - O certificado do cliente no formato PEM, em vez de `rabbitmq_client_cert_file`. Consulte [Conexão SSL](#ssl-connection). Disponível desde a versão 27.1.
-* `rabbitmq_client_key_pem` - A chave privada do certificado do cliente no formato PEM, em vez de `rabbitmq_client_key_file`. Consulte [Conexão SSL](#ssl-connection). Disponível desde a versão 27.1.
 * `rabbitmq_queue_consume` - Use filas definidas pelo usuário e não faça nenhuma configuração do RabbitMQ: declaração de exchanges, filas e bindings. Padrão: `false`.
 * `rabbitmq_username` - Nome de usuário do RabbitMQ.
 * `rabbitmq_password` - Senha do RabbitMQ.
@@ -99,52 +87,7 @@ Parâmetros opcionais:
 
 Com a forma `rabbitmq_host_port`, defina `rabbitmq_secure = 1` para usar TLS.
 Com a forma `rabbitmq_address`, o transporte é definido pelo esquema de URI; portanto, use `amqps`: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. `rabbitmq_secure` é ignorado para a forma de endereço, e `rabbitmq_secure = 1` junto com um endereço `amqp://` em texto simples é rejeitado em vez de conectar silenciosamente sem criptografia.
-
-A partir da versão 27.1, quando uma CA é fornecida, a tabela verifica o certificado do servidor com base nessa CA.
-O nome do host também é verificado.
-Sem uma CA, o certificado do servidor não é verificado.
-
-Um certificado do cliente e sua chave são enviados a um servidor que exija certificado (`ssl_options.fail_if_no_peer_cert = true`).
-O login continua usando `rabbitmq_username` e `rabbitmq_password`.
-
-A CA, o certificado do cliente e sua chave podem ser fornecidos, cada um, de uma de duas formas:
-
-* Um caminho para um arquivo PEM: `rabbitmq_ca_file`, `rabbitmq_client_cert_file` e `rabbitmq_client_key_file`.
-  Eles são aceitos somente a partir de uma [coleção nomeada](/pt-BR/concepts/features/configuration/server-config/named-collections) definida no arquivo de configuração do servidor.
-  A consulta não deve substituir `rabbitmq_host_port` nem `rabbitmq_address` dessa coleção.
-* O conteúdo PEM: `rabbitmq_ca_pem`, `rabbitmq_client_cert_pem` e `rabbitmq_client_key_pem`.
-  Eles são aceitos em qualquer lugar, inclusive nas `SETTINGS` da consulta, e são ocultados da mesma forma que `rabbitmq_password`.
-
-```xml
-<named_collections>
-    <rabbitmq_tls>
-        <rabbitmq_host_port>rabbitmq.example.com:5671</rabbitmq_host_port>
-        <rabbitmq_secure>1</rabbitmq_secure>
-        <rabbitmq_username>root</rabbitmq_username>
-        <rabbitmq_password>clickhouse</rabbitmq_password>
-        <rabbitmq_ca_file>/etc/clickhouse-server/rabbitmq_ca.pem</rabbitmq_ca_file>
-        <rabbitmq_client_cert_file>/etc/clickhouse-server/rabbitmq_client.pem</rabbitmq_client_cert_file>
-        <rabbitmq_client_key_file>/etc/clickhouse-server/rabbitmq_client.key</rabbitmq_client_key_file>
-    </rabbitmq_tls>
-</named_collections>
-```
-
-```sql
-CREATE TABLE queue (key UInt64, value UInt64)
-ENGINE = RabbitMQ(rabbitmq_tls, rabbitmq_exchange_name = 'exchange1', rabbitmq_format = 'JSONEachRow');
-```
-
-```sql
-CREATE TABLE queue (key UInt64, value UInt64)
-ENGINE = RabbitMQ SETTINGS
-    rabbitmq_host_port = 'rabbitmq.example.com:5671',
-    rabbitmq_secure = 1,
-    rabbitmq_username = 'root',
-    rabbitmq_password = 'clickhouse',
-    rabbitmq_exchange_name = 'exchange1',
-    rabbitmq_format = 'JSONEachRow',
-    rabbitmq_ca_pem = '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n';
-```
+O certificado do servidor não é verificado. Se o certificado estiver expirado, for autoassinado, estiver ausente ou for inválido, a conexão simplesmente é permitida. Verificações mais rigorosas dos certificados poderão ser implementadas no futuro.
 
 Também é possível adicionar configurações de formato junto com as configurações relacionadas ao RabbitMQ.
 
@@ -269,24 +212,6 @@ O número de linhas em uma mensagem do RabbitMQ depende de o formato ser baseado
 
 * Para formatos baseados em linhas, o número de linhas em uma mensagem do RabbitMQ pode ser controlado pela configuração `rabbitmq_max_rows_per_message`.
 * Para formatos baseados em blocos, não é possível dividir um bloco em partes menores, mas o número de linhas em um bloco pode ser controlado pela configuração geral [max&#95;block&#95;size](/pt-BR/reference/settings/session-settings/max#max_block_size).
-
-## Segurança SQL {#sql-security}
-
-A tabela converte os dados que consome em segundo plano com os privilégios do seu definidor, assim como uma [visão materializada](/pt-BR/reference/statements/create/view#sql_security) executa sua consulta. Isso é relevante para formatos que avaliam expressões, como `Values`. A cláusula vem depois do motor e de suas configurações:
-
-```sql
-CREATE TABLE t (...) ENGINE = RabbitMQ(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
-```
-
-* `SQL SECURITY DEFINER` — os dados são convertidos com o acesso do definidor. As configurações de formato vêm da tabela e do servidor, e não do perfil de configurações do definidor, de modo que os mesmos dados são convertidos da mesma forma com qualquer definidor.
-* `SQL SECURITY INVOKER` — os dados são convertidos sem um usuário, porque ninguém invoca o consumo em segundo plano; por isso, as expressões SQL contidas neles, como no formato `Values`, não são interpretadas: apenas literais são aceitos.
-* `SQL SECURITY NONE` não é suportado.
-
-Uma tabela sem a cláusula, como uma criada antes da versão 26.12, converte os dados sem um usuário, assim como com `SQL SECURITY INVOKER`. Uma nova tabela recebe a cláusula por padrão somente se a configuração do servidor [`apply_default_sql_security_to_streaming_tables`](/pt-BR/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) estiver habilitada: nesse caso, ela recebe [`default_streaming_table_sql_security`](/pt-BR/reference/settings/session-settings/default#default_streaming_table_sql_security), que é `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
-
-Um `SELECT` direto na tabela converte os dados com os privilégios do usuário que o executa. `ALTER TABLE ... MODIFY SQL SECURITY` altera a cláusula. Um usuário não pode ser removido enquanto for o definidor de uma tabela, exceto no caso de uma tabela em um banco de dados `Ordinary`, que então deixa de consumir dados. Um servidor da versão 26.11 ou anterior não consegue carregar uma tabela com a cláusula.
-
-Uma tabela não pode ter um definidor se obtiver a origem dos dados (como o endereço, o tópico ou o caminho), o formato ou o schema de uma [coleção nomeada](/pt-BR/reference/statements/create/named-collection): defina-os na definição da tabela, para que `ALTER NAMED COLLECTION` não possa alterar o que é convertido em nome do definidor. Uma tabela já armazenada com um definidor que os obtém da coleção é carregada, mas converte os dados sem um usuário.
 
 ## Durabilidade dos dados em caso de perda de energia {#data-durability}
 

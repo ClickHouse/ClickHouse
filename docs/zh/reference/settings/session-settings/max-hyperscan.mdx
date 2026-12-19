@@ -12,13 +12,13 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中找到，并根据 [源代码](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
-## max_hyperscan_regexp_length {#max_hyperscan_regexp_length}
+<div id="max_hyperscan_regexp_length">
+  ## max_hyperscan_regexp_length
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 定义 [hyperscan multi-match 函数](/zh/reference/functions/regular-functions/string-search-functions#multiMatchAny) 中每个正则表达式的最大长度。
-
-该限制同样适用于通过 Vectorscan 编译的 `regexp_tree` 字典中的模式 (参见 `regexp_dict_allow_hyperscan`) ，此时采用字典加载上下文中的设置，其中包括该字典的 `SETTINGS` 子句。
 
 可能的值：
 
@@ -57,13 +57,13 @@ Exception: Regexp length too large.
 
 * [max&#95;hyperscan&#95;regexp&#95;total&#95;length](/zh/reference/settings/session-settings/max-hyperscan#max_hyperscan_regexp_total_length)
 
-## max_hyperscan_regexp_total_length {#max_hyperscan_regexp_total_length}
+<div id="max_hyperscan_regexp_total_length">
+  ## max_hyperscan_regexp_total_length
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 设置每个[hyperscan multi-match 函数](/zh/reference/functions/regular-functions/string-search-functions#multiMatchAny)中所有正则表达式总长度的上限。
-
-对于使用 Vectorscan 编译的 `regexp_tree` 字典中的模式 (参见 `regexp_dict_allow_hyperscan`) ，该限制同样适用，此时采用字典加载上下文中的设置，其中包括字典的 `SETTINGS` 子句。
 
 可能的值：
 

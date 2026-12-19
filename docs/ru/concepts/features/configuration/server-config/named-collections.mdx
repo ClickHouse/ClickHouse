@@ -11,7 +11,7 @@ doc_type: 'reference'
 словарями, таблицами, табличными функциями и Объектным хранилищем.
 
 <Note>
-  Именованные коллекции, созданные с помощью DDL, доступны в ClickHouse Cloud в рамках закрытой предварительной версии. Чтобы включить их для вашего сервиса, обратитесь в службу поддержки. Они включаются отдельно для каждого сервиса: в любом новом сервисе именованные коллекции, созданные с помощью DDL, изначально отключены, даже если в других сервисах той же организации они уже включены, поэтому обращайтесь в службу поддержки отдельно для каждого сервиса, которому они нужны. Именованные коллекции, определенные в Конфигурационных файлах, недоступны, поскольку пользователи не могут изменять Конфигурационные файлы сервера в ClickHouse Cloud.
+  Именованные коллекции, созданные с помощью DDL, доступны в ClickHouse Cloud в рамках закрытой предварительной версии. Чтобы включить их для вашего сервиса, обратитесь в службу поддержки. Именованные коллекции, определенные в Конфигурационных файлах, недоступны, поскольку пользователи не могут изменять Конфигурационные файлы сервера в ClickHouse Cloud.
 
   Резервные копии ClickHouse Cloud пока не поддерживают именованные коллекции, поэтому при восстановлении таблиц или словарей, которые их используют, возникает ошибка. Если вам нужно восстановить резервную копию, см. раздел [Совместимость с Cloud](/ru/products/cloud/guides/cloud-compatibility#named-collections).
 </Note>
@@ -24,9 +24,7 @@ doc_type: 'reference'
 функции, движка таблицы, базы данных и т. д. В примерах ниже для каждого типа
 приведена ссылка на список параметров.
 
-Чтобы переопределить параметр, сохранённый в именованной коллекции, требуется привилегия `SHOW NAMED COLLECTIONS SECRETS` на эту коллекцию, если только параметр явно не помечен как `OVERRIDABLE` в SQL или `overridable="true"` в XML. Ключи, помеченные `NOT OVERRIDABLE` в SQL или `overridable="false"` в XML, переопределить нельзя. Для добавления параметра, которого нет в коллекции, эта дополнительная привилегия не требуется, если только этот параметр не определяет, куда отправляются сохранённые учётные данные, — например, `url` для `url` и `s3` или `host` и `port` для `remote` и внешних СУБД. Псевдонимы, например `addresses_expr` для `host`, считаются переопределением сохранённого параметра.
-
-Источнику словаря на основе коллекции, в которой хранится, какие данные читать (`table`, `query`, `db` или `database`, `schema`, `where`), эта привилегия также нужна, чтобы добавлять SQL в свои запросы через `where`, `query`, `invalidate_query`, `update_field` или `EXPRESSION` атрибута. Для источника `clickhouse` это относится и к настройкам в предложении `SETTINGS` словаря, за исключением `dictionary_lazy_load`. Привилегия не требуется, если каждый такой сохранённый ключ явно помечен как `OVERRIDABLE`.
+Чтобы переопределить параметр, сохранённый в именованной коллекции, требуется привилегия `SHOW NAMED COLLECTIONS SECRETS` на эту коллекцию — даже если параметр помечен как `OVERRIDABLE`. Ключи, помеченные `NOT OVERRIDABLE` в SQL или `overridable="false"` в XML, переопределить нельзя. Для добавления параметра, которого нет в коллекции, эта дополнительная привилегия не требуется. Псевдонимы, например `addresses_expr` для `host`, считаются переопределением сохранённого параметра.
 
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
@@ -49,7 +47,7 @@ url = 'https://connection.url/'
 
 В приведённом выше примере:
 
-* `key_1` может переопределить любой пользователь, которому разрешено использовать эту коллекцию.
+* `key_1` могут переопределять пользователи, имеющие привилегию `SHOW NAMED COLLECTIONS SECRETS` для этой коллекции.
 * `key_2` нельзя переопределить никогда.
 * `url` могут переопределять пользователи, имеющие привилегию `SHOW NAMED COLLECTIONS SECRETS` для этой коллекции.
 
@@ -162,7 +160,7 @@ WHERE name = 'named_collections_storage.type';
 
 В приведённом выше примере:
 
-* `key_1` может переопределить любой пользователь, которому доступна эта коллекция.
+* `key_1` могут переопределить пользователи с привилегией `SHOW NAMED COLLECTIONS SECRETS` на эту коллекцию.
 * `key_2` нельзя переопределить никогда.
 * `url` могут переопределить пользователи с привилегией `SHOW NAMED COLLECTIONS SECRETS` на эту коллекцию.
 
@@ -492,7 +490,8 @@ host = 'remote_host',
 port = 9000,
 database = 'system',
 user = 'foo',
-password = 'secret'
+password = 'secret',
+secure = 1
 ```
 
 ```xml
@@ -504,12 +503,13 @@ password = 'secret'
             <database>system</database>
             <user>foo</user>
             <password>secret</password>
+            <secure>1</secure>
         </remote1>
     </named_collections>
 </clickhouse>
 ```
 
-Функции `remote`/`remoteSecure` и движки `Remote`/`RemoteSecure` не принимают ключ `secure` в коллекции (`Unexpected key secure in named collection`); чтобы включить TLS, используйте вместо этого защищённый вариант (`remoteSecure` / `RemoteSecure`). Ключ `secure` поддерживается только источником для словаря ClickHouse.
+`secure` не нужен для подключения, так как используется `remoteSecure`, но его можно использовать для словарей.
 
 ### Пример использования именованных коллекций в функциях `remote`/`remoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-functions}
 
@@ -531,40 +531,6 @@ SELECT * FROM remote(remote1, database = default, table = test);
 │ 1 │ a │
 └───┴───┘
 ```
-
-### Пример использования именованных коллекций с движками таблиц `Remote`/`RemoteSecure` {#example-of-using-named-collections-with-the-remoteremotesecure-table-engines}
-
-Движки таблиц [`Remote` и `RemoteSecure`](/ru/reference/engines/table-engines/special/remote) создают постоянную таблицу поверх одного или нескольких удалённых серверов ClickHouse. Храните в коллекции ключи для соединения и базы данных, а `table` укажите в определении движка. Коллекция не должна содержать ключ `secure` — движки его отклоняют (`Unexpected key secure in named collection`), — поэтому для включения TLS используйте движок `RemoteSecure`.
-
-```sql
-CREATE NAMED COLLECTION app_remote AS
-    host = '<remote-host>',
-    port = 9440,
-    database = 'analytics',
-    user = 'app_reader' NOT OVERRIDABLE,
-    password = '<remote-password>' NOT OVERRIDABLE;
-
-CREATE TABLE app_events
-ENGINE = RemoteSecure(app_remote, table = 'events');
-```
-
-Чтобы распределить таблицу по шардам и репликам, укажите топологию в параметре `host` (или `addresses_expr`) коллекции, используя [шаблоны адресов](/ru/reference/functions/table-functions/remote#globs-in-addresses) табличной функции `remote`: `,`, `{a,b,c}` и `{N..M}` — для **шардов** (серверов с разными данными, чтение с которых выполняется параллельно), `{a|b}` — для **реплик** шарда. Ключ `sharding_key`, по которому распределяются вставляемые строки, передаётся в определении движка, а не хранится в коллекции. Единственный ключ `port` дописывается только к последнему адресу в списке через запятую, поэтому используйте шаблоны с фигурными скобками (суффикс порта копируется в каждый вариант раскрытия) или указывайте `host:port` для каждого адреса в выражении.
-
-```sql
-CREATE NAMED COLLECTION events_cluster AS
-    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
-    port = 9440,
-    database = 'analytics',
-    user = 'app_reader' NOT OVERRIDABLE,
-    password = '<remote-password>' NOT OVERRIDABLE;
-
-CREATE TABLE app_events_sharded
-ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(user_id));
-```
-
-Указанный выше `host` описывает два шарда (`shard-01`, `shard-02`) по две реплики в каждом (`-a`, `-b`): `{01,02}` раскрывается в шарды, а `{a|b}` — в реплики каждого шарда.
-
-Любую из этих коллекций можно также использовать с [движками баз данных `Remote` и `RemoteSecure`](/ru/reference/engines/database-engines/remote) в виде `ENGINE = RemoteSecure(app_remote)`, поскольку `table` и `sharding_key` задаются в определении движка таблицы, а не в коллекции (синтаксический анализатор коллекций движка баз данных отклоняет эти ключи, относящиеся только к таблицам).
 
 ### Пример использования именованных коллекций со словарём на основе ClickHouse {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
 

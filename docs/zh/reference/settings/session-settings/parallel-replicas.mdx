@@ -203,11 +203,13 @@ parts 会在逻辑上划分为多个分段，以便在并行读取时分配给�
 
 ## parallel_replicas_plan_based {#parallel_replicas_plan_based}
 
-<SettingsInfoBlock type="Bool" default_value="1" />
+<ExperimentalBadge />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "新增设置"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "默认启用基于执行计划的并行副本。"}]}]} />
+<SettingsInfoBlock type="Bool" default_value="0" />
 
-通过分析查询计划，决定是否使用并行副本以及在何处使用，而不是基于查询树进行分析。因此，发送到远程副本的是计划片段而非 SQL 查询。
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "新增设置"}]}]} />
+
+通过分析查询计划，决定是否使用并行副本以及在何处使用，而不是基于查询树进行分析。因此，发送到远程副本的是计划片段而非 SQL 查询。Experimental。
 
 只有当 [cluster&#95;for&#95;parallel&#95;replicas](/zh/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) 中的集群配置了 `secret` (且其所有服务器上的值均相同) ，或者副本启用了服务器设置 `process_query_plan_packet` 时，副本才会接受来自其他服务器的计划片段。否则，使用并行副本的查询会失败，并报错 `SUPPORT_IS_DISABLED`。对于 `Distributed` 表，或作用于命名集群的 `cluster` 和 `remote` 表函数，需要配置 `secret` 的是该命名集群。
 

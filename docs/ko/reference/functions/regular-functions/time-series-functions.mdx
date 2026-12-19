@@ -59,8 +59,6 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 
 [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences)를 사용해 시계열 데이터의 이상치를 감지합니다.
 
-`NaN` 값은 사분위수 계산 시 무시되며, 해당 값의 점수는 `NaN`입니다. 시계열에는 최소 4개의 원소가 있어야 합니다. `NaN`이 아닌 값이 4개 미만이면 모든 점수가 `NaN`이 됩니다.
-
 **구문**
 
 ```sql
@@ -76,7 +74,7 @@ seriesOutliersDetectTukey(series[, min_percentile, max_percentile, K])
 
 **반환 값**
 
-입력 배열과 길이가 같은 배열을 반환합니다. 이 배열의 각 값은 `series`에서 해당 원소의 잠재적인 이상치 점수를 나타냅니다. 점수가 0이 아니면 이상치일 가능성이 있음을 의미합니다. [`Array(Float32)`](/ko/reference/data-types/array)
+입력 배열과 길이가 같은 배열을 반환합니다. 이 배열의 각 값은 `series`에서 해당 요소의 잠재적인 이상치 점수를 나타냅니다. 점수가 0이 아니면 이상치일 가능성이 있음을 의미합니다. [`Array(Float32)`](/ko/reference/data-types/array)
 
 **예시**
 
@@ -154,11 +152,9 @@ SELECT seriesPeriodDetectFFT(arrayMap(x -> abs((x % 6) - 3), range(1000))) AS pr
 
 도입 버전: v26.1.0
 
-지정한 태그를 한 태그 집합(`src_tags`)에서 다른 태그 집합(`dest_tags`)으로 복사합니다.
-이 함수는 `dest_tags`에 있는 해당 태그의 기존 값을 대체합니다.
-복사할 태그가 `src_tags`에 없으면 `dest_tags`에서도 해당 태그를 제거합니다.
-태그는 태그 그룹 형태로도 전달할 수 있으며([timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) 참조), 이 경우 함수도 그룹을 반환합니다.
-`dest_tags`와 `src_tags`는 동일한 방식으로 전달해야 합니다. 즉, 둘 다 태그로 전달하거나 둘 다 그룹으로 전달해야 합니다.
+지정한 태그를 한 태그 그룹(`src_group`)에서 다른 태그 그룹(`dest_group`)으로 복사합니다.
+이 함수는 `dest_group`에 있는 해당 태그의 기존 값을 모두 대체합니다.
+복사할 태그가 `src_group`에 없으면 `dest_group`에서도 해당 태그를 제거합니다.
 이 함수는 Prometheus의
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers) 수정자에서 사용하는 복사 로직을 따릅니다.
 
@@ -169,36 +165,22 @@ SELECT seriesPeriodDetectFFT(arrayMap(x -> abs((x % 6) - 3), range(1000))) AS pr
 **구문**
 
 ```sql
-timeSeriesCopyTag(dest_tags, src_tags, tag_to_copy)
+timeSeriesCopyTag(dest_group, src_group, tag_to_copy)
 ```
 
 **인수**
 
-* `dest_tags` — 대상 태그 집합입니다. 태그 이름을 태그 값에 매핑하는 맵(Map) 또는 쌍의 배열(Array of pairs) (tag&#95;name, tag&#95;value)입니다. 태그 그룹도 사용할 수 있습니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
-* `src_tags` — 소스 태그 집합으로, `dest_tags`와 같은 방식으로 전달합니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+* `dest_group` — 대상 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+* `src_group` — 소스 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
 * `tag_to_copy` — 복사할 태그의 이름입니다. [`String`](/ko/reference/data-types/string)
 
 **반환 값**
 
-`dest_tags`의 태그와 `src_tags`에서 복사한 태그를 함께 반환합니다. 그룹을 전달한 경우 그룹을 반환합니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+`dest_group`의 태그와 `src_group`에서 복사한 태그를 함께 포함하는 태그 그룹을 반환합니다. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **예시**
 
 **예시**
-
-```sql title=Query
-SELECT timeSeriesCopyTag(map('__name__', 'http_requests_count', 'env', 'dev'),
-                         map('__name__', 'http_codes', 'code', '404'),
-                         '__name__') AS tags
-```
-
-```response title=Response
-┌─tags──────────────────────────────────┐
-│ {'__name__':'http_codes','env':'dev'} │
-└───────────────────────────────────────┘
-```
-
-**태그를 그룹으로 전달하는 경우**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -217,11 +199,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 도입 버전: v26.1.0
 
-지정된 태그를 한 태그 집합(`src_tags`)에서 다른 태그 집합(`dest_tags`)으로 복사합니다.
-이 함수는 `dest_tags`에 있는 복사 대상 태그의 기존 값을 모두 대체합니다.
-복사 대상 태그 중 일부가 `src_tags`에 없으면 `dest_tags`에서도 해당 태그를 제거합니다.
-태그는 태그 그룹 형태로도 전달할 수 있으며([timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) 참고), 이 경우 함수도 그룹을 반환합니다.
-`dest_tags`와 `src_tags`는 동일한 방식으로 전달해야 합니다. 즉, 둘 다 태그로 전달하거나 둘 다 그룹으로 전달해야 합니다.
+지정된 태그를 한 태그 그룹(`src_group`)에서 다른 태그 그룹(`dest_group`)으로 복사합니다.
+이 함수는 `dest_group`에 있는 복사 대상 태그의 기존 값을 모두 대체합니다.
+복사 대상 태그 중 일부가 `src_group`에 없으면 `dest_group`에서도 해당 태그를 제거합니다.
 이 함수는 Prometheus의
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers) 수정자의 복사 로직을 따릅니다.
 
@@ -232,36 +212,22 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 **구문**
 
 ```sql
-timeSeriesCopyTags(dest_tags, src_tags, tags_to_copy)
+timeSeriesCopyTags(dest_group, src_group, tags_to_copy)
 ```
 
 **인수**
 
-* `dest_tags` — 대상 태그 집합입니다. 태그 이름을 태그 값에 매핑하는 맵(Map) 또는 (tag&#95;name, tag&#95;value) 쌍의 배열(Array of pairs)입니다. 태그 그룹도 사용할 수 있습니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
-* `src_tags` — 소스 태그 집합으로, `dest_tags`와 같은 방식으로 전달합니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+* `dest_group` — 대상 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+* `src_group` — 소스 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
 * `tags_to_copy` — 복사할 태그 이름입니다. [`Array(String)`](/ko/reference/data-types/array)
 
 **반환 값**
 
-`dest_tags`의 태그와 `src_tags`에서 복사한 태그를 함께 반환합니다. 인수로 그룹을 전달한 경우 그룹을 반환합니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+`dest_group`의 태그와 `src_group`에서 복사한 태그를 함께 포함하는 태그 그룹을 반환합니다. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **예시**
 
 **예시**
-
-```sql title=Query
-SELECT timeSeriesCopyTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'),
-                          map('__name__', 'http_codes', 'code', '404'),
-                          ['__name__', 'code', 'env']) AS tags
-```
-
-```response title=Response
-┌─tags─────────────────────────────────────────────────┐
-│ {'__name__':'http_codes','code':'404','region':'eu'} │
-└──────────────────────────────────────────────────────┘
-```
-
-**그룹으로 전달된 태그**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -276,52 +242,11 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
-## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
-
-도입 버전: v26.12.0
-
-유닉스 에포크부터 계산한 각 인터벌 `(k * interval, (k + 1) * interval]`의 마지막 샘플만 유지하고 나머지 샘플은 제거합니다.
-
-샘플은 타임스탬프 기준으로 정렬된 튜플(tuples)이며, 각 튜플의 첫 번째 요소는 타임스탬프입니다. `TimeSeries` 테이블의 `histograms` 컬럼에 있는 튜플(tuples)에서는
-직전 샘플이 제거된 샘플의 카운터 초기화 힌트를 다시 감지합니다.
-
-`TimeSeries` 테이블의 `samples_downsampling_periods` 설정에 따라 생성되는 `TTL` 규칙에서 이 함수를 사용합니다.
-
-**구문**
-
-```sql
-timeSeriesDownsampleSortedArray(sorted_samples, interval)
-```
-
-**인수**
-
-* `sorted_samples` — 타임스탬프 기준으로 정렬된 샘플이며, 첫 번째 요소가 타임스탬프인 튜플(tuples)입니다. [`Array(Tuple(DateTime64, ...))`](/ko/reference/data-types/array) 또는 [`Array(Tuple(DateTime, ...))`](/ko/reference/data-types/array) 또는 [`Array(Tuple(UInt32, ...))`](/ko/reference/data-types/array)
-* `interval` — 초 단위의 인터벌 길이이며, 양의 상수여야 합니다. [`(U)Int8/16/32/64`](/ko/reference/data-types/int-uint)
-
-**반환 값**
-
-각 인터벌의 마지막 샘플을 `sorted_samples`와 동일한 타입으로 반환합니다. [`Array(Tuple(T1, ...))`](/ko/reference/data-types/array)
-
-**예시**
-
-**사용 예시**
-
-```sql title=Query
-SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
-```
-
-```response title=Response
-┌─result────────────────┐
-│ [(1502,67),(1512,69)] │
-└───────────────────────┘
-```
-
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
 도입 버전: v26.1.0
 
-태그 집합에서 지정한 태그의 값을 추출합니다. 찾을 수 없으면 NULL을 반환합니다.
-태그는 태그 그룹 형태로도 전달할 수 있습니다([timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) 참조).
+그룹에서 지정한 태그의 값을 추출합니다. 찾을 수 없으면 NULL을 반환합니다.
 관련 항목: 함수 [timeSeriesGroupToTags()](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToTags).
 
 <Note>
@@ -331,13 +256,13 @@ SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (
 **구문**
 
 ```sql
-timeSeriesExtractTag(tags, tag_to_extract)
+timeSeriesExtractTag(group)
 ```
 
 **인수**
 
-* `tags` — 태그 집합으로, 태그 이름을 태그 값에 매핑하는 맵(Map) 또는 (tag&#95;name, tag&#95;value) 쌍의 배열(Array of pairs)입니다. 태그 그룹도 허용됩니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
-* `tag_to_extract` — 추출할 태그 이름입니다. [`String`](/ko/reference/data-types/string)
+* `group` — 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+* `tag_to_extract` — 그룹에서 추출할 태그 이름입니다. [`String`](/ko/reference/data-types/string)
 
 **반환 값**
 
@@ -346,20 +271,6 @@ timeSeriesExtractTag(tags, tag_to_extract)
 **예시**
 
 **예시**
-
-```sql title=Query
-SELECT map('__name__', 'http_requests_count', 'env', 'dev') AS tags,
-       timeSeriesExtractTag(tags, 'env') AS env,
-       timeSeriesExtractTag(tags, 'instance') AS instance
-```
-
-```response title=Response
-┌─tags───────────────────────────────────────────┬─env─┬─instance─┐
-│ {'__name__':'http_requests_count','env':'dev'} │ dev │ ᴺᵁᴸᴸ     │
-└────────────────────────────────────────────────┴─────┴──────────┘
-```
-
-**그룹으로 전달된 태그**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -422,15 +333,13 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 도입 버전: v26.4.0
 
-지정된 그룹의 태그로부터 도출되는 안정적인 `UInt64` 샘플링 키를 반환합니다.
+지정된 그룹의 태그로부터 파생된 안정적인 `UInt64` 샘플링 키를 반환합니다.
 
-이 값은 결정적입니다. 즉, 입력 태그가 동일하면 항상 동일한 키가 생성됩니다.
-`limitk`, `limit_ratio`와 같은 샘플링 연산자에서 정렬 키로 사용하기 위한 것입니다.
-
-[timeSeriesTagsToSamplingKey](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) 함수는 태그 자체에 대해 동일한 샘플링 키를 반환합니다.
+이 값은 결정적입니다. 즉, 동일한 입력 태그는 항상 동일한 키를 생성합니다.
+`limitk`, `limit_ratio`와 같은 샘플링 연산자의 정렬 키로 사용하도록 설계되었습니다.
 
 <Note>
-  이 함수는 비결정적입니다. 동일한 인수에 대해서도 서로 다른 결과를 반환할 수 있습니다.
+  이 함수는 비결정적입니다. 동일한 인수에 대해서도 다른 결과를 반환할 수 있습니다.
 </Note>
 
 **구문**
@@ -441,11 +350,11 @@ timeSeriesGroupToSamplingKey(group)
 
 **인수**
 
-* `group` — 태그 그룹입니다. [timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)을 참조하십시오. [`UInt64`](/ko/reference/data-types/int-uint)
+* `group` — 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **반환 값**
 
-그룹의 태그로부터 계산된 안정적인 `UInt64` 해시입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+그룹에 연결된 태그로부터 계산된 안정적인 `UInt64` 해시입니다. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **예시**
 
@@ -601,9 +510,8 @@ SELECT 8374283493092 AS id,
 
 도입 버전: v26.1.0
 
-태그 집합에서 지정된 태그의 값을 조인합니다.
-이 함수는 결합된 값 사이에 구분자를 삽입하고, `dest_tag` 태그가 결합된 값으로 설정된 태그를 반환합니다.
-태그는 태그 그룹 형태로도 전달할 수 있으며([timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) 참조), 이 경우 함수도 그룹을 반환합니다.
+태그 그룹에서 추출한 지정된 태그의 값을 조인합니다.
+이 함수는 결합된 값 사이에 구분자를 삽입하고, `dest_tag` 태그가 결합된 값으로 설정된 새로운 태그 그룹을 반환합니다.
 이 함수는 Prometheus 함수
 [label&#95;join()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_join)의 로직을 모방합니다.
 
@@ -614,35 +522,23 @@ SELECT 8374283493092 AS id,
 **구문**
 
 ```sql
-timeSeriesJoinTags(tags, dest_tag, separator, src_tags)
+timeSeriesJoinTags(group, dest_tag, separator, src_tags)
 ```
 
 **인수**
 
-* `tags` — 태그 집합(set)입니다. 태그 이름을 태그 값에 매핑하는 맵(Map) 또는 (tag&#95;name, tag&#95;value) 쌍의 배열(Array of pairs)입니다. 태그 그룹도 허용됩니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
-* `dest_tag` — 결합 결과로 설정될 태그 이름입니다. [`String`](/ko/reference/data-types/string)
+* `group` — 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+* `dest_tag` — 결합 결과를 담아 `group`에 추가할 태그 이름입니다. [`String`](/ko/reference/data-types/string)
 * `separator` — 결합된 값 사이에 삽입할 구분자입니다. [`String`](/ko/reference/data-types/string)
 * `src_tags` — 결합할 값이 들어 있는 원본 태그 이름입니다. [`Array(String)`](/ko/reference/data-types/array)
 
 **반환 값**
 
-`dest_tag` 태그가 결합 결과로 설정된 태그를 반환합니다. 그룹이 전달된 경우 그룹을 반환합니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+`dest_tag` 태그가 결합 결과로 설정된 새 태그 그룹을 반환합니다. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **예시**
 
 **예시**
-
-```sql title=Query
-SELECT timeSeriesJoinTags(map('__name__', 'up', 'src1', 'a', 'src2', 'b'), 'foo', ',', ['src1', 'src2']) AS tags
-```
-
-```response title=Response
-┌─tags────────────────────────────────────────────────┐
-│ {'__name__':'up','foo':'a,b','src1':'a','src2':'b'} │
-└─────────────────────────────────────────────────────┘
-```
-
-**태그 그룹으로 전달된 태그**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1', 'a'), ('src2', 'b'), ('src3', 'c')]) AS group,
@@ -772,8 +668,7 @@ SELECT timeSeriesRange('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:01:0
 
 도입 버전: v26.1.0
 
-태그 집합에서 지정한 태그만 남기고 나머지 모든 태그를 제거합니다.
-태그를 태그 그룹 형태로 전달할 수도 있으며([timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) 참조), 이 경우 함수도 그룹을 반환합니다.
+태그 그룹에서 지정한 태그만 남기고 나머지 모든 태그를 제거합니다.
 관련 항목: 함수 [timeSeriesRemoveTag()](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveTags()](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags).
 
@@ -784,33 +679,21 @@ SELECT timeSeriesRange('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:01:0
 **구문**
 
 ```sql
-timeSeriesRemoveAllTagsExcept(tags, tags_to_keep)
+timeSeriesRemoveAllTagsExcept(group, tags_to_keep)
 ```
 
 **인수**
 
-* `tags` — 태그 집합입니다. 태그 이름을 태그 값에 매핑하는 맵 또는 (tag&#95;name, tag&#95;value) 쌍의 배열입니다. 태그 그룹도 허용됩니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
-* `tags_to_keep` — 남겨둘 태그 이름입니다. [`Array(String)`](/ko/reference/data-types/array)
+* `group` — 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+* `tags_to_keep` — 그룹에 남겨둘 태그 이름입니다. [`Array(String)`](/ko/reference/data-types/array)
 
 **반환 값**
 
-지정한 태그만 남긴 태그입니다. 그룹이 전달된 경우 그룹을 반환합니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+지정한 태그만 남긴 새 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **예시**
 
 **예시**
-
-```sql title=Query
-SELECT timeSeriesRemoveAllTagsExcept(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env']) AS tags
-```
-
-```response title=Response
-┌─tags──────────┐
-│ {'env':'dev'} │
-└───────────────┘
-```
-
-**태그를 그룹으로 전달하는 경우**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -828,9 +711,8 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 도입 버전: v26.1.0
 
-태그 집합에서 지정된 태그를 제거합니다.
-해당 태그가 없으면 태그가 변경 없이 그대로 반환됩니다.
-태그는 태그 그룹 형태로도 전달할 수 있으며([timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) 참조), 이 경우 함수도 그룹을 반환합니다.
+태그 그룹에서 지정된 태그를 제거합니다.
+그룹에 해당 태그가 없으면 변경 없이 그대로 반환됩니다.
 관련 항목: [timeSeriesRemoveTags()](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags),
 [timeSeriesRemoveAllTagsExcept()](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept) 함수를 참조하십시오.
 
@@ -841,33 +723,21 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 **구문**
 
 ```sql
-timeSeriesRemoveTag(tags, tag_to_remove)
+timeSeriesRemoveTag(group, tag_to_remove)
 ```
 
 **인수**
 
-* `tags` — 태그 집합입니다. 태그 이름을 태그 값에 매핑한 맵 또는 (tag&#95;name, tag&#95;value) 쌍의 배열입니다. 태그 그룹도 허용됩니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
-* `tag_to_remove` — 제거할 태그 이름입니다. [`String`](/ko/reference/data-types/string)
+* `group` — 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+* `tag_to_remove` — 그룹에서 제거할 태그 이름입니다. [`String`](/ko/reference/data-types/string)
 
 **반환 값**
 
-지정된 태그를 제외한 태그입니다. 그룹이 전달되면 그룹을 반환합니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+지정된 태그를 제외한 새 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **예시**
 
 **예시**
-
-```sql title=Query
-SELECT timeSeriesRemoveTag(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), 'env') AS tags
-```
-
-```response title=Response
-┌─tags─────────────────────────────────────────────┐
-│ {'__name__':'http_requests_count','region':'eu'} │
-└──────────────────────────────────────────────────┘
-```
-
-**그룹으로 전달된 태그**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -889,9 +759,8 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 도입 버전: v26.1.0
 
-태그 집합에서 지정한 태그를 제거합니다.
-지정한 태그 중 일부가 태그 집합에 없으면 함수는 해당 태그를 무시합니다.
-태그는 태그 그룹 형태로도 전달할 수 있으며([timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) 참조), 이 경우 함수도 그룹을 반환합니다.
+태그 그룹에서 지정한 태그를 제거합니다.
+지정한 태그 중 일부가 태그 그룹에 없으면 함수는 해당 태그를 무시합니다.
 관련 항목: 함수 [timeSeriesRemoveTag()](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveAllTagsExcept()](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept).
 
@@ -902,33 +771,21 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 **구문**
 
 ```sql
-timeSeriesRemoveTags(tags, tags_to_remove)
+timeSeriesRemoveTags(group, tags_to_remove)
 ```
 
 **인수**
 
-* `tags` — 태그 집합으로, 태그 이름과 태그 값을 매핑하는 맵(Map) 또는 (tag&#95;name, tag&#95;value) 쌍의 배열(Array of pairs)입니다. 태그 그룹도 허용됩니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
-* `tags_to_remove` — 제거할 태그 이름입니다. [`Array(String)`](/ko/reference/data-types/array)
+* `group` — 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+* `tags_to_remove` — 그룹에서 제거할 태그 이름입니다. [`Array(String)`](/ko/reference/data-types/array)
 
 **반환 값**
 
-지정된 태그를 제외한 태그입니다. 그룹이 전달된 경우 그룹을 반환합니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+지정된 태그가 제거된 새 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **예시**
 
 **예시**
-
-```sql title=Query
-SELECT timeSeriesRemoveTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env', 'region']) AS tags
-```
-
-```response title=Response
-┌─tags───────────────────────────────┐
-│ {'__name__':'http_requests_count'} │
-└────────────────────────────────────┘
-```
-
-**그룹으로 전달된 태그**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -948,50 +805,37 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 도입 버전: v26.1.0
 
-정규식 `regex`를 태그 `src_tag`의 값과 대조합니다.
-일치하면 반환되는 태그에서 태그 `dest_tag`의 값은 `replacement`를 확장한 값이 되며,
-입력의 원래 태그도 함께 반환됩니다.
-태그는 태그 그룹 형태로도 전달할 수 있으며([timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) 참조), 이 경우 함수도 그룹을 반환합니다.
-이 함수는 prometheus 함수
-[label&#95;replace()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_replace)의 로직을 그대로 따릅니다.
+태그 `src_tag`의 값이 정규식 `regex`와 일치하는지 검사합니다.
+일치하는 경우 반환되는 그룹에서 태그 `dest_tag`의 값은 `replacement`를 확장한 결과가 되며,
+입력에 있던 원래 태그와 함께 반환됩니다.
+이 함수는 Prometheus 함수
+[label&#95;replace()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_replace)의 로직을 모방합니다.
 
 <Note>
-  이 함수는 비결정적입니다. 동일한 인수에 대해 서로 다른 결과를 반환할 수 있습니다.
+  이 함수는 비결정적입니다. 동일한 인수에 대해서도 다른 결과를 반환할 수 있습니다.
 </Note>
 
 **구문**
 
 ```sql
-timeSeriesReplaceTag(tags, dest_tag, replacement, src_tag, regex)
+timeSeriesReplaceTag(group, dest_tag, replacement, src_tag, regex)
 ```
 
 **인수**
 
-* `tags` — 태그 집합(set): 태그 이름을 태그 값에 매핑한 맵 또는 쌍의 배열(Array of pairs)(tag&#95;name, tag&#95;value)입니다. 태그 그룹도 사용할 수 있습니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
-* `dest_tag` — 대상 태그의 이름입니다. [`String`](/ko/reference/data-types/string)
+* `group` — 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
+* `dest_tag` — 결과 그룹을 얻을 대상 태그의 이름입니다. [`String`](/ko/reference/data-types/string)
 * `replacement` — 대체 패턴입니다. 정규식 &#39;regex&#39;의 캡처 그룹을 참조하는 $1, $2 또는 $name을 포함할 수 있습니다. [`String`](/ko/reference/data-types/string)
-* `src_tag` — 정규식 &#39;regex&#39;와 일치하는지 검사할 값을 가진 태그의 이름입니다. [`String`](/ko/reference/data-types/string)
+* `src_tag` — 값이 정규식 &#39;regex&#39;와 매칭되는 데 사용되는 태그의 이름입니다. [`String`](/ko/reference/data-types/string)
 * `regex` — 정규식입니다. [`String`](/ko/reference/data-types/string)
 
 **반환 값**
 
-`dest_tag`가 추가되었을 수 있는 태그입니다. 그룹을 전달한 경우 그룹을 반환합니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+`dest_tag`가 추가될 수 있는 새 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **예시**
 
 **예시**
-
-```sql title=Query
-SELECT timeSeriesReplaceTag(map('__name__', 'up', 'service', 'a:c'), 'foo', '$1', 'service', '(.*):.*') AS tags
-```
-
-```response title=Response
-┌─tags────────────────────────────────────────┐
-│ {'__name__':'up','foo':'a','service':'a:c'} │
-└─────────────────────────────────────────────┘
-```
-
-**그룹으로 전달된 태그**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('service', 'a:c')]) AS group,
@@ -1198,61 +1042,6 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 └──────────────────────────────────────────────────────────────┘
 ```
 
-## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
-
-도입 버전: v27.1.0
-
-태그 집합에서 파생된 안정적인 `UInt64` 샘플링 키를 반환합니다.
-태그는 `(tag_name, tag_value)` 쌍의 배열 또는 맵으로 지정하며, 필요하면 그 뒤에 태그 이름/값 인수를 개별적으로 추가할 수 있습니다.
-값이 비어 있는 태그는 무시됩니다.
-
-이 값은 결정적입니다. 즉, 입력 태그가 같으면 항상 같은 키가 생성됩니다.
-`limitk`, `limit_ratio` 같은 샘플링 연산자에서 정렬 키로 사용하기 위한 것입니다.
-
-[timeSeriesGroupToSamplingKey](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) 함수는 태그 그룹에 대해 동일한 샘플링 키를 반환합니다.
-
-**구문**
-
-```sql
-timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
-```
-
-**인수**
-
-* `tags` — 태그 집합으로, 태그 이름을 태그 값에 매핑하는 맵(Map) 또는 쌍의 배열(Array of pairs) (tag&#95;name, tag&#95;value)입니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`NULL`](/ko/reference/syntax#null)
-* `tag_name_i` — 태그 이름입니다. [`String`](/ko/reference/data-types/string) 또는 [`FixedString`](/ko/reference/data-types/fixedstring)
-* `tag_value_i` — 태그 값입니다. [`String`](/ko/reference/data-types/string) 또는 [`FixedString`](/ko/reference/data-types/fixedstring) 또는 [`Nullable(String)`](/ko/reference/data-types/nullable)
-
-**반환 값**
-
-태그에서 계산된 안정적인 `UInt64` 해시 값입니다. [`UInt64`](/ko/reference/data-types/int-uint)
-
-**예시**
-
-**예시**
-
-```sql title=Query
-SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**개별 인수로 전달된 태그**
-
-```sql title=Query
-SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}
 
 도입 버전: v26.2.0
@@ -1262,7 +1051,6 @@ SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__
 `condition`이 거짓이면 이 함수는 `0`을 반환합니다.
 이 함수는 [throwIf()](/ko/reference/functions/regular-functions/other-functions#throwIf)와 유사하지만,
 서로 다른 오류 코드를 사용하며 오류 메시지 포맷도 다르게 지정됩니다.
-태그는 태그 그룹 형태로 전달할 수도 있습니다([timeSeriesTagsToGroup](/ko/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup) 참조).
 
 <Note>
   이 함수는 비결정적입니다. 동일한 인수에 대해서도 다른 결과를 반환할 수 있습니다.
@@ -1271,13 +1059,13 @@ SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__
 **구문**
 
 ```sql
-timeSeriesThrowDuplicateSeriesIf(condition, tags)
+timeSeriesThrowDuplicateSeriesIf(condition, group)
 ```
 
 **인수**
 
 * `condition` — 확인할 조건입니다. 일반적으로 [count()](/ko/reference/functions/aggregate-functions/count#count) 함수를 포함하는 [`UInt8`](/ko/reference/data-types/int-uint)입니다.
-* `tags` — 태그 집합입니다. 태그 이름을 태그 값에 매핑하는 맵(Map) 또는 쌍의 배열(Array of pairs) (tag&#95;name, tag&#95;value)입니다. 태그 그룹도 허용됩니다. [`Map(String, String)`](/ko/reference/data-types/map) 또는 [`Array(Tuple(String, String))`](/ko/reference/data-types/array) 또는 [`UInt64`](/ko/reference/data-types/int-uint)
+* `group` — 태그 그룹입니다. [`UInt64`](/ko/reference/data-types/int-uint)
 
 **반환 값**
 
@@ -1285,30 +1073,30 @@ timeSeriesThrowDuplicateSeriesIf(condition, tags)
 
 **예시**
 
-**태그 집합당 하나의 시계열**
+**그룹당 하나의 시리즈**
 
 ```sql title=Query
 CREATE TABLE test(tags Array(Tuple(String, String))) engine=Memory;
 
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
 FROM test
-GROUP BY tags;
+GROUP BY timeSeriesTagsToGroup(tags);
 ```
 
 ```response title=Response
 0
 ```
 
-**동일한 태그를 가진 두 시계열**
+**동일한 태그를 가진 두 시리즈**
 
 ```sql title=Query
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
 FROM test
-GROUP BY tags;
+GROUP BY timeSeriesTagsToGroup(tags);
 ```
 
 ```response title=Response

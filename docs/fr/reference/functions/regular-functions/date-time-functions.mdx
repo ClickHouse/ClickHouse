@@ -3334,7 +3334,7 @@ SELECT timezone()
 
 ## timezoneOf {#timezoneOf}
 
-Introduit dans : v21.4.0
+Introduit dans : v21.4.0
 
 Renvoie le nom du fuseau horaire d’une valeur [`DateTime`](/fr/reference/data-types/datetime) ou [`DateTime64`](/fr/reference/data-types/datetime64).
 
@@ -3344,11 +3344,12 @@ Renvoie le nom du fuseau horaire d’une valeur [`DateTime`](/fr/reference/data-
 timezoneOf(datetime)
 ```
 
-**Alias** : `timeZoneOf`
+**Alias** : `timeZoneOf`
 
 **Arguments**
 
-* `datetime` — Valeur de date et d’heure dont on souhaite obtenir le nom du fuseau horaire. [`DateTime`](/fr/reference/data-types/datetime) ou [`DateTime64`](/fr/reference/data-types/datetime64)
+* `datetime` — Une valeur de type [`DateTime`](/fr/reference/data-types/datetime) ou [`DateTime64`](/fr/reference/data-types/datetime64)
+* `timezone` — Facultatif. Nom du fuseau horaire vers lequel convertir la valeur `datetime`. [`String`](/fr/reference/data-types/string)
 
 **Valeur renvoyée**
 

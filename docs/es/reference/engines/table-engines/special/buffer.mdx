@@ -91,10 +91,6 @@ Si el conjunto de columnas de la tabla Buffer no coincide con el conjunto de col
 Si los tipos no coinciden en alguna de las columnas de la tabla Buffer y una tabla subyacente, se registra un mensaje de error en el registro del servidor y el búfer se borra.
 Lo mismo ocurre si la tabla subyacente no existe cuando se vacía el búfer.
 
-Los datos almacenados en búfer se vacían en nombre del usuario que los insertó, por lo que el vaciado solo escribe aquello que ese usuario tiene permiso para escribir, igual que un `INSERT` directo: en la tabla de destino, en cada tabla a la que se reenvían los datos (como el destino de una tabla Buffer anidada, el destino de una tabla `Alias` o la tabla de un shard local de una tabla `Distributed`) y, con la identidad de sus definidores, en los destinos de las vistas materializadas. Un `INSERT` en una tabla Buffer comprueba el privilegio `INSERT` sobre la tabla de destino; el resto se comprueba cuando se vacían los datos. El vaciado se ejecuta con la configuración del perfil indicado por el parámetro de configuración `buffer_profile`, salvo `readonly`, `allow_ddl` y `allow_introspection_functions`, que restringen el acceso y se toman del perfil del usuario.
-
-El acceso se comprueba en el momento del vaciado, según el estado de access-control vigente entonces, y no según el estado en el momento en que se insertaron los datos. Si al vaciado se le deniega un privilegio (por ejemplo, porque se revocó un permiso, se eliminó el usuario o uno de sus roles, o el definidor de una vista materializada no puede escribir en su destino), los datos no se escriben. Se descartan sin reintentos y se registra un mensaje de error en el registro del servidor; la consulta que desencadenó el vaciado, si la hay, no falla.
-
 Si el servidor se reinicia de forma anómala, los datos del búfer se pierden.
 
 `FINAL` y `SAMPLE` no funcionan correctamente con las tablas Buffer. Estas condiciones se pasan a la tabla de destino, pero no se usan para procesar los datos del búfer. Si necesita estas características, recomendamos usar la tabla Buffer solo para escritura y leer desde la tabla de destino.

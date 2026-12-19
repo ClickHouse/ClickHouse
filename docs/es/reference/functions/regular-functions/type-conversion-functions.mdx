@@ -178,7 +178,7 @@ SETTINGS cast_keep_nullable = 1
 Cuando `x` se escribe como un número y `T` es un `Decimal` o un entero de más de 64 bits, los dígitos
 del número se leen directamente con `T`, por lo que no se pierde precisión en el proceso. Sin esto,
 `CAST(0.1 AS Decimal256(76))` leería primero `0.1` como un `Float64` y devolvería
-`0.1000000000000000127407036708854983366254064757844793202538020642629466718208`. Esto se aplica a los
+`0.1000000000000000127244406382982157680441515146893321226564617167921968152`. Esto se aplica a los
 números escritos directamente como argumentos; si un número forma parte primero de una expresión, como en
 `CAST(0.1 + 0 AS Decimal256(76))`, se sigue leyendo como un `Float64`. Si un número no se escribe directamente en
 notación decimal —por ejemplo, si va entre paréntesis, está en hexadecimal o lleva un signo más delante—, se lee
@@ -2085,9 +2085,8 @@ SELECT reinterpretAsDateTime(65), reinterpretAsDateTime('A')
 
 Introducido en: v1.1.0
 
-Reinterpreta el valor de entrada como una Fixed String (asumiendo el orden little endian).
-El resultado tiene tantos bytes como el tipo del valor de entrada y se conservan los bytes nulos del final; por ejemplo, para el valor `UInt32` 255, la función devuelve un `FixedString(4)` con los bytes `FF 00 00 00`.
-Use [`reinterpretAsString`](#reinterpretAsString) para obtener una cadena sin los bytes nulos del final.
+Reinterpreta el valor de entrada como una cadena de longitud fija (asumiendo el orden little endian).
+Los bytes nulos del final se ignoran; por ejemplo, para el valor UInt32 255, la función devuelve una cadena con un solo carácter.
 
 **Sintaxis**
 
@@ -2101,7 +2100,7 @@ reinterpretAsFixedString(x)
 
 **Valor devuelto**
 
-Fixed String que contiene los bytes que representan `x`. [`FixedString`](/es/reference/data-types/fixedstring)
+Cadena fija que contiene los bytes que representan `x`. [`FixedString`](/es/reference/data-types/fixedstring)
 
 **Ejemplos**
 

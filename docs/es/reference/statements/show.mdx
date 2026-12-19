@@ -689,17 +689,16 @@ Si se especifica cualquiera de las cláusulas `LIKE` o `ILIKE`, la consulta devu
 La sentencia `SHOW MERGES` devuelve una lista de fusiones.
 Todas las fusiones se muestran en la tabla [`system.merges`](/es/reference/system-tables/merges):
 
-| Columna             | Descripción                                                                                                                                         |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `table`             | Nombre de la tabla.                                                                                                                                 |
-| `database`          | Nombre de la base de datos en la que se encuentra la tabla.                                                                                         |
-| `estimate_complete` | Tiempo estimado para completarse (en segundos).                                                                                                     |
-| `elapsed`           | Tiempo transcurrido (en segundos) desde que comenzó la fusión.                                                                                      |
-| `progress`          | Porcentaje de trabajo completado (del 0 al 100 %).                                                                                                  |
-| `is_mutation`       | 1 si este proceso es una mutación de parte.                                                                                                         |
-| `size_compressed`   | Tamaño total de los datos comprimidos de las partes fusionadas.                                                                                     |
-| `memory_usage`      | Consumo de memoria del proceso de fusión.                                                                                                           |
-| `state`             | `Running` o `WaitingForPoolSlot` si la fusión no se está ejecutando porque está a la espera de un cupo libre en el grupo de hilos en segundo plano. |
+| Columna             | Descripción                                                     |
+| ------------------- | --------------------------------------------------------------- |
+| `table`             | Nombre de la tabla.                                             |
+| `database`          | Nombre de la base de datos en la que se encuentra la tabla.     |
+| `estimate_complete` | Tiempo estimado para completarse (en segundos).                 |
+| `elapsed`           | Tiempo transcurrido (en segundos) desde que comenzó la fusión.  |
+| `progress`          | Porcentaje de trabajo completado (del 0 al 100 %).              |
+| `is_mutation`       | 1 si este proceso es una mutación de parte.                     |
+| `size_compressed`   | Tamaño total de los datos comprimidos de las partes fusionadas. |
+| `memory_usage`      | Consumo de memoria del proceso de fusión.                       |
 
 ### Sintaxis {#syntax-25}
 
@@ -714,9 +713,9 @@ SHOW MERGES;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
 ```
 
 ```sql title="Query"
@@ -724,9 +723,9 @@ SHOW MERGES LIKE 'your_t%' LIMIT 1;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
 ```
 
 ## SHOW CREATE MASKING POLICY {#show-create-masking-policy}

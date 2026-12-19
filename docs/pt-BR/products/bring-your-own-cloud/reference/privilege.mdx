@@ -67,17 +67,13 @@ O state exporter, que publica eventos de status de serviço e de backup no Click
 
 ### Principal de serviço de onboarding {#onboarding-service-principal}
 
-O onboarding com o [módulo do Terraform para Azure](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm) provisiona um aplicativo multilocatário como um Aplicativo Empresarial (principal de serviço) no seu tenant, seguindo as orientações do Azure para autenticação entre tenants. Ao principal de serviço é atribuída uma função personalizada com privilégios mínimos, com escopo limitado à assinatura de destino, com permissões para:
+O onboarding com o [módulo do Terraform para Azure](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm) provisiona um aplicativo multilocatário como um Aplicativo Empresarial (principal de serviço) no seu tenant, seguindo as orientações do Azure para autenticação entre tenants. Ao principal de serviço é atribuída uma função personalizada com privilégios mínimos, limitada à assinatura de destino, com permissões para:
 
 * **Rede**: Gerenciar a VNet, as sub-redes, os IPs públicos, os gateways NAT, os grupos de segurança de rede e as zonas DNS que hospedam sua infraestrutura BYOC.
 * **Cluster**: Gerenciar clusters AKS e node pools.
-* **Armazenamento**: Gerenciar as contas de armazenamento e os contêineres de blob usados para dados do ClickHouse, backups e dados de monitoramento.
+* **Storage**: Gerenciar as contas de armazenamento e os contêineres de blob usados para dados do ClickHouse, backups e dados de monitoramento.
 * **Identidade**: Gerenciar identidades gerenciadas atribuídas pelo usuário e suas credenciais de identidade federada na assinatura.
-* **Autorização**: Gerenciar definições de função personalizadas e atribuições de função. Todas as permissões são com escopo limitado à assinatura de destino — a função não pode acessar recursos em outras assinaturas ou tenants.
-
-O principal de serviço também recebe uma permissão de aplicativo do Microsoft Graph no seu tenant: `Application.ReadWrite.OwnedBy`. O ClickHouse a utiliza para criar a Workload Identity do cluster AKS BYOC. Essa permissão possibilita que o principal de serviço crie aplicativos e gerencie aqueles dos quais é proprietário, mas não que modifique qualquer outro aplicativo, usuário ou grupo no seu tenant. Ela também permite listar os aplicativos e os principais de serviço do seu tenant.
-
-A criação desse principal de serviço e a concessão dessas permissões exigem direitos de administrador no seu tenant e na assinatura, mas apenas para a identidade que executa o onboarding e somente uma vez. Consulte [Permissões para aplicar o módulo do Azure](/pt-BR/products/bring-your-own-cloud/onboarding/standard#azure-module-permissions).
+* **Autorização**: Gerenciar definições de função personalizadas e atribuições de função. Todas as permissões são limitadas à assinatura de destino — a função não pode acessar recursos em outras assinaturas ou tenants.
 
 ### Identidades gerenciadas adicionais criadas pelo controlador {#additional-managed-identities-created-by-the-controller}
 

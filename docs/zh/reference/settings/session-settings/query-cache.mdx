@@ -43,8 +43,6 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 当前用户可在内存[查询缓存](/zh/concepts/features/performance/caches/query-cache)中存储的查询结果的最大条目数。0 表示不受限制。
 
-如果新的查询结果将超出该限制，系统会先从查询缓存中淘汰该用户过时的查询结果，再淘汰其最近最少使用的查询结果。
-
 此限制不适用于磁盘查询缓存 (由设置 `query_cache_on_disk_cache_name` 指定) ，其条目数量转而受底层文件系统缓存大小的限制。
 
 可选值：
@@ -57,13 +55,11 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 当前用户可在内存[查询缓存](/zh/concepts/features/performance/caches/query-cache)中分配的最大内存量 (以字节为单位) 。0 表示不受限制。
 
-如果新的查询结果将导致超出该限制，系统会先从查询缓存中淘汰该用户过时的查询结果，再淘汰其最近最少使用的查询结果。超过该限制的查询结果不会被缓存。
-
 此限制不适用于磁盘查询缓存 (通过设置 `query_cache_on_disk_cache_name` 配置) ，其条目大小转而受底层文件系统缓存大小的限制。
 
 可选值：
 
-* 大于或等于 0 的正整数。
+* 大于或等于 0 的整数。
 
 ## query_cache_min_query_duration {#query_cache_min_query_duration}
 

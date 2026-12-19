@@ -60,8 +60,8 @@ on-demand compute の利用を開始するには、これらの設定を使用�
 
 | 設定                                             | 必須値             | 目的                                                                                |
 | ---------------------------------------------- | --------------- | --------------------------------------------------------------------------------- |
-| `make_distributed_plan`                        | Yes             | distributed query plan を有効にします。On-Demand Compute に必須です。                           |
-| `distributed_plan_workers_num`                 | Yes             | このクエリ用にリースする worker 数。`0` (デフォルト) の場合、クエリは ワーカープール ではなく自身の サービス 上で実行されます。  |
+| `make_distributed_plan`                        | Yes             | 実験的な distributed query plan を有効にします。On-Demand Compute に必須です。                      |
+| `distributed_plan_workers_num`                 | Yes             | このクエリ用にリースする worker 数。`0` (デフォルト) の場合、クエリは worker pool ではなく自身の service 上で実行されます。  |
 | `enable_parallel_replicas`                     | Yes (`0` に設定)   | 並列レプリカは distributed plan と併用できません。                                                |
 | `distributed_plan_fallback_to_local_execution` | No (デフォルトは `0`) | plan を分散できない場合に、ローカル実行へフォールバックするための設定です (`make_distributed_plan` が有効な場合にのみ適用されます) |
 
@@ -285,7 +285,7 @@ worker が サービス に リース されている間、プラットフォー
 
 <AccordionGroup>
   <Accordion title="On-Demand Compute はオープンソースですか？">
-    いいえ。これは ClickHouse Cloud のアーキテクチャであり、ClickHouse server (distributed plan) 、data plane (ワーカープールとリース) 、control plane で構成されます。`make_distributed_plan` 設定と CBO は ClickHouse OSS にも存在しますが、共有 ワーカープールと stateless な実行は Cloud 限定です。
+    いいえ。これは ClickHouse Cloud のアーキテクチャであり、ClickHouse server (distributed plan) 、data plane (worker プールとリース) 、control plane で構成されます。experimental な `make_distributed_plan` 設定と CBO は ClickHouse OSS にも存在しますが、共有 worker プールと stateless な実行は Cloud 限定です。
   </Accordion>
 
   <Accordion title="プライベートプレビューに参加するには特定のバージョンが必要ですか？">
@@ -293,31 +293,31 @@ worker が サービス に リース されている間、プラットフォー
   </Accordion>
 
   <Accordion title="pricing はどのようになりますか？">
-    現時点で公開できる 料金体系 はありません。ただし、プライベートプレビュー中はこの feature を無償で利用できます。なお、料金体系 の考え方は ClickHouse Cloud と同様で、スキャンしたデータ量や読み取り行数ではなく、使用した コンピュート に対して課金します。正確な料率は 料金体系 の提供開始前に公開します。
+    現時点で公開できる pricing はありません。ただし、プライベートプレビュー中はこの feature を無償で利用できます。なお、pricing の考え方は ClickHouse Cloud と同様で、スキャンしたデータ量や読み取り行数ではなく、使用した compute に対して課金します。正確な料率は pricing の提供開始前に公開します。
   </Accordion>
 
   <Accordion title="production で利用できますか？">
-    実際の ワークロード を実行することは可能ですが、これはプライベートプレビューです。既知および未知の制限があり、ワーカープールの availability に関する SLO/SLA はありません。
+    実際の workload を実行することは可能ですが、これはプライベートプレビューです。既知および未知の制限があり、worker プールの availability に関する SLO/SLA はありません。
   </Accordion>
 
   <Accordion title="サービスのオートスケーリングとはどう違いますか？">
-    オートスケーリングは、プライマリ サービス に割り当てられた コンピュート を変更します。プライベートプレビュー中、On-Demand Compute は、対象となる `SELECT` queries に対して、プライマリ サービス のサイズを変更することなくマネージドプールの worker への一時的なアクセスを提供します。オートスケーリングが継続的な サービス の容量を管理するのに対し、On-Demand Compute は特定の ワークロード に一時的な コンピュート を提供します。
+    オートスケーリングは、プライマリ service に割り当てられた compute を変更します。プライベートプレビュー中、On-Demand Compute は、対象となる `SELECT` queries に対して、プライマリ service のサイズを変更することなくマネージドプールの worker への一時的なアクセスを提供します。オートスケーリングが継続的な service の容量を管理するのに対し、On-Demand Compute は特定の workloads に一時的な compute を提供します。
   </Accordion>
 
   <Accordion title="質問はどこにすればよいですか？">
-    アカウントチーム にお問い合わせください。On-Demand Compute のプロダクトマネージャーをご紹介します。
+    account team にお問い合わせください。On-Demand Compute のプロダクトマネージャーをご紹介します。
   </Accordion>
 
   <Accordion title="バグはどこに報告すればよいですか？">
-    サポートチケット (severity 3) を作成するか、プロダクトマネージャーに報告してください。その際、`query_id`、サービス ID、および 例外 の全文を含めてください。
+    サポートチケット (severity 3) を作成するか、プロダクトマネージャーに報告してください。その際、`query_id`、サービス ID、および Exception の全文を含めてください。
   </Accordion>
 
   <Accordion title="他の ClickHouse Cloud service が、自分のクエリを実行している worker にアクセスできますか？">
-    いいえ。worker が自分の サービス にリースされている間、プラットフォームはその worker と自分の サービス との間の通信のみを許可し、他のすべての サービス に対しては遮断します。未割り当ての worker や、他の サービス にリースされている worker から自分の サービス へのネットワーク経路はありません。[ネットワーク分離](#network-isolation)を参照してください。
+    いいえ。worker が自分の service にリースされている間、プラットフォームはその worker と自分の service との間の通信のみを許可し、他のすべての service に対しては遮断します。未割り当ての worker や、他の service にリースされている worker から自分の service へのネットワーク経路はありません。[ネットワーク分離](#network-isolation)を参照してください。
   </Accordion>
 
   <Accordion title="クエリの完了後、worker は他の service に再利用されますか？">
-    いいえ。リースが終了すると、その worker は破棄され、新しい worker に置き換えられます。次の サービス に引き継がれることはありません。
+    いいえ。リースが終了すると、その worker は破棄され、新しい worker に置き換えられます。次の service に引き継がれることはありません。
   </Accordion>
 
   <Accordion title="ClickHouse BYOC や ClickHouse Private で利用できますか？">

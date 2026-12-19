@@ -83,15 +83,11 @@ Iceberg 表引擎单次插入操作允许的最大分区数。
 
 ## iceberg_insert_max_rows_in_data_file {#iceberg_insert_max_rows_in_data_file}
 
-<SettingsInfoBlock type="UInt64" default_value="100000000000" />
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "100000000000"},{"label": "数据文件按大小（`iceberg_insert_max_bytes_in_data_file`）而非行数进行限制：行数为 100 万时，宽格式表的单个已压缩数据文件仅约 37 MiB，插入几百万行就会写出多个小文件。"}]}, {"id": "row-2","items": [{"label": "25.9"},{"label": "1000000"},{"label": "新增设置。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1000000"},{"label": "新增设置。"}]}]} />
 
-插入操作中 iceberg parquet 数据文件的最大行数。
-
-数据文件的大小已受 `iceberg_insert_max_bytes_in_data_file` 限制，因此默认值实际上不限制行数。
-该值越小，一次插入的数据就会被拆分到越多的文件中，表中需要打开、在清单文件中列出、
-以及由合并整理进行合并的文件也会越多。
+插入操作时 Iceberg Parquet 数据文件的最大行数。
 
 ## iceberg_insert_max_sort_buffer_bytes {#iceberg_insert_max_sort_buffer_bytes}
 

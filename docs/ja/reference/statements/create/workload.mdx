@@ -26,7 +26,7 @@ CREATE [OR REPLACE] WORKLOAD [IF NOT EXISTS] name [ON CLUSTER cluster] [IN paren
 ワークロードとリソースは名前空間が別々であるため、ワークロードとリソースに同じ名前を付けることができます。クエリは、その [`workload`](/ja/reference/settings/session-settings/other#workload) 設定で指定されたワークロード内で実行されます。詳しくは [ワークロードの指定](/ja/concepts/features/configuration/server-config/workload-scheduling#workload-markup) を参照してください。
 
 <Note>
-  メモリ予約スケジューリング (`MEMORY RESERVATION` リソース、およびワークロード設定 `max_memory`、`max_memory_ratio`、`max_memory_before_spill`、`max_memory_to_spill_ratio`) はベータ版です。[メモリ予約](/ja/concepts/features/configuration/server-config/workload-scheduling#memory-reservations) を参照してください。
+  メモリ予約スケジューリング (`MEMORY RESERVATION` リソース、およびワークロード設定 `max_memory`、`max_memory_ratio`、`max_memory_before_spill`、`max_memory_to_spill_ratio`) は実験的な機能です。[メモリ予約](/ja/concepts/features/configuration/server-config/workload-scheduling#memory-reservations) を参照してください。
 </Note>
 
 ## ストレージ {#storage}

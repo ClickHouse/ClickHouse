@@ -433,11 +433,11 @@ Retorna a parte do domínio que inclui os subdomínios de nível superior até o
 **Processamento RFC 3986 preservando `www` com lista de TLD personalizada**
 
 ```sql title=Query
-SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('http://user:password@www.foo:8080/path', 'public_suffix_list')
+SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('https://www.subdomain.example.custom', 'public_suffix_list')
 ```
 
 ```response title=Response
-www.foo
+example.custom
 ```
 
 ## cutToFirstSignificantSubdomainRFC {#cutToFirstSignificantSubdomainRFC}

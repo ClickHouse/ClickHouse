@@ -883,7 +883,7 @@ SELECT kqlBinAt(toDateTime64('2026-08-01 12:34:56', 7, 'UTC'), toIntervalHour(1)
 
 Introduzido em: v26.8.0
 
-Arredonda um DateTime para baixo até o múltiplo de intervalo de tempo, contado a partir de um ponto fixo de data e hora.
+Arredonda um DateTime para baixo até o múltiplo de intervalo de tempo, contado a partir de um ponto fixo de DateTime.
 
 **Sintaxe**
 
@@ -893,7 +893,7 @@ kqlDateTimeBinAt(value, binSize, fixedPoint)
 
 **Argumentos**
 
-* `value` — O DateTime a ser arredondado: um `DateTime64` ou um `DateTime`. - `binSize` — O tamanho do intervalo de tempo. - `fixedPoint` — O ponto fixo de data e hora.
+* `value` — O DateTime a ser arredondado. - `binSize` — O tamanho do intervalo de tempo do bin. - `fixedPoint` — O ponto fixo do DateTime.
 
 **Valor retornado**
 

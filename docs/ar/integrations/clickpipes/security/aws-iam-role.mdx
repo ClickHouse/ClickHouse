@@ -17,7 +17,7 @@ keywords: ['clickpipes', 'aws', 'iam role', 'role-based access', 'authentication
 
 ## آلية العمل {#how-it-works}
 
-1. اعثر على **معرّف دور الخدمة (IAM)** الخاص بخدمة ClickHouse Cloud لديك ضمن **Settings → Network security information**. يحدّد عنوان ARN هذا الدورَ الذي تستخدمه ClickPipes لطلب الوصول. لكل خدمة دورها الخاص، لذا يختلف عنوان ARN هذا من خدمة إلى أخرى.
+1. اعثر على **معرّف دور الخدمة (IAM)** الخاص بخدمة ClickHouse Cloud لديك ضمن **Settings → Network security information**. يحدّد عنوان ARN هذا الدورَ الذي تستخدمه ClickPipes لطلب الوصول.
 2. أنشئ دورًا في حساب AWS الخاص بك، واضبط علاقة الثقة فيه بحيث يُسمح لدور خدمة ClickHouse بتولّيه.
 3. امنح هذا الدور الصلاحيات التي يتطلبها المصدر، وفقًا لدليل الإعداد الخاص به أدناه.
 4. هيّئ ClickPipe لاستخدام عنوان ARN الخاص بالدور الذي أنشأته. تتولّى ClickPipes هذا الدور عند الاتصال بالمصدر.

@@ -63,17 +63,6 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 `0` に設定するとこの機能が無効化され、`max_parts_to_merge_at_once` のみに基づいてマージが選択されます。
 
-## merge_text_indexes_and_projections_on_delete_only_merges {#merge_text_indexes_and_projections_on_delete_only_merges}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "行の削除しか発生し得ないマージにおいて、テキストインデックスとプロジェクションを再構築せず、`_part_offset` カラムを用いてマージするための新しい設定"}]}]} />
-
-有効にすると、元の行の削除しか発生し得ないマージ (例: `ReplacingMergeTree` や `CollapsingMergeTree` でのマージ、
-論理削除や `TTL ... DELETE` を適用するマージ) では、結果のパーツ用にテキストインデックスとプロジェクションを再構築するのではなく、
-`_part_offset` カラムを用いてそれらをマージします。ただし、垂直マージで保持される行が元の行の 10 分の 1 以下になる場合、
-カラムのテキスト索引は従来どおり結果のパーツ用に構築されます。
-
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />

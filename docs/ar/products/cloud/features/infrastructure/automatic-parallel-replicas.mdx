@@ -202,17 +202,12 @@ flowchart TD
 | [`automatic_parallel_replicas_statistics_drift_ratio`](/ar/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5`             | مقدار التغيّر المسموح به في كمية البيانات التي يقرأها الاستعلام قبل إعادة جمع إحصاءاته.                                                                                                                                                                                                                                                                                                          |
 | [`automatic_parallel_replicas_remember_boundary`](/ar/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`               | يتذكّر الاستعلامات التي سبق تقرير إبقائها على نسخة متماثلة واحدة، كي لا تتحمّل كلفة اتخاذ القرار مجددًا.                                                                                                                                                                                                                                                                                         |
 
-تنطبق أيضًا إعدادات النسخ المتماثلة المتوازية المعتادة مثل
-[`max_parallel_replicas`](/ar/reference/settings/session-settings/max#max_parallel_replicas)
-و[`cluster_for_parallel_replicas`](/ar/reference/settings/session-settings/cluster#cluster_for_parallel_replicas).
-ويجب أن يبقى الإعدادان [`parallel_replicas_local_plan`](/ar/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan)
-و[`enable_shared_storage_snapshot_in_query`](/ar/reference/settings/session-settings/enable#enable_shared_storage_snapshot_in_query) مفعّلَين (وهي القيمة الافتراضية).
-ويُتجاهَل الإعداد `parallel_replicas_min_number_of_rows_per_replica` عندما
+تنطبق أيضًا إعدادات النسخ المتماثلة المتوازية المعتادة:
+[`max_parallel_replicas`](/ar/reference/settings/session-settings/max#max_parallel_replicas)،
+و[`cluster_for_parallel_replicas`](/ar/reference/settings/session-settings/cluster#cluster_for_parallel_replicas)، و
+[`parallel_replicas_local_plan`](/ar/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan)،
+الذي يجب أن يبقى مفعّلًا (وهي القيمة الافتراضية). ويُتجاهَل الإعداد `parallel_replicas_min_number_of_rows_per_replica` عندما
 يكون الوضع التلقائي مفعّلًا.
-
-<Tip>
-  للحصول على الأداء الأمثل، ننصح بإبقاء جميع إعدادات `*parallel_replicas*` الأخرى على قيمها الافتراضية، ولا سيما إذا كنت تستخدم [`settings compatibility`](/ar/reference/settings/session-settings/compatibility#compatibility).
-</Tip>
 
 ## إمكانية المراقبة {#observability}
 

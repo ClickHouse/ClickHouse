@@ -26,7 +26,7 @@ CREATE [OR REPLACE] WORKLOAD [IF NOT EXISTS] name [ON CLUSTER cluster] [IN paren
 Cargas de trabalho e recursos têm namespaces separados, portanto uma carga de trabalho e um recurso podem ter o mesmo nome. Uma consulta é executada na carga de trabalho indicada pela configuração [`workload`](/pt-BR/reference/settings/session-settings/other#workload); consulte [Marcação de carga de trabalho](/pt-BR/concepts/features/configuration/server-config/workload-scheduling#workload-markup).
 
 <Note>
-  O escalonamento de reservas de memória está em Beta, incluindo o recurso `MEMORY RESERVATION` e as configurações de carga de trabalho `max_memory`, `max_memory_ratio`, `max_memory_before_spill` e `max_memory_to_spill_ratio`. Consulte [Reservas de memória](/pt-BR/concepts/features/configuration/server-config/workload-scheduling#memory-reservations).
+  O escalonamento de reservas de memória é experimental, incluindo o recurso `MEMORY RESERVATION` e as configurações de carga de trabalho `max_memory`, `max_memory_ratio`, `max_memory_before_spill` e `max_memory_to_spill_ratio`. Consulte [Reservas de memória](/pt-BR/concepts/features/configuration/server-config/workload-scheduling#memory-reservations).
 </Note>
 
 ## Armazenamento {#storage}

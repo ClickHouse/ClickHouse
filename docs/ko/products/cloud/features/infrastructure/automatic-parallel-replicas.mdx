@@ -200,16 +200,12 @@ flowchart TD
 | [`automatic_parallel_replicas_statistics_drift_ratio`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5`  | 쿼리가 읽는 데이터 양이 얼마나 변해야 해당 쿼리의 통계를 다시 수집할지 결정합니다.                                                                                                                                                                                               |
 | [`automatic_parallel_replicas_remember_boundary`](/ko/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`    | 하나의 레플리카에서 실행하기로 이미 결정된 쿼리를 기억하여, 같은 결정을 위한 비용이 다시 발생하지 않도록 합니다.                                                                                                                                                                              |
 
+일반 병렬 복제본(Parallel replicas) 설정도 함께 적용됩니다.
 [`max_parallel_replicas`](/ko/reference/settings/session-settings/max#max_parallel_replicas),
-[`cluster_for_parallel_replicas`](/ko/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) 등 일반 병렬 복제본(Parallel replicas) 설정도 함께 적용됩니다.
-[`parallel_replicas_local_plan`](/ko/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan) 및
-[`enable_shared_storage_snapshot_in_query`](/ko/reference/settings/session-settings/enable#enable_shared_storage_snapshot_in_query)는 활성화된 상태(기본값)로 유지해야 합니다.
-자동 모드가 켜져 있으면 `parallel_replicas_min_number_of_rows_per_replica`는
+[`cluster_for_parallel_replicas`](/ko/reference/settings/session-settings/cluster#cluster_for_parallel_replicas),
+[`parallel_replicas_local_plan`](/ko/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan)이 이에 해당하며,
+이 중 마지막 설정은 활성화된 상태(기본값)로 유지해야 합니다. 자동 모드가 켜져 있으면 `parallel_replicas_min_number_of_rows_per_replica`는
 무시됩니다.
-
-<Tip>
-  최적의 성능을 위해 다른 모든 `*parallel_replicas*` 설정은 기본값으로 유지하는 것을 권장합니다. 특히 [`settings compatibility`](/ko/reference/settings/session-settings/compatibility#compatibility)를 사용하는 경우에는 더욱 중요합니다.
-</Tip>
 
 ## 관측성 {#observability}
 

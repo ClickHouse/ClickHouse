@@ -149,15 +149,8 @@ de la consulta: los outer joins producen `NULL` (`join_use_nulls`), las operacio
 `Variant` (`use_variant_as_common_type`) y se requiere el analizador de consultas (`enable_analyzer`). Una cláusula
 `SETTINGS` explícita en la consulta sigue teniendo precedencia sobre estas.
 
-Desde la versión 27.1, el dialecto también activa `sql_compatible_division_for_integers`. En ese caso, el operador de división `/`
-con dos operandos enteros devuelve el cociente truncado hacia cero, como en Trino: `SELECT 5 / 2, -7 / 2`
-devuelve `2, -3`. Una división entera por cero lanza una excepción.
-
-El cociente tiene el ancho del primer operando y es con signo si alguno de los operandos lo es. Los literales enteros conservan
-sus tipos de ClickHouse, por lo que `SELECT 200 / CAST(1 AS INTEGER)` lanza una excepción: el literal `200` es un `UInt8`
-y el cociente no cabe en `Int8`. Trino devuelve `200`.
-
 Las semánticas que no pueden corregirse mediante una traducción a nivel de consulta siguen siendo las de ClickHouse. En particular,
+el operador de división `/` realiza una división entera en Trino, pero una división de coma flotante en ClickHouse, y
 `round` aplica el redondeo bancario en ClickHouse para argumentos `Float`.
 
 Utilice `EXPLAIN SYNTAX` para ver cómo se traduce una consulta.

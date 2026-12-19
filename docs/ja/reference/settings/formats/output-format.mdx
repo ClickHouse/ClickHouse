@@ -670,14 +670,6 @@ Native 出力フォーマットでは、型名の代わりにデータ型をバ�
 
 [JSON](/ja/reference/data-types/newjson) および [Dynamic](/ja/reference/data-types/dynamic) カラムのデータを、フラット化されたフォーマット (すべての型/パスを個別のサブカラムとして扱う) で書き込みます。
 
-## output_format_native_write_header_for_empty_result {#output_format_native_write_header_for_empty_result}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "`Native` 出力フォーマットで、行を含まない結果に対してカラム名と型を含むブロックを書き込みます"}]}]} />
-
-結果に行が含まれない場合、`Native` 出力フォーマットでは、カラムの名前と型のみを含む (行を含まない) ブロックを 1 つ書き込みます。これにより、ネイティブプロトコルと同様に、リーダー側でも結果の構造を把握できます。無効にした場合、このような結果に対する出力は空になります。
-
 ## output_format_native_write_json_as_string {#output_format_native_write_json_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -943,7 +935,7 @@ Parquet ファイル にカラムインデックスとオフセットインデ�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.1"},{"label": "auto"},{"label": "出力先が TTY でない場合は ANSI エスケープを無効にするため、auto 値も許可するように設定が変更されました"}]}]} />
 
-Pretty フォーマットおよび `Chart` フォーマットの `unicode` 出力で ANSI エスケープシーケンスを使用します。0 - 無効、1 - 有効、&#39;auto&#39; - 端末出力の場合に有効。`Chart` フォーマットのヒートマップを表示するには、24 ビットカラーに対応した端末が必要です。
+Pretty フォーマットで ANSI エスケープシーケンスを使用します。0 - 無効、1 - 有効、&#39;auto&#39; - 端末出力の場合に有効。
 
 ## output_format_pretty_display_control_characters {#output_format_pretty_display_control_characters}
 
@@ -951,18 +943,9 @@ Pretty フォーマットおよび `Chart` フォーマットの `unicode` 出�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "`Vertical` および `Pretty*` 出力フォーマットで、印字不可能な制御文字を Unicode の「Control Pictures」として表示する新しい設定。"}]}]} />
 
-有効にすると、`Vertical` および `Pretty*` 出力フォーマットは、値とカラム名に含まれる制御文字を目に見える文字として表示します。無効の場合、これらの raw bytes は端末に飲み込まれるか、解釈されてしまいます。
+有効にすると、`Vertical` および `Pretty*` 出力フォーマットの値とカラム名に含まれる印字不可能な制御文字 (NUL、SOH、CR、DEL など) は、raw bytes のまま出力されて通常は端末に飲み込まれてしまう代わりに、Unicode の「Control Pictures」 (␀、␁、␍、␡ など) として表示されます。
 
-* C0 制御文字 (NUL、SOH、CR、`ESC` など) および DEL は、␀、␁、␍、␛、␡ などの Unicode の「Control Pictures」として表示されます。
-* C1 制御文字 (U+0080 から U+009F) および有効なUTF-8ではないバイトは、U+FFFD (�) として表示されます。
-
-ただし、次の 3 つは例外です。
-
-* `TAB` はそのまま出力され、次のタブ位置まで進みます。
-* 値に含まれる改行はそのまま出力されるため、複数行の値も読みやすく、コピー＆ペーストしやすい状態に保たれます。一方、カラム名は単一行で表示されるため、カラム名に含まれる改行は置換されます。
-* 完全な SGR シーケンス (`ESC [` の後に数字の桁、`;` または `:` が続き、最後に `m`) はそのまま出力されます。このシーケンスはテキストの色とスタイルを設定するだけのもので、可視化で使用されます。それ以外の `ESC` は置換され、その後に続くバイトはテキストとして出力されます。そのため、データによってカーソルが移動したり、画面が消去されたり、端末が別のモードに切り替わったりすることはありません。
-
-バージョン 26.12 以降は、`ESC` (SGR シーケンス内のものを除く)、C1 制御文字、および有効なUTF-8ではないバイトも置換されます。それ以前は、これらはそのまま出力されていました。
+ただし、`TAB`、改行、`ESC` は例外です。これらは端末に飲み込まれるのではなく解釈されるため、常にそのまま出力されます。タブは次のタブ位置まで進み、複数行の値は読みやすくコピー＆ペーストしやすいように従来どおり複数行に分けて表示されます。また、データに含まれる ANSI エスケープシーケンスは可視化に必要なため、引き続き解釈されます。なお、カラム名はこの例外のさらに例外です。カラム名は 1 行で表示されるため、名前に含まれる改行は他の制御文字と同様に置き換えられます。
 
 ## output_format_pretty_display_footer_column_names {#output_format_pretty_display_footer_column_names}
 
@@ -1053,7 +1036,7 @@ Pretty フォーマットで表示されるデータが複数の chunk に分か
 
 <SettingsInfoBlock type="String" default_value="UTF-8" />
 
-グリッドの罫線を表示するための文字セット。使用可能な文字セット: ASCII、UTF-8 (デフォルト) 。これは [`Chart`](/ja/reference/formats/Chart) フォーマットの `unicode` 出力で使用される文字セットでもあり、`ASCII` を指定すると、チャートは ASCII 文字のみで描画されます。
+グリッドの罫線を表示するための文字セット。使用可能な文字セット: ASCII、UTF-8 (デフォルト) 。
 
 対話型モードでは、この設定が明示的に指定されていない限り、端末が UTF-8 をサポートしていない場合 (`LC_ALL`、`LC_CTYPE`、`LANG` 環境変数に基づいて判定) 、`clickhouse-client` は自動的に `ASCII` に切り替えます。
 
@@ -1320,14 +1303,6 @@ true の場合は &#39; を &#39;&#39; にエスケープし、そうでない�
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "個々のカラムに対して `Vortex` 圧縮器のプリセットを選択するための新しい設定。"}]}]} />
 
 top-level の個々の出力列に対して、`Vortex` の圧縮プリセットをオーバーライドします。キーには、エイリアスを含む出力カラム名を正確に指定します。値は `default` または `compact` です。Map に含まれていないカラムには、[output&#95;format&#95;vortex&#95;compression](/ja/reference/settings/formats/output-format#output_format_vortex_compression) の設定が適用されます。
-
-## output_format_vortex_parallel_encoding {#output_format_vortex_parallel_encoding}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "`Vortex` ファイルを複数のスレッドで圧縮するための新しい設定です。以前は、ファイルを書き込むスレッドがすべての圧縮を行っていました。"}]}]} />
-
-`Vortex` ファイルのデータを、ファイルを書き込むスレッドも含めて最大 [max&#95;threads](/ja/reference/settings/session-settings/max-threads#max_threads) 個のスレッドで圧縮します。生成されるファイルは、この設定を無効にした場合 (ファイルを書き込むスレッドですべてを圧縮する場合) とバイト単位で完全に同一です。
 
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 

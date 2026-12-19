@@ -19,7 +19,6 @@ ClickHouse では、スキーマによってテーブルの保存方法が決ま
 Schema Advisor は、こうした作業を支援します。推奨事項は、[監視](/ja/products/cloud/features/monitoring/recommendations#schema-recommendations)のクエリログをもとに、AI による生成ではなく決定論的なテストに基づいて導き出されます。
 これらの推奨事項を適用したい場合は、Schema Advisor がそのための実行計画を提案します。
 永続的なワークフローが SQL を実行し、各ステップはお客様の承認を経てから次に進みます。
-同じ一連の手順は、クラウド API からも実行できます。詳しくは [API から Schema Advisor を使用する](/ja/products/cloud/features/ai-ml/schema-advisor-api)を参照してください。
 
 <Warning>
   Schema Advisor はプレビュー機能です。今後変更される可能性があり、ClickHouse Cloud の標準 SLA の対象外です。
@@ -89,7 +88,7 @@ Schema Advisor は実行計画を作成し、各ステップの SQL を表示し
 分析の実行場所は、次のいずれかから選択できます。
 
 * **現在のサービス内。** 現在使用しているサービスで分析を実行します。
-* **分離されたサービス内。** Schema Advisor が、最新のバックアップから復元した一時的なサービスを別途作成します。この方法を使用するには、バックアップを設定しておく必要があります。また、組織内でサービスを作成するアクセス許可と、対象サービスのバックアップを管理するアクセス許可が必要です。
+* **分離されたサービス内。** Schema Advisor が、最新のバックアップから復元した一時的なサービスを別途作成します。この方法を使用するには、バックアップを設定しておく必要があります。
   ベンチマーク測定用のクエリは、このデータのコピー上で実行されます。これは、複数のサービスが同じストレージを共有する [warehouse](/ja/products/cloud/features/infrastructure/warehouses) とは異なる仕組みです。
 
 ## 変更をデプロイする {#deploy-a-change}
@@ -112,6 +111,7 @@ Schema Advisor は実行計画を作成し、各ステップの SQL を表示し
 ## モデルとデータの取り扱い {#models-and-data-handling}
 
 デフォルトでは、Schema Advisor からのモデル呼び出しは、Amazon Bedrock 上の ClickHouse Inference Gateway を経由して行われます。
+
 お客様のデータがモデルのトレーニングに使用されることはありません。モデルに送信される情報は、テーブルスキーマに関するメタデータと推奨内容のみです。
 
 ## 制限事項 {#limitations}
@@ -124,7 +124,6 @@ Schema Advisor は実行計画を作成し、各ステップの SQL を表示し
 
 ## 関連ページ {#related-pages}
 
-* [API 経由で Schema Advisor を使用する](/ja/products/cloud/features/ai-ml/schema-advisor-api)
 * [クラウドコンソールでの監視](/ja/products/cloud/features/monitoring/cloud-console)
 * [クエリインサイト](/ja/products/cloud/features/sql-console-features/query-insights)
 * [Warehouses](/ja/products/cloud/features/infrastructure/warehouses)

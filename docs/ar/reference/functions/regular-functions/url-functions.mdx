@@ -400,7 +400,7 @@ SELECT cutToFirstSignificantSubdomainCustomWithWWW('www.foo', 'public_suffix_lis
 
 يعيد الجزء من النطاق الذي يتضمن النطاقات الفرعية ذات المستوى الأعلى حتى أول نطاق فرعي مهم، من دون إزالة `www`.
 يقبل اسم قائمة TLD مخصصة.
-قد يكون هذا مفيدًا إذا كنت بحاجة إلى قائمة محدّثة بنطاقات المستوى الأعلى أو إذا كانت لديك قائمة مخصصة.
+قد يكون هذا مفيدًا إذا كنت بحاجة إلى قائمة TLD محدَّثة أو إذا كانت لديك قائمة مخصصة.
 مشابه لـ [cutToFirstSignificantSubdomainCustomWithWWW](#cutToFirstSignificantSubdomainCustomWithWWW)، لكنه متوافق مع [RFC 3986](https://datatracker.ietf.org/doc/html/rfc3986).
 
 **مثال على التهيئة**
@@ -433,11 +433,11 @@ cutToFirstSignificantSubdomainCustomWithWWWRFC(url, tld_list_name)
 **تحليل RFC 3986 مع الاحتفاظ بـ www باستخدام قائمة TLD مخصّصة**
 
 ```sql title=Query
-SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('http://user:password@www.foo:8080/path', 'public_suffix_list')
+SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('https://www.subdomain.example.custom', 'public_suffix_list')
 ```
 
 ```response title=Response
-www.foo
+example.custom
 ```
 
 ## cutToFirstSignificantSubdomainRFC {#cutToFirstSignificantSubdomainRFC}

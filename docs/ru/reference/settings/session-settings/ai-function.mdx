@@ -14,6 +14,16 @@ import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются на основе [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## ai_function_allow_insecure_endpoint {#ai_function_allow_insecure_endpoint}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "Функции ИИ теперь по умолчанию отклоняют небезопасные конечные точки (http) на удалённых хостах."}]}]} />
+
+Если false (значение по умолчанию), функции ИИ не используют `endpoint` именованной коллекции, который отправляет промпты и ключи API на удалённый хост по незашифрованному соединению: любая конечная точка, не использующая HTTPS и не расположенная на loopback-хосте, отклоняется с исключением. Конечные точки loopback (например, локальный сервер модели `http://localhost`) всегда разрешены. Установите true, чтобы разрешить использование незашифрованных конечных точек `http://` на удалённых хостах.
+
 ## ai_function_embedding_default_credentials {#ai_function_embedding_default_credentials}
 
 <BetaBadge />

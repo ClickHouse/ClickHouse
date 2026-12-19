@@ -459,9 +459,9 @@ SELECT mapContainsKeyLike(a, 'a%') FROM tab;
 
 ## mapContainsKeyValue {#mapContainsKeyValue}
 
-引入版本：v26.10.0
+引入版本：v26.9.0
 
-返回Map中是否存在具有指定键和值的条目。
+返回映射中是否存在具有指定键和值的条目。
 
 当参数均不为 `NULL` 时，此函数等价于
 `arrayExists((k, v) -> k = key AND v = value, mapKeys(map), mapValues(map))`。
@@ -482,13 +482,13 @@ mapContainsKeyValue(map, key, value)
 
 **参数**
 
-* `map` — 要搜索的Map。[`Map(K, V)`](/zh/reference/data-types/map)
-* `key` — 要查找的键。类型必须与Map的键类型一致。[`Any`](/zh/reference/data-types/index)
-* `value` — 要查找的值。类型必须与Map的值类型一致。[`Any`](/zh/reference/data-types/index)
+* `map` — 要搜索的映射。[`Map(K, V)`](/zh/reference/data-types/map)
+* `key` — 要查找的键。类型必须与映射的键类型一致。[`Any`](/zh/reference/data-types/index)
+* `value` — 要查找的值。类型必须与映射的值类型一致。[`Any`](/zh/reference/data-types/index)
 
 **返回值**
 
-如果Map中存在同时包含指定键和值的键值对，则返回 `1`；否则返回 `0`。[`UInt8`](/zh/reference/data-types/int-uint)
+如果映射中存在同时包含指定键和值的键值对，则返回 `1`；否则返回 `0`。[`UInt8`](/zh/reference/data-types/int-uint)
 
 **示例**
 

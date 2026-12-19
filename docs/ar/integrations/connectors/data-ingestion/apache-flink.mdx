@@ -14,19 +14,19 @@ import { ClickHouseSupportedBadge } from "/snippets/ar/components/ClickHouseSupp
 
 <ClickHouseSupportedBadge />
 
-هذا هو [موصل وجهة البيانات الرسمي لـ Apache Flink](https://github.com/ClickHouse/flink-connector-clickhouse) والمدعوم من ClickHouse. وقد بُني باستخدام [AsyncSinkBase](https://cwiki.apache.org/confluence/display/FLINK/FLIP-171%3A+Async+Sink) في Flink و[عميل Java](https://github.com/ClickHouse/clickhouse-java) الرسمي لـ ClickHouse.
+هذا هو [موصل sink الرسمي لـ Apache Flink](https://github.com/ClickHouse/flink-connector-clickhouse) والمدعوم من ClickHouse. وقد بُني باستخدام [AsyncSinkBase](https://cwiki.apache.org/confluence/display/FLINK/FLIP-171%3A+Async+Sink) في Flink و[Java client](https://github.com/ClickHouse/clickhouse-java) الرسمي لـ ClickHouse.
 
-يدعم هذا الموصل DataStream API في Apache Flink، كما يدعم بدءًا من الإصدار 0.3.0 كلًّا من واجهة برمجة تطبيقات الجداول وFlink SQL (للإدراج فقط).
+يدعم هذا الموصل واجهة برمجة تطبيقات DataStream في Apache Flink. ومن [المخطط دعم Table API في إصدار لاحق](https://github.com/ClickHouse/flink-connector-clickhouse/issues/42).
 
 <div id="requirements">
-  ## المتطلبات {#requirements}
+  ## المتطلبات
 </div>
 
 * Java 11+ (لـ Flink 1.17+) أو 17+ (لـ Flink 2.0+)
 * Apache Flink 1.17+
 
 <div id="flink-compatibility-matrix">
-  ## مصفوفة توافق إصدارات Flink {#flink-compatibility-matrix}
+  ## مصفوفة توافق إصدارات Flink
 </div>
 
 ينقسم الموصل إلى حزمتَي artifact لدعم كلٍّ من Flink 1.17+ وFlink 2.0+. اختر الـ artifact المطابق لإصدار Flink الذي تريده:
@@ -46,15 +46,15 @@ import { ClickHouseSupportedBadge } from "/snippets/ar/components/ClickHouseSupp
 </Note>
 
 <div id="installation--setup">
-  ## التثبيت والإعداد {#installation--setup}
+  ## التثبيت والإعداد
 </div>
 
 <div id="import-as-a-dependency">
-  ### استيراده كتبعية {#import-as-a-dependency}
+  ### استيراده كتبعية
 </div>
 
 <div id="flink-2">
-  #### بالنسبة إلى Flink 2.0+ {#flink-2}
+  #### بالنسبة إلى Flink 2.0+
 </div>
 
 <Tabs>
@@ -85,7 +85,7 @@ import { ClickHouseSupportedBadge } from "/snippets/ar/components/ClickHouseSupp
 </Tabs>
 
 <div id="flink-117">
-  #### لإصدار Flink 1.17+ {#flink-117}
+  #### لإصدار Flink 1.17+
 </div>
 
 <Tabs>
@@ -116,7 +116,7 @@ import { ClickHouseSupportedBadge } from "/snippets/ar/components/ClickHouseSupp
 </Tabs>
 
 <div id="download-the-binary">
-  ### تنزيل ملف JAR الثنائي {#download-the-binary}
+  ### تنزيل ملف JAR الثنائي
 </div>
 
 نمط تسمية ملف JAR الثنائي هو:
@@ -133,11 +133,11 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 يمكنك العثور على جميع ملفات JAR المُتاحة والصادرة في [Maven Central Repository](https://repo1.maven.org/maven2/com/clickhouse/flink/).
 
 <div id="using-the-datastream-api">
-  ## استخدام واجهة برمجة تطبيقات DataStream {#using-the-datastream-api}
+  ## استخدام واجهة برمجة تطبيقات DataStream
 </div>
 
 <div id="datastream-snippet">
-  ### مقتطف {#datastream-snippet}
+  ### مقتطف
 </div>
 
 لنفترض أنك تريد إدراج بيانات CSV خام في ClickHouse:
@@ -190,7 +190,7 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 * [flink-connector-clickhouse-2.0.0](https://github.com/ClickHouse/flink-connector-clickhouse/tree/main/flink-connector-clickhouse-2.0.0/src/test/java/org/apache/flink/connector/clickhouse/sink)
 
 <div id="datastream-quick-start">
-  ### مثال للبدء السريع {#datastream-quick-start}
+  ### مثال للبدء السريع
 </div>
 
 أنشأنا مثالًا قائمًا على Maven لتسهيل البدء باستخدام ClickHouse Sink:
@@ -201,11 +201,11 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 للحصول على إرشادات أكثر تفصيلًا، راجع [دليل الأمثلة](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/examples/README.md)
 
 <div id="datastream-api-connection-options">
-  ### خيارات الاتصال بواجهة برمجة تطبيقات DataStream {#datastream-api-connection-options}
+  ### خيارات الاتصال بواجهة برمجة تطبيقات DataStream
 </div>
 
 <div id="client-options">
-  #### خيارات عميل ClickHouse {#client-options}
+  #### خيارات عميل ClickHouse
 </div>
 
 | المعلمات                    | الوصف                                                                                                                    | القيمة الافتراضية | مطلوب |
@@ -258,7 +258,7 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 </Tabs>
 
 <div id="sink-options">
-  #### خيارات الـ sink {#sink-options}
+  #### خيارات الـ sink
 </div>
 
 تأتي الخيارات التالية مباشرةً من `AsyncSinkBase` في Flink:
@@ -272,148 +272,14 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 | `maxTimeInBufferMS`    | الحد الأقصى للمدة التي يمكن أن يبقى فيها السجل في الـ sink قبل تفريغه                        | N/A               | نعم   |
 | `maxRecordSizeInBytes` | الحد الأقصى لحجم السجل الذي يقبله الـ sink، وستُرفض تلقائيًا أي سجلات أكبر من ذلك            | N/A               | نعم   |
 
-## استخدام واجهة برمجة تطبيقات الجداول وFlink SQL {#using-the-table-api}
-
-يُسجِّل الموصل نفسه بوصفه موصل SQL باسم `clickhouse`. أنشئ جدولًا باستخدام `'connector' = 'clickhouse'` ونفّذ عليه `INSERT INTO` من Flink SQL، أو استخدم `TableDescriptor.forConnector("clickhouse")` من واجهة برمجة تطبيقات الجداول.
-
-تقتصر وجهة البيانات على عمليات الإدراج. تعمل استعلامات الإلحاق، لكن مخطط الاستعلامات يرفض الاستعلامات التي تُنتج تحديثات (مثل عملية تجميع عادية باستخدام `GROUP BY`).
-
-<Note>
-  تتطلب وجهة البيانات في واجهة برمجة تطبيقات الجداول / SQL الإصدار 0.3.0 أو أحدث من الموصل، والإصدار 23.10 أو أحدث من ClickHouse.
-</Note>
-
-### مقتطف برمجي {#table-api-snippet}
-
-```sql
-CREATE TABLE ch_events (
-    event_id   BIGINT NOT NULL,
-    amount     DECIMAL(18, 4) NOT NULL,
-    created_at TIMESTAMP(3) NOT NULL
-) WITH (
-    'connector' = 'clickhouse',
-    'url'       = 'http://localhost:8123',
-    'username'  = 'default',
-    'password'  = '',
-    'database'  = 'analytics',
-    'table'     = 'events'
-);
-
-INSERT INTO ch_events SELECT event_id, amount, created_at FROM kafka_src;
-```
-
-للاطلاع على مثال كامل لتعريف DDL وعبارة `INSERT INTO` يُنفَّذ على خادم ClickHouse فعلي، راجع اختبار التكامل [`ClickHouseTableApiIntegrationTests`](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/flink-connector-clickhouse-table/src/integrationTest/java/org/apache/flink/connector/clickhouse/table/ClickHouseTableApiIntegrationTests.java).
-
-### التحقق من صحة المخطط {#table-api-schema-validation}
-
-في مرحلة التخطيط، يقرأ الموصل أنواع الأعمدة في جدول ClickHouse المستهدف ويتحقق من صحة مخطط Flink بمقارنته بها. وبذلك تُكتشف الأخطاء الإملائية وحالات عدم تطابق الأنواع والأنواع غير المدعومة عند إرسال المهمة، فتفشل برسالة خطأ دقيقة بدلاً من أن تفشل عند أول عملية تفريغ.
-
-* تتم مطابقة الأعمدة **حسب الاسم، مع مراعاة حالة الأحرف**.
-* تحصل أعمدة ClickHouse غير المُدرجة في مخطط Flink على تعبير `DEFAULT` الخاص بها، أو على القيمة الافتراضية لنوعها (`0` أو `''` أو قيمة فارغة) إن لم يكن لها هذا التعبير. وفي الحالة الأخيرة، يُسجَّل تحذير في مرحلة التخطيط.
-* لا يمكن لعمود Flink قابل لقبول قيم NULL أن يستهدف إلا عمود ClickHouse من النوع `Nullable(...)`. ففي Flink SQL، تكون الأعمدة وعناصر المجموعات قابلة لقبول قيم NULL ما لم يُصرَّح بخلاف ذلك، لذا صرّح عن الأعمدة بـ `NOT NULL` عندما لا يكون العمود المستهدف من النوع `Nullable`.
-* تُراعى قائمة الأعمدة في `INSERT INTO t (a, b)`: إذ تُستبعد الأعمدة غير المذكورة من عملية الإدراج، فيطبّق ClickHouse قيمة `DEFAULT` الخاصة بها. ويتطلب ذلك Flink 1.18 أو أحدث. أما في Flink 1.17، فإن الإدراج الجزئي يكتب قيمة `NULL` صريحة في كل عمود غير مذكور.
-* لا تأخذ أعمدة `MATERIALIZED` و`ALIAS` و`EPHEMERAL` أي قيمة من عملية الإدراج. ويمكنك التصريح عنها في مخطط Flink ما دامت كل عبارة تستبعدها عبر قائمة الأعمدة. وصرّح عنها على أنها قابلة لقبول قيم NULL، لأن Flink يرفض استبعاد عمود `NOT NULL` من قائمة الأعمدة.
-
-### خيارات موصل واجهة برمجة تطبيقات الجداول {#table-api-connector-options}
-
-#### خيارات الاتصال {#table-api-connection-options}
-
-| الخيار     | الوصف                                 | القيمة الافتراضية | مطلوب |
-| ---------- | ------------------------------------- | ----------------- | ----- |
-| `url`      | عنوان URL الكامل لـ ClickHouse        | لا يوجد           | نعم   |
-| `username` | اسم المستخدم لقاعدة بيانات ClickHouse | لا يوجد           | نعم   |
-| `password` | كلمة المرور لقاعدة بيانات ClickHouse  | `''`              | لا    |
-| `database` | اسم قاعدة بيانات ClickHouse           | لا يوجد           | نعم   |
-| `table`    | اسم جدول ClickHouse                   | لا يوجد           | نعم   |
-
-#### خيارات التجميع في دفعات والضغط العكسي {#table-api-batching-options}
-
-| الخيار                        | الوصف                                                                             | القيمة الافتراضية        | المكافئ في DataStream  |
-| ----------------------------- | --------------------------------------------------------------------------------- | ------------------------ | ---------------------- |
-| `sink.buffer-flush.max-rows`  | الحد الأقصى لعدد السجلات المُدرَجة في الدفعة الواحدة                              | `500`                    | `maxBatchSize`         |
-| `sink.buffer-flush.max-bytes` | الحد الأقصى لحجم الدفعة                                                           | `5mb`                    | `maxBatchSizeInBytes`  |
-| `sink.buffer-flush.interval`  | أقصى مدة يمكن أن يبقى خلالها السجل في وجهة البيانات قبل تفريغه                    | `5s`                     | `maxTimeInBufferMS`    |
-| `sink.max-in-flight-requests` | الحد الأقصى لعدد الطلبات قيد التنفيذ قبل أن تطبّق وجهة البيانات الضغط العكسي      | `50`                     | `maxInFlightRequests`  |
-| `sink.max-buffered-requests`  | الحد الأقصى لعدد السجلات المخزَّنة مؤقتًا في وجهة البيانات قبل تطبيق الضغط العكسي | `10000`                  | `maxBufferedRequests`  |
-| `sink.record.max-bytes`       | الحد الأقصى لحجم السجل؛ وتُرفض السجلات التي تتجاوزه                               | `1mb`                    | `maxRecordSizeInBytes` |
-| `sink.parallelism`            | درجة التوازي لمشغّل وجهة البيانات                                                 | مماثلة لدرجة توازي مدخله | `setParallelism(n)`    |
-
-#### خيارات الموثوقية {#table-api-reliability-options}
-
-| الخيار                        | الوصف                                                                                                                                                                                                                                   | القيمة الافتراضية | المكافئ في DataStream                              |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | -------------------------------------------------- |
-| `sink.max-retries`            | الحد الأقصى لعدد مرات إعادة المحاولة للدفعة الفاشلة؛ وتعني القيمة `-1` إعادة المحاولة إلى ما لا نهاية                                                                                                                                   | `-1`              | `ClickHouseClientConfig.setRetryPolicy()`          |
-| `sink.batch-failure-strategy` | الإجراء المتخذ عندما يرفض ClickHouse دفعةً لتعذّر تحليل بياناتها: القيمة `stop-flink` تؤدي إلى فشل المهمة، والقيمة `drop-batch` تحذف الدفعة. أما حالات الفشل الأخرى، بما فيها استنفاد مرات إعادة المحاولة، فتؤدي دائمًا إلى فشل المهمة. | `stop-flink`      | `ClickHouseClientConfig.setBatchFailureStrategy()` |
-
-#### خيارات النوع والتوافق {#table-api-type-options}
-
-| الخيار                              | الوصف                                                                                                                                                                                                                                                                               | القيمة الافتراضية |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| `sink.timezone`                     | المنطقة الزمنية التي تُفسَّر وفقها قيم زمن الساعة الفعلي من النوع `TIMESTAMP` (بدون منطقة زمنية). تُزاح أوقات الساعة الفعلية الواقعة ضمن فجوة التوقيت الصيفي (DST) إلى الأمام، أما الأوقات الملتبسة الناتجة عن إرجاع الساعة عند انتهاء التوقيت الصيفي فتأخذ الإزاحة الزمنية الأسبق. | `UTC`             |
-| `sink.ignore-unknown-flink-columns` | عند ضبطه على `true`، تُحذف أعمدة Flink غير الموجودة في جدول ClickHouse بدلاً من فشل المهمة.                                                                                                                                                                                         | `false`           |
-| `sink.strict-numeric-mapping`       | عند ضبطه على `true`، يُرفض في مرحلة التخطيط كل زوج من الأنواع العددية قد لا تتسع جميع قيمه في العمود، بدلاً من التحقق من نطاق كل قيمة على حدة وقت الكتابة. ويظل التوسيع دون فقدان مسموحاً به.                                                                                       | `false`           |
-
-#### خيارات التمرير المباشر {#table-api-passthrough-options}
-
-* تُمرَّر خيارات `clickhouse.client.<key>` إلى [عميل Java](/ar/integrations/language-clients/java/client#configuration). راجع [ClientConfigProperties.java](https://github.com/ClickHouse/clickhouse-java/blob/main/client-v2/src/main/java/com/clickhouse/client/api/ClientConfigProperties.java) للاطلاع على المفاتيح المتاحة.
-* تُرسَل خيارات `clickhouse.server.<key>` بوصفها [إعدادات خادم](/ar/reference/settings/session-settings) خاصة بكل استعلام.
-
-مثال:
-
-```sql
-CREATE TABLE ch_events (
-    ...
-) WITH (
-    'connector' = 'clickhouse',
-    ...
-    'clickhouse.client.http_max_open_connections' = '5',
-    'clickhouse.server.insert_deduplicate'        = '1'
-);
-```
-
-يتولى الموصل إدارة الإعدادات التالية بنفسه، ويرفضها إذا عيّنتها يدويًا: `input_format_null_as_default` و`input_format_defaults_for_omitted_fields` و`input_format_binary_read_json_as_string`، بالإضافة إلى خيار العميل `async`.
-
-تعمل كتابة قيم `STRING` من Flink في عمود `JSON` في ClickHouse مباشرةً دون أي إعداد إضافي، إذ يفعّل الموصل تلقائيًا وضع JSON كسلسلة نصية في العميل عند ربط عمود `JSON`.
-
-### تعيين الأنواع في واجهة برمجة تطبيقات الجداول {#table-api-type-mapping}
-
-يتم التوسيع دون فقدان للبيانات ضمنيًا. أما الزوج الذي من شأنه تقريب القيمة (`DOUBLE` إلى `Float32`، أو مقياس `Decimal` أو دقة طابع زمني أضيق) فيُرفض في مرحلة التخطيط. والزوج الذي قد لا تتسع جميع قيمه في الـ column (راجع الملاحظات أدناه) يُقبل، مع فحص كل قيمة عند الكتابة؛ وأي قيمة خارج النطاق تؤدي إلى فشل المهمة مع ذكر اسم الـ column والقيمة والنطاق. وعند ضبط `'sink.strict-numeric-mapping' = 'true'`، تُرفض الأزواج الرقمية منها في مرحلة التخطيط بدلًا من ذلك. أما أي زوج آخر فيفشل في مرحلة التخطيط مع ذكر اسم الـ column وكلا النوعين.
-
-| نوع Flink SQL                             | أنواع الأعمدة في ClickHouse                                                                               | ملاحظات                                                                                                                                                                                                                     |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BOOLEAN`                                 | `Bool`                                                                                                    |                                                                                                                                                                                                                             |
-| `TINYINT` / `SMALLINT` / `INT` / `BIGINT` | أي من `Int8..Int256` أو `UInt8..UInt256`                                                                  | يُفحص النطاق لكل سجل إذا كان الـ column أضيق أو غير موقَّع                                                                                                                                                                  |
-| `DECIMAL(p, s)`                           | نوع `Decimal(p', s')` يتسع له؛ ومع `s = 0`، أيضًا أي من `Int8..Int256` / `UInt8..UInt256` تغطي أرقامه `p` | يُفحص النطاق لكل سجل في حالات الدقة الحدّية (`DECIMAL(19, 0)` → `Int64`، `DECIMAL(20, 0)` → `UInt64`) والأهداف غير الموقَّعة                                                                                                |
-| `FLOAT`                                   | `Float32`، `Float64`                                                                                      |                                                                                                                                                                                                                             |
-| `DOUBLE`                                  | `Float64`                                                                                                 | يؤدي `Float32` إلى التقريب؛ استخدم `CAST` إلى `FLOAT` للتقريب صراحةً                                                                                                                                                        |
-| `CHAR` / `VARCHAR` / `STRING`             | `String`، `FixedString(n)`، `UUID`، `JSON`                                                                | يُفحص طول `FixedString` بوحدات بايت UTF-8 لكل سجل؛ ويُفحص نص `UUID` لكل سجل                                                                                                                                                 |
-| `DATE`                                    | `Date`، `Date32`                                                                                          | يُفحص النطاق لكل سجل: `Date` 1970-01-01..2149-06-06، `Date32` 1900-01-01..2299-12-31                                                                                                                                        |
-| `TIMESTAMP(p)` / `TIMESTAMP_LTZ(p)`       | `DateTime` (`p = 0`)، `DateTime64(s >= p)`                                                                | يُفحص النطاق لكل سجل. الدقة الافتراضية لـ `TIMESTAMP` في Flink هي 6، لذا صرّح بـ `TIMESTAMP(3)` عند استخدام `DateTime64(3)`. يمثل `TIMESTAMP` وقتًا محليًا وفق `sink.timezone`، بينما يمثل `TIMESTAMP_LTZ` لحظة زمنية مطلقة |
-| `ARRAY<t>`                                | `Array(T)`                                                                                                | تتطلب العناصر القابلة لقبول قيم NULL استخدام `Array(Nullable(T))`                                                                                                                                                           |
-| `MAP<k, v>`                               | `Map(K, V)`                                                                                               | مفاتيح من نوع string أو عدد صحيح أو عشري، باستثناء `UInt64`. تتطلب القيم القابلة لقبول قيم NULL استخدام `Map(K, Nullable(V))`                                                                                               |
-| `MULTISET<t>`                             | `Map(T, I)` لأي نوع عدد صحيح `I`                                                                          | تصبح أعداد التكرار هي القيم. يُفحص النطاق لكل سجل في `Int8` و`Int16` و`UInt8` و`UInt16`                                                                                                                                     |
-| `ROW<...>`                                | `Tuple(...)`                                                                                              | المطابقة حسب الموضع. تتطلب الحقول القابلة لقبول قيم NULL عناصر `Nullable`                                                                                                                                                   |
-
-* يكون `LowCardinality` شفافًا، ويُطابَق `SimpleAggregateFunction(f, T)` على أنه `T` (في المستوى top-level فقط).
-* يجب أن تكون الأنواع المركّبة (`ARRAY`، `MAP`، `MULTISET`، `ROW`) من نوع `NOT NULL`.
-* الأعمدة من نوع `Nullable(UInt8/16/32/64)` في المستوى top-level غير مدعومة بعد ([#144](https://github.com/ClickHouse/flink-connector-clickhouse/issues/144)).
-* أنواع Flink غير المدعومة: `BINARY`/`VARBINARY`، `TIME`، `TIMESTAMP WITH TIME ZONE`، `INTERVAL`.
-* أنواع ClickHouse غير المدعومة: `Enum` ([#43](https://github.com/ClickHouse/flink-connector-clickhouse/issues/43))، `Variant` ([#60](https://github.com/ClickHouse/flink-connector-clickhouse/issues/60))، `Time` ([#91](https://github.com/ClickHouse/flink-connector-clickhouse/issues/91))، `IPv4`/`IPv6`، `Dynamic` والأنواع الجغرافية. استبعد هذه الأعمدة من مخطط Flink واترك ClickHouse يملؤها بقيمها الافتراضية.
-
-### ملاحظات لمستخدمي SQL {#table-api-notes}
-
-* يُنشئ مخطط الاستعلامات أسماء المشغّلات (مثل `Sink: ch_events[3]`)، وهو ما ينعكس على معرّفات المقاييس.
-* لا تُجمِّد الخطة المُصرَّفة المطابقة مع ClickHouse، إذ يؤدي تنفيذ `ALTER TABLE` بين مرحلتَي التخطيط والتنفيذ إلى الفشل عند أول عملية تفريغ.
-* يمكن نشر بوابات SQL التي لا تملك وصولًا شبكيًا إلى ClickHouse في وضع التطبيق، حيث يجري التخطيط على JobManager.
-* تقتصر دعم رموز التفويض على وجهة البيانات الخاصة بـ DataStream، أما وجهة البيانات الخاصة بواجهة برمجة تطبيقات الجداول (Table API) / SQL فتستخدم اسم المستخدم وكلمة المرور.
-
 <div id="supported-data-types">
-  ## أنواع البيانات المدعومة {#supported-data-types}
+  ## أنواع البيانات المدعومة
 </div>
 
-يوفّر الجدول أدناه مرجعًا سريعًا لتحويل أنواع Java عند الإدراج من DataStream API إلى ClickHouse. للاطلاع على أنواع Flink SQL، راجع [تعيين الأنواع في واجهة برمجة تطبيقات الجداول](#table-api-type-mapping).
+يوفّر الجدول أدناه مرجعًا سريعًا لتحويل أنواع البيانات عند الإدراج من Flink إلى ClickHouse.
 
 <div id="inserting-data-from-flink-into-clickhouse">
-  ### إدراج البيانات من Flink في ClickHouse {#inserting-data-from-flink-into-clickhouse}
+  ### إدراج البيانات من Flink في ClickHouse
 </div>
 
 [//]: # "TODO: أضِف عمود \"Flink SQL Type\" بمجرد إضافة دعم Table API"
@@ -469,7 +335,7 @@ CREATE TABLE ch_events (
 * يتطلب الموصّل `ElementConvertor` لربط العناصر في `DataStream` المدخل بحمولات ClickHouse. ولهذا الغرض، يوفّر الموصّل `ClickHouseConvertor` و`POJOConvertor`، ويمكنك استخدامهما لتنفيذ هذا الربط باستخدام طرق التسلسل الخاصة بـ `DataWriter` المذكورة أعلاه.
 
 <div id="supported-input-formats">
-  ## تنسيقات الإدخال المدعومة {#supported-input-formats}
+  ## تنسيقات الإدخال المدعومة
 </div>
 
 يمكنك العثور على قائمة تنسيقات الإدخال المتاحة في ClickHouse في [صفحة التوثيق هذه](/ar/reference/formats/index#formats-overview) و[ClickHouseFormat.java](https://github.com/ClickHouse/clickhouse-java/blob/main/clickhouse-data/src/main/java/com/clickhouse/data/ClickHouseFormat.java).
@@ -495,7 +361,7 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 </Note>
 
 <div id="metrics">
-  ## المقاييس {#metrics}
+  ## المقاييس
 </div>
 
 يوفّر الموصل المقاييس الإضافية التالية بالإضافة إلى مقاييس Flink الحالية:
@@ -519,15 +385,15 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 [//]: # "| actualTimeInBuffer           | مُدرَّج تكراري لتوزيع الوقت الفعلي في المخزن المؤقت قبل التفريغ | مُدرَّج تكراري | ❌      |"
 
 <div id="limitations">
-  ## القيود {#limitations}
+  ## القيود
 </div>
 
-* توفّر وجهة البيانات حاليًا ضمان تسليم مرة واحدة على الأقل. ويجري تتبّع العمل لتحقيق exactly-once semantics [هنا](https://github.com/ClickHouse/flink-connector-clickhouse/issues/106).
-* لا تدعم وجهة البيانات بعدُ قائمة انتظار الرسائل الميتة (DLQ) لتخزين السجلات غير القابلة للمعالجة مؤقتًا. وحتى ذلك الحين، سيحاول الموصل إعادة إدراج السجلات التي تفشل، وسيتخلّص منها إذا لم ينجح ذلك. ويجري تتبّع هذه الميزة [هنا](https://github.com/ClickHouse/flink-connector-clickhouse/issues/105).
-* تقتصر وجهة البيانات الخاصة بواجهة برمجة تطبيقات الجداول (Table API) وSQL على عمليات الإدراج فقط، إذ يرفض مخطط الاستعلامات أي استعلامات تُنتج تحديثات أو عمليات حذف.
+* يوفّر sink حاليًا ضمان تسليم مرة واحدة على الأقل. ويجري تتبّع العمل لتحقيق exactly-once semantics [هنا](https://github.com/ClickHouse/flink-connector-clickhouse/issues/106).
+* لا يدعم sink بعدُ قائمة انتظار الرسائل الميتة (DLQ) لتخزين السجلات غير القابلة للمعالجة مؤقتًا. وحتى ذلك الحين، سيحاول الموصل إعادة إدراج السجلات التي تفشل، وسيتخلّص منها إذا لم ينجح ذلك. ويجري تتبّع هذه الميزة [هنا](https://github.com/ClickHouse/flink-connector-clickhouse/issues/105).
+* لا يدعم sink بعدُ الإنشاء عبر Table API الخاصة بـ Flink أو Flink SQL. ويجري تتبّع هذه الميزة [هنا](https://github.com/ClickHouse/flink-connector-clickhouse/issues/42).
 
 <div id="compatibility-and-security">
-  ## توافق إصدارات ClickHouse والأمان {#compatibility-and-security}
+  ## توافق إصدارات ClickHouse والأمان
 </div>
 
 * يُختبَر موصل مع مجموعة من إصدارات ClickHouse الحديثة، بما في ذلك latest وhead، عبر سير عمل CI يومي. وتُحدَّث الإصدارات المختبَرة دوريًا مع اعتماد إصدارات ClickHouse الجديدة. اطّلع [هنا](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/.github/workflows/tests-nightly.yaml#L15) على الإصدارات التي يُختبَر موصل عليها يوميًا.
@@ -536,7 +402,7 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 * إذا واجهت مشكلة في الترحيل، فيُرجى إنشاء [issue](https://github.com/ClickHouse/flink-connector-clickhouse/issues) على GitHub وسنرد عليك!
 
 <div id="advanced-and-recommended-usage">
-  ## الاستخدام المتقدم والموصى به {#advanced-and-recommended-usage}
+  ## الاستخدام المتقدم والموصى به
 </div>
 
 * للحصول على أفضل أداء، تأكد من أن نوع العنصر في DataStream لديك **ليس** من النوع Generic - راجع [هذا الشرح لتمييز الأنواع في Flink](https://nightlies.apache.org/flink/flink-docs-release-2.2/docs/dev/datastream/fault-tolerance/serialization/types_serialization/#flinks-typeinformation-class). فالعناصر غير العامة تتجنب كلفة التسلسل الإضافية التي يفرضها Kryo وتُحسّن معدل النقل إلى ClickHouse.
@@ -544,11 +410,11 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 * لإجراء إزالة التكرار أو upsert إلى ClickHouse بأسلوب OLTP، راجع [صفحة التوثيق هذه](/ar/concepts/features/operations/insert/deduplication#options-for-deduplication). *ملاحظة: لا تخلط بين هذا وبين إزالة التكرار على مستوى الدُفعات التي تحدث عند إعادة المحاولة.*
 
 <div id="troubleshooting">
-  ## استكشاف الأخطاء وإصلاحها {#troubleshooting}
+  ## استكشاف الأخطاء وإصلاحها
 </div>
 
 <div id="cannot_read_all_data">
-  ### CANNOT_READ_ALL_DATA {#cannot_read_all_data}
+  ### CANNOT_READ_ALL_DATA
 </div>
 
 قد يظهر الخطأ التالي:
@@ -562,7 +428,7 @@ com.clickhouse.client.api.ServerException: Code: 33. DB::Exception: Cannot read 
 **الحل**: حدِّث المخطط في جدول ClickHouse لديك أو نوع بيانات إدخال الموصل (أو كليهما) بحيث يصبحان متوافقين. وإذا لزم الأمر، فارجع إلى [تعيين الأنواع](#inserting-data-from-flink-into-clickhouse) لمعرفة كيفية ربط أنواع Java بأنواع ClickHouse. *ملاحظة: إذا كانت لا تزال هناك سجلات قيد النقل، فستحتاج إلى إعادة تعيين حالة Flink عند إعادة تشغيل الموصل.*
 
 <div id="low_throughput">
-  ### انخفاض معدل النقل {#low_throughput}
+  ### انخفاض معدل النقل
 </div>
 
 قد تلاحظ أن معدل نقل الموصل لا يزداد بما يتناسب مع توازي المهمة (عدد مهام Flink) عند الكتابة إلى ClickHouse.
@@ -600,7 +466,7 @@ com.clickhouse.client.api.ServerException: Code: 33. DB::Exception: Cannot read 
 [//]: # "_ملاحظة 2: قد يؤدي استخدام قيمة كبيرة لـ `(non_)replicated_deduplication_window` إلى إبطاء عمليات الإدراج لأنه سيتعين مقارنة عدد أكبر من العناصر._"
 
 <div id="missing_rows">
-  ### هناك صفوف مفقودة في جدول ClickHouse الخاص بي {#missing_rows}
+  ### هناك صفوف مفقودة في جدول ClickHouse الخاص بي
 </div>
 
 **السبب**: أُسقِطت الدفعة (أو الدفعات) إما بسبب فشل غير قابل لإعادة المحاولة، أو لعدم إمكانية إدراجها ضمن عدد محاولات إعادة المحاولة المُعدّ (يمكن ضبطه عبر `ClickHouseClientConfig.setNumberOfRetries()`). *ملاحظة: يحاول الموصل، افتراضيًا، إعادة إدراج الدفعة حتى 3 مرات قبل إسقاطها.*
@@ -608,7 +474,7 @@ com.clickhouse.client.api.ServerException: Code: 33. DB::Exception: Cannot read 
 **الحل**: افحص سجلات TaskManager و/أو تتبّع المكدس لتحديد السبب الجذري.
 
 <div id="contributing-and-support">
-  ## المساهمة والدعم {#contributing-and-support}
+  ## المساهمة والدعم
 </div>
 
 إذا كنت ترغب في المساهمة في المشروع أو الإبلاغ عن أي مشكلات، فنحن نرحّب بمشاركتك!

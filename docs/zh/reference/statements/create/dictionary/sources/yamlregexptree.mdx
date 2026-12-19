@@ -22,7 +22,9 @@ import { CloudNotSupportedBadge } from "/snippets/zh/components/CloudNotSupporte
   详情请参见[在 ClickHouse Cloud 中使用 regexp&#95;tree 字典](/zh/reference/statements/create/dictionary/layouts/regexp-tree#use-regular-expression-tree-dictionary-in-clickhouse-cloud)。
 </Note>
 
-## 配置 {#configuration}
+<div id="configuration">
+  ## 配置
+</div>
 
 ```sql
 CREATE DICTIONARY regexp_dict
@@ -39,11 +41,13 @@ LIFETIME(0);
 
 设置字段：
 
-| 设置     | 说明                                                                                                |
-| ------ | ------------------------------------------------------------------------------------------------- |
-| `PATH` | 包含正则表达式树的 YAML 文件的绝对路径。通过 DDL 创建时，该文件必须位于 `user_files` 目录下。自 26.12 版本起，创建时还需具有 `READ ON FILE` 授权。 |
+| 设置     | 说明                                                          |
+| ------ | ----------------------------------------------------------- |
+| `PATH` | 包含正则表达式树的 YAML 文件的绝对路径。通过 DDL 创建时，该文件必须位于 `user_files` 目录下。 |
 
-## YAML 文件结构 {#yaml-file-structure}
+<div id="yaml-file-structure">
+  ## YAML 文件结构
+</div>
 
 YAML 文件包含一组正则表达式树节点。每个节点都可以包含属性和子节点，从而形成层级结构：
 
@@ -71,7 +75,9 @@ YAML 文件包含一组正则表达式树节点。每个节点都可以包含属
 * **attributes**：用户定义的字典属性 (例如 `name`、`version`) 。属性值可以包含对正则表达式中捕获组的**反向引用**，写作 `\1` 或 `$1` (数字 1-9) 。这些引用会在查询时被替换为匹配到的捕获组。
 * **child nodes**：子节点列表，每个子节点都有自己的属性，并且还可以选择包含更多子节点。子节点列表的名称是任意的 (例如上面的 `versions`) 。字符串匹配按深度优先的方式进行：如果某个字符串匹配某个节点，则还会检查其子节点。匹配层级最深的节点属性优先，会覆盖父节点中同名的属性。
 
-## 相关页面 {#related-pages}
+<div id="related-pages">
+  ## 相关页面
+</div>
 
 * [regexp&#95;tree 字典布局](/zh/reference/statements/create/dictionary/layouts/regexp-tree) — 布局配置、查询示例和匹配模式
 * [dictGet](/zh/reference/functions/regular-functions/ext-dict-functions#dictGet), [dictGetAll](/zh/reference/functions/regular-functions/ext-dict-functions#dictGetAll) — 查询 regexp tree 字典的函数

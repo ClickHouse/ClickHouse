@@ -572,8 +572,6 @@ Thread Fuzzer (请勿与 Thread Sanitizer 混淆) 是另一种模糊测试，可
 
 在所有构建中，我们还会使用定制版 libc，以确保不会调用任何“有害”的函数 (如已废弃、不安全或非线程安全的函数) ：一旦调用此类函数，程序就会终止。我们在 Linux 上静态链接的 libc (musl) 则根本不包含这些函数。
 
-借助同一个 libc，第三方库无法看到环境变量：`getenv` 和 `secure_getenv` 一律答复未设置任何变量，这样库就不会受到 ClickHouse 所不知晓的变量 (例如 proxy、配置文件或插件的位置、调试开关) 的左右。ClickHouse 自身的代码通过 `base/base/clickhouseGetEnv.h` 中的 `clickhouseGetEnv` 读取环境变量，代码风格检查则禁止使用 `getenv`。少数确实需要读取环境变量的第三方代码，会在 `contrib` 下的 CMake 文件中以 `clickhouse_allow_getenv` 进行标记。
-
 调试断言被广泛使用。
 
 在调试构建中，如果抛出带有“logical error”代码的异常 (这意味着存在 缺陷) ，程序会立即终止。
@@ -625,8 +623,6 @@ ClickHouse 提供了诊断功能，可帮助运维工程师定位故障硬件。
 有一项用于检查不稳定测试的自动化机制。
 它会将所有新增测试运行 100 次 (功能测试) 或 10 次 (集成测试) 。
 只要测试有一次失败，就会被视为不稳定。
-对于功能测试，其中一个不稳定测试检查作业 (`amd_debug, ParallelReplicas, s3 storage, flaky check`) 会在启用并行副本和 S3 存储的情况下运行，这样仅在该配置下不稳定的测试会在拉取请求阶段就失败，而不是到了 `master` 上才失败。
-如果某个测试无法在并行副本下运行，请在其查询中禁用并行副本 (`SET enable_parallel_replicas = 0`) ，或为其添加 `no-parallel-replicas` 标签。
 
 ## 测试自动化 {#test-automation}
 

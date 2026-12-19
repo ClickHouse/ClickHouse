@@ -16,22 +16,22 @@ MergeTree 테이블의 (파트, 컬럼, 서브스트림)별로 각 코덱을 사
 
 보고되는 모든 값은 테이블의 데이터에서 파생되므로, 결과의 어떤 컬럼이든 읽으려면 해당 테이블의 모든 컬럼에 대한 `SELECT` 권한이 필요합니다. 일부 컬럼만 포함하는 grant로는 충분하지 않습니다. 이 권한은 `DESCRIBE` 등으로 함수의 구조를 확인할 때도 필요합니다. 테이블을 전혀 볼 수 없는 사용자, 즉 해당 테이블에 대한 `SHOW TABLES` 권한이 없는 사용자는 테이블의 존재 여부와 관계없이 `ACCESS_DENIED`를 받으므로, 이 함수는 그러한 사용자에게 어떤 테이블이 존재하는지 알려주지 않습니다.
 
-현재 사용자에게 해당 테이블의 행 정책이 적용되면, 이 함수를 조회할 때 `ACCESS_DENIED`가 발생합니다. 모든 컬럼이 정책으로 숨겨진 행까지 포함한 파트 전체에 대한 정보를 담고 있기 때문입니다. 예를 들어, 파트 이름에는 파티션 ID가 포함됩니다.
+현재 사용자에게 해당 테이블의 행 정책이 적용되면, 정책으로 숨겨진 행까지 개수에 포함되므로 `codec_block_counts`를 읽을 때 `ACCESS_DENIED`가 발생합니다. 다른 컬럼은 계속 읽을 수 있으며, `system.parts_columns`는 행 정책과 관계없이 이를 보고합니다.
 
-## 구문 {#syntax}
+## 구문
 
 ```sql
 mergeTreeCodecBlockCounts(database, table)
 ```
 
-## 인수 {#arguments}
+## 인수
 
 | 인수         | 설명                    |
 | ---------- | --------------------- |
 | `database` | 테이블이 속한 데이터베이스 이름입니다. |
 | `table`    | MergeTree 테이블 이름입니다.  |
 
-## 반환 값 {#returned-value}
+## 반환 값
 
 원본 테이블의 각 (활성 파트, 컬럼, 서브스트림) 조합에 대해 하나의 행을 포함하는 테이블 객체입니다.
 
@@ -40,9 +40,9 @@ mergeTreeCodecBlockCounts(database, table)
 * `substream` ([String](/ko/reference/data-types/string)) — 카운트가 집계되는 컬럼의 물리적 스트림입니다. `system.parts_columns.substreams`와 일치합니다.
 * `data_compressed_bytes` ([Nullable(UInt64)](/ko/reference/data-types/nullable)) — 서브스트림의 압축된 데이터 크기(바이트)입니다. `Compact` 파트에서는 `NULL`입니다.
 * `data_uncompressed_bytes` ([Nullable(UInt64)](/ko/reference/data-types/nullable)) — 서브스트림의 비압축 데이터 크기(바이트)입니다. `Compact` 파트에서는 `NULL`입니다.
-* `codec_block_counts` ([Map(String, UInt64)](/ko/reference/data-types/map)) — 코덱별로 그룹화한 이 서브스트림의 압축 블록 수입니다. 각 키는 블록의 코덱 연쇄를 구성하는 코덱 계열을 나열하며(예: `Delta, ZSTD`), 수준이나 너비 같은 인수는 포함하지 않습니다. `LZ4HC`는 `LZ4`로 표시됩니다. 컬럼이 하나의 데이터 파일을 공유하므로 스트림별 코덱 정보가 없는 `Compact` 파트에서는 비어 있습니다.
+* `codec_block_counts` ([Map(String, UInt64)](/ko/reference/data-types/map)) — 코덱별로 그룹화한 이 서브스트림의 압축 블록 수입니다. 컬럼이 하나의 데이터 파일을 공유하므로 스트림별 코덱 정보가 없는 `Compact` 파트에서는 비어 있습니다.
 
-## 사용 예시 {#usage-example}
+## 사용 예시
 
 ```sql
 CREATE TABLE mt (a UInt64) ENGINE = MergeTree ORDER BY a

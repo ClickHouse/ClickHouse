@@ -688,17 +688,16 @@ SHOW FUNCTIONS [LIKE | ILIKE '<pattern>']
 تُرجِع عبارة `SHOW MERGES` قائمة بعمليات الدمج.
 تُدرج جميع عمليات الدمج في جدول [`system.merges`](/ar/reference/system-tables/merges):
 
-| العمود              | الوصف                                                                                                                   |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `table`             | اسم الجدول.                                                                                                             |
-| `database`          | اسم قاعدة البيانات التي يوجد فيها الجدول.                                                                               |
-| `estimate_complete` | الوقت التقديري للاكتمال (بالثواني).                                                                                     |
-| `elapsed`           | الوقت المنقضي (بالثواني) منذ بدء عملية الدمج.                                                                           |
-| `progress`          | النسبة المئوية للعمل المكتمل (من 0 إلى 100).                                                                            |
-| `is_mutation`       | 1 إذا كانت هذه العملية عبارة عن تعديل على جزء.                                                                          |
-| `size_compressed`   | الحجم الإجمالي للبيانات المضغوطة الخاصة بالأجزاء المدمجة.                                                               |
-| `memory_usage`      | استهلاك الذاكرة لعملية الدمج.                                                                                           |
-| `state`             | `Running`، أو `WaitingForPoolSlot` إذا كانت عملية الدمج متوقفة عن التنفيذ في انتظار خانة تنفيذ شاغرة في المجمّع الخلفي. |
+| العمود              | الوصف                                                     |
+| ------------------- | --------------------------------------------------------- |
+| `table`             | اسم الجدول.                                               |
+| `database`          | اسم قاعدة البيانات التي يوجد فيها الجدول.                 |
+| `estimate_complete` | الوقت التقديري للاكتمال (بالثواني).                       |
+| `elapsed`           | الوقت المنقضي (بالثواني) منذ بدء عملية الدمج.             |
+| `progress`          | النسبة المئوية للعمل المكتمل (من 0 إلى 100).              |
+| `is_mutation`       | 1 إذا كانت هذه العملية عبارة عن تعديل على جزء.            |
+| `size_compressed`   | الحجم الإجمالي للبيانات المضغوطة الخاصة بالأجزاء المدمجة. |
+| `memory_usage`      | استهلاك الذاكرة لعملية الدمج.                             |
 
 ### الصيغة {#syntax-25}
 
@@ -713,9 +712,9 @@ SHOW MERGES;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
 ```
 
 ```sql title="Query"
@@ -723,9 +722,9 @@ SHOW MERGES LIKE 'your_t%' LIMIT 1;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
 ```
 
 ## SHOW CREATE MASKING POLICY {#show-create-masking-policy}

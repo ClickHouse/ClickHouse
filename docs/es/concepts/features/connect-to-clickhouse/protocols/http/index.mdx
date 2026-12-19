@@ -77,8 +77,7 @@ Para realizar consultas a través de HTTP/HTTPS hay tres opciones:
 </Note>
 
 Si la operación se realiza correctamente, recibirá el código de respuesta 200 y el resultado en el cuerpo de la respuesta.
-Si se produce un error, recibirá un texto con la descripción del error en el cuerpo de la respuesta.
-El código de respuesta depende del error; consulte [Códigos de respuesta HTTP de error](#http-error-response-codes).
+Si se produce un error, recibirá el código de respuesta 500 y un texto con la descripción del error en el cuerpo de la respuesta.
 
 Las solicitudes que usan GET son &#39;readonly&#39;. Esto significa que, para las consultas que modifican datos, solo puede usar el método POST.
 Puede enviar la consulta en el cuerpo de la solicitud POST o en el parámetro de URL. Veamos algunos ejemplos.
@@ -116,7 +115,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -319,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter` no es un mecanismo de control de acceso. Añade una cláusula `WHERE` a una subconsulta de encapsulación, por lo que los datos subyacentes pueden leerse y procesarse antes de que se aplique el filtro. Para restringir las filas a las que puede acceder un usuario, utilice [políticas de filas](/es/concepts/features/security/access-rights#row-policy-management).
+  `filter` no es un mecanismo de control de acceso. Añade una cláusula `WHERE` a una subconsulta de encapsulación, por lo que los datos subyacentes pueden leerse y procesarse antes de que se aplique el filtro. Para restringir las filas a las que puede acceder un usuario, utilice [políticas de filas](/es/concepts/features/security/access-rights#row-policy-management) o [`additional_table_filters`](/es/reference/settings/session-settings/additional#additional_table_filters).
 </Warning>
 
 ### Sobrescritura de formatos y compresión {#format-and-compression-overrides}
@@ -337,28 +336,6 @@ Los ajustes de formato también funcionan con otros protocolos, como el cliente 
 `compression` es exclusivo de la configuración de resultados de las respuestas HTTP y se consume antes de la ejecución de consultas. Debe proporcionarse mediante un parámetro de URL HTTP, una extensión de la ruta o un perfil de usuario. Si se incluye en una cláusula `SETTINGS` dentro de la consulta, se rechaza.
 
 Las respuestas HTTP binarias y comprimidas incluyen un encabezado `Content-Disposition: attachment; filename=…`. El nombre de archivo se obtiene de la ruta de la URL o, si la ruta no lo proporciona, se usa `result.<format>.<compression>`.
-
-### Descargar el resultado de una consulta como archivo {#into-outfile}
-
-Una consulta con [`INTO OUTFILE`](/es/reference/statements/select/into-outfile) devuelve el archivo como respuesta. El servidor no escribe ningún archivo. Una consulta escrita para el cliente de línea de comandos puede pegarse en la interfaz de usuario de un navegador, y el navegador descarga el resultado.
-
-* La respuesta incluye un encabezado `Content-Disposition: attachment` con el nombre de archivo, sin directorios.
-* El formato y la compresión se determinan a partir del nombre de archivo, igual que en el cliente de línea de comandos.
-* La cláusula `FORMAT` y los ajustes `format` y `output_format` prevalecen sobre la extensión del archivo. `default_format` solo se aplica a un nombre de archivo sin una extensión conocida.
-* La respuesta nunca se envía enmarcada, aunque `framing_output_format` esté configurado.
-* Si la consulta falla antes de que comience la respuesta, esta consiste en el mensaje de error en texto plano, sin `Content-Disposition`, de modo que el navegador muestra el error en lugar de guardarlo como archivo. Esto se aplica a toda respuesta que fuera a ser un adjunto, salvo que el mensaje se comprima junto con el archivo: mediante el ajuste `compression`, la compresión indicada en la ruta de la URL o `compress=1`.
-* Si la consulta falla una vez iniciada la respuesta, la transferencia se interrumpe. Descarte el archivo incompleto.
-
-```bash
-curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
-zcat numbers.csv.gz
-```
-
-```response
-0
-1
-2
-```
 
 ### Usar una table de la ruta con una consulta {#implicit-table}
 
@@ -695,13 +672,7 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. En los parámetros de URL `user` y `password`
 
 <Warning>
-  No recomendamos usar este método. La contraseña forma parte de la URL, por lo que puede:
-
-  * quedar registrada en un proxy web y almacenada en caché en el navegador;
-  * ser devuelta por [`currentRequestURL`](/es/reference/functions/regular-functions/other-functions#currentRequestURL), incluso en un handler [`CREATE HANDLER`](/es/reference/statements/create/handler) definido por otro usuario;
-  * enviarse a los servidores remotos a los que se conecta la consulta.
-
-  En su lugar, utilice la autenticación básica HTTP o los encabezados `X-ClickHouse-User` y `X-ClickHouse-Key`.
+  No recomendamos usar este método, ya que el parámetro podría quedar registrado en el proxy web y almacenado en caché en el navegador
 </Warning>
 
 Por ejemplo:
@@ -847,31 +818,6 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 En este caso, `?role=my_role&role=my_other_role` funciona de forma similar a ejecutar `SET ROLE my_role, my_other_role` antes de la sentencia.
 
 El parámetro de consulta `role` no se ve afectado por el ajuste del servidor `access_control_improvements.readonly_restricts_set_role`, que solo rechaza las sentencias `SET ROLE` y `SET DEFAULT ROLE`.
-
-## Códigos de respuesta HTTP de los errores {#http-error-response-codes}
-
-El código de respuesta de un error depende de su código de error de ClickHouse.
-Si el error se produce antes de que ClickHouse termine de enviar las cabeceras de respuesta, la cabecera de respuesta `X-ClickHouse-Exception-Code` contiene el código de error de ClickHouse.
-El código de respuesta solo se establece cuando el error se produce antes de que comience la respuesta; consulte [Advertencias sobre los códigos de respuesta HTTP](#http_response_codes_caveats).
-
-| Código de respuesta            | Errores                                                                                                                                                                                                                                                                                                                                                                                          |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `400 Bad Request`              | Un error en la consulta: un error de sintaxis, un tipo o un número de argumentos incorrecto, un uso incorrecto de una función de agregación, un valor que no se puede analizar ni convertir, una división por cero o un valor incorrecto de un parámetro de configuración. Por ejemplo, `SYNTAX_ERROR`, `ILLEGAL_TYPE_OF_ARGUMENT`, `NOT_AN_AGGREGATE`, `CANNOT_PARSE_TEXT`, `ILLEGAL_DIVISION`. |
-| `401 Unauthorized`             | El usuario debe proporcionar una contraseña: `REQUIRED_PASSWORD`.                                                                                                                                                                                                                                                                                                                                |
-| `403 Forbidden`                | El usuario es desconocido, la contraseña es incorrecta o se deniega el acceso. Por ejemplo, `AUTHENTICATION_FAILED`, `ACCESS_DENIED`.                                                                                                                                                                                                                                                            |
-| `404 Not Found`                | La consulta hace referencia a un objeto que no existe, como una tabla, una base de datos, una función o un parámetro de configuración. Por ejemplo, `UNKNOWN_TABLE`, `UNKNOWN_FUNCTION`.                                                                                                                                                                                                         |
-| `408 Request Time-out`         | La consulta ha superado su límite de tiempo de ejecución: `TIMEOUT_EXCEEDED`.                                                                                                                                                                                                                                                                                                                    |
-| `409 Conflict`                 | La tabla, la base de datos, el diccionario, la entidad de acceso (como un usuario o un rol) o el controlador HTTP que se intenta crear ya existe. Por ejemplo, `TABLE_ALREADY_EXISTS`.                                                                                                                                                                                                           |
-| `411 Length Required`          | La solicitud no indica la longitud: `HTTP_LENGTH_REQUIRED`.                                                                                                                                                                                                                                                                                                                                      |
-| `413 Request Entity Too Large` | Un `ALTER` haría que la metadata de una tabla superara `max_query_size`, o una consulta Kusto supera `max_query_size`: `QUERY_IS_TOO_LARGE`. Una consulta SQL que supera `max_query_size` se considera un `SYNTAX_ERROR` y devuelve `400`.                                                                                                                                                       |
-| `415 Unsupported Media Type`   | El servidor no acepta el tipo de contenido o la codificación del cuerpo de la solicitud: `UNSUPPORTED_MEDIA_TYPE`.                                                                                                                                                                                                                                                                               |
-| `500 Internal Server Error`    | Cualquier otro error.                                                                                                                                                                                                                                                                                                                                                                            |
-| `501 Not Implemented`          | La consulta usa una funcionalidad no compatible: `NOT_IMPLEMENTED`.                                                                                                                                                                                                                                                                                                                              |
-| `503 Service Unavailable`      | Una condición temporal en el servidor, como un tiempo de espera de red agotado. Es posible que un reintento tenga éxito. Por ejemplo, `SOCKET_TIMEOUT`, `CANNOT_SCHEDULE_TASK`.                                                                                                                                                                                                                  |
-
-A partir de la versión 27.1, más errores en la consulta devuelven `400`, por ejemplo `ILLEGAL_TYPE_OF_ARGUMENT` y `NOT_AN_AGGREGATE`.
-El código de respuesta `409` también se usa a partir de la versión 27.1.
-Anteriormente, estos errores devolvían `500`.
 
 ## Advertencias sobre los códigos de respuesta HTTP {#http_response_codes_caveats}
 
@@ -1139,10 +1085,6 @@ A continuación se describen los métodos de configuración para los distintos v
 `predefined_query_handler` permite establecer los valores de `Settings` y `query_params`. Puede configurar `query` para el tipo `predefined_query_handler`.
 
 El valor de `query` es una consulta predefinida de `predefined_query_handler` que ClickHouse ejecuta cuando una solicitud HTTP coincide con la regla, tras lo cual devuelve el resultado de la consulta. Este parámetro de configuración es obligatorio.
-
-El cuerpo de la solicitud se añade al final de la consulta únicamente como los datos de un `INSERT` (o de la función de tabla `input`). Nunca amplía ninguna otra consulta configurada.
-
-El cuerpo de una consulta `INSERT` son sus datos, tal cual. Los espacios en blanco iniciales del cuerpo, como un espacio o un salto de línea, forman parte de los datos y no se omiten.
 
 El siguiente ejemplo establece los valores de los ajustes [`max_threads`](/es/reference/settings/session-settings/max-threads#max_threads) y [`max_final_threads`](/es/reference/settings/session-settings/max#max_final_threads) y, a continuación, consulta la tabla del sistema para comprobar si se aplicaron correctamente.
 

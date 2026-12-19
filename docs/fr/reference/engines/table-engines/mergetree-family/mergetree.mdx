@@ -875,13 +875,11 @@ TTL d + INTERVAL 1 MONTH GROUP BY k1, k2 SET x = max(x), y = min(y);
 
 ### Suppression des données expirées {#mergetree-removing-expired-data}
 
-Les données dont le `TTL` a expiré sont supprimées lorsque ClickHouse fusionne des parts.
+Les données dont le `TTL` a expiré sont supprimées lorsque ClickHouse merge des parts de données.
 
-Lorsque ClickHouse détecte que des données ont expiré, il effectue une fusion non planifiée. Pour contrôler la fréquence de ces fusions, vous pouvez définir `merge_with_ttl_timeout`. Si cette valeur est trop faible, de nombreuses fusions non planifiées pourront être effectuées, ce qui risque de consommer beaucoup de ressources.
+Lorsque ClickHouse détecte que des données ont expiré, il effectue une merge non planifiée. Pour contrôler la fréquence de ces merges, vous pouvez définir `merge_with_ttl_timeout`. Si cette valeur est trop faible, de nombreuses merges non planifiées pourront être effectuées, ce qui risque de consommer beaucoup de ressources.
 
-Une part dont les lignes expirent les unes après les autres est réécrite à chaque intervalle `merge_with_ttl_timeout` tant qu’elle contient à la fois des lignes expirées et non expirées. Pour éviter cela, `ttl_only_drop_parts` supprime une part dès que toutes ses lignes ont expiré, et `ttl_group_by_only_fully_expired_parts` applique une règle `GROUP BY` à une part dès que toutes ses lignes ont expiré pour cette règle.
-
-Si vous exécutez la requête `SELECT` entre deux fusions, il se peut que vous obteniez des données expirées. Pour l’éviter, utilisez la requête [OPTIMIZE](/fr/reference/statements/optimize) avant `SELECT`.
+Si vous exécutez la requête `SELECT` entre deux merges, il se peut que vous obteniez des données expirées. Pour l’éviter, utilisez la requête [OPTIMIZE](/fr/reference/statements/optimize) avant `SELECT`.
 
 **Voir aussi**
 

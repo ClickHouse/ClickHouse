@@ -42,8 +42,6 @@ doc_type: 'reference'
 
 当通过 DDL 命令 (`CREATE DICTIONARY ...`) 创建源为 `FILE` 的字典时，源文件必须位于 `user_files` 目录中，以防止数据库用户访问 ClickHouse 节点上的任意文件。
 
-自 26.12 版本起，与 [`file`](/zh/reference/functions/table-functions/file) 表函数一样，用户还需具备 `READ ON FILE` 授权才能创建此类字典。
-
 **另请参阅**
 
 * [字典函数](/zh/reference/functions/table-functions/dictionary)

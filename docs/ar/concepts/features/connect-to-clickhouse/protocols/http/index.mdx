@@ -77,8 +77,7 @@ Ok.
 </Note>
 
 عند نجاح الطلب، تتلقى رمز الاستجابة 200 والنتيجة في جسم الاستجابة.
-وفي حال حدوث خطأ، تتلقى نصًا يصف الخطأ في جسم الاستجابة.
-ويعتمد رمز الاستجابة على نوع الخطأ؛ راجع [رموز استجابة HTTP للأخطاء](#http-error-response-codes).
+وفي حال حدوث خطأ، تتلقى رمز الاستجابة 500 ونصًا يصف الخطأ في جسم الاستجابة.
 
 الطلبات التي تستخدم GET تكون في وضع &#39;readonly&#39;. وهذا يعني أنه لا يمكنك استخدام سوى طريقة POST مع الاستعلامات التي تعدّل البيانات.
 ويمكنك إرسال الاستعلام نفسه إما في متن طلب POST أو في معلمة URL. لنستعرض بعض الأمثلة.
@@ -116,7 +115,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -319,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  لا يُعدّ `filter` آليةً للتحكم في الوصول، إذ يضيف عبارة `WHERE` حول استعلام فرعي مُغلِّف، ومن ثَمّ قد تُقرأ البيانات الأساسية وتُعالَج قبل تطبيق عامل التصفية. ولتقييد الصفوف التي يمكن للمستخدم الوصول إليها، استخدم [سياسات الصفوف](/ar/concepts/features/security/access-rights#row-policy-management).
+  لا يُعدّ `filter` آليةً للتحكم في الوصول، إذ يضيف عبارة `WHERE` حول استعلام فرعي مُغلِّف، ومن ثَمّ قد تُقرأ البيانات الأساسية وتُعالَج قبل تطبيق عامل التصفية. ولتقييد الصفوف التي يمكن للمستخدم الوصول إليها، استخدم [سياسات الصفوف](/ar/concepts/features/security/access-rights#row-policy-management) أو [`additional_table_filters`](/ar/reference/settings/session-settings/additional#additional_table_filters).
 </Warning>
 
 ### تجاوز الصيغ والضغط {#format-and-compression-overrides}
@@ -337,28 +336,6 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 يختص `compression` بتشكيل نتائج استجابات HTTP، ويُستهلك قبل تنفيذ الاستعلام. مرّره عبر معامل URL لطلب HTTP، أو امتداد للمسار، أو ملف تعريف المستخدم. أما إذا ورد ضمن عبارة `SETTINGS` داخل الاستعلام فيُرفض.
 
 تتضمن استجابات HTTP الثنائية والمضغوطة الترويسة `Content-Disposition: attachment; filename=…`. ويُشتق اسم الملف من مسار URL، أو يُستخدم `result.<format>.<compression>` إذا لم يوفّر المسار اسمًا.
-
-### تنزيل نتيجة استعلام كملف {#into-outfile}
-
-يُعيد الاستعلام الذي يتضمن [`INTO OUTFILE`](/ar/reference/statements/select/into-outfile) الملفَّ في الاستجابة، ولا يكتب الخادم أي ملف. ويمكن لصق استعلام مكتوب لعميل سطر الأوامر في UI المتصفح، ليتولى المتصفح تنزيل النتيجة.
-
-* تتضمن الاستجابة ترويسة `Content-Disposition: attachment` تحمل اسم الملف دون مسارات الأدلة.
-* تُحدَّد الصيغة والضغط بناءً على اسم الملف، كما هو الحال في عميل سطر الأوامر.
-* تكون الأولوية لبند `FORMAT` والإعدادين `format` و`output_format` على امتداد الملف. ولا يُطبَّق `default_format` إلا على اسم ملف ليس له امتداد معروف.
-* لا تكون الاستجابة مؤطَّرة أبدًا، حتى لو ضُبط `framing_output_format`.
-* إذا فشل الاستعلام قبل بدء الاستجابة، تكون الاستجابة رسالة الخطأ بنص صريح دون `Content-Disposition`، فيعرض المتصفح الخطأ بدلًا من حفظه كملف. وينطبق ذلك على كل استجابة يُفترض أن تكون مرفقًا، ما لم تكن الرسالة مضغوطة مع الملف: عبر الإعداد `compression`، أو الضغط المحدد في مسار URL، أو `compress=1`.
-* إذا فشل الاستعلام بعد بدء الاستجابة، ينقطع النقل. احذف الملف غير المكتمل.
-
-```bash
-curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
-zcat numbers.csv.gz
-```
-
-```response
-0
-1
-2
-```
 
 ### استخدام الجدول المحدد بالمسار مع استعلام {#implicit-table}
 
@@ -694,13 +671,7 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. في معلمتَي URL `user` و`password`
 
 <Warning>
-  لا نوصي باستخدام هذه الطريقة. فكلمة المرور جزء من URL، ولذلك قد:
-
-  * يُسجِّلها وكيل الويب وتُخزَّن مؤقتًا في المتصفح؛
-  * تُعيدها الدالة [`currentRequestURL`](/ar/reference/functions/regular-functions/other-functions#currentRequestURL)، بما في ذلك داخل معالج [`CREATE HANDLER`](/ar/reference/statements/create/handler) عرّفه مستخدم آخر؛
-  * تُرسَل إلى الخوادم البعيدة التي يتصل بها الاستعلام.
-
-  استخدم بدلًا من ذلك المصادقة الأساسية عبر HTTP (HTTP Basic Authentication) أو الترويستين `X-ClickHouse-User` و`X-ClickHouse-Key`.
+  لا نوصي باستخدام هذه الطريقة، إذ قد يُسجِّل وكيل الويب هذه المَعلمة، وقد تُخزَّن مؤقتًا في المتصفح
 </Warning>
 
 على سبيل المثال:
@@ -846,31 +817,6 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 في هذه الحالة، يعمل `?role=my_role&role=my_other_role` على نحوٍ مشابه لتنفيذ `SET ROLE my_role, my_other_role` قبل العبارة.
 
 لا تتأثر مَعلمة الاستعلام `role` بإعداد الخادم `access_control_improvements.readonly_restricts_set_role`، إذ لا يرفض هذا الإعداد سوى العبارتين `SET ROLE` و`SET DEFAULT ROLE`.
-
-## رموز استجابة HTTP للأخطاء {#http-error-response-codes}
-
-يتحدد رمز الاستجابة الخاص بالخطأ وفقًا لرمز خطأ ClickHouse المرتبط به.
-إذا وقع الخطأ قبل أن ينتهي ClickHouse من إرسال ترويسات الاستجابة، فإن ترويسة الاستجابة `X-ClickHouse-Exception-Code` تتضمن رمز خطأ ClickHouse.
-لا يُعيَّن رمز الاستجابة إلا إذا وقع الخطأ قبل بدء الاستجابة، راجع [محاذير رموز استجابة HTTP](#http_response_codes_caveats).
-
-| رمز الاستجابة                  | الأخطاء                                                                                                                                                                                                                                                                                                              |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `400 Bad Request`              | خطأ في الاستعلام: خطأ في الصيغة، أو نوع غير صحيح للوسيطات أو عدد غير صحيح منها، أو استخدام خاطئ لدالة تجميعية، أو قيمة يتعذر تحليلها أو تحويلها، أو قسمة على صفر، أو قيمة إعداد غير صحيحة. على سبيل المثال: `SYNTAX_ERROR`، `ILLEGAL_TYPE_OF_ARGUMENT`، `NOT_AN_AGGREGATE`، `CANNOT_PARSE_TEXT`، `ILLEGAL_DIVISION`. |
-| `401 Unauthorized`             | يتعين على المستخدم تقديم كلمة مرور: `REQUIRED_PASSWORD`.                                                                                                                                                                                                                                                             |
-| `403 Forbidden`                | المستخدم غير معروف، أو كلمة المرور غير صحيحة، أو الوصول مرفوض. على سبيل المثال: `AUTHENTICATION_FAILED`، `ACCESS_DENIED`.                                                                                                                                                                                            |
-| `404 Not Found`                | يشير الاستعلام إلى كائن غير موجود، مثل جدول أو قاعدة بيانات أو دالة أو إعداد. على سبيل المثال: `UNKNOWN_TABLE`، `UNKNOWN_FUNCTION`.                                                                                                                                                                                  |
-| `408 Request Time-out`         | تجاوز تنفيذ الاستعلام الحد الزمني المسموح به: `TIMEOUT_EXCEEDED`.                                                                                                                                                                                                                                                    |
-| `409 Conflict`                 | الجدول أو قاعدة البيانات أو القاموس أو كيان الوصول (مثل مستخدم أو دور) أو معالج HTTP المطلوب إنشاؤه موجود بالفعل. على سبيل المثال: `TABLE_ALREADY_EXISTS`.                                                                                                                                                           |
-| `411 Length Required`          | لم يُحدَّد طول الطلب: `HTTP_LENGTH_REQUIRED`.                                                                                                                                                                                                                                                                        |
-| `413 Request Entity Too Large` | سيؤدي أمر `ALTER` إلى أن تتجاوز البيانات الوصفية لجدول ما قيمة `max_query_size`، أو أن استعلام Kusto أكبر من `max_query_size`: `QUERY_IS_TOO_LARGE`. أما استعلام SQL الذي يتجاوز `max_query_size` فيُعدّ `SYNTAX_ERROR` ويُرجع `400`.                                                                                |
-| `415 Unsupported Media Type`   | لا يقبل الخادم نوع المحتوى أو ترميز جسم الطلب: `UNSUPPORTED_MEDIA_TYPE`.                                                                                                                                                                                                                                             |
-| `500 Internal Server Error`    | أي خطأ آخر.                                                                                                                                                                                                                                                                                                          |
-| `501 Not Implemented`          | يستخدم الاستعلام ميزة غير مدعومة: `NOT_IMPLEMENTED`.                                                                                                                                                                                                                                                                 |
-| `503 Service Unavailable`      | حالة مؤقتة في الخادم، مثل انتهاء مهلة الشبكة. قد تنجح إعادة المحاولة. على سبيل المثال: `SOCKET_TIMEOUT`، `CANNOT_SCHEDULE_TASK`.                                                                                                                                                                                     |
-
-بدءًا من الإصدار 27.1، أصبح عدد أكبر من أخطاء الاستعلام يُرجع `400`، مثل `ILLEGAL_TYPE_OF_ARGUMENT` و`NOT_AN_AGGREGATE`.
-كما أصبح رمز الاستجابة `409` مستخدمًا بدءًا من الإصدار 27.1.
-وقبل ذلك، كانت هذه الأخطاء تُرجع `500`.
 
 ## محاذير رموز استجابة HTTP {#http_response_codes_caveats}
 
@@ -1138,10 +1084,6 @@ $ curl -v 'http://localhost:8123/predefined_query'
 يدعم `predefined_query_handler` تعيين قيم `Settings` و`query_params`. ويمكنك تهيئة `query` ضمن النوع `predefined_query_handler`.
 
 قيمة `query` هي الاستعلام المحدد مسبقًا لـ `predefined_query_handler`، إذ ينفّذه ClickHouse عند مطابقة طلب HTTP ثم يُعيد نتيجته. وهي إعدادات إلزامية.
-
-لا يُلحَق جسم الطلب بالاستعلام إلا بوصفه بيانات لعملية `INSERT` (أو لدالة الجدول `input`)، ولا يُضاف أبدًا إلى أي استعلام آخر مُهيَّأ.
-
-متن استعلام `INSERT` هو بياناته كما هي حرفيًا. وتُعدّ المسافات البيضاء البادئة في المتن، مثل المسافة أو السطر الجديد، جزءًا من البيانات ولا تُتجاهَل.
 
 يحدد المثال التالي قيم الإعدادين [`max_threads`](/ar/reference/settings/session-settings/max-threads#max_threads) و[`max_final_threads`](/ar/reference/settings/session-settings/max#max_final_threads)، ثم يستعلم جدول النظام للتحقق من نجاح تعيين هذين الإعدادين.
 

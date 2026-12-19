@@ -94,17 +94,6 @@ doc_type: 'reference'
     <Note>
       在引入外部 ID 前完成 Onboarding 的 BYOC 基础设施会使用占位符值 `emptyid`，以保持向后兼容性。当您在已有 legacy 部署的 AWS 账户中添加基础设施时，控制台会显示此值，以确保该账户中的所有基础设施保持一致的信任配置。如果您希望切换为唯一的外部 ID，请联系 ClickHouse 支持团队。
     </Note>
-
-#### 应用 Azure 模块所需的权限 {#azure-module-permissions}
-
-    Azure Terraform 模块会将 ClickHouse BYOC 应用程序 (注册在 ClickHouse 的 Microsoft Entra tenant 中) 以服务主体 (企业应用程序) 的形式添加到您的 tenant 中。该模块会向此服务主体授予 Microsoft Graph 应用程序权限 `Application.ReadWrite.OwnedBy`，并创建一个自定义角色 `ClickHouse BYOC Provisioner`，在订阅范围内分配给该服务主体。因此，运行 `terraform apply` 的身份需要具备：
-
-    * **在 Microsoft Entra ID 中**：对于用户，需要具备 Global Administrator 角色，或者同时具备 Application Administrator (或 Cloud Application Administrator) 角色与 Privileged Role Administrator 角色。仅有 Application Administrator 或 Cloud Application Administrator 角色无法授予 Microsoft Graph 应用程序权限。对于服务主体 (例如 CI/CD 管道身份) ，需要具备 Microsoft Graph 应用程序权限 `Application.ReadWrite.All` 和 `AppRoleAssignment.ReadWrite.All`。
-    * **在 Azure 订阅中**：需要具备 Owner 或 User Access Administrator 角色。
-
-    这些权限仅在执行 onboarding 时由相应身份使用一次，ClickHouse 不会保留。您可以通过 Microsoft Entra Privileged Identity Management (PIM) 在运行 `terraform apply` 期间临时激活这些角色，也可以请 tenant 管理员代为运行。最终，ClickHouse 服务主体在您的 tenant 中仅拥有 `Application.ReadWrite.OwnedBy` 权限，并在已完成 onboarding 的订阅上拥有该自定义角色。请参阅 [Onboarding 服务主体](/zh/products/bring-your-own-cloud/reference/privilege#onboarding-service-principal)。
-
-    如果 apply 在 `azuread_service_principal.this` 上失败，并报错 `Authorization_RequestDenied: When using this permission, the backing application of the service principal being created must in the local tenant`，则说明 Terraform 正以拥有 `Application.ReadWrite.OwnedBy` 权限的服务主体身份运行，而该权限仅适用于在您自己的 tenant 中注册的应用程序。请让 tenant 管理员来应用该模块，或将上述权限授予运行该模块的身份。
   </Step>
 
   <Step title="配置 BYOC 基础设施" id="setup-byoc-infrastructure">

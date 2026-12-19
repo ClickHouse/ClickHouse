@@ -9,7 +9,7 @@ doc_type: 'reference'
 名前付きコレクションは、外部ソースとのインテグレーションを設定するためのキー・バリューのペアの集合を保存する仕組みです。名前付きコレクションは、辞書、テーブル、テーブル関数、オブジェクトストレージで使用できます。
 
 <Note>
-  DDL で作成された名前付きコレクションは、ClickHouse Cloud ではプライベートプレビュー段階です。ご利用のサービスで有効にするには、サポートにお問い合わせください。有効化はサービス単位で行われます。同じ組織内の他のサービスですでに有効になっている場合でも、新しいサービスはすべて DDL で作成された名前付きコレクションが無効の状態で開始されるため、必要なサービスごとにサポートにお問い合わせください。ClickHouse Cloud では、ユーザーがサーバー設定ファイルを変更できないため、設定ファイルで定義した名前付きコレクションは利用できません。
+  DDL で作成された名前付きコレクションは、ClickHouse Cloud ではプライベートプレビュー段階です。ご利用のサービスで有効にするには、サポートにお問い合わせください。ClickHouse Cloud では、ユーザーがサーバー設定ファイルを変更できないため、設定ファイルで定義した名前付きコレクションは利用できません。
 
   ClickHouse Cloud のバックアップは現時点では名前付きコレクションに対応していないため、名前付きコレクションを使用するテーブルや辞書の復元は失敗します。バックアップを復元する必要がある場合の対処方法については、[Cloud の互換性](/ja/products/cloud/guides/cloud-compatibility#named-collections)を参照してください。
 </Note>
@@ -18,9 +18,7 @@ doc_type: 'reference'
 
 名前付きコレクション内のキーは、対応する関数、テーブルエンジン、データベースなどのパラメータ名と一致している必要があります。以下の例では、各タイプごとにパラメータ一覧へのリンクを示しています。
 
-名前付きコレクションに保存されたパラメータをオーバーライドするには、そのコレクションに対する `SHOW NAMED COLLECTIONS SECRETS` 権限が必要です。ただし、パラメータに SQL で `OVERRIDABLE`、または XML で `overridable="true"` が明示的に指定されている場合は除きます。SQL で `NOT OVERRIDABLE`、または XML で `overridable="false"` が指定されたキーはオーバーライドできません。コレクションに保存されていないパラメータを追加する場合、この追加権限は不要です。ただし、そのパラメータが保存された認証情報の送信先を決めるものである場合は除きます。たとえば、`url` および `s3` における `url`、`remote` および外部データベースにおける `host` と `port` がこれに該当します。`host` に対する `addresses_expr` のような別名も、保存されたパラメータのオーバーライドとして扱われます。
-
-読み取るデータを指定するキー (`table`、`query`、`db` または `database`、`schema`、`where`) を保存しているコレクションを使用する辞書ソースでも、クエリに SQL を追加するにはこの権限が必要です。対象となるのは `where`、`query`、`invalidate_query`、`update_field`、または属性の `EXPRESSION` です。`clickhouse` ソースの場合は、辞書の `SETTINGS` 句に含まれる設定も対象となります (`dictionary_lazy_load` を除く) 。該当する保存済みキーがすべて明示的に `OVERRIDABLE` と指定されている場合、この権限は不要です。
+名前付きコレクションに保存されたパラメータをオーバーライドするには、そのコレクションに対する `SHOW NAMED COLLECTIONS SECRETS` 権限が必要です。これはパラメータに `OVERRIDABLE` が指定されている場合も同様です。SQL で `NOT OVERRIDABLE`、または XML で `overridable="false"` が指定されたキーはオーバーライドできません。コレクションに保存されていないパラメータを追加する場合、この追加権限は不要です。`host` に対する `addresses_expr` のような別名も、保存されたパラメータのオーバーライドとして扱われます。
 
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
@@ -43,7 +41,7 @@ url = 'https://connection.url/'
 
 上記の例では:
 
-* `key_1` は、そのコレクションを使用できるユーザーであれば誰でもオーバーライドできます。
+* `key_1` は、そのコレクションに対して `SHOW NAMED COLLECTIONS SECRETS` 権限を持つユーザーであればオーバーライドできます。
 * `key_2` は一切オーバーライドできません。
 * `url` は、そのコレクションに対して `SHOW NAMED COLLECTIONS SECRETS` 権限を持つユーザーであればオーバーライドできます。
 
@@ -154,7 +152,7 @@ WHERE name = 'named_collections_storage.type';
 
 上記の例では:
 
-* `key_1` は、そのコレクションを使用できるすべてのユーザーがオーバーライドできます。
+* `key_1` は、そのコレクションに対して `SHOW NAMED COLLECTIONS SECRETS` 権限を持つユーザーがオーバーライドできます。
 * `key_2` はオーバーライドできません。
 * `url` は、そのコレクションに対して `SHOW NAMED COLLECTIONS SECRETS` 権限を持つユーザーがオーバーライドできます。
 
@@ -484,7 +482,8 @@ host = 'remote_host',
 port = 9000,
 database = 'system',
 user = 'foo',
-password = 'secret'
+password = 'secret',
+secure = 1
 ```
 
 ```xml
@@ -496,12 +495,13 @@ password = 'secret'
             <database>system</database>
             <user>foo</user>
             <password>secret</password>
+            <secure>1</secure>
         </remote1>
     </named_collections>
 </clickhouse>
 ```
 
-`remote`/`remoteSecure` 関数および `Remote`/`RemoteSecure` エンジンでは、コレクション内に `secure` キーを指定するとエラーになります (`Unexpected key secure in named collection`) 。TLS を使用する場合は、代わりに secure バリアント (`remoteSecure` / `RemoteSecure`) を使用してください。`secure` キーを受け付けるのは、ClickHouse の 辞書 ソースのみです。
+`secure` は、接続には `remoteSecure` があるため必要ありませんが、辞書では使用できます。
 
 ### `remote`/`remoteSecure` 関数で named collections を使う例 {#example-of-using-named-collections-with-the-remoteremotesecure-functions}
 
@@ -523,40 +523,6 @@ SELECT * FROM remote(remote1, database = default, table = test);
 │ 1 │ a │
 └───┴───┘
 ```
-
-### `Remote`/`RemoteSecure` テーブルエンジンで名前付きコレクションを使用する例 {#example-of-using-named-collections-with-the-remoteremotesecure-table-engines}
-
-[`Remote` および `RemoteSecure`](/ja/reference/engines/table-engines/special/remote) テーブルエンジンは、1 つ以上のリモートClickHouseサーバー上に永続テーブルを作成します。接続およびデータベース関連のキーはコレクションに格納し、`table` はエンジン定義で指定します。コレクションに `secure` キーを含めることはできません (含めるとエンジンによって `Unexpected key secure in named collection` として拒否されます) 。TLS を使用する場合は、代わりにエンジン名に `RemoteSecure` を指定してください。
-
-```sql
-CREATE NAMED COLLECTION app_remote AS
-    host = '<remote-host>',
-    port = 9440,
-    database = 'analytics',
-    user = 'app_reader' NOT OVERRIDABLE,
-    password = '<remote-password>' NOT OVERRIDABLE;
-
-CREATE TABLE app_events
-ENGINE = RemoteSecure(app_remote, table = 'events');
-```
-
-テーブルを分片とレプリカに分散させるには、`remote` テーブル関数の[アドレスパターン](/ja/reference/functions/table-functions/remote#globs-in-addresses)を使用して、コレクションの `host` (または `addresses_expr`) にトポロジーを記述します。**分片** (異なるデータを保持し、並列に読み取られるサーバー) には `,`、`{a,b,c}`、`{N..M}` を、分片の**レプリカ**には `{a|b}` を使用します。挿入された行を分散させる `sharding_key` はエンジン定義で指定するもので、コレクションには保存されません。単一の `port` キーはカンマ区切りリストの最後のアドレスにしか付加されないため、波括弧パターンを使用する (ポートの接尾辞は展開後のすべてのアドレスにコピーされます) か、expression 内に各 `host:port` を記述してください。
-
-```sql
-CREATE NAMED COLLECTION events_cluster AS
-    host = 'shard-{01,02}-{a|b}.clickhouse.example.com',
-    port = 9440,
-    database = 'analytics',
-    user = 'app_reader' NOT OVERRIDABLE,
-    password = '<remote-password>' NOT OVERRIDABLE;
-
-CREATE TABLE app_events_sharded
-ENGINE = RemoteSecure(events_cluster, table = 'events', sharding_key = cityHash64(user_id));
-```
-
-上記の `host` は、それぞれ 2 つのレプリカ (`-a`、`-b`) を持つ 2 つの分片 (`shard-01`、`shard-02`) を表しています。`{01,02}` は分片に、`{a|b}` は各分片のレプリカに展開されます。
-
-どちらのコレクションも、[`Remote` および `RemoteSecure` データベースエンジン](/ja/reference/engines/database-engines/remote)で `ENGINE = RemoteSecure(app_remote)` として共用できます。これは、`table` と `sharding_key` がコレクションではなくテーブルエンジンの定義側に記述されているためです (データベースエンジンのコレクションパーサーは、こうしたテーブル固有のキーを受け付けません) 。
 
 ### ソースが ClickHouse の 辞書 での 名前付きコレクション の使用例 {#example-of-using-named-collections-with-a-dictionary-with-source-clickhouse}
 

@@ -22,7 +22,9 @@ e fornece mapeamentos hierárquicos de regex para atributos para buscas baseadas
   Consulte [Uso de dicionários regexp&#95;tree no ClickHouse Cloud](/pt-BR/reference/statements/create/dictionary/layouts/regexp-tree#use-regular-expression-tree-dictionary-in-clickhouse-cloud) para mais detalhes.
 </Note>
 
-## Configuração {#configuration}
+<div id="configuration">
+  ## Configuração
+</div>
 
 ```sql
 CREATE DICTIONARY regexp_dict
@@ -39,11 +41,13 @@ LIFETIME(0);
 
 Campos de configuração:
 
-| Configuração | Descrição                                                                                                                                                                                                                               |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PATH`       | O caminho absoluto para o arquivo YAML que contém a árvore de expressões regulares. Quando criado via DDL, o arquivo deve estar no diretório `user_files`. A partir da versão 26.12, a criação também exige a concessão `READ ON FILE`. |
+| Configuração | Descrição                                                                                                                                                  |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PATH`       | O caminho absoluto para o arquivo YAML que contém a árvore de expressões regulares. Quando criado via DDL, o arquivo deve estar no diretório `user_files`. |
 
-## Estrutura do arquivo YAML {#yaml-file-structure}
+<div id="yaml-file-structure">
+  ## Estrutura do arquivo YAML
+</div>
 
 O arquivo YAML contém uma lista de nós de uma árvore de expressões regulares. Cada nó pode ter atributos e nós filhos, formando uma hierarquia:
 
@@ -71,7 +75,9 @@ Cada nó tem a seguinte estrutura:
 * **attributes**: Atributos de dicionário definidos pelo usuário (por exemplo, `name`, `version`). Os valores dos atributos podem conter **referências retroativas** a grupos de captura na expressão regular, escritas como `\1` ou `$1` (números de 1 a 9). Elas são substituídas pelo grupo de captura correspondente durante a consulta.
 * **child nodes**: Uma lista de filhos, cada um com seus próprios atributos e, opcionalmente, mais filhos. O nome da lista de filhos é arbitrário (por exemplo, `versions` acima). A correspondência de strings segue uma busca em profundidade: se uma string corresponder a um nó, seus filhos também serão verificados. Os atributos do nó correspondente mais profundo têm precedência, substituindo os atributos do nó pai com o mesmo nome.
 
-## Páginas relacionadas {#related-pages}
+<div id="related-pages">
+  ## Páginas relacionadas
+</div>
 
 * [layout de dicionário regexp&#95;tree](/pt-BR/reference/statements/create/dictionary/layouts/regexp-tree) — configuração do layout, exemplos de consulta e modos de correspondência
 * [dictGet](/pt-BR/reference/functions/regular-functions/ext-dict-functions#dictGet), [dictGetAll](/pt-BR/reference/functions/regular-functions/ext-dict-functions#dictGetAll) — funções para consultar dicionários regexp tree

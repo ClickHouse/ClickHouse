@@ -12,7 +12,9 @@ import SettingsInfoBlock from "/snippets/fr/components/SettingsInfoBlock/Setting
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## max_ast_depth {#max_ast_depth}
+<div id="max_ast_depth">
+  ## max_ast_depth
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
 
@@ -24,9 +26,9 @@ La profondeur d’imbrication maximale de l’arbre syntaxique d’une requête.
   mais la requête échouera.
 </Note>
 
-La même limite s’applique une fois que les appels de fonctions SQL définies par l’utilisateur ont été remplacés par le corps de ces fonctions. C’est le cas dans les requêtes qui stockent une expression, telles que `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` et `DELETE`. Ce remplacement peut rendre une expression bien plus profonde qu’elle ne l’est dans le texte de la requête.
-
-## max_ast_elements {#max_ast_elements}
+<div id="max_ast_elements">
+  ## max_ast_elements
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="50000" />
 

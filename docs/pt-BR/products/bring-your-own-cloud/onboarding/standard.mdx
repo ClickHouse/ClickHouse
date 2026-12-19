@@ -94,17 +94,6 @@ Prepare uma nova conta da AWS, um projeto do GCP ou uma assinatura do Azure na s
     <Note>
       As infraestruturas BYOC integradas antes da introdução dos IDs externos usam o valor de placeholder `emptyid` para compatibilidade retroativa. O console mostra esse valor quando você adiciona infraestrutura a uma conta AWS com uma implantação legacy existente, para que todas as infraestruturas da conta mantenham uma configuração de confiança consistente. Se quiser mudar para um ID externo único, entre em contato com o suporte do ClickHouse.
     </Note>
-
-#### Permissões para aplicar o módulo do Azure {#azure-module-permissions}
-
-    O módulo do Terraform para Azure adiciona a aplicação ClickHouse BYOC, registrada no tenant do Microsoft Entra da ClickHouse, ao seu tenant como um principal de serviço (aplicativo empresarial). Ele concede a esse principal de serviço a permissão de aplicação do Microsoft Graph `Application.ReadWrite.OwnedBy` e cria uma função personalizada `ClickHouse BYOC Provisioner` atribuída a ele na assinatura. Portanto, a identidade que executa `terraform apply` precisa de:
-
-    * **No Microsoft Entra ID**: para um usuário, a função Global Administrator, ou Application Administrator ou Cloud Application Administrator em conjunto com Privileged Role Administrator. As funções Application Administrator e Cloud Application Administrator, sozinhas, não conseguem conceder permissões de aplicativo do Microsoft Graph. Para um principal de serviço, como a identidade de um pipeline de CI/CD, as permissões de aplicativo do Microsoft Graph `Application.ReadWrite.All` e `AppRoleAssignment.ReadWrite.All`.
-    * **Na assinatura**: a função Owner ou User Access Administrator.
-
-    Esses direitos são necessários apenas uma vez, para a identidade que executa a configuração inicial, e o ClickHouse não os mantém. Você pode ativar as funções por meio do Microsoft Entra Privileged Identity Management (PIM) durante a execução do `terraform apply` ou pedir que um administrador do tenant faça a execução. Ao final, o principal de serviço do ClickHouse fica apenas com `Application.ReadWrite.OwnedBy` no seu tenant e com a função personalizada na assinatura integrada. Consulte [Principal de serviço da configuração inicial](/pt-BR/products/bring-your-own-cloud/reference/privilege#onboarding-service-principal).
-
-    Se o `apply` falhar em `azuread_service_principal.this` com `Authorization_RequestDenied: When using this permission, the backing application of the service principal being created must in the local tenant`, isso significa que o Terraform está sendo executado como um principal de serviço com `Application.ReadWrite.OwnedBy`, que abrange apenas aplicações registradas no seu próprio tenant. Peça a um administrador do tenant que aplique o módulo ou que conceda as permissões acima à identidade que o executa.
   </Step>
 
   <Step title="Configure a infraestrutura de BYOC" id="setup-byoc-infrastructure">

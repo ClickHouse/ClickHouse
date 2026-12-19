@@ -60,8 +60,6 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 
 使用 [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences) 检测时间序列数据中的离群值。
 
-计算四分位数时会忽略 `NaN` 值，这些值的评分为 `NaN`。该序列至少需要包含四个元素。如果非 `NaN` 值少于四个，则所有评分均为 `NaN`。
-
 **语法**
 
 ```sql
@@ -155,51 +153,35 @@ SELECT seriesPeriodDetectFFT(arrayMap(x -> abs((x % 6) - 3), range(1000))) AS pr
 
 引入版本：v26.1.0
 
-将指定标签从一组标签 (`src_tags`) 复制到另一组标签 (`dest_tags`) 。
-该函数会覆盖 `dest_tags` 中该复制标签之前的任何值。
-如果 `src_tags` 中不存在该标签，则函数也会将其从 `dest_tags` 中移除。
-标签也可以以标签组的形式传入 (参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ，此时函数同样返回一个标签组。
-`dest_tags` 和 `src_tags` 必须以相同的方式传入：要么都作为标签传入，要么都作为标签组传入。
+将指定标签从一个标签组 (`src_group`) 复制到另一个标签组 (`dest_group`) 。
+该函数会覆盖 `dest_group` 中该复制标签之前的任何值。
+如果 `src_group` 中不存在该标签，则函数也会将其从 `dest_group` 中移除。
 该函数模拟了 prometheus
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers) 修饰符的复制逻辑。
 
 <Note>
-  此函数具有非确定性：对于相同的参数，它可能返回不同的结果。
+  此函数是非确定性的：对于相同的参数，它可能返回不同的结果。
 </Note>
 
 **语法**
 
 ```sql
-timeSeriesCopyTag(dest_tags, src_tags, tag_to_copy)
+timeSeriesCopyTag(dest_group, src_group, tag_to_copy)
 ```
 
 **参数**
 
-* `dest_tags` — 目标标签集合：一个从标签名称到标签值的映射，或一个由 (tag&#95;name, tag&#95;value) 对组成的 Array。也可以传入标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
-* `src_tags` — 源标签集合，传入方式与 `dest_tags` 相同。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+* `dest_group` — 目标标签组。[`UInt64`](/zh/reference/data-types/int-uint)
+* `src_group` — 源标签组。[`UInt64`](/zh/reference/data-types/int-uint)
 * `tag_to_copy` — 要复制的标签名称。[`String`](/zh/reference/data-types/string)
 
 **返回值**
 
-`dest_tags` 中的标签，以及从 `src_tags` 复制过来的标签。如果传入的是标签组，则返回一个标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+返回一个标签组，其中包含 `dest_group` 中的标签，以及从 `src_group` 复制过来的标签。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **示例**
 
 **示例**
-
-```sql title=Query
-SELECT timeSeriesCopyTag(map('__name__', 'http_requests_count', 'env', 'dev'),
-                         map('__name__', 'http_codes', 'code', '404'),
-                         '__name__') AS tags
-```
-
-```response title=Response
-┌─tags──────────────────────────────────┐
-│ {'__name__':'http_codes','env':'dev'} │
-└───────────────────────────────────────┘
-```
-
-**以标签组形式传递的标签**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -218,51 +200,35 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 引入版本：v26.1.0
 
-将指定的标签从一个标签集合 (`src_tags`) 复制到另一个标签集合 (`dest_tags`) 。
-该函数会替换 `dest_tags` 中这些已复制标签原有的值。
-如果某些要复制的标签在 `src_tags` 中不存在，该函数也会将它们从 `dest_tags` 中删除。
-标签也可以以标签组的形式传入 (参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ，此时该函数也会返回一个标签组。
-`dest_tags` 和 `src_tags` 必须以相同方式传入：要么都以标签形式传入，要么都以标签组形式传入。
+将指定的标签从一个标签组 (`src_group`) 复制到另一个标签组 (`dest_group`) 。
+该函数会替换 `dest_group` 中这些已复制标签原有的值。
+如果某些要复制的标签在 `src_group` 中不存在，该函数也会将它们从 `dest_group` 中删除。
 该函数模拟了 Prometheus
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers) 修饰符的复制逻辑。
 
 <Note>
-  此函数具有非确定性：对于相同的参数，它可能返回不同的结果。
+  此函数是非确定性的：对于相同的参数，它可能返回不同的结果。
 </Note>
 
 **语法**
 
 ```sql
-timeSeriesCopyTags(dest_tags, src_tags, tags_to_copy)
+timeSeriesCopyTags(dest_group, src_group, tags_to_copy)
 ```
 
 **参数**
 
-* `dest_tags` — 目标标签集合：从标签名称到标签值的映射，或由 (tag&#95;name, tag&#95;value) 对组成的 Array。也可以传入标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
-* `src_tags` — 源标签集合，传入方式与 `dest_tags` 相同。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+* `dest_group` — 目标标签组。[`UInt64`](/zh/reference/data-types/int-uint)
+* `src_group` — 源标签组。[`UInt64`](/zh/reference/data-types/int-uint)
 * `tags_to_copy` — 要复制的标签名称。[`Array(String)`](/zh/reference/data-types/array)
 
 **返回值**
 
-`dest_tags` 中的标签，以及从 `src_tags` 复制过来的标签。如果传入的是标签组，则返回标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+返回一个标签组，其中包含 `dest_group` 中的标签，以及从 `src_group` 复制过来的标签。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **示例**
 
 **示例**
-
-```sql title=Query
-SELECT timeSeriesCopyTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'),
-                          map('__name__', 'http_codes', 'code', '404'),
-                          ['__name__', 'code', 'env']) AS tags
-```
-
-```response title=Response
-┌─tags─────────────────────────────────────────────────┐
-│ {'__name__':'http_codes','code':'404','region':'eu'} │
-└──────────────────────────────────────────────────────┘
-```
-
-**以标签组形式传入标签**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -277,68 +243,27 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
-## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
-
-引入版本：v26.12.0
-
-以 Unix 纪元为起点，保留每个时间间隔 `(k * interval, (k + 1) * interval]` 内的最后一个样本，并删除其余样本。
-
-样本为按时间戳排序的元组，其第一个元素即时间戳。对于 `TimeSeries` 表中 `histograms` 列的元组，
-若某个样本的前一个样本被删除，则会重新检测该样本的计数器重置提示。
-
-`TimeSeries` 表的 `samples_downsampling_periods` 设置所生成的 `TTL` 规则会使用此函数。
-
-**语法**
-
-```sql
-timeSeriesDownsampleSortedArray(sorted_samples, interval)
-```
-
-**参数**
-
-* `sorted_samples` — 按时间戳排序的样本，每个样本为一个元组，其第一个元素为时间戳。[`Array(Tuple(DateTime64, ...))`](/zh/reference/data-types/array) 或 [`Array(Tuple(DateTime, ...))`](/zh/reference/data-types/array) 或 [`Array(Tuple(UInt32, ...))`](/zh/reference/data-types/array)
-* `interval` — 时间间隔的长度 (单位：秒) ，必须为正的常量。[`(U)Int8/16/32/64`](/zh/reference/data-types/int-uint)
-
-**返回值**
-
-每个时间间隔内的最后一个样本，类型与 `sorted_samples` 相同。[`Array(Tuple(T1, ...))`](/zh/reference/data-types/array)
-
-**示例**
-
-**使用示例**
-
-```sql title=Query
-SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
-```
-
-```response title=Response
-┌─result────────────────┐
-│ [(1502,67),(1512,69)] │
-└───────────────────────┘
-```
-
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
-引入版本：v26.1.0
+首次引入版本：v26.1.0
 
-从一组标签中提取指定标签的值。若未找到，则返回 NULL。
-标签也可以以标签组的形式传入 (参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) 。
+从标签组中提取指定标签的值。若未找到，则返回 NULL。
 另请参见函数 [timeSeriesGroupToTags()](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToTags)。
 
 <Note>
-  此函数具有非确定性：对于相同的参数，它可能返回不同的结果。
+  此函数是非确定性的：对于相同的参数，它可能返回不同的结果。
 </Note>
 
 **语法**
 
 ```sql
-timeSeriesExtractTag(tags, tag_to_extract)
+timeSeriesExtractTag(group)
 ```
 
 **参数**
 
-* `tags` — 一组标签：从标签名称到标签值的映射，或由 (tag&#95;name, tag&#95;value) 对组成的数组。也接受标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
-* `tag_to_extract` — 要提取的标签名称。[`String`](/zh/reference/data-types/string)
+* `group` — 一个标签组。[`UInt64`](/zh/reference/data-types/int-uint)
+* `tag_to_extract` — 要从该标签组中提取的标签名称 [`String`](/zh/reference/data-types/string)
 
 **返回值**
 
@@ -347,20 +272,6 @@ timeSeriesExtractTag(tags, tag_to_extract)
 **示例**
 
 **示例**
-
-```sql title=Query
-SELECT map('__name__', 'http_requests_count', 'env', 'dev') AS tags,
-       timeSeriesExtractTag(tags, 'env') AS env,
-       timeSeriesExtractTag(tags, 'instance') AS instance
-```
-
-```response title=Response
-┌─tags───────────────────────────────────────────┬─env─┬─instance─┐
-│ {'__name__':'http_requests_count','env':'dev'} │ dev │ ᴺᵁᴸᴸ     │
-└────────────────────────────────────────────────┴─────┴──────────┘
-```
-
-**以标签组形式传入标签**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -423,15 +334,13 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 引入版本：v26.4.0
 
-根据指定标签组中的标签生成并返回一个稳定的 `UInt64` 采样键。
+返回一个由指定组的标签派生出的稳定 `UInt64` 采样键。
 
-该值是确定性的：相同的输入标签始终生成相同的键。
-它旨在用作 `limitk` 和 `limit_ratio` 等采样运算符的排序键。
-
-函数 [timeSeriesTagsToSamplingKey](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) 直接根据标签本身返回相同的采样键。
+该值具有确定性：相同的输入标签始终会生成相同的键。
+它适合作为 `limitk` 和 `limit_ratio` 等采样运算符的排序键。
 
 <Note>
-  此函数具有非确定性：对于相同参数，它可能返回不同的结果。
+  此函数是非确定性的：对于相同的参数，它可能返回不同的结果。
 </Note>
 
 **语法**
@@ -442,11 +351,11 @@ timeSeriesGroupToSamplingKey(group)
 
 **参数**
 
-* `group` — 一个标签组，参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)。[`UInt64`](/zh/reference/data-types/int-uint)
+* `group` — 标签组。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **返回值**
 
-根据该组的标签计算得出的稳定 `UInt64` 哈希值。[`UInt64`](/zh/reference/data-types/int-uint)
+根据与该组关联的标签计算得出的稳定 `UInt64` 哈希值。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **示例**
 
@@ -602,49 +511,36 @@ SELECT 8374283493092 AS id,
 
 引入版本：v26.1.0
 
-将从标签集合中提取的指定标签值拼接起来。
-该函数会在拼接后的各个值之间插入分隔符，并返回这些标签，
+将从标签组中提取的指定标签值拼接起来。
+该函数会在拼接后的各个值之间插入分隔符，并返回一个新的标签组，
 其中标签 `dest_tag` 的值为拼接后的结果。
-标签也可以以标签组的形式传入 (参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ，此时该函数同样返回一个标签组。
 该函数模拟了 Prometheus 函数
 [label&#95;join()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_join) 的逻辑。
 
 <Note>
-  此函数具有非确定性：对于相同的参数，它可能返回不同的结果。
+  此函数是非确定性的：对于相同的参数，它可能返回不同的结果。
 </Note>
 
 **语法**
 
 ```sql
-timeSeriesJoinTags(tags, dest_tag, separator, src_tags)
+timeSeriesJoinTags(group, dest_tag, separator, src_tags)
 ```
 
 **参数**
 
-* `tags` — 一组标签：从标签名称到标签值的映射，或由 (tag&#95;name, tag&#95;value) 对组成的 array。也接受标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
-* `dest_tag` — 用于保存拼接结果的标签名称。[`String`](/zh/reference/data-types/string)
+* `group` — 一个标签组。[`UInt64`](/zh/reference/data-types/int-uint)
+* `dest_tag` — 保存拼接结果并将添加到 `group` 中的标签名称。[`String`](/zh/reference/data-types/string)
 * `separator` — 在拼接后的值之间插入的分隔符。[`String`](/zh/reference/data-types/string)
 * `src_tags` — 值将被拼接在一起的源标签名称。[`Array(String)`](/zh/reference/data-types/array)
 
 **返回值**
 
-返回一组标签，其中 `dest_tag` 标签的值为拼接结果。如果传入的是标签组，则返回标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+返回一个新的标签组，其中 `dest_tag` 标签的值为拼接结果。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **示例**
 
 **示例**
-
-```sql title=Query
-SELECT timeSeriesJoinTags(map('__name__', 'up', 'src1', 'a', 'src2', 'b'), 'foo', ',', ['src1', 'src2']) AS tags
-```
-
-```response title=Response
-┌─tags────────────────────────────────────────────────┐
-│ {'__name__':'up','foo':'a,b','src1':'a','src2':'b'} │
-└─────────────────────────────────────────────────────┘
-```
-
-**以标签组形式传入的标签**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1', 'a'), ('src2', 'b'), ('src3', 'c')]) AS group,
@@ -774,8 +670,7 @@ SELECT timeSeriesRange('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:01:0
 
 引入版本：v26.1.0
 
-从一组标签中移除除指定标签外的所有标签。
-标签也可以以标签组的形式传入 (参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ，此时该函数同样返回一个标签组。
+从标签组中移除除指定标签外的所有标签。
 另请参见函数 [timeSeriesRemoveTag()](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveTags()](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags)。
 
@@ -786,33 +681,21 @@ SELECT timeSeriesRange('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:01:0
 **语法**
 
 ```sql
-timeSeriesRemoveAllTagsExcept(tags, tags_to_keep)
+timeSeriesRemoveAllTagsExcept(group, tags_to_keep)
 ```
 
 **参数**
 
-* `tags` — 一个标签集合：从标签名称到标签值的映射，或由 (tag&#95;name, tag&#95;value) 对组成的数组。也可以传入标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
-* `tags_to_keep` — 要保留的标签名称。[`Array(String)`](/zh/reference/data-types/array)
+* `group` — 一个标签组。[`UInt64`](/zh/reference/data-types/int-uint)
+* `tags_to_keep` — 要在该标签组中保留的标签名称。[`Array(String)`](/zh/reference/data-types/array)
 
 **返回值**
 
-仅保留指定标签后的标签集合。如果传入的是标签组，则返回标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+一个仅保留指定标签的新标签组。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **示例**
 
 **示例**
-
-```sql title=Query
-SELECT timeSeriesRemoveAllTagsExcept(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env']) AS tags
-```
-
-```response title=Response
-┌─tags──────────┐
-│ {'env':'dev'} │
-└───────────────┘
-```
-
-**以标签组形式传入的标签**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -830,9 +713,8 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 引入版本：v26.1.0
 
-从一组标签中移除指定标签。
-如果不存在该标签，则原样返回这些标签。
-标签也可以以标签组的形式传入 (参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ，此时该函数同样返回一个标签组。
+从标签组中移除指定标签。
+如果该组中不存在该标签，则原样返回该组。
 另请参见函数 [timeSeriesRemoveTags()](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags)、
 [timeSeriesRemoveAllTagsExcept()](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept)。
 
@@ -843,33 +725,21 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 **语法**
 
 ```sql
-timeSeriesRemoveTag(tags, tag_to_remove)
+timeSeriesRemoveTag(group, tag_to_remove)
 ```
 
 **参数**
 
-* `tags` — 一组标签：从标签名称到标签值的映射，或由 (tag&#95;name, tag&#95;value) 对组成的 array。也可以传入标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
-* `tag_to_remove` — 要移除的标签名称。[`String`](/zh/reference/data-types/string)
+* `group` — 一个标签组。[`UInt64`](/zh/reference/data-types/int-uint)
+* `tag_to_remove` — 要从该标签组中移除的标签名称。[`String`](/zh/reference/data-types/string)
 
 **返回值**
 
-移除指定标签后的标签。如果传入的是标签组，则返回标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+一个不包含指定标签的新标签组。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **示例**
 
 **示例**
-
-```sql title=Query
-SELECT timeSeriesRemoveTag(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), 'env') AS tags
-```
-
-```response title=Response
-┌─tags─────────────────────────────────────────────┐
-│ {'__name__':'http_requests_count','region':'eu'} │
-└──────────────────────────────────────────────────┘
-```
-
-**以标签组形式传入的标签**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -891,9 +761,8 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 引入版本: v26.1.0
 
-从标签集合中移除指定标签。
-如果指定的某些标签不在标签集合中，函数会将其忽略。
-标签也可以以标签组的形式传入 (参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ，此时函数同样返回一个标签组。
+从标签组中移除指定标签。
+如果指定的某些标签不在标签组中，函数会将其忽略。
 另请参见函数 [timeSeriesRemoveTag()](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag)、
 [timeSeriesRemoveAllTagsExcept()](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept)。
 
@@ -904,33 +773,21 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 **语法**
 
 ```sql
-timeSeriesRemoveTags(tags, tags_to_remove)
+timeSeriesRemoveTags(group, tags_to_remove)
 ```
 
 **参数**
 
-* `tags` — 一组标签：从标签名称到标签值的映射，或由 (tag&#95;name, tag&#95;value) 对组成的数组。也可接受标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
-* `tags_to_remove` — 要移除的标签名称。[`Array(String)`](/zh/reference/data-types/array)
+* `group` — 一个标签组。[`UInt64`](/zh/reference/data-types/int-uint)
+* `tags_to_remove` — 要从此标签组中移除的标签名称。[`Array(String)`](/zh/reference/data-types/array)
 
 **返回值**
 
-移除指定标签后的标签。如果传入的是标签组，则返回标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+一个不包含指定标签的新标签组。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **示例**
 
 **示例**
-
-```sql title=Query
-SELECT timeSeriesRemoveTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env', 'region']) AS tags
-```
-
-```response title=Response
-┌─tags───────────────────────────────┐
-│ {'__name__':'http_requests_count'} │
-└────────────────────────────────────┘
-```
-
-**以标签组形式传入的标签**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -948,52 +805,39 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 ## timeSeriesReplaceTag {#timeSeriesReplaceTag}
 
-引入版本：v26.1.0
+引入版本: v26.1.0
 
-使用正则表达式 `regex` 匹配标签 `src_tag` 的值。
-如果匹配成功，返回的标签中 `dest_tag` 标签的值将为 `replacement` 展开后的结果，
+将正则表达式 `regex` 与标签 `src_tag` 的值进行匹配。
+如果匹配成功，返回组中标签 `dest_tag` 的值将为 `replacement` 的展开结果，
 同时保留输入中的原始标签。
-标签也可以以标签组的形式传入 (参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ，此时该函数同样返回一个标签组。
-该函数模拟了 prometheus 函数
+此函数模拟了 prometheus 函数
 [label&#95;replace()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_replace) 的逻辑。
 
 <Note>
-  此函数具有非确定性：对于相同参数，它可能返回不同的结果。
+  此函数是非确定性的：对于相同的参数，它可能返回不同的结果。
 </Note>
 
 **语法**
 
 ```sql
-timeSeriesReplaceTag(tags, dest_tag, replacement, src_tag, regex)
+timeSeriesReplaceTag(group, dest_tag, replacement, src_tag, regex)
 ```
 
 **参数**
 
-* `tags` — 一组标签：从标签名称到标签值的映射，或由二元组 (tag&#95;name, tag&#95;value) 组成的 array。也可以传入标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
-* `dest_tag` — 目标标签的名称。[`String`](/zh/reference/data-types/string)
-* `replacement` — 替换模式，可包含 $1、$2 或 $name，用于引用正则表达式 &#39;regex&#39; 中的捕获组。[`String`](/zh/reference/data-types/string)
-* `src_tag` — 标签名称，该标签的值用于匹配正则表达式 &#39;regex&#39;。[`String`](/zh/reference/data-types/string)
+* `group` — 一个标签组。[`UInt64`](/zh/reference/data-types/int-uint)
+* `dest_tag` — 用于获取结果标签组的目标标签名称。[`String`](/zh/reference/data-types/string)
+* `replacement` — 替换模式，可以包含 $1、$2 或 $name，以引用正则表达式 &#39;regex&#39; 中的捕获组。[`String`](/zh/reference/data-types/string)
+* `src_tag` — 值将用于匹配正则表达式 &#39;regex&#39; 的标签名称。[`String`](/zh/reference/data-types/string)
 * `regex` — 正则表达式。[`String`](/zh/reference/data-types/string)
 
 **返回值**
 
-返回标签集合，其中可能已添加 `dest_tag`。如果传入的是标签组，则返回标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+一个新的标签组，可能会新增 `dest_tag`。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **示例**
 
 **示例**
-
-```sql title=Query
-SELECT timeSeriesReplaceTag(map('__name__', 'up', 'service', 'a:c'), 'foo', '$1', 'service', '(.*):.*') AS tags
-```
-
-```response title=Response
-┌─tags────────────────────────────────────────┐
-│ {'__name__':'up','foo':'a','service':'a:c'} │
-└─────────────────────────────────────────────┘
-```
-
-**作为一组传入的标签**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('service', 'a:c')]) AS group,
@@ -1201,61 +1045,6 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 └──────────────────────────────────────────────────────────────┘
 ```
 
-## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
-
-引入版本：v27.1.0
-
-根据一组标签派生出一个稳定的 `UInt64` 采样键并返回。
-标签可以以 `(tag_name, tag_value)` 对组成的 array 或 Map 的形式指定，其后还可以附加单独的标签名称/值参数。
-值为空的标签会被忽略。
-
-该值是确定性的：相同的输入标签始终生成相同的键。
-它旨在用作 `limitk` 和 `limit_ratio` 等采样运算符的排序键。
-
-函数 [timeSeriesGroupToSamplingKey](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) 会针对标签组返回相同的采样键。
-
-**语法**
-
-```sql
-timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
-```
-
-**参数**
-
-* `tags` — 一组标签：由标签名称到标签值的映射，或由 (tag&#95;name, tag&#95;value) 对组成的 array。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`NULL`](/zh/reference/syntax#null)
-* `tag_name_i` — 标签名称。[`String`](/zh/reference/data-types/string) 或 [`FixedString`](/zh/reference/data-types/fixedstring)
-* `tag_value_i` — 标签值。[`String`](/zh/reference/data-types/string) 或 [`FixedString`](/zh/reference/data-types/fixedstring) 或 [`Nullable(String)`](/zh/reference/data-types/nullable)
-
-**返回值**
-
-由标签计算得出的稳定 `UInt64` 哈希值。[`UInt64`](/zh/reference/data-types/int-uint)
-
-**示例**
-
-**示例**
-
-```sql title=Query
-SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
-**以独立参数形式传递标签**
-
-```sql title=Query
-SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
-```
-
-```response title=Response
-┌─────────sampling_key─┐
-│ 15511321834549144507 │
-└──────────────────────┘
-```
-
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}
 
 引入版本：v26.2.0
@@ -1265,7 +1054,6 @@ SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__
 如果 `condition` 为 false，则函数返回 `0`。
 此函数与 [throwIf()](/zh/reference/functions/regular-functions/other-functions#throwIf) 类似，
 但使用了不同的错误代码，且错误消息的格式也不同。
-标签也可以以标签组的形式传入 (参见 [timeSeriesTagsToGroup](/zh/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) 。
 
 <Note>
   此函数是非确定性的：对于相同的参数，它可能返回不同的结果。
@@ -1274,13 +1062,13 @@ SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__
 **语法**
 
 ```sql
-timeSeriesThrowDuplicateSeriesIf(condition, tags)
+timeSeriesThrowDuplicateSeriesIf(condition, group)
 ```
 
 **参数**
 
 * `condition` — 待检查的条件，通常包含 [count()](/zh/reference/functions/aggregate-functions/count#count) 函数。[`UInt8`](/zh/reference/data-types/int-uint)
-* `tags` — 一组标签：可以是从标签名称到标签值的映射，也可以是由二元组 (tag&#95;name, tag&#95;value) 组成的 array。也可以传入标签组。[`Map(String, String)`](/zh/reference/data-types/map) 或 [`Array(Tuple(String, String))`](/zh/reference/data-types/array) 或 [`UInt64`](/zh/reference/data-types/int-uint)
+* `group` — 标签组。[`UInt64`](/zh/reference/data-types/int-uint)
 
 **返回值**
 
@@ -1288,16 +1076,16 @@ timeSeriesThrowDuplicateSeriesIf(condition, tags)
 
 **示例**
 
-**每组标签一个序列**
+**每个组一个序列**
 
 ```sql title=Query
 CREATE TABLE test(tags Array(Tuple(String, String))) engine=Memory;
 
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
 FROM test
-GROUP BY tags;
+GROUP BY timeSeriesTagsToGroup(tags);
 ```
 
 ```response title=Response
@@ -1309,9 +1097,9 @@ GROUP BY tags;
 ```sql title=Query
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
 FROM test
-GROUP BY tags;
+GROUP BY timeSeriesTagsToGroup(tags);
 ```
 
 ```response title=Response

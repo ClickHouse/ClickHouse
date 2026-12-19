@@ -675,14 +675,6 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество соединений с Distributed Cache, используемых в данный момент
 
-### DistrCacheUsedConnectionsForBackgroundOperations {#distrcacheusedconnectionsforbackgroundoperations}
-
-Количество используемых в данный момент соединений с Distributed Cache, которые удерживаются слияниями, мутациями и другими операциями, выполняемыми вне запросов
-
-### DistrCacheUsedConnectionsForQueries {#distrcacheusedconnectionsforqueries}
-
-Количество используемых в данный момент соединений с Distributed Cache, удерживаемых запросами
-
 ### DistrCacheWriteBuffers {#distrcachewritebuffers}
 
 Количество буферов записи в Distributed Cache
@@ -722,34 +714,6 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### DistributedInsertThreadsScheduled {#distributedinsertthreadsscheduled}
 
 Количество задач для INSERT в Distributed, находящихся в очереди или выполняющихся.
-
-### DistributedPlanTaskDispatchThreads {#distributedplantaskdispatchthreads}
-
-Количество потоков, отправляющих пакеты `start_tasks` распределённых запросов воркерам без сохранения состояния.
-
-### DistributedPlanTaskDispatchThreadsActive {#distributedplantaskdispatchthreadsactive}
-
-Количество потоков, отправляющих пакет `start_tasks` распределённого запроса воркеру без сохранения состояния.
-
-### DistributedPlanTaskDispatchThreadsScheduled {#distributedplantaskdispatchthreadsscheduled}
-
-Количество заданий в очереди или активных заданий, которые отправляют пакеты `start_tasks` распределённых запросов воркерам без сохранения состояния.
-
-### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
-
-Количество временных файлов распределённых запросов, ожидающих удаления фоновыми потоками
-
-### DistributedQueryTemporaryFilesRemoverThreads {#distributedquerytemporaryfilesremoverthreads}
-
-Количество потоков, удаляющих временные файлы распределённых запросов.
-
-### DistributedQueryTemporaryFilesRemoverThreadsActive {#distributedquerytemporaryfilesremoverthreadsactive}
-
-Количество потоков, удаляющих временные файлы распределённых запросов, которые в данный момент выполняют задачу.
-
-### DistributedQueryTemporaryFilesRemoverThreadsScheduled {#distributedquerytemporaryfilesremoverthreadsscheduled}
-
-Количество заданий, находящихся в очереди или выполняющихся, которые удаляют временные файлы распределённых запросов.
 
 ### DistributedSend {#distributedsend}
 
@@ -1243,18 +1207,6 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество задач в очереди или выполняющихся задач в пуле потоков для чтения на сервере Keeper. Эта метрика не имеет смысла: фактические задачи чтения в этом пуле потоков планируются другим механизмом.
 
-### KeeperSnapshotLoadThreads {#keepersnapshotloadthreads}
-
-Количество потоков в пуле потоков для загрузки снимка Keeper.
-
-### KeeperSnapshotLoadThreadsActive {#keepersnapshotloadthreadsactive}
-
-Количество потоков в пуле потоков загрузки снимка Keeper, выполняющих задачу.
-
-### KeeperSnapshotLoadThreadsScheduled {#keepersnapshotloadthreadsscheduled}
-
-Количество заданий, находящихся в очереди или выполняющихся в пуле потоков для загрузки снимка Keeper.
-
 ### KeeperTTLNodes {#keeperttlnodes}
 
 Количество узлов с заданным TTL, которые сейчас хранятся в Keeper.
@@ -1329,7 +1281,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### Слияние {#merge}
 
-Количество фоновых слияний и мутаций, отображаемых в `system.merges`: как выполняющихся, так и ожидающих свободного слота в фоновом пуле
+Количество выполняющихся фоновых слияний
 
 ### MergeJoinBlocksCacheBytes {#mergejoinblockscachebytes}
 
@@ -1386,18 +1338,6 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### MergeTreeFetchPartitionThreadsScheduled {#mergetreefetchpartitionthreadsscheduled}
 
 Количество операций загрузки частей в ALTER TABLE FETCH PARTITION, находящихся в очереди или выполняющихся
-
-### MergeTreeIndexAnalysisThreads {#mergetreeindexanalysisthreads}
-
-Количество потоков в пуле потоков, используемом для анализа индексов частей MergeTree на воркерах без сохранения состояния.
-
-### MergeTreeIndexAnalysisThreadsActive {#mergetreeindexanalysisthreadsactive}
-
-Количество потоков в пуле потоков для анализа индексов частей MergeTree на воркерах без сохранения состояния, выполняющих задачу.
-
-### MergeTreeIndexAnalysisThreadsScheduled {#mergetreeindexanalysisthreadsscheduled}
-
-Количество заданий, находящихся в очереди или выполняющихся в пуле потоков, который используется для анализа индексов частей MergeTree на воркерах без сохранения состояния.
 
 ### MergeTreeOutdatedPartsLoaderThreads {#mergetreeoutdatedpartsloaderthreads}
 
@@ -2369,15 +2309,15 @@ materialized view Number с периодическим обновлением (R
 
 ### TCPServerThreads {#tcpserverthreads}
 
-Количество потоков в пуле потоков, обслуживающем соединения прослушивающих обработчиков на основе TCP: нативного протокола, HTTP, MySQL, PostgreSQL, межсерверного взаимодействия, Keeper и других серверов на базе `TCPServer`, а также вызовы сервера gRPC.
+Количество потоков в пуле потоков, обслуживающем соединения прослушивающих обработчиков на основе TCP: нативного протокола, HTTP, MySQL, PostgreSQL, межсерверного взаимодействия, Keeper и других серверов на базе `TCPServer`.
 
 ### TCPServerThreadsActive {#tcpserverthreadsactive}
 
-Количество потоков в пуле потоков TCP-прослушивающих обработчиков, обслуживающих соединение или вызов gRPC.
+Количество потоков в пуле потоков TCP-прослушивающих обработчиков, обслуживающих соединение.
 
 ### TCPServerThreadsScheduled {#tcpserverthreadsscheduled}
 
-Количество заданий, находящихся в очереди или активных, в пуле потоков прослушивающих обработчиков TCP. Каждое задание обслуживает одно соединение или один вызов gRPC либо сразу завершается, если её прослушивающий обработчик был остановлен до её запуска.
+Количество задач, находящихся в очереди или активных, в пуле потоков прослушивающих обработчиков TCP. Каждая задача обслуживает одно соединение или сразу завершается, если её прослушивающий обработчик был остановлен до её запуска.
 
 ### TemporaryFilesForAggregation {#temporaryfilesforaggregation}
 
@@ -2491,21 +2431,13 @@ materialized view Number с периодическим обновлением (R
 
 Число созданных временных файлов
 
-### TransactionLatestSnapshot {#transactionlatestsnapshot}
-
-Последний CSN, загруженный из журнала транзакций; используется как `start_csn` в TID новой транзакции
-
 ### TransactionLogEntries {#transactionlogentries}
 
-Количество записей о коммитах в журнале транзакций (`/log`), загруженных этой репликой
+Количество записей в журнале транзакций (`/log`) на момент последнего получения списка
 
 ### TransactionsRunning {#transactionsrunning}
 
 Количество выполняющихся транзакций, начатых на этой реплике
-
-### TransactionWatermark {#transactionwatermark}
-
-Глобальная водяная метка; снимок, из которого читает данные новая транзакция
 
 ### TransactionWatermarkLag {#transactionwatermarklag}
 

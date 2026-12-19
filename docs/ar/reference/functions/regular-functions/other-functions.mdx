@@ -1012,11 +1012,10 @@ SELECT currentQueryID();
 
 أُضيف في: v26.8.0
 
-تعيد URL لطلب HTTP (المسار وسلسلة الاستعلام) الذي استدعى الاستعلام، كما أرسله العميل.
+تعيد URL لطلب HTTP (المسار وسلسلة الاستعلام) الذي استدعى الاستعلام.
 تعيد سلسلة فارغة إذا لم يُستدعَ الاستعلام عبر HTTP.
-تُعاد أيضًا بيانات الاعتماد المُمرَّرة في URL، مثل المَعلمة `password`.
 
-تكون مفيدة، بالاقتران مع معالجات HTTP المعرّفة بلغة SQL (`CREATE HANDLER`)، لاستخراج المعلمات
+تكون مفيدة، بالاقتران مع معالجات HTTP المعرّفة باستخدام SQL (`CREATE HANDLER`)، لاستخراج المعلمات
 المضمّنة في مسار الطلب.
 
 <Note>
@@ -2664,7 +2663,7 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 تُعرَّف وحدات الماكرو في قسم [`<macros>`](/ar/reference/settings/server-settings/settings/other#macros) من ملف التهيئة، ويمكن استخدامها لتمييز الخوادم بأسماء مناسبة حتى لو كانت أسماء المضيفين الخاصة بها معقدة.
 إذا نُفِّذت الدالة في سياق جدول موزّع، فإنها تُنشئ عمودًا عاديًا بقيم مرتبطة بكل مقطع.
 
-يمكن لأي مستخدم قراءة وحدات الماكرو المدرجة في إعداد الخادم [`public_macros`](/ar/reference/settings/server-settings/settings/other#public_macros) (وهي افتراضيًا `replica` و`shard` و`cluster`). أما وحدات الماكرو الأخرى فتتطلب امتياز `SELECT` على `system.macros`، إذ لا يعرضها هذا الجدول إلا للمستخدمين الحاصلين على هذا الامتياز.
+يتطلب صلاحية `SELECT` على `system.macros`، تمامًا كما هو الحال عند قراءة ذلك الجدول.
 ويتطلب أيضًا ألّا تكون هناك سياسة صفوف على `system.macros`، أو أن يكون شرط السياسة الموجودة هو الثابت `1` (`true`)، وإلا فسيُعاد الخطأ `ACCESS_DENIED`.
 
 <Note>
@@ -2739,7 +2738,7 @@ SELECT getMaxTableNameLengthForDatabase('default');
 
 تُرجع القيمة الحالية لأحد إعدادات MergeTree.
 
-يمكن لأي مستخدم استدعاؤها، تمامًا كما يمكن لأي مستخدم قراءة `system.merge_tree_settings`.
+تتطلب صلاحية `SELECT` على `system.merge_tree_settings`، تمامًا كما هو الحال عند قراءة ذلك الجدول.
 وتتطلب ألّا تكون هناك أي سياسة صفوف على `system.merge_tree_settings`، أو أن يكون شرط السياسة الموجودة هو الثابت `1` (`true`)، وإلا فسيُعاد error من النوع `ACCESS_DENIED`.
 
 <Note>
@@ -2856,7 +2855,7 @@ SELECT getServerPort('tcp_port');
 
 يعيد القيمة المعينة حاليًا عند تزويده باسم إعداد الخادم.
 
-يمكن لأي مستخدم استدعاؤها، تمامًا كما يمكن لأي مستخدم قراءة `system.server_settings`.
+يتطلب صلاحية `SELECT` على `system.server_settings`، تمامًا كما هو الحال عند قراءة ذلك الجدول.
 يتطلب ألا تكون هناك سياسة صفوف على `system.server_settings`، أو أن يكون شرط السياسة الموجودة هو الثابت `1` (`true`)، وإلا فسيُعاد error من النوع `ACCESS_DENIED`.
 
 <Note>
@@ -4629,40 +4628,38 @@ obfuscateQuery(query[, tag])
 
 **القيمة المعادة**
 
-الاستعلام المُموَّه بعد استبدال المعرّفات والقيم الحرفية مع الحفاظ على البنية الأصلية للاستعلام. [`String`](/ar/reference/data-types/string)
+الاستعلام المُموَّه بعد استبدال المعرّفات والقيم الحرفية مع الحفاظ على البنية الأصلية للاستعلام. [`String`](/ar/reference/data-types/string)
 
 **أمثلة**
 
 **الاستخدام الأساسي**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
+SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
 ```
 
 ```response title=Response
-SELECT verification, demur FROM riding WHERE demur > 27
+SELECT fruit, number FROM table WHERE number > 12
 ```
 
 **باستخدام وسم لمنع إزالة التعبيرات الفرعية المشتركة**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
+SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
 ```
 
 ```response title=Response
-SELECT woodland FROM privilege	SELECT phrase FROM offense
+SELECT a FROM b, SELECT c FROM d
 ```
 
 **تعطي الصفوف المختلفة نتائج مختلفة**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
+SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
 ```
 
 ```response title=Response
-SELECT carrier FROM repair
-SELECT indigence FROM fav
-SELECT act FROM online
+SELECT 1	SELECT 1
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
@@ -4673,20 +4670,20 @@ SELECT act FROM online
 
 بخلاف `obfuscateQuery()`, تُنتج هذه الدالة نتائج حتمية عند تزويدها بالقيمة نفسها من seed.
 ويكون ذلك مفيدًا عندما تحتاج إلى تمويه متسق عبر عمليات تشغيل متعددة، أو عندما تريد
-إعادة إنتاج الاستعلام المُموَّه نفسه لأغراض الاختبار أو تصحيح الأخطاء.
+إعادة إنتاج الاستعلام المُموَّه نفسه لأغراض الاختبار أو تصحيح الأخطاء.
 
 الميزات:
 
-* التعمية الحتمية استنادًا إلى قيمة seed المقدمة
-* تؤدي قيمة seed نفسها دائمًا إلى النتيجة المُموَّهة نفسها
+* تمويه حتمي استنادًا إلى قيمة seed المقدمة
+* تؤدي قيمة seed نفسها دائمًا إلى النتيجة المُموَّهة نفسها
 * تؤدي قيم seed المختلفة إلى نتائج مختلفة
-* يحافظ على بنية الاستعلام مثل obfuscateQuery()
+* يحافظ على بنية الاستعلام مثل `obfuscateQuery()`
 
 حالات الاستخدام:
 
 * حالات اختبار قابلة لإعادة الإنتاج
 * إخفاء هوية متسق عبر عمليات تشغيل متعددة
-* تصحيح الأخطاء باستخدام استعلامات مُموَّهة متسقة
+* تصحيح الأخطاء باستخدام استعلامات مُموَّهة متسقة
 
 **الصيغة**
 
@@ -4694,41 +4691,41 @@ SELECT act FROM online
 obfuscateQueryWithSeed(query, seed)
 ```
 
-**الوسيطات**
+**الوسائط**
 
 * `query` — استعلام SQL المراد تمويهه. [`String`](/ar/reference/data-types/string)
 * `seed` — قيمة البذرة للتمويه. تؤدي البذرة نفسها إلى نتائج حتمية. [`Integer`](/ar/reference/data-types/int-uint) أو [`String`](/ar/reference/data-types/string)
 
 **القيمة المُعادة**
 
-الاستعلام المُموَّه، ويُولَّد بصورة حتمية استنادًا إلى البذرة المُقدَّمة. [`String`](/ar/reference/data-types/string)
+الاستعلام المُموَّه، ويُولَّد بصورة حتمية استنادًا إلى البذرة المُقدَّمة. [`String`](/ar/reference/data-types/string)
 
 **أمثلة**
 
-**التعمية الحتمية باستخدام بذرة من نوع عدد صحيح**
+**تمويه حتمي باستخدام بذرة من نوع عدد صحيح**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
+SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
 ```
 
 ```response title=Response
-SELECT basin, diction FROM squeegee WHERE diction > 25
+SELECT name FROM users
 ```
 
-**التعمية الحتمية باستخدام seed نصي**
+**إخفاء الهوية الحتمي باستخدام seed نصي**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
 ```
 
 ```response title=Response
-SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
+SELECT id, value FROM data
 ```
 
 **تؤدي قيمة seed نفسها إلى النتيجة نفسها**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
+SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
 ```
 
 ```response title=Response
@@ -5174,7 +5171,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToString {#planToString}
+## planToASCII {#planToASCII}
 
 أُضيف في: v26.12.0
 
@@ -5187,7 +5184,7 @@ SELECT pg_table_is_visible(0)
 **الصيغة**
 
 ```sql
-planToString(query_plan)
+planToASCII(query_plan)
 ```
 
 **الوسيطات**
@@ -5206,7 +5203,7 @@ planToString(query_plan)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToString(query_plan)
+SELECT planToASCII(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC
@@ -6848,64 +6845,6 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
-
-## windowEnd {#windowEnd}
-
-أُضيف في: v26.12.0
-
-تُعيد نهاية نافذة الصف الحالي في الدفق. ولا تنتمي هذه النهاية إلى النافذة.
-
-تكون للدفق نوافذ عند قراءته باستخدام `STREAM ... WATERMARK ... TUMBLE` أو `STREAM ... WATERMARK ... HOP`.
-ولا تكون النافذة إلا للصفوف التي يُعيدها تجميع النافذة، أما الصفوف الأخرى فتُطلق الدالة استثناءً عند استدعائها لها.
-
-<Note>
-  هذه الدالة غير حتمية: إذ قد تُعيد نتائج مختلفة للوسيطات نفسها.
-</Note>
-
-**الصيغة**
-
-```sql
-windowEnd()
-```
-
-**الوسيطات**
-
-* لا يوجد.
-
-**القيمة المُعادة**
-
-تُعيد نهاية نافذة الصف الحالي، بنوع العمود `WATERMARK FOR`. [`Date`](/ar/reference/data-types/date) أو [`Date32`](/ar/reference/data-types/date32) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`DateTime64`](/ar/reference/data-types/datetime64)
-
-**أمثلة**
-
-## windowStart {#windowStart}
-
-أُضيف في: v26.12.0
-
-تُعيد بداية النافذة التي ينتمي إليها الصف الحالي من الدفق. وتُعدّ هذه البداية جزءًا من النافذة.
-
-تكون للدفق نوافذ عند قراءته باستخدام `STREAM ... WATERMARK ... TUMBLE` أو `STREAM ... WATERMARK ... HOP`.
-ولا تكون للصف نافذة إلا إذا كان من الصفوف التي يُعيدها تجميع النافذة. أما في الصفوف الأخرى، فتُطلق الدالة استثناءً.
-
-<Note>
-  هذه الدالة غير حتمية: إذ قد تُعيد نتائج مختلفة عند استدعائها بالوسيطات نفسها.
-</Note>
-
-**الصيغة**
-
-```sql
-windowStart()
-```
-
-**الوسيطات**
-
-* لا يوجد.
-
-**القيمة المُعادة**
-
-تُعيد بداية النافذة الخاصة بالصف الحالي، بنوع العمود المحدد في `WATERMARK FOR`. [`Date`](/ar/reference/data-types/date) أو [`Date32`](/ar/reference/data-types/date32) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`DateTime64`](/ar/reference/data-types/datetime64)
-
-**أمثلة**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

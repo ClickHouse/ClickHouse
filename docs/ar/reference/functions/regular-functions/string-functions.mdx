@@ -801,7 +801,7 @@ SELECT concatWithSeparator('a', '1', '2', '3', '4')
 
 يمكن استخدامه لتحسين `GROUP BY`.
 
-**الصيغة**
+**البنية**
 
 ```sql
 concatWithSeparatorAssumeInjective(sep[, exp1, exp2, ... ])
@@ -810,7 +810,7 @@ concatWithSeparatorAssumeInjective(sep[, exp1, exp2, ... ])
 **الوسيطات**
 
 * `sep` — الفاصل المراد استخدامه. [`const String`](/ar/reference/data-types/string) أو [`const FixedString`](/ar/reference/data-types/fixedstring)
-* `exp1, exp2, ...` — التعبير المراد ربطه. تُحوَّل الوسيطات التي لا تكون من النوع `String` أو `FixedString` إلى سلاسل نصية باستخدام التسلسل الافتراضي الخاص بها. ونظرًا لأن هذا يخفّض الأداء، فلا يُنصح باستخدام وسيطات ليست من النوع `String`/`FixedString`. [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring)
+* `exp1, exp2, ...` — التعبير المراد ربطه. تُحوَّل الوسيطات التي لا تكون من النوع `String` أو `FixedString` إلى سلاسل نصية باستخدام التسلسل الافتراضي الخاص بها. ونظرًا لأن هذا يخفّض الأداء، فلا يُنصح باستخدام وسيطات ليست من النوع `String`/`FixedString`. [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring)
 
 **القيمة المُعادة**
 
@@ -840,8 +840,7 @@ SELECT
     concatWithSeparatorAssumeInjective('-', first_name, last_name) as full_name,
     sum(score) as total_score
 FROM user_data
-GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name)
-ORDER BY full_name;
+GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
 ```
 
 ```response title=Response
@@ -960,13 +959,13 @@ SELECT conv('1010', 2, 8)
 
 يُرجع السلسلة `s` بعد تحويل ترميزها من `from` إلى `to`.
 
-**الصيغة**
+**الصياغة**
 
 ```sql
 convertCharset(s, from, to)
 ```
 
-**الوسيطات**
+**المعاملات**
 
 * `s` — سلسلة الإدخال. [`String`](/ar/reference/data-types/string)
 * `from` — ترميز الأحرف المصدري. [`String`](/ar/reference/data-types/string)
@@ -986,7 +985,7 @@ SELECT convertCharset('Café', 'UTF-8', 'ISO-8859-1');
 
 ```response title=Response
 ┌─convertCharset('Café', 'UTF-8', 'ISO-8859-1')─┐
-│ Caf�                                          │
+│ Caf�                                           │
 └───────────────────────────────────────────────┘
 ```
 
@@ -1640,7 +1639,7 @@ SELECT extractTextFromHTML('
 firstLine(s)
 ```
 
-**الوسيطات**
+**المعاملات**
 
 * `s` — سلسلة الإدخال. [`String`](/ar/reference/data-types/string)
 
@@ -1650,16 +1649,16 @@ firstLine(s)
 
 **أمثلة**
 
-**مثال على الاستخدام**
+**مثال للاستخدام**
 
 ```sql title=Query
-SELECT firstLine('foo\nbar\nbaz')
+SELECT firstLine('foo\\nbar\\nbaz')
 ```
 
 ```response title=Response
-┌─firstLine('foo\nbar\nbaz')─┐
-│ foo                        │
-└────────────────────────────┘
+┌─firstLine('foo\\nbar\\nbaz')─┐
+│ foo\nbar\nbaz                │
+└──────────────────────────────┘
 ```
 
 ## idnaDecode {#idnaDecode}
@@ -1866,7 +1865,7 @@ SELECT isValidASCII('hello') AS is_ascii, isValidASCII('你好') AS is_not_ascii
 
 ## isValidUTF8 {#isValidUTF8}
 
-أُضيف في: v20.1.0
+استُحدث في: v20.1.0
 
 يتحقق مما إذا كانت مجموعة البايتات تمثل نصًا صحيحًا بترميز UTF-8.
 
@@ -1876,7 +1875,7 @@ SELECT isValidASCII('hello') AS is_ascii, isValidASCII('你好') AS is_not_ascii
 isValidUTF8(s)
 ```
 
-**الوسيطات**
+**المعاملات**
 
 * `s` — السلسلة المطلوب التحقّق من صلاحية ترميزها بتنسيق UTF-8. [`String`](/ar/reference/data-types/string)
 
@@ -1889,12 +1888,12 @@ isValidUTF8(s)
 **مثال على الاستخدام**
 
 ```sql title=Query
-SELECT isValidUTF8('\xc3\xb1') AS valid, isValidUTF8('\xc3\x28') AS invalid
+SELECT isValidUTF8('\\xc3\\xb1') AS valid, isValidUTF8('\\xc3\\x28') AS invalid
 ```
 
 ```response title=Response
 ┌─valid─┬─invalid─┐
-│     1 │       0 │
+│     1 │       1 │
 └───────┴─────────┘
 ```
 
@@ -3714,7 +3713,7 @@ toValidUTF8(s)
 
 **الوسائط**
 
-* `s` — أي مجموعة من البايتات مُمثَّلة ككائن من نوع البيانات String. [`String`](/ar/reference/data-types/string)
+* `s` — أي مجموعة من البايتات مُمثَّلة ككائن من نوع البيانات String. [`String`](/ar/reference/data-types/string)
 
 **القيمة المُعادة**
 
@@ -3725,11 +3724,11 @@ toValidUTF8(s)
 **مثال على الاستخدام**
 
 ```sql title=Query
-SELECT toValidUTF8('\x61\xF0\x80\x80\x80b')
+SELECT toValidUTF8('\\x61\\xF0\\x80\\x80\\x80b')
 ```
 
 ```response title=Response
-a�b
+\\x61\\xF0\\x80\\x80\\x80b
 ```
 
 ## trimBoth {#trimBoth}

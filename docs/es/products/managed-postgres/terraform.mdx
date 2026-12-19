@@ -160,14 +160,10 @@ terraform import clickhouse_postgres_service.example xxxxxxxx-xxxx-xxxx-xxxx-xxx
 
 La contraseña no se recupera al importar (la API no la devuelve). Después de importar, el primer `apply` cambia la contraseña del servicio a la `password` o `password_wo` declarada en su configuración.
 
-## Puntos de conexión privados {#private-endpoints}
-
-AWS PrivateLink para un servicio se gestiona mediante dos recursos independientes, disponibles a partir de la versión **v3.45.0** del provider: `clickhouse_postgres_private_endpoint` crea el servicio de punto de conexión y `clickhouse_postgres_private_endpoint_attachment` gestiona los puntos de conexión de VPC autorizados para conectarse. Consulte [AWS PrivateLink para ClickHouse Managed Postgres](/es/products/managed-postgres/aws-privatelink#option-3-terraform-service) para ver ejemplos.
-
 ## Operaciones no admitidas {#unsupported-operations}
 
 Los siguientes elementos se omiten intencionadamente del esquema del recurso:
 
 * Comandos operativos (restart, promote, switchover).
-* Listas de direcciones IP permitidas, configuración de copias de seguridad, ventanas de mantenimiento, claves de cifrado gestionadas por el cliente y BYOC.
+* Listas de direcciones IP permitidas, endpoints privados, configuración de copias de seguridad, ventanas de mantenimiento, claves de cifrado gestionadas por el cliente y BYOC.
 * Tiempos de espera configurables del ciclo de vida: no hay ningún bloque `timeouts {}`.

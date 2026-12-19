@@ -72,12 +72,8 @@ El onboarding mediante el [módulo de Terraform para Azure](https://registry.ter
 * **Redes**: Administre la VNet, las subredes, las IP públicas, los gateways NAT, los grupos de seguridad de red y las zonas DNS que alojan su infraestructura BYOC.
 * **Clúster**: Administre los clústeres de AKS y los grupos de nodos.
 * **Almacenamiento**: Administre las cuentas de almacenamiento y los contenedores de blobs utilizados para los datos de ClickHouse, las copias de seguridad y los datos de monitorización.
-* **Identity**: Administre las identidades administradas asignadas por el usuario y sus credenciales de identidad federada dentro de la suscripción.
+* **Identity**: Administre las identities administradas asignadas por el usuario y sus credenciales de identity federada dentro de la suscripción.
 * **Autorización**: Administre las definiciones de roles personalizados y las asignaciones de roles. Todos los permisos están limitados a la suscripción de destino; el rol no puede acceder a recursos de otras suscripciones ni tenants.
-
-Además, a la entidad de servicio se le concede un permiso de aplicación de Microsoft Graph en su tenant: `Application.ReadWrite.OwnedBy`. ClickHouse lo utiliza para crear la Workload Identity del clúster de AKS de BYOC. Este permiso permite a la entidad de servicio crear aplicaciones y administrar aquellas de las que es propietaria, pero no modificar ninguna otra aplicación, usuario o grupo de su tenant. También puede enumerar las aplicaciones y entidades de servicio de su tenant.
-
-Para crear esta entidad de servicio y concederle estos permisos se necesitan derechos de administrador en su tenant y en la suscripción, pero solo para la identidad que ejecuta el onboarding y una única vez. Consulte [Permisos para aplicar el módulo de Azure](/es/products/bring-your-own-cloud/onboarding/standard#azure-module-permissions).
 
 ### Identidades administradas adicionales creadas por el controlador {#additional-managed-identities-created-by-the-controller}
 

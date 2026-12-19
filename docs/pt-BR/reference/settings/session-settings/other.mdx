@@ -658,12 +658,12 @@ Também se aplica a mesclagens e mutações.
 
 Adiciona uma cláusula `WHERE` à consulta, encapsulando-a em uma subconsulta. Vários filtros são combinados com AND. A interface HTTP permite vários parâmetros de URL `filter`, que são combinados com AND, na ordem em que aparecem, e com o valor dessa configuração.
 
-Essa é uma configuração de construção de consultas aplicada pelo motor à consulta convertida em uma tabela derivada. Portanto, ela é composta com a consulta existente e funciona em todos os protocolos: pode ser fornecida por meio de um parâmetro de URL HTTP, de uma cláusula `SETTINGS` na consulta ou de um perfil de usuário.
+Essa é uma configuração de construção de consultas aplicada pelo engine à consulta convertida em uma tabela derivada. Portanto, ela é composta com a consulta existente e funciona em todos os protocolos: pode ser fornecida por meio de um parâmetro de URL HTTP, de uma cláusula `SETTINGS` na consulta ou de um perfil de usuário.
 
 Ela modifica consultas `SELECT` / `UNION` que produzem resultados. Em uma consulta de gravação (`INSERT … SELECT`, `CREATE … AS SELECT`), só tem efeito quando o `SELECT` de origem a inclui em sua própria cláusula `SETTINGS`; um valor herdado de um perfil ou sessão, ou definido na própria instrução `INSERT` / `CREATE`, não é propagado para o `SELECT` de origem — a mesma regra de não propagação aplicável a qualquer outra configuração.
 
 <Danger>
-  `filter` **não** é um mecanismo de controle de acesso e não deve ser usado como substituto de [políticas de segurança em nível de linha](/pt-BR/concepts/features/security/access-rights#row-policy-management). Ele apenas adiciona uma cláusula `WHERE` à subconsulta que encapsula a consulta; portanto, os dados subjacentes ainda são lidos e processados antes da aplicação do filtro: uma consulta pode observar as linhas excluídas pelo filtro durante o processamento (por exemplo, com `throwIf` para vazar informações pelo caminho de erro). Use segurança em nível de linha quando o objetivo for restringir quais linhas um usuário pode acessar.
+  `filter` **não** é um mecanismo de controle de acesso e não deve ser usado como substituto de [políticas de segurança em nível de linha](/pt-BR/concepts/features/security/access-rights#row-policy-management) ou da configuração `additional_table_filters`. Ele apenas adiciona uma cláusula `WHERE` à subconsulta que encapsula a consulta; portanto, os dados subjacentes ainda são lidos e processados antes da aplicação do filtro — uma consulta pode observar as linhas excluídas pelo filtro durante o processamento (por exemplo, com `throwIf` para vazar informações pelo caminho de erro). Use segurança em nível de linha ou `additional_table_filters` quando o objetivo for restringir quais linhas um usuário pode acessar.
 </Danger>
 
 ## final {#final}
@@ -814,8 +814,6 @@ Tudo o que uma consulta habilita somente por meio de sua própria cláusula `SET
 A mesma ressalva quanto à descoberta tardia se aplica a `send_logs_source_regexp`: a fila de logs filtra as entradas por origem no momento em que cada uma é capturada; portanto, uma expressão regular definida apenas na própria cláusula `SETTINGS` da consulta passa a valer a partir da execução da consulta. Os pacotes `log` das fases de análise sintática, planejamento e análise são filtrados pelo valor da configuração na sessão ou na URL (não são filtrados quando ela não está definida nesses locais); portanto, podem incluir origens que não correspondem à expressão regular no nível da consulta. Por outro lado, entradas descartadas por uma expressão regular mais restritiva na sessão ou na URL não são recuperadas por uma expressão mais ampla no nível da consulta. Defina `send_logs_source_regexp` na sessão ou na URL para filtrar todo o ciclo de vida da consulta.
 
 Atualmente, a configuração se aplica ao protocolo HTTP e é ignorada por outras interfaces.
-
-Uma consulta com `INTO OUTFILE` nunca é enquadrada: sua resposta é o próprio arquivo.
 
 Valores possíveis:
 
@@ -1154,7 +1152,7 @@ Quando o mecanismo de priorização de consultas é usado (consulte a configura�
 
 ## make_distributed_plan {#make_distributed_plan}
 
-<BetaBadge />
+<PrivatePreviewBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -1556,7 +1554,7 @@ Valores possíveis:
 
 ## reserve_memory {#reserve_memory}
 
-<BetaBadge />
+<ExperimentalBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
@@ -1926,45 +1924,18 @@ Definições existentes e consultas `ATTACH` mantêm a semântica de divisão or
 
 <SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Adicionado o valor `transparent`, que lê as visões como antes da 26.10. A configuração em si está disponível desde as versões 26.10.26 e 26.11.14."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "opaque"},{"label": "Visões com `SQL SECURITY DEFINER` ou `NONE` que ocultam linhas são seladas desde a 26.10. Com `compatibility` anterior à 26.10, elas são lidas como antes, para que as implantações existentes mantenham o seu desempenho."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Nova configuração"}]}]} />
 
-Controla como o ClickHouse lê uma visão `SQL SECURITY DEFINER` ou `SQL SECURITY NONE` que oculta linhas do usuário que a consulta.
-
-Disponível a partir das versões 26.10.26, 26.11.14 e 26.12.
+Define o que uma visão `SQL SECURITY DEFINER` ou `NONE` que oculta linhas do usuário que a lê aproveita da consulta desse usuário.
 
 Valores possíveis:
 
-* `opaque`: o ClickHouse lê a visão inteira e, em seguida, aplica as condições da sua consulta ao resultado.
-* `key_lookup`: o ClickHouse aplica antecipadamente na visão as condições da forma `column = constant` ou `column IN (constants)`, se `column` fizer parte da chave primária ou da chave de particionamento da tabela `MergeTree` subjacente.
-* `transparent`: a visão é lida como antes da 26.10: as condições da sua consulta, `ORDER BY ... LIMIT` e outras otimizações alcançam o interior da visão, e `EXPLAIN` mostra o plano dela. Este é o valor usado quando `compatibility` está definido para uma versão anterior à 26.10, de modo que um servidor que fixa `compatibility` mantém o desempenho que tinha antes da atualização.
+* `opaque` — Nada. A visão é lida por completo, e as condições da consulta são aplicadas ao seu resultado.
+* `key_lookup` — As condições da forma `column = constant` e `column IN (constants)`, se `column` for uma coluna da chave primária ou da chave de particionamento da tabela `MergeTree` lida pela visão. Essas condições são aplicadas dentro da visão.
 
-<Warning>
-  Com `transparent`, uma expressão nas condições da sua consulta pode ser avaliada nas linhas que a visão oculta e revelá-las, por exemplo, por meio de uma mensagem de exceção. Não use esta opção para visões que ocultam linhas de usuários que podem escrever suas próprias consultas.
-</Warning>
+`key_lookup` sacrifica o isolamento em favor do desempenho. Pela quantidade de dados que uma consulta lê, o usuário pode descobrir se as linhas ocultas pela visão contêm um determinado valor de uma coluna-chave. Não use esse valor se os valores das colunas de chave forem confidenciais.
 
-Com `opaque`, `max_rows_to_read` e `max_bytes_to_read` contabilizam tudo o que a visão lê. As expressões da visão também são calculadas para linhas que a sua consulta descartaria, de modo que um `CAST` de `NULL` para um tipo não `Nullable` pode falhar.
-
-`key_lookup` só funciona com visões que leem uma única tabela `MergeTree` e que apenas filtram linhas ou calculam colunas, por exemplo, com `WHERE`, `FINAL` ou `CAST`. Não funciona com `GROUP BY`, `DISTINCT`, `ORDER BY`, `LIMIT`, `LIMIT BY`, `ARRAY JOIN`, `JOIN`, `UNION` ou funções de janela. Somente condições combinadas com `AND` são aplicadas antecipadamente. Use `k IN (1, 2)` em vez de `k = 1 OR k = 2`. Condições de intervalo, como `key > constant`, não são aplicadas antecipadamente.
-
-<Warning>
-  `key_lookup` sacrifica o isolamento em favor do desempenho. Um usuário pode comparar a quantidade de dados lida por suas consultas para descobrir se as linhas ocultas contêm um determinado valor da chave. Não use esta opção se os valores das suas chaves forem confidenciais.
-</Warning>
-
-Defina esta configuração nas configurações do definidor. Para uma visão `SQL SECURITY NONE`, defina-a no perfil padrão ou, caso a configuração do servidor `system_profile` esteja definida, no perfil indicado por ela. O valor do leitor é ignorado, assim como o `compatibility` do leitor: somente o `compatibility` das configurações do definidor (ou do perfil, no caso de uma visão `SQL SECURITY NONE`) seleciona `transparent`. Um valor definido explicitamente nesse local prevalece sobre `compatibility`: com `compatibility = '26.8'` e `sql_security_view_isolation = 'opaque'`, as visões permanecem seladas.
-
-### Quais visões ocultam linhas {#which-views-hide-rows}
-
-A partir da versão 26.10, o ClickHouse considera que toda visão `DEFINER` ou `NONE` normal oculta linhas, a menos que ela:
-
-* selecione apenas colunas armazenadas de uma única tabela `MergeTree` pelo nome simples (`k`, não `t.k`), ou com um `*` ou `t.*` isolado, se a tabela não tiver colunas `ALIAS`,
-* não tenha nenhuma outra cláusula, como `WHERE`, `FINAL`, `SAMPLE`, `GROUP BY` ou `LIMIT`, nem colunas calculadas, e
-* não tenha nenhuma política de linha do definidor na tabela nem do leitor na visão.
-
-A partir da versão 26.10.5, uma visão `DEFINER` também deixa de ser considerada como uma visão que oculta linhas quando o definidor a consulta diretamente, exatamente com suas funções padrão, em uma consulta inicial (e não em uma enviada por outro servidor), sem política de linha na visão e sem limite de `GRANTS` no método de autenticação.
-
-Visões `SQL SECURITY INVOKER` nunca são tratadas dessa forma, mas o leitor precisa de `SELECT` nas tabelas subjacentes.
-
-Com `transparent`, nenhuma visão é considerada como uma visão que oculta linhas.
+O valor definido pelo usuário que lê a visão é ignorado. A configuração só tem efeito nas configurações do definer da visão ou, no caso de uma visão `SQL SECURITY NONE`, no perfil padrão.
 
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 

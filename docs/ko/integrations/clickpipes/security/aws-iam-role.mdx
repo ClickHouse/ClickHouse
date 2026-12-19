@@ -17,10 +17,10 @@ AWS IAM role 인증을 사용하면 ClickPipes가 AWS 액세스 키를 저장하
 
 ## 작동 방식 {#how-it-works}
 
-1. **Settings → Network security information**에서 ClickHouse Cloud 서비스의 **Service role ID (IAM)**&#xB97C; 확인하십시오. 이 ARN은 ClickPipes가 액세스를 요청할 때 사용하는 역할(role)을 식별합니다. 서비스마다 고유한 역할(role)이 있으므로 이 ARN도 서비스별로 다릅니다.
-2. AWS 계정에서 역할(role)을 생성한 후, ClickHouse 서비스 역할(role)이 이 역할(role)을 수임할 수 있도록 신뢰 관계를 설정하십시오.
-3. 아래에 있는 소스별 설정 가이드에 따라 이 역할(role)에 해당 소스에 필요한 권한을 부여하십시오.
-4. 생성한 역할(role)의 ARN을 사용하도록 ClickPipe를 구성하십시오. ClickPipes는 소스에 연결할 때 이 역할(role)을 수임합니다.
+1. **Settings → Network security information**에서 ClickHouse Cloud 서비스의 **Service role ID (IAM)**&#xB97C; 확인하십시오. 이 ARN은 ClickPipes가 액세스를 요청할 때 사용하는 역할을 식별합니다.
+2. AWS 계정에서 역할을 생성한 후, ClickHouse 서비스 역할이 이 역할을 수임할 수 있도록 신뢰 관계를 설정하십시오.
+3. 아래에 있는 소스별 설정 가이드에 따라 이 역할에 해당 소스에 필요한 권한을 부여하십시오.
+4. 생성한 역할의 ARN을 사용하도록 ClickPipe를 구성하십시오. ClickPipes는 소스에 연결할 때 이 역할을 수임합니다.
 
 ## 신뢰 정책 구성 {#configure-trust-policy}
 

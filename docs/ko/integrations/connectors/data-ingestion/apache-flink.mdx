@@ -16,17 +16,17 @@ import { ClickHouseSupportedBadge } from "/snippets/ko/components/ClickHouseSupp
 
 이 커넥터는 ClickHouse가 지원하는 공식 [Apache Flink Sink Connector](https://github.com/ClickHouse/flink-connector-clickhouse)입니다. Flink의 [AsyncSinkBase](https://cwiki.apache.org/confluence/display/FLINK/FLIP-171%3A+Async+Sink)와 공식 ClickHouse [Java 클라이언트](https://github.com/ClickHouse/clickhouse-java)를 기반으로 구축되었습니다.
 
-이 커넥터는 Apache Flink의 DataStream API를 지원하며, 버전 0.3.0부터는 Table API와 Flink SQL(삽입 전용)도 지원합니다.
+이 커넥터는 Apache Flink의 DataStream API를 지원합니다. Table API 지원은 [향후 릴리스에서 추가될 예정입니다](https://github.com/ClickHouse/flink-connector-clickhouse/issues/42).
 
 <div id="requirements">
-  ## 요구 사항 {#requirements}
+  ## 요구 사항
 </div>
 
 * Java 11 이상(Flink 1.17+) 또는 17 이상(Flink 2.0+)
 * Apache Flink 1.17+
 
 <div id="flink-compatibility-matrix">
-  ## Flink 버전 호환성 매트릭스 {#flink-compatibility-matrix}
+  ## Flink 버전 호환성 매트릭스
 </div>
 
 이 커넥터는 Flink 1.17+와 Flink 2.0+를 모두 지원할 수 있도록 두 개의 아티팩트로 나뉘어 있습니다. 사용할 Flink 버전에 맞는 아티팩트를 선택하십시오:
@@ -46,15 +46,15 @@ import { ClickHouseSupportedBadge } from "/snippets/ko/components/ClickHouseSupp
 </Note>
 
 <div id="installation--setup">
-  ## 설치 및 설정 {#installation--setup}
+  ## 설치 및 설정
 </div>
 
 <div id="import-as-a-dependency">
-  ### 의존성으로 추가하기 {#import-as-a-dependency}
+  ### 의존성으로 추가하기
 </div>
 
 <div id="flink-2">
-  #### Flink 2.0+용 {#flink-2}
+  #### Flink 2.0+용
 </div>
 
 <Tabs>
@@ -85,7 +85,7 @@ import { ClickHouseSupportedBadge } from "/snippets/ko/components/ClickHouseSupp
 </Tabs>
 
 <div id="flink-117">
-  #### Flink 1.17 이상용 {#flink-117}
+  #### Flink 1.17 이상용
 </div>
 
 <Tabs>
@@ -116,7 +116,7 @@ import { ClickHouseSupportedBadge } from "/snippets/ko/components/ClickHouseSupp
 </Tabs>
 
 <div id="download-the-binary">
-  ### 바이너리 다운로드 {#download-the-binary}
+  ### 바이너리 다운로드
 </div>
 
 바이너리 JAR의 명명 패턴은 다음과 같습니다:
@@ -133,11 +133,11 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 사용 가능한 모든 JAR 파일은 [Maven Central Repository](https://repo1.maven.org/maven2/com/clickhouse/flink/)에서 확인할 수 있습니다.
 
 <div id="using-the-datastream-api">
-  ## DataStream API 사용 {#using-the-datastream-api}
+  ## DataStream API 사용
 </div>
 
 <div id="datastream-snippet">
-  ### 스니펫 {#datastream-snippet}
+  ### 스니펫
 </div>
 
 원시 CSV 데이터를 ClickHouse에 삽입한다고 가정해 보겠습니다:
@@ -190,7 +190,7 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 * [flink-connector-clickhouse-2.0.0](https://github.com/ClickHouse/flink-connector-clickhouse/tree/main/flink-connector-clickhouse-2.0.0/src/test/java/org/apache/flink/connector/clickhouse/sink)
 
 <div id="datastream-quick-start">
-  ### 빠른 시작 예시 {#datastream-quick-start}
+  ### 빠른 시작 예시
 </div>
 
 ClickHouse Sink를 간편하게 시작할 수 있도록 Maven 기반 예시를 제공했습니다:
@@ -201,11 +201,11 @@ ClickHouse Sink를 간편하게 시작할 수 있도록 Maven 기반 예시를 �
 자세한 지침은 [예시 가이드](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/examples/README.md)를 참조하십시오.
 
 <div id="datastream-api-connection-options">
-  ### DataStream API 연결 옵션 {#datastream-api-connection-options}
+  ### DataStream API 연결 옵션
 </div>
 
 <div id="client-options">
-  #### ClickHouse 클라이언트 옵션 {#client-options}
+  #### ClickHouse 클라이언트 옵션
 </div>
 
 | 매개변수                        | 설명                                                                                          | 기본값   | 필수  |
@@ -258,7 +258,7 @@ ClickHouse Sink를 간편하게 시작할 수 있도록 Maven 기반 예시를 �
 </Tabs>
 
 <div id="sink-options">
-  #### 싱크 옵션 {#sink-options}
+  #### 싱크 옵션
 </div>
 
 다음 옵션은 Flink의 `AsyncSinkBase`에서 직접 제공됩니다:
@@ -272,148 +272,14 @@ ClickHouse Sink를 간편하게 시작할 수 있도록 Maven 기반 예시를 �
 | `maxTimeInBufferMS`    | 플러시되기 전까지 레코드가 싱크에 머무를 수 있는 최대 시간                 | N/A | 예  |
 | `maxRecordSizeInBytes` | 싱크가 허용하는 최대 레코드 크기이며, 이를 초과하는 레코드는 자동으로 거부됩니다     | N/A | 예  |
 
-## Table API 및 Flink SQL 사용 {#using-the-table-api}
-
-이 커넥터는 `clickhouse` SQL 커넥터로 등록됩니다. Flink SQL에서 `'connector' = 'clickhouse'`로 테이블을 생성한 후 `INSERT INTO`로 데이터를 삽입하거나, Table API에서 `TableDescriptor.forConnector("clickhouse")`를 사용하십시오.
-
-이 싱크는 삽입 전용입니다. 추가(append) 쿼리는 정상적으로 동작하지만, UPDATE를 생성하는 쿼리(예: 일반적인 `GROUP BY` 집계)는 플래너에서 거부됩니다.
-
-<Note>
-  Table API / SQL 싱크를 사용하려면 커넥터 버전 0.3.0 이상과 ClickHouse 23.10 이상이 필요합니다.
-</Note>
-
-### 코드 스니펫 {#table-api-snippet}
-
-```sql
-CREATE TABLE ch_events (
-    event_id   BIGINT NOT NULL,
-    amount     DECIMAL(18, 4) NOT NULL,
-    created_at TIMESTAMP(3) NOT NULL
-) WITH (
-    'connector' = 'clickhouse',
-    'url'       = 'http://localhost:8123',
-    'username'  = 'default',
-    'password'  = '',
-    'database'  = 'analytics',
-    'table'     = 'events'
-);
-
-INSERT INTO ch_events SELECT event_id, amount, created_at FROM kafka_src;
-```
-
-실제 ClickHouse 서버를 대상으로 DDL 및 `INSERT INTO`를 실행하는 전체 예시는 [`ClickHouseTableApiIntegrationTests`](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/flink-connector-clickhouse-table/src/integrationTest/java/org/apache/flink/connector/clickhouse/table/ClickHouseTableApiIntegrationTests.java) 통합 테스트를 참조하십시오.
-
-### 스키마(schema) 유효성 검사 {#table-api-schema-validation}
-
-계획 수립 시점에 커넥터는 대상 ClickHouse 테이블의 컬럼 타입을 읽고 이를 기준으로 Flink 스키마를 검사합니다. 오타, 타입 불일치, 지원되지 않는 데이터 타입이 있으면 첫 번째 플러시 시점이 아니라 작업 제출 시점에 정확한 메시지와 함께 실패합니다.
-
-* 컬럼은 **이름을 기준으로 대소문자를 구분하여** 매칭됩니다.
-* Flink 스키마에서 제외된 ClickHouse 컬럼에는 해당 컬럼의 `DEFAULT` 표현식이 적용되며, 표현식이 없으면 타입의 기본값(`0`, `''`, 빈 값)이 적용됩니다. 후자는 계획 수립 시점에 경고로 로그에 기록됩니다.
-* NULL 허용 Flink 컬럼은 `Nullable(...)` ClickHouse 컬럼에만 매핑할 수 있습니다. Flink SQL에서는 별도로 선언하지 않는 한 컬럼과 컬렉션(collection) 원소가 NULL 허용이므로, 대상 컬럼이 `Nullable`이 아니면 컬럼을 `NOT NULL`로 선언하십시오.
-* `INSERT INTO t (a, b)` 형식의 열 목록(column list)이 그대로 반영됩니다. 생략된 컬럼은 삽입 대상에서 제외되므로 ClickHouse가 해당 컬럼의 `DEFAULT`를 적용합니다. 이 기능을 사용하려면 Flink 1.18 이상이 필요합니다. Flink 1.17에서는 부분 삽입 시 생략된 모든 컬럼에 명시적으로 `NULL`이 기록됩니다.
-* `MATERIALIZED`, `ALIAS`, `EPHEMERAL` 컬럼은 삽입 시 값을 받지 않습니다. 모든 SQL 문에서 열 목록을 통해 이러한 컬럼을 생략한다면 Flink 스키마에 선언해도 됩니다. Flink는 `NOT NULL` 컬럼을 열 목록에서 제외하는 것을 허용하지 않으므로, 이러한 컬럼은 NULL 허용으로 선언하십시오.
-
-### Table API 커넥터 옵션 {#table-api-connector-options}
-
-#### 연결 옵션 {#table-api-connection-options}
-
-| 옵션         | 설명                                      | 기본값   | 필수  |
-| ---------- | --------------------------------------- | ----- | --- |
-| `url`      | 정규화된 ClickHouse URL | 해당 없음 | 예   |
-| `username` | ClickHouse 데이터베이스 사용자 이름                | 해당 없음 | 예   |
-| `password` | ClickHouse 데이터베이스 비밀번호                  | `''`  | 아니요 |
-| `database` | ClickHouse 데이터베이스 이름                    | 해당 없음 | 예   |
-| `table`    | ClickHouse 테이블 이름                       | 해당 없음 | 예   |
-
-#### 배칭 및 백프레셔 옵션 {#table-api-batching-options}
-
-| 옵션                            | 설명                                        | 기본값     | DataStream의 동등한 옵션     |
-| ----------------------------- | ----------------------------------------- | ------- | ---------------------- |
-| `sink.buffer-flush.max-rows`  | 한 배치에 삽입되는 레코드의 최대 개수                     | `500`   | `maxBatchSize`         |
-| `sink.buffer-flush.max-bytes` | 배치의 최대 크기                                 | `5mb`   | `maxBatchSizeInBytes`  |
-| `sink.buffer-flush.interval`  | 레코드가 플러시되기 전까지 싱크에 머무를 수 있는 최대 시간         | `5s`    | `maxTimeInBufferMS`    |
-| `sink.max-in-flight-requests` | 싱크가 백프레셔를 적용하기 전까지 허용되는 처리 중인 요청의 최대 개수   | `50`    | `maxInFlightRequests`  |
-| `sink.max-buffered-requests`  | 백프레셔가 적용되기 전까지 싱크 버퍼에 저장될 수 있는 레코드의 최대 개수 | `10000` | `maxBufferedRequests`  |
-| `sink.record.max-bytes`       | 레코드의 최대 크기입니다. 이보다 큰 레코드는 거부됩니다           | `1mb`   | `maxRecordSizeInBytes` |
-| `sink.parallelism`            | 싱크 연산자의 병렬 처리 수준                          | 입력과 동일  | `setParallelism(n)`    |
-
-#### 안정성 옵션 {#table-api-reliability-options}
-
-| 옵션                            | 설명                                                                                                                                              | 기본값          | DataStream 대응 항목                                   |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | -------------------------------------------------- |
-| `sink.max-retries`            | 실패한 배치의 최대 재시도 횟수입니다. `-1`이면 무한히 재시도합니다.                                                                                                        | `-1`         | `ClickHouseClientConfig.setRetryPolicy()`          |
-| `sink.batch-failure-strategy` | ClickHouse가 배치를 파싱할 수 없는 데이터로 판단해 거부할 때의 동작입니다. `stop-flink`는 작업을 실패 처리하고, `drop-batch`는 해당 배치를 폐기합니다. 재시도 횟수 소진을 비롯한 그 밖의 실패는 항상 작업을 실패 처리합니다. | `stop-flink` | `ClickHouseClientConfig.setBatchFailureStrategy()` |
-
-#### 유형 및 호환성 옵션 {#table-api-type-options}
-
-| 옵션                                  | 설명                                                                                                                            | 기본값     |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `sink.timezone`                     | `TIMESTAMP`(시간대 없음)의 현지 시각 값을 해석할 때 사용하는 시간대입니다. DST 공백에 해당하는 현지 시각은 앞으로 이동하며, 서머타임 종료로 인해 모호해진 시각에는 더 이른 오프셋(offset)이 적용됩니다. | `UTC`   |
-| `sink.ignore-unknown-flink-columns` | `true`이면 ClickHouse 테이블(table)에 없는 Flink 컬럼은 작업을 실패 처리하지 않고 삭제합니다.                                                            | `false` |
-| `sink.strict-numeric-mapping`       | `true`이면 모든 값이 컬럼에 들어가지 않을 수 있는 숫자 유형 쌍은 쓰기(write) 시점에 값마다 범위를 검사하지 않고 계획 단계에서 모두 거부됩니다. 무손실 확장 변환은 계속 허용됩니다.                 | `false` |
-
-#### 패스스루 옵션 {#table-api-passthrough-options}
-
-* `clickhouse.client.<key>` 옵션은 [Java 클라이언트](/ko/integrations/language-clients/java/client#configuration)로 전달됩니다. 사용 가능한 키는 [ClientConfigProperties.java](https://github.com/ClickHouse/clickhouse-java/blob/main/client-v2/src/main/java/com/clickhouse/client/api/ClientConfigProperties.java)를 참조하십시오.
-* `clickhouse.server.<key>` 옵션은 쿼리별 [서버 설정(server settings)](/ko/reference/settings/session-settings)으로 전송됩니다.
-
-예시:
-
-```sql
-CREATE TABLE ch_events (
-    ...
-) WITH (
-    'connector' = 'clickhouse',
-    ...
-    'clickhouse.client.http_max_open_connections' = '5',
-    'clickhouse.server.insert_deduplicate'        = '1'
-);
-```
-
-커넥터는 다음 설정을 자체적으로 관리하므로, 사용자가 이 설정을 지정하면 거부합니다: `input_format_null_as_default`, `input_format_defaults_for_omitted_fields`, `input_format_binary_read_json_as_string` 및 클라이언트 옵션 `async`.
-
-Flink `STRING`을 ClickHouse `JSON` 열(column)로 쓰는 작업은 별도 설정 없이 바로 동작합니다. `JSON` 컬럼이 매핑되면 커넥터가 클라이언트의 JSON-as-string 모드를 자동으로 활성화합니다.
-
-### Table API 타입 매핑 {#table-api-type-mapping}
-
-무손실 확장 변환은 암묵적으로 수행됩니다. 값이 반올림되는 타입 쌍(`DOUBLE`에서 `Float32`로, 또는 더 작은 `Decimal` 소수 자릿수(scale)나 타임스탬프 정밀도로 변환하는 경우)은 계획 단계에서 거부됩니다. 일부 값이 컬럼에 들어가지 않을 수 있는 타입 쌍(아래 참고 사항 참조)은 허용되며, 쓰기 시점에 모든 값을 검사합니다. 범위를 벗어난 값이 있으면 작업이 실패하고 해당 컬럼, 값, 범위가 표시됩니다. `'sink.strict-numeric-mapping' = 'true'`로 설정하면 이 중 숫자 타입 쌍은 계획 단계에서 거부됩니다. 그 밖의 타입 쌍은 계획 단계에서 실패하며 해당 컬럼과 두 타입이 표시됩니다.
-
-| Flink SQL 타입                              | ClickHouse 컬럼 타입                                                                              | 참고                                                                                                                                                                        |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BOOLEAN`                                 | `Bool`                                                                                        |                                                                                                                                                                           |
-| `TINYINT` / `SMALLINT` / `INT` / `BIGINT` | 모든 `Int8..Int256` 또는 `UInt8..UInt256`                                                         | 더 작거나 부호 없는 컬럼은 레코드마다 범위를 검사합니다                                                                                                                                           |
-| `DECIMAL(p, s)`                           | 값을 담을 수 있는 `Decimal(p', s')`. `s = 0`이면 자릿수가 `p` 이상인 모든 `Int8..Int256` / `UInt8..UInt256`도 가능 | 경계 정밀도(`DECIMAL(19, 0)` → `Int64`, `DECIMAL(20, 0)` → `UInt64`)와 부호 없는 대상 타입은 레코드마다 범위를 검사합니다                                                                             |
-| `FLOAT`                                   | `Float32`, `Float64`                                                                          |                                                                                                                                                                           |
-| `DOUBLE`                                  | `Float64`                                                                                     | `Float32`는 값이 반올림됩니다. 명시적으로 반올림하려면 `FLOAT`로 `CAST`하십시오                                                                                                                    |
-| `CHAR` / `VARCHAR` / `STRING`             | `String`, `FixedString(n)`, `UUID`, `JSON`                                                    | `FixedString` 길이는 레코드마다 UTF-8 바이트 단위로 검사하며, `UUID` 텍스트도 레코드마다 검사합니다                                                                                                       |
-| `DATE`                                    | `Date`, `Date32`                                                                              | 레코드마다 범위 검사: `Date` 1970-01-01..2149-06-06, `Date32` 1900-01-01..2299-12-31                                                                                               |
-| `TIMESTAMP(p)` / `TIMESTAMP_LTZ(p)`       | `DateTime` (`p = 0`), `DateTime64(s >= p)`                                                    | 레코드마다 범위를 검사합니다. Flink의 기본 `TIMESTAMP` 정밀도는 6이므로 `DateTime64(3)`에 쓰려면 `TIMESTAMP(3)`으로 선언하십시오. `TIMESTAMP`는 `sink.timezone` 기준의 벽시계 시각이고, `TIMESTAMP_LTZ`는 시점(instant)입니다 |
-| `ARRAY<t>`                                | `Array(T)`                                                                                    | NULL 허용 원소에는 `Array(Nullable(T))`가 필요합니다                                                                                                                                  |
-| `MAP<k, v>`                               | `Map(K, V)`                                                                                   | 문자열, 정수, decimal 키를 지원하며 `UInt64`는 제외됩니다. NULL 허용 값에는 `Map(K, Nullable(V))`가 필요합니다                                                                                        |
-| `MULTISET<t>`                             | 임의의 정수 타입 `I`에 대한 `Map(T, I)`                                                                 | 개수가 값이 됩니다. `Int8`, `Int16`, `UInt8`, `UInt16`은 레코드마다 범위를 검사합니다                                                                                                           |
-| `ROW<...>`                                | `Tuple(...)`                                                                                  | 위치 기반으로 매핑됩니다. NULL 허용 필드에는 `Nullable` 원소가 필요합니다                                                                                                                          |
-
-* `LowCardinality`는 투명하게 처리되며, `SimpleAggregateFunction(f, T)`는 `T`로 매칭됩니다(최상위에서만).
-* 복합 자료형(composite types)(`ARRAY`, `MAP`, `MULTISET`, `ROW`)은 `NOT NULL`이어야 합니다.
-* 최상위 `Nullable(UInt8/16/32/64)` 컬럼은 아직 지원되지 않습니다([#144](https://github.com/ClickHouse/flink-connector-clickhouse/issues/144)).
-* 지원되지 않는 Flink 타입: `BINARY`/`VARBINARY`, `TIME`, `TIMESTAMP WITH TIME ZONE`, `INTERVAL`.
-* 지원되지 않는 ClickHouse 타입: `Enum` ([#43](https://github.com/ClickHouse/flink-connector-clickhouse/issues/43)), `Variant` ([#60](https://github.com/ClickHouse/flink-connector-clickhouse/issues/60)), `Time` ([#91](https://github.com/ClickHouse/flink-connector-clickhouse/issues/91)), `IPv4`/`IPv6`, `Dynamic` 및 지리(geo) 타입. 이러한 컬럼은 Flink 스키마에서 제외하고 ClickHouse가 기본값을 채우도록 하십시오.
-
-### SQL 사용자를 위한 참고 사항 {#table-api-notes}
-
-* 연산자 이름은 플래너가 생성하며(예: `Sink: ch_events[3]`), 이 이름은 메트릭 식별자에 영향을 줍니다.
-* 컴파일된 계획이 ClickHouse 매핑을 고정하지는 않습니다. 계획 수립과 실행 사이에 `ALTER TABLE`이 실행되면 첫 번째 플러시에서 실패합니다.
-* ClickHouse에 대한 네트워크 접근 권한이 없는 SQL 게이트웨이는 애플리케이션 모드로 배포할 수 있으며, 이 모드에서는 JobManager에서 계획을 수립합니다.
-* 위임 토큰(delegation token)은 DataStream 싱크에서만 지원됩니다. Table API / SQL 싱크는 사용자 이름과 비밀번호를 사용합니다.
-
 <div id="supported-data-types">
-  ## 지원되는 데이터 타입 {#supported-data-types}
+  ## 지원되는 데이터 타입
 </div>
 
-아래 표는 DataStream API에서 ClickHouse로 데이터를 삽입할 때 Java 타입 변환을 빠르게 참고할 수 있도록 정리한 것입니다. Flink SQL 타입은 [Table API 타입 매핑](#table-api-type-mapping)을 참고하십시오.
+아래 표는 Flink에서 ClickHouse로 데이터를 삽입할 때 데이터 타입 변환을 빠르게 참고할 수 있도록 정리한 것입니다.
 
 <div id="inserting-data-from-flink-into-clickhouse">
-  ### Flink에서 ClickHouse로 데이터 삽입하기 {#inserting-data-from-flink-into-clickhouse}
+  ### Flink에서 ClickHouse로 데이터 삽입하기
 </div>
 
 [//]: # "TODO: table api 지원이 추가되면 \"Flink SQL Type\" 컬럼을 추가하세요 "
@@ -469,7 +335,7 @@ Flink `STRING`을 ClickHouse `JSON` 열(column)로 쓰는 작업은 별도 설�
 * 커넥터는 입력 DataStream의 요소를 ClickHouse 페이로드에 매핑하기 위해 `ElementConvertor`가 필요합니다. 이를 위해 커넥터는 `ClickHouseConvertor`와 `POJOConvertor`를 제공하며, 위의 `DataWriter` 직렬화 메서드를 사용해 이 매핑을 구현할 수 있습니다.
 
 <div id="supported-input-formats">
-  ## 지원되는 입력 형식 {#supported-input-formats}
+  ## 지원되는 입력 형식
 </div>
 
 사용 가능한 ClickHouse 입력 형식 목록은 [이 문서 페이지](/ko/reference/formats/index#formats-overview)와 [ClickHouseFormat.java](https://github.com/ClickHouse/clickhouse-java/blob/main/clickhouse-data/src/main/java/com/clickhouse/data/ClickHouseFormat.java)에서 확인할 수 있습니다.
@@ -495,7 +361,7 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 </Note>
 
 <div id="metrics">
-  ## 메트릭 {#metrics}
+  ## 메트릭
 </div>
 
 이 커넥터는 Flink의 기존 메트릭에 더해 다음과 같은 추가 메트릭을 노출합니다:
@@ -519,15 +385,15 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 [//]: # "| actualTimeInBuffer           | 플러시 전에 buffer에 머문 실제 시간 분포를 나타내는 히스토그램 | Histogram | ❌      |"
 
 <div id="limitations">
-  ## 제한 사항 {#limitations}
+  ## 제한 사항
 </div>
 
 * 현재 이 싱크는 최소 1회 전달 보장을 제공합니다. 정확히 한 번 처리 의미 체계 지원 작업은 [여기](https://github.com/ClickHouse/flink-connector-clickhouse/issues/106)에서 추적되고 있습니다.
 * 이 싱크는 아직 처리할 수 없는 레코드를 버퍼링하기 위한 데드 레터 큐(DLQ)를 지원하지 않습니다. 그때까지는 커넥터가 실패한 레코드를 다시 삽입하려고 시도하며, 끝내 성공하지 못하면 해당 레코드를 버립니다. 이 기능은 [여기](https://github.com/ClickHouse/flink-connector-clickhouse/issues/105)에서 추적되고 있습니다.
-* Table API / SQL 싱크는 삽입만 지원합니다. 갱신(updates)이나 삭제(deletes)를 생성하는 쿼리는 플래너에서 거부됩니다.
+* 이 싱크는 아직 Flink의 Table API 또는 Flink SQL을 통해 생성하는 기능을 지원하지 않습니다. 이 기능은 [여기](https://github.com/ClickHouse/flink-connector-clickhouse/issues/42)에서 추적되고 있습니다.
 
 <div id="compatibility-and-security">
-  ## ClickHouse 버전 호환성 및 보안 {#compatibility-and-security}
+  ## ClickHouse 버전 호환성 및 보안
 </div>
 
 * 커넥터는 일일 CI 워크플로를 통해 latest와 head를 포함한 여러 최신 ClickHouse 버전을 대상으로 테스트됩니다. 테스트 대상 버전은 새로운 ClickHouse 릴리스가 활성화되면 주기적으로 업데이트됩니다. 커넥터가 매일 어떤 버전을 대상으로 테스트하는지는 [여기](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/.github/workflows/tests-nightly.yaml#L15)에서 확인할 수 있습니다.
@@ -536,7 +402,7 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 * 마이그레이션에 문제가 있으면 GitHub [issue](https://github.com/ClickHouse/flink-connector-clickhouse/issues)를 등록해 주십시오. 확인 후 응답하겠습니다.
 
 <div id="advanced-and-recommended-usage">
-  ## 고급 및 권장 사용법 {#advanced-and-recommended-usage}
+  ## 고급 및 권장 사용법
 </div>
 
 * 최적의 성능을 위해 DataStream 요소 타입이 **Generic 타입이 아니도록** 하십시오. 자세한 내용은 [Flink의 타입 구분](https://nightlies.apache.org/flink/flink-docs-release-2.2/docs/dev/datastream/fault-tolerance/serialization/types_serialization/#flinks-typeinformation-class)을 참조하십시오. Generic이 아닌 요소를 사용하면 Kryo로 인한 serialization 오버헤드를 줄일 수 있어 ClickHouse로의 처리량이 향상됩니다.
@@ -544,11 +410,11 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 * OLTP 스타일의 중복 제거 또는 ClickHouse 업서트를 수행하려면 [이 문서 페이지](/ko/concepts/features/operations/insert/deduplication#options-for-deduplication)를 참조하십시오. *참고: 이는 재시도 시 발생하는 배치 중복 제거와 혼동해서는 안 됩니다.*
 
 <div id="troubleshooting">
-  ## 문제 해결 {#troubleshooting}
+  ## 문제 해결
 </div>
 
 <div id="cannot_read_all_data">
-  ### CANNOT_READ_ALL_DATA {#cannot_read_all_data}
+  ### CANNOT_READ_ALL_DATA
 </div>
 
 다음과 같은 오류가 발생할 수 있습니다:
@@ -562,7 +428,7 @@ com.clickhouse.client.api.ServerException: Code: 33. DB::Exception: Cannot read 
 **해결 방법**: ClickHouse 테이블 또는 커넥터 입력 데이터 타입의 스키마, 또는 둘 모두를 업데이트하여 서로 호환되도록 하십시오. 필요한 경우 Java 타입을 ClickHouse 타입으로 매핑하는 방법은 [type mapping](#inserting-data-from-flink-into-clickhouse)을 참조하십시오. *참고: 아직 전송 중인 레코드가 남아 있다면 커넥터를 다시 시작할 때 Flink state를 재설정해야 합니다.*
 
 <div id="low_throughput">
-  ### 낮은 처리량 {#low_throughput}
+  ### 낮은 처리량
 </div>
 
 ClickHouse에 쓰는 동안 커넥터의 처리량이 작업의 병렬성(Flink 작업 수)에 비례해 확장되지 않을 수 있습니다.
@@ -600,7 +466,7 @@ ClickHouse에 쓰는 동안 커넥터의 처리량이 작업의 병렬성(Flink 
 [//]: # "_참고 2: `(non_)replicated_deduplication_window` 값을 크게 설정하면 비교해야 하는 항목 수가 많아져 삽입 속도가 느려질 수 있습니다._"
 
 <div id="missing_rows">
-  ### ClickHouse 테이블에서 행이 누락됩니다 {#missing_rows}
+  ### ClickHouse 테이블에서 행이 누락됩니다
 </div>
 
 **원인**: 배치가 재시도할 수 없는 실패로 인해 폐기되었거나, 설정된 재시도 횟수 내에 삽입되지 못했습니다(`ClickHouseClientConfig.setNumberOfRetries()`로 설정 가능). *참고: 기본적으로 커넥터는 배치를 폐기하기 전에 최대 3번까지 다시 삽입을 시도합니다.*
@@ -608,7 +474,7 @@ ClickHouse에 쓰는 동안 커넥터의 처리량이 작업의 병렬성(Flink 
 **해결 방법**: 근본 원인을 파악하려면 TaskManager 로그 및/또는 stack trace를 확인하십시오.
 
 <div id="contributing-and-support">
-  ## 기여 및 지원 {#contributing-and-support}
+  ## 기여 및 지원
 </div>
 
 프로젝트에 기여하거나 문제를 보고하려는 경우, 의견을 보내주시면 감사하겠습니다!

@@ -149,7 +149,7 @@ hostname :)
 按下 `Enter` 后，系统会提示您输入查询的下一行。
 要执行查询，请在查询末尾加上分号，然后按下 `Enter`。
 
-ClickHouse 客户端拥有自己的行编辑器 (类似于 `readline`) ，因此支持常用的键盘快捷键，并保留历史记录。
+ClickHouse 客户端基于 `replxx` (类似于 `readline`) ，因此支持常用的键盘快捷键，并保留历史记录。
 历史记录默认写入 `~/.clickhouse-client-history`。
 
 要退出客户端，请按 `Ctrl+D`，或在查询输入处输入以下任一命令：
@@ -249,41 +249,16 @@ ClickHouse 客户端支持传入外部数据 (外部临时表) 用于查询。
 
 ### 键盘快捷键 {#keyboard_shortcuts}
 
-* `Alt (Option) + Shift + e` - 在编辑器中打开当前查询。可以通过环境变量 `EDITOR` 指定要使用的编辑器，默认使用 `vim`。
-* `Alt (Option) + Shift + f` - 同上，但会先格式化查询。
+* `Alt (Option) + Shift + e` - 在编辑器中打开当前查询。可通过环境变量 `EDITOR` 指定所用的编辑器，默认使用 `vim`。
 * `Alt (Option) + #` - 注释当前行。
 * `Ctrl + r` - 模糊搜索历史记录。
 
-其他快捷键与 `readline` 相同：
-
-| 键                                                    | 操作                                                                                  |
-| ---------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `Ctrl + a`, `Home` / `Ctrl + e`, `End`               | 移动到行首 / 行尾。                                                                         |
-| `Ctrl + b`, `Left` / `Ctrl + f`, `Right`             | 移动一个字符。                                                                             |
-| `Alt + b`, `Ctrl + Left` / `Alt + f`, `Ctrl + Right` | 移动一个单词。`Alt + Shift + b` 会向左移动一个由下划线分隔的单词片段，例如 `event_time_microseconds` 中的 `time`。 |
-| `Up` / `Down`                                        | 移动到 multi-line 查询的上一行 / 下一行；位于第一行 / 最后一行时，切换到历史记录中的上一条 / 下一条查询。                     |
-| `Ctrl + p`, `Alt + Up` / `Ctrl + n`, `Alt + Down`    | 切换到历史记录中的上一条 / 下一条查询。                                                               |
-| `Alt + <`, `Page Up` / `Alt + >`, `Page Down`        | 切换到历史记录中的第一条 / 最后一条查询。                                                              |
-| `Alt + p` / `Alt + n`                                | 切换到历史记录中以光标前文本开头的上一条 / 下一条查询。                                                       |
-| `Ctrl + t`                                           | 在历史记录中增量搜索：输入查询的一部分，然后按 `Ctrl + r` 查找更早的匹配项，按 `Ctrl + s` 查找更新的匹配项。                  |
-| `Backspace` / `Delete`, `Ctrl + d`                   | 删除光标前 / 光标处的字符。在空行上按 `Ctrl + d` 会退出。                                                |
-| `Ctrl + w` / `Alt + Backspace`                       | 删除到前一个空白字符 / 单词开头。                                                                  |
-| `Alt + d`                                            | 删除到单词末尾。                                                                            |
-| `Ctrl + u` / `Ctrl + k`                              | 删除到行首 / 行尾。                                                                         |
-| `Ctrl + y`                                           | 插入最近一次删除的文本。紧接着按 `Alt + y` 会将已插入的文本替换为更早删除的文本。                                      |
-| `Alt + .`                                            | 插入上一条查询的最后一个单词。                                                                     |
-| `Alt + u` / `Alt + l` / `Alt + c`                    | 将单词转为大写 / 小写 / 首字母大写。                                                               |
-| `Tab`                                                | 补全单词。`Alt + Shift + n` / `Alt + Shift + p` 可在原位依次切换候选结果。                            |
-| `Alt + Enter`                                        | 插入换行符。                                                                              |
-| `Ctrl + v`                                           | 按原样插入下一个按键，例如制表符。                                                                   |
-| `Insert`                                             | 在插入模式和覆盖模式之间切换。                                                                     |
-| `Ctrl + l`                                           | 清屏。                                                                                 |
-| `Ctrl + c`                                           | 取消当前行。                                                                              |
+所有可用键盘快捷键的完整列表请参见 [replxx](https://github.com/AmokHuginnsson/replxx/blob/1f149bf/src/replxx_impl.cxx#L262)。
 
 <Tip>
-  在 MacOS 上让 meta 键 (Option) 正常工作的配置方法：
+  要在 MacOS 上让 meta 键 (Option) 正常工作，请按如下方式配置：
 
-  iTerm2：前往 Preferences -&gt; Profile -&gt; Keys -&gt; Left Option key，然后点击 Esc+
+  iTerm2：依次进入 Preferences -&gt; Profile -&gt; Keys -&gt; Left Option key，然后点击 Esc+
 </Tip>
 
 ### Vim 模式 {#vim-mode}
@@ -480,7 +455,7 @@ Type ? login to set up the AI agent, and ? fix to have it fix the error.
 * **最近的查询** —— 助手会获取你在本会话中最近运行的查询，其结果会被截断为仅保留首行和末行，并附带所有错误消息；它还可以从 [`system.user_query_log`](/zh/reference/system-tables/user_query_log) 表中读取更早的记录。因此当你说“我的查询”或“那个错误”时，它能明白你指的是什么。
 * **schema 探索** —— 它会列出数据库和表，并读取 `CREATE TABLE` 语句，而不是猜测列名。在助手看到的内容中，外部引擎表的凭证始终会被掩码处理：它运行的每个查询 (无论是否经过确认) 都会强制设置 [`format_display_secrets_in_show_and_select = 0`](/zh/reference/settings/formats/format#format_display_secrets_in_show_and_select)，即使会话启用了该设置也不例外；如果该设置无法随查询一起传递 (例如显示机密信息的 `readonly = 1` 会话，或不支持该设置的服务器) ，这些工具会拒绝执行，而不会显示未掩码的定义。如果助手发出的查询自行更改 `format_display_secrets_in_show_and_select` (在 `SETTINGS` 子句中，或通过紧邻其作用语句的 `SET`) ，同样会被拒绝，因为这会撤销对助手所见结果的掩码处理；如需查看凭证，请自行运行此类查询。这是唯一一个可能离开本服务器的未确认步骤，且仅涉及元数据：读取由外部系统 (`MySQL`、`PostgreSQL`、数据湖目录) 支持的数据库的 `CREATE TABLE` 语句时，会像任何查询一样解析该表，因此定义会从该系统获取。列出操作则不会——此类数据库的表是在设置了 [`show_remote_databases_in_system_tables = 0`](/zh/reference/settings/session-settings/show#show_remote_databases_in_system_tables) 和 [`show_data_lake_catalogs_in_system_tables = 0`](/zh/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables) 的情况下从 `system.tables` 中读取的，因此会显示为空，也不会连接任何外部系统；除非这些设置无法随查询一起传递 (例如不接受任何设置更改的 `readonly = 1` 会话，或不支持这些设置的服务器) ，此时将沿用会话本身的可见性。将 `enable_schema_access` 设置为 `false` 可同时禁用这两个工具。
 * **文档** —— 它会在内嵌文档 ([`system.documentation`](/zh/operations/system-tables/documentation) 表) 中查找实体，其来源与 `help` 命令相同。
-* **无需确认的只读查询** —— 它会在沙箱中运行 `SELECT`、`SHOW`、`DESCRIBE`、`EXPLAIN` 和 `EXISTS` 语句：`readonly = 1`、30 秒时间限制以及 10 GiB 内存限制。它可以读取你的普通表，无论是否使用限定名——查询中引用的每个表的引擎都会先与 `system.tables` 进行核对，只有当每个表都只是存储本服务器的数据时，查询才会在未经确认的情况下运行。而任何可能触及更大范围的操作都需要确认，包括：引擎会执行已存储的定义或重定向到其他位置的表 (`View`、`MaterializedView`、`Dictionary`、`Merge`、`Buffer`、`Distributed`) ，或位于外部系统中的表 (`S3`、`URL`、`MySQL`、`Kafka` 等) ；由外部目录支持的数据库；`file`、`url`、`s3`、`remote` 和 `executable` 等表函数；调用外部提供商的 AI 函数；字典查找；有关字典的语句 (`EXISTS DICTIONARY`、`SHOW CREATE DICTIONARY`) ；读取时会访问 Keeper 或对象存储的少数 `system` 表 (`system.zookeeper`、`system.replicas`、`system.iceberg_history` 等) ；以及传递给 `values`、`generateRandom` 或 `format` 且使用表达式 (`DEFAULT`、`MATERIALIZED`、`ALIAS`、`EPHEMERAL`、`TTL`) 声明列的结构。无需确认的查询会在你的连接上直接显示并执行，不会征询你的意见；无论使用哪种格式，其结果写入终端的方式都与你亲自输入同一查询时完全相同。
+* **无需确认的只读查询** —— 它会在沙箱中运行 `SELECT`、`SHOW`、`DESCRIBE`、`EXPLAIN` 和 `EXISTS` 语句：`readonly = 1`、30 秒时间限制以及 10 GiB 内存限制。它可以读取你的普通表，无论是否使用限定名——查询中引用的每个表的引擎都会先与 `system.tables` 进行核对，只有当每个表都只是存储本服务器的数据时，查询才会在未经确认的情况下运行。而任何可能触及更大范围的操作都需要确认，包括：引擎会执行已存储的定义或重定向到其他位置的表 (`View`、`MaterializedView`、`Dictionary`、`Merge`、`Buffer`、`Distributed`) ，或位于外部系统中的表 (`S3`、`URL`、`MySQL`、`Kafka` 等) ；由外部目录支持的数据库；`file`、`url`、`s3`、`remote` 和 `executable` 等表函数；调用外部提供商的 AI 函数；字典查找；有关字典的语句 (`EXISTS DICTIONARY`、`SHOW CREATE DICTIONARY`) ；读取时会访问 Keeper 或对象存储的少数 `system` 表 (`system.zookeeper`、`system.replicas`、`system.iceberg_history` 等) ；以及传递给 `values`、`generateRandom` 或 `format` 且使用表达式 (`DEFAULT`、`MATERIALIZED`、`ALIAS`、`EPHEMERAL`、`TTL`) 声明列的结构。无需确认的查询会在你的连接上直接显示并执行，不会征询你的意见。其结果看起来与你自己输入的查询结果相同，带有 `Pretty` 系列格式和 `Vertical` 格式的颜色与高亮，只是数据中的所有控制字符都会转为可见形式 (例如 `ESC` 显示为 `␛`) ，值和列名中均是如此，以确保数据无法向你的终端发送控制序列。其他格式没有颜色，其输出在打印时同样会将所有控制字符转为可见形式。
 * **任意查询，需确认** —— 对于写入、DDL、`SET` 或开销较大的读取查询，它会在运行前请求你确认。在你做出决定之前，查询会显示在提示词处。
 
 当会话允许客户端设置 `log_comment` 时，助手自主运行的查询 (包括 schema 探索、文档查找及其只读查询) 会在查询日志中以 `log_comment = 'clickhouse-ai-agent'` 进行标记，便于您将其与自己输入的查询区分开来。助手在读取查询日志时也会排除这些查询；在无法设置该标记的会话中，查询日志工具不可用。经您确认的查询将完全按照您亲自输入的方式执行，且不带该标签。
@@ -531,7 +506,7 @@ AI 助手需要一个模型后端，并按以下顺序进行选择：
 
 ### 以交互方式选择提供商 {#ai-sql-generation-login}
 
-输入 `? login` 即可选择 AI Assistant 的提供商，无需编辑配置文件：
+输入 `? login` 即可选择 AI 助手的提供商，无需编辑配置文件：
 
 ```text
 :) ? login
@@ -555,7 +530,7 @@ A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
 
 * **Anthropic 的 `ant` 命令行工具** (如已安装) 。它会在浏览器中登录 Claude 控制台账户，用量计入该账户，计费方式与使用 API key 相同。如果尚未登录，客户端会提议替你运行 `ant auth login`。客户端只保存用于输出短期访问令牌的命令 (`ant auth print-credentials --access-token`) ，从不保存令牌本身：每当需要令牌时，它都会运行该命令。
 * **你自己的模型服务器**：[Ollama](https://ollama.com) (地址取自 `OLLAMA_HOST` 环境变量，默认为 `127.0.0.1:11434`) 或 [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`) 。本机上的服务器只有在响应时才会列出。如果 `OLLAMA_HOST` 指向另一台机器，则会直接列出该机器上的 Ollama，而不会向其发送请求，只有在你选中它时客户端才会访问它。客户端会列出该服务器上的模型供你选择。Assistant 需要支持工具调用的模型。
-* Anthropic、OpenAI 或 Google Gemini API 的 **API key**，由你输入或粘贴。密钥不会明文显示：每输入一个字符，都会回显一个圆点。如果设置了 `ANTHROPIC_BASE_URL` 或 `OPENAI_BASE_URL` 环境变量，对应提供商的密钥将发送到该变量指定的地址 (例如 LLM gateway 或兼容 OpenAI 的服务) ，而非提供商本身。此时该选项会注明这一地址，例如 `OpenAI API at https://llm-gateway.example.com: an API key`，且该地址会与密钥一同保存。
+* Anthropic、OpenAI 或 Google Gemini API 的 **API key**，由你输入或粘贴。密钥不会明文显示：每输入一个字符，都会回显一个圆点。
 * **Amazon Bedrock**，使用你机器上的 AWS 凭证 (参见 [Amazon Bedrock](#ai-sql-generation-bedrock)) 。客户端会询问 AWS 区域，列出 Bedrock 在该区域提供的模型和推断配置档，供你选择其一。客户端只保存区域和模型，从不保存凭证。
 
 随后，客户端会询问是否在以后的会话中保留此选择。如果同意，该选择会写入客户端配置目录 (`~/.config/clickhouse/` 或 `$XDG_CONFIG_HOME/clickhouse/`) 中的 `ai.xml`，该文件仅你本人可读。文件中包含一个 `ai` 分组，其设置与客户端配置文件中的相同。旁边的空文件 `ai.xml.lock` 用作锁：多个客户端可能同时运行，每个客户端在修改 `ai.xml` 时都会持有该锁。如果拒绝，该选择仅在本次客户端运行期间有效。
@@ -646,8 +621,6 @@ export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
 export ANTHROPIC_AUTH_TOKEN=your-gateway-token
 clickhouse-client
 ```
-
-如果在设置了该环境变量的情况下通过 `? login` 输入 key，该 key 同样会被发送到该变量指定的地址，并且该地址会与 key 一起保存 (参见[以交互方式选择提供商](#ai-sql-generation-login)) 。写在配置文件中的 key，或通过 `? login` 保存但未附带地址的 key，不受该环境变量影响：它会被发送到 `base_url` 指定的地址；若未设置 `base_url`，则直接发送给提供商本身。
 
 `google` 提供商没有此类环境变量：Gemini API 前置 gateway 的地址需通过配置文件中的 `base_url` 设置。`bedrock` 提供商使用 AWS 的端点环境变量 (参见 [Amazon Bedrock](#ai-sql-generation-bedrock)) 。
 
@@ -1113,18 +1086,17 @@ $ clickhouse-client --max_threads 1
 
 ### 格式化选项 {#command-line-options-formatting}
 
-| 选项                                | 描述                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 默认值                                  |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| `-f [ --format ] <format>`        | 使用指定格式输出结果。<br /><br />支持的格式列表请参阅[输入和输出数据格式](/zh/reference/formats/index)。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `TabSeparated`                       |
-| `--pager <command>`               | 将所有输出通过管道传递给此命令。通常使用 `less` (例如，使用 `less -S` 显示较宽的结果集) 或类似命令。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | -                                    |
-| `-E [ --vertical ]`               | 使用 [Vertical 格式](/zh/reference/formats/Vertical)输出结果，等同于 `–-format Vertical`。此格式将每个值单独打印在一行，便于显示宽表。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | -                                    |
-| `--echo [ <bool> ]`               | 在执行前打印每条查询。接受可选的布尔值。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 交互模式下为 `true`，非交互式 (批次) 模式下为 `false` |
-| `--echo-formatted [ <bool> ]`     | 对回显的查询进行格式化。接受可选的布尔值。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 交互模式下为 `true`，非交互式 (批次) 模式下为 `false` |
-| `--echo-query-id [ <bool> ]`      | 在执行前打印查询 ID。接受可选的布尔值。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 交互模式下为 `true`，非交互式 (批次) 模式下为 `false` |
-| `--echo-query-separator <string>` | 在格式化后的查询回显前打印此分隔符 (需要启用 `--echo-formatted`) ，以便区分输入的查询与重新格式化后的回显。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 空 (已禁用)                              |
-| `--highlight [ --hilite ] <bool>` | 开启或关闭命令提示符和回显查询的语法高亮。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `true`                               |
-| `--hints <bool>`                  | 当光标位于输入末尾时，随输入实时显示最匹配的自动补全提示 (内联“幽灵”文本) 。使用上/下方向键 (或 Ctrl+上/Ctrl+下方向键) 浏览提示；使用 Tab 或右方向键接受内联提示；只有明确选中某条提示后，`Enter` 才会接受该提示，否则会执行查询；`Tab` 还会打开传统的补全列表。需要启用 `--highlight` (提示需要用颜色显示) 。这些补全提示还依赖补全建议机制，因此 `--disable_suggestion` 会将其关闭；客户端的 [`/` 命令](#slash-commands)列表是固定的，只要启用了 `--hints` 和 `--highlight`，仍会显示这些命令的提示。即使关闭提示，`Tab` 仍可补全 `/` 命令。                                                                                                                                                                                                                                                                                                                       | `true`                               |
-| `--autocomplete_model <bool>`     | 根据您最近查询所构建的模型预测下一个标记。交互式会话开始时，客户端会从 [`system.user_query_log`](/zh/reference/system-tables/user_query_log) 读取您本人最近 30 天内的最新查询 (无需任何授权) ，随后在会话中每条查询完成后持续学习。26.7 或更早版本的服务器没有此表，因此客户端不会向其请求历史记录；如果在较新版本的服务器上该表不存在或当前会话无法访问该表，模型同样会以空状态启动，且不显示任何消息。无论标记是关键字、标识符、标点符号，还是带具体值的字面量，都会按其输入时的原样进行预测；包含机密信息 (如密码) 的查询不会被学习。比较光标前的文本时不区分大小写，且任意字面量均视为与其他字面量相匹配。在单词分隔处之后，最可能的下一个标记会以提示形式显示：模型把握较大时，在行内显示单个提示；否则显示最多三项的列表。如果提示紧跟在标点符号之后显示，而该标记当初是在空白之后输入的，则提示会以空格开头 (例如 `SELECT *` 之后为 ` FROM`，而 `count(` 之后为 `*`) 。输入单词的过程中，与之匹配的预测会在补全项和提示中优先显示。该功能属于补全建议机制的一部分，因此 `--disable_suggestion` 会将其关闭。如需仅关闭该模型，请使用 `--autocomplete_model 0`，或在客户端的配置文件中将 `autocomplete_model` 设置为 `false`。 | `true`                               |
+| 选项                                | 描述                                                                                                                                                                                                                                                                                                                                              | 默认值                                   |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `-f [ --format ] <format>`        | 使用指定格式输出结果。<br /><br />支持的格式列表请参阅[输入和输出数据格式](/zh/reference/formats/index)。                                                                                                                                                                                                                                                                         | `TabSeparated`                        |
+| `--pager <command>`               | 将所有输出通过管道传递给此命令。通常使用 `less` (例如，使用 `less -S` 显示较宽的结果集) 或类似命令。                                                                                                                                                                                                                                                                                   | -                                     |
+| `-E [ --vertical ]`               | 使用 [Vertical 格式](/zh/reference/formats/Vertical)输出结果，等同于 `–-format Vertical`。此格式将每个值单独打印在一行，便于显示宽表。                                                                                                                                                                                                                                                | -                                     |
+| `--echo [ <bool> ]`               | 在执行前打印每条查询。接受可选的布尔值。                                                                                                                                                                                                                                                                                                                            | 交互模式下为 `true`，非交互式 (批次) 模式下为 `false` |
+| `--echo-formatted [ <bool> ]`     | 对回显的查询进行格式化。接受可选的布尔值。                                                                                                                                                                                                                                                                                                                           | 交互模式下为 `true`，非交互式 (批次) 模式下为 `false` |
+| `--echo-query-id [ <bool> ]`      | 在执行前打印查询 ID。接受可选的布尔值。                                                                                                                                                                                                                                                                                                                           | 交互模式下为 `true`，非交互式 (批次) 模式下为 `false` |
+| `--echo-query-separator <string>` | 在格式化后的查询回显前打印此分隔符 (需要启用 `--echo-formatted`) ，以便区分输入的查询与重新格式化后的回显。                                                                                                                                                                                                                                                                               | 空 (已禁用)                               |
+| `--highlight [ --hilite ] <bool>` | 开启或关闭命令提示符和回显查询的语法高亮。                                                                                                                                                                                                                                                                                                                           | `true`                                |
+| `--hints <bool>`                  | 当光标位于输入末尾时，随输入实时显示最匹配的自动补全提示 (内联“幽灵”文本) 。使用上/下方向键 (或 Ctrl+上/Ctrl+下方向键) 浏览提示；使用 Tab 或右方向键接受内联提示；只有明确选中某条提示后，`Enter` 才会接受该提示，否则会执行查询；`Tab` 还会打开传统的补全列表。需要启用 `--highlight` (提示需要用颜色显示) 。这些补全提示还依赖补全建议机制，因此 `--disable_suggestion` 会将其关闭；客户端的 [`/` 命令](#slash-commands)列表是固定的，只要启用了 `--hints` 和 `--highlight`，仍会显示这些命令的提示。即使关闭提示，`Tab` 仍可补全 `/` 命令。 | `true`                                |
 
 ### 执行详情 {#command-line-options-execution-details}
 

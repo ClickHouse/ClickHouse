@@ -2701,9 +2701,7 @@ SELECT ngramDistanceUTF8('abcde','cde')
 
 引入版本：v20.1.0
 
-与 [`ngramDistance`](#ngramDistance) 类似，但计算的是 `needle` 字符串与 `haystack` 字符串之间的非对称差：结果为 needle 的四元字符组中同样出现在 haystack 中的比例。
-返回值越大，needle 出现在 haystack 中的可能性就越大。
-该函数适用于模糊字符串搜索。
+检查两个字符串之间的 4-gram 距离是否小于或等于给定的阈值。
 
 如需进行不区分大小写的搜索和/或使用 UTF8 格式，请使用函数 `ngramSearchCaseInsensitive`、`ngramSearchUTF8`、`ngramSearchCaseInsensitiveUTF8`。
 
@@ -2720,11 +2718,11 @@ ngramSearch(haystack, needle)
 
 **返回值**
 
-返回一个介于 `0` 和 `1` 之间的 `Float32` 数值。返回值越大，needle 位于 haystack 中的可能性就越大。[`Float32`](/zh/reference/data-types/float)
+如果两个字符串之间的 4-gram 距离小于或等于阈值 (默认为 `1.0`) ，则返回 `1`；否则返回 `0`。[`UInt8`](/zh/reference/data-types/int-uint)
 
 **示例**
 
-**使用 四元字符组 进行搜索**
+**使用 4-gram 进行搜索**
 
 ```sql title=Query
 SELECT ngramSearch('ClickHouse', 'Click')
@@ -2741,8 +2739,8 @@ SELECT ngramSearch('ClickHouse', 'Click')
 引入版本：v20.1.0
 
 提供 [`ngramSearch`](#ngramSearch) 的不区分大小写 Variant。
-计算 needle 字符串与 haystack 字符串之间的非对称差，并忽略大小写：结果为 needle 的四元字符组中同时出现在 haystack 中的比例。
-返回值越大，needle 出现在 haystack 中的可能性就越大。
+计算 needle 字符串与 haystack 字符串之间的非对称差，即用 needle 中的 n-gram 数量减去共有的 n-gram 数量，再按 needle 的 n-gram 数量进行归一化。
+检查两个字符串之间的 4-gram 距离是否小于或等于给定的阈值，并忽略大小写。
 
 **语法**
 
@@ -2752,16 +2750,16 @@ ngramSearchCaseInsensitive(haystack, needle)
 
 **参数**
 
-* `haystack` — 用于比较的字符串。[`String`](/zh/reference/data-types/string)
-* `needle` — 用于比较的字符串。[`String`](/zh/reference/data-types/string)
+* `haystack` — 用于比较的 String。[`String`](/zh/reference/data-types/string)
+* `needle` — 用于比较的 String。[`String`](/zh/reference/data-types/string)
 
 **返回值**
 
-返回一个介于 `0` 和 `1` 之间的 `Float32` 数值。返回值越大，needle 位于 haystack 中的可能性越大。[`Float32`](/zh/reference/data-types/float)
+如果两个字符串之间的 4-gram 距离小于或等于阈值 (默认值为 `1.0`) ，则返回 `1`；否则返回 `0`。[`UInt8`](/zh/reference/data-types/int-uint)
 
 **示例**
 
-**使用 四元字符组 的不区分大小写搜索**
+**使用 4-gram 的不区分大小写搜索**
 
 ```sql title=Query
 SELECT ngramSearchCaseInsensitive('Hello World','hello')
@@ -2779,10 +2777,7 @@ SELECT ngramSearchCaseInsensitive('Hello World','hello')
 
 提供 [`ngramSearch`](#ngramSearch) 的不区分大小写 UTF-8 Variant。
 假定 `haystack` 和 `needle` 为 UTF-8 字符串，并且不区分大小写。
-计算 needle 的三元字符组中同时出现在 haystack 中的比例。
-返回值越大，needle 出现在 haystack 中的可能性越大。
-
-非 ASCII 字符的大小写折叠是近似的：对大多数西里尔字母有效，但某些字母例外，例如 `ё` 和 `Ё` 会被视为不同的字母。
+检查两个 UTF-8 字符串之间的 3-gram 距离是否小于或等于给定阈值，且不区分大小写。
 
 **语法**
 
@@ -2797,19 +2792,19 @@ ngramSearchCaseInsensitiveUTF8(haystack, needle)
 
 **返回值**
 
-返回一个介于 `0` 和 `1` 之间的 `Float32` 数值。返回值越大，needle 出现在 haystack 中的可能性越大。[`Float32`](/zh/reference/data-types/float)
+如果两个字符串之间的 3-gram 距离小于或等于阈值 (默认为 `1.0`) ，则返回 `1`；否则返回 `0`。[`UInt8`](/zh/reference/data-types/int-uint)
 
 **示例**
 
-**使用 三元字符组 的不区分大小写 UTF-8 搜索**
+**使用 3-gram 的不区分大小写 UTF-8 搜索**
 
 ```sql title=Query
-SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')
+SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')
 ```
 
 ```response title=Response
-┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')─┐
-│                                                        1 │
+┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')─┐
+│                                               0.57142854 │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -2819,8 +2814,7 @@ SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз'
 
 提供 `ngramSearch` 的 UTF-8 Variant。
 假定 `haystack` 和 `needle` 为 UTF-8 字符串。
-计算 needle 的三元字符组中同样出现在 haystack 中的比例。
-返回值越大，needle 出现在 haystack 中的可能性就越大。
+检查两个 UTF-8 字符串之间的 3-gram 距离是否小于或等于给定阈值。
 
 **语法**
 
@@ -2835,11 +2829,11 @@ ngramSearchUTF8(haystack, needle)
 
 **返回值**
 
-返回一个介于 `0` 和 `1` 之间的 `Float32` 数值。返回值越大，needle 出现在 haystack 中的可能性就越大。[`Float32`](/zh/reference/data-types/float)
+如果两个字符串之间的 3-gram 距离小于或等于阈值 (默认为 `1.0`) ，则返回 `1`；否则返回 `0`。[`UInt8`](/zh/reference/data-types/int-uint)
 
 **示例**
 
-**使用 三元字符组 进行 UTF-8 搜索**
+**使用 3-gram 进行 UTF-8 搜索**
 
 ```sql title=Query
 SELECT ngramSearchUTF8('абвгдеёжз', 'гдеёзд')

@@ -874,7 +874,7 @@ SELECT kqlBinAt(toDateTime64('2026-08-01 12:34:56', 7, 'UTC'), toIntervalHour(1)
 
 導入バージョン: v26.8.0
 
-日時を、指定した日時の基準点を起点として数えた timespan の倍数に切り下げます。
+DateTime を、指定した DateTime の固定点を起点として数えた timespan の倍数に切り下げます。
 
 **構文**
 
@@ -884,13 +884,13 @@ kqlDateTimeBinAt(value, binSize, fixedPoint)
 
 **引数**
 
-* `value` — 丸める対象の日時 (`DateTime64` または `DateTime`) 。 - `binSize` — timespan のビンサイズ。 - `fixedPoint` — 日時の基準点。
+* `value` — 丸める対象の日時。 - `binSize` — timespan のビンサイズ。 - `fixedPoint` — 基準となる日時。
 
 **戻り値**
 
 丸められた日時。
 
-**例**
+**Examples**
 
 ## kqlDivide {#kqlDivide}
 

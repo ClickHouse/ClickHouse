@@ -13,26 +13,25 @@ import SystemLogParameters from '/snippets/zh/_system-log-parameters.mdx';
 这些设置用于配置 ClickHouse 服务器，由 ClickHouse 源代码自动生成。
 
 <div id="zookeeper">
-  ## zookeeper {#zookeeper}
+  ## zookeeper
 </div>
 
 包含允许 ClickHouse 与 [ZooKeeper](http://zookeeper.apache.org/) 集群交互的设置。使用复制表时，ClickHouse 会使用 ZooKeeper 存储副本的元数据。如果未使用复制表，则可以省略这一节参数。
 
 以下设置可通过子标签进行配置：
 
-| Setting                                         | Description                                                                                                                                                                                                                                                             |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `node`                                          | ZooKeeper 端点。你可以设置多个端点。例如：`<node index="1"><host>example_host</host><port>2181</port></node>`。`index` 属性指定尝试连接 ZooKeeper 集群时各节点的顺序。                                                                                                                                     |
-| `operation_timeout_ms`                          | 单个操作的最大超时时间 (以毫秒为单位) 。                                                                                                                                                                                                                                                  |
-| `session_timeout_ms`                            | 客户端会话的最大超时时间 (以毫秒为单位) 。                                                                                                                                                                                                                                                 |
-| `root` (optional)                               | 作为 ClickHouse 服务端 所使用 znode 根节点的 znode。                                                                                                                                                                                                                                 |
-| `fallback_session_lifetime.min` (optional)      | 当主节点不可用时，连接到回退节点的 ZooKeeper 会话生命周期下限 (负载均衡) 。以秒为单位。默认值：3 小时。                                                                                                                                                                                                            |
-| `fallback_session_lifetime.max` (optional)      | 当主节点不可用时，连接到回退节点的 ZooKeeper 会话生命周期上限 (负载均衡) 。以秒为单位。默认值：6 小时。                                                                                                                                                                                                            |
-| `identity` (optional)                           | 访问所请求 znode 时 ZooKeeper 所需的用户名和密码。                                                                                                                                                                                                                                      |
-| `use_compression` (optional)                    | 如果设置为 true，则在 Keeper 协议中启用压缩。                                                                                                                                                                                                                                           |
-| `pipelined_requests` (optional)                 | 在 Keeper 协议中启用管道化请求，使客户端通过一次套接字写入发送多个排队中的请求。仅当 Keeper 具备 `pipelined_requests` 功能标志时才会使用。默认值：`true`。                                                                                                                                                                     |
-| `use_xid_64` (optional)                         | 启用 64 位事务 ID。设置为 `true` 以启用扩展事务 ID 格式。默认值：`false`。                                                                                                                                                                                                                      |
-| `pass_opentelemetry_tracing_context` (optional) | 启用将 OpenTelemetry 追踪上下文传播到 Keeper 请求。启用后，将为 Keeper 操作创建 tracing spans，从而实现跨 ClickHouse 和 Keeper 的分布式链路追踪。更多详情请参见 [Tracing ClickHouse Keeper Requests](/zh/guides/oss/deployment-and-scaling/monitoring/opentelemetry#tracing-clickhouse-keeper-requests)。默认值：`false`。 |
+| Setting                                         | Description                                                                                                                                                                                                                                                          |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node`                                          | ZooKeeper 端点。你可以设置多个端点。例如：`<node index="1"><host>example_host</host><port>2181</port></node>`。`index` 属性指定尝试连接 ZooKeeper 集群时各节点的顺序。                                                                                                                                  |
+| `operation_timeout_ms`                          | 单个操作的最大超时时间 (以毫秒为单位) 。                                                                                                                                                                                                                                               |
+| `session_timeout_ms`                            | 客户端会话的最大超时时间 (以毫秒为单位) 。                                                                                                                                                                                                                                              |
+| `root` (optional)                               | 作为 ClickHouse 服务器 所使用 znode 根节点的 znode。                                                                                                                                                                                                                           |
+| `fallback_session_lifetime.min` (optional)      | 当主节点不可用时，连接到回退节点的 ZooKeeper 会话生命周期下限 (负载均衡) 。以秒为单位。默认值：3 小时。                                                                                                                                                                                                         |
+| `fallback_session_lifetime.max` (optional)      | 当主节点不可用时，连接到回退节点的 ZooKeeper 会话生命周期上限 (负载均衡) 。以秒为单位。默认值：6 小时。                                                                                                                                                                                                         |
+| `identity` (optional)                           | 访问所请求 znode 时 ZooKeeper 所需的用户名和密码。                                                                                                                                                                                                                                   |
+| `use_compression` (optional)                    | 如果设置为 true，则在 Keeper 协议中启用压缩。                                                                                                                                                                                                                                        |
+| `use_xid_64` (optional)                         | 启用 64 位事务 ID。设置为 `true` 以启用扩展事务 ID 格式。默认值：`false`。                                                                                                                                                                                                                   |
+| `pass_opentelemetry_tracing_context` (optional) | 启用将 OpenTelemetry 链路追踪上下文传播到 Keeper 请求。启用后，将为 Keeper 操作创建 tracing spans，从而实现跨 ClickHouse 和 Keeper 的分布式链路追踪。更多详情请参见 [Tracing ClickHouse Keeper Requests](/zh/guides/oss/deployment-and-scaling/monitoring/opentelemetry#tracing-clickhouse-keeper-requests)。默认值：`false`。 |
 
 此外，还有 `zookeeper_load_balancing` 设置 (可选) ，可用于选择 ZooKeeper 节点的选择算法：
 
@@ -40,7 +39,7 @@ import SystemLogParameters from '/snippets/zh/_system-log-parameters.mdx';
 | ------------------------------- | ----------------------------------------------------------------- |
 | `random`                        | 随机选择一个 ZooKeeper 节点。                                              |
 | `in_order`                      | 选择第一个 ZooKeeper 节点；如果它不可用，则选择第二个，依此类推。                            |
-| `nearest_hostname`              | 选择 hostname 与 服务端 的 hostname 最相近的 ZooKeeper 节点，比较方式为名称前缀。      |
+| `nearest_hostname`              | 选择 hostname 与 server 的 hostname 最相近的 ZooKeeper 节点，比较方式为名称前缀。      |
 | `hostname_levenshtein_distance` | 与 nearest&#95;hostname 类似，但按 Levenshtein distance 的方式比较 hostname。 |
 | `first_or_random`               | 选择第一个 ZooKeeper 节点；如果它不可用，则从剩余的 ZooKeeper 节点中随机选择一个。              |
 | `round_robin`                   | 选择第一个 ZooKeeper 节点；如果发生重新连接，则选择下一个。                               |
@@ -76,10 +75,10 @@ import SystemLogParameters from '/snippets/zh/_system-log-parameters.mdx';
 
 * [复制](/zh/reference/engines/table-engines/mergetree-family/replication)
 * [ZooKeeper 程序员指南](http://zookeeper.apache.org/doc/current/zookeeperProgrammers.html)
-* [ClickHouse 与 Zookeeper 之间的可选安全通信](/zh/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
+* [ClickHouse 与 ZooKeeper 之间的可选安全通信](/zh/guides/oss/deployment-and-scaling/keeper/ssl-zookeeper)
 
 <div id="zookeeper_log">
-  ## zookeeper_log {#zookeeper_log}
+  ## zookeeper_log
 </div>
 
 [`zookeeper_log`](/zh/reference/system-tables/zookeeper_log) 系统表的相关设置。

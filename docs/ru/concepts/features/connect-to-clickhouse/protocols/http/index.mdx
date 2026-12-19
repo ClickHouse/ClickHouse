@@ -77,8 +77,7 @@ Ok.
 </Note>
 
 В случае успеха вы получите код ответа 200 и результат в теле ответа.
-Если возникла ошибка, вы получите текстовое описание ошибки в теле ответа.
-Код ответа зависит от ошибки, см. [HTTP-коды ответа для ошибок](#http-error-response-codes).
+Если возникла ошибка, вы получите код ответа 500 и текстовое описание ошибки в теле ответа.
 
 Запросы с использованием GET выполняются в режиме «только для чтения». Это означает, что для запросов, изменяющих данные, можно использовать только метод POST.
 Сам запрос можно передать либо в теле POST-запроса, либо в параметре URL. Рассмотрим несколько примеров.
@@ -116,7 +115,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -319,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter` не является механизмом управления доступом. Он добавляет предложение `WHERE` поверх оборачивающего подзапроса, поэтому исходные данные могут быть прочитаны и обработаны ещё до применения фильтра. Чтобы ограничить, к каким строкам у пользователя есть доступ, используйте [ROW POLICY](/ru/concepts/features/security/access-rights#row-policy-management).
+  `filter` не является механизмом управления доступом. Он добавляет предложение `WHERE` поверх оборачивающего подзапроса, поэтому исходные данные могут быть прочитаны и обработаны ещё до применения фильтра. Чтобы ограничить, к каким строкам у пользователя есть доступ, используйте [ROW POLICY](/ru/concepts/features/security/access-rights#row-policy-management) или [`additional_table_filters`](/ru/reference/settings/session-settings/additional#additional_table_filters).
 </Warning>
 
 ### Переопределение форматов и сжатия {#format-and-compression-overrides}
@@ -337,28 +336,6 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 `compression` относится только к формированию HTTP-ответа и обрабатывается до выполнения запроса. Передавайте её через URL-параметр HTTP-запроса, расширение в пути или профиль пользователя. Указание её в предложении `SETTINGS` внутри запроса приводит к ошибке.
 
 Бинарные и сжатые HTTP-ответы содержат заголовок `Content-Disposition: attachment; filename=…`. Имя файла формируется из пути URL, а если путь его не задаёт, используется `result.<format>.<compression>`.
-
-### Скачивание результата запроса в виде файла {#into-outfile}
-
-Запрос с [`INTO OUTFILE`](/ru/reference/statements/select/into-outfile) возвращает файл в качестве ответа. Сервер не записывает файл на диск. Запрос, написанный для клиента командной строки, можно вставить в веб-интерфейс, и браузер скачает результат.
-
-* Ответ содержит заголовок `Content-Disposition: attachment` с именем файла без каталогов.
-* Формат и сжатие определяются по имени файла, как и в клиенте командной строки.
-* Предложение `FORMAT`, а также настройки `format` и `output_format` имеют приоритет над расширением файла. `default_format` применяется только к имени файла без известного расширения.
-* Ответ никогда не разбивается на кадры, даже если задана настройка `framing_output_format`.
-* Если запрос завершается с ошибкой до начала ответа, в ответ передаётся сообщение об ошибке в виде открытого текста без `Content-Disposition`, поэтому браузер покажет ошибку, а не сохранит её в файл. Это относится к любому ответу, который иначе был бы вложением, если только сообщение не сжимается вместе с файлом — настройкой `compression`, сжатием, указанным в пути URL, или параметром `compress=1`.
-* Если запрос завершается с ошибкой после начала ответа, передача прерывается. Удалите неполный файл.
-
-```bash
-curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
-zcat numbers.csv.gz
-```
-
-```response
-0
-1
-2
-```
 
 ### Использование таблицы, указанной в пути, с запросом {#implicit-table}
 
@@ -694,13 +671,7 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. В параметрах URL `user` и `password`
 
 <Warning>
-  Мы не рекомендуем использовать этот способ. Пароль является частью URL, поэтому он может быть:
-
-  * записан в журнал веб-прокси и закэширован в браузере;
-  * возвращён функцией [`currentRequestURL`](/ru/reference/functions/regular-functions/other-functions#currentRequestURL), в том числе в обработчике [`CREATE HANDLER`](/ru/reference/statements/create/handler), определённом другим пользователем;
-  * отправлен на удалённые серверы, к которым подключается запрос.
-
-  Вместо этого используйте базовую аутентификацию HTTP или заголовки `X-ClickHouse-User` и `X-ClickHouse-Key`.
+  Мы не рекомендуем использовать этот способ, поскольку параметр может быть записан в журнал веб-прокси и закэширован в браузере
 </Warning>
 
 Например:
@@ -846,31 +817,6 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 В этом случае `?role=my_role&role=my_other_role` работает аналогично выполнению `SET ROLE my_role, my_other_role` перед оператором.
 
 На параметр запроса `role` не влияет настройка сервера `access_control_improvements.readonly_restricts_set_role`, которая запрещает только операторы `SET ROLE` и `SET DEFAULT ROLE`.
-
-## Коды HTTP-ответов при ошибках {#http-error-response-codes}
-
-Код ответа при ошибке зависит от кода ошибки ClickHouse.
-Если ошибка возникает до того, как ClickHouse завершит отправку заголовков ответа, код ошибки ClickHouse передаётся в заголовке ответа `X-ClickHouse-Exception-Code`.
-Код ответа устанавливается, только если ошибка произошла до начала отправки ответа; см. [нюансы кодов HTTP-ответов](#http_response_codes_caveats).
-
-| Код ответа                     | Ошибки                                                                                                                                                                                                                                                                                                                                                        |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `400 Bad Request`              | Ошибка в запросе: синтаксическая ошибка, неверный тип или количество аргументов, неправильное использование агрегатной функции, значение, которое не удаётся разобрать или преобразовать, деление на ноль или неверное значение настройки. Например, `SYNTAX_ERROR`, `ILLEGAL_TYPE_OF_ARGUMENT`, `NOT_AN_AGGREGATE`, `CANNOT_PARSE_TEXT`, `ILLEGAL_DIVISION`. |
-| `401 Unauthorized`             | Пользователь должен указать пароль: `REQUIRED_PASSWORD`.                                                                                                                                                                                                                                                                                                      |
-| `403 Forbidden`                | Пользователь неизвестен, пароль неверен или доступ запрещён. Например, `AUTHENTICATION_FAILED`, `ACCESS_DENIED`.                                                                                                                                                                                                                                              |
-| `404 Not Found`                | Запрос ссылается на несуществующий объект, например таблицу, базу данных, функцию или настройку. Например, `UNKNOWN_TABLE`, `UNKNOWN_FUNCTION`.                                                                                                                                                                                                               |
-| `408 Request Time-out`         | Запрос выполнялся дольше установленного лимита времени: `TIMEOUT_EXCEEDED`.                                                                                                                                                                                                                                                                                   |
-| `409 Conflict`                 | Создаваемые таблица, база данных, словарь, объект управления доступом (например, пользователь или роль) или обработчик HTTP уже существуют. Например, `TABLE_ALREADY_EXISTS`.                                                                                                                                                                                 |
-| `411 Length Required`          | В запросе не указана длина: `HTTP_LENGTH_REQUIRED`.                                                                                                                                                                                                                                                                                                           |
-| `413 Request Entity Too Large` | После выполнения `ALTER` метаданные таблицы превысили бы `max_query_size`, или запрос Kusto превышает `max_query_size`: `QUERY_IS_TOO_LARGE`. SQL-запрос, превышающий `max_query_size`, считается ошибкой `SYNTAX_ERROR` и возвращает `400`.                                                                                                                  |
-| `415 Unsupported Media Type`   | Сервер не принимает тип содержимого или кодирование тела запроса: `UNSUPPORTED_MEDIA_TYPE`.                                                                                                                                                                                                                                                                   |
-| `500 Internal Server Error`    | Любая другая ошибка.                                                                                                                                                                                                                                                                                                                                          |
-| `501 Not Implemented`          | Запрос использует неподдерживаемую возможность: `NOT_IMPLEMENTED`.                                                                                                                                                                                                                                                                                            |
-| `503 Service Unavailable`      | Временная проблема на сервере, например сетевой тайм-аут. Повторная попытка может оказаться успешной. Например, `SOCKET_TIMEOUT`, `CANNOT_SCHEDULE_TASK`.                                                                                                                                                                                                     |
-
-Начиная с версии 27.1, код `400` возвращается для большего числа ошибок в запросе, например `ILLEGAL_TYPE_OF_ARGUMENT` и `NOT_AN_AGGREGATE`.
-Кроме того, начиная с версии 27.1 используется код ответа `409`.
-Ранее для этих ошибок возвращался код `500`.
 
 ## Нюансы кодов HTTP-ответов {#http_response_codes_caveats}
 
@@ -1138,10 +1084,6 @@ $ curl -v 'http://localhost:8123/predefined_query'
 `predefined_query_handler` поддерживает настройку значений `Settings` и `query_params`. Для обработчика типа `predefined_query_handler` можно настроить `query`.
 
 `query` — обязательный параметр конфигурации, задающий предопределённый запрос для `predefined_query_handler`. Когда HTTP-запрос соответствует правилу, ClickHouse выполняет этот запрос и возвращает его результат.
-
-Тело запроса дописывается к настроенному запросу только в качестве данных для `INSERT` (или для табличной функции `input`). Никакие другие настроенные запросы оно не дополняет.
-
-Тело запроса `INSERT` — это его данные в исходном виде. Начальные пробельные символы в теле, например пробел или перевод строки, являются частью данных и не пропускаются.
 
 В следующем примере задаются значения настроек [`max_threads`](/ru/reference/settings/session-settings/max-threads#max_threads) и [`max_final_threads`](/ru/reference/settings/session-settings/max#max_final_threads), а затем выполняется запрос к системной таблице для проверки того, что настройки успешно применены.
 

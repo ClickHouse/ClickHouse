@@ -879,8 +879,6 @@ Los datos con un `TTL` expirado se eliminan cuando ClickHouse fusiona partes de 
 
 Cuando ClickHouse detecta que los datos han expirado, realiza una fusión no programada. Para controlar la frecuencia de estas fusiones, puede establecer `merge_with_ttl_timeout`. Si el valor es demasiado bajo, se realizarán muchas fusiones no programadas que pueden consumir muchos recursos.
 
-Una parte cuyas filas expiran de forma escalonada se reescribe cada `merge_with_ttl_timeout` mientras contenga a la vez filas expiradas y no expiradas. Para evitarlo, `ttl_only_drop_parts` elimina una parte en cuanto todas sus filas han expirado, y `ttl_group_by_only_fully_expired_parts` aplica una regla `GROUP BY` a una parte en cuanto todas sus filas han expirado para esa regla.
-
 Si ejecuta la consulta `SELECT` entre fusiones, puede obtener datos expirados. Para evitarlo, use la consulta [OPTIMIZE](/es/reference/statements/optimize) antes de `SELECT`.
 
 **Vea también**

@@ -160,14 +160,10 @@ terraform import clickhouse_postgres_service.example xxxxxxxx-xxxx-xxxx-xxxx-xxx
 
 لا تُستعاد كلمة المرور عند الاستيراد (إذ لا تُرجعها واجهة برمجة تطبيقات). بعد الاستيراد، تؤدي أول عملية apply إلى تبديل الخدمة إلى `password` أو `password_wo` المعرَّفين في الإعدادات الخاصة بك.
 
-## نقاط النهاية الخاصة {#private-endpoints}
-
-تُدار خدمة AWS PrivateLink لأي خدمة عبر موردين منفصلين، يتوفران بدءًا من الإصدار **v3.45.0** من المزوّد: يُنشئ `clickhouse_postgres_private_endpoint` خدمة نقطة النهاية، بينما يتولى `clickhouse_postgres_private_endpoint_attachment` إدارة نقاط نهاية VPC المسموح لها بالاتصال. للاطلاع على أمثلة، راجع [AWS PrivateLink لـ ClickHouse Managed Postgres](/ar/products/managed-postgres/aws-privatelink#option-3-terraform-service).
-
 ## العمليات غير المدعومة {#unsupported-operations}
 
 العناصر التالية غير موجودة عمدًا في مخطط المورد:
 
 * الأوامر التشغيلية (إعادة التشغيل، ترقية العقدة، تبديل الأدوار).
-* قوائم السماح لعناوين IP، وإعدادات النسخ الاحتياطي، ونوافذ الصيانة، ومفاتيح التشفير التي يديرها العميل، وBYOC.
+* قوائم السماح لعناوين IP، ونقاط النهاية الخاصة، وإعدادات النسخ الاحتياطي، ونوافذ الصيانة، ومفاتيح التشفير التي يديرها العميل، وBYOC.
 * مهل دورة الحياة القابلة للتهيئة — لا توجد كتلة `timeouts {}`.

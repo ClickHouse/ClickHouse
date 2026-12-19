@@ -26,37 +26,6 @@ Obsoleto desde a v26.9: o analisador não pode mais ser desabilitado.
 
 O analisador é a infraestrutura de análise e planejamento de consultas adotada por padrão desde a v24.3. Na v26.9, esta configuração foi congelada em seu único valor compatível, `1`, e a configuração `compatibility` não a reverte mais. Na v26.10, a análise de consultas para a qual ela alternava foi removida. Por compatibilidade retroativa, o valor `0` ainda é aceito e substituído por `1`, de modo que consultas, configurações de sessão, settings profiles e configurações de client que ainda definem `enable_analyzer = 0` continuam funcionando, agora com o analisador. Para comparar o comportamento ou o desempenho de uma consulta com a antiga análise de consultas, use uma versão do ClickHouse anterior à v26.9.
 
-## allow_experimental_codecs_in_received_data {#allow_experimental_codecs_in_received_data}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nova configuração para recusar codecs de compressão experimentais e Beta em dados comprimidos recebidos de um Client ou de outro servidor. Mantenha o valor padrão independentemente de `compatibility`."}]}]} />
-
-Aceita blocos comprimidos com os codecs de compressão experimentais e Beta (aqueles habilitados por uma configuração `enable_<codec>_codec` e as variantes `byte_mask` e `bit_mask` de `T64`) em dados comprimidos recebidos de um Client ou de outro servidor: pacotes `Data` do protocolo nativo, o corpo de uma requisição HTTP com `decompress=1` e os resultados de consultas a outros servidores. Os decodificadores desses codecs não estão preparados para receber dados de fontes não confiáveis. Quando a configuração está desabilitada, um bloco com um desses codecs, mesmo que aninhado em `Multiple`, é recusado com uma exceção. O próprio ClickHouse envia pela rede apenas os codecs `NONE`, `LZ4`, `LZ4HC` e `ZSTD` (consulte `network_compression_method`). Partes de dados, replicação, backups e a cláusula `CODEC` das definições de tabela não são afetados.
-
-## allow_experimental_gpu_aggregation {#allow_experimental_gpu_aggregation}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração experimental para calcular agregações compatíveis em uma GPU."}]}]} />
-
-Calcula um `GROUP BY` sobre uma tabela `MergeTree` em uma GPU CUDA: os blocos comprimidos das colunas são enviados ao dispositivo,
-que os descomprime, avalia o `PREWHERE`, calcula as expressões agregadas e agrupa as linhas; apenas os
-grupos são enviados de volta. O `EXPLAIN` exibe `ReadFromGPUCompressedColumns` e `GPUAggregating` quando o dispositivo é utilizado.
-
-O dispositivo processa `sum`, `min`, `max`, `count` e `avg` (os dois últimos apenas com `GROUP BY`) de colunas numéricas, ou de
-expressões sobre elas, agrupadas por colunas inteiras ou `String`, em partes no formato wide. O restante — outras funções de agregação,
-colunas `Nullable`, `Decimal` e `LowCardinality`, somas de `Float32`, `min` e `max` de números de ponto flutuante, `ROLLUP`, `CUBE`,
-`GROUPING SETS`, `FINAL`, amostragem, mutações ainda não materializadas, consultas distribuídas — é agregado na CPU. Assim, a
-configuração altera onde a consulta é calculada, e não o que ela retorna. Uma soma de números de ponto flutuante adiciona os valores em uma ordem diferente da
-usada pela CPU, por isso os últimos bits do resultado podem divergir.
-
-Requer um build com `-DENABLE_GPU=1`. Uma consulta processada pelo dispositivo falha em máquinas sem um dispositivo utilizável.
-
 ## allow_experimental_hash_functions {#allow_experimental_hash_functions}
 
 <ExperimentalBadge />

@@ -94,17 +94,6 @@ Prepara una cuenta nueva de AWS, un proyecto de GCP o una suscripción de Azure 
     <Note>
       Las infraestructuras BYOC incorporadas antes de la introducción de los ID externos utilizan el valor de marcador de posición `emptyid` para mantener la compatibilidad con versiones anteriores. La consola muestra este valor al añadir infraestructura a una cuenta de AWS con una implementación legacy existente, para que todas las infraestructuras de la cuenta mantengan una configuración de confianza coherente. Si desea cambiar a un ID externo único, póngase en contacto con el soporte de ClickHouse.
     </Note>
-
-#### Permisos para aplicar el módulo de Azure {#azure-module-permissions}
-
-    El módulo de Terraform de Azure agrega a su inquilino la aplicación ClickHouse BYOC, registrada en el inquilino de Microsoft Entra de ClickHouse, como entidad de servicio (aplicación empresarial). Además, otorga a esa entidad de servicio el permiso de aplicación de Microsoft Graph `Application.ReadWrite.OwnedBy` y crea un rol personalizado `ClickHouse BYOC Provisioner`, que le asigna en la suscripción. Por lo tanto, la identity que ejecuta `terraform apply` necesita:
-
-    * **En Microsoft Entra ID**: para un usuario, el rol Global Administrator, o bien Application Administrator o Cloud Application Administrator junto con Privileged Role Administrator. Application Administrator y Cloud Application Administrator, por sí solos, no pueden conceder permisos de aplicación de Microsoft Graph. Para una entidad de servicio, como la identity de una canalización de CI/CD, se necesitan los permisos de aplicación de Microsoft Graph `Application.ReadWrite.All` y `AppRoleAssignment.ReadWrite.All`.
-    * **En la suscripción**: el rol Owner o User Access Administrator.
-
-    Estos permisos solo se necesitan una vez, para la identity que ejecuta el onboarding, y ClickHouse no los conserva. Puede activar los roles mediante Microsoft Entra Privileged Identity Management (PIM) mientras dure la ejecución de `terraform apply`, o pedir a un administrador del inquilino que lo ejecute. Al final, la entidad de servicio de ClickHouse solo conserva `Application.ReadWrite.OwnedBy` en su inquilino y el rol personalizado en la suscripción incorporada. Consulte [Entidad de servicio de onboarding](/es/products/bring-your-own-cloud/reference/privilege#onboarding-service-principal).
-
-    Si `terraform apply` falla en `azuread_service_principal.this` con `Authorization_RequestDenied: When using this permission, the backing application of the service principal being created must in the local tenant`, significa que Terraform se está ejecutando como una entidad de servicio con `Application.ReadWrite.OwnedBy`, que solo abarca las aplicaciones registradas en su propio inquilino. Pida a un administrador del inquilino que aplique el módulo o que conceda los permisos indicados anteriormente a la identity que lo ejecuta.
   </Step>
 
   <Step title="Configure la infraestructura BYOC" id="setup-byoc-infrastructure">

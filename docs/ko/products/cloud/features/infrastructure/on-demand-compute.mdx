@@ -60,9 +60,9 @@ on-demand 컴퓨트를 사용하려면 다음 설정을 지정하십시오.
 
 | 설정                                             | 필요한 값          | 목적                                                                                  |
 | ---------------------------------------------- | -------------- | ----------------------------------------------------------------------------------- |
-| `make_distributed_plan`                        | Yes            | 분산 쿼리 계획을 활성화합니다. On-Demand Compute에 필요합니다.                                         |
-| `distributed_plan_workers_num`                 | Yes            | 해당 쿼리에 임대할 worker 수입니다. 값이 `0`(기본값)이면 쿼리가 워커 풀이 아닌 사용자의 서비스에서 실행됩니다.        |
-| `enable_parallel_replicas`                     | Yes (`0`으로 설정) | 병렬 레플리카는 분산 실행 계획(distributed plan)과 호환되지 않습니다.                                                          |
+| `make_distributed_plan`                        | Yes            | 실험적 분산 쿼리 계획을 활성화합니다. On-Demand Compute에 필요합니다.                                     |
+| `distributed_plan_workers_num`                 | Yes            | 해당 쿼리에 임대할 worker 수입니다. 값이 `0`(기본값)이면 쿼리가 worker 풀이 아닌 사용자의 service에서 실행됩니다.        |
+| `enable_parallel_replicas`                     | Yes (`0`으로 설정) | 병렬 레플리카는 분산 계획과 호환되지 않습니다.                                                          |
 | `distributed_plan_fallback_to_local_execution` | No (기본값 `0`)   | 계획을 분산할 수 없을 때 로컬 실행으로 폴백할지 여부를 지정하는 설정입니다(`make_distributed_plan`이 활성화된 경우에만 적용됨). |
 
 <Tip>
@@ -285,7 +285,7 @@ worker가 서비스에 임대되어 있는 동안 플랫폼은 해당 worker와 
 
 <AccordionGroup>
   <Accordion title="On-Demand Compute는 오픈 소스입니까?">
-    아니요. 이는 ClickHouse Cloud 아키텍처로, ClickHouse 서버(분산 실행 계획(distributed plan)), data plane(워커 풀 및 임대), 컨트롤 플레인으로 구성됩니다. `make_distributed_plan` 설정과 CBO는 ClickHouse OSS에도 있지만, 공유 워커 풀과 stateless 실행은 Cloud에서만 제공됩니다.
+    아니요. 이는 ClickHouse Cloud 아키텍처로, ClickHouse 서버(distributed plan), data plane(worker 풀 및 임대), 컨트롤 플레인으로 구성됩니다. 실험적 `make_distributed_plan` 설정과 CBO는 ClickHouse OSS에도 있지만, 공유 worker 풀과 stateless 실행은 Cloud에서만 제공됩니다.
   </Accordion>
 
   <Accordion title="비공개 프리뷰에 참여하려면 특정 버전이 필요합니까?">
@@ -297,15 +297,15 @@ worker가 서비스에 임대되어 있는 동안 플랫폼은 해당 worker와 
   </Accordion>
 
   <Accordion title="production 환경에서 사용할 수 있습니까?">
-    실제 워크로드를 실행할 수는 있지만, 이는 비공개 프리뷰입니다. 알려진 제한 사항과 아직 알려지지 않은 제한 사항이 있으며, 워커 풀 availability에 대한 SLO/SLA는 제공되지 않습니다.
+    실제 workload를 실행할 수는 있지만, 이는 비공개 프리뷰입니다. 알려진 제한 사항과 아직 알려지지 않은 제한 사항이 있으며, worker 풀 availability에 대한 SLO/SLA는 제공되지 않습니다.
   </Accordion>
 
   <Accordion title="서비스의 자동 스케일링과는 어떻게 다릅니까?">
-    자동 스케일링은 기본 서비스에 할당된 컴퓨트를 변경합니다. 반면 비공개 프리뷰 기간의 On-Demand Compute는 기본 서비스 크기를 변경하지 않고, 조건을 충족하는 `SELECT` 쿼리가 관리형 풀의 worker를 일시적으로 사용할 수 있도록 합니다. 즉, 자동 스케일링은 상시 서비스 용량을 관리하고, On-Demand Compute는 특정 워크로드에 일시적인 컴퓨트를 제공합니다.
+    자동 스케일링은 기본 서비스에 할당된 컴퓨트를 변경합니다. 반면 비공개 프리뷰 기간의 On-Demand Compute는 기본 서비스 크기를 변경하지 않고, 조건을 충족하는 `SELECT` 쿼리가 관리형 풀의 worker를 일시적으로 사용할 수 있도록 합니다. 즉, 자동 스케일링은 상시 서비스 용량을 관리하고, On-Demand Compute는 특정 workload에 일시적인 컴퓨트를 제공합니다.
   </Accordion>
 
   <Accordion title="질문은 어디에 할 수 있습니까?">
-    계정 담당 팀에 문의하시면 On-Demand Compute 담당 제품 매니저를 연결해 드립니다.
+    account team에 문의하시면 On-Demand Compute 담당 제품 매니저를 연결해 드립니다.
   </Accordion>
 
   <Accordion title="버그는 어디에 보고할 수 있습니까?">

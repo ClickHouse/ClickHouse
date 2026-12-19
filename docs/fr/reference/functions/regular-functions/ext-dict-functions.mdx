@@ -704,12 +704,12 @@ SELECT dictGetDateTimeOrDefault('all_types_dict', 'DateTime_value', 999, toDateT
 
 ## dictGetDescendants {#dictGetDescendants}
 
-Introduit dans : v21.4.0
+Introduit dans : v21.4.0
 
 Renvoie tous les descendants comme si la fonction [`dictGetChildren`](#dictGetChildren) était appliquée récursivement `level` fois.
 
 <Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
@@ -730,7 +730,7 @@ Renvoie les descendants de la clé. [`Array(UInt64)`](/fr/reference/data-types/a
 
 **Exemples**
 
-**Obtenir les descendants de second niveau d&#39;une clé**
+**Obtenir les enfants du premier niveau d&#39;un dictionnaire**
 
 ```sql title=Query
 CREATE TABLE hierarchy_source (id UInt64, parent_id UInt64, name String) ENGINE = Memory;

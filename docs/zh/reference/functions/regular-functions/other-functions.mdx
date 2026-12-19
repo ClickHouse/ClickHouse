@@ -1012,9 +1012,8 @@ SELECT currentQueryID();
 
 引入版本：v26.8.0
 
-返回调用该查询的 HTTP 请求 URL (路径和查询字符串) ，内容与客户端发送时完全一致。
+返回调用该查询的 HTTP 请求 URL (路径和查询字符串) 。
 如果该查询不是通过 HTTP 调用的，则返回空字符串。
-通过 URL 传递的凭证 (例如 `password` 参数) 也会一并返回。
 
 与 SQL 定义的 HTTP 处理程序 (`CREATE HANDLER`) 结合使用时，可用于提取
 嵌入请求路径中的参数。
@@ -2664,7 +2663,7 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 宏在配置文件的 [`<macros>`](/zh/reference/settings/server-settings/settings/other#macros) 部分中定义，即使服务器的主机名很复杂，也可以使用便于识别的名称来区分服务器。
 如果该函数是在分布式表的上下文中执行，它会生成一个普通列，其中的值与各个分片相关。
 
-所有用户都可以读取服务器设置 [`public_macros`](/zh/reference/settings/server-settings/settings/other#public_macros) 中列出的宏 (默认为 `replica`、`shard` 和 `cluster`) 。读取其他宏则需要具有 `system.macros` 上的 `SELECT` 特权，该表仅向拥有此特权的用户显示这些宏。
+与读取该表一样，需要在 `system.macros` 上具有 `SELECT` 权限。
 要求 `system.macros` 上没有行策略，或者其行策略的条件为常量 `1` (`true`) ，否则将返回 `ACCESS_DENIED` 错误。
 
 <Note>
@@ -2739,7 +2738,7 @@ SELECT getMaxTableNameLengthForDatabase('default');
 
 返回 MergeTree 设置的当前值。
 
-所有用户都可以调用此函数，正如所有用户都可以读取 `system.merge_tree_settings` 一样。
+需要对 `system.merge_tree_settings` 拥有 `SELECT` 权限，与读取该表的要求相同。
 要求 `system.merge_tree_settings` 上未设置行策略，或者其行策略的条件为常量 `1` (`true`) ，否则将返回 `ACCESS_DENIED` 错误。
 
 <Note>
@@ -2856,7 +2855,7 @@ SELECT getServerPort('tcp_port');
 
 给定服务器设置名称，返回当前设置的值。
 
-所有用户都可以调用此函数，正如所有用户都可以读取 `system.server_settings` 一样。
+需要对 `system.server_settings` 拥有 `SELECT` 权限，与读取该表的要求相同。
 同时，`system.server_settings` 上不能有行策略，或者其行策略的条件必须为常量 `1` (`true`) ，否则将返回 `ACCESS_DENIED` 错误。
 
 <Note>
@@ -4635,33 +4634,31 @@ obfuscateQuery(query[, tag])
 **基本用法**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
+SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
 ```
 
 ```response title=Response
-SELECT verification, demur FROM riding WHERE demur > 27
+SELECT fruit, number FROM table WHERE number > 12
 ```
 
 **使用标签防止公共子表达式消除**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
+SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
 ```
 
 ```response title=Response
-SELECT woodland FROM privilege	SELECT phrase FROM offense
+SELECT a FROM b, SELECT c FROM d
 ```
 
 **不同的行会产生不同的结果**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
+SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
 ```
 
 ```response title=Response
-SELECT carrier FROM repair
-SELECT indigence FROM fav
-SELECT act FROM online
+SELECT 1	SELECT 1
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
@@ -4707,27 +4704,27 @@ obfuscateQueryWithSeed(query, seed)
 **使用整数种子进行确定性混淆**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
+SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
 ```
 
 ```response title=Response
-SELECT basin, diction FROM squeegee WHERE diction > 25
+SELECT name FROM users
 ```
 
 **使用字符串种子进行确定性混淆**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
 ```
 
 ```response title=Response
-SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
+SELECT id, value FROM data
 ```
 
 **相同的种子会产生相同的结果**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
+SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
 ```
 
 ```response title=Response
@@ -5175,7 +5172,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToString {#planToString}
+## planToASCII {#planToASCII}
 
 引入版本：v26.12.0
 
@@ -5188,7 +5185,7 @@ SELECT pg_table_is_visible(0)
 **语法**
 
 ```sql
-planToString(query_plan)
+planToASCII(query_plan)
 ```
 
 **参数**
@@ -5207,7 +5204,7 @@ planToString(query_plan)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToString(query_plan)
+SELECT planToASCII(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC
@@ -6847,64 +6844,6 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
-
-## windowEnd {#windowEnd}
-
-引入版本：v26.12.0
-
-返回 stream 中当前行所在窗口的结束位置。该结束位置本身不属于该窗口。
-
-使用 `STREAM ... WATERMARK ... TUMBLE` 或 `STREAM ... WATERMARK ... HOP` 读取 stream 时，该 stream 才具有窗口。
-只有窗口聚合返回的行才具有窗口。对于其他行，该函数会抛出异常。
-
-<Note>
-  此函数具有非确定性：使用相同参数调用时，可能返回不同的结果。
-</Note>
-
-**语法**
-
-```sql
-windowEnd()
-```
-
-**参数**
-
-* 无。
-
-**返回值**
-
-返回当前行所在窗口的结束时间，类型与 `WATERMARK FOR` 列的类型相同。[`Date`](/zh/reference/data-types/date)、[`Date32`](/zh/reference/data-types/date32)、[`DateTime`](/zh/reference/data-types/datetime) 或 [`DateTime64`](/zh/reference/data-types/datetime64)
-
-**示例**
-
-## windowStart {#windowStart}
-
-引入版本：v26.12.0
-
-返回 stream 中当前行所属窗口的起始时间。起始时间包含在该窗口内。
-
-使用 `STREAM ... WATERMARK ... TUMBLE` 或 `STREAM ... WATERMARK ... HOP` 读取 stream 时，stream 才具有窗口。
-只有窗口聚合返回的行才具有窗口。对于其他行，该函数会抛出异常。
-
-<Note>
-  此函数具有非确定性：对于相同参数，它可能返回不同的结果。
-</Note>
-
-**语法**
-
-```sql
-windowStart()
-```
-
-**参数**
-
-* 无。
-
-**返回值**
-
-返回当前行所在窗口的起始时间，其类型与 `WATERMARK FOR` 列的类型相同。[`Date`](/zh/reference/data-types/date)、[`Date32`](/zh/reference/data-types/date32)、[`DateTime`](/zh/reference/data-types/datetime) 或 [`DateTime64`](/zh/reference/data-types/datetime64)
-
-**示例**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

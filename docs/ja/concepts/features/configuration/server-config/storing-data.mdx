@@ -274,14 +274,11 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
   ローカルディスクでは、path 引数を
   サーバー設定 `custom_local_disks_base_directory` の配下にする必要があります。この設定にはデフォルト値はありません。
 
-  動的なcacheディスクを使用する場合は、サーバー側で `filesystem_caches_path` または `custom_cached_disks_base_directory` を設定してください。相対cacheパスはそのディレクトリ配下で解決され、絶対パスもそのディレクトリ内に置く必要があります。
+  動的なキャッシュディスクを使用する場合は、サーバー側で `filesystem_caches_path` または `custom_cached_disks_base_directory` を設定してください。相対キャッシュパスはそのディレクトリ配下で解決され、絶対パスもそのディレクトリ内に置く必要があります。
 </Note>
 
 `disk` の各引数は 1 回だけ指定できます。ただし、ディスクがリストとして読み取る引数は例外で、
 `s3` ディスクの `header` と `access_header`、および `encrypted` ディスクの `key` と `key_hex` が該当します。
-
-引数の値は、記述されたとおりにそのまま使用されます。サーバー設定ファイルの置換機能
-(`include`、`from_env`、`from_zk`) は `disk` の引数ではサポートされていません。これらを使用した定義は拒否されます。
 
 config ベースの構成と sql で定義した構成を組み合わせることも
 可能です:
@@ -365,8 +362,6 @@ Web アイデンティティ (環境変数 `AWS_ROLE_ARN` および `AWS_WEB_IDE
 | `s3_max_single_read_retries`                    | 再試行可能なエラーで読み取りに失敗した場合の、初回の試行を含む読み取り試行回数の上限。                                                                                                                                                                        | `4`                                                    |
 | `min_bytes_for_seek`                            | ディスク設定のリーダーでは受け付けられますが、現在のS3読み取りバッファでは使用されません。このバッファの設定には、[`remote_read_min_bytes_for_seek`](/ja/reference/settings/session-settings/other#remote_read_min_bytes_for_seek)を使用してください。                                  | `1048576` (1 MiB)                                      |
 | `metadata_path`                                 | ローカルのメタデータディレクトリ。`metadata_type=local` の場合に使用します。                                                                                                                                                                  | `<path>/disks/<disk_name>/` (`<path>` はサーバーのデータディレクトリ) |
-| `persistent_removal_log`                        | `true` の場合、バックグラウンドでの削除が保留中のBLOBのキューをメタデータディスク上の `.metadata/blobs_to_remove.log` に永続化し、再起動後も削除済みファイルのBLOBが確実に削除されるようにします。`metadata_type=local` と組み合わせて使用します。                                                       | `true`                                                 |
-| `metadata_removal_log_compaction_threshold`     | `.metadata/blobs_to_remove.log` 内の削除済みエントリがこの数に達すると、ログがコンパクションされます。                                                                                                                                                | `1000`                                                 |
 | `skip_access_check`                             | `true` の場合、起動時のディスクアクセスチェックをスキップします。                                                                                                                                                                               | `false`                                                |
 | `header`                                        | 指定した HTTP ヘッダーをリクエストに追加します。複数回指定できます。                                                                                                                                                                              | *                                                      |
 | `request_payer`                                 | リクエスタ支払いバケットにアクセスするには、`requester` に設定します。これにより、リクエストに `x-amz-request-payer: requester` が追加されます。                                                                                                                    | -                                                      |
@@ -554,13 +549,11 @@ Web アイデンティティ (環境変数 `AWS_ROLE_ARN` および `AWS_WEB_IDE
 
 #### その他のパラメーター {#azure-blob-storage-limit-parameters}
 
-| パラメーター                                      | 説明                                                                                                                                   | デフォルト                                                |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
-| `metadata_path`                             | ローカルのメタデータディレクトリ。`metadata_type=local` の場合のみ使用されます。                                                                                  | `<path>/disks/<disk_name>/`。`<path>` はサーバーのデータディレクトリ |
-| `persistent_removal_log`                    | `true` の場合、バックグラウンドでの削除を待つ保留中の BLOB のキューを、メタデータディスク上の `.metadata/blobs_to_remove.log` に永続化します。これにより、削除されたファイルの BLOB は再起動後も確実に削除されます。 | `true`                                               |
-| `metadata_removal_log_compaction_threshold` | `.metadata/blobs_to_remove.log` 内の削除済みエントリ数がこの値に達すると、ログがコンパクションされます。                                                                 | `1000`                                               |
-| `skip_access_check`                         | 起動時のディスクアクセスチェックをスキップします。認証やコンテナーの初期化は無効化しません。                                                                                       | `false`                                              |
-| `metadata_keep_free_space_bytes`            | ローカルのメタデータ用ディスク上で空き容量として確保するバイト数。                                                                                                    | `0`                                                  |
+| パラメーター                            | 説明                                                  | デフォルト                                                |
+| -------------------------------- | --------------------------------------------------- | ---------------------------------------------------- |
+| `metadata_path`                  | ローカルのメタデータディレクトリ。`metadata_type=local` の場合のみ使用されます。 | `<path>/disks/<disk_name>/`。`<path>` はサーバーのデータディレクトリ |
+| `skip_access_check`              | 起動時のディスクアクセスチェックをスキップします。認証やコンテナーの初期化は無効化しません。      | `false`                                              |
+| `metadata_keep_free_space_bytes` | ローカルのメタデータ用ディスク上で空き容量として確保するバイト数。                   | `0`                                                  |
 
 動作する構成例は結合テストディレクトリにあります (例: [test&#95;merge&#95;tree&#95;azure&#95;blob&#95;storage](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_merge_tree_azure_blob_storage/configs/config.d/storage_conf.xml) または [test&#95;azure&#95;blob&#95;storage&#95;zero&#95;copy&#95;replication](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_azure_blob_storage_zero_copy_replication/configs/config.d/storage_conf.xml) を参照してください) 。
 
@@ -610,7 +603,7 @@ SETTINGS disk = disk(
 
 #### パラメータ
 
-以下は、サーバー構成で定義するディスクのパラメータです。ユーザーの SQL から作成される動的な `disk(...)` 定義でも同じパラメータを使用できますが、サーバーにローカルファイルを読み取らせたり、サーバー自身の権限で動作させたりする認証情報パラメータは使用できません。`service_account_key_file` は常に拒否されます (秘密鍵をインラインで渡すには `service_account_key` を使用してください)。`service_account_key`、`google_adc_client_id`・`google_adc_client_secret`・`google_adc_refresh_token` の 3 つの組み合わせ、および `no_sign_request` と `use_environment_credentials = 0` は使用できます。これらをいずれも含まない定義は Application Default Credentials にフォールバックし、サーバーのアイデンティティが解決される可能性があるため、[`s3_allow_server_credentials_in_user_queries`](/ja/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) による制限を受けます。
+以下は、サーバー構成で定義するディスクのパラメータです。ユーザーの SQL から作成される動的な `disk(...)` 定義でも同じパラメータを使用できますが、サーバーにローカルファイルを読み取らせたり、サーバー自身の権限で動作させたりする認証情報パラメータは使用できません。`service_account_key_file` は常に拒否されます (秘密鍵をインラインで渡すには `service_account_key` を使用してください)。`from_env` または `from_zk` 経由で指定された認証情報パラメータも同様に拒否されます。リテラルで指定した `service_account_key`、リテラルで指定した `google_adc_client_id`、`google_adc_client_secret`、`google_adc_refresh_token`、および `no_sign_request` と `use_environment_credentials = 0` は使用できます。これらをいずれも含まない定義は Application Default Credentials にフォールバックし、サーバーのアイデンティティが解決される可能性があるため、[`s3_allow_server_credentials_in_user_queries`](/ja/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) による制限を受けます。
 
 | パラメーター                                                                         | 説明                                                                                                                                                                              | デフォルト値                                |
 | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
@@ -635,11 +628,9 @@ SETTINGS disk = disk(
 | `readonly`                                                                     | ディスクからの読み取りのみを許可します。                                                                                                                                                            | `false`                               |
 | `proxy`                                                                        | `s3` ディスクタイプと同じ形式のプロキシ設定。サーバー全体の `<proxy>` セクションおよびプロキシ関連の環境変数も適用されます。プロキシは各宛先のスキームに応じて選択されるため、`google_adc_token_uri` へのリクエストにはそのスキームに対応するプロキシが使用されます。                          | -                                     |
 
-明示的な認証情報のパラメーターがいずれも設定されておらず、かつ `use_environment_credentials` が `0` 以外の場合、クライアントは [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) にフォールバックします。その際は、次のソースのうち最初に見つかったものが使用されます。
+明示的な認証情報のパラメーターがいずれも設定されておらず、かつ `use_environment_credentials` が `0` 以外の場合、クライアントは [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) (`GOOGLE_APPLICATION_CREDENTIALS` 環境変数で参照されるキーファイル、または GCE/GKE 上のメタデータサーバー) にフォールバックします。
 
-1. `GOOGLE_APPLICATION_CREDENTIALS` 環境変数で指定された認証情報ファイル。この変数が設定されているにもかかわらずファイルを読み取れない場合、リクエストは `Cannot open credentials file` で失敗します。
-2. `gcloud` の認証情報ファイル `$HOME/.config/gcloud/application_default_credentials.json`(サーバープロセスからその存在を確認できる場合)。サーバープロセスに検索権限がない `HOME` の場合、サーバーからはこのファイルが存在しないものとして扱われます。たとえば、公式の Docker イメージのデフォルト設定のように、サーバーが `clickhouse` ユーザーとして実行されている場合の `/root` がこれに該当します。
-3. GCE/GKE 上のメタデータサーバー：インスタンスの service account、または Workload Identity によってポッドに紐付けられた service account。
+クライアントは、メタデータサーバーに問い合わせる前に、`$HOME/.config/gcloud/` 配下にある `gcloud` の認証情報ファイルを探します。このディレクトリが存在していても、サーバープロセスから読み取れない場合 (たとえば、`HOME` が `/root` なのにサーバーが `clickhouse` ユーザーとして実行されている場合など) 、クライアントはメタデータサーバーにフォールバックせず、`Cannot open credentials file` というエラーを報告します。その場合は、`HOME` をサーバーが読み取れるディレクトリ (`/var/lib/clickhouse` など) に設定するか、`GOOGLE_APPLICATION_CREDENTIALS` を明示的に設定してください。
 
 #### ネイティブ GCS ディスク上の Apache Iceberg {#native-gcs-storage-parameters}
 

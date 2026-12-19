@@ -2702,9 +2702,7 @@ SELECT ngramDistanceUTF8('abcde','cde')
 
 Introducido en: v20.1.0
 
-Similar a [`ngramDistance`](#ngramDistance), pero calcula la diferencia no simétrica entre una cadena `needle` y una cadena `haystack`: el resultado es la proporción de 4-gramas del needle que también están presentes en la cadena haystack.
-Cuanto mayor sea el valor devuelto, más probable es que el needle se encuentre en la cadena haystack.
-Esta función es útil para la búsqueda difusa de cadenas.
+Comprueba si la distancia de 4-gramas entre dos cadenas es menor o igual a un umbral dado.
 
 Para búsquedas sin distinción entre mayúsculas y minúsculas, o en formato UTF8, use las funciones `ngramSearchCaseInsensitive`, `ngramSearchUTF8`, `ngramSearchCaseInsensitiveUTF8`.
 
@@ -2721,7 +2719,7 @@ ngramSearch(haystack, needle)
 
 **Valor devuelto**
 
-Devuelve un número `Float32` entre `0` y `1`. Cuanto mayor sea el valor devuelto, más probable es que la cadena needle se encuentre en la cadena haystack. [`Float32`](/es/reference/data-types/float)
+Devuelve `1` si la distancia de 4-gramas entre las cadenas es menor o igual que un umbral (`1.0` de forma predeterminada); en caso contrario, `0`. [`UInt8`](/es/reference/data-types/int-uint)
 
 **Ejemplos**
 
@@ -2742,8 +2740,8 @@ SELECT ngramSearch('ClickHouse', 'Click')
 Introducido en: v20.1.0
 
 Proporciona una variante sin distinción entre mayúsculas y minúsculas de [`ngramSearch`](#ngramSearch).
-Calcula la diferencia no simétrica entre una cadena needle y una cadena haystack, sin distinguir entre mayúsculas y minúsculas: el resultado es la proporción de 4-gramas del needle que también están presentes en la cadena haystack.
-Cuanto mayor sea el valor devuelto, más probable es que el needle se encuentre en la cadena haystack.
+Calcula la diferencia no simétrica entre una cadena patrón y una cadena donde buscar; es decir, el número de n-gramas del patrón menos el número de n-gramas comunes, normalizado por el número de n-gramas del patrón.
+Comprueba si la distancia de 4-gramas entre dos cadenas es menor o igual que un umbral dado, sin distinguir entre mayúsculas y minúsculas.
 
 **Sintaxis**
 
@@ -2758,7 +2756,7 @@ ngramSearchCaseInsensitive(haystack, needle)
 
 **Valor devuelto**
 
-Devuelve un número `Float32` entre `0` y `1`. Cuanto mayor sea el valor devuelto, más probable es que la cadena needle se encuentre en la cadena haystack. [`Float32`](/es/reference/data-types/float)
+Devuelve `1` si la distancia de 4-gramas entre las cadenas es menor o igual al umbral (`1.0` de forma predeterminada); de lo contrario, `0`. [`UInt8`](/es/reference/data-types/int-uint)
 
 **Ejemplos**
 
@@ -2780,10 +2778,7 @@ Introducido en: v20.1.0
 
 Proporciona una variante UTF-8 de [`ngramSearch`](#ngramSearch) que no distingue entre mayúsculas y minúsculas.
 Asume que `haystack` y `needle` son cadenas UTF-8 e ignora las diferencias entre mayúsculas y minúsculas.
-Calcula la proporción de trigramas de la cadena needle que también están presentes en la cadena haystack.
-Cuanto mayor sea el valor devuelto, más probable es que la cadena needle se encuentre en la cadena haystack.
-
-La normalización de mayúsculas y minúsculas de los caracteres no ASCII es aproximada: funciona con la mayoría de las letras cirílicas, pero, por ejemplo, `ё` y `Ё` se tratan como letras diferentes.
+Comprueba si la distancia de 3-gramas entre dos cadenas UTF-8 es menor o igual que un umbral dado, sin distinguir entre mayúsculas y minúsculas.
 
 **Sintaxis**
 
@@ -2798,19 +2793,19 @@ ngramSearchCaseInsensitiveUTF8(haystack, needle)
 
 **Valor devuelto**
 
-Devuelve un número `Float32` entre `0` y `1`. Cuanto mayor sea el valor devuelto, más probable es que la needle se encuentre en la cadena haystack. [`Float32`](/es/reference/data-types/float)
+Devuelve `1` si la distancia de 3-gramas entre las cadenas es menor o igual que un umbral (`1.0` de forma predeterminada); en caso contrario, `0`. [`UInt8`](/es/reference/data-types/int-uint)
 
 **Ejemplos**
 
-**Búsqueda UTF-8 sin distinción entre mayúsculas y minúsculas mediante trigramas**
+**Búsqueda UTF-8 sin distinción entre mayúsculas y minúsculas mediante 3-gramas**
 
 ```sql title=Query
-SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')
+SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')
 ```
 
 ```response title=Response
-┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')─┐
-│                                                        1 │
+┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')─┐
+│                                               0.57142854 │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -2820,8 +2815,7 @@ Introducido en: v20.1.0
 
 Proporciona una variante UTF-8 de `ngramSearch`.
 Asume que `haystack` y `needle` son cadenas UTF-8.
-Calcula la proporción de trigramas del needle que también están presentes en la cadena haystack.
-Cuanto mayor sea el valor devuelto, más probable es que el needle se encuentre en la cadena haystack.
+Comprueba si la distancia de 3-gramas entre dos cadenas UTF-8 es inferior o igual a un umbral determinado.
 
 **Sintaxis**
 
@@ -2831,16 +2825,16 @@ ngramSearchUTF8(haystack, needle)
 
 **Argumentos**
 
-* `haystack` — cadena UTF-8 para comparación. [`String`](/es/reference/data-types/string)
-* `needle` — cadena UTF-8 para comparación. [`String`](/es/reference/data-types/string)
+* `haystack` — cadena UTF-8 para comparar. [`String`](/es/reference/data-types/string)
+* `needle` — cadena UTF-8 para comparar. [`String`](/es/reference/data-types/string)
 
 **Valor devuelto**
 
-Devuelve un número `Float32` entre `0` y `1`. Cuanto mayor sea el valor devuelto, más probable es que la needle se encuentre en la cadena haystack. [`Float32`](/es/reference/data-types/float)
+Devuelve `1` si la distancia de 3-gramas entre las cadenas es menor o igual que un umbral (`1.0` de forma predeterminada), o `0` en caso contrario. [`UInt8`](/es/reference/data-types/int-uint)
 
 **Ejemplos**
 
-**Búsqueda UTF-8 mediante trigramas**
+**Búsqueda UTF-8 mediante 3-gramas**
 
 ```sql title=Query
 SELECT ngramSearchUTF8('абвгдеёжз', 'гдеёзд')

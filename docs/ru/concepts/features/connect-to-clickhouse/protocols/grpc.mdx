@@ -54,13 +54,6 @@ ClickHouse поддерживает интерфейс [gRPC](https://grpc.io/).
     </grpc>
 ```
 
-## Ограничения {#grpc-limits}
-
-Начиная с версии 26.12, вызовы gRPC обслуживаются так же, как соединения по другим протоколам:
-
-* Они выполняются в потоках, обслуживающих клиентские соединения, — одновременно не более [`max_connections`](/ru/reference/settings/server-settings/settings/max#max_connections). Если все потоки заняты, новый вызов ставится в ожидание, а если в ожидании уже находится [`listen_backlog`](/ru/reference/settings/server-settings/settings/listen#listen_backlog) вызовов, он отменяется.
-* Потоковый вызов отменяется, если его первый `QueryInfo` не поступает в течение [`handshake_timeout_milliseconds`](/ru/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds). Вызов, завершившийся ошибкой до аутентификации (например, из-за неверного пароля), отменяется точно так же, если клиент не получает сообщение об ошибке в течение этого времени.
-
 ## Аутентификация {#grpc-authentication}
 
 Запрос аутентифицируется по полям `user_name` и `password` структуры `QueryInfo` (поле `quota` задаёт ключ квоты). Поле `user_name` необязательно: если оно пустое, запрос аутентифицируется от имени пользователя, указанного в [настройке сервера](/ru/reference/settings/server-settings/settings) `default_session_user` (если не настроено иное, это `default`), с переданным паролем, который может быть пустым, — точно так же, как HTTP-запрос без параметра `user`. Пустое имя пользователя — лишь псевдоним этого пользователя: его пароль, `networks` и другие проверки доступа применяются как обычно, поэтому будет ли принят запрос без учётных данных, определяется конфигурацией этого пользователя. Если для `default_session_user` задана пустая строка, запросы без `user_name` отклоняются, а если в конфигурации сервера включён раздел `session_log`, отказ записывается в [`system.session_log`](/ru/reference/system-tables/session_log) как событие `LoginFailure` с пустым `user`.

@@ -57,17 +57,6 @@ CapnProto メッセージは厳密に型付けされており、自己記述型�
 * CapnProto フォーマットで `Enum` を扱うには、[format&#95;capn&#95;proto&#95;enum&#95;comparising&#95;mode](/ja/reference/settings/formats/format-capn#format_capn_proto_enum_comparising_mode) 設定を使用してください。
 * `Array` はネストでき、引数として `Nullable` 型の値を取ることもできます。`Tuple` 型と `Map` 型もネストできます。
 
-## スキーマ {#schema-capnproto}
-
-スキーマは [Cap&#39;n Proto スキーマ言語](https://capnproto.org/language.html) で記述されたファイルであり、`format_schema` にはそのファイル名と、ファイルのトップレベルで宣言された構造体 (または構造体の `using` 別名) を指定します。
-ClickHouse は `capnp` コンパイラと同じ方法でスキーマを独自にパースし、構造体のレイアウトを計算します。そのため、データは Cap&#39;n Proto の他の実装と互換性があります。
-
-* Nested 型、グループ、ユニオン、ジェネリック型、型の別名 (`using`) 、および他のスキーマファイルのインポートをサポートしています。
-* `import` のパスはインポート元ファイルのディレクトリからの相対パスとして解釈され、`/` で始まるパスはスキーマディレクトリからの相対パスとなります。スキーマディレクトリ外にあるファイルはインポートできません。
-* ファイルに ID (`@0x...;`) を含める必要はありません。
-* 定数、アノテーション、インターフェイスはスキーマ内に記述できますが、使用されません。インターフェイス型または `AnyPointer` 型のフィールドは読み書きできません。
-* フィールドのデフォルト値は適用されません。フィールドは、デフォルト値がゼロ (`Text`、`Data`、リスト、構造体の場合は空の値) であるものとして読み書きされます。
-
 ## 使用例 {#example-usage}
 
 ### データの挿入と取得 {#inserting-and-selecting-data-capnproto}

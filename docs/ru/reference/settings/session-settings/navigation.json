@@ -1,5 +1,5 @@
 {
-  "group": "Настройки сеанса",
+  "group": "Session Settings",
   "root": "ru/reference/settings/session-settings",
   "directory": "none",
   "pages": [
@@ -61,6 +61,7 @@
     "ru/reference/settings/session-settings/distributed-index-analysis",
     "ru/reference/settings/session-settings/distributed-plan",
     "ru/reference/settings/session-settings/distributed-replica",
+    "ru/reference/settings/session-settings/dynamic-disk",
     "ru/reference/settings/session-settings/empty-result",
     "ru/reference/settings/session-settings/enable",
     "ru/reference/settings/session-settings/enable-blob-storage-log",
@@ -82,7 +83,6 @@
     "ru/reference/settings/session-settings/formatdatetime-f",
     "ru/reference/settings/session-settings/function",
     "ru/reference/settings/session-settings/function-json",
-    "ru/reference/settings/session-settings/gpu-aggregation",
     "ru/reference/settings/session-settings/grace-hash",
     "ru/reference/settings/session-settings/group-by",
     "ru/reference/settings/session-settings/hdfs",

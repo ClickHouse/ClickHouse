@@ -129,9 +129,9 @@ Valores possíveis:
 
 ## use_datalake_metadata_statistics {#use_datalake_metadata_statistics}
 
-<SettingsInfoBlock type="Bool" default_value="1" />
+<SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Habilitado por padrão."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Nova configuração para estimar, a partir dos metadados da tabela, as linhas e as estatísticas de coluna de leituras de lago de dados (por enquanto, apenas Iceberg) para a reordenação de junções baseada em custo."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nova configuração para estimar, a partir dos metadados da tabela, as linhas e as estatísticas de coluna de leituras de lago de dados (por enquanto, apenas Iceberg) para a reordenação de junções baseada em custo."}]}]} />
 
 Com [`use_statistics`](/pt-BR/reference/settings/session-settings/use-statistics#use_statistics) habilitado, estima uma leitura de lago de dados para a reordenação de junções baseada em custo a partir dos metadados da tabela, sem ler os dados. Apenas o Iceberg é compatível: a estimativa é obtida dos arquivos de manifesto dos arquivos de dados que restam após a poda por partição e por min-max aplicada pelo filtro da consulta. As linhas são obtidas do `record_count` desses arquivos, e o número de valores distintos, o mín./máx. e a fração de NULL das colunas retornadas são obtidos de seus valores de partição de identidade, limites de valores e contagens de NULL. O filtro, o `PREWHERE` e a política de linha da leitura são estimados com base nessas estatísticas, assim como nas tabelas MergeTree com estatísticas de coluna; se nenhuma coluna solicitada tiver estatísticas, um filtro que não elimine nenhum arquivo não gera estimativa, assim como nas tabelas MergeTree sem estatísticas. A estimativa de linhas é exata quando não há filtro nem arquivos de exclusão. A poda pelo filtro exige que [use&#95;iceberg&#95;partition&#95;pruning](/pt-BR/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning) esteja habilitado.
 

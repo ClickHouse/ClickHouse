@@ -278,9 +278,6 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
 لا يمكن تحديد أي وسيطة من وسيطات `disk` إلا مرة واحدة، باستثناء الوسيطات التي يقرؤها القرص على هيئة قائمة:
 `header` و`access_header` في قرص `s3`، و`key` و`key_hex` في قرص `encrypted`.
 
-تُؤخذ قيم الوسيطات كما هي مكتوبة. ولا تدعم وسيطات `disk` استبدالات ملفات إعدادات الخادم
-(`include` و`from_env` و`from_zk`)، إذ يُرفض أي تعريف يستخدمها.
-
 كما يمكن أيضًا الجمع بين إعدادات تستند إلى config وإعدادات
 مُعرّفة باستخدام SQL:
 
@@ -312,7 +309,7 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
   );
 ```
 
-حيث يأتي `web` من ملف إعدادات الخادم:
+حيث يأتي `web` من ملف تهيئة الخادم:
 
 ```xml
 <storage_configuration>
@@ -363,8 +360,6 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
 | `s3_max_single_read_retries`                    | الحد الأقصى لعدد محاولات القراءة، بما فيها المحاولة الأولى، عند فشل القراءة بسبب error قابل لإعادة المحاولة.                                                                                                                                                                        | `4`                                                                           |
 | `min_bytes_for_seek`                            | يقبله قارئ تكوين القرص، لكن مخزن القراءة المؤقت الحالي لـ S3 لا يستخدمه. استخدم [`remote_read_min_bytes_for_seek`](/ar/reference/settings/session-settings/other#remote_read_min_bytes_for_seek) مع هذا المخزن المؤقت.                                                                 | `1048576` (1 MiB)                                                             |
 | `metadata_path`                                 | دليل البيانات الوصفية المحلي، ويُستخدم عند ضبط `metadata_type=local`.                                                                                                                                                                                                               | `<path>/disks/<disk_name>/`، حيث `<path>` هو دليل بيانات الخادم               |
-| `persistent_removal_log`                        | إذا كانت القيمة `true`، فتُحفظ قائمة انتظار blobs المنتظِرة للإزالة في الخلفية بشكل دائم في `.metadata/blobs_to_remove.log` على قرص البيانات الوصفية، بحيث يستمر حذف blobs الخاصة بالملفات المُزالة حتى بعد إعادة التشغيل. يُستخدم مع `metadata_type=local`.                        | `true`                                                                        |
-| `metadata_removal_log_compaction_threshold`     | عدد الإدخالات المحذوفة في `.metadata/blobs_to_remove.log` الذي يُضغَط السجل عند بلوغه.                                                                                                                                                                                              | `1000`                                                                        |
 | `skip_access_check`                             | عند ضبطها على `true`، يتم تخطي فحص الوصول إلى القرص أثناء بدء التشغيل.                                                                                                                                                                                                              | `false`                                                                       |
 | `header`                                        | يضيف ترويسة HTTP المحددة إلى الطلبات. يمكن تحديد هذا الإعداد عدة مرات.                                                                                                                                                                                                              | *                                                                             |
 | `request_payer`                                 | اضبطه على `requester` للوصول إلى حاوية من نوع &quot;الدفع على مقدّم الطلب&quot; (requester-pays)، إذ يُضيف `x-amz-request-payer: requester` إلى الطلبات.                                                                                                                            | -                                                                             |
@@ -563,13 +558,11 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
 
 #### معلمات أخرى {#azure-blob-storage-limit-parameters}
 
-| المعلمة                                     | الوصف                                                                                                                                                                                                                                         | القيمة الافتراضية                                               |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `metadata_path`                             | دليل البيانات الوصفية المحلي، ويُستخدم فقط مع `metadata_type=local`.                                                                                                                                                                          | `<path>/disks/<disk_name>/`، حيث `<path>` هو دليل بيانات الخادم |
-| `persistent_removal_log`                    | إذا كانت القيمة `true`، فتُحفَظ بشكل دائم قائمةُ انتظار blobs التي لا تزال قيد الانتظار للإزالة في الخلفية، وذلك في `.metadata/blobs_to_remove.log` على قرص البيانات الوصفية، لضمان حذف blobs الخاصة بالملفات المُزالة حتى بعد إعادة التشغيل. | `true`                                                          |
-| `metadata_removal_log_compaction_threshold` | عدد العناصر المُزالة في `.metadata/blobs_to_remove.log` الذي يُدمَج السجل عند بلوغه.                                                                                                                                                          | `1000`                                                          |
-| `skip_access_check`                         | يتخطى فحص الوصول إلى القرص أثناء بدء التشغيل، لكنه لا يعطّل المصادقة ولا تهيئة الحاوية.                                                                                                                                                       | `false`                                                         |
-| `metadata_keep_free_space_bytes`            | عدد البايتات التي يجب إبقاؤها حرة على قرص البيانات الوصفية المحلي.                                                                                                                                                                            | `0`                                                             |
+| المعلمة                          | الوصف                                                                                   | القيمة الافتراضية                                               |
+| -------------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `metadata_path`                  | دليل البيانات الوصفية المحلي، ويُستخدم فقط مع `metadata_type=local`.                    | `<path>/disks/<disk_name>/`، حيث `<path>` هو دليل بيانات الخادم |
+| `skip_access_check`              | يتخطى فحص الوصول إلى القرص أثناء بدء التشغيل، لكنه لا يعطّل المصادقة ولا تهيئة الحاوية. | `false`                                                         |
+| `metadata_keep_free_space_bytes` | عدد البايتات التي يجب إبقاؤها حرة على قرص البيانات الوصفية المحلي.                      | `0`                                                             |
 
 يمكن العثور على أمثلة لإعدادات صالحة في دليل اختبارات التكامل (انظر مثلًا [test&#95;merge&#95;tree&#95;azure&#95;blob&#95;storage](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_merge_tree_azure_blob_storage/configs/config.d/storage_conf.xml) أو [test&#95;azure&#95;blob&#95;storage&#95;zero&#95;copy&#95;replication](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_azure_blob_storage_zero_copy_replication/configs/config.d/storage_conf.xml)).
 
@@ -619,7 +612,7 @@ SETTINGS disk = disk(
 
 #### المعلمات
 
-هذه هي مَعلمات القرص المُعرَّف في تكوين الخادم. ويقبل تعريف `disk(...)` الديناميكي المُنشأ من استعلامات SQL الخاصة بالمستخدم المَعلمات نفسها، باستثناء مَعلمات بيانات الاعتماد التي قد تجعل الخادم يقرأ ملفًا محليًا أو يعمل بهويته الخاصة: إذ تُرفض `service_account_key_file` مباشرةً (استخدم `service_account_key` لتمرير المفتاح بشكل مضمّن). في المقابل، تُقبل `service_account_key`، والثلاثية المكوّنة من `google_adc_client_id` و`google_adc_client_secret` و`google_adc_refresh_token`، إضافةً إلى `no_sign_request` و`use_environment_credentials = 0`. وإذا خلا التعريف من أيٍّ منها، فإنه يلجأ إلى Application Default Credentials كبديل، وقد تستخدم هذه الآلية هوية الخادم، ولذلك يخضع التعريف للإعداد [`s3_allow_server_credentials_in_user_queries`](/ar/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
+هذه هي مَعلمات القرص المُعرَّف في تكوين الخادم. ويقبل تعريف `disk(...)` الديناميكي المُنشأ من استعلامات SQL الخاصة بالمستخدم المَعلمات نفسها، باستثناء مَعلمات بيانات الاعتماد التي قد تجعل الخادم يقرأ ملفًا محليًا أو يعمل بهويته الخاصة: إذ تُرفض `service_account_key_file` مباشرةً (استخدم `service_account_key` لتمرير المفتاح بشكل مضمّن)، وكذلك تُرفض أي مَعلمة لبيانات الاعتماد تُمرَّر عبر `from_env` أو `from_zk`. في المقابل، تُقبل القيم الحرفية لكل من `service_account_key` و`google_adc_client_id` و`google_adc_client_secret` و`google_adc_refresh_token`، إضافةً إلى `no_sign_request` و`use_environment_credentials = 0`. وإذا خلا التعريف من أيٍّ منها، فإنه يلجأ إلى Application Default Credentials كبديل، وقد تستخدم هذه الآلية هوية الخادم، ولذلك يخضع التعريف للإعداد [`s3_allow_server_credentials_in_user_queries`](/ar/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
 
 | المَعلمة                                                                       | الوصف                                                                                                                                                                                                                                                                  | القيمة الافتراضية                     |
 | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
@@ -644,11 +637,9 @@ SETTINGS disk = disk(
 | `readonly`                                                                     | السماح بالقراءة من القرص فقط.                                                                                                                                                                                                                                          | `false`                               |
 | `proxy`                                                                        | تهيئة الوكيل بالصيغة نفسها المستخدمة في نوع القرص `s3`، ويسري أيضًا قسم `<proxy>` على مستوى الخادم ومتغيرات البيئة الخاصة بالوكيل. يُختار الوكيل وفق نظام كل وجهة، لذا تستخدم الطلبات الموجّهة إلى `google_adc_token_uri` الوكيل المطابق لنظامها.                      | -                                     |
 
-إذا لم تُضبط أيٌّ من مَعلمات بيانات الاعتماد الصريحة، ولم تكن قيمة `use_environment_credentials` مساوية لـ `0`، يلجأ العميل إلى [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) كبديل، ويستخدم أول مصدر متاح من المصادر التالية:
+إذا لم تُضبط أيٌّ من مَعلمات بيانات الاعتماد الصريحة، ولم تكن قيمة `use_environment_credentials` مساوية لـ `0`، يلجأ العميل إلى [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) كبديل (ملف مفتاح يُشار إليه بمتغير البيئة `GOOGLE_APPLICATION_CREDENTIALS`، أو خادم البيانات الوصفية على GCE/GKE).
 
-1. ملف بيانات الاعتماد الذي يحدده متغير البيئة `GOOGLE_APPLICATION_CREDENTIALS`. إذا كان المتغير مُعيَّنًا وتعذّرت قراءة الملف، فستفشل الطلبات مع الخطأ `Cannot open credentials file`.
-2. ملف بيانات الاعتماد الخاص بـ `gcloud`، أي `$HOME/.config/gcloud/application_default_credentials.json`، إذا كان بإمكان عملية الخادم التحقق من وجوده. أما مجلد `HOME` الذي لا يُسمح لعملية الخادم بالبحث فيه، فلا وجود لهذا الملف فيه من منظور الخادم، ومثال ذلك `/root` عندما يعمل الخادم بصفة المستخدم `clickhouse`، كما هو الحال افتراضيًا في صورة Docker الرسمية.
-3. خادم البيانات الوصفية على GCE/GKE: حساب الخدمة الخاص بالمثيل، أو حساب الخدمة المرتبط بالـ pod عبر Workload Identity.
+قبل أن يستعلم العميل من خادم البيانات الوصفية، يبحث عن ملف بيانات اعتماد `gcloud` ضمن `$HOME/.config/gcloud/`. فإذا كان هذا الدليل موجودًا لكن عملية الخادم لا تستطيع قراءته، كأن تكون قيمة `HOME` هي `/root` بينما يعمل الخادم بصلاحيات المستخدم `clickhouse`، فإن العميل يُبلغ عن الخطأ `Cannot open credentials file` بدلًا من اللجوء إلى خادم البيانات الوصفية كبديل. وفي هذه الحالة، اضبط `HOME` ليشير إلى دليل يستطيع الخادم قراءته (مثل `/var/lib/clickhouse`)، أو عيّن `GOOGLE_APPLICATION_CREDENTIALS` صراحةً.
 
 #### Apache Iceberg على قرص GCS أصلي {#native-gcs-storage-parameters}
 

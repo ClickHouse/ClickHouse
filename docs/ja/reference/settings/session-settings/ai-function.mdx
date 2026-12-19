@@ -14,6 +14,16 @@ import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で確認でき、[source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
+## ai_function_allow_insecure_endpoint {#ai_function_allow_insecure_endpoint}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "AI 関数はデフォルトで、リモートホスト上の安全でない（http）エンドポイントを拒否するようになりました。"}]}]} />
+
+false (デフォルト) の場合、AI 関数は、プロンプトと API キーを暗号化されていない接続でリモートホストに送信する名前付きコレクションの `endpoint` の使用を拒否します。ホストがループバックでない HTTPS 以外のエンドポイントは、例外とともに拒否されます。ループバックエンドポイント (例: ローカルの `http://localhost` モデルサーバー) は常に許可されます。リモートホスト上の平文 `http://` エンドポイントを許可するには、true に設定します。
+
 ## ai_function_embedding_default_credentials {#ai_function_embedding_default_credentials}
 
 <BetaBadge />

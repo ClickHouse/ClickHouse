@@ -33,7 +33,7 @@ CREATE [OR REPLACE] RESOURCE [IF NOT EXISTS] name [ON CLUSTER cluster] (access_m
 1 つのリソースに指定するアクセスモードは、ディスク、CPU スレッド、`QUERY`、`MEMORY RESERVATION` のいずれか 1 種類に統一する必要があります。`MASTER THREAD`、`WORKER THREAD`、`QUERY`、`MEMORY RESERVATION` は、それぞれ最大 1 つのリソースにしか属することができません。`CREATE OR REPLACE RESOURCE` ではリソースの種類を変更できないため、リソースを削除してから再作成してください。
 
 <Note>
-  `MEMORY RESERVATION` はベータ版の機能です。SQL インターフェースや動作は今後のリリースで変更される可能性があります。
+  `MEMORY RESERVATION` は実験的な機能です。SQL インターフェースや動作は今後のリリースで変更される可能性があります。
 </Note>
 
 ## ストレージ {#storage}

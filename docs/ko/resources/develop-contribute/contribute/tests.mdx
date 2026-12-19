@@ -571,8 +571,6 @@ Thread Fuzzer(Thread Sanitizer와 혼동하지 마십시오)는 thread의 실행
 
 또한 모든 빌드에서 &quot;유해한&quot;(obsolete, insecure, not thread-safe) 함수가 호출되지 않도록 libc를 사용자 지정하여 적용합니다. 이러한 함수를 호출하면 프로그램이 종료됩니다. Linux에서 정적으로 링크하는 libc(musl)에는 이러한 함수가 아예 없습니다.
 
-또한 이 libc에서는 타사 라이브러리가 환경 변수를 볼 수 없습니다. `getenv`와 `secure_getenv`는 설정된 변수가 없다고 응답하므로, ClickHouse가 알지 못하는 변수(프록시, 설정 파일이나 플러그인의 위치, 디버깅 스위치 등)로 라이브러리의 동작이 좌우되는 일이 없습니다. ClickHouse 코드는 `base/base/clickhouseGetEnv.h`의 `clickhouseGetEnv`를 사용하여 환경 변수를 읽으며, Style Check에서는 `getenv` 사용을 금지합니다. 환경 변수를 읽어야 하는 소수의 타사 코드는 `contrib` 아래의 CMake 파일에 `clickhouse_allow_getenv`로 표시되어 있습니다.
-
 디버그 어설션을 광범위하게 사용합니다.
 
 디버그 빌드에서는 &quot;logical error&quot; 코드의 예외(즉, 버그를 의미함)가 발생하면 프로그램을 즉시 종료합니다.
@@ -624,8 +622,6 @@ clang 소스 리포지토리에서 `clang-format-diff` 도구를 찾을 수 있�
 플레이키 테스트를 확인하는 자동 검사 기능이 있습니다.
 이 기능은 모든 새 테스트를 100회(기능 테스트) 또는 10회(통합 테스트) 실행합니다.
 테스트가 단 한 번이라도 실패하면 플레이키한 테스트로 간주됩니다.
-기능 테스트에서는 플레이키 검사 작업 중 하나(`amd_debug, ParallelReplicas, s3 storage, flaky check`)가 병렬 레플리카와 S3 저장소를 사용하여 실행됩니다. 따라서 해당 구성에서만 불안정한 테스트는 `master`가 아닌 풀 리퀘스트 단계에서 실패합니다.
-테스트가 병렬 레플리카 환경에서 동작할 수 없다면 해당 테스트의 쿼리에서 병렬 레플리카를 비활성화하거나(`SET enable_parallel_replicas = 0`) `no-parallel-replicas` 태그를 추가하십시오.
 
 ## 테스트 자동화 {#test-automation}
 

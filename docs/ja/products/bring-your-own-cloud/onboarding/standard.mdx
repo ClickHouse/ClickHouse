@@ -94,17 +94,6 @@ doc_type: 'reference'
     <Note>
       外部IDの導入前にオンボードされたBYOCインフラストラクチャでは、後方互換性のためにプレースホルダー値`emptyid`が使用されます。既存のlegacyデプロイメントがあるAWSアカウントにインフラストラクチャを追加すると、consoleはこの値を表示します。これにより、そのアカウント上のすべてのインフラストラクチャで一貫した信頼設定が維持されます。一意の外部IDに切り替える場合は、ClickHouse Supportにお問い合わせください。
     </Note>
-
-#### Azure モジュールの適用に必要なアクセス許可 {#azure-module-permissions}
-
-    Azure Terraform モジュールは、ClickHouse の Microsoft Entra tenant に登録されている ClickHouse BYOC アプリケーションを、サービス プリンシパル (エンタープライズアプリケーション) としてお客様の tenant に追加します。さらに、そのサービス プリンシパルに Microsoft Graph のアプリケーションアクセス許可 `Application.ReadWrite.OwnedBy` を付与し、カスタムロール `ClickHouse BYOC Provisioner` を作成して、サブスクリプションのスコープでそのサービス プリンシパルに割り当てます。そのため、`terraform apply` を実行するアイデンティティには次のものが必要です。
-
-    * **Microsoft Entra ID**: ユーザーの場合は、Global Administrator ロール、または Application Administrator か Cloud Application Administrator のいずれかと Privileged Role Administrator の組み合わせが必要です。Application Administrator や Cloud Application Administrator だけでは、Microsoft Graph のアプリケーション アクセス許可を付与できません。CI/CD パイプラインのアイデンティティなどのサービス プリンシパルの場合は、Microsoft Graph のアプリケーション アクセス許可 `Application.ReadWrite.All` と `AppRoleAssignment.ReadWrite.All` が必要です。
-    * **サブスクリプション**: Owner または User Access Administrator ロールが必要です。
-
-    これらの権限が必要になるのは、オンボーディングを実行するアイデンティティによる一度きりであり、ClickHouse がこれらを保持することはありません。Microsoft Entra Privileged Identity Management (PIM) を使用して `terraform apply` の実行中のみロールを有効化するか、tenant の管理者に実行を依頼してください。最終的に ClickHouse のサービス プリンシパルに付与されるのは、お客様の tenant における `Application.ReadWrite.OwnedBy` と、オンボーディング済みのサブスクリプションに対するカスタムロールのみです。詳細は [オンボーディング用サービス プリンシパル](/ja/products/bring-your-own-cloud/reference/privilege#onboarding-service-principal) を参照してください。
-
-    `azuread_service_principal.this` の apply が `Authorization_RequestDenied: When using this permission, the backing application of the service principal being created must in the local tenant` というエラーで失敗する場合、Terraform は `Application.ReadWrite.OwnedBy` を持つサービス プリンシパルとして実行されています。このアクセス許可の対象は、自身の tenant に登録されたアプリケーションのみです。tenant の管理者にモジュールの apply を依頼するか、モジュールを実行するアイデンティティに上記のアクセス許可を付与するよう依頼してください。
   </Step>
 
   <Step title="BYOC インフラストラクチャをセットアップする" id="setup-byoc-infrastructure">

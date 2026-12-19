@@ -433,11 +433,11 @@ cutToFirstSignificantSubdomainCustomWithWWWRFC(url, tld_list_name)
 **Разбор по RFC 3986 с сохранением www и пользовательским списком TLD**
 
 ```sql title=Query
-SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('http://user:password@www.foo:8080/path', 'public_suffix_list')
+SELECT cutToFirstSignificantSubdomainCustomWithWWWRFC('https://www.subdomain.example.custom', 'public_suffix_list')
 ```
 
 ```response title=Response
-www.foo
+example.custom
 ```
 
 ## cutToFirstSignificantSubdomainRFC {#cutToFirstSignificantSubdomainRFC}

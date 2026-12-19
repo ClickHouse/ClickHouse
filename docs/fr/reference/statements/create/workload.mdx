@@ -26,7 +26,7 @@ CREATE [OR REPLACE] WORKLOAD [IF NOT EXISTS] name [ON CLUSTER cluster] [IN paren
 Les charges de travail et les ressources disposent d’espaces de noms distincts : une charge de travail et une ressource peuvent donc porter le même nom. Une requête s’exécute dans la charge de travail désignée par son paramètre [`workload`](/fr/reference/settings/session-settings/other#workload) ; voir [Marquage des workloads](/fr/concepts/features/configuration/server-config/workload-scheduling#workload-markup).
 
 <Note>
-  La planification des réservations de mémoire est en bêta : cela concerne la ressource `MEMORY RESERVATION` et les paramètres de charge de travail `max_memory`, `max_memory_ratio`, `max_memory_before_spill` et `max_memory_to_spill_ratio`. Voir [Réservations de mémoire](/fr/concepts/features/configuration/server-config/workload-scheduling#memory-reservations).
+  La planification des réservations de mémoire est expérimentale : cela concerne la ressource `MEMORY RESERVATION` et les paramètres de charge de travail `max_memory`, `max_memory_ratio`, `max_memory_before_spill` et `max_memory_to_spill_ratio`. Voir [Réservations de mémoire](/fr/concepts/features/configuration/server-config/workload-scheduling#memory-reservations).
 </Note>
 
 ## Stockage {#storage}

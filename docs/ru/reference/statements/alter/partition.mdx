@@ -190,10 +190,6 @@ ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM ta
 * Если исходная часть имеет неадаптивную гранулярность индекса, обе таблицы должны иметь одинаковое значение `index_granularity`: такая часть не хранит количество строк для каждой метки, поэтому для интерпретации её меток используется значение целевой таблицы.
 * Целевая таблица должна включать все индексы и проекции исходной таблицы. Если в целевой таблице включена настройка `enforce_index_structure_match_on_partition_manipulation`, индексы и проекции должны быть идентичны. В противном случае целевая таблица может содержать надмножество индексов и проекций исходной таблицы.
 
-<Note>
-  В `SharedMergeTree` операции `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` и `MOVE PARTITION ... TO TABLE` не дожидаются других реплик независимо от значения [`alter_sync`](/ru/reference/settings/session-settings/alter#alter_sync). При чтении на другой реплике сразу после выполнения оператора новые части могут быть ещё не видны. См. [Видимость `ALTER` и мутаций](/ru/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
-</Note>
-
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}
 
 ```sql

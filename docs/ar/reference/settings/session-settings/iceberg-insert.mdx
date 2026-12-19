@@ -87,15 +87,11 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 ## iceberg_insert_max_rows_in_data_file {#iceberg_insert_max_rows_in_data_file}
 
-<SettingsInfoBlock type="UInt64" default_value="100000000000" />
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "100000000000"},{"label": "تُقيَّد ملفات البيانات بحجمها (`iceberg_insert_max_bytes_in_data_file`) لا بعدد الصفوف: فمع مليون صف، كان حجم ملف البيانات المضغوط لجدول عريض ~37 MiB، وكان إدراج بضعة ملايين من الصفوف ينتج عنه عدة ملفات صغيرة."}]}, {"id": "row-2","items": [{"label": "25.9"},{"label": "1000000"},{"label": "إعداد جديد."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "1000000"},{"label": "إعداد جديد."}]}]} />
 
-الحد الأقصى لعدد الصفوف في ملف بيانات Parquet لجدول Iceberg عند الإدراج.
-
-يُقيَّد حجم ملف البيانات بواسطة `iceberg_insert_max_bytes_in_data_file`، لذا لا تُقيّد القيمة الافتراضية عدد الصفوف.
-تؤدي القيمة الأقل إلى تقسيم بيانات الإدراج الواحد إلى ملفات أكثر، وإلى زيادة عدد الملفات في الجدول التي يجب فتحها وسردها في ملفات البيان الخاصة به،
-ودمجها أثناء عملية الدمج.
+الحد الأقصى لعدد الصفوف في ملف بيانات Parquet لـ Iceberg أثناء عملية إدراج.
 
 ## iceberg_insert_max_sort_buffer_bytes {#iceberg_insert_max_sort_buffer_bytes}
 

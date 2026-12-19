@@ -30,17 +30,7 @@ BYOC 部署使用 **Network Load Balancers (NLBs)** 来管理流量并将其路�
 * 使用客户管理的 VPC 时，通常默认启用。
 * 使用 ClickHouse 管理的专用 VPC 时，通常默认禁用。
 
-您可以在 ClickHouse Cloud 控制台中自行启用或禁用公共负载均衡器和私有负载均衡器。
-
-<div className="ch-image-md">
-  <Frame>
-    ![ClickHouse Cloud 控制台中的 BYOC 负载均衡器开关](/images/cloud/reference/byoc-private-load-balancer.webp)
-  </Frame>
-</div>
-
-<Note>
-  禁用公共负载均衡器会移除该基础设施上所有服务面向互联网的端点。关闭之前，请确保您的客户端已通过私有负载均衡器或专用端点 (AWS PrivateLink、GCP Private Service Connect 或 Azure Private Link) 进行连接。
-</Note>
+您可以直接在 ClickHouse Cloud 控制台中为您的 BYOC 基础设施启用私有负载均衡器。如需进行其他端点调整 (例如移除公共负载均衡器) ，请联系 **ClickHouse Cloud Support**。
 
 ### AWS 的私有负载均衡器安全组 (Security Group) {#private-load-balancer-security-group}
 

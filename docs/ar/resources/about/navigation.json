@@ -1,7 +1,7 @@
 {
   "groups": [
     {
-      "group": "نبذة عن ClickHouse",
+      "group": "About ClickHouse",
       "pages": [
         "ar/resources/about/index",
         "ar/resources/about/adopters",
@@ -9,5 +9,5 @@
       ]
     }
   ],
-  "item": "نبذة"
+  "item": "About"
 }

@@ -27,7 +27,6 @@ mergeTreeIndex(database, table [, with_marks = true] [, with_minmax = true])
 | `with_minmax` | 是否在结果中包含 min-max 索引。 |
 
 解析结果的结构 (例如使用 `DESCRIBE`) 需要对源表具有 `SHOW COLUMNS` 特权，从中读取数据则需要对所读取的列具有 `SELECT` 特权。
-键表达式列需要对计算该列所用的列具有 `SELECT` 特权，标记列则需要对表的所有物理列具有 `SELECT` 特权。
 
 ## 返回值 {#returned-value}
 

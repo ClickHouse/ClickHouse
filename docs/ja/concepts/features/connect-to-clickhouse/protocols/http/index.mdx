@@ -77,8 +77,7 @@ HTTP/HTTPS 経由でクエリを実行するには、次の 3 つの方法があ
 </Note>
 
 成功した場合は、レスポンスコード 200 が返され、レスポンスボディに結果が格納されます。
-エラーが発生した場合は、レスポンスボディにエラーの説明テキストが格納されます。
-レスポンスコードはエラーの種類によって異なります。[エラー時の HTTP レスポンスコード](#http-error-response-codes)を参照してください。
+エラーが発生した場合は、レスポンスコード 500 が返され、レスポンスボディにエラーの説明テキストが格納されます。
 
 GET を使用するリクエストは &#39;readonly&#39; です。そのため、データを変更するクエリには POST メソッドしか使用できません。
 クエリ自体は、POST ボディと URL パラメータのどちらでも送信できます。以下でいくつかの例を見ていきます。
@@ -116,7 +115,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -319,7 +318,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter` はアクセス制御の仕組みではありません。これは既存のクエリをラッピングするサブクエリに `WHERE` 句を追加するものであるため、フィルタが適用される前に基になるデータが読み取られ、処理される可能性があります。ユーザーがアクセスできる行を制限するには、[行ポリシー](/ja/concepts/features/security/access-rights#row-policy-management) を使用してください。
+  `filter` はアクセス制御の仕組みではありません。これは既存のクエリをラッピングするサブクエリに `WHERE` 句を追加するものであるため、フィルタが適用される前に基になるデータが読み取られ、処理される可能性があります。ユーザーがアクセスできる行を制限するには、[行ポリシー](/ja/concepts/features/security/access-rights#row-policy-management) または [`additional_table_filters`](/ja/reference/settings/session-settings/additional#additional_table_filters) を使用してください。
 </Warning>
 
 ### フォーマットと圧縮のオーバーライド {#format-and-compression-overrides}
@@ -337,28 +336,6 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 `compression` は HTTP 応答の整形専用の設定であり、クエリ実行前に消費されます。HTTP URL パラメーター、パスの拡張子、またはユーザープロファイルで指定してください。クエリ内の `SETTINGS` 句で指定すると拒否されます。
 
 バイナリおよび圧縮済みの HTTP 応答には、`Content-Disposition: attachment; filename=…` ヘッダーが含まれます。ファイル名は URL パスから決定され、パスからファイル名が得られない場合は `result.<format>.<compression>` が使用されます。
-
-### クエリ結果をファイルとしてダウンロードする {#into-outfile}
-
-[`INTO OUTFILE`](/ja/reference/statements/select/into-outfile) を含むクエリは、ファイルを応答として返します。サーバー側でファイルが書き込まれることはありません。コマンドラインクライアント向けに記述したクエリをブラウザの UI にそのまま貼り付けると、ブラウザが結果をダウンロードします。
-
-* 応答には、ディレクトリを除いたファイル名を含む `Content-Disposition: attachment` ヘッダーが付与されます。
-* フォーマットと圧縮は、コマンドラインクライアントと同様にファイル名から決定されます。
-* `FORMAT` 句、および `format` 設定と `output_format` 設定は、ファイルの拡張子よりも優先されます。`default_format` は、既知の拡張子を持たないファイル名にのみ適用されます。
-* `framing_output_format` が設定されていても、応答がフレーム化されることはありません。
-* 応答の開始前にクエリが失敗した場合、応答は `Content-Disposition` を含まない平文のエラーメッセージとなります。そのため、ブラウザはそれをファイルとして保存せず、エラーとして表示します。これは添付ファイルとして返されるはずのすべての応答に適用されますが、メッセージがファイルとともに圧縮される場合 (`compression` 設定、URL パスでの圧縮指定、または `compress=1` による場合) は例外です。
-* 応答の開始後にクエリが失敗した場合、転送は途中で中断されます。不完全なファイルは破棄してください。
-
-```bash
-curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
-zcat numbers.csv.gz
-```
-
-```response
-0
-1
-2
-```
 
 ### パスで指定されるテーブルをクエリで使用する {#implicit-table}
 
@@ -691,13 +668,7 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. `user` および `password` の URL パラメータで指定する
 
 <Warning>
-  この方法は推奨されません。パスワードが URL の一部となるため、次のような問題が生じる可能性があります。
-
-  * Web プロキシによってログに記録されたり、ブラウザにキャッシュされたりする
-  * [`currentRequestURL`](/ja/reference/functions/regular-functions/other-functions#currentRequestURL) によって返される (別のユーザーが定義した [`CREATE HANDLER`](/ja/reference/statements/create/handler) ハンドラー内で返される場合も含む)
-  * クエリの接続先のリモートサーバーに送信される
-
-  代わりに、HTTP Basic認証、または `X-ClickHouse-User` および `X-ClickHouse-Key` ヘッダーを使用してください。
+  パラメータが Web プロキシによってログに記録されたり、ブラウザにキャッシュされたりする可能性があるため、この方法は推奨されません
 </Warning>
 
 例:
@@ -843,31 +814,6 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 この場合、`?role=my_role&role=my_other_role` は、ステートメントの前に `SET ROLE my_role, my_other_role` を実行した場合と同様に動作します。
 
 `role` クエリパラメータは、`access_control_improvements.readonly_restricts_set_role` サーバー設定の影響を受けません。このサーバー設定によって拒否されるのは、`SET ROLE` ステートメントと `SET DEFAULT ROLE` ステートメントのみです。
-
-## エラーのHTTPレスポンスコード {#http-error-response-codes}
-
-エラーのレスポンスコードは、そのエラーのClickHouseエラーコードによって決まります。
-ClickHouseがレスポンスヘッダーの送信を完了する前にエラーが発生した場合、`X-ClickHouse-Exception-Code` レスポンスヘッダーにClickHouseエラーコードが格納されます。
-レスポンスコードが設定されるのは、レスポンスの送信開始前にエラーが発生した場合のみです。詳しくは [HTTPレスポンスコードに関する注意事項](#http_response_codes_caveats) を参照してください。
-
-| レスポンスコード                       | エラー                                                                                                                                                                                   |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `400 Bad Request`              | クエリ内のエラー (構文エラー、引数の型が正しくない、または引数の数が誤っている、集約関数の誤用、解析または変換できない値、ゼロ除算、誤った設定値など) 。例: `SYNTAX_ERROR`、`ILLEGAL_TYPE_OF_ARGUMENT`、`NOT_AN_AGGREGATE`、`CANNOT_PARSE_TEXT`、`ILLEGAL_DIVISION`。 |
-| `401 Unauthorized`             | ユーザーがパスワードを指定する必要があります: `REQUIRED_PASSWORD`。                                                                                                                                          |
-| `403 Forbidden`                | ユーザーが不明である、パスワードが誤っている、またはアクセスが拒否されています。例: `AUTHENTICATION_FAILED`、`ACCESS_DENIED`。                                                                                                   |
-| `404 Not Found`                | クエリで、テーブル、データベース、関数、設定など、存在しないオブジェクトが指定されています。例: `UNKNOWN_TABLE`、`UNKNOWN_FUNCTION`。                                                                                                  |
-| `408 Request Time-out`         | クエリの実行時間が制限時間を超えました: `TIMEOUT_EXCEEDED`。                                                                                                                                              |
-| `409 Conflict`                 | 作成しようとしたテーブル、データベース、Dictionary、アクセスエンティティ (ユーザーやロールなど) 、またはHTTPハンドラーが既に存在します。例: `TABLE_ALREADY_EXISTS`。                                                                               |
-| `411 Length Required`          | リクエストに長さが指定されていません: `HTTP_LENGTH_REQUIRED`。                                                                                                                                           |
-| `413 Request Entity Too Large` | `ALTER` によってテーブルのメタデータが `max_query_size` を超えるか、Kusto クエリが `max_query_size` を超えています: `QUERY_IS_TOO_LARGE`。`max_query_size` を超えるSQLクエリは `SYNTAX_ERROR` となり、`400` を返します。                 |
-| `415 Unsupported Media Type`   | サーバーがリクエストボディのコンテンツタイプまたはエンコーディングを受け付けていません: `UNSUPPORTED_MEDIA_TYPE`。                                                                                                                |
-| `500 Internal Server Error`    | 上記以外のすべてのエラー。                                                                                                                                                                         |
-| `501 Not Implemented`          | クエリでサポートされていない機能が使用されています: `NOT_IMPLEMENTED`。                                                                                                                                         |
-| `503 Service Unavailable`      | ネットワークのタイムアウトなど、サーバー側の一時的な問題です。再試行すると成功する場合があります。例: `SOCKET_TIMEOUT`、`CANNOT_SCHEDULE_TASK`。                                                                                          |
-
-バージョン 27.1 以降、`ILLEGAL_TYPE_OF_ARGUMENT` や `NOT_AN_AGGREGATE` など、より多くのクエリ内のエラーで `400` が返されるようになりました。
-また、`409` レスポンスコードもバージョン 27.1 から使用されています。
-それ以前は、これらのエラーでは `500` が返されていました。
 
 ## HTTPレスポンスコードに関する注意事項 {#http_response_codes_caveats}
 
@@ -1135,10 +1081,6 @@ $ curl -v 'http://localhost:8123/predefined_query'
 `predefined_query_handler` では、`Settings` と `query_params` の値を設定できます。type に `predefined_query_handler` を指定した場合は、`query` を設定できます。
 
 `query` の値は `predefined_query_handler` の事前定義クエリです。HTTPリクエストが一致すると ClickHouse がこのクエリを実行し、その結果を返します。これは必須の設定です。
-
-リクエストボディがクエリに追記されるのは、`INSERT` (または `input` テーブル関数) のデータとして扱われる場合に限られます。それ以外の設定済みクエリが拡張されることはありません。
-
-`INSERT` クエリのボディは、そのままデータとして扱われます。ボディ先頭の空白文字 (スペースや改行など) もデータの一部であり、スキップされません。
 
 次の例では、[`max_threads`](/ja/reference/settings/session-settings/max-threads#max_threads) と [`max_final_threads`](/ja/reference/settings/session-settings/max#max_final_threads) の設定値を定義したうえで、システムテーブルにクエリを実行し、これらの設定が正しく適用されたかを確認します。
 

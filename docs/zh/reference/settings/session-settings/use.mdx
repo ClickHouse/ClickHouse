@@ -129,11 +129,11 @@ SELECT * FROM t WHERE (a = 1 AND b >= 1) OR (a = 2 AND b > 10) OR (a = 3 AND b >
 
 ## use_datalake_metadata_statistics {#use_datalake_metadata_statistics}
 
-<SettingsInfoBlock type="Bool" default_value="1" />
+<SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "默认启用。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置：根据表元数据估算数据湖读取（目前仅支持 Iceberg）的行数和列统计信息，用于 JOIN 重排序。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置：根据表元数据估算数据湖读取（目前仅支持 Iceberg）的行数和列统计信息，用于 JOIN 重排序。"}]}]} />
 
-在启用 [`use_statistics`](/zh/reference/settings/session-settings/use-statistics#use_statistics) 时，根据表元数据估算数据湖读取，用于 JOIN 重排序，无需实际读取数据。目前仅支持 Iceberg：估算依据的是经查询过滤器进行分区裁剪和 min-max 裁剪后剩余数据文件的清单文件；其中，行数取自这些文件的 `record_count`，返回列的不同值数量、最小值/最大值及 NULL 比例则分别取自其身份分区值、值范围和 NULL 计数。读取中的过滤器、`PREWHERE` 和行策略均基于这些统计信息进行估算，与带有列统计信息的 MergeTree 表一致；如果所请求的列均无统计信息，则未剪枝掉任何文件的过滤器不会产生估算结果，与不带列统计信息的 MergeTree 表一致。在没有过滤器且没有删除文件时，行数估算是精确的。若要通过过滤器进行裁剪，需要启用 [use&#95;iceberg&#95;partition&#95;pruning](/zh/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning)。
+在启用 [`use_statistics`](/zh/reference/settings/session-settings/use-statistics#use_statistics) 时，根据表元数据估算数据湖读取，用于 JOIN 重排序，无需实际读取数据。目前仅支持 Iceberg：估算依据的是经查询过滤器进行分区裁剪和 min-max 裁剪后剩余数据文件的清单文件；其中，行数取自这些文件的 `record_count`，返回列的不同值数量、最小值/最大值及 NULL 比例则分别取自其身份分区值、值范围和 NULL 计数。读取中的过滤器、`PREWHERE` 和行策略均基于这些统计信息进行估算，与带有列统计信息的 MergeTree 表一致；如果所请求的列均无统计信息，则未裁剪掉任何文件的过滤器不会产生估算结果，与不带列统计信息的 MergeTree 表一致。在没有过滤器且没有删除文件时，行数估算是精确的。若要通过过滤器进行裁剪，需要启用 [use&#95;iceberg&#95;partition&#95;pruning](/zh/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning)。
 
 ## use_hash_table_stats_for_join_reordering {#use_hash_table_stats_for_join_reordering}
 

@@ -24,7 +24,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 * `type` ([String](/ar/reference/data-types/string)) — نوع عقدة الجدولة.
 * `weight` ([Float64](/ar/reference/data-types/float)) — وزن العقدة، تستخدمه عقدة أصل من النوع `fair`.
 * `priority` ([Int64](/ar/reference/data-types/int-uint)) — أولوية العقدة، تستخدمها عقدة أصل من النوع &#39;priority&#39; (كلما انخفضت القيمة زادت الأولوية).
-* `precedence` ([Int64](/ar/reference/data-types/int-uint)) — أسبقية العقدة، تستخدمها العقد الأصلية المشتركة في المساحة (حجز الذاكرة وخانات تنفيذ الاستعلامات) لترتيب القبول والإخلاء (كلما انخفضت القيمة زادت الأسبقية).
+* `precedence` ([Int64](/ar/reference/data-types/int-uint)) — أسبقية العقدة، تستخدمها العقد الأصلية المشتركة في المساحة (الذاكرة) لترتيب القبول والإخلاء (كلما انخفضت القيمة زادت الأسبقية).
 * `is_active` ([Nullable(UInt8)](/ar/reference/data-types/nullable)) — ما إذا كانت هذه العقدة نشطة حاليًا، أي لديها طلبات موارد بانتظار إخراجها من قائمة الانتظار وتستوفي القيود.
 * `active_children` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — عدد العقد الفرعية النشطة.
 * `dequeued_requests` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — العدد الإجمالي لطلبات الموارد التي أُخرجت من قائمة الانتظار من هذه العقدة.
@@ -44,26 +44,26 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 * `inflight_requests` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — لعقد `inflight_limit` فقط. عدد طلبات الموارد التي أُخرجت من قائمة الانتظار من هذه العقدة وتكون حاليًا في حالة استهلاك.
 * `inflight_cost` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — لعقد `inflight_limit` فقط. مجموع تكاليف جميع طلبات الموارد التي أُخرجت من قائمة الانتظار من هذه العقدة وتكون حاليًا في حالة استهلاك (مثل البايتات).
 * `max_requests` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — لعقد `inflight_limit` فقط. الحد الأعلى لـ inflight&#95;requests الذي يؤدي إلى انتهاك القيود.
-* `max_cost` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — بالنسبة إلى العُقد من نوع `inflight_limit`، يمثّل الحد الأعلى لـ inflight&#95;cost الذي يؤدي تجاوزه إلى انتهاك القيد. وبالنسبة إلى العُقد من نوع `allocation_limit`، يمثّل الحد الأعلى لـ `allocated`.
-* `max_speed` ([Nullable(Float64)](/ar/reference/data-types/nullable)) — للعُقد من نوعَي `bandwidth_limit` و`allocation_rate_limit` فقط. الحد الأعلى للسرعة بعدد الرموز في الثانية (عدد الاستعلامات في الثانية بالنسبة إلى مورد `QUERY`).
-* `max_burst` ([Nullable(Float64)](/ar/reference/data-types/nullable)) — للعُقد من نوعَي `bandwidth_limit` و`allocation_rate_limit` فقط. الحد الأعلى لعدد الرموز المتاحة في مُقيِّد المعدّل القائم على دلو الرموز (token-bucket).
-* `throttling_us` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — للعُقد من نوعَي `bandwidth_limit` و`allocation_rate_limit` فقط. إجمالي عدد الميكروثواني التي قضتها هذه العقدة في حالة تقييد المعدل.
-* `tokens` ([Nullable(Float64)](/ar/reference/data-types/nullable)) — للعُقد من نوعَي `bandwidth_limit` و`allocation_rate_limit` فقط. عدد الرموز المتاحة حاليًا في مُقيِّد المعدّل القائم على دلو الرموز (token-bucket).
-* `allocated` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. مقدار المورد المخصَّص حاليًا ضمن هذه العقدة.
-* `reclaimable` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. الذاكرة المتاحة لطلبات الكتابة الجديدة إلى القرص ضمن هذه العقدة. لكل تخصيص، تُطرح الطلبات المعلّقة من الذاكرة القابلة للاسترداد المُبلَّغ عنها لذلك التخصيص، وتُقيَّد النتيجة بحدّ أدنى قدره صفر قبل الجمع.
-* `reclaiming` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. الذاكرة المطلوبة للكتابة إلى القرص التي لم تُسوَّ بعد ضمن هذه العقدة، بما في ذلك الطلبات التي لم يبدأ تنفيذها بعد. تؤدي التسوية إلى إسقاط المقدار المطلوب بصرف النظر عن المقدار الذي حُرِّر فعليًا.
-* `allocations` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. العدد الحالي لتخصيصات الموارد قيد التشغيل ضمن هذه العقدة.
-* `updates` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. إجمالي عدد التحديثات المُمرَّرة عبر هذه العقدة.
-* `increases` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. إجمالي عدد طلبات الزيادة التي وافقت عليها هذه العقدة.
-* `decreases` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. إجمالي عدد طلبات التخفيض التي وافقت عليها هذه العقدة.
-* `admits` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. إجمالي عدد التخصيصات التي قبلتها هذه العقدة.
-* `removes` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. إجمالي عدد التخصيصات التي أُزيلت من هذه العقدة.
-* `killers` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. إجمالي عدد عمليات الإخلاء التي بدأتها هذه العقدة بسبب طلبات الزيادة.
-* `victims` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. إجمالي عدد التخصيصات التي تم إخلاؤها من هذه العقدة.
-* `spills` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — للعُقد المشتركة مكانيًا فقط. إجمالي عدد طلبات الكتابة إلى القرص التي أصدرتها هذه العقدة بسبب تجاوز الحد المرن للذاكرة الخاص بها.
-* `soft_limit` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — للعُقد من نوع `allocation_limit` فقط. الحد المرن الفعلي للذاكرة الذي يُطلب عند تجاوزه من التخصيصات القابلة للاسترداد الكتابة إلى القرص (وهو الأصغر بين `max_memory_before_spill` و`max_memory_to_spill_ratio * max_memory`). وتعني القيم التي لا تقل عن الحد الصارم أن الكتابة إلى القرص معطّلة.
-* `rejects` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — للعُقد من نوع `allocation_queue` فقط. إجمالي عدد تخصيصات الموارد التي رفضتها هذه العقدة.
-* `pending` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — للعُقد من نوع `allocation_queue` فقط. العدد الحالي لتخصيصات الموارد قيد الانتظار في هذه العقدة.
+* `max_cost` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — لعُقَد `inflight_limit` فقط. الحد الأقصى لقيمة inflight&#95;cost الذي يؤدي إلى انتهاك القيد.
+* `max_speed` ([Nullable(Float64)](/ar/reference/data-types/nullable)) — لعُقَد `bandwidth_limit` فقط. الحد الأقصى لعرض النطاق الترددي، بوحدة الرموز المميزة في الثانية.
+* `max_burst` ([Nullable(Float64)](/ar/reference/data-types/nullable)) — لعُقَد `bandwidth_limit` فقط. الحد الأقصى للرموز المميزة المتاحة في مُحدِّد معدل قائم على دلو الرموز المميزة.
+* `throttling_us` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — لعُقَد `bandwidth_limit` فقط. إجمالي عدد الميكروثواني التي قضتها هذه العُقدة في حالة تقييد المعدل.
+* `tokens` ([Nullable(Float64)](/ar/reference/data-types/nullable)) — لعُقَد `bandwidth_limit` فقط. عدد الرموز المميزة المتاحة حاليًا في مُحدِّد المعدل القائم على دلو الرموز المميزة.
+* `allocated` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. مقدار المورد المخصص حاليًا ضمن هذه العُقدة.
+* `reclaimable` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. الذاكرة المتاحة لطلبات الكتابة الجديدة إلى القرص ضمن هذه العُقدة. لكل تخصيص، تُطرح الطلبات المعلّقة من الذاكرة القابلة للاسترداد المُبلَغ عنها لذلك التخصيص، وتُقيَّد النتيجة بحد أدنى قدره صفر قبل جمعها.
+* `reclaiming` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. الذاكرة المطلوبة للكتابة إلى القرص التي لم تُسوَّ بعد ضمن هذه العُقدة، بما في ذلك الطلبات التي لم يبدأ تنفيذها بعد. عند التسوية يُشطب المقدار المطلوب بصرف النظر عن المقدار المُحرَّر فعليًا.
+* `allocations` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. العدد الحالي لتخصيصات الموارد النشطة ضمن هذه العُقدة.
+* `updates` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. العدد الإجمالي للتحديثات التي مرّت عبر هذه العُقدة.
+* `increases` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. العدد الإجمالي لطلبات الزيادة التي وافقت عليها هذه العُقدة.
+* `decreases` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. العدد الإجمالي لطلبات التخفيض التي وافقت عليها هذه العُقدة.
+* `admits` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. العدد الإجمالي للتخصيصات التي قبلتها هذه العُقدة.
+* `removes` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. العدد الإجمالي للتخصيصات التي أُزيلت من هذه العُقدة.
+* `killers` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. العدد الإجمالي لعمليات الإخلاء التي بدأت هذه العُقدة تنفيذها بسبب طلبات الزيادة.
+* `victims` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. العدد الإجمالي للتخصيصات التي أُخليت من هذه العُقدة.
+* `spills` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — لعُقَد space-shared فقط. العدد الإجمالي لطلبات الكتابة إلى القرص التي أصدرتها هذه العُقدة نتيجة تجاوز حدها المرن للذاكرة.
+* `soft_limit` ([Nullable(Int64)](/ar/reference/data-types/nullable)) — لعُقَد `allocation_limit` فقط. الحد المرن الفعلي للذاكرة الذي يُطلب من التخصيصات القابلة للاسترداد عند تجاوزه الكتابة إلى القرص (وهو الأصغر بين `max_memory_before_spill` و`max_memory_to_spill_ratio * max_memory`). إذا كانت القيمة لا تقل عن الحد الصارم، فهذا يعني أن الكتابة إلى القرص معطّلة.
+* `rejects` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — لعُقَد `allocation_queue` فقط. العدد الإجمالي لتخصيصات الموارد التي رفضتها هذه العُقدة.
+* `pending` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — لعُقَد `allocation_queue` فقط. العدد الحالي لتخصيصات الموارد المعلّقة في هذه العُقدة.
 
 ## أمثلة {#examples}
 

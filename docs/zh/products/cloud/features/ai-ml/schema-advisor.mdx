@@ -19,7 +19,6 @@ Schema Advisor 可帮助您在 ClickHouse Cloud 中完成 schema 迁移：从一
 Schema Advisor 可协助您完成这些工作。建议来源于[监控](/zh/products/cloud/features/monitoring/recommendations#schema-recommendations)中的查询日志，基于确定性的测试得出，而非由 AI 生成。
 如果您希望采纳这些建议，Schema Advisor 会提出相应的执行计划，帮助您落实变更。
 SQL 由持久化工作流执行，每个步骤都需经您批准后，工作流才会继续。
-您也可以通过云 API 完成同样的流程，详见[通过 API 使用 Schema Advisor](/zh/products/cloud/features/ai-ml/schema-advisor-api)。
 
 <Warning>
   Schema Advisor 是一项预览功能，后续可能会有变化，且不在标准 ClickHouse Cloud SLA 的保障范围内。
@@ -89,7 +88,7 @@ Schema Advisor 会构建一个执行计划，并展示每个步骤的 SQL。您�
 您可以选择在何处运行分析：
 
 * **在当前服务中。** 分析将直接使用您当前所在的服务。
-* **在隔离服务中。** Schema Advisor 会基于您最新的备份恢复出一个独立的临时服务。使用此选项前，您必须已配置备份，并且需要拥有在该组织中创建服务以及管理该服务备份的权限。
+* **在隔离服务中。** Schema Advisor 会基于您最新的备份恢复出一个独立的临时服务。使用此选项前，您必须已配置备份。
   基准测试查询将在该数据副本上运行。这与[仓库](/zh/products/cloud/features/infrastructure/warehouses)不同，仓库中的各个服务共享同一存储。
 
 ## 部署变更 {#deploy-a-change}
@@ -112,6 +111,7 @@ Schema Advisor 会构建一个执行计划，并展示每个步骤的 SQL。您�
 ## 模型与数据处理 {#models-and-data-handling}
 
 默认情况下，Schema Advisor 的模型调用会经由 Amazon Bedrock 上的 ClickHouse Inference Gateway 进行。
+
 我们不会使用您的数据训练模型。发送给模型的信息仅限于您的表结构元数据以及推荐内容。
 
 ## 限制 {#limitations}
@@ -124,7 +124,6 @@ Schema Advisor 会构建一个执行计划，并展示每个步骤的 SQL。您�
 
 ## 相关页面 {#related-pages}
 
-* [通过 API 使用 Schema Advisor](/zh/products/cloud/features/ai-ml/schema-advisor-api)
 * [Cloud 控制台中的监控](/zh/products/cloud/features/monitoring/cloud-console)
 * [查询洞察](/zh/products/cloud/features/sql-console-features/query-insights)
 * [仓库](/zh/products/cloud/features/infrastructure/warehouses)

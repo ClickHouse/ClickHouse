@@ -17,26 +17,30 @@ doc_type: 'reference'
 停止または強制終了するクエリの選択は、どのメモリ制限に達したかに応じて、グローバルオーバーコミットトラッカーまたはユーザーオーバーコミットトラッカーによって行われます。
 オーバーコミットトラッカーが停止するクエリを選択できない場合は、MEMORY&#95;LIMIT&#95;EXCEEDED 例外がスローされます。
 
-## ユーザー オーバーコミットトラッカー {#user-overcommit-tracker}
+<div id="user-overcommit-tracker">
+  ## ユーザー オーバーコミットトラッカー
+</div>
 
-ユーザー オーバーコミットトラッカーは、そのユーザーのクエリ一覧から、オーバーコミット比率 が最も大きいクエリを見つけます。
-クエリの オーバーコミット比率 は、割り当てられたバイト数を `memory_overcommit_ratio_denominator` 設定の値で割って計算されます。
+ユーザー オーバーコミットトラッカー は、ユーザーのクエリ一覧から overcommit ratio が最も大きいクエリを見つけます。
+クエリの overcommit ratio は、割り当てられたバイト数を `memory_overcommit_ratio_denominator_for_user` 設定の値で割って計算されます。
 
-クエリの `memory_overcommit_ratio_denominator` が 0 の場合、オーバーコミットトラッカーはそのクエリを選択しません。
+クエリの `memory_overcommit_ratio_denominator_for_user` が 0 の場合、オーバーコミットトラッカー はそのクエリを選択しません。
 
-待機タイムアウト は `memory_usage_overcommit_max_wait_microseconds` 設定で設定します。
+Waiting timeout は `memory_usage_overcommit_max_wait_microseconds` 設定で指定します。
 
 **例**
 
 ```sql
-SELECT number FROM numbers(1000) GROUP BY number SETTINGS memory_overcommit_ratio_denominator=4000, memory_usage_overcommit_max_wait_microseconds=500
+SELECT number FROM numbers(1000) GROUP BY number SETTINGS memory_overcommit_ratio_denominator_for_user=4000, memory_usage_overcommit_max_wait_microseconds=500
 ```
 
-## グローバルオーバーコミットトラッカー {#global-overcommit-tracker}
+<div id="global-overcommit-tracker">
+  ## グローバル overcommit トラッカー
+</div>
 
-グローバルオーバーコミットトラッカーは、すべてのクエリの中からオーバーコミット比率が最も大きいクエリを見つけます。
-この場合、オーバーコミット比率は、割り当てられたバイト数を `memory_overcommit_ratio_denominator_for_user` 設定の値で割って算出されます。
+グローバル overcommit トラッカーは、すべてのクエリの一覧から、overcommit ratio が最も大きいクエリを見つけます。
+この場合、overcommit ratio は、割り当てられたバイト数を `memory_overcommit_ratio_denominator` 設定の値で割って計算されます。
 
-クエリの `memory_overcommit_ratio_denominator_for_user` が 0 の場合、オーバーコミットトラッカー はそのクエリを選択しません。
+クエリの `memory_overcommit_ratio_denominator` が 0 の場合、overcommit トラッカーはそのクエリを選択しません。
 
-待機タイムアウトは、設定ファイル内の `memory_usage_overcommit_max_wait_microseconds` パラメータで指定します。
+Waiting timeout は、設定ファイル内の `memory_usage_overcommit_max_wait_microseconds` パラメータで設定します。

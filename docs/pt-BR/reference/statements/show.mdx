@@ -689,17 +689,16 @@ Se qualquer uma das cláusulas `LIKE` ou `ILIKE` for especificada, a consulta re
 A instrução `SHOW MERGES` retorna uma lista de merges.
 Todos os merges são listados na tabela [`system.merges`](/pt-BR/reference/system-tables/merges):
 
-| Coluna              | Descrição                                                                                                                                          |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `table`             | Nome da tabela.                                                                                                                                    |
-| `database`          | Nome do banco de dados em que a tabela está.                                                                                                       |
-| `estimate_complete` | Tempo estimado para conclusão (em segundos).                                                                                                       |
-| `elapsed`           | Tempo decorrido (em segundos) desde o início do merge.                                                                                             |
-| `progress`          | Percentual de trabalho concluído (0 a 100 por cento).                                                                                              |
-| `is_mutation`       | 1 se este processo for uma mutação de parte.                                                                                                       |
-| `size_compressed`   | Tamanho total dos dados compactados das partes mescladas.                                                                                          |
-| `memory_usage`      | Consumo de memória do processo de merge.                                                                                                           |
-| `state`             | `Running` ou `WaitingForPoolSlot`, caso o merge não esteja sendo executado por estar aguardando um slot livre no pool de threads em segundo plano. |
+| Coluna              | Descrição                                                 |
+| ------------------- | --------------------------------------------------------- |
+| `table`             | Nome da tabela.                                           |
+| `database`          | Nome do banco de dados em que a tabela está.              |
+| `estimate_complete` | Tempo estimado para conclusão (em segundos).              |
+| `elapsed`           | Tempo decorrido (em segundos) desde o início do merge.    |
+| `progress`          | Percentual de trabalho concluído (0 a 100 por cento).     |
+| `is_mutation`       | 1 se este processo for uma mutação de parte.              |
+| `size_compressed`   | Tamanho total dos dados compactados das partes mescladas. |
+| `memory_usage`      | Consumo de memória do processo de merge.                  |
 
 ### Sintaxe {#syntax-25}
 
@@ -714,9 +713,9 @@ SHOW MERGES;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
 ```
 
 ```sql title="Query"
@@ -724,9 +723,9 @@ SHOW MERGES LIKE 'your_t%' LIMIT 1;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
 ```
 
 ## SHOW CREATE MASKING POLICY {#show-create-masking-policy}

@@ -25,12 +25,16 @@ Foursquare OS Places には、店舗、レストラン、公園、遊び場、�
 * [Foursquare Places Portal](https://places.foursquare.com/) のアカウント
 * **OS Places** データセットの **Access Data** タブで作成したアクセストークン
 
-## Foursquareカタログに接続する {#connect-to-the-foursquare-catalog}
+<div id="connect-to-the-foursquare-catalog">
+  ## Foursquareカタログに接続する {#connect-to-the-foursquare-catalog}
+</div>
 
 アクセストークンは厳重に管理してください。ClickHouseクライアントを起動し、次のクエリ内の
 `<YOUR_ACCESS_TOKEN>` をご自身のトークンに置き換えます。
 
 ```sql title="Query"
+SET allow_database_iceberg = 1;
+
 CREATE DATABASE places
 ENGINE = DataLakeCatalog('https://catalog.h3-hub.foursquare.com/iceberg')
 SETTINGS
@@ -39,12 +43,6 @@ SETTINGS
     auth_header = 'Authorization: Bearer <YOUR_ACCESS_TOKEN>',
     vended_credentials = 1;
 ```
-
-<Note>
-  バージョン 25.8 から 26.11 まで、または [`compatibility`](/ja/reference/settings/session-settings/compatibility#compatibility)
-  設定が 26.12 より古いバージョンに設定されている場合は、データベースを作成する前に
-  `SET allow_database_iceberg = 1;` を実行して Iceberg カタログを有効化してください。
-</Note>
 
 カタログデータベースは読み取り専用です。`places_os` テーブルは日付固定の Parquet リリースではなく、Foursquare&#39;s の最新公開リリースを反映するため、行とスキーマは時間の経過とともに変更される可能性があります。したがって、`ORDER BY` 句のないクエリでは、このガイドに示した応答とは異なるサンプル行が返される場合があります。
 

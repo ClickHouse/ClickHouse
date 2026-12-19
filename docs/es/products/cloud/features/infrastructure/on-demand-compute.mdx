@@ -54,16 +54,16 @@ Durante el private preview, cada worker cuenta con `8 vCPUs` y `32 GiB` de memor
 
 ## Uso de compute bajo demanda {#using-on-demand-compute}
 
-### Ajustes {#settings}
+### Settings {#settings}
 
 Utilice estos ajustes para empezar a usar on-demand compute:
 
-| Parámetro de configuración                                         | Valor requerido            | Propósito                                                                                                                                                           |
-| ---------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `make_distributed_plan`                        | Yes                        | Habilita el distributed query plan. Necesario para On-Demand Compute.                                                                                               |
+| Ajuste                                         | Valor requerido            | Propósito                                                                                                                                                          |
+| ---------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `make_distributed_plan`                        | Yes                        | Habilita el distributed query plan experimental. Necesario para On-Demand Compute.                                                                                 |
 | `distributed_plan_workers_num`                 | Yes                        | Número de workers que se van a arrendar para esta consulta. Si es `0` (el valor predeterminado), la consulta se ejecuta en su servicio y no en el grupo de workers. |
-| `enable_parallel_replicas`                     | Yes (establecido en `0`)   | Las parallel replicas no son compatibles con el distributed plan.                                                                                                   |
-| `distributed_plan_fallback_to_local_execution` | No (predeterminado en `0`) | Parámetro de configuración para recurrir a la ejecución local cuando un plan no se puede distribuir (solo tiene efecto con `make_distributed_plan`)                                     |
+| `enable_parallel_replicas`                     | Yes (establecido en `0`)   | Las parallel replicas no son compatibles con el distributed plan.                                                                                                  |
+| `distributed_plan_fallback_to_local_execution` | No (predeterminado en `0`) | Ajuste para recurrir a la ejecución local cuando un plan no se puede distribuir (solo tiene efecto con `make_distributed_plan`)                                    |
 
 <Tip>
   Durante la versión preliminar, defina los ajustes a nivel de consulta o cree un usuario aparte con ajustes distintos. De este modo queda claro qué sentencias usan On-Demand Compute.
@@ -285,23 +285,23 @@ Cada connection entre su service, el servicio de asignación de workers y los wo
 
 <AccordionGroup>
   <Accordion title="¿On-Demand Compute es open source?">
-    No. Se trata de una arquitectura de ClickHouse Cloud: ClickHouse server (distributed plan), data plane (grupo de workers y arrendamientos) y control plane. El parámetro de configuración `make_distributed_plan` y el CBO existen en ClickHouse OSS, pero el grupo compartido de workers y la ejecución stateless son exclusivos de Cloud.
+    No. Se trata de una arquitectura de ClickHouse Cloud: ClickHouse server (distributed plan), data plane (grupo de workers y leases) y control plane. La configuración experimental `make_distributed_plan` y el CBO existen en ClickHouse OSS, pero el grupo compartido de workers y la ejecución stateless son exclusivos de Cloud.
   </Accordion>
 
-  <Accordion title="¿Necesito una versión específica para unirme a la vista previa privada?">
-    Sí. La versión utilizada durante la vista previa privada será una compilación personalizada. Es posible que se requieran actualizaciones adicionales durante la versión preliminar.
+  <Accordion title="¿Necesito una versión específica para unirme al private preview?">
+    Sí. La versión utilizada durante el private preview será una compilación personalizada. Es posible que se requieran actualizaciones adicionales durante el preview.
   </Accordion>
 
-  <Accordion title="¿Cómo serán los precios?">
-    Por el momento no tenemos unos precios públicos que compartir, pero el uso de la Funcionalidad es gratuito durante la vista previa privada. Dicho esto, la filosofía de precios será la misma que la de ClickHouse Cloud: cobrar por el compute utilizado, no por los datos escaneados ni por las filas leídas. Las tarifas exactas se publicarán antes de que se apliquen los precios.
+  <Accordion title="¿Cómo será el pricing?">
+    Por el momento no tenemos un pricing público que compartir, pero el uso de la funcionalidad es gratuito durante el private preview. Dicho esto, la filosofía de pricing será la misma que la de ClickHouse Cloud: cobrar por el compute utilizado, no por los datos escaneados ni por las filas leídas. Las tarifas exactas se publicarán antes de que se aplique el pricing.
   </Accordion>
 
   <Accordion title="¿Puedo usar esto en production?">
-    Puede ejecutar workloads reales, pero se trata de una vista previa privada: existen limitaciones conocidas y desconocidas, y no hay SLO/SLA para la availability del grupo de workers.
+    Puede ejecutar cargas de trabajo reales, pero se trata de un private preview: existen limitaciones conocidas y desconocidas, y no hay SLO/SLA para la availability del grupo de workers.
   </Accordion>
 
-  <Accordion title="¿En qué se diferencia esto del autoscaling de mi servicio?">
-    El autoscaling modifica el compute asignado a su servicio principal. Durante la vista previa privada, On-Demand Compute otorga a las consultas `SELECT` elegibles acceso temporal a workers de un grupo administrado sin cambiar el tamaño del servicio principal. El autoscaling gestiona la capacidad continua del servicio, mientras que On-Demand Compute proporciona compute temporal para workloads específicos.
+  <Accordion title="¿En qué se diferencia esto del autoscaling de mi service?">
+    El autoscaling modifica el compute asignado a su primary service. Durante el private preview, On-Demand Compute otorga a las `SELECT` queries elegibles acceso temporal a workers de un grupo administrado sin cambiar el tamaño del primary service. El autoscaling gestiona la capacidad continua del service, mientras que On-Demand Compute proporciona compute temporal para cargas de trabajo específicos.
   </Accordion>
 
   <Accordion title="¿Dónde puedo hacer preguntas?">
@@ -309,18 +309,18 @@ Cada connection entre su service, el servicio de asignación de workers y los wo
   </Accordion>
 
   <Accordion title="¿Dónde puedo informar errores?">
-    Abra un ticket de Support (severidad 3) o repórtelo al product manager. Incluya el `query_id`, su ID de servicio y la excepción completa.
+    Abra un ticket de Support (severidad 3) o repórtelo al product manager. Incluya el `query_id`, su Service ID y la excepción completa.
   </Accordion>
 
-  <Accordion title="¿Puede otro servicio de ClickHouse Cloud acceder a los workers que ejecutan mi consulta?">
-    No. Mientras un worker está arrendado a su servicio, la plataforma solo permite el tráfico entre ese worker y su servicio, y lo bloquea para todos los demás servicios. Los workers sin asignar y los workers arrendados a otro servicio no tienen ninguna ruta de red hacia el suyo. Consulte [Aislamiento de red](#network-isolation).
+  <Accordion title="¿Puede otro ClickHouse Cloud service acceder a los workers que ejecutan mi query?">
+    No. Mientras un worker está asignado mediante lease a su service, la plataforma solo permite el tráfico entre ese worker y su service, y lo bloquea para todos los demás services. Los workers sin asignar y los workers asignados a otro service no tienen ninguna ruta de red hacia el suyo. Consulte [Aislamiento de red](#network-isolation).
   </Accordion>
 
-  <Accordion title="¿Otro servicio reutiliza un worker después de que mi consulta finaliza?">
-    No. Cuando finaliza un arrendamiento, el worker se destruye y se reemplaza por uno nuevo en lugar de traspasarse al siguiente servicio.
+  <Accordion title="¿Otro service reutiliza un worker después de que mi query finaliza?">
+    No. Cuando finaliza un lease, el worker se destruye y se reemplaza por uno nuevo en lugar de traspasarse al siguiente service.
   </Accordion>
 
   <Accordion title="¿Está disponible en ClickHouse BYOC o ClickHouse Private?">
-    No. La vista previa privada no está disponible en ClickHouse BYOC ni en ClickHouse Private.
+    No. El private preview no está disponible en ClickHouse BYOC ni en ClickHouse Private.
   </Accordion>
 </AccordionGroup>

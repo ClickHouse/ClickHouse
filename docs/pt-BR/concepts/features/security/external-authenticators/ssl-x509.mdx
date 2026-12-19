@@ -9,7 +9,7 @@ import SelfManaged from '/snippets/pt-BR/_self_managed_only_no_roadmap.mdx';
 
 <SelfManaged />
 
-A [opção SSL &#39;strict&#39;](/pt-BR/reference/settings/server-settings/settings/other#openssl) habilita a validação obrigatória de certificados para conexões de entrada. Nesse caso, somente conexões com certificados confiáveis podem ser estabelecidas. Conexões com certificados não confiáveis serão rejeitadas. Assim, a validação de certificados permite autenticar de forma exclusiva uma conexão de entrada. O campo `Common Name` ou a extensão `subjectAltName` do certificado é usado para identificar o usuário conectado. A extensão `subjectAltName` oferece suporte aos tipos DNS, URI e EMAIL. O prefixo de tipo (`DNS:`, `URI:`, `EMAIL:`) não diferencia maiúsculas de minúsculas; portanto, a grafia em minúsculas exibida por `openssl x509 -text` (por exemplo, `email:user@example.com`) é aceita e armazenada na forma canônica em maiúsculas. A extensão também oferece suporte ao uso de um caractere curinga &#39;*&#39; na configuração do servidor para o `Common Name` e para SANs `DNS:` e `URI:`. Isso permite associar vários certificados ao mesmo usuário. SANs `EMAIL:` são comparados como um `rfc822Name`: a parte local (antes do `@`) é comparada de forma exata, e a parte do host (após o `@`) é um DNS name e é comparada sem distinguir maiúsculas de minúsculas, de modo que `EMAIL:user@example.com` também corresponde a um certificado que contenha `EMAIL:user@EXAMPLE.COM`. Um &#39;*&#39; em um SAN `EMAIL:` é tratado como caractere literal (ele é válido em um endereço de e-mail, conforme a RFC 5321); portanto, um pattern como `EMAIL:*@example.com` corresponde somente a esse endereço exato e não é expandido como wildcard. Além disso, a reemissão e a revogação dos certificados não afetam a configuração do ClickHouse.
+A [opção SSL &#39;strict&#39;](/pt-BR/reference/settings/server-settings/settings/other#openssl) habilita a validação obrigatória de certificados para conexões de entrada. Nesse caso, somente conexões com certificados confiáveis podem ser estabelecidas. Conexões com certificados não confiáveis serão rejeitadas. Assim, a validação de certificados permite autenticar de forma exclusiva uma conexão de entrada. O campo `Common Name` ou a extensão `subjectAltName` do certificado é usado para identificar o usuário conectado. A extensão `subjectAltName` oferece suporte ao uso de um caractere curinga &#39;*&#39; na configuração do servidor. Isso permite associar vários certificados ao mesmo usuário. Além disso, a reemissão e a revogação dos certificados não afetam a configuração do ClickHouse.
 
 Para habilitar a autenticação por certificado SSL, uma lista de `Common Name` ou `Subject Alt Name` para cada usuário do ClickHouse deve ser especificada no arquivo de configurações `users.xml `:
 
@@ -40,12 +40,6 @@ Para habilitar a autenticação por certificado SSL, uma lista de `Common Name` 
                 <subject_alt_name>URI:spiffe://foo.com/*/bar</subject_alt_name>
             </ssl_certificates>
         </user_name_3>
-        <user_name_4>
-            <ssl_certificates>
-                <!-- Email address in SAN -->
-                <subject_alt_name>EMAIL:user@example.com</subject_alt_name>
-            </ssl_certificates>
-        </user_name_4>
     </users>
 </clickhouse>
 ```

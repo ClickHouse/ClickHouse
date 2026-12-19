@@ -13,14 +13,6 @@ import { VersionHistory } from "/snippets/fr/components/VersionHistory/VersionHi
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## allow_suspicious_aggregate_function_version_0 {#allow_suspicious_aggregate_function_version_0}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nouveau paramètre. Une version d’état 0 explicite d’une fonction d’agrégation dont la version d’état par défaut n’est pas 0 est refusée par défaut, car le nom de type ne la conserve pas."}]}]} />
-
-Permet de déclarer un type `AggregateFunction` avec une version d’état 0 explicite pour une fonction d’agrégation dont la version d’état par défaut n’est pas 0 (par exemple `AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))`) dans `CREATE TABLE`, `ALTER TABLE ... ADD/MODIFY COLUMN`, `CAST` et l’argument de structure des fonctions de table. Le nom de type ne conserve pas cette version : il est affiché sans elle et, une fois relu, il correspond à la version par défaut. Le type ne survit donc pas à un aller-retour par son nom, par exemple à l’intérieur d’un `Variant`.
-
 ## allow_suspicious_codecs {#allow_suspicious_codecs}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -79,8 +71,6 @@ Autoriser les `PRIMARY KEY`/`ORDER BY` douteux pour MergeTree (c.-à-d. SimpleAg
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "23.12"},{"label": "0"},{"label": "Il s'agit d'un nouveau paramètre ; dans les versions précédentes, le comportement équivalait à l'autoriser."}]}]} />
 
 Rejette les expressions TTL qui ne dépendent d&#39;aucune colonne de la table. Cela signale, dans la plupart des cas, une erreur de l&#39;utilisateur.
-
-Depuis la version 26.12, rejette également tout TTL dont une partie porte le nom d&#39;une colonne stockée, par exemple `DELETE WHERE a = b` en présence d&#39;une colonne nommée `a = b`. Un tel TTL utilise alors la colonne à la place de cette partie, ou inversement.
 
 ## allow_suspicious_types_in_group_by {#allow_suspicious_types_in_group_by}
 
