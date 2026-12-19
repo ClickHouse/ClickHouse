@@ -175,6 +175,9 @@ public:
     /// Paths whose Iceberg logical type is `string` (not `binary`); both read as DataTypeString.
     static ColumnMapper::Paths collectIcebergStringPaths(Poco::JSON::Array::Ptr schema);
 
+    /// Paths whose Iceberg type is `timestamp` or `timestamp_ns`, a wall-clock time rather than an instant.
+    static ColumnMapper::Paths collectIcebergLocalTimestampPaths(Poco::JSON::Array::Ptr schema);
+
     /// Paths whose Iceberg field is `optional` (required=false). A complex container is never
     /// Nullable in the ClickHouse type, so a writer emitting Iceberg `required` must consult this.
     static ColumnMapper::Paths collectIcebergOptionalPaths(Poco::JSON::Array::Ptr schema);
