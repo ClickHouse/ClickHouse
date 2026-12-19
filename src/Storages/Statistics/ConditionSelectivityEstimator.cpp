@@ -130,6 +130,12 @@ static bool isCompatibleStatistics(const StorageMetadataPtr & metadata, const Co
     return column->type->equals(*stats->getDataType());
 }
 
+/// Without a NULL count, the statistics of a column that can hold NULL take none of its rows as NULL.
+static bool assumesNoNulls(const ColumnStatistics & stats)
+{
+    return canContainNull(*stats.getDataType()) && !stats.hasNullCount();
+}
+
 /// NDV is clamped by the caller to the estimated row count; the value range and NULL fraction
 /// describe the selected parts regardless of the filter. `described_rows` are the rows the statistics
 /// have to count to cover the relation, deleted rows included.
@@ -248,6 +254,7 @@ RelationProfile ConditionSelectivityEstimator::estimateRelationProfileImpl(std::
     auto * final_element = rpn_stack.top();
     final_element->finalize(column_estimators, metadata);
     RelationProfile result;
+    result.selectivity_uses_default = final_element->selectivity.uses_default;
     Float64 final_rows = final_element->selectivity.true_sel * static_cast<Float64>(total_rows);
     /// Clamp to [0, total_rows] and handle NaN/Inf to avoid undefined behavior
     /// in the float-to-UInt64 cast below (UBSAN float-cast-overflow).
@@ -377,9 +384,9 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
             /// LIKE/ILIKE cannot be represented as a range. Pre-set selectivity
             /// so the estimator uses a tighter default than `default_unknown_cond_factor`.
             if (func_name == "like" || func_name == "ilike")
-                out.selectivity.true_sel = default_like_factor;
+                out.selectivity = Selectivity::fromDefaultFactor(default_like_factor);
             else if (func_name == "notLike" || func_name == "notILike")
-                out.selectivity.true_sel = 1.0 - default_like_factor;
+                out.selectivity = Selectivity::fromDefaultFactor(1.0 - default_like_factor);
             else if (func_name == "__applyFilter")
             {
                 /// Runtime join filter. Selectivity 1.0 keeps it last in prewhere ordering
@@ -471,7 +478,7 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
                     if (metadata && !metadata->getColumns().tryGet(lhs_name))
                     {
                         const Float64 equal_factor = getEqualFactor(set_type, columns[0]->size());
-                        out.selectivity.true_sel = negative ? 1.0 - equal_factor : equal_factor;
+                        out.selectivity = Selectivity::fromDefaultFactor(negative ? 1.0 - equal_factor : equal_factor);
                     }
                     else
                         out.selectivity = estimateSelectivityFromSetSize(metadata, lhs_name, *columns[0], set_type, negative);
@@ -568,6 +575,7 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
                         out.selectivity.true_sel = 1.0 - equal_factor;
                     else /// less, greater, lessOrEquals, greaterOrEquals
                         out.selectivity.true_sel = default_cond_range_factor;
+                    out.selectivity.uses_default = true;
                     out.finalized = true;
                     return false;
                 }
@@ -753,7 +761,7 @@ ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstima
 
 ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Selectivity::applyNot() const
 {
-    return {1.0 - true_sel - null_sel, null_sel};
+    return {1.0 - true_sel - null_sel, null_sel, uses_default};
 }
 
 ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Selectivity::applyOr(const Selectivity & other) const
@@ -765,6 +773,7 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Select
     return {
         true_sel + (1 - true_sel) * other.true_sel,
         null_sel * (1 - other.true_sel) + (1 - null_sel - true_sel) * other.null_sel,
+        uses_default || other.uses_default,
     };
 }
 
@@ -773,6 +782,7 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Select
     return {
         true_sel * other.true_sel,
         null_sel * (other.true_sel + other.null_sel) + true_sel * other.null_sel,
+        uses_default || other.uses_default,
     };
 }
 
@@ -781,14 +791,19 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Column
     if (stats->getNumRows() == 0)
         return {0, 0};
     Float64 result = 0;
+    bool uses_default = assumesNoNulls(*stats);
     for (const Range & range : ranges.ranges)
     {
         if (auto estimate = stats->estimateRange(range))
             result += *estimate;
-        else if (range.left == range.right)
-            result += static_cast<Float64>(stats->getNonNullRowCount()) * getEqualFactor(stats->getDataType());
         else
-            result += static_cast<Float64>(stats->getNonNullRowCount()) * default_cond_range_factor;
+        {
+            if (range.left == range.right)
+                result += static_cast<Float64>(stats->getNonNullRowCount()) * getEqualFactor(stats->getDataType());
+            else
+                result += static_cast<Float64>(stats->getNonNullRowCount()) * default_cond_range_factor;
+            uses_default = true;
+        }
     }
     Float64 rows = static_cast<Float64>(stats->getNumRows());
     Float64 selectivity = result / rows;
@@ -799,7 +814,7 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::Column
     /// negative — which then breaks `applyAnd` / `applyOr` / `applyNot`.
     Float64 null_sel = static_cast<Float64>(stats->getNullCount()) / rows;
     Float64 non_null_share = std::max(0.0, 1.0 - null_sel);
-    return {std::max(0.0, std::min(non_null_share, selectivity)), null_sel};
+    return {std::max(0.0, std::min(non_null_share, selectivity)), null_sel, uses_default};
 }
 
 UInt64 ConditionSelectivityEstimator::ColumnEstimator::estimateCardinality() const
@@ -830,7 +845,7 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
     if (it == column_estimators.end() || !isCompatibleStatistics(metadata, it->second.stats, column_name))
     {
         /// No statistics: match what `finalize` assumes for a list of point ranges on an unknown column.
-        const Selectivity selectivity{std::min(static_cast<Float64>(set_size) * getEqualFactor(set_type), 1.0), 0};
+        const Selectivity selectivity = Selectivity::fromDefaultFactor(std::min(static_cast<Float64>(set_size) * getEqualFactor(set_type), 1.0));
         return negative ? selectivity.applyNot() : selectivity;
     }
 
@@ -838,11 +853,15 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
     /// accurate as any other range atom on this column - `estimateRanges` degrades to the same
     /// defaults whenever the statistics cannot answer for a range.
     Selectivity selectivity{1.0, 0};
+    bool bounded = false;
     Field min_value;
     Field max_value;
     set_elements.getExtremes(min_value, max_value, 0, set_size);
     if (!min_value.isNull() && !max_value.isNull())
+    {
         selectivity = it->second.estimateRanges(PlainRanges(Range(min_value, true, max_value, true)));
+        bounded = true;
+    }
 
     /// Second upper bound: at most `set_size` of the column's distinct values can match, and the
     /// estimator assumes every distinct value carries the same share of rows, so at most
@@ -852,8 +871,14 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
     /// evidence.
     const UInt64 cardinality = it->second.estimateCardinality();
     if (cardinality && it->second.stats->hasCardinality())
+    {
         selectivity.true_sel
             = std::min(selectivity.true_sel, static_cast<Float64>(set_size) / static_cast<Float64>(cardinality));
+        bounded = true;
+    }
+
+    if (!bounded || assumesNoNulls(*it->second.stats))
+        selectivity.uses_default = true;
 
     return negative ? selectivity.applyNot() : selectivity;
 }
@@ -1071,6 +1096,8 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
         {
             if (side->hasAbsorbed())
                 absorbed_and_selectivity = absorbed_and_selectivity.applyAnd(side->absorbed_and_selectivity);
+            else if (side->absorbed_and_selectivity.uses_default)
+                absorbed_and_selectivity.uses_default = true;
 
             if (!side->isConstantFactor())
                 continue;
@@ -1078,7 +1105,7 @@ bool ConditionSelectivityEstimator::RPNElement::tryToMergeClauses(RPNElement & l
             if (side->finalized)
                 absorbed_and_selectivity = absorbed_and_selectivity.applyAnd(side->selectivity);
             else if (side->function == FUNCTION_UNKNOWN)
-                absorbed_and_selectivity = absorbed_and_selectivity.applyAnd(Selectivity{default_unknown_cond_factor, 0});
+                absorbed_and_selectivity = absorbed_and_selectivity.applyAnd(Selectivity::fromDefaultFactor(default_unknown_cond_factor));
         }
 
         merge_column_ranges(column_ranges, lhs.column_ranges, rhs.column_ranges, false);
@@ -1110,7 +1137,7 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
 
     if (function == FUNCTION_UNKNOWN)
     {
-        selectivity = {default_unknown_cond_factor, 0};
+        selectivity = Selectivity::fromDefaultFactor(default_unknown_cond_factor);
         return;
     }
 
@@ -1130,18 +1157,19 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
     {
         const ColumnDescription * column_desc = metadata ? metadata->getColumns().tryGet(column_name) : nullptr;
         const Float64 equal_factor = getEqualFactor(column_desc ? column_desc->type : nullptr);
+        const bool may_hold_null = !column_desc || canContainNull(*column_desc->type);
         Float64 equal_selectivity = 0;
         for (const Range & range : ranges.ranges)
         {
             if (range.isInfinite())
-                return Selectivity{1.0, 0.0};
+                return Selectivity{1.0, 0.0, may_hold_null};
 
             if (range.left == range.right)
                 equal_selectivity += equal_factor;
             else
-                return Selectivity{default_cond_range_factor, 0};
+                return Selectivity::fromDefaultFactor(default_cond_range_factor);
         }
-        return Selectivity{std::min(equal_selectivity, 1.0), 0};
+        return Selectivity{std::min(equal_selectivity, 1.0), 0, /*uses_default_=*/ may_hold_null || !ranges.ranges.empty()};
     };
 
     auto get_estimator = [&](const String & column_name) -> const ColumnEstimator *
@@ -1213,6 +1241,8 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
                 selectivity = Selectivity(1, 0);
                 if (had_absorbed)
                     selectivity = selectivity.applyAnd(absorbed);
+                else if (absorbed.uses_default)
+                    selectivity.uses_default = true;
                 return;
             }
         }
@@ -1221,8 +1251,12 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
     for (const auto & column_name : null_check_columns)
     {
         Float64 cur_selectivity = default_cond_equal_factor;
+        bool cur_uses_default = true;
         if (const auto * est = get_estimator(column_name))
+        {
             cur_selectivity = est->stats->estimateIsNull();
+            cur_uses_default = !est->stats->hasNullCount();
+        }
 
         if (!estimate_results.contains(column_name))
         {
@@ -1240,25 +1274,34 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
         else
         {
             Float64 is_true = std::min(1.0, estimate_results[column_name].true_sel + cur_selectivity);
-            estimate_results[column_name] = Selectivity(is_true, 0);
+            estimate_results[column_name] = Selectivity(is_true, 0, estimate_results[column_name].uses_default);
         }
+
+        if (cur_uses_default)
+            estimate_results[column_name].uses_default = true;
     }
 
     for (const auto & column_name : not_null_check_columns)
     {
         Float64 cur_selectivity = 1.0 - default_cond_equal_factor;
+        bool cur_uses_default = true;
         if (const auto * est = get_estimator(column_name))
+        {
             cur_selectivity = est->stats->estimateIsNotNull();
+            cur_uses_default = !est->stats->hasNullCount();
+        }
 
         if (!estimate_results.contains(column_name))
         {
-            estimate_results.emplace(column_name, Selectivity{cur_selectivity, 0});
+            estimate_results.emplace(column_name, Selectivity{cur_selectivity, 0, cur_uses_default});
         }
         else if (function == FUNCTION_OR)
         {
             /// Under OR, `IS NOT NULL` dominates any range predicate on the same column,
             /// because non-NULL rows where the range is FALSE still satisfy IS NOT NULL.
             estimate_results[column_name].true_sel = cur_selectivity;
+            if (cur_uses_default)
+                estimate_results[column_name].uses_default = true;
         }
         else
         {
@@ -1285,7 +1328,10 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
     /// total row count (e.g. IN with many values and over-counting statistics),
     /// or become NaN from floating-point edge cases.
     if (!std::isfinite(selectivity.true_sel))
+    {
         selectivity.true_sel = default_unknown_cond_factor;
+        selectivity.uses_default = true;
+    }
     else
         selectivity.true_sel = std::max(0.0, std::min(1.0, selectivity.true_sel));
 
@@ -1293,6 +1339,8 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
     /// ranges they were interleaved with have been merged and estimated together.
     if (had_absorbed)
         selectivity = selectivity.applyAnd(absorbed);
+    else if (absorbed.uses_default)
+        selectivity.uses_default = true;
 }
 
 }
