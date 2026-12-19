@@ -723,8 +723,8 @@ bool ParserFilterClause::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     }
 
     /// The condition becomes an argument of the aggregate, where a parametrised alias is not kept.
-    if (auto * with_alias = dynamic_cast<ASTWithAlias *>(condition->children[0].get()))
-        with_alias->parametrised_alias.reset();
+    if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(condition->children[0].get()); with_alias && with_alias->parametrised_alias)
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "A query parameter cannot be the alias of the condition of FILTER");
 
     function.name += "If";
     function.arguments->children.push_back(condition->children[0]);

@@ -38,15 +38,10 @@ ATTACH TABLE mv_alias;
 INSERT INTO src_alias VALUES (7);
 SELECT z FROM mv_alias;
 
--- A FILTER condition becomes an argument of the aggregate, where a parametrised alias is not kept.
-SELECT formatQuerySingleLine('SELECT count() FILTER (WHERE number > 0 AS {p:Identifier}) FROM numbers(3)') AS f, formatQuerySingleLine(f) = f;
-DROP VIEW IF EXISTS v_alias_filter;
-CREATE VIEW v_alias_filter AS SELECT count() FILTER (WHERE number > 0 AS {p:Identifier}) AS c FROM numbers(3);
-SELECT parameterized_view_parameters FROM system.tables WHERE database = currentDatabase() AND name = 'v_alias_filter';
-DETACH TABLE v_alias_filter;
-ATTACH TABLE v_alias_filter;
-SELECT c FROM v_alias_filter;
-DROP VIEW v_alias_filter;
+-- A FILTER condition becomes an argument of the aggregate, where a parametrised alias is not kept, so it is rejected.
+SELECT formatQuerySingleLine('SELECT count() FILTER (WHERE number > 0 AS p) FROM numbers(3)') AS f, formatQuerySingleLine(f) = f;
+SELECT formatQuerySingleLine('SELECT count() FILTER (WHERE number > 0 AS {p:Identifier}) FROM numbers(3)'); -- { serverError SYNTAX_ERROR }
+CREATE VIEW v_alias_filter AS SELECT count() FILTER (WHERE number > 0 AS {p:Identifier}) AS c FROM numbers(3); -- { clientError SYNTAX_ERROR }
 
 -- CREATE qualifies the table name and expands a common table expression, keeping the alias of the table.
 DROP VIEW IF EXISTS v_alias_table;
