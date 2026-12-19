@@ -140,11 +140,12 @@ void HTTPDictionarySource::getUpdateFieldAndDate(Poco::URI & uri)
     }
 }
 
-void HTTPDictionarySource::checkCredentials() const
+void HTTPDictionarySource::checkForbiddenHeaders() const
 {
     /// Per request: a loaded source is kept and cloned across updates, and <http_forbid_headers> can change meanwhile.
     if (configuration.created_from_ddl)
     {
+        context->getHTTPHeaderFilter().checkHeaders(configuration.header_entries);
         Poco::Net::HTTPBasicCredentials credentials;
         credentials.setUsername(configuration.user);
         context->getHTTPHeaderFilter().checkBasicCredentials(credentials);
@@ -154,7 +155,7 @@ void HTTPDictionarySource::checkCredentials() const
 BlockIO HTTPDictionarySource::loadAll()
 {
     LOG_TRACE(log, "loadAll {}", toString());
-    checkCredentials();
+    checkForbiddenHeaders();
 
     Poco::URI uri(configuration.url);
 
@@ -174,7 +175,7 @@ BlockIO HTTPDictionarySource::loadAll()
 
 BlockIO HTTPDictionarySource::loadUpdatedAll()
 {
-    checkCredentials();
+    checkForbiddenHeaders();
     Poco::URI uri(configuration.url);
     getUpdateFieldAndDate(uri);
     String masked_uri = uri.toString();
@@ -199,7 +200,7 @@ BlockIO HTTPDictionarySource::loadUpdatedAll()
 BlockIO HTTPDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & ids)
 {
     LOG_TRACE(log, "loadIds {} size = {}", toString(), ids.size());
-    checkCredentials();
+    checkForbiddenHeaders();
 
     auto block = blockForIds(dict_struct, ids);
 
@@ -231,7 +232,7 @@ BlockIO HTTPDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & i
 BlockIO HTTPDictionarySource::loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows)
 {
     LOG_TRACE(log, "loadKeys {} size = {}", toString(), requested_rows.size());
-    checkCredentials();
+    checkForbiddenHeaders();
 
     auto block = blockForKeys(dict_struct, key_columns, requested_rows);
 
@@ -402,6 +403,8 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
                 {"endpoint", maskQuotedURLCredentials},
             },
             .is_secret_source_key = isNamedCollectionHeaderValueKey,
+            /// A `Host` header chooses the virtual host that receives the stored credentials.
+            .destination_keys = {"url", "endpoint", "headers"},
         },
         Documentation{
         .description = R"DOCS_MD(
@@ -467,7 +470,7 @@ Setting fields:
 
 When creating a dictionary using the DDL command (`CREATE DICTIONARY ...`) remote hosts for HTTP dictionaries are checked against the contents of `remote_url_allow_hosts` section from config to prevent database users to access arbitrary HTTP server.
 
-The headers, including their names, are shown as `HEADERS ('[HIDDEN]')` in the output of `SHOW CREATE DICTIONARY`, in `system.tables` and in the query logs, the same way as the password. As with the password, a query that cannot be parsed is logged as is, with only [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) applied. To display the headers in `SHOW CREATE DICTIONARY` and `system.tables`, enable the server setting [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select) and the format setting [`format_display_secrets_in_show_and_select`](/reference/settings/formats/format#format_display_secrets_in_show_and_select); the user also needs the `displaySecretsInShowAndSelect` privilege. These settings do not affect the query logs.
+The headers, including their names, are shown as `HEADERS ('[HIDDEN]')` in the output of `SHOW CREATE DICTIONARY`, in `system.tables` and in the query logs, the same way as the password. As with the password, in a query with a syntax error they are hidden the same way in the part before the error, and every string literal is hidden in the rest of the query. To display the headers in `SHOW CREATE DICTIONARY` and `system.tables`, enable the server setting [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select) and the format setting [`format_display_secrets_in_show_and_select`](/reference/settings/formats/format#format_display_secrets_in_show_and_select); the user also needs the `displaySecretsInShowAndSelect` privilege. These settings do not affect the query logs.
 )DOCS_MD",
         .syntax = "SOURCE(HTTP(url 'https://host/path' format 'CSV'))",
         .related = {"file"}});

@@ -1,4 +1,5 @@
 #include <Interpreters/InsertDependenciesBuilder.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/capInsertBlockSizeBytesToMemoryLimit.h>
 
@@ -22,6 +23,7 @@
 #include <Storages/StorageValues.h>
 
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
@@ -743,7 +745,8 @@ private:
             auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
                 Block(to_convert),
                 adding_missing_defaults_dag.getRequiredColumnsNames(),
-                local_context);
+                local_context,
+                &result_metadata->getColumns());
 
             return ActionsDAG::merge(
                 std::move(converting_types_dag),
@@ -1754,14 +1757,16 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
         materialized_view = dynamic_cast<StorageMaterializedView *>(storages.at(current).get());
     }
 
+    /// A streaming engine applies its `SQL SECURITY` only to parsing the data it consumes, see `StreamingSQLSecurity`:
+    /// the insert into its views runs with the context of the engine.
+    const bool root_applies_sql_security = !(current == init_table_id && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(*storages.at(current)));
+
     auto set_defaults_for_root_view = [&] (const StorageIDMaybeEmpty & root_view_, const StorageIDMaybeEmpty & inner_table_)
     {
-        /// A streaming table's SQL SECURITY covers only its engine's own background queries, not what it feeds or what is written to it.
-        const bool apply_root_sql_security = !storages.at(current)->isStreamingStorage();
-        const auto select_context = apply_root_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
-        const auto insert_context = apply_root_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
+        const auto select_context = root_applies_sql_security ? metadata->getSQLSecurityOverriddenContext(init_context) : Context::createCopy(init_context);
+        const auto insert_context = Context::createCopy(select_context);
 
-        if (apply_root_sql_security
+        if (root_applies_sql_security
             && (metadata->sql_security_type == SQLSecurityType::DEFINER || metadata->sql_security_type == SQLSecurityType::NONE)
             && init_context->hasQueryContext())
         {
@@ -2026,11 +2031,52 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
     /// are absent from the input, never retypes present ones.
     auto to_convert = mapWidenedEnumColumnsToTargetTypes(*input_headers.at(view_id), *output_header);
 
+    /// The input of an insert into a materialized view has the types of the view query. EPHEMERAL columns are not in
+    /// the output header, but the defaults read them, so convert them to their declared types, as a direct insert does.
+    /// A `Nullable` input stays `Nullable`: `insert_null_as_default` lets the defaults see the NULL.
+    /// A type that `equals` the input type, e.g. with another time zone, gets no cast from `makeConvertingActions`, so one is added.
+    /// A NULL added by `Nullable` must come only from the source, so a value that fails to convert is still an error.
+    const auto & inner_columns = inner_metadata->getColumns();
+    std::vector<bool> nulls_from_source_only(to_convert.size(), false);
+    NameSet ephemeral_columns;
+    for (size_t i = 0; i < to_convert.size(); ++i)
+    {
+        auto & column = to_convert[i];
+        const auto * description = inner_columns.tryGet(column.name);
+        if (!description || description->default_desc.kind != ColumnDefaultKind::Ephemeral)
+            continue;
+
+        auto type = description->type;
+        if (isNullableOrLowCardinalityNullable(column.type) && !isNullableOrLowCardinalityNullable(type))
+        {
+            type = makeNullableOrLowCardinalityNullableSafe(type);
+            nulls_from_source_only[i] = true;
+        }
+        column = ColumnWithTypeAndName(type, column.name);
+        ephemeral_columns.insert(column.name);
+    }
+
     auto converting_types_dag = ActionsDAG::makeConvertingActions(
         input_headers.at(view_id)->getColumnsWithTypeAndName(),
         to_convert,
         ActionsDAG::MatchColumnsMode::Name,
-        insert_context);
+        insert_context,
+        /*ignore_constant_values=*/ false,
+        /*add_cast_columns=*/ false,
+        /*new_names=*/ nullptr,
+        /*columns_contain_compiled_function=*/ nullptr,
+        /*materialize_constants=*/ true,
+        &nulls_from_source_only);
+
+    for (const auto & column : to_convert)
+    {
+        if (!ephemeral_columns.contains(column.name))
+            continue;
+
+        const auto & node = converting_types_dag.findInOutputs(column.name);
+        if (node.result_type->getName() != column.type->getName())
+            converting_types_dag.addOrReplaceInOutputs(converting_types_dag.addCast(node, column.type, column.name, insert_context));
+    }
 
     auto adding_missing_defaults_dag = addMissingDefaults(
         Block(to_convert),
@@ -2043,7 +2089,8 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
         Block(to_convert),
         adding_missing_defaults_dag.getRequiredColumnsNames(),
-        insert_context);
+        insert_context,
+        &inner_metadata->getColumns());
 
     auto merged_dag = ActionsDAG::merge(
         std::move(converting_types_dag),
@@ -2133,6 +2180,14 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
     }
     else
     {
+        if (inner_storage->locksTableUntilSinkFinishes() && !tables_with_locking_sink.emplace(inner_table_id).second)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Table {} with engine {} allows one writer at a time, so one INSERT cannot write into it from two places, "
+                "for example from two materialized views",
+                inner_table_id.getNameForLogs(),
+                inner_storage->getName());
+
         auto sink = getWriteSession(view_id)->createSink();
         sink->setRuntimeData(thread_groups.at(view_id));
         sink->setHasDependentMaterializedViews(has_dependent_materialized_views);

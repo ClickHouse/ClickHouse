@@ -63,7 +63,7 @@ private:
     size_t page_size;
     String pit_id;
     String pit_keep_alive;
-    Poco::JSON::Array::Ptr last_document_order_no;
+    Poco::JSON::Array::Ptr last_sort_values;
     ElasticsearchConfiguration config;
     Poco::Net::HTTPBasicCredentials credentials;
     HTTPHeaderEntries auth_headers;
