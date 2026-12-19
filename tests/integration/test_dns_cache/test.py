@@ -38,7 +38,7 @@ node4 = cluster.add_instance(
     with_zookeeper=True,
     ipv6_address="2001:3984:3989::1:1114",
 )
-# Check SYSTEM DROP DNS CACHE on node5 and background cache update on node6
+# Check SYSTEM CLEAR DNS CACHE on node5 and background cache update on node6
 node5 = cluster.add_instance(
     "node5",
     main_configs=["configs/listen_host.xml", "configs/dns_update_long.xml"],
@@ -62,10 +62,21 @@ node8 = cluster.add_instance(
     "node8",
     main_configs=[
         "configs/remote_servers_with_disable_dns_setting.xml",
-        "configs/listen_host.xml"
+        "configs/listen_host.xml",
+        "configs/dns_update_short.xml",
     ],
+    # Disable `with_remote_database_disk` as the `test_reload_cluster_config_if_host_address_change` may simulate DNS service outage, causing it to fail to start.
+    with_remote_database_disk=False,
     stay_alive=True,
     ipv6_address="2001:3984:3989::1:1118",
+)
+node9 = cluster.add_instance(
+    "node9",
+    main_configs=[
+        "configs/disable_cache_and_ipv6.xml",
+        "configs/listen_host.xml"
+    ],
+    ipv6_address="2001:3984:3989::1:1119",
 )
 
 
@@ -73,7 +84,8 @@ def _fill_nodes(nodes, table_name):
     for node in nodes:
         node.query(
             """
-            CREATE DATABASE IF NOT EXISTS test;
+            DROP DATABASE IF EXISTS test;
+            CREATE DATABASE test;
             CREATE TABLE IF NOT EXISTS {0}(date Date, id UInt32)
             ENGINE = ReplicatedMergeTree('/clickhouse/tables/test/{0}', '{1}')
             ORDER BY id PARTITION BY toYYYYMM(date);
@@ -109,7 +121,9 @@ def cluster_ready(cluster_start):
     """
     try:
         for node in cluster_start.instances.values():
-            node.wait_for_start(10)
+            # Use the default start timeout: sanitizer builds (msan) can take
+            # well over 10s to reopen the TCP port after a restart.
+            node.wait_for_start()
 
         yield cluster
 
@@ -128,8 +142,8 @@ def test_ip_change_drop_dns_cache(cluster_ready):
     # We use ipv6 for hosts, but resolved DNS entries may contain an unexpected ipv4 address.
     node2.set_hosts([(node1_ipv6, "node1")])
     # drop DNS cache
-    node2.query("SYSTEM DROP DNS CACHE")
-    node2.query("SYSTEM DROP CONNECTIONS CACHE")
+    node2.query("SYSTEM CLEAR DNS CACHE")
+    node2.query("SYSTEM CLEAR CONNECTIONS CACHE")
 
     # First we check, that normal replication works
     node1.query(
@@ -155,8 +169,8 @@ def test_ip_change_drop_dns_cache(cluster_ready):
         assert_eq_with_retry(node2, "SELECT count(*) from test_table_drop", "6")
 
     # drop DNS cache
-    node2.query("SYSTEM DROP DNS CACHE")
-    node2.query("SYSTEM DROP CONNECTIONS CACHE")
+    node2.query("SYSTEM CLEAR DNS CACHE")
+    node2.query("SYSTEM CLEAR CONNECTIONS CACHE")
     # Data is downloaded
     assert_eq_with_retry(node2, "SELECT count(*) from test_table_drop", "6")
 
@@ -250,7 +264,7 @@ def test_dns_cache_update(cluster_ready):
     # Reset the node4 state
     node4.set_hosts([])
     node4.query("DROP TABLE distributed_lost_host")
-    # Probably a bug: `SYSTEM DROP DNS CACHE` doesn't work with distributed engine
+    # Probably a bug: `SYSTEM CLEAR DNS CACHE` doesn't work with distributed engine
     cluster.restart_service("node4")
 
 
@@ -337,12 +351,12 @@ def test_user_access_ip_change(cluster_ready, node_name):
     if node_name == "node5":
         # client is not allowed to connect, so execute it directly in container to send query from localhost
         node.exec_in_container(
-            ["bash", "-c", 'clickhouse client -q "SYSTEM DROP DNS CACHE"'],
+            ["bash", "-c", 'clickhouse client -q "SYSTEM CLEAR DNS CACHE"'],
             privileged=True,
             user="root",
         )
         node.exec_in_container(
-            ["bash", "-c", 'clickhouse client -q "SYSTEM DROP CONNECTIONS CACHE"'],
+            ["bash", "-c", 'clickhouse client -q "SYSTEM CLEAR CONNECTIONS CACHE"'],
             privileged=True,
             user="root",
         )
@@ -432,8 +446,8 @@ def test_dns_resolver_filter(cluster_ready, allow_ipv4, allow_ipv6):
     )
 
     node.query("SYSTEM RELOAD CONFIG")
-    node.query("SYSTEM DROP DNS CACHE")
-    node.query("SYSTEM DROP CONNECTIONS CACHE")
+    node.query("SYSTEM CLEAR DNS CACHE")
+    node.query("SYSTEM CLEAR CONNECTIONS CACHE")
 
     if not allow_ipv4 and not allow_ipv6:
         with pytest.raises(QueryRuntimeException):
@@ -475,3 +489,162 @@ def test_setting_disable_internal_dns_cache(cluster_ready, disable_internal_dns_
         assert node.query("SELECT count(*) from system.dns_cache;") == "0\n"
     else:
         assert node.query("SELECT count(*) from system.dns_cache;") != "0\n"
+
+    # Reset the node8 state
+    node.replace_in_config(
+        "/etc/clickhouse-server/config.d/remote_servers_with_disable_dns_setting.xml",
+        "<disable_internal_dns_cache>[10]</disable_internal_dns_cache>",
+        "<disable_internal_dns_cache>0</disable_internal_dns_cache>"
+    )
+
+
+def test_reload_cluster_config_if_host_address_change(cluster_ready):
+    # `disable_internal_dns_cache` should be false for updating cache,
+    # so that we can reload cluster config if host address changes.
+    node = node8
+    # Back up DNS configuration (resolv.conf and hosts)
+    resolv_conf_bak = node.exec_in_container(["bash", "-c", "cat /etc/resolv.conf"])
+    hosts_bak = node.exec_in_container(["bash", "-c", "cat /etc/hosts"])
+    # Clear DNS configuration to simulate DNS service outage
+    node.exec_in_container(["bash", "-c", "echo '' > /etc/resolv.conf",], privileged=True, user="root")
+    node.exec_in_container(["bash", "-c", "echo '' > /etc/hosts"], privileged=True, user="root")
+
+    node.restart_clickhouse()
+
+    # Failed to resolve DNS at cluster initialization
+    assert node.wait_for_log_line(
+        regexp="Cluster: Code: 198. DB::NetException: Not found address of host: node8.",
+        filename="/var/log/clickhouse-server/clickhouse-server.err.log",
+        timeout=3
+    )
+    # `is_local` is set to false by default as failure in DNS resolution
+    assert node.query("SELECT is_local FROM system.clusters WHERE cluster='test_cluster' AND host_name='node8'") == "0\n"
+
+    # Restore the original DNS configuration to simulate DNS service recovery
+    node.exec_in_container(["bash", "-c", f"echo '{resolv_conf_bak}' > /etc/resolv.conf"], privileged=True, user="root")
+    node.exec_in_container(["bash", "-c", f"echo '{hosts_bak}' > /etc/hosts"], privileged=True, user="root")
+    # Wait until dns cache will be updated (dns_cache_update_period is 10s, so we need enough retries)
+    assert_eq_with_retry(node, "SELECT is_local FROM system.clusters WHERE cluster='test_cluster' AND host_name='node8'", "1", retry_count=40)
+
+    # Change the resolved IPs of node8
+    log_anchor = node.count_log_lines() + 1
+    node.exec_in_container(["bash", "-c", "echo -e '127.0.0.1 node8\n192.168.1.1 node8\n192.168.1.2 node8' > /etc/hosts"], privileged=True, user="root")
+    # During this update period, the cluster config was reloaded
+    assert node.wait_for_log_line(
+        regexp="DNSCacheUpdater: IPs of host name node8 have been changed",
+        look_behind_lines=f"+{log_anchor}",
+    )
+    assert node.query("SELECT is_local FROM system.clusters WHERE cluster='test_cluster' AND host_name='node8'") == "1\n"
+    # The row order in system.dns_cache follows the resolver's return order, which is
+    # libc-specific (glibc sorts all-IPv4 results per RFC 3484, musl returns /etc/hosts
+    # file order), so compare the set of addresses with a deterministic ORDER BY.
+    assert node.query("SELECT ip_address FROM system.dns_cache WHERE hostname='node8' ORDER BY ip_address") == "127.0.0.1\n192.168.1.1\n192.168.1.2\n"
+
+    # Change the resolved IPs' order of node8
+    node.exec_in_container(["bash", "-c", "echo -e '192.168.1.2 node8\n192.168.1.1 node8\n127.0.0.1 node8' > /etc/hosts"], privileged=True, user="root")
+    # `Updated DNS cache` is logged on every tick, so a tick that ended before the write must not count.
+    log_anchor = node.count_log_lines() + 1
+    # During this update period, the cluster config was not reloaded yet
+    assert node.wait_for_log_line(
+        regexp="DNSResolver: Updated DNS cache",
+        look_behind_lines=f"+{log_anchor}",
+    )
+    assert node.count_in_log("DNSCacheUpdater: IPs of host name node8 have been changed") == "2\n"
+    assert node.query("SELECT is_local FROM system.clusters WHERE cluster='test_cluster' AND host_name='node8'") == "1\n"
+    assert node.query("SELECT ip_address FROM system.dns_cache WHERE hostname='node8' ORDER BY ip_address") == "127.0.0.1\n192.168.1.1\n192.168.1.2\n"
+
+    # Reset the node8 state
+    node.exec_in_container(["bash", "-c", f"echo '{hosts_bak}' > /etc/hosts"], privileged=True, user="root")
+
+def test_dns_resolver_filter_cache_disabled(cluster_ready):
+    node = node9
+    node.set_hosts([(node.ipv6_address, "test_host")])
+    # query should fail because we disable IPv6 address resolution but provide no IPv4 address
+    with pytest.raises(QueryRuntimeException) as e:
+        node.query("SELECT * FROM remote('test_host', 'system', 'one')")
+    assert "DNS_ERROR" in str(e.value)
+    assert "After filtering there are no resolved address for host(test_host)" in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "network, nameservers",
+    [
+        ("loopback", ["127.0.0.2"]),
+        ("none", ["127.0.0.2"]),
+        ("loopback", ["127.0.0.2", "127.0.0.2"]),
+    ],
+)
+def test_unreachable_nameserver_fails_fast(cluster_ready, network, nameservers):
+    """
+    A lookup must fail right away, not after the resolver timeout, when the
+    nameserver cannot be reached, as in a sandbox without a network where
+    `/etc/resolv.conf` points to a stub resolver of the host which does not
+    listen there. Here `clickhouse local` resolves the host name for `fqdn`,
+    which is not in `/etc/hosts`, through a nameserver on a loopback port where
+    nothing listens (an ICMP port-unreachable error comes back), or in a network
+    namespace where the loopback is down (`sendto` fails), also when the same
+    nameserver is listed twice. The resolver timeout is 30 s, so the lookup is
+    cut by `timeout` if it waits for it.
+    https://github.com/ClickHouse/ClickHouse/issues/134703
+    """
+    script = r"""
+set -e
+dir=$(mktemp -d)
+for ns in $NAMESERVERS; do printf 'nameserver %s\n' "$ns"; done > "$dir/resolv.conf"
+printf 'options timeout:30 attempts:1\n' >> "$dir/resolv.conf"
+printf '127.0.0.1 localhost\n' > "$dir/hosts"
+mount --bind "$dir/resolv.conf" /etc/resolv.conf
+mount --bind "$dir/hosts" /etc/hosts
+timeout 20 clickhouse local --query 'SELECT fqdn() = hostName()'
+"""
+    unshare = ["unshare", "--mount"] + (["--net"] if network == "none" else [])
+    result = node9.exec_in_container(
+        ["env", f"NAMESERVERS={' '.join(nameservers)}"]
+        + unshare
+        + ["bash", "-c", script],
+        privileged=True,
+        user="root",
+    )
+    assert result == "1\n"
+
+
+@pytest.mark.parametrize("unreachable_first", [True, False])
+def test_unreachable_nameserver_does_not_hide_reachable_one(cluster_ready, unreachable_first):
+    """
+    An unreachable nameserver next to one that answers must not make the lookup
+    fail. The ICMP error of a query to the unreachable nameserver must not be
+    taken for an error of the answering one. Here `clickhouse local` resolves
+    the name of the container (A and AAAA queries) through the embedded DNS of
+    Docker and a nameserver on a loopback port where nothing listens, in both
+    orders.
+    https://github.com/ClickHouse/ClickHouse/issues/134703
+    """
+    script = r"""
+set -e
+dir=$(mktemp -d)
+reachable=$(awk '$1 == "nameserver" { print $2; exit }' /etc/resolv.conf)
+if [ "$UNREACHABLE_FIRST" = 1 ]; then
+    printf 'nameserver 127.0.0.2\nnameserver %s\n' "$reachable" > "$dir/resolv.conf"
+else
+    printf 'nameserver %s\nnameserver 127.0.0.2\n' "$reachable" > "$dir/resolv.conf"
+fi
+printf 'options timeout:30 attempts:1\n' >> "$dir/resolv.conf"
+printf '127.0.0.1 localhost\n' > "$dir/hosts"
+mount --bind "$dir/resolv.conf" /etc/resolv.conf
+mount --bind "$dir/hosts" /etc/hosts
+timeout 20 clickhouse local --http_max_tries=1 --query "SELECT * FROM url('http://node9:8123/ping', 'RawBLOB') FORMAT RawBLOB"
+"""
+    result = node9.exec_in_container(
+        [
+            "env",
+            f"UNREACHABLE_FIRST={int(unreachable_first)}",
+            "unshare",
+            "--mount",
+            "bash",
+            "-c",
+            script,
+        ],
+        privileged=True,
+        user="root",
+    )
+    assert result == "Ok.\n"

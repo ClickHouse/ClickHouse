@@ -10,13 +10,14 @@ namespace DB
 
 bool parseKeeperArg(IParser::Pos & pos, Expected & expected, String & result);
 bool parseKeeperPath(IParser::Pos & pos, Expected & expected, String & path);
+bool parseKeeperValue(IParser::Pos & pos, Expected & expected, String & value);
 
 
 class ASTKeeperQuery : public IAST
 {
 public:
     String getID(char) const override { return "KeeperQuery"; }
-    ASTPtr clone() const override { return std::make_shared<ASTKeeperQuery>(*this); }
+    ASTPtr clone() const override { return make_intrusive<ASTKeeperQuery>(*this); }
 
     String command;
     std::vector<Field> args;
@@ -25,7 +26,7 @@ public:
 class KeeperParser : public IParserBase
 {
 protected:
-    const char * getName() const override { return "Keeper client query"; }
+    [[nodiscard]] const char * getName() const override { return "Keeper client query"; }
 
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };

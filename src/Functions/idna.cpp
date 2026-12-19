@@ -10,7 +10,6 @@
 #pragma clang diagnostic ignored "-Wnewline-eof"
 #include <ada/idna/to_ascii.h>
 #include <ada/idna/to_unicode.h>
-#include <ada/idna/unicode_transcoding.h>
 #pragma clang diagnostic pop
 
 namespace DB
@@ -41,8 +40,8 @@ template <ErrorHandling error_handling>
 struct IdnaEncode
 {
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -85,7 +84,7 @@ struct IdnaEncode
         }
     }
 
-    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Arguments of type FixedString are not allowed");
     }
@@ -96,8 +95,8 @@ struct IdnaDecode
 {
     /// As per the specification, invalid inputs are returned as is, i.e. there is no special error handling.
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -124,7 +123,7 @@ struct IdnaDecode
         }
     }
 
-    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Arguments of type FixedString are not allowed");
     }
@@ -144,9 +143,9 @@ REGISTER_FUNCTION(Idna)
 Returns the ASCII representation (ToASCII algorithm) of a domain name according to the [Internationalized Domain Names in Applications](https://en.wikipedia.org/wiki/Internationalized_domain_name#Internationalizing_Domain_Names_in_Applications) (IDNA) mechanism.
 The input string must be UTF-encoded and translatable to an ASCII string, otherwise an exception is thrown.
 
-:::note
+<Note>
 No percent decoding or trimming of tabs, spaces or control characters is performed.
-:::
+</Note>
 )";
     FunctionDocumentation::Syntax syntax_encode = "idnaEncode(s)";
     FunctionDocumentation::Arguments arguments_encode = {
@@ -158,9 +157,9 @@ No percent decoding or trimming of tabs, spaces or control characters is perform
         "Usage example",
         "SELECT idnaEncode('straße.münchen.de')",
         R"(
-┌─idnaEncode('straße.münchen.de')─────┐
-│ xn--strae-oqa.xn--mnchen-3ya.de     │
-└─────────────────────────────────────┘
+┌─idnaEncode('straße.münchen.de')─┐
+│ xn--strae-oqa.xn--mnchen-3ya.de │
+└─────────────────────────────────┘
         )"
     }
     };
@@ -182,9 +181,9 @@ In case of an error it returns an empty string instead of throwing an exception.
         "Usage example",
         "SELECT tryIdnaEncode('straße.münchen.de')",
         R"(
-┌─tryIdnaEncode('straße.münchen.de')──┐
-│ xn--strae-oqa.xn--mnchen-3ya.de     │
-└─────────────────────────────────────┘
+┌─tryIdnaEncode('straße.münchen.de')─┐
+│ xn--strae-oqa.xn--mnchen-3ya.de    │
+└────────────────────────────────────┘
         )"
     }
     };

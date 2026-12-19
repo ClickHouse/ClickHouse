@@ -1,4 +1,5 @@
 #include <Columns/IColumn.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Storages/ColumnsDescription.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -14,14 +15,14 @@ ColumnsDescription StorageSystemDimensionalMetrics::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"metric", std::make_shared<DataTypeString>(), "Metric name."},
-        {"value", std::make_shared<DataTypeFloat64>(), "Metric value."},
-        {"description", std::make_shared<DataTypeString>(), "Metric description."},
-        {"labels", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "Metric labels."},
+        {"metric", make_intrusive<DataTypeString>(), "Metric name."},
+        {"value", make_intrusive<DataTypeFloat64>(), "Metric value."},
+        {"description", make_intrusive<DataTypeString>(), "Metric description."},
+        {"labels", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "Metric labels."},
     };
 
     description.setAliases({
-        {"name", std::make_shared<DataTypeString>(), "metric"}
+        {"name", make_intrusive<DataTypeString>(), "metric"}
     });
 
     return description;
@@ -49,3 +50,6 @@ void StorageSystemDimensionalMetrics::fillData(MutableColumns & res_columns, Con
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemDimensionalMetrics) }

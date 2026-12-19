@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemAsynchronousInserts.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
@@ -8,6 +9,8 @@
 #include <Interpreters/Context.h>
 #include <Core/DecimalFunctions.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Access/Common/AccessType.h>
+#include <Access/ContextAccess.h>
 
 namespace DB
 {
@@ -18,14 +21,14 @@ ColumnsDescription StorageSystemAsynchronousInserts::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"query", std::make_shared<DataTypeString>(), "Query text."},
-        {"database", std::make_shared<DataTypeString>(), "Database name."},
-        {"table", std::make_shared<DataTypeString>(), "Table name."},
-        {"format", std::make_shared<DataTypeString>(), "Format name."},
-        {"first_update", std::make_shared<DataTypeDateTime64>(TIME_SCALE), "First insert time with microseconds resolution."},
-        {"total_bytes", std::make_shared<DataTypeUInt64>(), "Total number of bytes waiting in the queue."},
-        {"entries.query_id", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Array of query ids of the inserts waiting in the queue."},
-        {"entries.bytes", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Array of bytes of each insert query waiting in the queue."},
+        {"query", make_intrusive<DataTypeString>(), "Query text."},
+        {"database", make_intrusive<DataTypeString>(), "Database name."},
+        {"table", make_intrusive<DataTypeString>(), "Table name."},
+        {"format", make_intrusive<DataTypeString>(), "Format name."},
+        {"first_update", make_intrusive<DataTypeDateTime64>(TIME_SCALE), "First insert time with microseconds resolution."},
+        {"total_bytes", make_intrusive<DataTypeUInt64>(), "Total number of bytes waiting in the queue."},
+        {"entries.query_id", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Array of query ids of the inserts waiting in the queue."},
+        {"entries.bytes", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Array of bytes of each insert query waiting in the queue."},
     };
 }
 
@@ -37,6 +40,9 @@ void StorageSystemAsynchronousInserts::fillData(MutableColumns & res_columns, Co
     if (!insert_queue)
         return;
 
+    const auto current_user_id = context->getUserID();
+    const bool show_all = context->getAccess()->isGranted(AccessType::SHOW_USERS);
+
     for (size_t shard_num = 0; shard_num < insert_queue->getPoolSize(); ++shard_num)
     {
         auto [queue, queue_lock] = insert_queue->getQueueLocked(shard_num);
@@ -44,6 +50,9 @@ void StorageSystemAsynchronousInserts::fillData(MutableColumns & res_columns, Co
         for (const auto & [first_update, elem] : queue)
         {
             const auto & [key, data] = elem;
+
+            if (!show_all && key.user_id != current_user_id)
+                continue;
 
             auto time_in_microseconds = [](const time_point<steady_clock> & timestamp)
             {
@@ -91,3 +100,6 @@ void StorageSystemAsynchronousInserts::fillData(MutableColumns & res_columns, Co
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemAsynchronousInserts) }

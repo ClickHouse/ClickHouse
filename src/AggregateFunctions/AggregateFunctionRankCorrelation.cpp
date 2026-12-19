@@ -10,9 +10,12 @@
 #include <DataTypes/DataTypesNumber.h>
 
 
+namespace DB
+{
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
+}
 }
 
 namespace DB
@@ -37,7 +40,7 @@ struct RankCorrelationData : public StatisticalSample<Float64, Float64>
 
         /// Count d^2 sum
         Float64 answer = 0;
-        for (size_t j = 0; j < size; ++j)
+        for (size_t j = 0; j < static_cast<size_t>(size); ++j)
             answer += (ranks_x[j] - ranks_y[j]) * (ranks_x[j] - ranks_y[j]);
 
         answer *= 6;
@@ -52,7 +55,7 @@ class AggregateFunctionRankCorrelation final :
 {
 public:
     explicit AggregateFunctionRankCorrelation(const DataTypes & arguments)
-        : IAggregateFunctionDataHelper<RankCorrelationData, AggregateFunctionRankCorrelation> ({arguments}, {}, std::make_shared<DataTypeNumber<Float64>>())
+        : IAggregateFunctionDataHelper<RankCorrelationData, AggregateFunctionRankCorrelation> ({arguments}, {}, make_intrusive<DataTypeNumber<Float64>>())
     {}
 
     String getName() const override
@@ -66,11 +69,17 @@ public:
     {
         Float64 new_x = columns[0]->getFloat64(row_num);
         Float64 new_y = columns[1]->getFloat64(row_num);
+
+        /// Keep observations paired: StatisticalSample skips NaNs per column, which would
+        /// otherwise correlate ranks coming from different rows.
+        if (isNaN(new_x) || isNaN(new_y))
+            return;
+
         data(place).addX(new_x, arena);
         data(place).addY(new_y, arena);
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {
         auto & a = data(place);
         const auto & b = data(rhs);
@@ -114,12 +123,13 @@ AggregateFunctionPtr createAggregateFunctionRankCorrelation(
 }
 
 
+void registerAggregateFunctionRankCorrelation(AggregateFunctionFactory & factory);
 void registerAggregateFunctionRankCorrelation(AggregateFunctionFactory & factory)
 {
     FunctionDocumentation::Description description_rankCorr = R"(
 Computes a rank correlation coefficient.
 
-Returns a rank correlation coefficient of the ranks of x and y. The value of the correlation coefficient ranges from -1 to +1. If less than two arguments are passed, the function will return an exception. The value close to +1 denotes a high linear relationship, and with an increase of one random variable, the second random variable also increases. The value close to -1 denotes a high linear relationship, and with an increase of one random variable, the second random variable decreases. The value close or equal to 0 denotes no relationship between the two random variables.
+Returns a rank correlation coefficient of the ranks of x and y. The value of the correlation coefficient ranges from -1 to +1. If less than two arguments are passed, the function will return an exception. The value close to +1 denotes a high linear relationship, and with an increase of one random variable, the second random variable also increases. The value close to -1 denotes a high linear relationship, and with an increase of one random variable, the second random variable decreases. The value close or equal to 0 denotes no relationship between the two random variables. Rows where either argument is `nan` are skipped.
 
 **See Also**
 
@@ -162,7 +172,7 @@ SELECT roundBankers(rankCorr(exp(number), sin(number)), 3) FROM numbers(100);
     FunctionDocumentation::Category category_rankCorr = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_rankCorr = {description_rankCorr, syntax_rankCorr, arguments_rankCorr, parameters_rankCorr, returned_value_rankCorr, examples_rankCorr, introduced_in_rankCorr, category_rankCorr};
 
-    factory.registerFunction("rankCorr", {createAggregateFunctionRankCorrelation, {}, documentation_rankCorr});
+    factory.registerFunction("rankCorr", {createAggregateFunctionRankCorrelation, documentation_rankCorr});
 }
 
 }

@@ -1,5 +1,4 @@
 #include <IO/Archives/ArchiveUtils.h>
-#include <IO/Archives/LibArchiveWriter.h>
 #include <IO/Archives/TarArchiveWriter.h>
 #include <IO/Archives/ZipArchiveWriter.h>
 #include <IO/Archives/createArchiveWriter.h>
@@ -24,11 +23,7 @@ std::shared_ptr<IArchiveWriter> createArchiveWriter(
 {
     if (hasSupportedZipExtension(path_to_archive))
     {
-#if USE_MINIZIP
         return std::make_shared<ZipArchiveWriter>(path_to_archive, std::move(archive_write_buffer));
-#else
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "minizip library is disabled");
-#endif
     }
     else if (hasSupportedTarExtension(path_to_archive))
     {

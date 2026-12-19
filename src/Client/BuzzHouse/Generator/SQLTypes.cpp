@@ -1,9 +1,7 @@
-#include <cstdint>
-
 #include <Client/BuzzHouse/Generator/SQLTypes.h>
 #include <Client/BuzzHouse/Generator/StatementGenerator.h>
-#include <Client/BuzzHouse/Utils/HugeInt.h>
-#include <Client/BuzzHouse/Utils/UHugeInt.h>
+#include <base/wide_integer.h>
+#include <base/wide_integer_to_string.h>
 
 namespace BuzzHouse
 {
@@ -37,6 +35,24 @@ static inline String nextFloatingPoint(RandomGenerator & rg, const bool extremes
         }
         ret += "0.0";
     }
+    else if (extremes && next_option < 97)
+    {
+        /// The edges of Float64 and Float32, and the values whose conversion to Int64/UInt64 overflows or loses precision
+        static const std::vector<String> values
+            = {"1.7976931348623157e308",
+               "2.2250738585072014e-308",
+               "4.9406564584124654e-324",
+               "3.4028234663852886e38",
+               "1.1754943508222875e-38",
+               "1.401298464324817e-45",
+               "9223372036854775807.0",
+               "9223372036854775808.0",
+               "18446744073709551615.0",
+               "18446744073709551616.0",
+               "9007199254740993.0"};
+        ret += rg.nextBool() ? "-" : "";
+        ret += rg.pickRandomly(values);
+    }
     else if (next_option < 373)
     {
         ret = std::to_string(rg.nextRandomInt32());
@@ -56,22 +72,46 @@ static inline String nextFloatingPoint(RandomGenerator & rg, const bool extremes
     return ret;
 }
 
-static String numberColumn(RandomGenerator & rg, const bool negative, String && typeName)
+static String numberColumnEntry(RandomGenerator & rg, const bool negative, const bool iffunc)
 {
-    String buf = "CAST(";
+    String buf;
 
     buf += negative ? "(-" : "";
     buf += "number";
     buf += negative ? ")" : "";
-    if (rg.nextSmallNumber() < 4)
+    if (iffunc || rg.nextSmallNumber() < 4)
     {
         /// Generate identical numbers
         buf += " % ";
-        buf += std::to_string(rg.randomInt<uint32_t>(2, 100));
+        buf += std::to_string(rg.randomInt<uint32_t>(2, 31));
     }
+    return buf;
+}
+
+static String numberColumn(RandomGenerator & rg, const bool can_negative, String && typeName)
+{
+    String buf;
+    const bool iffunc = rg.nextSmallNumber() < 4;
+
+    if (iffunc)
+    {
+        buf += "if(";
+        buf += numberColumnEntry(rg, false, true);
+        buf += ",";
+    }
+    buf += "CAST(";
+    buf += numberColumnEntry(rg, can_negative && rg.nextBool(), false);
     buf += " AS ";
     buf += typeName;
     buf += ")";
+    if (iffunc)
+    {
+        buf += ",CAST(";
+        buf += numberColumnEntry(rg, can_negative && rg.nextBool(), false);
+        buf += " AS ";
+        buf += typeName;
+        buf += "))";
+    }
     return buf;
 }
 
@@ -95,9 +135,9 @@ String BoolType::SQLitetypeName(RandomGenerator &, const bool) const
     return "INTEGER";
 }
 
-SQLType * BoolType::typeDeepCopy() const
+std::unique_ptr<SQLType> BoolType::typeDeepCopy() const
 {
-    return new BoolType();
+    return std::make_unique<BoolType>();
 }
 
 String BoolType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator &) const
@@ -109,7 +149,7 @@ String BoolType::insertNumberEntry(RandomGenerator & rg, StatementGenerator & ge
 {
     if (rg.nextSmallNumber() < 8)
     {
-        const static DB::Strings & comp = {"<", "<=", ">", ">=", "=", "=", "=", "<>", "<>"};
+        const static DB::Strings comp = {"<", "<=", ">", ">=", "=", "=", "=", "<>", "<>"};
         String buf = "(number % ";
 
         buf += std::to_string(rg.randomInt<uint32_t>(1, 10));
@@ -131,14 +171,10 @@ String IntType::MySQLtypeName(RandomGenerator &, const bool) const
 {
     switch (size)
     {
-        case 8:
-            return fmt::format("TINYINT {}", is_unsigned ? " UNSIGNED" : "");
-        case 16:
-            return fmt::format("SMALLINT {}", is_unsigned ? " UNSIGNED" : "");
-        case 32:
-            return fmt::format("INT {}", is_unsigned ? " UNSIGNED" : "");
-        default:
-            return fmt::format("BIGINT {}", is_unsigned ? " UNSIGNED" : "");
+        case 8: return fmt::format("TINYINT {}", is_unsigned ? " UNSIGNED" : "");
+        case 16: return fmt::format("SMALLINT {}", is_unsigned ? " UNSIGNED" : "");
+        case 32: return fmt::format("INT {}", is_unsigned ? " UNSIGNED" : "");
+        default: return fmt::format("BIGINT {}", is_unsigned ? " UNSIGNED" : "");
     }
 }
 
@@ -147,12 +183,9 @@ String IntType::PostgreSQLtypeName(RandomGenerator &, const bool) const
     switch (size)
     {
         case 8:
-        case 16:
-            return "SMALLINT";
-        case 32:
-            return "INTEGER";
-        default:
-            return "BIGINT";
+        case 16: return "SMALLINT";
+        case 32: return "INTEGER";
+        default: return "BIGINT";
     }
 }
 
@@ -161,48 +194,80 @@ String IntType::SQLitetypeName(RandomGenerator &, const bool) const
     return "INTEGER";
 }
 
-SQLType * IntType::typeDeepCopy() const
+std::unique_ptr<SQLType> IntType::typeDeepCopy() const
 {
-    return new IntType(size, is_unsigned);
+    return std::make_unique<IntType>(size, is_unsigned);
+}
+
+namespace
+{
+
+enum class IntValueKind
+{
+    Min,
+    Max,
+    Random
+};
+
+template <typename T>
+String intToString(const T & value)
+{
+    if constexpr (std::is_integral_v<T>)
+        return std::to_string(value);
+    else
+        return wide::to_string(value);
+}
+
+/// The minimum, the maximum or a random value of the integer type `T` as text
+template <typename T>
+String intValue(RandomGenerator & rg, const IntValueKind kind)
+{
+    if (kind == IntValueKind::Min)
+        return intToString(std::numeric_limits<T>::min());
+    if (kind == IntValueKind::Max)
+        return intToString(std::numeric_limits<T>::max());
+    if constexpr (std::is_integral_v<T>)
+        return intToString(static_cast<T>(rg.nextRandomUInt64()));
+    else
+    {
+        /// Wide integers: fill every 64-bit limb, so the sign bit is random too
+        T res(0);
+        for (size_t i = 0; i < sizeof(T); i += sizeof(uint64_t))
+            res = (res << 64) | T(rg.nextRandomUInt64());
+        return intToString(res);
+    }
+}
+
 }
 
 String IntType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator &) const
 {
-    if (is_unsigned)
+    IntValueKind kind = IntValueKind::Random;
+
+    /// ~10% chance of a special boundary value
+    if (rg.nextSmallNumber() < 2)
     {
-        switch (size)
+        switch (rg.randomInt<uint32_t>(0, is_unsigned ? 2 : 4))
         {
-            case 8:
-                return std::to_string(rg.nextRandomUInt8());
-            case 16:
-                return std::to_string(rg.nextRandomUInt16());
-            case 32:
-                return std::to_string(rg.nextRandomUInt32());
-            case 64:
-                return std::to_string(rg.nextRandomUInt64());
-            default: {
-                const UHugeInt val(rg.nextRandomUInt64(), rg.nextRandomUInt64());
-                return val.toString();
-            }
+            case 0: return "0";
+            case 1: return "1";
+            case 2: kind = IntValueKind::Max; break;
+            case 3: return "-1";
+            case 4: kind = IntValueKind::Min; break;
+            default: UNREACHABLE();
         }
     }
-    else
+
+    switch (size)
     {
-        switch (size)
-        {
-            case 8:
-                return std::to_string(rg.nextRandomInt8());
-            case 16:
-                return std::to_string(rg.nextRandomInt16());
-            case 32:
-                return std::to_string(rg.nextRandomInt32());
-            case 64:
-                return std::to_string(rg.nextRandomInt64());
-            default: {
-                const HugeInt val(rg.nextRandomInt64(), rg.nextRandomUInt64());
-                return val.toString();
-            }
-        }
+        case 8: return is_unsigned ? intValue<uint8_t>(rg, kind) : intValue<int8_t>(rg, kind);
+        case 16: return is_unsigned ? intValue<uint16_t>(rg, kind) : intValue<int16_t>(rg, kind);
+        case 32: return is_unsigned ? intValue<uint32_t>(rg, kind) : intValue<int32_t>(rg, kind);
+        case 64: return is_unsigned ? intValue<uint64_t>(rg, kind) : intValue<int64_t>(rg, kind);
+        case 128: return is_unsigned ? intValue<::UInt128>(rg, kind) : intValue<::Int128>(rg, kind);
+        case 256: return is_unsigned ? intValue<::UInt256>(rg, kind) : intValue<::Int256>(rg, kind);
+        case 512: return is_unsigned ? intValue<::UInt512>(rg, kind) : intValue<::Int512>(rg, kind);
+        default: UNREACHABLE();
     }
 }
 
@@ -210,7 +275,7 @@ String IntType::insertNumberEntry(RandomGenerator & rg, StatementGenerator & gen
 {
     if (size > 8 && rg.nextSmallNumber() < 8)
     {
-        return numberColumn(rg, !is_unsigned && rg.nextBool(), typeName(false, false));
+        return numberColumn(rg, !is_unsigned, typeName(false, false));
     }
     return appendRandomRawValue(rg, gen);
 }
@@ -235,21 +300,21 @@ String FloatType::SQLitetypeName(RandomGenerator &, const bool) const
     return "REAL";
 }
 
-SQLType * FloatType::typeDeepCopy() const
+std::unique_ptr<SQLType> FloatType::typeDeepCopy() const
 {
-    return new FloatType(size);
+    return std::make_unique<FloatType>(size);
 }
 
-String FloatType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator &) const
+String FloatType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
 {
-    return nextFloatingPoint(rg, true);
+    return nextFloatingPoint(rg, gen.fc.fuzz_floating_points);
 }
 
 String FloatType::insertNumberEntry(RandomGenerator & rg, StatementGenerator & gen, const uint32_t, const uint32_t) const
 {
     if (rg.nextSmallNumber() < 8)
     {
-        return numberColumn(rg, rg.nextBool(), typeName(false, false));
+        return numberColumn(rg, true, typeName(false, false));
     }
     return appendRandomRawValue(rg, gen);
 }
@@ -274,9 +339,9 @@ String DateType::SQLitetypeName(RandomGenerator &, const bool) const
     return "TEXT";
 }
 
-SQLType * DateType::typeDeepCopy() const
+std::unique_ptr<SQLType> DateType::typeDeepCopy() const
 {
-    return new DateType(extended);
+    return std::make_unique<DateType>(extended);
 }
 
 String DateType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
@@ -330,9 +395,9 @@ String TimeType::SQLitetypeName(RandomGenerator &, const bool) const
     return "TEXT";
 }
 
-SQLType * TimeType::typeDeepCopy() const
+std::unique_ptr<SQLType> TimeType::typeDeepCopy() const
 {
-    return new TimeType(extended, precision);
+    return std::make_unique<TimeType>(extended, precision);
 }
 
 String TimeType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
@@ -407,16 +472,16 @@ String DateTimeType::SQLitetypeName(RandomGenerator &, const bool) const
     return "TEXT";
 }
 
-SQLType * DateTimeType::typeDeepCopy() const
+std::unique_ptr<SQLType> DateTimeType::typeDeepCopy() const
 {
-    return new DateTimeType(extended, precision, timezone);
+    return std::make_unique<DateTimeType>(extended, precision, timezone);
 }
 
 String DateTimeType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
 {
     const bool allow_func = gen.getAllowNotDetermistic();
     String ret
-        = extended ? rg.nextDateTime64("'", allow_func, rg.nextSmallNumber() < 8) : rg.nextDateTime("'", allow_func, precision.has_value());
+        = extended ? rg.nextDateTime64("'", allow_func, precision.value_or(0)) : rg.nextDateTime("'", allow_func, precision.has_value());
 
     ret += allow_func ? fmt::format("::{}", typeName(false, false)) : "";
     return ret;
@@ -489,14 +554,15 @@ String DecimalType::SQLitetypeName(RandomGenerator & rg, const bool escape) cons
     return MySQLtypeName(rg, escape);
 }
 
-SQLType * DecimalType::typeDeepCopy() const
+std::unique_ptr<SQLType> DecimalType::typeDeepCopy() const
 {
-    return new DecimalType(short_notation, precision, scale);
+    return std::make_unique<DecimalType>(short_notation, precision, scale);
 }
 
 String DecimalType::appendDecimalValue(RandomGenerator & rg, const bool use_func, const DecimalType * dt)
 {
     const uint32_t right = dt->scale.value_or(0);
+    /// A bare `Decimal` is `Decimal(10, 0)`
     const uint32_t left = dt->precision.value_or(10) - right;
 
     return appendDecimal(rg, use_func, left, right);
@@ -506,7 +572,7 @@ String DecimalType::insertNumberEntry(RandomGenerator & rg, StatementGenerator &
 {
     if (rg.nextSmallNumber() < 8)
     {
-        return numberColumn(rg, rg.nextBool(), typeName(false, false));
+        return numberColumn(rg, true, typeName(false, false));
     }
     return appendRandomRawValue(rg, gen);
 }
@@ -557,9 +623,9 @@ String StringType::SQLitetypeName(RandomGenerator & rg, const bool) const
     return rg.nextBool() ? "BLOB" : "TEXT";
 }
 
-SQLType * StringType::typeDeepCopy() const
+std::unique_ptr<SQLType> StringType::typeDeepCopy() const
 {
-    return new StringType(precision);
+    return std::make_unique<StringType>(precision);
 }
 
 String StringType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator &) const
@@ -571,7 +637,7 @@ String StringType::insertNumberEntry(RandomGenerator & rg, StatementGenerator &,
 {
     if (rg.nextSmallNumber() < 8)
     {
-        return numberColumn(rg, rg.nextBool(), "String");
+        return numberColumn(rg, true, "String");
     }
     return rg.nextString("'", true, std::min(max_strlen, precision.value_or(rg.nextStrlen())));
 }
@@ -596,9 +662,9 @@ String UUIDType::SQLitetypeName(RandomGenerator & rg, const bool) const
     return rg.nextBool() ? "BLOB" : "TEXT";
 }
 
-SQLType * UUIDType::typeDeepCopy() const
+std::unique_ptr<SQLType> UUIDType::typeDeepCopy() const
 {
-    return new UUIDType();
+    return std::make_unique<UUIDType>();
 }
 
 String UUIDType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator &) const
@@ -611,14 +677,37 @@ String UUIDType::insertNumberEntry(RandomGenerator & rg, StatementGenerator & ge
     return appendRandomRawValue(rg, gen);
 }
 
-String EnumType::typeName(const bool escape, const bool simplified) const
+/// Appends `str` to `ret`, escaped to go inside a quoted string when `escape` is set
+static void appendEscaped(String & ret, const String & str, const bool escape)
+{
+    if (!escape)
+    {
+        ret += str;
+        return;
+    }
+    for (const auto & c : str)
+    {
+        switch (c)
+        {
+            case '\'': ret += "\\'"; break;
+            case '\\': ret += "\\\\"; break;
+            case '\b': ret += "\\b"; break;
+            case '\f': ret += "\\f"; break;
+            case '\r': ret += "\\r"; break;
+            case '\n': ret += "\\n"; break;
+            case '\t': ret += "\\t"; break;
+            case '\0': ret += "\\0"; break;
+            case '\a': ret += "\\a"; break;
+            case '\v': ret += "\\v"; break;
+            default: ret += c;
+        }
+    }
+}
+
+String EnumType::typeName(const bool escape, const bool) const
 {
     String ret;
 
-    if (simplified)
-    {
-        return "String";
-    }
     ret += "Enum";
     ret += std::to_string(size);
     ret += "(";
@@ -630,51 +719,7 @@ String EnumType::typeName(const bool escape, const bool simplified) const
         {
             ret += ", ";
         }
-        for (const auto & c : v.val)
-        {
-            if (escape)
-            {
-                switch (c)
-                {
-                    case '\'':
-                        ret += "\\'";
-                        break;
-                    case '\\':
-                        ret += "\\\\";
-                        break;
-                    case '\b':
-                        ret += "\\b";
-                        break;
-                    case '\f':
-                        ret += "\\f";
-                        break;
-                    case '\r':
-                        ret += "\\r";
-                        break;
-                    case '\n':
-                        ret += "\\n";
-                        break;
-                    case '\t':
-                        ret += "\\t";
-                        break;
-                    case '\0':
-                        ret += "\\0";
-                        break;
-                    case '\a':
-                        ret += "\\a";
-                        break;
-                    case '\v':
-                        ret += "\\v";
-                        break;
-                    default:
-                        ret += c;
-                }
-            }
-            else
-            {
-                ret += c;
-            }
-        }
+        appendEscaped(ret, v.val, escape);
         ret += " = ";
         ret += std::to_string(v.number);
     }
@@ -697,9 +742,9 @@ String EnumType::SQLitetypeName(RandomGenerator & rg, const bool) const
     return rg.nextBool() ? "BLOB" : "TEXT";
 }
 
-SQLType * EnumType::typeDeepCopy() const
+std::unique_ptr<SQLType> EnumType::typeDeepCopy() const
 {
-    return new EnumType(size, values);
+    return std::make_unique<EnumType>(size, values);
 }
 
 String EnumType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator &) const
@@ -732,9 +777,9 @@ String IPv4Type::SQLitetypeName(RandomGenerator & rg, const bool) const
     return rg.nextBool() ? "BLOB" : "TEXT";
 }
 
-SQLType * IPv4Type::typeDeepCopy() const
+std::unique_ptr<SQLType> IPv4Type::typeDeepCopy() const
 {
-    return new IPv4Type();
+    return std::make_unique<IPv4Type>();
 }
 
 String IPv4Type::appendRandomRawValue(RandomGenerator & rg, StatementGenerator &) const
@@ -771,9 +816,9 @@ String IPv6Type::SQLitetypeName(RandomGenerator & rg, const bool) const
     return rg.nextBool() ? "BLOB" : "TEXT";
 }
 
-SQLType * IPv6Type::typeDeepCopy() const
+std::unique_ptr<SQLType> IPv6Type::typeDeepCopy() const
 {
-    return new IPv6Type();
+    return std::make_unique<IPv6Type>();
 }
 
 String IPv6Type::appendRandomRawValue(RandomGenerator & rg, StatementGenerator &) const
@@ -806,20 +851,14 @@ String DynamicType::SQLitetypeName(RandomGenerator &, const bool) const
     return "TEXT";
 }
 
-SQLType * DynamicType::typeDeepCopy() const
+std::unique_ptr<SQLType> DynamicType::typeDeepCopy() const
 {
-    return new DynamicType(ntypes);
+    return std::make_unique<DynamicType>(ntypes);
 }
 
 String DynamicType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
 {
-    uint32_t col_counter = 0;
-    const uint64_t type_mask_backup = gen.next_type_mask;
-
-    gen.next_type_mask = gen.fc.type_mask & ~(allow_dynamic | allow_nested);
-    auto next = std::unique_ptr<SQLType>(gen.randomNextType(rg, gen.next_type_mask, col_counter, nullptr));
-    gen.next_type_mask = type_mask_backup;
-
+    const auto next = gen.randomNextTypeWithMask(rg, gen.fc.type_mask & ~(allow_dynamic | allow_nested), nullptr);
     String ret = next->appendRandomRawValue(rg, gen);
     if (rg.nextMediumNumber() < 4)
     {
@@ -832,13 +871,8 @@ String DynamicType::appendRandomRawValue(RandomGenerator & rg, StatementGenerato
 String DynamicType::insertNumberEntry(
     RandomGenerator & rg, StatementGenerator & gen, const uint32_t max_strlen, const uint32_t max_nested_rows) const
 {
-    uint32_t col_counter = 0;
-    const uint64_t type_mask_backup = gen.next_type_mask;
-
-    gen.next_type_mask = gen.fc.type_mask & ~(allow_dynamic | allow_nested);
-    auto next = std::unique_ptr<SQLType>(gen.randomNextType(rg, gen.next_type_mask, col_counter, nullptr));
-    gen.next_type_mask = type_mask_backup;
-    return next->insertNumberEntry(rg, gen, max_strlen, max_nested_rows);
+    return gen.randomNextTypeWithMask(rg, gen.fc.type_mask & ~(allow_dynamic | allow_nested), nullptr)
+        ->insertNumberEntry(rg, gen, max_strlen, max_nested_rows);
 }
 
 String JSONType::typeName(const bool escape, const bool simplified) const
@@ -850,51 +884,7 @@ String JSONType::typeName(const bool escape, const bool simplified) const
         return "String";
     }
     ret += "JSON";
-    for (const auto & c : desc)
-    {
-        if (escape)
-        {
-            switch (c)
-            {
-                case '\'':
-                    ret += "\\'";
-                    break;
-                case '\\':
-                    ret += "\\\\";
-                    break;
-                case '\b':
-                    ret += "\\b";
-                    break;
-                case '\f':
-                    ret += "\\f";
-                    break;
-                case '\r':
-                    ret += "\\r";
-                    break;
-                case '\n':
-                    ret += "\\n";
-                    break;
-                case '\t':
-                    ret += "\\t";
-                    break;
-                case '\0':
-                    ret += "\\0";
-                    break;
-                case '\a':
-                    ret += "\\a";
-                    break;
-                case '\v':
-                    ret += "\\v";
-                    break;
-                default:
-                    ret += c;
-            }
-        }
-        else
-        {
-            ret += c;
-        }
-    }
+    appendEscaped(ret, desc, escape);
     return ret;
 }
 
@@ -913,7 +903,7 @@ String JSONType::SQLitetypeName(RandomGenerator &, const bool) const
     return "TEXT";
 }
 
-SQLType * JSONType::typeDeepCopy() const
+std::unique_ptr<SQLType> JSONType::typeDeepCopy() const
 {
     std::vector<JSubType> jsubcols;
 
@@ -922,7 +912,7 @@ SQLType * JSONType::typeDeepCopy() const
     {
         jsubcols.emplace_back(JSubType(entry.cname, entry.subtype->typeDeepCopy()));
     }
-    return new JSONType(desc, std::move(jsubcols));
+    return std::make_unique<JSONType>(desc, std::move(jsubcols));
 }
 
 String JSONType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
@@ -930,7 +920,7 @@ String JSONType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator &
     std::uniform_int_distribution<int> dopt(1, gen.fc.max_depth);
     std::uniform_int_distribution<int> wopt(1, gen.fc.max_width);
 
-    return "'" + strBuildJSON(rg, dopt(rg.generator), wopt(rg.generator)) + "'";
+    return "'" + strBuildJSON(rg, dopt(rg.generator), wopt(rg.generator), gen.fc.fuzz_floating_points) + "'";
 }
 
 String JSONType::insertNumberEntry(RandomGenerator & rg, StatementGenerator & gen, const uint32_t, const uint32_t) const
@@ -938,13 +928,6 @@ String JSONType::insertNumberEntry(RandomGenerator & rg, StatementGenerator & ge
     return appendRandomRawValue(rg, gen);
 }
 
-JSONType::~JSONType()
-{
-    for (const auto & entry : subcols)
-    {
-        delete entry.subtype;
-    }
-}
 
 String Nullable::typeName(const bool escape, const bool simplified) const
 {
@@ -966,9 +949,9 @@ String Nullable::SQLitetypeName(RandomGenerator & rg, const bool escape) const
     return subtype->SQLitetypeName(rg, escape);
 }
 
-SQLType * Nullable::typeDeepCopy() const
+std::unique_ptr<SQLType> Nullable::typeDeepCopy() const
 {
-    return new Nullable(subtype->typeDeepCopy());
+    return std::make_unique<Nullable>(subtype->typeDeepCopy());
 }
 
 String Nullable::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
@@ -1002,9 +985,9 @@ String LowCardinality::SQLitetypeName(RandomGenerator & rg, const bool escape) c
     return subtype->SQLitetypeName(rg, escape);
 }
 
-SQLType * LowCardinality::typeDeepCopy() const
+std::unique_ptr<SQLType> LowCardinality::typeDeepCopy() const
 {
-    return new LowCardinality(subtype->typeDeepCopy());
+    return std::make_unique<LowCardinality>(subtype->typeDeepCopy());
 }
 
 String LowCardinality::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
@@ -1038,9 +1021,9 @@ String GeoType::SQLitetypeName(RandomGenerator &, const bool) const
     return "TEXT";
 }
 
-SQLType * GeoType::typeDeepCopy() const
+std::unique_ptr<SQLType> GeoType::typeDeepCopy() const
 {
-    return new GeoType(geotype);
+    return std::make_unique<GeoType>(geotype);
 }
 
 String GeoType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator &) const
@@ -1065,33 +1048,25 @@ String ArrayType::MySQLtypeName(RandomGenerator &, const bool) const
 
 String ArrayType::PostgreSQLtypeName(RandomGenerator & rg, const bool escape) const
 {
-    SQLType * nsubtype = subtype;
-    Nullable * nl = nullptr;
-    LowCardinality * lc = nullptr;
+    SQLType * nsubtype = subtype.get();
 
     while (true)
     {
-        if ((nl = dynamic_cast<Nullable *>(nsubtype)))
+        if (auto * nl = dynamic_cast<Nullable *>(nsubtype))
         {
-            nsubtype = nl->subtype;
+            nsubtype = nl->subtype.get();
         }
-        else if ((lc = dynamic_cast<LowCardinality *>(nsubtype)))
+        else if (auto * lc = dynamic_cast<LowCardinality *>(nsubtype))
         {
-            nsubtype = lc->subtype;
+            nsubtype = lc->subtype.get();
         }
         else
         {
             break;
         }
     }
-    if (nsubtype)
-    {
-        return nsubtype->PostgreSQLtypeName(rg, escape) + "[]";
-    }
-    else
-    {
-        return "INT[]";
-    }
+    chassert(nsubtype);
+    return nsubtype->PostgreSQLtypeName(rg, escape) + "[]";
 }
 
 String ArrayType::SQLitetypeName(RandomGenerator &, const bool) const
@@ -1099,9 +1074,9 @@ String ArrayType::SQLitetypeName(RandomGenerator &, const bool) const
     return "TEXT";
 }
 
-SQLType * ArrayType::typeDeepCopy() const
+std::unique_ptr<SQLType> ArrayType::typeDeepCopy() const
 {
-    return new ArrayType(subtype->typeDeepCopy());
+    return std::make_unique<ArrayType>(subtype->typeDeepCopy());
 }
 
 String ArrayType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen, const SQLType * tp, const uint64_t limit)
@@ -1124,7 +1099,7 @@ String ArrayType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator 
 {
     std::uniform_int_distribution<uint64_t> rows_dist(gen.fc.min_nested_rows, gen.fc.max_nested_rows);
 
-    return appendRandomRawValue(rg, gen, subtype, rows_dist(rg.generator));
+    return appendRandomRawValue(rg, gen, subtype.get(), rows_dist(rg.generator));
 }
 
 String ArrayType::insertNumberEntry(
@@ -1132,7 +1107,7 @@ String ArrayType::insertNumberEntry(
 {
     String ret = "[";
     std::uniform_int_distribution<uint64_t> rows_dist(gen.fc.min_nested_rows, max_nested_rows);
-    const uint32_t limit = rows_dist(rg.generator);
+    const uint32_t limit = static_cast<uint32_t>(rows_dist(rg.generator));
 
     for (uint64_t i = 0; i < limit; i++)
     {
@@ -1166,9 +1141,9 @@ String MapType::SQLitetypeName(RandomGenerator &, const bool) const
     return "TEXT";
 }
 
-SQLType * MapType::typeDeepCopy() const
+std::unique_ptr<SQLType> MapType::typeDeepCopy() const
 {
-    return new MapType(key->typeDeepCopy(), value->typeDeepCopy());
+    return std::make_unique<MapType>(key->typeDeepCopy(), value->typeDeepCopy());
 }
 
 String MapType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
@@ -1212,16 +1187,15 @@ MapType::insertNumberEntry(RandomGenerator & rg, StatementGenerator & gen, const
     return ret;
 }
 
-MapType::~MapType()
-{
-    delete key;
-    delete value;
-}
 
 String TupleType::typeName(const bool escape, const bool simplified) const
 {
     String ret;
 
+    if (nullable)
+    {
+        ret += "Nullable(";
+    }
     ret += "Tuple(";
     for (size_t i = 0; i < subtypes.size(); i++)
     {
@@ -1240,6 +1214,10 @@ String TupleType::typeName(const bool escape, const bool simplified) const
         ret += sub.subtype->typeName(escape, simplified);
     }
     ret += ")";
+    if (nullable)
+    {
+        ret += ")";
+    }
     return ret;
 }
 
@@ -1258,7 +1236,7 @@ String TupleType::SQLitetypeName(RandomGenerator &, const bool) const
     return "TEXT";
 }
 
-SQLType * TupleType::typeDeepCopy() const
+std::unique_ptr<SQLType> TupleType::typeDeepCopy() const
 {
     std::vector<SubType> nsubtypes;
 
@@ -1267,11 +1245,15 @@ SQLType * TupleType::typeDeepCopy() const
     {
         nsubtypes.emplace_back(SubType(entry.cname, entry.subtype->typeDeepCopy()));
     }
-    return new TupleType(std::move(nsubtypes));
+    return std::make_unique<TupleType>(nullable, std::move(nsubtypes));
 }
 
 String TupleType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
 {
+    if (nullable && rg.nextMediumNumber() < 21)
+    {
+        return "NULL";
+    }
     String ret = "(";
     for (const auto & entry : subtypes)
     {
@@ -1285,6 +1267,10 @@ String TupleType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator 
 String TupleType::insertNumberEntry(
     RandomGenerator & rg, StatementGenerator & gen, const uint32_t max_strlen, const uint32_t max_nested_rows) const
 {
+    if (nullable && rg.nextMediumNumber() < 21)
+    {
+        return "NULL";
+    }
     String ret = "(";
     for (const auto & entry : subtypes)
     {
@@ -1295,13 +1281,6 @@ String TupleType::insertNumberEntry(
     return ret;
 }
 
-TupleType::~TupleType()
-{
-    for (const auto & entry : subtypes)
-    {
-        delete entry.subtype;
-    }
-}
 
 String VariantType::typeName(const bool escape, const bool simplified) const
 {
@@ -1335,16 +1314,16 @@ String VariantType::SQLitetypeName(RandomGenerator &, const bool) const
     return "TEXT";
 }
 
-SQLType * VariantType::typeDeepCopy() const
+std::unique_ptr<SQLType> VariantType::typeDeepCopy() const
 {
-    std::vector<SQLType *> nsubtypes;
+    std::vector<std::unique_ptr<SQLType>> nsubtypes;
 
     nsubtypes.reserve(subtypes.size());
     for (const auto & entry : subtypes)
     {
         nsubtypes.emplace_back(entry->typeDeepCopy());
     }
-    return new VariantType(std::move(nsubtypes));
+    return std::make_unique<VariantType>(std::move(nsubtypes));
 }
 
 String VariantType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
@@ -1358,17 +1337,12 @@ String VariantType::insertNumberEntry(
     return subtypes.empty() ? "NULL" : rg.pickRandomly(subtypes)->insertNumberEntry(rg, gen, max_strlen, max_nested_rows);
 }
 
-VariantType::~VariantType()
-{
-    for (const auto & entry : subtypes)
-    {
-        delete entry;
-    }
-}
 
 String QBitType::typeName(const bool escape, const bool simplified) const
 {
-    return fmt::format("QBit({}, {})", subtype->typeName(escape, simplified), dimension);
+    if (stride == dimension)
+        return fmt::format("QBit({}, {})", subtype->typeName(escape, simplified), dimension);
+    return fmt::format("QBit({}, {}, {})", subtype->typeName(escape, simplified), dimension, stride);
 }
 
 String QBitType::MySQLtypeName(RandomGenerator &, const bool) const
@@ -1386,9 +1360,9 @@ String QBitType::SQLitetypeName(RandomGenerator &, const bool) const
     return "TEXT";
 }
 
-SQLType * QBitType::typeDeepCopy() const
+std::unique_ptr<SQLType> QBitType::typeDeepCopy() const
 {
-    return new QBitType(subtype->typeDeepCopy(), dimension);
+    return std::make_unique<QBitType>(subtype->typeDeepCopy(), dimension, stride);
 }
 
 String QBitType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
@@ -1423,9 +1397,18 @@ QBitType::insertNumberEntry(RandomGenerator & rg, StatementGenerator & gen, cons
     return ret;
 }
 
-QBitType::~QBitType()
+static void appendAggrParams(String & buf, const std::vector<AggregateParam> & params)
 {
-    delete subtype;
+    if (params.empty())
+        return;
+    buf += "(";
+    for (size_t i = 0; i < params.size(); i++)
+    {
+        if (i != 0)
+            buf += ", ";
+        AggregateParamToString(buf, params[i]);
+    }
+    buf += ")";
 }
 
 String AggregateFunctionType::typeName(const bool escape, const bool simplified) const
@@ -1433,10 +1416,11 @@ String AggregateFunctionType::typeName(const bool escape, const bool simplified)
     String buf = simple ? "Simple" : "";
 
     buf += "AggregateFunction(";
-    buf += SQLFunc_Name(aggregate).substr(4);
+    buf += aggregate;
+    appendAggrParams(buf, params);
     for (const auto & entry : subtypes)
     {
-        buf += ",";
+        buf += ", ";
         buf += entry->typeName(escape, simplified);
     }
     buf += ")";
@@ -1458,48 +1442,51 @@ String AggregateFunctionType::SQLitetypeName(RandomGenerator &, const bool) cons
     return "TEXT";
 }
 
-SQLType * AggregateFunctionType::typeDeepCopy() const
+std::unique_ptr<SQLType> AggregateFunctionType::typeDeepCopy() const
 {
-    std::vector<SQLType *> nsubtypes;
+    std::vector<std::unique_ptr<SQLType>> nsubtypes;
 
     nsubtypes.reserve(subtypes.size());
     for (const auto & entry : subtypes)
     {
         nsubtypes.emplace_back(entry->typeDeepCopy());
     }
-    return new AggregateFunctionType(simple, aggregate, std::move(nsubtypes));
+    return std::make_unique<AggregateFunctionType>(simple, aggregate, params, std::move(nsubtypes));
 }
 
 String AggregateFunctionType::appendRandomRawValue(RandomGenerator & rg, StatementGenerator & gen) const
 {
-    /// This doesn't work yet I think
-    if (subtypes.empty())
-    {
-        return std::to_string(rg.nextRandomUInt64());
-    }
-    return subtypes[0]->appendRandomRawValue(rg, gen);
-}
+    String ret = aggregate;
 
-String AggregateFunctionType::insertNumberEntry(
-    RandomGenerator & rg, StatementGenerator & gen, const uint32_t max_strlen, const uint32_t max_nested_rows) const
-{
-    String ret = SQLFunc_Name(aggregate).substr(4);
-
-    ret += "State(";
-    if (!subtypes.empty())
+    ret += "State";
+    appendAggrParams(ret, params);
+    ret += "(";
+    for (size_t i = 0; i < subtypes.size(); i++)
     {
-        ret += subtypes[0]->insertNumberEntry(rg, gen, max_strlen, max_nested_rows);
+        if (i != 0)
+            ret += ",";
+        ret += subtypes[i]->appendRandomRawValue(rg, gen);
     }
     ret += ")";
     return ret;
 }
 
-AggregateFunctionType::~AggregateFunctionType()
+String AggregateFunctionType::insertNumberEntry(
+    RandomGenerator & rg, StatementGenerator & gen, const uint32_t max_strlen, const uint32_t max_nested_rows) const
 {
-    for (const auto & entry : subtypes)
+    String ret = aggregate;
+
+    ret += "State";
+    appendAggrParams(ret, params);
+    ret += "(";
+    for (size_t i = 0; i < subtypes.size(); i++)
     {
-        delete entry;
+        if (i != 0)
+            ret += ",";
+        ret += subtypes[i]->insertNumberEntry(rg, gen, max_strlen, max_nested_rows);
     }
+    ret += ")";
+    return ret;
 }
 
 String NestedType::typeName(const bool escape, const bool simplified) const
@@ -1515,8 +1502,7 @@ String NestedType::typeName(const bool escape, const bool simplified) const
         {
             ret += ",";
         }
-        ret += "c";
-        ret += std::to_string(sub.cname);
+        ret += sub.cname;
         ret += " ";
         ret += sub.subtype->typeName(escape, simplified);
     }
@@ -1549,7 +1535,7 @@ String NestedType::insertNumberEntry(RandomGenerator & rg, StatementGenerator & 
     return appendRandomRawValue(rg, gen);
 }
 
-SQLType * NestedType::typeDeepCopy() const
+std::unique_ptr<SQLType> NestedType::typeDeepCopy() const
 {
     std::vector<NestedSubType> nsubtypes;
 
@@ -1558,18 +1544,10 @@ SQLType * NestedType::typeDeepCopy() const
     {
         nsubtypes.emplace_back(NestedSubType(entry.cname, entry.subtype->typeDeepCopy()));
     }
-    return new NestedType(std::move(nsubtypes));
+    return std::make_unique<NestedType>(std::move(nsubtypes));
 }
 
-NestedType::~NestedType()
-{
-    for (const auto & entry : subtypes)
-    {
-        delete entry.subtype;
-    }
-}
-
-std::tuple<SQLType *, Integers> StatementGenerator::randomIntType(RandomGenerator & rg, const uint64_t allowed_types)
+std::tuple<std::unique_ptr<SQLType>, Integers> StatementGenerator::randomIntType(RandomGenerator & rg, const uint64_t allowed_types)
 {
     chassert(this->ids.empty());
 
@@ -1592,60 +1570,51 @@ std::tuple<SQLType *, Integers> StatementGenerator::randomIntType(RandomGenerato
         {
             this->ids.emplace_back(5);
             this->ids.emplace_back(6);
+            this->ids.emplace_back(7);
         }
     }
     if ((allowed_types & allow_int8))
     {
-        this->ids.emplace_back(7);
+        this->ids.emplace_back(8);
     }
     if ((allowed_types & allow_int16))
     {
-        this->ids.emplace_back(8);
+        this->ids.emplace_back(9);
     }
-    this->ids.emplace_back(9);
+    this->ids.emplace_back(10);
     if ((allowed_types & allow_int64))
     {
-        this->ids.emplace_back(10);
+        this->ids.emplace_back(11);
     }
     if ((allowed_types & allow_int128))
     {
-        this->ids.emplace_back(11);
         this->ids.emplace_back(12);
+        this->ids.emplace_back(13);
+        this->ids.emplace_back(14);
     }
     const uint32_t nopt = rg.pickRandomly(this->ids);
     this->ids.clear();
     switch (nopt)
     {
-        case 1:
-            return std::make_tuple(new IntType(8, true), Integers::UInt8);
-        case 2:
-            return std::make_tuple(new IntType(16, true), Integers::UInt16);
-        case 3:
-            return std::make_tuple(new IntType(32, true), Integers::UInt32);
-        case 4:
-            return std::make_tuple(new IntType(64, true), Integers::UInt64);
-        case 5:
-            return std::make_tuple(new IntType(128, true), Integers::UInt128);
-        case 6:
-            return std::make_tuple(new IntType(256, true), Integers::UInt256);
-        case 7:
-            return std::make_tuple(new IntType(8, false), Integers::Int8);
-        case 8:
-            return std::make_tuple(new IntType(16, false), Integers::Int16);
-        case 9:
-            return std::make_tuple(new IntType(32, false), Integers::Int32);
-        case 10:
-            return std::make_tuple(new IntType(64, false), Integers::Int64);
-        case 11:
-            return std::make_tuple(new IntType(128, false), Integers::Int128);
-        case 12:
-            return std::make_tuple(new IntType(256, false), Integers::Int256);
-        default:
-            UNREACHABLE();
+        case 1: return std::make_tuple(std::make_unique<IntType>(8, true), Integers::UInt8);
+        case 2: return std::make_tuple(std::make_unique<IntType>(16, true), Integers::UInt16);
+        case 3: return std::make_tuple(std::make_unique<IntType>(32, true), Integers::UInt32);
+        case 4: return std::make_tuple(std::make_unique<IntType>(64, true), Integers::UInt64);
+        case 5: return std::make_tuple(std::make_unique<IntType>(128, true), Integers::UInt128);
+        case 6: return std::make_tuple(std::make_unique<IntType>(256, true), Integers::UInt256);
+        case 7: return std::make_tuple(std::make_unique<IntType>(512, true), Integers::UInt512);
+        case 8: return std::make_tuple(std::make_unique<IntType>(8, false), Integers::Int8);
+        case 9: return std::make_tuple(std::make_unique<IntType>(16, false), Integers::Int16);
+        case 10: return std::make_tuple(std::make_unique<IntType>(32, false), Integers::Int32);
+        case 11: return std::make_tuple(std::make_unique<IntType>(64, false), Integers::Int64);
+        case 12: return std::make_tuple(std::make_unique<IntType>(128, false), Integers::Int128);
+        case 13: return std::make_tuple(std::make_unique<IntType>(256, false), Integers::Int256);
+        case 14: return std::make_tuple(std::make_unique<IntType>(512, false), Integers::Int512);
+        default: UNREACHABLE();
     }
 }
 
-std::tuple<SQLType *, FloatingPoints> StatementGenerator::randomFloatType(RandomGenerator & rg, const uint64_t allowed_types)
+std::tuple<std::unique_ptr<SQLType>, FloatingPoints> StatementGenerator::randomFloatType(RandomGenerator & rg, const uint64_t allowed_types)
 {
     chassert(this->ids.empty());
 
@@ -1663,16 +1632,16 @@ std::tuple<SQLType *, FloatingPoints> StatementGenerator::randomFloatType(Random
     }
     const uint32_t nopt = rg.pickRandomly(this->ids);
     this->ids.clear();
-    return std::make_tuple(new FloatType(1 << (3 + nopt)), static_cast<FloatingPoints>(nopt));
+    return std::make_tuple(std::make_unique<FloatType>(1 << (3 + nopt)), static_cast<FloatingPoints>(nopt));
 }
 
-std::tuple<SQLType *, Dates> StatementGenerator::randomDateType(RandomGenerator & rg, const uint64_t allowed_types) const
+std::tuple<std::unique_ptr<SQLType>, Dates> StatementGenerator::randomDateType(RandomGenerator & rg, const uint64_t allowed_types) const
 {
     const bool use32 = (allowed_types & allow_date32) && rg.nextBool();
-    return std::make_tuple(new DateType(use32), use32 ? Dates::Date32 : Dates::Date);
+    return std::make_tuple(std::make_unique<DateType>(use32), use32 ? Dates::Date32 : Dates::Date);
 }
 
-SQLType * StatementGenerator::randomTimeType(RandomGenerator & rg, const uint64_t allowed_types, TimeTp * dt) const
+std::unique_ptr<SQLType> StatementGenerator::randomTimeType(RandomGenerator & rg, const uint64_t allowed_types, TimeTp * dt) const
 {
     const bool use64 = (allowed_types & allow_time64) && rg.nextBool();
     std::optional<uint32_t> precision;
@@ -1689,10 +1658,10 @@ SQLType * StatementGenerator::randomTimeType(RandomGenerator & rg, const uint64_
             dt->set_precision(precision.value());
         }
     }
-    return new TimeType(use64, precision);
+    return std::make_unique<TimeType>(use64, precision);
 }
 
-SQLType * StatementGenerator::randomDateTimeType(RandomGenerator & rg, const uint64_t allowed_types, DateTimeTp * dt) const
+std::unique_ptr<SQLType> StatementGenerator::randomDateTimeType(RandomGenerator & rg, const uint64_t allowed_types, DateTimeTp * dt) const
 {
     bool has_precision = false;
     const bool use64 = (allowed_types & allow_datetime64) && rg.nextBool();
@@ -1703,12 +1672,16 @@ SQLType * StatementGenerator::randomDateTimeType(RandomGenerator & rg, const uin
     {
         dt->set_type(use64 ? DateTimes::DateTime64 : DateTimes::DateTime);
     }
-    if (use64 && (has_precision = (!(allowed_types & set_any_datetime_precision) || rg.nextSmallNumber() < 5)))
+    if (use64)
     {
-        precision = std::optional<uint32_t>(!(allowed_types & set_any_datetime_precision) ? 6 : (rg.nextSmallNumber() - 1));
-        if (dt)
+        has_precision = !(allowed_types & set_any_datetime_precision) || rg.nextSmallNumber() < 5;
+        if (has_precision)
         {
-            dt->set_precision(precision.value());
+            precision = std::optional<uint32_t>(!(allowed_types & set_any_datetime_precision) ? 6 : (rg.nextSmallNumber() - 1));
+            if (dt)
+            {
+                dt->set_precision(precision.value());
+            }
         }
     }
     if ((!use64 || has_precision) && !fc.timezones.empty() && rg.nextSmallNumber() < 5)
@@ -1719,10 +1692,11 @@ SQLType * StatementGenerator::randomDateTimeType(RandomGenerator & rg, const uin
             dt->set_timezone(timezone.value());
         }
     }
-    return new DateTimeType(use64, precision, timezone);
+    return std::make_unique<DateTimeType>(use64, precision, timezone);
 }
 
-SQLType * StatementGenerator::randomDecimalType(RandomGenerator & rg, const uint64_t allowed_types, BottomTypeName * tp) const
+std::unique_ptr<SQLType>
+StatementGenerator::randomDecimalType(RandomGenerator & rg, const uint64_t allowed_types, BottomTypeName * tp) const
 {
     Decimal * dec = tp ? tp->mutable_decimal() : nullptr;
     std::optional<DecimalN_DecimalPrecision> short_notation;
@@ -1739,18 +1713,11 @@ SQLType * StatementGenerator::randomDecimalType(RandomGenerator & rg, const uint
         short_notation = std::optional<DecimalN_DecimalPrecision>(static_cast<DecimalN_DecimalPrecision>(dec_range(rg.generator)));
         switch (short_notation.value())
         {
-            case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D32:
-                precision = std::optional<uint32_t>(9);
-                break;
-            case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D64:
-                precision = std::optional<uint32_t>(18);
-                break;
-            case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D128:
-                precision = std::optional<uint32_t>(38);
-                break;
-            case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D256:
-                precision = std::optional<uint32_t>(76);
-                break;
+            case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D32: precision = std::optional<uint32_t>(9); break;
+            case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D64: precision = std::optional<uint32_t>(18); break;
+            case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D128: precision = std::optional<uint32_t>(38); break;
+            case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D256: precision = std::optional<uint32_t>(76); break;
+            case DecimalN_DecimalPrecision::DecimalN_DecimalPrecision_D512: precision = std::optional<uint32_t>(153); break;
         }
         scale = std::optional<uint32_t>(rg.randomInt<uint32_t>(0, precision.value()));
         if (dec)
@@ -1767,7 +1734,7 @@ SQLType * StatementGenerator::randomDecimalType(RandomGenerator & rg, const uint
 
         if (rg.nextBool())
         {
-            std::uniform_int_distribution<uint32_t> p_range(1, (allowed_types & set_no_decimal_limit) ? 76 : 65);
+            std::uniform_int_distribution<uint32_t> p_range(1, (allowed_types & set_no_decimal_limit) ? 153 : 65);
 
             precision = std::optional<uint32_t>(p_range(rg.generator));
             if (dec)
@@ -1784,12 +1751,98 @@ SQLType * StatementGenerator::randomDecimalType(RandomGenerator & rg, const uint
             }
         }
     }
-    return new DecimalType(short_notation, precision, scale);
+    return std::make_unique<DecimalType>(short_notation, precision, scale);
 }
 
-SQLType * StatementGenerator::bottomType(RandomGenerator & rg, const uint64_t allowed_types, const bool low_card, BottomTypeName * tp)
+std::unique_ptr<SQLType> StatementGenerator::randomAggregateType(RandomGenerator & rg, const bool simple, BottomTypeName * tp)
 {
-    SQLType * res = nullptr;
+    uint32_t col_counter2 = 0;
+    std::vector<AggregateParam> params;
+    std::vector<std::unique_ptr<SQLType>> subtypes;
+    AggregateFunction * af = tp ? tp->mutable_aggr() : nullptr;
+    const CHAggregate & agg = rg.pickRandomly(simple ? simple_det_aggrs : det_aggrs);
+    std::string aggr = agg.fname;
+    uint32_t nargs = agg.min_args == agg.max_args ? agg.min_args : rg.randomInt<uint32_t>(agg.min_args, agg.max_args);
+
+    /// Optional parameters only sometimes
+    if (agg.max_params > 0 && (agg.min_params > 0 || rg.nextBool()))
+    {
+        const uint32_t nparams = rg.randomInt<uint32_t>(agg.min_params, std::max(agg.min_params, std::min(agg.max_params, UINT32_C(5))));
+
+        for (uint32_t i = 0; i < nparams; i++)
+        {
+            AggregateParam p;
+            if (rg.nextBool())
+                p.set_float_param(rg.randomInt<uint32_t>(0, 100) / 100.0);
+            else
+                p.set_int_param(rg.randomInt<uint64_t>(0, 100));
+            params.push_back(p);
+            if (af)
+                *af->add_params() = p;
+        }
+    }
+    if (nargs == 0 && (simple || this->depth >= this->fc.max_depth))
+    {
+        aggr = "any";
+        nargs = 1;
+        params.clear();
+        if (af)
+            af->clear_params();
+    }
+    for (uint32_t i = 0; i < nargs; i++)
+    {
+        this->depth++;
+        subtypes.emplace_back(
+            this->randomNextType(rg, this->next_type_mask & ~allow_nested, col_counter2, tp ? af->add_types() : nullptr));
+        this->depth--;
+    }
+    if (tp)
+    {
+        af->set_simple(simple);
+        af->set_aggr(aggr);
+    }
+    return std::make_unique<AggregateFunctionType>(simple, std::move(aggr), std::move(params), std::move(subtypes));
+}
+
+std::vector<EnumValue> StatementGenerator::setRandomEnumValues(RandomGenerator & rg, const bool bits16, EnumDef * edef)
+{
+    std::vector<EnumValue> evs;
+    const uint32_t nvalues = (rg.nextLargeNumber() % static_cast<uint32_t>(enum_values.size())) + 1;
+
+    if (edef)
+    {
+        edef->set_bits(bits16);
+    }
+    std::shuffle(enum_values.begin(), enum_values.end(), rg.generator);
+    if (bits16)
+    {
+        std::shuffle(enum16_ids.begin(), enum16_ids.end(), rg.generator);
+    }
+    else
+    {
+        std::shuffle(enum8_ids.begin(), enum8_ids.end(), rg.generator);
+    }
+    for (uint32_t i = 0; i < nvalues; i++)
+    {
+        const String & nval = enum_values[i];
+        const int32_t num = static_cast<int32_t>(bits16 ? enum16_ids[i] : enum8_ids[i]);
+
+        if (edef)
+        {
+            EnumDefValue * edf = i == 0 ? edef->mutable_first_value() : edef->add_other_values();
+
+            edf->set_enumv(nval);
+            edf->set_number(num);
+        }
+        evs.emplace_back(EnumValue(nval, num));
+    }
+    return evs;
+}
+
+std::unique_ptr<SQLType>
+StatementGenerator::bottomType(RandomGenerator & rg, const uint64_t allowed_types, const bool low_card, BottomTypeName * tp)
+{
+    std::unique_ptr<SQLType> res;
 
     const bool allow_floats = (allowed_types & (allow_bfloat16 | allow_float32 | allow_float64)) != 0 && this->fc.fuzz_floating_points;
     const uint32_t int_type = 40;
@@ -1811,375 +1864,301 @@ SQLType * StatementGenerator::bottomType(RandomGenerator & rg, const uint64_t al
     const uint32_t aggr_type = 10 * static_cast<uint32_t>(!low_card && (allowed_types & allow_aggregate) != 0);
     const uint32_t simple_aggr_type
         = 10 * static_cast<uint32_t>((allowed_types & allow_simple_aggregate) != 0 && this->depth < this->fc.max_depth);
-    const uint32_t prob_space = int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type
-        + enum_type + uuid_type + ipv4_type + ipv6_type + j_type + dynamic_type + time_type + qbit_type + geo_type + aggr_type
-        + simple_aggr_type;
-    std::uniform_int_distribution<uint32_t> next_dist(1, prob_space);
-    const uint32_t nopt = next_dist(rg.generator);
 
-    if (nopt < (int_type + 1))
-    {
-        Integers nint;
+    rg.pickWeighted(
+        {{int_type,
+          [&]
+          {
+              Integers nint = {};
 
-        std::tie(res, nint) = randomIntType(rg, allowed_types);
-        if (tp)
-        {
-            tp->set_integers(nint);
-        }
-    }
-    else if (floating_point_type && nopt < (int_type + floating_point_type + 1))
-    {
-        FloatingPoints nflo;
+              std::tie(res, nint) = randomIntType(rg, allowed_types);
+              if (tp)
+              {
+                  tp->set_integers(nint);
+              }
+          }},
+         {floating_point_type,
+          [&]
+          {
+              FloatingPoints nflo = {};
 
-        std::tie(res, nflo) = randomFloatType(rg, allowed_types);
-        if (tp)
-        {
-            tp->set_floats(nflo);
-        }
-    }
-    else if (date_type && nopt < (int_type + floating_point_type + date_type + 1))
-    {
-        Dates dd;
+              std::tie(res, nflo) = randomFloatType(rg, allowed_types);
+              if (tp)
+              {
+                  tp->set_floats(nflo);
+              }
+          }},
+         {date_type,
+          [&]
+          {
+              Dates dd = {};
 
-        std::tie(res, dd) = randomDateType(rg, allowed_types);
-        if (tp)
-        {
-            tp->set_dates(dd);
-        }
-    }
-    else if (datetime_type && nopt < (int_type + floating_point_type + date_type + datetime_type + 1))
-    {
-        DateTimeTp * dtp = tp ? tp->mutable_datetimes() : nullptr;
+              std::tie(res, dd) = randomDateType(rg, allowed_types);
+              if (tp)
+              {
+                  tp->set_dates(dd);
+              }
+          }},
+         {datetime_type,
+          [&]
+          {
+              DateTimeTp * dtp = tp ? tp->mutable_datetimes() : nullptr;
 
-        res = randomDateTimeType(rg, low_card ? (allowed_types & ~(allow_datetime64)) : allowed_types, dtp);
-    }
-    else if (string_type && nopt < (int_type + floating_point_type + date_type + datetime_type + string_type + 1))
-    {
-        std::optional<uint32_t> swidth;
+              res = randomDateTimeType(rg, low_card ? (allowed_types & ~allow_datetime64) : allowed_types, dtp);
+          }},
+         {string_type,
+          [&]
+          {
+              std::optional<uint32_t> swidth;
 
-        if (!(allowed_types & allow_fixed_strings) || rg.nextBool())
-        {
-            if (tp)
-            {
-                tp->set_standard_string(true);
-            }
-        }
-        else
-        {
-            std::uniform_int_distribution<uint32_t> fwidth(1, fc.max_string_length);
+              if (!(allowed_types & allow_fixed_strings) || rg.nextBool())
+              {
+                  if (tp)
+                  {
+                      tp->set_standard_string(true);
+                  }
+              }
+              else
+              {
+                  std::uniform_int_distribution<uint32_t> fwidth(1, fc.max_string_length);
 
-            swidth = std::optional<uint32_t>(rg.nextBool() ? rg.nextMediumNumber() : fwidth(rg.generator));
-            if (tp)
-            {
-                tp->set_fixed_string(swidth.value());
-            }
-        }
-        res = new StringType(swidth);
-    }
-    else if (decimal_type && nopt < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + 1))
-    {
-        res = randomDecimalType(rg, allowed_types, tp);
-    }
-    else if (bool_type && nopt < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + 1))
-    {
-        if (tp)
-        {
-            tp->set_boolean(true);
-        }
-        res = new BoolType();
-    }
-    else if (
-        enum_type
-        && nopt < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + enum_type + 1))
-    {
-        const bool bits16 = rg.nextBool();
-        std::vector<EnumValue> evs;
-        const uint32_t nvalues = (rg.nextLargeNumber() % static_cast<uint32_t>(enum_values.size())) + 1;
-        EnumDef * edef = tp ? tp->mutable_enum_def() : nullptr;
+                  swidth = std::optional<uint32_t>(rg.nextBool() ? rg.nextMediumNumber() : fwidth(rg.generator));
+                  if (tp)
+                  {
+                      tp->set_fixed_string(swidth.value());
+                  }
+              }
+              res = std::make_unique<StringType>(swidth);
+          }},
+         {decimal_type, [&] { res = randomDecimalType(rg, allowed_types, tp); }},
+         {bool_type,
+          [&]
+          {
+              if (tp)
+              {
+                  tp->set_boolean(true);
+              }
+              res = std::make_unique<BoolType>();
+          }},
+         {enum_type,
+          [&]
+          {
+              const bool bits16 = rg.nextBool();
+              std::vector<EnumValue> evs = setRandomEnumValues(rg, bits16, tp ? tp->mutable_enum_def() : nullptr);
 
-        if (edef)
-        {
-            edef->set_bits(bits16);
-        }
-        std::shuffle(enum_values.begin(), enum_values.end(), rg.generator);
-        if (bits16)
-        {
-            std::shuffle(enum16_ids.begin(), enum16_ids.end(), rg.generator);
-        }
-        else
-        {
-            std::shuffle(enum8_ids.begin(), enum8_ids.end(), rg.generator);
-        }
-        for (uint32_t i = 0; i < nvalues; i++)
-        {
-            const String & nval = enum_values[i];
-            const int32_t num = static_cast<const int32_t>(bits16 ? enum16_ids[i] : enum8_ids[i]);
+              res = std::make_unique<EnumType>(bits16 ? 16 : 8, std::move(evs));
+          }},
+         {uuid_type,
+          [&]
+          {
+              if (tp)
+              {
+                  tp->set_uuid(true);
+              }
+              res = std::make_unique<UUIDType>();
+          }},
+         {ipv4_type,
+          [&]
+          {
+              if (tp)
+              {
+                  tp->set_ipv4(true);
+              }
+              res = std::make_unique<IPv4Type>();
+          }},
+         {ipv6_type,
+          [&]
+          {
+              if (tp)
+              {
+                  tp->set_ipv6(true);
+              }
+              res = std::make_unique<IPv6Type>();
+          }},
+         {j_type,
+          [&]
+          {
+              String desc;
+              std::vector<JSubType> subcols;
+              JSONDef * jdef = tp ? tp->mutable_jdef() : nullptr;
+              const uint32_t nclauses = rg.randomInt<uint32_t>(0, 6);
 
-            if (edef)
-            {
-                EnumDefValue * edf = i == 0 ? edef->mutable_first_value() : edef->add_other_values();
+              if (nclauses)
+              {
+                  desc += "(";
+              }
+              this->depth++;
+              for (uint32_t i = 0; i < nclauses; i++)
+              {
+                  const uint32_t noption = rg.nextSmallNumber();
+                  JSONDefItem * jdi = tp ? jdef->add_spec() : nullptr;
 
-                edf->set_number(num);
-                edf->set_enumv(nval);
-            }
-            evs.emplace_back(EnumValue(nval, num));
-        }
-        res = new EnumType(bits16 ? 16 : 8, evs);
-    }
-    else if (
-        uuid_type
-        && nopt
-            < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + enum_type + uuid_type
-               + 1))
-    {
-        if (tp)
-        {
-            tp->set_uuid(true);
-        }
-        res = new UUIDType();
-    }
-    else if (
-        ipv4_type
-        && nopt
-            < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + enum_type + uuid_type
-               + ipv4_type + 1))
-    {
-        if (tp)
-        {
-            tp->set_ipv4(true);
-        }
-        res = new IPv4Type();
-    }
-    else if (
-        ipv6_type
-        && nopt
-            < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + enum_type + uuid_type
-               + ipv4_type + ipv6_type + 1))
-    {
-        if (tp)
-        {
-            tp->set_ipv6(true);
-        }
-        res = new IPv6Type();
-    }
-    else if (
-        j_type
-        && nopt
-            < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + enum_type + uuid_type
-               + ipv4_type + ipv6_type + j_type + 1))
-    {
-        String desc;
-        std::vector<JSubType> subcols;
-        JSONDef * jdef = tp ? tp->mutable_jdef() : nullptr;
-        const uint32_t nclauses = rg.randomInt<uint32_t>(0, 6);
+                  if (i != 0)
+                  {
+                      desc += ", ";
+                  }
+                  if (noption < 4)
+                  {
+                      /// Up to the default 1024, sometimes up to the limit 10000
+                      const uint32_t max_dpaths = rg.nextBool() ? (rg.nextMediumNumber() % 5)
+                                                                : rg.randomInt<uint32_t>(0, rg.nextSmallNumber() < 9 ? 1024 : 10000);
 
-        if (nclauses)
-        {
-            desc += "(";
-        }
-        this->depth++;
-        for (uint32_t i = 0; i < nclauses; i++)
-        {
-            const uint32_t noption = rg.nextSmallNumber();
-            JSONDefItem * jdi = tp ? jdef->add_spec() : nullptr;
+                      if (tp)
+                      {
+                          jdi->set_max_dynamic_paths(max_dpaths);
+                      }
+                      desc += "max_dynamic_paths=";
+                      desc += std::to_string(max_dpaths);
+                  }
+                  else if (this->depth >= this->fc.max_depth || noption < 8)
+                  {
+                      const uint32_t max_dtypes = rg.nextBool() ? (rg.nextMediumNumber() % 5) : (rg.nextLargeNumber() % 33);
 
-            if (i != 0)
-            {
-                desc += ", ";
-            }
-            if (noption < 4)
-            {
-                const uint32_t max_dpaths = rg.nextBool() ? (rg.nextMediumNumber() % 5) : (rg.nextLargeNumber() % 1025);
+                      if (tp)
+                      {
+                          jdi->set_max_dynamic_types(max_dtypes);
+                      }
+                      desc += "max_dynamic_types=";
+                      desc += std::to_string(max_dtypes);
+                  }
+                  else
+                  {
+                      const uint32_t ncols = rg.randomInt<uint32_t>(1, 4);
+                      JSONPathType * jpt = tp ? jdi->mutable_path_type() : nullptr;
+                      ColumnPath * cp = tp ? jpt->mutable_col() : nullptr;
+                      String npath;
 
-                if (tp)
-                {
-                    jdi->set_max_dynamic_paths(max_dpaths);
-                }
-                desc += "max_dynamic_paths=";
-                desc += std::to_string(max_dpaths);
-            }
-            else if (this->depth >= this->fc.max_depth || noption < 8)
-            {
-                const uint32_t max_dtypes = rg.nextBool() ? (rg.nextMediumNumber() % 5) : (rg.nextLargeNumber() % 33);
+                      /// A `SHARED` typed path is stored with the other shared paths in a constant number of files
+                      if (rg.nextSmallNumber() < 4)
+                      {
+                          if (tp)
+                          {
+                              jpt->set_shared(true);
+                          }
+                          desc += "SHARED ";
+                      }
 
-                if (tp)
-                {
-                    jdi->set_max_dynamic_types(max_dtypes);
-                }
-                desc += "max_dynamic_types=";
-                desc += std::to_string(max_dtypes);
-            }
-            else
-            {
-                uint32_t col_counter = 0;
-                const uint32_t ncols = rg.randomInt<uint32_t>(1, 4);
-                JSONPathType * jpt = tp ? jdi->mutable_path_type() : nullptr;
-                ColumnPath * cp = tp ? jpt->mutable_col() : nullptr;
-                String npath;
+                      for (uint32_t j = 0; j < ncols; j++)
+                      {
+                          String nbuf;
+                          Column * col = tp ? (j == 0 ? cp->mutable_col() : cp->add_sub_cols()) : nullptr;
 
-                for (uint32_t j = 0; j < ncols; j++)
-                {
-                    String nbuf;
-                    Column * col = tp ? (j == 0 ? cp->mutable_col() : cp->add_sub_cols()) : nullptr;
+                          if (j != 0)
+                          {
+                              desc += ".";
+                              npath += ".";
+                          }
+                          desc += '`';
+                          nbuf += rg.nextJSONCol();
+                          npath += nbuf;
+                          desc += nbuf;
+                          desc += '`';
+                          if (tp)
+                          {
+                              col->set_column(std::move(nbuf));
+                          }
+                      }
+                      desc += " ";
 
-                    if (j != 0)
-                    {
-                        desc += ".";
-                        npath += ".";
-                    }
-                    desc += '`';
-                    nbuf += rg.nextJSONCol();
-                    npath += nbuf;
-                    desc += nbuf;
-                    desc += '`';
-                    if (tp)
-                    {
-                        col->set_column(std::move(nbuf));
-                    }
-                }
-                desc += " ";
+                      auto jtp
+                          = randomNextTypeWithMask(rg, fc.type_mask & ~(allow_nested | allow_enum), tp ? jpt->mutable_type() : nullptr);
+                      desc += jtp->typeName(false, false);
+                      subcols.emplace_back(JSubType(npath, std::move(jtp)));
+                  }
+              }
+              this->depth--;
+              if (nclauses)
+              {
+                  desc += ")";
+              }
+              res = std::make_unique<JSONType>(desc, std::move(subcols));
+          }},
+         {dynamic_type,
+          [&]
+          {
+              Dynamic * dyn = tp ? tp->mutable_dynamic() : nullptr;
+              std::optional<uint32_t> ntypes;
 
-                const uint64_t type_mask_backup = this->next_type_mask;
-                this->next_type_mask = fc.type_mask & ~(allow_nested | allow_enum);
-                SQLType * jtp = randomNextType(rg, this->next_type_mask, col_counter, tp ? jpt->mutable_type() : nullptr);
-                this->next_type_mask = type_mask_backup;
+              if (rg.nextBool())
+              {
+                  /// The limit is 254
+                  ntypes = std::optional<uint32_t>(rg.randomInt<uint32_t>(0, rg.nextBool() ? 10 : 254));
+                  if (dyn)
+                  {
+                      dyn->set_ntypes(ntypes.value());
+                  }
+              }
+              res = std::make_unique<DynamicType>(ntypes);
+          }},
+         {time_type,
+          [&]
+          {
+              TimeTp * tt = tp ? tp->mutable_times() : nullptr;
 
-                desc += jtp->typeName(false, false);
-                subcols.emplace_back(JSubType(npath, jtp));
-            }
-        }
-        this->depth--;
-        if (nclauses)
-        {
-            desc += ")";
-        }
-        res = new JSONType(desc, subcols);
-    }
-    else if (
-        dynamic_type
-        && nopt
-            < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + enum_type + uuid_type
-               + ipv4_type + ipv6_type + j_type + dynamic_type + 1))
-    {
-        Dynamic * dyn = tp ? tp->mutable_dynamic() : nullptr;
-        std::optional<uint32_t> ntypes;
+              res = randomTimeType(rg, low_card ? (allowed_types & ~allow_time64) : allowed_types, tt);
+          }},
+         {qbit_type,
+          [&]
+          {
+              std::unique_ptr<SQLType> sub;
+              uint32_t dimension = rg.nextSmallNumber();
+              uint32_t stride = dimension;
+              QBit * qbit = tp ? tp->mutable_qbit() : nullptr;
 
-        if (rg.nextBool())
-        {
-            ntypes = std::optional<uint32_t>(rg.nextBool() ? rg.nextSmallNumber() : rg.randomInt<uint32_t>(1, 100));
-            if (dyn)
-            {
-                dyn->set_ntypes(ntypes.value());
-            }
-        }
-        res = new DynamicType(ntypes);
-    }
-    else if (
-        time_type
-        && nopt
-            < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + enum_type + uuid_type
-               + ipv4_type + ipv6_type + j_type + dynamic_type + time_type + 1))
-    {
-        TimeTp * tt = tp ? tp->mutable_times() : nullptr;
+              /// Occasionally generate a strided QBit. Constraints: dimension % stride == 0 and stride % 8 == 0.
+              if (rg.nextSmallNumber() < 3)
+              {
+                  const uint32_t num_groups = rg.nextSmallNumber();
+                  stride = 8;
+                  dimension = stride * num_groups;
+              }
 
-        res = randomTimeType(rg, low_card ? (allowed_types & ~(allow_time64)) : allowed_types, tt);
-    }
-    else if (
-        qbit_type
-        && nopt
-            < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + enum_type + uuid_type
-               + ipv4_type + ipv6_type + j_type + dynamic_type + time_type + qbit_type + 1))
-    {
-        SQLType * sub;
-        FloatingPoints nflo;
-        const uint32_t dimension = rg.nextSmallNumber();
+              if (rg.nextSmallNumber() < 3)
+              {
+                  sub = std::make_unique<IntType>(8, false);
+                  if (tp)
+                  {
+                      qbit->set_int8(true);
+                  }
+              }
+              else
+              {
+                  FloatingPoints nflo = {};
 
-        std::tie(sub, nflo) = randomFloatType(rg, allowed_types);
-        if (tp)
-        {
-            QBit * qbit = tp->mutable_qbit();
+                  std::tie(sub, nflo) = randomFloatType(rg, allowed_types);
+                  if (tp)
+                  {
+                      qbit->set_floats(nflo);
+                  }
+              }
+              if (qbit)
+              {
+                  qbit->set_dimension(dimension);
+                  if (stride != dimension)
+                      qbit->set_stride(stride);
+              }
+              res = std::make_unique<QBitType>(std::move(sub), dimension, stride);
+          }},
+         {geo_type,
+          [&]
+          {
+              std::uniform_int_distribution<uint32_t> geo_range(1, static_cast<uint32_t>(GeoTypes_MAX));
+              const GeoTypes gt = static_cast<GeoTypes>(geo_range(rg.generator));
 
-            qbit->set_subtype(nflo);
-            qbit->set_dimension(dimension);
-        }
-        res = new QBitType(sub, dimension);
-    }
-    else if (
-        geo_type
-        && nopt
-            < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + enum_type + uuid_type
-               + ipv4_type + ipv6_type + j_type + dynamic_type + time_type + qbit_type + geo_type + 1))
-    {
-        std::uniform_int_distribution<uint32_t> geo_range(1, static_cast<uint32_t>(GeoTypes_MAX));
-        const GeoTypes gt = static_cast<GeoTypes>(geo_range(rg.generator));
+              if (tp)
+              {
+                  tp->set_geo(gt);
+              }
+              res = std::make_unique<GeoType>(gt);
+          }},
+         {aggr_type, [&] { res = randomAggregateType(rg, false, tp); }},
+         {simple_aggr_type, [&] { res = randomAggregateType(rg, true, tp); }}});
 
-        if (tp)
-        {
-            tp->set_geo(gt);
-        }
-        res = new GeoType(gt);
-    }
-    else if (
-        (aggr_type || simple_aggr_type)
-        && nopt
-            < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + enum_type + uuid_type
-               + ipv4_type + ipv6_type + j_type + dynamic_type + time_type + qbit_type + geo_type + aggr_type + simple_aggr_type + 1))
-    {
-        uint32_t col_counter = 0;
-        std::vector<SQLType *> subtypes;
-        AggregateFunction * af = tp ? tp->mutable_aggr() : nullptr;
-        const bool simple = nopt
-            < (int_type + floating_point_type + date_type + datetime_type + string_type + decimal_type + bool_type + enum_type + uuid_type
-               + ipv4_type + ipv6_type + j_type + dynamic_type + time_type + qbit_type + geo_type + aggr_type + simple_aggr_type + 1);
-        static const std::vector<SQLFunc> & available_aggrs
-            = {SQLFunc::FUNCany,
-               SQLFunc::FUNCanyLast,
-               SQLFunc::FUNCavg,
-               SQLFunc::FUNCcount,
-               SQLFunc::FUNCgroupArrayArray,
-               SQLFunc::FUNCgroupBitAnd,
-               SQLFunc::FUNCgroupBitOr,
-               SQLFunc::FUNCgroupBitXor,
-               SQLFunc::FUNCgroupUniqArrayArray,
-               SQLFunc::FUNCgroupUniqArrayArrayMap,
-               SQLFunc::FUNCmax,
-               SQLFunc::FUNCmaxMap,
-               SQLFunc::FUNCmaxMappedArrays,
-               SQLFunc::FUNCmin,
-               SQLFunc::FUNCminMap,
-               SQLFunc::FUNCminMappedArrays,
-               SQLFunc::FUNCsum,
-               SQLFunc::FUNCsumMap,
-               SQLFunc::FUNCsumMappedArrays,
-               SQLFunc::FUNCsumWithOverflow};
-        SQLFunc aggr = rg.pickRandomly(available_aggrs);
-
-        if (aggr == SQLFunc::FUNCcount && (simple || this->depth >= this->fc.max_depth))
-        {
-            aggr = SQLFunc::FUNCany;
-        }
-        if (aggr != SQLFunc::FUNCcount)
-        {
-            this->depth++;
-            subtypes.emplace_back(
-                this->randomNextType(rg, this->next_type_mask & ~(allow_nested), col_counter, tp ? af->add_types() : nullptr));
-            this->depth--;
-        }
-        if (tp)
-        {
-            af->set_simple(simple);
-            af->set_aggr(aggr);
-        }
-        res = new AggregateFunctionType(simple, aggr, subtypes);
-    }
-    else
-    {
-        UNREACHABLE();
-    }
     return res;
 }
 
-SQLType * StatementGenerator::randomNextType(RandomGenerator & rg, const uint64_t allowed_types, uint32_t & col_counter, TopTypeName * tp)
+std::unique_ptr<SQLType>
+StatementGenerator::randomNextType(RandomGenerator & rg, const uint64_t allowed_types, uint32_t & col_counter, TopTypeName * tp)
 {
     const uint32_t non_nullable_type = 70;
     const uint32_t nullable_type = 35 * static_cast<uint32_t>((allowed_types & allow_nullable) != 0);
@@ -2191,134 +2170,173 @@ SQLType * StatementGenerator::randomNextType(RandomGenerator & rg, const uint64_
     const uint32_t nested_type = 10
         * static_cast<uint32_t>((allowed_types & allow_nested) != 0 && this->depth < this->fc.max_depth
                                 && this->width < this->fc.max_width);
-    const uint32_t prob_space = nullable_type + non_nullable_type + array_type + map_type + tuple_type + variant_type + nested_type;
-    std::uniform_int_distribution<uint32_t> next_dist(1, prob_space);
-    const uint32_t nopt = next_dist(rg.generator);
+    std::unique_ptr<SQLType> result;
 
-    if (non_nullable_type && nopt < (non_nullable_type + 1))
-    {
-        /// Non nullable
-        const bool lcard = (allowed_types & allow_low_cardinality) != 0 && rg.nextMediumNumber() < 18;
-        SQLType * res
-            = bottomType(rg, allowed_types, lcard, tp ? (lcard ? tp->mutable_non_nullable_lcard() : tp->mutable_non_nullable()) : nullptr);
-        return lcard ? new LowCardinality(res) : res;
-    }
-    else if (nullable_type && nopt < (non_nullable_type + nullable_type + 1))
-    {
-        /// Nullable
-        const bool lcard = (allowed_types & allow_low_cardinality) != 0 && rg.nextMediumNumber() < 18;
-        SQLType * res = new Nullable(bottomType(
-            rg,
-            allowed_types & ~(allow_dynamic | allow_aggregate),
-            lcard,
-            tp ? (lcard ? tp->mutable_nullable_lcard() : tp->mutable_nullable()) : nullptr));
-        return lcard ? new LowCardinality(res) : res;
-    }
-    else if (array_type && nopt < (nullable_type + non_nullable_type + array_type + 1))
-    {
-        /// Array
-        TopTypeName * arr = tp ? tp->mutable_array() : nullptr;
+    rg.pickWeighted(
+        {{non_nullable_type,
+          [&]
+          {
+              /// Non nullable
+              const bool lcard = (allowed_types & allow_low_cardinality) != 0 && rg.nextMediumNumber() < 18;
+              auto res = bottomType(
+                  rg, allowed_types, lcard, tp ? (lcard ? tp->mutable_non_nullable_lcard() : tp->mutable_non_nullable()) : nullptr);
+              result = lcard ? std::make_unique<LowCardinality>(std::move(res)) : std::move(res);
+          }},
+         {nullable_type,
+          [&]
+          {
+              /// Nullable
+              const bool lcard = (allowed_types & allow_low_cardinality) != 0 && rg.nextMediumNumber() < 18;
+              std::unique_ptr<SQLType> res = std::make_unique<Nullable>(bottomType(
+                  rg,
+                  allowed_types & ~(allow_dynamic | allow_aggregate),
+                  lcard,
+                  tp ? (lcard ? tp->mutable_nullable_lcard() : tp->mutable_nullable()) : nullptr));
+              result = lcard ? std::make_unique<LowCardinality>(std::move(res)) : std::move(res);
+          }},
+         {array_type,
+          [&]
+          {
+              /// Array
+              TopTypeName * arr = tp ? tp->mutable_array() : nullptr;
 
-        this->depth++;
-        SQLType * k = this->randomNextType(rg, this->next_type_mask & ~(allow_nested), col_counter, arr);
-        this->depth--;
-        return new ArrayType(k);
-    }
-    else if (map_type && nopt < (nullable_type + non_nullable_type + array_type + map_type + 1))
-    {
-        /// Map
-        MapTypeDef * mt = tp ? tp->mutable_map() : nullptr;
+              this->depth++;
+              auto k = this->randomNextType(rg, this->next_type_mask & ~allow_nested, col_counter, arr);
+              this->depth--;
+              result = std::make_unique<ArrayType>(std::move(k));
+          }},
+         {map_type,
+          [&]
+          {
+              /// Map
+              MapTypeDef * mt = tp ? tp->mutable_map() : nullptr;
 
-        this->depth++;
-        SQLType * k = this->randomNextType(
-            rg, this->next_type_mask & ~(allow_nullable | allow_nested), col_counter, mt ? mt->mutable_key() : nullptr);
-        this->width++;
-        SQLType * v = this->randomNextType(rg, this->next_type_mask & ~(allow_nested), col_counter, mt ? mt->mutable_value() : nullptr);
-        this->depth--;
-        this->width--;
-        return new MapType(k, v);
-    }
-    else if (tuple_type && nopt < (nullable_type + non_nullable_type + array_type + map_type + tuple_type + 1))
-    {
-        /// Tuple
-        std::vector<SubType> subtypes;
-        const bool with_names = rg.nextBool();
-        TupleTypeDef * tt = tp ? tp->mutable_tuple() : nullptr;
-        TupleWithColumnNames * twcn = (tp && with_names) ? tt->mutable_with_names() : nullptr;
-        TupleWithOutColumnNames * twocn = (tp && !with_names) ? tt->mutable_no_names() : nullptr;
-        const uint32_t ncols
-            = this->width >= this->fc.max_width ? 0 : (rg.nextMediumNumber() % std::min<uint32_t>(5, this->fc.max_width - this->width));
+              this->depth++;
+              auto k = this->randomNextType(
+                  rg, this->next_type_mask & ~(allow_nullable | allow_nested), col_counter, mt ? mt->mutable_key() : nullptr);
+              this->width++;
+              auto v = this->randomNextType(rg, this->next_type_mask & ~allow_nested, col_counter, mt ? mt->mutable_value() : nullptr);
+              this->depth--;
+              this->width--;
+              result = std::make_unique<MapType>(std::move(k), std::move(v));
+          }},
+         {tuple_type,
+          [&]
+          {
+              /// Tuple
+              std::vector<SubType> subtypes;
+              const bool with_names = rg.nextBool();
+              TupleTypeDef * tt = tp ? tp->mutable_tuple() : nullptr;
+              TupleWithColumnNames * twcn = (tp && with_names) ? tt->mutable_with_names() : nullptr;
+              TupleWithOutColumnNames * twocn = (tp && !with_names) ? tt->mutable_no_names() : nullptr;
+              /// Up to 5 elements, the width left included
+              const uint32_t ncols = rg.nextMediumNumber() % (std::min<uint32_t>(5, remainingWidth()) + 1);
+              const bool is_nullable = rg.nextSmallNumber() < 4;
 
-        this->depth++;
-        for (uint32_t i = 0; i < ncols; i++)
+              if (tt)
+              {
+                  tt->set_is_nullable(is_nullable);
+              }
+              this->depth++;
+              for (uint32_t i = 0; i < ncols; i++)
+              {
+                  std::optional<uint32_t> opt_cname;
+                  TypeColumnDef * tcd = twcn ? twcn->add_values() : nullptr;
+                  TopTypeName * ttn = twocn ? twocn->add_values() : nullptr;
+
+                  if (tcd)
+                  {
+                      const uint32_t ncname = col_counter++;
+
+                      tcd->mutable_col()->set_column("c" + std::to_string(ncname));
+                      opt_cname = std::optional<uint32_t>(ncname);
+                  }
+                  auto k
+                      = this->randomNextType(rg, this->next_type_mask & ~allow_nested, col_counter, tcd ? tcd->mutable_type_name() : ttn);
+                  subtypes.emplace_back(SubType(opt_cname, std::move(k)));
+              }
+              this->depth--;
+              result = std::make_unique<TupleType>(is_nullable, std::move(subtypes));
+          }},
+         {variant_type,
+          [&]
+          {
+              /// Variant
+              std::vector<std::unique_ptr<SQLType>> subtypes;
+              TupleWithOutColumnNames * twocn = tp ? tp->mutable_variant() : nullptr;
+              const uint32_t ncols = (remainingWidth() == 0 ? 0 : (rg.nextMediumNumber() % std::min<uint32_t>(5, remainingWidth()))) + 1;
+
+              this->depth++;
+              for (uint32_t i = 0; i < ncols; i++)
+              {
+                  TopTypeName * ttn = tp ? twocn->add_values() : nullptr;
+
+                  subtypes.emplace_back(this->randomNextType(
+                      rg, this->next_type_mask & ~(allow_nullable | allow_nested | allow_variant | allow_dynamic), col_counter, ttn));
+              }
+              this->depth--;
+              result = std::make_unique<VariantType>(std::move(subtypes));
+          }},
+         {nested_type,
+          [&]
+          {
+              /// Nested
+              std::vector<NestedSubType> subtypes;
+              NestedTypeDef * nt = tp ? tp->mutable_nested() : nullptr;
+              const uint32_t ncols = (rg.nextMediumNumber() % std::min<uint32_t>(5, remainingWidth())) + 1;
+
+              this->depth++;
+              for (uint32_t i = 0; i < ncols; i++)
+              {
+                  const String cname = "c" + std::to_string(col_counter++);
+                  TypeColumnDef * tcd = tp ? ((i == 0) ? nt->mutable_type1() : nt->add_others()) : nullptr;
+
+                  if (tcd)
+                  {
+                      tcd->mutable_col()->set_column(cname);
+                  }
+                  auto k = this->randomNextType(
+                      rg, this->next_type_mask & ~allow_nested, col_counter, tcd ? tcd->mutable_type_name() : nullptr);
+                  subtypes.emplace_back(NestedSubType(cname, std::move(k)));
+              }
+              this->depth--;
+              result = std::make_unique<NestedType>(std::move(subtypes));
+          }}});
+    return result;
+}
+
+std::unique_ptr<SQLType> StatementGenerator::randomNextTypeWithMask(RandomGenerator & rg, const uint64_t mask, TopTypeName * tp)
+{
+    uint32_t col_counter = 0;
+    const uint64_t type_mask_backup = this->next_type_mask;
+
+    this->next_type_mask = mask;
+    auto res = randomNextType(rg, mask, col_counter, tp);
+    this->next_type_mask = type_mask_backup;
+    return res;
+}
+
+EnumType * getColumnEnumType(SQLType * tp)
+{
+    while (tp)
+    {
+        if (auto * et = dynamic_cast<EnumType *>(tp))
         {
-            std::optional<uint32_t> opt_cname;
-            TypeColumnDef * tcd = twcn ? twcn->add_values() : nullptr;
-            TopTypeName * ttn = twocn ? twocn->add_values() : nullptr;
-
-            if (tcd)
-            {
-                const uint32_t ncname = col_counter++;
-
-                tcd->mutable_col()->set_column("c" + std::to_string(ncname));
-                opt_cname = std::optional<uint32_t>(ncname);
-            }
-            SQLType * k
-                = this->randomNextType(rg, this->next_type_mask & ~(allow_nested), col_counter, tcd ? tcd->mutable_type_name() : ttn);
-            subtypes.emplace_back(SubType(opt_cname, k));
+            return et;
         }
-        this->depth--;
-        return new TupleType(subtypes);
-    }
-    else if (variant_type && nopt < (nullable_type + non_nullable_type + array_type + map_type + tuple_type + variant_type + 1))
-    {
-        /// Variant
-        std::vector<SQLType *> subtypes;
-        TupleWithOutColumnNames * twocn = tp ? tp->mutable_variant() : nullptr;
-        const uint32_t ncols
-            = (this->width >= this->fc.max_width ? 0 : (rg.nextMediumNumber() % std::min<uint32_t>(5, this->fc.max_width - this->width)))
-            + UINT32_C(1);
-
-        this->depth++;
-        for (uint32_t i = 0; i < ncols; i++)
+        if (auto * nl = dynamic_cast<Nullable *>(tp))
         {
-            TopTypeName * ttn = tp ? twocn->add_values() : nullptr;
-
-            subtypes.emplace_back(this->randomNextType(
-                rg, this->next_type_mask & ~(allow_nullable | allow_nested | allow_variant | allow_dynamic), col_counter, ttn));
+            tp = nl->subtype.get();
+            continue;
         }
-        this->depth--;
-        return new VariantType(subtypes);
-    }
-    else if (
-        nested_type && nopt < (nullable_type + non_nullable_type + array_type + map_type + tuple_type + variant_type + nested_type + 1))
-    {
-        /// Nested
-        std::vector<NestedSubType> subtypes;
-        NestedTypeDef * nt = tp ? tp->mutable_nested() : nullptr;
-        const uint32_t ncols = (rg.nextMediumNumber() % (std::min<uint32_t>(5, this->fc.max_width - this->width))) + UINT32_C(1);
-
-        this->depth++;
-        for (uint32_t i = 0; i < ncols; i++)
+        if (auto * lc = dynamic_cast<LowCardinality *>(tp))
         {
-            const uint32_t cname = col_counter++;
-            TypeColumnDef * tcd = tp ? ((i == 0) ? nt->mutable_type1() : nt->add_others()) : nullptr;
-
-            if (tcd)
-            {
-                tcd->mutable_col()->set_column("c" + std::to_string(cname));
-            }
-            SQLType * k
-                = this->randomNextType(rg, this->next_type_mask & ~(allow_nested), col_counter, tcd ? tcd->mutable_type_name() : nullptr);
-            subtypes.emplace_back(NestedSubType(cname, k));
+            tp = lc->subtype.get();
+            continue;
         }
-        this->depth--;
-        return new NestedType(subtypes);
+        break;
     }
-    else
-    {
-        UNREACHABLE();
-    }
+    return nullptr;
 }
 
 String appendDecimal(RandomGenerator & rg, const bool use_func, const uint32_t left, const uint32_t right)
@@ -2346,43 +2364,90 @@ String appendDecimal(RandomGenerator & rg, const bool use_func, const uint32_t l
         {
             ret += "256";
         }
+        else if (precision <= 153)
+        {
+            ret += "512";
+        }
         else
         {
             UNREACHABLE();
         }
         ret += "('";
     }
-    ret += rg.nextBool() ? "-" : "";
-    if (left > 0)
-    {
-        std::uniform_int_distribution<uint32_t> next_dist(1, left);
-        const uint32_t nlen = next_dist(rg.generator);
 
-        ret += std::max<char>(rg.nextDigit(), '1');
-        for (uint32_t j = 1; j < nlen; j++)
+    /// ~20% chance of a special boundary value
+    if (rg.nextSmallNumber() < 3)
+    {
+        switch (rg.randomInt<uint32_t>(0, 4))
         {
-            ret += rg.nextDigit();
+            case 0:
+                /// Zero
+                ret += "0.0";
+                break;
+            case 1:
+                /// One / negative one
+                ret += rg.nextBool() ? "-1.0" : "1.0";
+                break;
+            case 2:
+                /// Maximum representable value: all nines, `0.99...` when there are no integer digits
+                ret += rg.nextBool() ? "-" : "";
+                ret += left == 0 ? "0" : String(left, '9');
+                ret += '.';
+                ret += right == 0 ? "0" : String(right, '9');
+                break;
+            case 3:
+                /// Smallest non-zero: 0.00...01 (or 1.0 when scale == 0)
+                ret += rg.nextBool() ? "-" : "";
+                ret += right == 0 ? "1.0" : ("0." + String(right - 1, '0') + "1");
+                break;
+            case 4:
+                /// One past the maximum: 10^left, which overflows the precision
+                ret += rg.nextBool() ? "-" : "";
+                ret += "1" + String(left, '0') + ".0";
+                break;
+            default: UNREACHABLE();
         }
     }
     else
     {
-        ret += "0";
-    }
-    ret += ".";
-    if (right > 0)
-    {
-        std::uniform_int_distribution<uint32_t> next_dist(1, right);
-        const uint32_t nlen = next_dist(rg.generator);
-
-        for (uint32_t j = 0; j < nlen; j++)
+        ret += rg.nextBool() ? "-" : "";
+        if (rg.limited_values)
         {
-            ret += rg.nextDigit();
+            /// A small integer, so that equal values repeat
+            ret += std::to_string(rg.randomInt<uint32_t>(0, left == 0 ? 0 : (left == 1 ? 9 : 50)));
+        }
+        else if (left > 0)
+        {
+            std::uniform_int_distribution<uint32_t> next_dist(1, left);
+            const uint32_t nlen = next_dist(rg.generator);
+
+            ret += std::max<char>(rg.nextDigit(), '1');
+            for (uint32_t j = 1; j < nlen; j++)
+            {
+                ret += rg.nextDigit();
+            }
+        }
+        else
+        {
+            ret += "0";
+        }
+        ret += ".";
+        if (right > 0 && !rg.limited_values)
+        {
+            std::uniform_int_distribution<uint32_t> next_dist(1, right);
+            const uint32_t nlen = next_dist(rg.generator);
+
+            for (uint32_t j = 0; j < nlen; j++)
+            {
+                ret += rg.nextDigit();
+            }
+        }
+        else
+        {
+            ret += "0";
         }
     }
-    else
-    {
-        ret += "0";
-    }
+
     if (use_func)
     {
         ret += fmt::format("', {})", right);
@@ -2390,98 +2455,188 @@ String appendDecimal(RandomGenerator & rg, const bool use_func, const uint32_t l
     return ret;
 }
 
+/// Returns a single geo point as (lon, lat).
+/// 80% of the time uses WGS84-bounded coordinates so geo functions see realistic input;
+/// 20% of the time falls back to arbitrary values to probe edge cases.
+static String nextGeoPoint(RandomGenerator & rg)
+{
+    if (rg.nextSmallNumber() < 9)
+    {
+        std::uniform_real_distribution<double> lon(-180.0, 180.0);
+        std::uniform_real_distribution<double> lat(-90.0, 90.0);
+        return fmt::format("({},{})", lon(rg.generator), lat(rg.generator));
+    }
+    return fmt::format("({},{})", nextFloatingPoint(rg, false), nextFloatingPoint(rg, false));
+}
+
+/// Returns a closed Ring: npoints unique points followed by the first point repeated.
+/// An empty ring (npoints == 0) is returned as [] for degenerate-case coverage.
+static String nextGeoRing(RandomGenerator & rg, const uint32_t npoints)
+{
+    String first_point;
+    String ret = "[";
+    for (uint32_t i = 0; i < npoints; i++)
+    {
+        if (i != 0)
+            ret += ", ";
+        const String pt = nextGeoPoint(rg);
+        if (i == 0)
+            first_point = pt;
+        ret += pt;
+    }
+    if (npoints > 0)
+        ret += ", " + first_point; /// Close the ring
+    ret += "]";
+    return ret;
+}
+
 String strAppendGeoValue(RandomGenerator & rg, const GeoTypes & gt)
 {
     String ret;
     const uint32_t limit = rg.randomInt<uint32_t>(0, 10);
-    const GeoTypes & imp
-        = gt == GeoTypes::Geometry ? static_cast<GeoTypes>(rg.randomInt<uint32_t>(1, static_cast<uint32_t>(GeoTypes::MultiPolygon))) : gt;
+    GeoTypes imp = gt;
+
+    if (gt == GeoTypes::Geometry)
+    {
+        /// Pick any concrete geo type. In the enumeration, `Geometry` sits between `MultiPolygon` and `MultiPoint`,
+        /// so remap a draw of `Geometry` to `MultiPoint` to cover all seven concrete alternatives uniformly.
+        const uint32_t choice = rg.randomInt<uint32_t>(1, static_cast<uint32_t>(GeoTypes::Geometry));
+        imp = choice == static_cast<uint32_t>(GeoTypes::Geometry) ? GeoTypes::MultiPoint : static_cast<GeoTypes>(choice);
+    }
 
     switch (imp)
     {
-        case GeoTypes::Point:
-            ret = fmt::format("({},{})", nextFloatingPoint(rg, false), nextFloatingPoint(rg, false));
-            break;
-        case GeoTypes::Ring:
-        case GeoTypes::LineString:
+        case GeoTypes::Point: ret = nextGeoPoint(rg); break;
+        case GeoTypes::MultiPoint:
+            /// Set of points, no closure requirement
             ret += "[";
             for (uint32_t i = 0; i < limit; i++)
             {
                 if (i != 0)
-                {
                     ret += ", ";
-                }
-                ret += fmt::format("({},{})", nextFloatingPoint(rg, false), nextFloatingPoint(rg, false));
+                ret += nextGeoPoint(rg);
+            }
+            ret += "]";
+            break;
+        case GeoTypes::Ring:
+            /// Closed ring: array of points where first == last
+            ret = nextGeoRing(rg, limit);
+            break;
+        case GeoTypes::LineString:
+            /// Open sequence of points, no closure requirement
+            ret += "[";
+            for (uint32_t i = 0; i < limit; i++)
+            {
+                if (i != 0)
+                    ret += ", ";
+                ret += nextGeoPoint(rg);
             }
             ret += "]";
             break;
         case GeoTypes::MultiLineString:
-        case GeoTypes::Polygon:
+            /// Array of LineStrings (open, no closure)
             ret += "[";
             for (uint32_t i = 0; i < limit; i++)
             {
-                const uint32_t nlines = rg.randomInt<uint32_t>(0, 10);
-
+                const uint32_t npoints = rg.randomInt<uint32_t>(0, 10);
                 if (i != 0)
-                {
                     ret += ", ";
-                }
                 ret += "[";
-                for (uint32_t j = 0; j < nlines; j++)
+                for (uint32_t j = 0; j < npoints; j++)
                 {
                     if (j != 0)
-                    {
                         ret += ", ";
-                    }
-                    ret += fmt::format("({},{})", nextFloatingPoint(rg, false), nextFloatingPoint(rg, false));
+                    ret += nextGeoPoint(rg);
                 }
                 ret += "]";
+            }
+            ret += "]";
+            break;
+        case GeoTypes::Polygon:
+            /// Array of closed Rings: first is outer boundary, rest are holes
+            ret += "[";
+            for (uint32_t i = 0; i < limit; i++)
+            {
+                const uint32_t npoints = rg.randomInt<uint32_t>(0, 10);
+                if (i != 0)
+                    ret += ", ";
+                ret += nextGeoRing(rg, npoints);
             }
             ret += "]";
             break;
         case GeoTypes::MultiPolygon:
+            /// Array of Polygons, each an array of closed Rings
             ret += "[";
             for (uint32_t i = 0; i < limit; i++)
             {
-                const uint32_t npoligons = rg.randomInt<uint32_t>(0, 10);
-
+                const uint32_t nrings = rg.randomInt<uint32_t>(0, 10);
                 if (i != 0)
-                {
                     ret += ", ";
-                }
                 ret += "[";
-                for (uint32_t j = 0; j < npoligons; j++)
+                for (uint32_t j = 0; j < nrings; j++)
                 {
-                    const uint32_t nlines = rg.randomInt<uint32_t>(0, 10);
-
+                    const uint32_t npoints = rg.randomInt<uint32_t>(0, 10);
                     if (j != 0)
-                    {
                         ret += ", ";
-                    }
-                    ret += "[";
-                    for (uint32_t k = 0; k < nlines; k++)
-                    {
-                        if (k != 0)
-                        {
-                            ret += ", ";
-                        }
-                        ret += fmt::format("({},{})", nextFloatingPoint(rg, false), nextFloatingPoint(rg, false));
-                    }
-                    ret += "]";
+                    ret += nextGeoRing(rg, npoints);
                 }
                 ret += "]";
             }
             ret += "]";
             break;
-        case GeoTypes::Geometry:
-            chassert(0);
+        case GeoTypes::Geometry: chassert(0);
     }
     return ret;
 }
 
-String strBuildJSONArray(RandomGenerator & rg, const int jdepth, const int jwidth)
+static String homogeneousJSONArray(RandomGenerator & rg, const bool fuzz_floating_points)
 {
-    std::uniform_int_distribution<int> jopt(1, 3);
+    /// Homogeneous typed array: pick element type once, generate 0-5 elements of that type
+    String ret;
+    std::uniform_int_distribution<int> alen(0, 30);
+    std::uniform_int_distribution<int> atype(1, 9);
+    const int nelems = alen(rg.generator);
+    const int elem_type = atype(rg.generator);
+
+    for (int j = 0; j < nelems; j++)
+    {
+        if (j != 0)
+            ret += ",";
+        switch (elem_type)
+        {
+            case 1: {
+                std::uniform_int_distribution<int> numbers(-1000, 1000);
+                ret += std::to_string(numbers(rg.generator));
+                break;
+            }
+            case 2: ret += std::to_string(rg.nextRandomInt64()); break;
+            case 3: ret += std::to_string(rg.nextRandomUInt64()); break;
+            case 4: ret += nextFloatingPoint(rg, fuzz_floating_points); break;
+            case 5: ret += rg.nextString("\"", false, rg.nextStrlen()); break;
+            case 6: ret += rg.nextBool() ? "true" : "false"; break;
+            case 7: ret += "null"; break;
+            case 8:
+                /// Empty string
+                ret += "\"\"";
+                break;
+            case 9: {
+                /// Decimal
+                std::uniform_int_distribution<uint32_t> next_dist(0, 76);
+                const uint32_t left = next_dist(rg.generator);
+                const uint32_t right = next_dist(rg.generator);
+
+                ret += appendDecimal(rg, false, left, right);
+            }
+            break;
+            default: UNREACHABLE();
+        }
+    }
+    return ret;
+}
+
+String strBuildJSONArray(RandomGenerator & rg, const int jdepth, const int jwidth, const bool fuzz_floating_points)
+{
+    std::uniform_int_distribution<int> jopt(1, 4);
     int nelems = 0;
     int next_width = 0;
 
@@ -2504,23 +2659,26 @@ String strBuildJSONArray(RandomGenerator & rg, const int jdepth, const int jwidt
             {
                 case 1:
                     /// Object
-                    ret += strBuildJSON(rg, jdepth - 1, next_width);
+                    ret += strBuildJSON(rg, jdepth - 1, next_width, fuzz_floating_points);
                     break;
                 case 2:
                     /// Array
-                    ret += strBuildJSONArray(rg, jdepth - 1, next_width);
+                    ret += strBuildJSONArray(rg, jdepth - 1, next_width, fuzz_floating_points);
                     break;
                 case 3:
                     /// Others
-                    ret += strBuildJSONElement(rg);
+                    ret += strBuildJSONElement(rg, fuzz_floating_points);
                     break;
-                default:
-                    UNREACHABLE();
+                case 4:
+                    /// Homogeneous array
+                    ret += homogeneousJSONArray(rg, fuzz_floating_points);
+                    break;
+                default: UNREACHABLE();
             }
         }
         else
         {
-            ret += strBuildJSONElement(rg);
+            ret += strBuildJSONElement(rg, fuzz_floating_points);
         }
         next_width--;
     }
@@ -2528,22 +2686,16 @@ String strBuildJSONArray(RandomGenerator & rg, const int jdepth, const int jwidt
     return ret;
 }
 
-String strBuildJSONElement(RandomGenerator & rg)
+String strBuildJSONElement(RandomGenerator & rg, const bool fuzz_floating_points)
 {
     String ret;
-    std::uniform_int_distribution<int> opts(1, 23);
+    std::uniform_int_distribution<int> opts(1, 25);
 
     switch (opts(rg.generator))
     {
-        case 1:
-            ret = "false";
-            break;
-        case 2:
-            ret = "true";
-            break;
-        case 3:
-            ret = "null";
-            break;
+        case 1: ret = "false"; break;
+        case 2: ret = "true"; break;
+        case 3: ret = "null"; break;
         case 4:
             /// Large number
             ret = std::to_string(rg.nextRandomInt64());
@@ -2598,7 +2750,7 @@ String strBuildJSONElement(RandomGenerator & rg)
             break;
         case 19:
             /// Datetime64
-            ret = rg.nextDateTime64("\"", false, rg.nextSmallNumber() < 8);
+            ret = rg.nextDateTime64("\"", false, rg.nextSmallNumber() - 1);
             break;
         case 20:
             /// UUID
@@ -2614,21 +2766,28 @@ String strBuildJSONElement(RandomGenerator & rg)
             break;
         case 23:
             /// Floating-point
-            ret = nextFloatingPoint(rg, true);
+            ret = nextFloatingPoint(rg, fuzz_floating_points);
             break;
-        default:
-            UNREACHABLE();
+        case 24:
+            /// Empty string
+            ret = "\"\"";
+            break;
+        case 25:
+            /// String with escape sequences
+            ret = '[' + homogeneousJSONArray(rg, fuzz_floating_points) + ']';
+            break;
+        default: UNREACHABLE();
     }
     return ret;
 }
 
-String strBuildJSON(RandomGenerator & rg, const int jdepth, const int jwidth)
+String strBuildJSON(RandomGenerator & rg, const int jdepth, const int jwidth, const bool fuzz_floating_points)
 {
     String ret = "{";
 
     if (jdepth && jwidth && rg.nextSmallNumber() < 9)
     {
-        std::uniform_int_distribution<int> childd(1, jwidth);
+        std::uniform_int_distribution<int> childd(0, jwidth);
         const int nchildren = childd(rg.generator);
 
         for (int i = 0; i < nchildren; i++)
@@ -2646,18 +2805,17 @@ String strBuildJSON(RandomGenerator & rg, const int jdepth, const int jwidth)
             {
                 case 1:
                     /// Object
-                    ret += strBuildJSON(rg, jdepth - 1, jwidth);
+                    ret += strBuildJSON(rg, jdepth - 1, jwidth, fuzz_floating_points);
                     break;
                 case 2:
                     /// Array
-                    ret += strBuildJSONArray(rg, jdepth - 1, jwidth);
+                    ret += strBuildJSONArray(rg, jdepth - 1, jwidth, fuzz_floating_points);
                     break;
                 case 3:
                     /// Others
-                    ret += strBuildJSONElement(rg);
+                    ret += strBuildJSONElement(rg, fuzz_floating_points);
                     break;
-                default:
-                    UNREACHABLE();
+                default: UNREACHABLE();
             }
         }
     }

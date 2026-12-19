@@ -9,7 +9,6 @@
 #include <IO/WriteHelpers.h>
 #include <Columns/ColumnString.h>
 #include <Common/PODArray.h>
-#include <IO/ReadBufferFromString.h>
 #include <Common/HashTable/HashMap.h>
 #include <Columns/IColumn.h>
 
@@ -57,7 +56,7 @@ struct AggregateFunctionSparkbarData
             }
             else
             {
-                Y res;
+                Y res{};
                 bool has_overfllow = common::addOverflow(it->getMapped(), y, res);
                 it->getMapped() = has_overfllow ? std::numeric_limits<Y>::max() : res;
             }
@@ -115,11 +114,11 @@ struct AggregateFunctionSparkbarData
         readBinary(max_x, buf);
         readBinary(min_y, buf);
         readBinary(max_y, buf);
-        size_t size;
+        size_t size = 0;
         readVarUInt(size, buf);
 
-        X x;
-        Y y;
+        X x{};
+        Y y{};
         for (size_t i = 0; i < size; ++i)
         {
             readBinary(x, buf);
@@ -191,10 +190,10 @@ private:
                 delta = delta + 1;
 
             X value = point.getKey() - from_x;
-            Float64 w = histogram.size();
-            size_t index = std::min<size_t>(static_cast<size_t>(w / delta * value), histogram.size() - 1);
+            Float64 w = static_cast<Float64>(histogram.size());
+            size_t index = std::min<size_t>(static_cast<size_t>(w / static_cast<Float64>(delta) * static_cast<Float64>(value)), histogram.size() - 1);
 
-            Y res;
+            Y res{};
             bool has_overfllow = false;
             if constexpr (is_floating_point<Y>)
                 res = histogram[index] + point.getMapped();
@@ -217,7 +216,10 @@ private:
         for (size_t i = 0; i < histogram.size(); ++i)
         {
             if (count_histogram[i] > 0)
-                histogram[i] = histogram[i] / count_histogram[i];
+            {
+                using CountHistogramType = std::conditional_t<is_floating_point<Y>, Y, UInt64>;
+                histogram[i] = histogram[i] / static_cast<CountHistogramType>(count_histogram[i]);
+            }
         }
 
         Y y_max{};
@@ -236,6 +238,15 @@ private:
         }
 
         /// Scale the histogram to the range [0, BAR_LEVELS]
+        ///
+        /// Vectorization is disabled because of a bug in the loop vectorizer of clang 23 that shows up in
+        /// baseline x86-64 builds (`-DX86_ARCH_LEVEL=1`): `mulOverflow` is widened to a vector
+        /// `llvm.umul.with.overflow`, but the predicated division below is replicated per lane and takes the
+        /// whole vector struct member as a scalar operand, which produces ill-typed IR and a backend failure
+        /// (`Cannot select: i32 = any_extend`). Fixed on LLVM main by
+        /// https://github.com/llvm/llvm-project/pull/219941, not backported to any 23.1.x release.
+        /// The loop is at most 1024 iterations long, so it does not matter for performance.
+#pragma clang loop vectorize(disable)
         for (auto & y : histogram)
         {
             if (isNaN(y) || y <= 0)
@@ -251,7 +262,7 @@ private:
             }
             else
             {
-                Y scaled;
+                Y scaled{};
                 bool has_overflow = common::mulOverflow<Y>(y, levels_num, scaled);
 
                 if (has_overflow)
@@ -270,7 +281,7 @@ private:
 
 public:
     AggregateFunctionSparkbar(const DataTypes & arguments, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionSparkbarData<X, Y>, AggregateFunctionSparkbar>(arguments, params, std::make_shared<DataTypeString>())
+        : IAggregateFunctionDataHelper<AggregateFunctionSparkbarData<X, Y>, AggregateFunctionSparkbar>(arguments, params, make_intrusive<DataTypeString>())
         , width(params.empty() ? 0 : params.at(0).safeGet<UInt64>())
         , is_specified_range_x(params.size() >= 3)
         , begin_x(is_specified_range_x ? static_cast<X>(params.at(1).safeGet<X>()) : std::numeric_limits<X>::min())
@@ -279,11 +290,14 @@ public:
         if (width < 2 || 1024 < width)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Parameter width must be in range [2, 1024]");
 
+        if (is_specified_range_x && (begin_x != params.at(1).safeGet<X>() || end_x != params.at(2).safeGet<X>()))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Parameters `min_x` and `max_x` must fit in the type of `x`");
+
         if (begin_x >= end_x)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Parameter `min_x` must be less than `max_x`");
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return "sparkbar";
     }
@@ -298,7 +312,7 @@ public:
         }
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr __restrict rhs, Arena * /*arena*/) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr __restrict rhs, Arena * /*arena*/) const override
     {
         this->data(place).merge(this->data(rhs));
     }
@@ -313,7 +327,7 @@ public:
         this->data(place).deserialize(buf);
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena * /*arena*/) const override
     {
@@ -342,8 +356,10 @@ template <typename ... TArgs>
 AggregateFunctionPtr createAggregateFunctionSparkbarImpl(const std::string & name, const IDataType & x_argument_type, const IDataType & y_argument_type, TArgs ... args)
 {
     WhichDataType which(y_argument_type);
+/// The 512-bit integers are not supported: the function has a kernel for every pair of the types of its arguments.
 #define DISPATCH(TYPE) \
-    if (which.idx == TypeIndex::TYPE) return AggregateFunctionPtr(createWithUIntegerOrTimeType<AggregateFunctionSparkbar, TYPE>(name, x_argument_type, std::forward<TArgs>(args)...));
+    if constexpr (sizeof(TYPE) < sizeof(UInt512)) \
+        if (which.idx == TypeIndex::TYPE) return AggregateFunctionPtr(createWithUIntegerOrTimeType<AggregateFunctionSparkbar, TYPE>(name, x_argument_type, std::forward<TArgs>(args)...));
     FOR_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
@@ -373,6 +389,7 @@ AggregateFunctionPtr createAggregateFunctionSparkbar(const std::string & name, c
 
 }
 
+void registerAggregateFunctionSparkbar(AggregateFunctionFactory & factory);
 void registerAggregateFunctionSparkbar(AggregateFunctionFactory & factory)
 {
 
@@ -429,7 +446,7 @@ SELECT sparkbar(9, toDate('2020-01-01'), toDate('2020-01-10'))(event_date, cnt) 
     FunctionDocumentation::Category category_sparkbar = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_sparkbar = {description_sparkbar, syntax_sparkbar, arguments_sparkbar, parameters_sparkbar, returned_value_sparkbar, examples_sparkbar, introduced_in_sparkbar, category_sparkbar};
 
-    factory.registerFunction("sparkbar", {createAggregateFunctionSparkbar, {}, documentation_sparkbar});
+    factory.registerFunction("sparkbar", {createAggregateFunctionSparkbar, documentation_sparkbar, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
     factory.registerAlias("sparkBar", "sparkbar");
 }
 
