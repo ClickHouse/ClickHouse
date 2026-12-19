@@ -430,16 +430,18 @@ void applySampleToViewQuery(
     const std::optional<ASTSampleRatio::Rational> & offset,
     const StorageID & view_id)
 {
-    for (auto & child : query.list_of_selects->children)
+    auto & list_of_selects = query.mutableChild(query.list_of_selects);
+    for (size_t i = 0; i < list_of_selects.children.size(); ++i)
     {
-        if (auto * union_query = child->as<ASTSelectWithUnionQuery>())
+        const auto & child = list_of_selects.children[i];
+        if (child->as<ASTSelectWithUnionQuery>())
         {
-            applySampleToViewQuery(*union_query, size, offset, view_id);
+            applySampleToViewQuery(list_of_selects.mutableChild(i).as<ASTSelectWithUnionQuery &>(), size, offset, view_id);
             continue;
         }
 
-        ASTTableExpression * table_expression = nullptr;
-        if (auto * select = child->as<ASTSelectQuery>(); select && select->tables() && !select->tables()->children.empty())
+        const ASTTableExpression * table_expression = nullptr;
+        if (const auto * select = child->as<ASTSelectQuery>(); select && select->tables() && !select->tables()->children.empty())
         {
             const auto & elements = select->tables()->children;
             const auto * first = elements.front()->as<ASTTablesInSelectQueryElement>();
@@ -460,12 +462,18 @@ void applySampleToViewQuery(
                 "without JOIN and without its own SAMPLE",
                 view_id.getFullNameNotQuoted());
 
-        table_expression->sample_size = make_intrusive<ASTSampleRatio>(size);
-        table_expression->children.push_back(table_expression->sample_size);
+        /// The same table expression, for modification.
+        auto & select = list_of_selects.mutableChild(i).as<ASTSelectQuery &>();
+        auto & tables = select.mutableChild<ASTTablesInSelectQuery>(select.refTables());
+        auto & first_element = tables.mutableChild(0).as<ASTTablesInSelectQueryElement &>();
+        auto & sampled_table_expression = first_element.mutableChild<ASTTableExpression>(first_element.table_expression);
+
+        sampled_table_expression.sample_size = make_intrusive<ASTSampleRatio>(size);
+        sampled_table_expression.children.push_back(sampled_table_expression.sample_size);
         if (offset)
         {
-            table_expression->sample_offset = make_intrusive<ASTSampleRatio>(*offset);
-            table_expression->children.push_back(table_expression->sample_offset);
+            sampled_table_expression.sample_offset = make_intrusive<ASTSampleRatio>(*offset);
+            sampled_table_expression.children.push_back(sampled_table_expression.sample_offset);
         }
     }
 }
@@ -1059,11 +1067,10 @@ void StorageView::readImpl(
                 "Storage {} doesn't support sampling: the query of the view runs with the privileges of another user",
                 getStorageID().getFullNameNotQuoted());
 
-        /// The query of the metadata is shared by all reads of the view.
-        if (!query_info.view_query)
-            current_inner_query = current_inner_query->clone();
+        /// The query of the metadata is shared by all reads of the view: it is copied here.
         applySampleToViewQuery(
-            current_inner_query->as<ASTSelectWithUnionQuery &>(), *sample_size, query_info.getSampleOffsetRatio(), getStorageID());
+            IAST::mutateInPlace(current_inner_query).as<ASTSelectWithUnionQuery &>(),
+            *sample_size, query_info.getSampleOffsetRatio(), getStorageID());
     }
 
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
