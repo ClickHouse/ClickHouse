@@ -43,7 +43,7 @@ public:
     /// does not fit Int64, and `executeImpl` would throw for it
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
-        return !uint64ArgumentMayHoldUnusedValues(arguments);
+        return !integerArgumentMayHoldUnusedValuesOutsideInt64(arguments);
     }
 
     [[nodiscard]] String getSignatureString() const override
