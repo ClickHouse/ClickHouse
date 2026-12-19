@@ -1,0 +1,22 @@
+patch parts merged after a type change
+d	1
+e	1
+p	1
+r	1
+u	1
+v	1
+w	1
+['AES_128_GCM_SIV']
+10000	3334	3333	10050995000	10050995000	10050995000	10050995000	10050995000	10000	3334	10050995000	10050995000
+patch parts merged after a type change, encrypted by the default codec
+d	1
+f	1
+p	1
+q	1
+10000	10050995000	3333	10050995000	10050995000
+patch parts merged after a type change, nested Multiple
+1
+m	0
+n	1
+v	0
+10000	10050995000	10050995000	10050995000

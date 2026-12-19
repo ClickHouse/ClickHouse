@@ -1,13 +1,16 @@
 #include <Storages/SubcolumnCodecs.h>
 
+#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/SerializationMap.h>
+#include <Parsers/ASTFunction.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 
 
@@ -122,6 +125,61 @@ ISerialization::SubstreamPath getSubstreamPathWithoutBuckets(const ISerializatio
     return path_without_buckets;
 }
 
+/// Appends the chain element `element` to `out`, a `Multiple` (possibly nested) as the codecs it consists of.
+void appendWithoutMultiple(const ASTPtr & element, ASTs & out)
+{
+    const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
+    if (!equalsCaseInsensitive(name, "Multiple") || !arguments)
+    {
+        out.push_back(element);
+        return;
+    }
+    for (const auto & codec : arguments->children)
+        appendWithoutMultiple(codec, out);
+}
+
+/// The first codec chain with an encryption codec among `codec`, the alternatives of its `FirstApplicable` and, for `Default`,
+/// `default_codec`; nullptr if there is none. The chain is returned without `FirstApplicable`, which selects for a type.
+ASTPtr findEncryptingCodec(const ASTPtr & codec, const CompressionCodecPtr & default_codec)
+{
+    const auto * function = codec ? codec->as<ASTFunction>() : nullptr;
+    if (!function || !function->arguments)
+        return nullptr;
+
+    ASTs elements;
+    for (const auto & element : function->arguments->children)
+        appendWithoutMultiple(element, elements);
+
+    ASTs codecs;
+    ASTs alternatives;
+    bool encrypts = false;
+    for (const auto & element : elements)
+    {
+        const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
+        if (CompressionCodecFirstApplicable::isFirstApplicable(element))
+        {
+            for (const auto & alternative : arguments->children)
+                alternatives.push_back(makeASTFunction("CODEC", alternative->clone()));
+            continue;
+        }
+
+        codecs.push_back(element->clone());
+        if (!equalsCaseInsensitive(name, DEFAULT_CODEC_NAME))
+            encrypts = encrypts
+                || CompressionCodecFactory::instance().get(makeASTFunction("CODEC", element->clone()), nullptr, nullptr, /*only_generic=*/ true)->isEncryption();
+        else if (default_codec)
+            alternatives.push_back(default_codec->getFullCodecDescription());
+    }
+
+    if (encrypts)
+        return makeASTFunction("CODEC", std::move(codecs));
+
+    for (const auto & alternative : alternatives)
+        if (auto found = findEncryptingCodec(alternative, default_codec))
+            return found;
+    return nullptr;
+}
+
 }
 
 void validateColumnCodecs(ColumnDescription & column, const CodecValidationSettings & validation_settings)
@@ -232,6 +290,41 @@ ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substr
     /// No declared subcolumn covers this stream, and a column with subcolumn codecs has no column codec,
     /// so the stream uses the default codec of the part.
     return nullptr;
+}
+
+void setPartColumnCodecs(ColumnDescription & part_column, const ColumnDescription & table_column, const CompressionCodecPtr & default_codec)
+{
+    if (!part_column.type->equals(*table_column.type))
+    {
+        /// A patch part keeps the values in the type they were updated in, whose streams can differ from the declared ones.
+        /// So the whole column gets the first codec that encrypts among the declarations, their `FirstApplicable` alternatives
+        /// and the default codec of the part, if any does.
+        ASTPtr codec = findEncryptingCodec(table_column.codec, default_codec);
+        for (const auto & [_, subcolumn_codec] : table_column.subcolumn_codecs)
+            if (!codec)
+                codec = findEncryptingCodec(subcolumn_codec, default_codec);
+        if (!codec && default_codec)
+            codec = findEncryptingCodec(default_codec->getFullCodecDescription(), nullptr);
+        part_column.codec = std::move(codec);
+        return;
+    }
+
+    if (table_column.codec)
+        part_column.codec = table_column.codec->clone();
+    for (const auto & [subcolumn_name, subcolumn_codec] : table_column.subcolumn_codecs)
+        part_column.subcolumn_codecs.set(subcolumn_name, subcolumn_codec->clone());
+}
+
+void setPartColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescription & table_columns)
+{
+    /// The names are collected first, because `modify` changes the container.
+    Names names;
+    for (const auto & column : part_columns)
+        names.push_back(column.name);
+
+    for (const auto & name : names)
+        if (const auto * table_column = table_columns.tryGet(name))
+            part_columns.modify(name, [&](ColumnDescription & column) { setPartColumnCodecs(column, *table_column, nullptr); });
 }
 
 }

@@ -229,6 +229,9 @@ struct MergeTreeWriterSettings
     bool compress_per_substream_in_compact_parts{};
     bool apply_adaptive_codec = false;
     UInt64 adaptive_codec_selection_period = 1;
+    /// A patch or a projection part keeps only the generic and encryption codecs declared for the values of a column.
+    bool only_generic_codecs = false;
+    bool is_patch_part = false;
 };
 
 /// Write settings for a part produced by a merge or a mutation.

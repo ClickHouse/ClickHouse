@@ -9,6 +9,8 @@ namespace DB
 struct ColumnDescription;
 class ColumnsDescription;
 struct CodecValidationSettings;
+class ICompressionCodec;
+using CompressionCodecPtr = std::shared_ptr<ICompressionCodec>;
 
 /// Validates the column codec and the subcolumn codecs of one column against its type and stores their
 /// normalized forms. An ALIAS column has no codecs. A column has either a column codec or subcolumn codecs;
@@ -25,5 +27,13 @@ void validateColumnCodecs(ColumnsDescription & columns, const CodecValidationSet
 /// `substream_path` is the path of the stream from the column, as the serializations of the column and of its subcolumns
 /// enumerate it.
 ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substream_path, const ColumnDescription & column);
+
+/// Gives a column of a projection or a patch part (`part_column`) the codecs declared for the table column it stores,
+/// adapted to the type of the part column. The writer of such a part keeps only their generic and encryption codecs.
+/// `default_codec` is the default codec of the part, nullptr if unknown.
+void setPartColumnCodecs(ColumnDescription & part_column, const ColumnDescription & table_column, const CompressionCodecPtr & default_codec);
+
+/// The same for every column of `part_columns` that has a table column of the same name.
+void setPartColumnCodecs(ColumnsDescription & part_columns, const ColumnsDescription & table_columns);
 
 }
