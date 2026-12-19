@@ -2810,9 +2810,11 @@ std::shared_ptr<const ContextAccessWrapper> Context::getAccess() const
         /// a secondary query also forwards the current roles of the initial user (after `SET ROLE`); if the initial user
         /// is the current user, the query still runs with the default roles of the user on a connection without
         /// an interserver secret, so the row policies of the forwarded roles are needed then too.
+        /// In the query of a `SQL SECURITY DEFINER` view only the first condition applies: it runs as its definer, as on the initiator.
         std::optional<UUID> initial_user_id;
         if (client_info.initial_user != client_info.current_user
-            || (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && client_info.current_roles.has_value()))
+            || (client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && client_info.current_roles.has_value()
+                && !is_sql_security_overridden_body))
             initial_user_id = getAccessControl().find<User>(client_info.initial_user);
 
         return ContextAccessParams{
