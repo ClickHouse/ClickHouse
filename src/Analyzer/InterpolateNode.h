@@ -46,11 +46,6 @@ public:
         return children[interpolate_expression_child_index];
     }
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::INTERPOLATE;
-    }
-
     [[nodiscard]] const std::string & getExpressionName() const { return expression_name; }
 
     /// Positions of the projection columns named `expression_name` that are the target, not a source column of that name.

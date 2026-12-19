@@ -141,11 +141,6 @@ public:
         return nulls_sort_direction;
     }
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::SORT;
-    }
-
     [[nodiscard]] const std::string & getColumnName() const { return column_name; }
 
     /// Positions of the projection columns that had this expression (for a `tuple`, each argument)
