@@ -10,6 +10,7 @@
 #include <IO/S3/PocoHTTPClient.h>
 #include <IO/S3/Requests.h>
 #include <IO/S3/tests/TestPocoHTTPServer.h>
+#include <IO/S3Common.h>
 
 #include <Common/ProxyConfiguration.h>
 #include <Common/RemoteHostFilter.h>
@@ -21,6 +22,7 @@
 #include <chrono>
 #include <functional>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 namespace
@@ -361,7 +363,8 @@ std::unique_ptr<DB::S3::Client> makeClientTalkingToMockGCS(
     const std::string & access_key_id = "",
     const std::string & secret_access_key = "",
     unsigned int max_retries = 0,
-    const std::function<void(DB::S3::PocoHTTPClientConfiguration &)> & configure = {})
+    const std::function<void(DB::S3::PocoHTTPClientConfiguration &)> & configure = {},
+    DB::S3::ClientSettings client_settings = {})
 {
     auto client_configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
         "us-east-1",
@@ -387,12 +390,6 @@ std::unique_ptr<DB::S3::Client> makeClientTalkingToMockGCS(
     };
     if (configure)
         configure(client_configuration);
-
-    DB::S3::ClientSettings client_settings{
-        .use_virtual_addressing = false,
-        .gcs_issue_compose_request = false,
-        .is_s3express_bucket = false,
-    };
 
     return DB::S3::ClientFactory::instance().create(
         client_configuration,
@@ -598,6 +595,121 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACReportsALostRace)
     ASSERT_FALSE(outcome.IsSuccess());
     EXPECT_EQ(outcome.GetError().GetExceptionName(), "PreconditionFailed");
     EXPECT_EQ(server.getRequests().size(), 2u);
+}
+
+TEST(VendedBearerToken, RefreshFailureIsSharedOnlyByRequestsUsingTheRejectedVersion)
+{
+    size_t refreshes = 0;
+    DB::S3::VendedBearerToken provider(DB::SecretString("Bearer initial"), [&refreshes]
+    {
+        if (++refreshes == 1)
+            throw std::runtime_error("Catalog refresh failed");
+        return DB::SecretString("Bearer renewed");
+    });
+
+    const auto rejected = provider.get();
+    EXPECT_THROW(provider.refreshIfCurrent(rejected), DB::S3::CredentialRefreshException);
+    EXPECT_THROW(provider.refreshIfCurrent(rejected), DB::S3::CredentialRefreshException);
+    EXPECT_EQ(refreshes, 1u);
+
+    const auto renewed = provider.refreshIfCurrent(provider.get());
+    ASSERT_TRUE(renewed);
+    EXPECT_TRUE(renewed->authorization == std::string_view("Bearer renewed"));
+
+    /// A delayed response still belongs to the first failed refresh.
+    EXPECT_THROW(provider.refreshIfCurrent(rejected), DB::S3::CredentialRefreshException);
+    EXPECT_EQ(provider.get(), renewed);
+    EXPECT_EQ(refreshes, 2u);
+}
+
+TEST(VendedBearerToken, NoReplacementIsSharedOnlyByRequestsUsingTheRejectedVersion)
+{
+    size_t refreshes = 0;
+    DB::S3::VendedBearerToken provider(DB::SecretString("Bearer initial"), [&refreshes]
+    {
+        if (++refreshes == 1)
+            return DB::SecretString{};
+        return DB::SecretString("Bearer renewed");
+    });
+
+    const auto rejected = provider.get();
+    EXPECT_FALSE(provider.refreshIfCurrent(rejected));
+    EXPECT_FALSE(provider.refreshIfCurrent(rejected));
+    EXPECT_EQ(refreshes, 1u);
+
+    const auto renewed = provider.refreshIfCurrent(provider.get());
+    ASSERT_TRUE(renewed);
+    EXPECT_TRUE(renewed->authorization == std::string_view("Bearer renewed"));
+    EXPECT_FALSE(provider.refreshIfCurrent(rejected));
+    EXPECT_EQ(refreshes, 2u);
+}
+
+TEST(GCSHeaderTranslation, ComposeRefreshFailurePreservesCompletedUpload)
+{
+    ScriptedGCSServer server([](size_t number, const Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response)
+    {
+        if (number == 0)
+        {
+            EXPECT_EQ(request.getMethod(), "POST");
+            respond(response, Poco::Net::HTTPResponse::HTTP_OK,
+                R"(<CompleteMultipartUploadResult><ETag>final-etag</ETag></CompleteMultipartUploadResult>)");
+            return;
+        }
+
+        EXPECT_EQ(request.getMethod(), "PUT");
+        EXPECT_NE(request.getURI().find("?compose"), std::string::npos);
+        response.set("WWW-Authenticate", "bEaReR error=invalid_token");
+        respond(response, Poco::Net::HTTPResponse::HTTP_UNAUTHORIZED);
+    });
+
+    size_t refreshes = 0;
+    DB::S3::ClientSettings settings;
+    settings.gcs_issue_compose_request = true;
+    settings.vended_bearer_token = std::make_shared<DB::S3::VendedBearerToken>(
+        DB::SecretString("Bearer initial"), [&refreshes]() -> DB::SecretString
+        {
+            ++refreshes;
+            throw std::runtime_error("Catalog refresh failed");
+        });
+    DB::RemoteHostFilter remote_host_filter;
+    auto client = makeClientTalkingToMockGCS(server.getPort(), remote_host_filter, {}, "", "", 0, {}, settings);
+    ASSERT_TRUE(client);
+
+    DB::S3::CompleteMultipartUploadRequest request;
+    request.SetBucket("test-bucket");
+    request.SetKey("data.csv");
+    request.SetUploadId("upload-id");
+    const auto outcome = client->CompleteMultipartUpload(request);
+    ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
+    EXPECT_EQ(outcome.GetResult().GetETag(), "final-etag");
+    EXPECT_EQ(refreshes, 1u);
+    EXPECT_EQ(server.getRequests().size(), 2u);
+}
+
+TEST(GCSHeaderTranslation, AuthenticationRequiredPreservesOriginalError)
+{
+    ScriptedGCSServer server([](size_t, const Poco::Net::HTTPServerRequest &, Poco::Net::HTTPServerResponse & response)
+    {
+        response.set("WWW-Authenticate", R"(Bearer realm="https://accounts.google.com/", error="invalid_token")");
+        response.setReason("Unauthorized");
+        respond(response, Poco::Net::HTTPResponse::HTTP_UNAUTHORIZED,
+            "<Error><Code>AuthenticationRequired</Code><Message>Authentication required.</Message></Error>");
+    });
+    DB::RemoteHostFilter remote_host_filter;
+    auto client = makeClientTalkingToMockGCS(server.getPort(), remote_host_filter);
+    ASSERT_TRUE(client);
+
+    DB::S3::PutObjectRequest request;
+    request.SetBucket("test-bucket");
+    request.SetKey("data.csv");
+    request.SetBody(std::make_shared<Aws::StringStream>("1\n"));
+    request.SetContentLength(2);
+
+    const auto outcome = client->PutObject(request);
+    ASSERT_FALSE(outcome.IsSuccess());
+    EXPECT_EQ(outcome.GetError().GetResponseCode(), Aws::Http::HttpResponseCode::UNAUTHORIZED);
+    EXPECT_EQ(outcome.GetError().GetExceptionName(), "AuthenticationRequired");
+    EXPECT_EQ(outcome.GetError().GetMessage(), "Authentication required.");
 }
 
 /// GCS gets a server-side copy as `x-goog-copy-source` and answers it only after copying the data.

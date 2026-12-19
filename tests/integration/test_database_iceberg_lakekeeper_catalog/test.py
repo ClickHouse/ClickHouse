@@ -1,22 +1,27 @@
+import json
 import os
 import requests
 import time
 import uuid
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 import pandas as pd
 import pyarrow as pa
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from pyiceberg.catalog.rest import RestCatalog
 from pyiceberg.schema import Schema
 from pyiceberg.types import (
     DoubleType,
+    LongType,
     NestedField,
     StringType,
 )
 
 from helpers.client import QueryRuntimeException
-from helpers.cluster import ClickHouseCluster
+from helpers.cluster import ClickHouseCluster, escape_sql_string
 from helpers.config_cluster import minio_secret_key, minio_access_key
 from helpers.test_tools import TSV, csv_compare, wait_condition
 
@@ -825,6 +830,226 @@ def test_insert_retries_before_commit(started_cluster, commit_response_proxy):
     finally:
         requests.post(f"{control_url}/reset", timeout=5).raise_for_status()
         node.query(f"DROP DATABASE {database}")
+
+
+def biglake_service_account_key(token_uri):
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return json.dumps({
+        "type": "service_account",
+        "project_id": "test-project",
+        "client_email": "catalog@test-project.iam.gserviceaccount.com",
+        "private_key": private_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode(),
+        "token_uri": token_uri,
+    })
+
+
+@contextmanager
+def vended_gcs_table(
+    started_cluster, commit_response_proxy, expire_on, *, refresh_result="accepted", catalog_type="rest"
+):
+    node = started_cluster.instances["node1"]
+    catalog = load_catalog_impl(started_cluster)
+    proxy_url, control_url = commit_response_proxy
+    database = namespace = f"vended_gcs_{uuid.uuid4().hex}"
+    identifier = (namespace, "events")
+    table_name = f"{database}.`{namespace}.events`"
+    catalog.create_namespace((namespace,))
+    table = catalog.create_table(
+        identifier,
+        schema=Schema(
+            NestedField(1, "id", LongType(), required=True),
+            NestedField(2, "data", StringType(), required=True),
+        ),
+    )
+    location = urlsplit(table.metadata.location)
+    requests.post(
+        f"{control_url}/gcs-credentials",
+        json={
+            "table_path": f"/namespaces/{namespace}/tables/events",
+            "storage_prefix": f"/{location.netloc}{location.path.rstrip('/')}/",
+            "expire_on": expire_on,
+            "refresh_result": refresh_result,
+            "catalog_type": catalog_type,
+        },
+        timeout=5,
+    ).raise_for_status()
+
+    proxy_host = proxy_url.removesuffix("/catalog")
+    storage_endpoint = f"{proxy_host}/{location.netloc}"
+    google_settings = ""
+    if catalog_type == "biglake":
+        key = biglake_service_account_key(f"{proxy_host}/token")
+        google_settings = f", google_project_id = 'test-project', google_service_account_key = {escape_sql_string(key)}"
+    node.query(
+        f"CREATE DATABASE {database} ENGINE = DataLakeCatalog('{proxy_url}') "
+        f"SETTINGS catalog_type = '{catalog_type}', warehouse = 'demo', vended_credentials = 1, "
+        f"storage_endpoint = '{storage_endpoint}'{google_settings}",
+        settings={"allow_database_iceberg": 1},
+    )
+    try:
+        yield node, table_name, table, control_url
+    finally:
+        node.query(f"DROP DATABASE {database}")
+
+
+@pytest.mark.parametrize(
+    "refresh_result,catalog_type,expire_on",
+    [
+        pytest.param("accepted", "rest", "read_realm", id="accepted"),
+        pytest.param("accepted", "rest", "read_expired", id="expired_token"),
+        pytest.param("rejected", "rest", "read", id="rejected"),
+        pytest.param("rejected", "rest", "read_expired", id="expired_token_rejected"),
+        pytest.param("catalog_error", "rest", "read", id="catalog_error"),
+        pytest.param("empty_token", "rest", "read", id="empty_token"),
+        pytest.param("accepted", "biglake", "read", id="biglake"),
+    ],
+)
+def test_read_refreshes_vended_gcs_token(started_cluster, commit_response_proxy, refresh_result, catalog_type, expire_on):
+    with vended_gcs_table(
+        started_cluster, commit_response_proxy, expire_on, refresh_result=refresh_result, catalog_type=catalog_type
+    ) as (
+        node, table_name, table, control_url
+    ):
+        table.append(pa.table({"id": [42], "data": ["example"]}, schema=table.schema().as_arrow()))
+        # Allow buffer retries on failure so a restarted read would produce extra requests.
+        answer, error = node.query_and_get_answer_with_error(
+            f"SELECT data FROM {table_name}",
+            settings={"s3_max_single_read_retries": 1 if refresh_result == "accepted" else 3},
+        )
+        response = requests.get(f"{control_url}/gcs-credentials", timeout=5)
+        response.raise_for_status()
+        state = response.json()
+        assert state["service_account_storage_requests"] == 0, (error, state)
+        if refresh_result == "empty_token":
+            assert "BAD_ARGUMENTS" in error, (answer, error, state)
+            assert "Expected a non-empty GCS bearer token from the catalog" in error, (error, state)
+            assert state["catalog_tokens"][-1:] == [""], state
+        elif refresh_result == "catalog_error":
+            assert "RECEIVED_ERROR_FROM_REMOTE_IO_SERVER" in error, (answer, error, state)
+            assert "Injected catalog refresh failure" in error, (error, state)
+        elif refresh_result == "rejected":
+            assert "TOO_MANY_REDIRECTS" not in error, (error, state)
+            assert "S3_ERROR" in error and "Refreshed token rejected" in error, (answer, error, state)
+        else:
+            assert error == "", (error, state)
+            assert answer == "example\n"
+
+        assert state["refresh_requests"] == 1, state
+        reads = [
+            request for request in state["storage_after_expiry"]
+            if request["method"] == "GET" and urlsplit(request["path"]).path.endswith(".parquet")
+        ]
+        assert reads and reads[0]["token"] == "catalog-token-a", state
+        if refresh_result in ("catalog_error", "empty_token"):
+            assert len(reads) == 1, state
+            assert "catalog-token-b" not in state["catalog_tokens"], state
+            return
+
+        retry = {**reads[0], "token": "catalog-token-b"}
+        if refresh_result == "rejected":
+            assert reads == [reads[0], retry], state
+        else:
+            assert retry in reads[1:], state
+
+
+@pytest.mark.parametrize(
+    "expire_on,refresh_result",
+    [
+        pytest.param("multipart", "accepted", id="multipart"),
+        pytest.param("multipart", "catalog_error", id="multipart_catalog_error"),
+        pytest.param("verification", "accepted", id="verification"),
+    ],
+)
+def test_insert_refreshes_vended_gcs_token_during_upload(
+    started_cluster, commit_response_proxy, expire_on, refresh_result
+):
+    with vended_gcs_table(
+        started_cluster, commit_response_proxy, expire_on, refresh_result=refresh_result
+    ) as (
+        node, table_name, table, control_url
+    ):
+        # Generate one 6 MiB file for multipart, since MinIO requires at least 5 MiB for non-final parts.
+        rows = 6 * 1024 if expire_on == "multipart" else 1
+        part_size = 5 * 1024 * 1024
+        _, error = node.query_and_get_answer_with_error(
+            f"INSERT INTO {table_name} "
+            f"SELECT toInt64(number), repeat(hex(SHA256(toString(number))), 16) FROM numbers({rows})",
+            settings={
+                "allow_insert_into_iceberg": 1,
+                "async_insert": 0,
+                "max_insert_threads": 1,
+                "output_format_parquet_compression_method": "none",
+                "output_format_parquet_max_dictionary_size": 0,
+                "s3_allow_parallel_part_upload": 1,
+                "s3_check_objects_after_upload": 1,
+                "s3_max_inflight_parts_for_one_file": 2,
+                "s3_max_single_part_upload_size": part_size,
+                "s3_strict_upload_part_size": part_size,
+                "write_full_path_in_iceberg_metadata": 1,
+            },
+            timeout=120,
+        )
+        response = requests.get(f"{control_url}/gcs-credentials", timeout=5)
+        response.raise_for_status()
+        state = response.json()
+        if refresh_result == "catalog_error":
+            assert "RECEIVED_ERROR_FROM_REMOTE_IO_SERVER" in error, (error, state)
+            assert "Injected catalog refresh failure" in error, (error, state)
+        else:
+            assert error == "", (error, state)
+        token_a, token_b = "catalog-token-a", "catalog-token-b"
+        assert state["catalog_tokens"][:1] == [token_a], state
+        assert state["refresh_requests"] == 1, state
+        later_requests = state["storage_after_expiry"]
+        stale_requests = [request for request in later_requests if request["token"] == token_a]
+        if expire_on == "multipart":
+            rejected = {
+                part["part_number"]: part for part in state["parts"] if part["token"] == token_a
+            }
+            retried = [part for part in state["parts"] if part["token"] == token_b]
+            assert rejected.keys() == {"1", "2"}, state
+            assert len({part["upload_id"] for part in rejected.values()}) == 1, state
+            if refresh_result == "catalog_error":
+                assert len(state["parts"]) == 2, state
+                assert token_b not in state["catalog_tokens"], state
+                return
+            assert len(retried) == 2, state
+            assert {part["part_number"] for part in retried} == rejected.keys(), state
+            for part in retried:
+                assert part == {**rejected[part["part_number"]], "token": token_b}, state
+            data_path = rejected["1"]["key"]
+            assert not stale_requests, state
+            assert any(
+                request["method"] == "POST" and "uploadId=" in request["path"]
+                for request in later_requests
+            ), state
+        else:
+            assert len(state["data_uploads"]) == 1, state
+            upload = state["data_uploads"][0]
+            assert upload["token"] == token_a, state
+            data_path = upload["path"]
+            data_requests = [request for request in later_requests if request["path"] == data_path]
+            assert data_requests == [
+                {"method": "HEAD", "path": data_path, "token": token_a},
+                {"method": "HEAD", "path": data_path, "token": token_b},
+                {"method": "HEAD", "path": data_path, "token": token_b},
+            ], state
+            assert stale_requests == data_requests[:1], state
+
+        assert later_requests.count({"method": "HEAD", "path": data_path, "token": token_b}) == 2, state
+        metadata_writes = {
+            request["path"]
+            for request in later_requests
+            if request["method"] == "PUT" and request["path"].endswith(".avro")
+        }
+        assert len(metadata_writes) >= 2, state
+        table.refresh()
+        committed = table.scan(selected_fields=("id",)).to_arrow()
+        assert sorted(committed.column("id").to_pylist()) == list(range(rows))
 
 
 def test_insert_cleans_files_after_rejected_commit(started_cluster, commit_response_proxy):
