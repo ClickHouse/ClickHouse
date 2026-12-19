@@ -484,7 +484,11 @@ any other table in mydb would have only `b=1` policy applied for the user.
 
 A row policy filters rows where the data is actually read. An `Alias` table returns the rows of its target table as its own, so the row policies of the target apply to reads through the alias as well, combined with the policies of the alias itself using a logical `AND`. A `Merge` table applies the policies of the tables it reads from. A matched table that reads remotely, such as a `Distributed` table, processes the query before the `Merge` table sees its rows, so the `Merge` table cannot apply that table's policy: queries to the `Merge` table by users the policy applies to are rejected with an `ILLEGAL_PREWHERE` error, as queries to that table itself are. Define the policy on the underlying local tables of each remote server instead.
 
-This does not extend to every table that reads from another table. A `Buffer` table and a materialized view read through their destination or target table do **not** inherit that table's row policies: the policy is written against the target's schema and, for a view with `SQL SECURITY DEFINER`, is evaluated for a different user than the one running the read. Define the policy on the table users actually query in those cases.
+Since version 26.12, a materialized view applies the row policies of its target table to the rows it reads from it. They are combined with the policies of the view itself using a logical `AND`. Earlier versions do not apply the target table's policies to reads through the view.
+
+The policies are evaluated for the user that reads the target table: the definer for a view with `SQL SECURITY DEFINER`, as for an ordinary view. A view with `SQL SECURITY NONE` reads it with no user, so no policy of the target table applies. If the target table processes the query remotely, such as a `Distributed` table, queries to the view by users its policy applies to are rejected with an `ILLEGAL_PREWHERE` error. A policy that reads a virtual column of the target table, such as `_partition_id`, directly or through an `ALIAS` column, cannot be applied: queries to the view by users it applies to are rejected with an `ACCESS_DENIED` error.
+
+A `Buffer` table does **not** inherit the row policies of its destination table: the policy is written against the destination's schema. Define the policy on the `Buffer` table instead.
 
 ## Distributed and remote-backed tables {#distributed-and-remote-backed-tables}
 

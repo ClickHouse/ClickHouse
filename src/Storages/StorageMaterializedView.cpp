@@ -18,6 +18,8 @@
 #include <Access/Common/AccessFlags.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -28,6 +30,7 @@
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/QueryMetadataCache.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TemporaryReplaceTableName.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/getTableExpressions.h>
@@ -38,11 +41,13 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMemory.h>
+#include <Storages/StorageMerge.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageSet.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/SelectQueryDescription.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
@@ -100,6 +105,8 @@ namespace ErrorCodes
     extern const int TOO_MANY_MATERIALIZED_VIEWS;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int HAVE_DEPENDENT_OBJECTS;
+    extern const int ILLEGAL_PREWHERE;
+    extern const int ACCESS_DENIED;
 }
 
 namespace ActionLocks
@@ -637,6 +644,71 @@ void StorageMaterializedView::readImpl(
     auto src_table_query_info = query_info;
     src_table_query_info.initial_storage_snapshot = storage_snapshot;
 
+    /// The target's row policies, for the user that reads it and against its own schema.
+    Names target_column_names = column_names;
+    std::optional<ReadFromMerge::RowPolicyData> target_row_policy;
+    bool target_row_policy_pushed = false;
+    if (auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, context))
+    {
+        if (processed_stage > QueryProcessingStage::FetchColumns)
+            throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+                "Row policy filter for {} cannot be applied by the materialized view {}, because the table processes the query "
+                "remotely. Define the policy on the underlying tables instead",
+                storage_id.getNameForLogs(), getStorageID().getNameForLogs());
+
+        auto unproducible_policy_column = [&]
+        {
+            return Exception(ErrorCodes::ACCESS_DENIED,
+                "Cannot apply the row policy of {} to a read through the materialized view {}: the policy uses a virtual column "
+                "of the table, directly or through an ALIAS column",
+                storage_id.getNameForLogs(), getStorageID().getNameForLogs());
+        };
+
+        /// `RowPolicyData` expands SQL UDFs and analyzes the policy against the target's columns, which do not
+        /// include its virtual columns.
+        const auto & target_columns = target_metadata_snapshot->getColumns();
+        ASTPtr policy_expression = row_policy_filter->expression->clone();
+        if (!UserDefinedSQLFunctionFactory::instance().empty())
+            UserDefinedSQLFunctionVisitor::visit(policy_expression, context);
+        RequiredSourceColumnsVisitor::Data policy_columns;
+        RequiredSourceColumnsVisitor(policy_columns).visit(policy_expression);
+        for (const auto & name : policy_columns.requiredColumns())
+        {
+            if (target_metadata_snapshot->virtuals.has(name) && !target_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, name))
+                throw unproducible_policy_column();
+        }
+
+        if (context->hasQueryContext())
+        {
+            for (const auto & row_policy : row_policy_filter->policies)
+                context->getQueryContext()->addUsedRowPolicy(row_policy->getFullName().toString());
+        }
+
+        target_row_policy.emplace(row_policy_filter, target_metadata_snapshot, context);
+        target_row_policy->extendNames(target_column_names);
+
+        /// `RowPolicyData` keeps an `ALIAS` column that reads a virtual column (e.g. `concat(_table, ':', tenant)`):
+        /// the target read cannot produce it, and above the read `_table` would name the view.
+        for (size_t i = column_names.size(); i < target_column_names.size(); ++i)
+        {
+            if (!target_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, target_column_names[i]))
+                throw unproducible_policy_column();
+        }
+
+        src_table_query_info.optimize_trivial_count = false;
+        src_table_query_info.trivial_limit = 0;
+
+        if (auto row_level_filter = target_row_policy->makeRowLevelFilter(*storage, src_table_query_info.row_level_filter, context))
+        {
+            src_table_query_info.row_level_filter = std::move(row_level_filter);
+            target_row_policy_pushed = true;
+        }
+        else if (src_table_query_info.prewhere_info)
+            throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+                "PREWHERE is not supported for the materialized view {}, because the row policy of its target table {} "
+                "is applied above the read", getStorageID().getNameForLogs(), storage_id.getNameForLogs());
+    }
+
     /// `context` has a query context of its own only for a `DEFINER` / `NONE` view.
     if (local_context->hasQueryContext() && context->hasQueryContext()
         && context->getQueryContext() != local_context->getQueryContext())
@@ -652,10 +724,32 @@ void StorageMaterializedView::readImpl(
         context->getQueryContext()->addQueryAccessInfo(storage_id, column_names);
     }
 
-    storage->read(query_plan, column_names, target_storage_snapshot, src_table_query_info, context, processed_stage, max_block_size, num_streams);
+    storage->read(query_plan, target_column_names, target_storage_snapshot, src_table_query_info, context, processed_stage, max_block_size, num_streams);
 
     if (query_plan.isInitialized())
     {
+        if (target_row_policy)
+        {
+            if (target_row_policy_pushed)
+                target_row_policy->addCreatingSetsStep(query_plan, context);
+            else
+                target_row_policy->addFilterTransform(query_plan, context);
+
+            if (target_column_names.size() != column_names.size())
+            {
+                NameSet requested(column_names.begin(), column_names.end());
+                ActionsDAG project(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
+                ActionsDAG::NodeRawConstPtrs outputs;
+                for (const auto * output : project.getOutputs())
+                    if (requested.contains(output->result_name))
+                        outputs.push_back(output);
+                project.getOutputs() = std::move(outputs);
+                auto project_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(project));
+                project_step->setStepDescription("Remove columns read only for the row policy of the target table");
+                query_plan.addStep(std::move(project_step));
+            }
+        }
+
         auto mv_header = *getHeaderForProcessingStage(column_names, storage_snapshot, query_info, context, processed_stage);
         auto target_header = *query_plan.getCurrentHeader();
 
