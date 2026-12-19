@@ -34,6 +34,7 @@ namespace DB::Vortex
 {
 struct VortexReadContext;
 class VortexFile;
+class VortexMetadataCache;
 }
 
 namespace DB::ArrowIPC
@@ -102,6 +103,9 @@ public:
     std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const override;
     VectorWithMemoryTracking<std::pair<size_t, Field>> getTopKBestValuesOfBuckets() const override;
     bool isTopKFilterApplied() const override;
+
+    /// Takes the footer of the file from `cache` under `key`, or puts it there once it is read. Until the buffer is reset.
+    void setMetadataCache(std::shared_ptr<Vortex::VortexMetadataCache> cache, String key);
 
     void resetParser() override;
 
@@ -287,6 +291,10 @@ private:
     FormatFilterInfoPtr format_filter_info;
     const bool is_remote_fs;
     const LoggerPtr log = getLogger("VortexBlockInputFormat");
+
+    /// See `setMetadataCache`.
+    std::shared_ptr<Vortex::VortexMetadataCache> metadata_cache;
+    String metadata_cache_key;
 
     std::atomic<int> is_stopped{0};
     bool preserve_order = false;

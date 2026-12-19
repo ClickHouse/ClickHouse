@@ -267,6 +267,18 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     });
 #endif
 
+#if USE_VORTEX
+    factory.registerSimpleCommand(Type::CLEAR_VORTEX_METADATA_CACHE, AccessType::SYSTEM_DROP_VORTEX_METADATA_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    {
+        context.system_context->clearVortexMetadataCache();
+    });
+#else
+    factory.registerCommand(Type::CLEAR_VORTEX_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_VORTEX_METADATA_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    {
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for Vortex");
+    });
+#endif
+
     factory.registerSimpleCommand(Type::CLEAR_POINT_IN_POLYGON_CACHE, AccessType::SYSTEM_DROP_POINT_IN_POLYGON_CACHE, [](ASTSystemQuery &, SystemCommandContext &)
     {
         clearPointInPolygonCache();

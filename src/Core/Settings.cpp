@@ -7769,6 +7769,15 @@ Possible values:
 - 1 - Enabled
 )", 0, \
         {"26.3", false, true, "Enables cache of parquet file metadata."}) \
+    DECLARE(Bool, use_vortex_metadata_cache, true, R"(
+If turned on, a read of a `Vortex` file by the `file` table function, the `File` table engine or an object storage takes the parsed footer of the file (its schema, statistics and layout) from a cache of the server, and puts it there after it reads the footer. The key is the path of the file and a version token, the ETag of an object or the modification time, inode and size of a local file not modified in the last seconds. For an object, the key also has the identity of the credentials of the read, because a hit sends no request with them, and the object is cached only if each request of the read checks its ETag (`s3_validate_etag_on_read`, `azure_validate_etag_on_read`). Credentials without a known identity, such as those of Azure, use the cache only after a request with them has authorized the read. Files in archives, files read through decompression and files smaller than 64 KiB are not cached. See the server settings `vortex_metadata_cache_size` and `vortex_metadata_cache_max_entries`.
+
+Possible values:
+
+- 0 - Disabled
+- 1 - Enabled
+)", 0, \
+        {"27.1", false, true, "New setting to cache the footers of Vortex files."}) \
     DECLARE(Seconds, iceberg_compaction_delay_bias, 60 * 60 * 3, R"(
 Minimum time of delay between 2 background compaction operations.
 )", 0, \

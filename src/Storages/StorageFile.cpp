@@ -34,6 +34,7 @@
 #include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
+#include <IO/ReadBufferWrapperBase.h>
 #include <IO/EmptyReadBuffer.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
@@ -1277,6 +1278,29 @@ bool fileCacheVersionTokenStillHolds(const String & path, const String & expecte
 {
     PlatformFileVersion version;
     return 0 == platformFileVersion(path, version) && computeFileCacheVersionToken(version) == expected_token;
+}
+
+/// Whether `buf`, opened by `path`, reads the version `expected_token` of the file. The descriptor is checked, because
+/// the path can name another file than the one opened, after a `RENAME_EXCHANGE` or with a cache of opened files.
+bool fileCacheVersionTokenHoldsForReadBuffer(const ReadBuffer & buf, const String & path, const String & expected_token)
+{
+    const ReadBuffer * current = &buf;
+    while (const auto * wrapper = dynamic_cast<const ReadBufferWrapperBase *>(current))
+        current = &wrapper->getWrappedReadBuffer();
+
+    int fd = -1;
+    if (const auto * descriptor_buf = dynamic_cast<const ReadBufferFromFileDescriptor *>(current))
+        fd = descriptor_buf->getFD();
+    else if (const auto * mmap_buf = dynamic_cast<const MMapReadBufferFromFileDescriptor *>(current))
+        fd = mmap_buf->getFD();
+    else if (const auto * async_buf = dynamic_cast<const AsynchronousReadBufferFromFileDescriptor *>(current))
+        fd = async_buf->getFD();
+    /// Every buffer of `selectReadBuffer` has a descriptor.
+    if (fd < 0)
+        return fileCacheVersionTokenStillHolds(path, expected_token);
+
+    PlatformFileVersion version;
+    return 0 == platformFileVersionOfDescriptor(fd, version) && computeFileCacheVersionToken(version) == expected_token;
 }
 
 /// Records in the query condition cache that the row groups of a file other than `matched_row_groups`
@@ -2856,12 +2880,12 @@ Chunk StorageFileSource::generate()
                     /// `createReadBuffer` opens the file by path, strictly after the `stat` above computed
                     /// `current_file_cache_version`. Another writer - e.g. a second `File` table pointing at
                     /// the same path, which is guarded by its own independent `rwlock` and so isn't excluded
-                    /// by ours - could truncate and rewrite the file in that window. Re-stat right after
-                    /// opening: if the token no longer matches what we just opened, it cannot be trusted to
+                    /// by ours - could truncate and rewrite the file in that window. Check the opened file
+                    /// right after opening: if the token no longer matches what we just opened, it cannot be trusted to
                     /// pin this read's generation, so fail close (the gates below skip both the Query
                     /// Condition Cache lookup and, per the bracketing check further down, its population).
                     if (!storage->use_table_fd && (current_file_version_settled || split_file)
-                        && !fileCacheVersionTokenStillHolds(current_path, *current_file_cache_version))
+                        && !fileCacheVersionTokenHoldsForReadBuffer(*read_buf, current_path, *current_file_cache_version))
                     {
                         if (split_file)
                             throw Exception(ErrorCodes::FILE_CHANGED_DURING_READ,
@@ -2903,10 +2927,13 @@ Chunk StorageFileSource::generate()
                 /// cache, check `isEtagUsableAsCacheKey`.
                 md.etag_is_strong = current_file_version_settled;
                 object_with_metadata.emplace(current_path, std::move(md));
-                /// The path of a local file is absolute, so it identifies the file on the server.
+                /// The path of a local file is absolute, so it identifies the file on the server, which reads it with its
+                /// own permissions. A settled version is checked on the opened file above.
+                object_with_metadata->path_for_content_cache = current_path;
+                object_with_metadata->credentials_identity_for_content_cache = String{};
+                object_with_metadata->read_pinned_to_etag = true;
                 if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage->getStorageID()))
                 {
-                    object_with_metadata->path_for_content_cache = current_path;
                     object_with_metadata->storage_type_for_content_cache = ObjectStorageType::Local;
                     object_with_metadata->table_uuid_for_content_cache = *table_uuid;
                 }
@@ -4121,8 +4148,8 @@ public:
                 read_buf = createReadBuffer(path, file_stat, /*use_table_fd=*/ false, -1, storage->compression_method, getContext());
 
                 /// `createReadBuffer` opens the file by path, strictly after the `stat` above;
-                /// re-stat to close that window the same way the main pass does.
-                if (!fileCacheVersionTokenStillHolds(path, file.file.version_token))
+                /// check the opened file to close that window the same way the main pass does.
+                if (!fileCacheVersionTokenHoldsForReadBuffer(*read_buf, path, file.file.version_token))
                     throwFileChanged(path);
 
                 /// Exactly the synthetic metadata the main pass builds - unconditionally, under the
@@ -4141,9 +4168,11 @@ public:
                     md.etag = file.file.version_token;
                     md.etag_is_strong = isFileCacheVersionTokenSettled(static_cast<Int64>(file_stat.st_mtime));
                     object_with_metadata.emplace(path, std::move(md));
+                    object_with_metadata->path_for_content_cache = path;
+                    object_with_metadata->credentials_identity_for_content_cache = String{};
+                    object_with_metadata->read_pinned_to_etag = true;
                     if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage->getStorageID()))
                     {
-                        object_with_metadata->path_for_content_cache = path;
                         object_with_metadata->storage_type_for_content_cache = ObjectStorageType::Local;
                         object_with_metadata->table_uuid_for_content_cache = *table_uuid;
                     }

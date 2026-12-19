@@ -306,11 +306,11 @@ namespace
         return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
     }
 
-    /// The identity of the credentials with which `object_storage` reads, for the key of the page cache: it serves bytes
-    /// without a request, so a reader must not get the bytes read with other credentials (e.g. a reader allowed to list
-    /// the objects but not to read them). `std::nullopt` if it is not known, then each read is authorized by a `HEAD`
-    /// request with its own credentials instead. Not used for `Web`, whose key includes the URLs and the headers.
-    std::optional<String> getCredentialsIdentityForPageCache(IObjectStorage & object_storage)
+    /// The identity of the credentials with which `object_storage` reads, for the keys of the caches that answer without a
+    /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
+    /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
+    /// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
+    std::optional<String> getCredentialsIdentity(IObjectStorage & object_storage)
     {
         switch (object_storage.getType())
         {
@@ -370,7 +370,8 @@ namespace
     /// Whether a read of a `Web` object can be served by any of several URLs (failover options of its URL shard, or all
     /// the URLs if the shard is not known). The metadata (`HEAD`) and the data (`GET`) are each taken from the first
     /// reachable URL, which is not recorded, and a strong ETag identifies the content only within one resource: two
-    /// hosts can serve different bytes under the same ETag. So such a read has no identity for the page cache.
+    /// hosts can serve different bytes under the same ETag. So such a read has no identity for the page cache and for
+    /// the caches of what is decoded from the object.
     bool webObjectHasSeveralURLs(const RelativePathWithMetadata & object_info, const WebObjectStorage & web_object_storage)
     {
         const auto & url_shards = web_object_storage.getURLShards();
@@ -423,16 +424,11 @@ namespace
     }
 #endif
 
-    String getPageCachePathForObjectStorage(
-        const RelativePathWithMetadata & object_info, const ObjectStoragePtr & object_storage, const String & credentials_identity)
+    /// The identity of a `Web` object for the caches. Its path is relative to the base URLs, and the response can depend on
+    /// the headers (e.g. credentials), so both are part of it: the same path with the same `ETag` from another origin or
+    /// for another user can have different contents.
+    String getWebObjectIdentity(const RelativePathWithMetadata & object_info, const WebObjectStorage & web_object_storage)
     {
-        if (object_storage->getType() != ObjectStorageType::Web)
-            return fmt::format("s3:{}:{}:{}", getObjectStorageHash(*object_storage), credentials_identity, object_info.getPath());
-
-        /// The path of a `Web` object is relative to the base URLs, and the response can depend on the headers
-        /// (e.g. credentials), so both are part of the key: the same path with the same `ETag` from another origin
-        /// or for another user can have different contents.
-        const auto & web_object_storage = assert_cast<const WebObjectStorage &>(*object_storage);
         const auto & url_shards = web_object_storage.getURLShards();
 
         SipHash hash;
@@ -477,6 +473,14 @@ namespace
 
         return fmt::format("web:{}:{}", toString(hash.get128()), object_info.getPath());
     }
+
+    String getPageCachePathForObjectStorage(
+        const RelativePathWithMetadata & object_info, const ObjectStoragePtr & object_storage, const String & credentials_identity)
+    {
+        if (object_storage->getType() != ObjectStorageType::Web)
+            return fmt::format("s3:{}:{}:{}", getObjectStorageHash(*object_storage), credentials_identity, object_info.getPath());
+        return getWebObjectIdentity(object_info, assert_cast<const WebObjectStorage &>(*object_storage));
+    }
 }
 
 namespace Setting
@@ -492,6 +496,7 @@ namespace Setting
     extern const SettingsBoolAuto table_engine_read_through_distributed_cache;
     extern const SettingsUInt64 s3_path_filter_limit;
     extern const SettingsBool use_parquet_metadata_cache;
+    extern const SettingsBool use_vortex_metadata_cache;
     extern const SettingsBool use_columns_cache;
     extern const SettingsBool enable_reads_from_columns_cache;
     extern const SettingsBool log_queries;
@@ -2427,6 +2432,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         row_lineage_columns = getMaterializedRowLineageColumns(*object_info, read_from_format_info, format_name);
 
         CompressionMethod compression_method = {};
+        /// Set by `createReadBuffer`, which does not read a file in an archive.
+        object_info->relative_path_with_metadata.read_pinned_to_etag = false;
         auto open_object = [&]
         {
             if (input_format_does_not_read_file)
@@ -2469,7 +2476,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                  && (format_filter_info->prewhere_info || format_filter_info->row_level_filter || format_filter_info->top_k_filter
                      || format_filter_info->need_row_numbers))
             /// The caches do not know the credentials, so a read that `createReadBuffer` may authorize by a `HEAD` opens the object.
-            && getCredentialsIdentityForPageCache(*object_storage).has_value();
+            && getCredentialsIdentity(*object_storage).has_value();
         if (!may_read_from_caches_only)
             open_object();
 
@@ -2853,22 +2860,37 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 #endif
         const auto & object_format_settings = ordered_format_settings ? ordered_format_settings : format_settings;
 
-        /// The metadata of the object identifies its version for the Parquet metadata cache and
-        /// for the columns cache.
+        /// The metadata of the object identifies its version for the metadata caches of Parquet
+        /// and Vortex files and for the columns cache.
         auto make_object_with_metadata = [&]() -> std::optional<RelativePathWithMetadata>
         {
-            if (!((context_->getSettingsRef()[Setting::use_parquet_metadata_cache] || context_->getSettingsRef()[Setting::use_columns_cache])
-                && (Poco::toLower(format_name) == "parquet")
-                && object_info->getObjectMetadata()->getContentCacheToken().has_value()))
+            const String format_name_lower = Poco::toLower(format_name);
+            const bool format_caches_by_version
+                = (format_name_lower == "parquet" && (settings[Setting::use_parquet_metadata_cache] || settings[Setting::use_columns_cache]))
+                || (format_name_lower == "vortex" && settings[Setting::use_vortex_metadata_cache]);
+            if (!format_caches_by_version || !object_info->getObjectMetadata()->getContentCacheToken().has_value())
                 return std::nullopt;
             std::optional<RelativePathWithMetadata> object_with_metadata = object_info->relative_path_with_metadata;
             if (object_info->isArchive())
                 object_with_metadata->relative_path = getArchiveEntryKey(object_info->getPath(), object_info->archive_entry_index);
             /// The relative path alone does not identify the object: another bucket, container or
-            /// endpoint can have an object with the same key and version token.
+            /// endpoint can have an object with the same key and version token. The path qualified by
+            /// the storage has only the host of the URL, so the description of the object storage
+            /// adds the scheme and the endpoint after the addressing style is resolved. An object that
+            /// any of several URLs can serve has no identity, see `webObjectHasSeveralURLs`.
+            if (object_storage->getType() != ObjectStorageType::Web)
+                object_with_metadata->path_for_content_cache
+                    = getObjectStorageHash(*object_storage) + ":" + getUniqueStoragePathIdentifier(*configuration, *object_info);
+            else if (const auto & web_object_storage = assert_cast<const WebObjectStorage &>(*object_storage);
+                     !webObjectHasSeveralURLs(*object_with_metadata, web_object_storage))
+                object_with_metadata->path_for_content_cache = getWebObjectIdentity(*object_with_metadata, web_object_storage);
+            /// The metadata from a listing proves only the permission to list the objects, not to read them.
+            auto credentials_identity = getCredentialsIdentity(*object_storage);
+            if (!credentials_identity && object_read_authorized)
+                credentials_identity = String{};
+            object_with_metadata->credentials_identity_for_content_cache = std::move(credentials_identity);
             if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage_id))
             {
-                object_with_metadata->path_for_content_cache = getUniqueStoragePathIdentifier(*configuration, *object_info);
                 object_with_metadata->storage_type_for_content_cache = configuration->getType();
                 object_with_metadata->table_uuid_for_content_cache = *table_uuid;
             }
@@ -3369,7 +3391,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     String page_cache_credentials_identity;
     if (use_page_cache && object_storage->getType() != ObjectStorageType::Web)
     {
-        if (auto credentials_identity = getCredentialsIdentityForPageCache(*object_storage))
+        if (auto credentials_identity = getCredentialsIdentity(*object_storage))
         {
             page_cache_credentials_identity = std::move(*credentials_identity);
         }
@@ -3495,6 +3517,10 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     /// cross-generation data.
     if ((validate_etag_on_read || pin_read_to_etag_for_page_cache) && object_info.metadata.has_value())
         stored_object.etag = object_info.metadata->etag;
+    /// `ReadBufferFromS3` does not check the ETag of an explicit version, and the version `null` can be overwritten. The
+    /// cache server does not check the ETag of its download from `Azure`, see `distributedCacheCanServe`.
+    object_info.read_pinned_to_etag = !stored_object.etag.empty() && !reads_explicit_object_version
+        && !(use_distributed_cache && object_storage->getType() == ObjectStorageType::Azure);
     /// The distributed cache keys on the content cache token whether or not this read validates the etag. The cache
     /// server also checks the etag of its own `GET` against the token if it is an etag, so it needs to know the kind.
     if (use_distributed_cache)

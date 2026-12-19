@@ -2,11 +2,15 @@
 
 #if USE_VORTEX
 
+#include <Core/Settings.h>
 #include <DataTypes/TypeTree.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/SchemaInferenceUtils.h>
+#include <IO/CompressedReadBufferWrapper.h>
 #include <IO/ReadBuffer.h>
 #include <IO/SharedThreadPools.h>
+#include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCBlockInputFormat.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCSchemaReader.h>
@@ -17,6 +21,7 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <Processors/Formats/Impl/Vortex/VortexColumnExporter.h>
 #include <Processors/Formats/Impl/Vortex/VortexFFIHelpers.h>
+#include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
 #include <Processors/Formats/Impl/Vortex/VortexScanPlanner.h>
 #include <Processors/Port.h>
 #include <Processors/TopKThresholdTracker.h>
@@ -57,6 +62,11 @@ extern const Event VortexScanSkippedBuckets;
 
 namespace DB
 {
+
+namespace Setting
+{
+extern const SettingsBool use_vortex_metadata_cache;
+}
 
 namespace ErrorCodes
 {
@@ -536,9 +546,19 @@ void VortexBlockInputFormat::prepareReader()
     const size_t io_threads = std::max<size_t>(maxDrivers(FFI_VortexTaskQueue::IO), 1);
 
     read_context = std::make_unique<VortexReadContext>();
-    reader = openVortexReader(runtime, *in, format_settings, is_stopped, file, *read_context, file_schema, io_threads, is_remote_fs);
+    VortexMetadataCache::MappedPtr cached_footer;
+    if (metadata_cache)
+        cached_footer = metadata_cache->getFooter(metadata_cache_key);
+    reader = openVortexReader(
+        runtime, *in, format_settings, is_stopped, file, *read_context, file_schema, io_threads, is_remote_fs, cached_footer.get());
     if (!reader)
         return;
+    if (metadata_cache && !cached_footer)
+    {
+        /// Null for a file that is not worth opening with its footer.
+        if (VortexFooterPtr footer{vortex_ffi_reader_footer(reader)})
+            metadata_cache->set(metadata_cache_key, std::move(footer));
+    }
 
     if (format_settings.parquet.allow_geoparquet_parser)
     {
@@ -1029,11 +1049,20 @@ Chunk VortexBlockInputFormat::read()
     }
 }
 
+void VortexBlockInputFormat::setMetadataCache(std::shared_ptr<Vortex::VortexMetadataCache> cache, String key)
+{
+    metadata_cache = std::move(cache);
+    metadata_cache_key = std::move(key);
+}
+
 void VortexBlockInputFormat::resetParser()
 {
     /// The scan tasks read through the buffer the base class is about to drain.
     closeReader();
     IInputFormat::resetParser();
+
+    /// The next buffer can be another file.
+    metadata_cache.reset();
 
     pending_rows_without_columns = 0;
     rows_without_columns_selection = nullptr;
@@ -1062,6 +1091,8 @@ void VortexBlockInputFormat::resetReadBuffer()
     /// Same here: the buffer the scan tasks read through is about to be released.
     closeReader();
     IInputFormat::resetReadBuffer();
+    /// The next buffer can be another file.
+    metadata_cache.reset();
 }
 
 const BlockMissingValues * VortexBlockInputFormat::getMissingValues() const
@@ -1180,7 +1211,8 @@ void VortexSchemaReader::initializeIfNeeded()
         *read_context,
         file_schema,
         /* io_threads */ 1,
-        /* is_remote_fs */ false);
+        /* is_remote_fs */ false,
+        /* footer */ nullptr);
 }
 
 NamesAndTypesList VortexSchemaReader::readSchema()
@@ -1215,6 +1247,38 @@ std::optional<size_t> VortexSchemaReader::readNumberOrRows()
 void registerInputFormatVortex(FormatFactory & factory);
 void registerInputFormatVortex(FormatFactory & factory)
 {
+    /// With the path and the version of the file, its footer can be cached.
+    factory.registerRandomAccessInputFormatWithMetadata(
+        "Vortex",
+        [](ReadBuffer & buf,
+           const Block & sample,
+           const FormatSettings & settings,
+           const ReadSettings & /* read_settings */,
+           bool is_remote_fs,
+           FormatParserSharedResourcesPtr parser_shared_resources,
+           FormatFilterInfoPtr format_filter_info,
+           const std::optional<RelativePathWithMetadata> & object_with_metadata,
+           const ContextPtr & context) -> InputFormatPtr
+        {
+            auto format = std::make_shared<VortexBlockInputFormat>(
+                buf,
+                std::make_shared<const Block>(sample),
+                settings,
+                std::move(parser_shared_resources),
+                std::move(format_filter_info),
+                is_remote_fs);
+            /// The version identifies the bytes of the file, not the bytes decompressed from them.
+            if (object_with_metadata && context->getSettingsRef()[Setting::use_vortex_metadata_cache]
+                && !dynamic_cast<const CompressedReadBufferWrapper *>(&buf))
+            {
+                /// A zero-sized cache keeps nothing, so it is not even looked up.
+                auto cache = context->tryGetVortexMetadataCache();
+                auto key = VortexMetadataCache::makeKey(*object_with_metadata);
+                if (cache && cache->maxSizeInBytes() != 0 && key)
+                    format->setMetadataCache(std::move(cache), std::move(*key));
+            }
+            return format;
+        });
     factory.registerRandomAccessInputFormat(
         "Vortex",
         [](ReadBuffer & buf,
@@ -1331,6 +1395,7 @@ SELECT * FROM numbers(3) INTO OUTFILE 'numbers.vortex' FORMAT Vortex;
 | `output_format_vortex_parallel_encoding` | Compress in up to [max_threads](/reference/settings/session-settings/max-threads#max_threads) threads, the thread that writes the file included. The file is the same, byte for byte, as with the setting disabled. | `1` |
 | `max_parsing_threads`                    | The number of threads that decode Vortex files (shared by the files read in parallel by one query). `1` disables the thread pool: the file is then read inside `read`, on the thread of the query pipeline. | number of cores |
 | `max_download_threads`                   | The number of threads that read the file. `0` makes the reads share the decoding threads. | `4` |
+| `use_vortex_metadata_cache`              | Take the parsed footer of a file from a cache of the server, so that a file read again is opened without a read of its footer. | `1` |
 
 As in other columnar formats, only the columns used by the query are read from the file, and
 columns missing in the file are filled with default values.
