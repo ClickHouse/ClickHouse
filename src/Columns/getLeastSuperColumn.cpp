@@ -8,8 +8,6 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <Interpreters/castColumn.h>
 
-#include <algorithm>
-
 
 namespace DB
 {
@@ -130,31 +128,31 @@ ColumnWithTypeAndName getLeastSuperColumn(
         }
     }
 
-    /// Each branch compares its constant with the header's before the cast, so the header stays Const
-    /// only if no constant changes when cast to the result type.
-    Field value;
+    /// Each branch compares its constant with the header's as a `Field` before the cast, so the header stays Const only
+    /// if no constant changes when cast to the result type and all of them are the same value of it, `Variant`
+    /// alternative included, which a `Field` does not carry.
+    ColumnPtr header_data;
     if (save_constness)
     {
-        value = assert_cast<const ColumnConst &>(*columns[0]->column).getField();
-        if (std::ranges::any_of(types, [&](const DataTypePtr & type) { return !type->equals(*result.type); }))
+        for (size_t i = 0; i < columns.size(); ++i)
         {
-            for (size_t i = 0; i < columns.size(); ++i)
+            const auto & column_const = assert_cast<const ColumnConst &>(*columns[i]->column);
+            ColumnPtr converted = types[i]->equals(*result.type)
+                ? column_const.getDataColumnPtr()
+                : castColumn({column_const.getDataColumnPtr(), types[i], ""}, result.type);
+            if ((*converted)[0] != column_const.getField()
+                || (header_data && converted->compareAt(0, 0, *header_data, /*nan_direction_hint=*/ 1) != 0))
             {
-                const auto & column_const = assert_cast<const ColumnConst &>(*columns[i]->column);
-                Field converted = (*castColumn({column_const.getDataColumnPtr(), types[i], ""}, result.type))[0];
-                if (converted != column_const.getField())
-                {
-                    save_constness = false;
-                    break;
-                }
-                if (i == 0)
-                    value = std::move(converted);
+                save_constness = false;
+                break;
             }
+            if (i == 0)
+                header_data = std::move(converted);
         }
     }
 
     if (save_constness)
-        result.column = result.type->createColumnConst(0, value);
+        result.column = ColumnConst::create(header_data, 0);
     else
         result.column = result.type->createColumn();
 
