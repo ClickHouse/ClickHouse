@@ -19,7 +19,8 @@ python3 - "$PORT_FILE" <<'EOF' &
 import os
 import sys
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import ThreadingTCPServer
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -87,7 +88,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-class Server(ThreadingHTTPServer):
+# Not `ThreadingHTTPServer`: it looks up the host name of its address, which takes 35 s in the Tart VM of the macOS fast test.
+class Server(ThreadingTCPServer):
     # A failed parallel read resets the connections of its other readers.
     def handle_error(self, request, client_address):
         if not isinstance(sys.exc_info()[1], ConnectionError):
@@ -160,14 +162,14 @@ check() {
 V4=(-"$KEY_V4" -"$KEY_V4_SENT" -"$SIG_V4" -"$TOKEN"
     +"<AWSAccessKeyId>[HIDDEN]</AWSAccessKeyId>" +"<SignatureProvided>[HIDDEN]</SignatureProvided>"
     +"&amp;X-Amz-Security-Token=[HIDDEN]&amp;"
-    +"<Code>SignatureDoesNotMatch</Code>" +"&amp;X-Amz-Date=20261016T000000Z&amp;" +"<RequestId>probe-request-id</RequestId>")
+    +"<Code>SignatureDoesNotMatch</Code>" +"&amp;X-Amz-Date=[HIDDEN]&amp;" +"<RequestId>probe-request-id</RequestId>")
 V2=(-"$KEY_V2" -"$SIG_V2"
     +"<AWSAccessKeyId>[HIDDEN]</AWSAccessKeyId>" +"<SignatureProvided>[HIDDEN]</SignatureProvided>"
-    +"<Code>SignatureDoesNotMatch</Code>" +"&amp;Expires=1792200000" +"<RequestId>probe-request-id</RequestId>")
+    +"<Code>SignatureDoesNotMatch</Code>" +"&amp;Expires=[HIDDEN]" +"<RequestId>probe-request-id</RequestId>")
 ALT=(-"$TOKEN_EXP" -"$TOKEN_V2" -"$SIG_ENC" +"<SignatureProvided>[HIDDEN]</SignatureProvided>"
     +"X-Amz-S3session-Token=[HIDDEN]&amp;x-amz-security-token=[HIDDEN]&amp;X-Amz-%53ignature=[HIDDEN]</CanonicalRequest>")
 OV=(-"$OVL" +"<SignatureProvided>[HIDDEN]</SignatureProvided>"
-    +"X-Amz-Security-Token=[HIDDEN]&amp;X-Amz-Date=20261016T000000Z")
+    +"X-Amz-Security-Token=[HIDDEN]&amp;X-Amz-Date=[HIDDEN]")
 RNG=(-"$SIG_RNG" -"$TOK_RNG" +"HTTP status code: 416 '[HIDDEN] [HIDDEN]'" +"reason: [HIDDEN] [HIDDEN]), will retry")
 
 # Grep the error line: the client also echoes the submitted query, which carries the URL as typed.
