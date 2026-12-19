@@ -82,6 +82,22 @@ TEST(AISkills, ScalarStylesOfTheFrontmatter)
     EXPECT_EQ(parse("---\ndescription: \"a: b # not a comment, \\\"quoted\\\"\"\n---\nbody").description, "a: b # not a comment, \"quoted\"");
     EXPECT_EQ(parse("---\ndescription: 'it''s here'  # a comment\n---\nbody").description, "it's here");
 
+    /// A quoted value goes on to its closing quote, over the lines in between: a line break is a
+    /// space, an empty line is a line break, and a backslash at the end of a line takes the line
+    /// break away. A skill written for another tool can have its description this way.
+    EXPECT_EQ(
+        parse("---\nname: a\ndescription: \"Write the weekly report.\n  Use this when the user asks for weekly numbers.\"\n---\nbody")
+            .description,
+        "Write the weekly report. Use this when the user asks for weekly numbers.");
+    EXPECT_EQ(parse("---\ndescription: 'one\n  it''s two\n\n  three'   # a comment\nname: a\n---\nbody").description, "one it's two three");
+    EXPECT_EQ(parse("---\ndescription: \"one\ntwo: not a key\n# not a comment\"\n---\nbody").description, "one two: not a key # not a comment");
+    EXPECT_EQ(parse("---\ndescription: \"one \\\n  two, and a backslash \\\\\n  three\"\n---\nbody").description, "one two, and a backslash \\ three");
+
+    /// The escape sequences of double quotes.
+    EXPECT_EQ(
+        parse("---\ndescription: \"a\\tb\\/c\\ d \\x41\\u00e9\\U0001F600 \\\\ \\\"q\\\"\"\n---\nbody").description,
+        "a b/c d A\xC3\xA9\xF0\x9F\x98\x80 \\ \"q\"");
+
     /// A plain value ends at a comment, and goes on in the indented lines after it.
     EXPECT_EQ(parse("---\ndescription: one # a comment\n  two\n\tthree\n---\nbody").description, "one two three");
 
@@ -129,7 +145,12 @@ TEST(AISkills, WhatIsNotASkill)
     EXPECT_NE(whyNotASkill("---\ndescription:\n---\nbody\n").find("has no `description`"), String::npos);
     EXPECT_NE(whyNotASkill("---\ndescription: d\n---\n\n  \n").find("no instructions"), String::npos);
     EXPECT_NE(whyNotASkill("---\ndescription: d\ndescription: e\n---\nbody\n").find("twice"), String::npos);
-    EXPECT_NE(whyNotASkill("---\ndescription: \"d\n---\nbody\n").find("does not end on its line"), String::npos);
+    EXPECT_NE(whyNotASkill("---\ndescription: \"d\n---\nbody\n").find("the quoted value of `description` in the frontmatter is not closed"), String::npos);
+    EXPECT_NE(whyNotASkill("---\ndescription: 'd\nname: a\n---\nbody\n").find("is not closed"), String::npos);
+    EXPECT_NE(whyNotASkill("---\ndescription: \"d\" and more\n---\nbody\n").find("text after the closing quote"), String::npos);
+    EXPECT_NE(whyNotASkill("---\ndescription: \"a \\q b\"\n---\nbody\n").find("the escape sequence `\\q`"), String::npos);
+    for (const auto * escape : {"\\x4", "\\xZZ", "\\u12", "\\uD800", "\\U00110000", "\\x00"})
+        EXPECT_NE(whyNotASkill(String("---\ndescription: \"a ") + escape + "\"\n---\nbody\n").find("is not one of a character"), String::npos) << escape;
     EXPECT_NE(whyNotASkill("---\ndescription: d\n---\nbody \xFF\n").find("not valid UTF-8"), String::npos);
 
     /// The limits.

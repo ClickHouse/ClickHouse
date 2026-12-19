@@ -52,13 +52,13 @@ BUILD = [("builtin", "use_skill", {"name": "web-app"}),
          ("port", "run_query", {"query": "SELECT getServerPort('http_port')"})]
 
 # A skill of the user. Its frontmatter is written the ways such a block is written: a quoted
-# value, a value folded over several lines, a comment, and keys that other tools read.
+# value, a quoted value that goes on in the next line and has escaped quotes in it, a comment,
+# and keys that other tools read.
 CUSTOM_SKILL = """---
 # The skill of the test.
 name: "weekly-report"
-description: >
-  Write the weekly report.
-  Use it for the "weekly numbers".
+description: "Write the weekly report.
+  Use it for the \\"weekly numbers\\"."
 allowed-tools: Read, Grep
 metadata:
   author: somebody

@@ -2,6 +2,9 @@
 
 #include <Client/AI/AITextTruncation.h>
 #include <Common/Exception.h>
+#include <Common/Hex.h>
+#include <Common/StringUtils.h>
+#include <Common/UTF8Helpers.h>
 #include <Common/XDGBaseDirectories.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -60,8 +63,8 @@ std::string_view takeLine(std::string_view & text)
 /// The frontmatter is YAML, and the client has no YAML parser of its own to read it with (the
 /// library is optional in the build, and the two values it would be asked for are strings). So
 /// this reads the part of YAML that such a block is written in: a mapping at the top level whose
-/// values are scalars - plain, quoted, or a block (`|`, `>`), possibly continued on the indented
-/// lines that follow. The values of the keys that the client does not know (the other tools that
+/// values are scalars - plain, quoted, or a block (`|`, `>`) - possibly continued on the lines
+/// that follow. The values of the keys that the client does not know (the other tools that
 /// read such a file have keys of their own) are skipped whatever they are, nested mappings and
 /// lists included, because everything that belongs to a key is indented.
 class FrontmatterParser
@@ -72,6 +75,13 @@ public:
     void addLine(std::string_view line)
     {
         line = trimRight(line);
+
+        /// A quoted scalar goes on until its closing quote, whatever the lines in between look like.
+        if (!quoted.empty())
+        {
+            continueQuotedValue(trimBoth(line));
+            return;
+        }
 
         if (!line.empty() && isBlank(line.front()))
         {
@@ -95,8 +105,15 @@ public:
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot load the skill of the AI agent from {}: the line `{}` of the frontmatter is not `key: value`", origin, line);
 
-        const String key(trimBoth(line.substr(0, colon)));
-        startValue(key, trimBoth(line.substr(colon + 1)));
+        startValue(String(trimBoth(line.substr(0, colon))), trimBoth(line.substr(colon + 1)));
+    }
+
+    /// The frontmatter is over: a value that is still open is not a value.
+    void finish() const
+    {
+        if (!quoted.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot load the skill of the AI agent from {}: the quoted value of `{}` in the frontmatter is not closed", origin, current_key);
     }
 
     [[nodiscard]] std::optional<String> get(const String & key) const
@@ -125,6 +142,7 @@ private:
                 "Cannot load the skill of the AI agent from {}: the frontmatter has `{}` twice", origin, key);
 
         current = &values[key];
+        current_key = key;
         style = Style::Flow;
 
         if (text.empty())
@@ -140,7 +158,8 @@ private:
 
         if (text.front() == '"' || text.front() == '\'')
         {
-            *current = unquote(text);
+            quoted = String(text);
+            closeQuotedValueIfComplete();
             return;
         }
 
@@ -162,6 +181,137 @@ private:
         *current += text;
     }
 
+    /// A line break inside a quoted scalar is a space, and an empty line is a line break. In double
+    /// quotes a backslash at the end of a line takes the line break away.
+    void continueQuotedValue(std::string_view text)
+    {
+        if (text.empty())
+        {
+            quoted += '\n';
+            return;
+        }
+
+        if (quoted.front() == '"' && endsWithEscapingBackslash(quoted))
+            quoted.pop_back();
+        else if (quoted.back() != '\n')
+            quoted += ' ';
+
+        quoted += text;
+        closeQuotedValueIfComplete();
+    }
+
+    /// Whether the text ends with a backslash that is not itself escaped.
+    static bool endsWithEscapingBackslash(std::string_view text)
+    {
+        size_t backslashes = 0;
+        while (backslashes < text.size() && text[text.size() - 1 - backslashes] == '\\')
+            ++backslashes;
+        return backslashes % 2 == 1;
+    }
+
+    /// Looks for the closing quote of the scalar collected so far. With it, the scalar is the
+    /// value of the key, and nothing but a comment may follow it on the line.
+    void closeQuotedValueIfComplete()
+    {
+        const char quote = quoted.front();
+        size_t end = 1;
+        for (; end < quoted.size(); ++end)
+        {
+            if (quote == '"' && quoted[end] == '\\')
+                ++end;
+            else if (quoted[end] == quote)
+            {
+                /// Two single quotes are one, inside single quotes.
+                if (quote == '\'' && end + 1 < quoted.size() && quoted[end + 1] == '\'')
+                    ++end;
+                else
+                    break;
+            }
+        }
+        if (end >= quoted.size())
+            return;
+
+        const std::string_view rest = trimBoth(std::string_view(quoted).substr(end + 1));
+        if (!withoutComment(rest).empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot load the skill of the AI agent from {}: there is text after the closing quote of `{}` in the frontmatter",
+                origin, current_key);
+
+        const std::string_view inner = std::string_view(quoted).substr(1, end - 1);
+        *current = quote == '"' ? unescapeDoubleQuoted(inner) : unescapeSingleQuoted(inner);
+        quoted.clear();
+    }
+
+    static String unescapeSingleQuoted(std::string_view text)
+    {
+        String result;
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            result += text[i];
+            if (text[i] == '\'')
+                ++i;
+        }
+        return result;
+    }
+
+    [[nodiscard]] String unescapeDoubleQuoted(std::string_view text) const
+    {
+        String result;
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            if (text[i] != '\\' || i + 1 == text.size())
+            {
+                result += text[i];
+                continue;
+            }
+
+            const char escaped = text[++i];
+            switch (escaped)
+            {
+                case 'n': result += '\n'; break;
+                case 't': result += '\t'; break;
+                case 'r': result += '\r'; break;
+                case ' ': result += ' '; break;
+                case '"': result += '"'; break;
+                case '/': result += '/'; break;
+                case '\\': result += '\\'; break;
+                case 'x': appendCodePoint(result, text, i, 2); break;
+                case 'u': appendCodePoint(result, text, i, 4); break;
+                case 'U': appendCodePoint(result, text, i, 8); break;
+                default:
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Cannot load the skill of the AI agent from {}: the escape sequence `\\{}` in the value of `{}` "
+                        "in the frontmatter is not supported", origin, escaped, current_key);
+            }
+        }
+        return result;
+    }
+
+    /// The character of `\xHH`, `\uHHHH` or `\UHHHHHHHH`: `pos` is at the letter, and is moved to the last digit.
+    void appendCodePoint(String & result, std::string_view text, size_t & pos, size_t digits) const
+    {
+        UInt32 code_point = 0;
+        bool valid = pos + digits < text.size();
+        for (size_t i = 1; valid && i <= digits; ++i)
+        {
+            const char c = text[pos + i];
+            if (!isHexDigit(c))
+                valid = false;
+            else
+                code_point = code_point * 16 + unhex(c);
+        }
+
+        /// The zero character is not one of a text, and the surrogates are not characters at all.
+        if (!valid || code_point == 0 || code_point > 0x10FFFF || UTF8::isSurrogateCodePoint(code_point))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot load the skill of the AI agent from {}: an escape sequence of a character in the value of `{}` "
+                "in the frontmatter is not one of a character", origin, current_key);
+
+        char buf[4];
+        result.append(buf, UTF8::convertCodePointToUTF8(static_cast<int>(code_point), buf, sizeof(buf)));
+        pos += digits;
+    }
+
     /// In a plain scalar a `#` after a blank starts a comment.
     static std::string_view withoutComment(std::string_view text)
     {
@@ -173,61 +323,14 @@ private:
         return text;
     }
 
-    [[nodiscard]] String unquote(std::string_view text) const
-    {
-        const char quote = text.front();
-        String result;
-        size_t i = 1;
-        for (; i < text.size(); ++i)
-        {
-            const char c = text[i];
-            if (quote == '\'')
-            {
-                if (c != '\'')
-                    result += c;
-                else if (i + 1 < text.size() && text[i + 1] == '\'')
-                    result += text[++i];
-                else
-                    break;
-            }
-            else
-            {
-                if (c == '"')
-                    break;
-                if (c != '\\' || i + 1 == text.size())
-                {
-                    result += c;
-                    continue;
-                }
-                const char escaped = text[++i];
-                switch (escaped)
-                {
-                    case 'n': result += '\n'; break;
-                    case 't': result += '\t'; break;
-                    case '"': result += '"'; break;
-                    case '\\': result += '\\'; break;
-                    case '/': result += '/'; break;
-                    default:
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                            "Cannot load the skill of the AI agent from {}: the escape sequence `\\{}` in the frontmatter is not supported",
-                            origin, escaped);
-                }
-            }
-        }
-
-        const std::string_view rest = i < text.size() ? withoutComment(trimBoth(text.substr(i + 1))) : std::string_view{};
-        if (i == text.size() || !rest.empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Cannot load the skill of the AI agent from {}: the quoted value `{}` of the frontmatter does not end on its line",
-                origin, text);
-
-        return result;
-    }
-
     const String & origin;
     std::map<String, String> values;
     String * current = nullptr;
+    String current_key;
     Style style = Style::Flow;
+
+    /// The text of a quoted scalar that is not closed yet, with its opening quote. Empty otherwise.
+    String quoted;
 };
 
 /// Lowercase letters, digits and hyphens between them, as the directory of a skill is named.
@@ -313,6 +416,7 @@ AISkill AISkills::parse(std::string_view text, const String & directory_name, co
     if (!closed)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Cannot load the skill of the AI agent from {}: the frontmatter block is not closed with a line of `---`", origin);
+    frontmatter.finish();
 
     AISkill skill;
     skill.origin = origin;
