@@ -202,7 +202,8 @@ private:
     std::mutex counters_mutex;
     size_t probed_rows TSA_GUARDED_BY(counters_mutex) = 0;
     size_t probed_found_keys TSA_GUARDED_BY(counters_mutex) = 0;
-    /// The first nonempty batch makes a decision eligible.
+    /// The first nonempty batch makes a decision eligible, even with `build_without_cost_check`: only probe threads run the build
+    /// tasks, so an earlier start would not build sooner, and a join with an empty probe side needs no filter.
     std::atomic<size_t> next_decision_rows = 1;
 
     std::mutex decision_mutex;

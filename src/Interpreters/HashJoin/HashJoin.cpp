@@ -1533,7 +1533,7 @@ private:
     JoinResultPtr probe(ScatteredBlock block)
     {
         auto * filter = join.join_bloom_filter.get();
-        left_block_state.bloom_filter_to_sample = filter && filter->isDeciding() ? filter : nullptr;
+        left_block_state.probe_hit_rate_sink = filter && filter->isDeciding() ? filter : nullptr;
 
         JoinResultPtr res;
         const bool joined = dispatchJoinShape(
@@ -2555,9 +2555,9 @@ VectorWithMemoryTracking<JoinBloomFilterCandidate> HashJoin::takeJoinBloomFilter
 
 namespace JoinProbe
 {
-void reportRuntimeBloomFilterProbe(HashJoinBloomFilter & filter, size_t rows, size_t found_keys)
+void reportProbeHits(HashJoinBloomFilter & sink, size_t rows, size_t found_keys)
 {
-    filter.onProbedRows(rows, found_keys);
+    sink.onProbedRows(rows, found_keys);
 }
 }
 }

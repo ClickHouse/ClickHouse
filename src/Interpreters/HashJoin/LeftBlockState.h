@@ -64,11 +64,11 @@ struct LeftBlockState
     PODArray<UInt64> new_known_rows;
 
     /// The join Bloom filter, if it was deciding when the probe of this block began. The probe reports its rows to it.
-    HashJoinBloomFilter * bloom_filter_to_sample = nullptr;
+    HashJoinBloomFilter * probe_hit_rate_sink = nullptr;
 };
 
 /// Calls `HashJoinBloomFilter::onProbedRows`, so that the probe templates need not include `JoinBloomFilterBuild.h`.
 /// `found_keys` counts probe rows whose lookup found a key, including rows whose match the join discards.
-void reportRuntimeBloomFilterProbe(HashJoinBloomFilter & filter, size_t rows, size_t found_keys);
+void reportProbeHits(HashJoinBloomFilter & sink, size_t rows, size_t found_keys);
 
 }
