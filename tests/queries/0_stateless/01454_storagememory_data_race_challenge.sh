@@ -44,7 +44,7 @@ function g {
 export -f f;
 export -f g;
 
-TIMEOUT=20
+TIMEOUT=8
 f $TIMEOUT &
 g $TIMEOUT &
 wait

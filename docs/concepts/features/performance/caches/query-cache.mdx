@@ -157,7 +157,19 @@ Entries in the query cache become stale after a certain time period (time-to-liv
 value can be specified at session, profile or query level using setting [query_cache_ttl](/reference/settings/session-settings/query-cache#query_cache_ttl). The query
 cache evicts entries "lazily", i.e. when an entry becomes stale, it is not immediately removed from the cache. Instead, when a new entry
 is to be inserted into the query cache, the database checks whether the cache has enough free space for the new entry. If this is not the
-case, the database tries to remove all stale entries. If the cache still has not enough free space, the new entry is not inserted.
+case, the database removes all stale entries. If the cache still has not enough free space, the database evicts entries which are not
+stale yet, starting with the least recently used one (the entry which was neither written nor read for the longest time), until the new
+entry fits. In other words, the time-to-live defines when an entry becomes invalid, and the recency of use defines which valid entries
+are dropped when the cache is full. As a result, a cache with a long time-to-live keeps the results of the queries which are actually
+repeated, whereas the results of queries which are not run again are evicted eventually.
+
+The per-user limits [query_cache_max_size_in_bytes](/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) and
+[query_cache_max_entries](/reference/settings/session-settings/query-cache#query_cache_max_entries) work the same way: if a new entry
+would exceed the limit of the user, the database removes all stale entries and then evicts the least recently used entries of this user.
+Entries of other users are only evicted when the query cache as a whole is full.
+
+A query result which can never fit, i.e. which is bigger than the query cache (`max_size_in_bytes`) or bigger than the limit of the user
+(`query_cache_max_size_in_bytes`), is not cached, and no other entries are evicted for it.
 
 If the query is run via HTTP, then ClickHouse sets the `Age` and `Expires` headers with the age (in seconds) and expiration timestamp of the
 cached entry.
