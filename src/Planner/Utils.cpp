@@ -779,11 +779,8 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
             matcher->formatForErrorMessage(),
             filter_expression->formatForErrorMessage());
 
-    /// A filter written by the user is query text; a stored one (a row policy) is read as written.
-    auto filter_query_tree = buildQueryTree(
-        filter_expression,
-        query_context,
-        allow_compound_table_identifier_qualification ? IdentifierCaseFolding::Allowed : IdentifierCaseFolding::Disallowed);
+    /// A filter is query text (a row policy too, decision C); whether its names are lower-cased is decided by `query_context`.
+    auto filter_query_tree = buildQueryTree(filter_expression, query_context);
 
     /// The filter reads the source table only in its subqueries, which read the view source iff `view_source_in_subqueries`.
     auto view_source = getViewSourceIfRead(query_context, view_source_in_subqueries);

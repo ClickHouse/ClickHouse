@@ -60,7 +60,8 @@ ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
 echo "-- real name in query_log.tables"
 ${CLICKHOUSE_CLIENT} -q "SELECT hasAll(tables, ['${mixed_db}.MixedTab']) FROM system.query_log WHERE current_database = currentDatabase() AND query_id = '${query_id}' AND type = 'QueryFinish'"
 
-# The body of a SQL user defined function is stored SQL, read as written. Functions are global, hence the names.
+# The body of a SQL user defined function is text expanded into the query (decision C): lower-cased and resolved
+# through the fallback. Functions are global, hence the names.
 fn_in="in_mixed_${db}"
 fn_args="two_args_${db}"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${mixed_db}.Src (Id UInt32, id UInt32, Val UInt32) ENGINE = Memory"
@@ -68,12 +69,12 @@ ${CLICKHOUSE_CLIENT} -q "INSERT INTO ${mixed_db}.Src VALUES (3, 30, 7)"
 ${CLICKHOUSE_CLIENT} -q "CREATE FUNCTION ${fn_in} AS (x) -> x IN (SELECT Id FROM ${mixed_db}.Src)"
 ${CLICKHOUSE_CLIENT} -q "CREATE FUNCTION ${fn_args} AS (X, x) -> X * 10 + x"
 
-echo "-- SQL function body: a table and a column in mixed case, with a sibling column in lower case"
+echo "-- SQL function body is lower-cased: the body's 'Id' binds to the lower-case sibling 'id', not 'Id'"
 ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_in}(3), ${fn_in}(30)"
-echo "-- SQL function parameters that differ only in case"
-${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_args}(1, 2)"
-echo "-- arguments are query text: resolved in the query ignoring case"
-${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_args}(VAL, val), ${fn_in}(Val - 4) FROM ${mixed_db_lower}.src"
+echo "-- SQL function parameters that differ only in case collide once the body is lower-cased"
+${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_args}(1, 2)" 2>&1 | grep -o -m1 "BAD_ARGUMENTS"
+echo "-- a call argument is query text: resolved in the query ignoring case"
+${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_in}(Val - 4) FROM ${mixed_db_lower}.src"
 
 # A column-level grant on the real name is reached through the fallback by a lower-case identifier.
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${mixed_db}.Grants (Allowed UInt32, Denied UInt32) ENGINE = Memory"

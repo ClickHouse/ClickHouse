@@ -24,8 +24,8 @@ Id
 Total
 id	total
 1	30
--- ALIAS, DEFAULT and MATERIALIZED expressions are read as written
-101	2	3
+-- DEFAULT and MATERIALIZED are stored as written; an ALIAS is expanded at query time
+101	3
 -- mutations read their expressions as written
 Id	Val	VAL
 1	11	100
@@ -33,9 +33,7 @@ Id	Val	VAL
 Id	UserName
 1	a
 2	b
--- a row policy USING expression is read as written
-Id	Flag	FLAG
-1	1	0
+-- a row policy USING expression is user text: lower-cased, with the fallback
 -- additional_table_filters is user query text: lower-cased, with the fallback
 1
 -- Distributed / remote over a mixed-case table
@@ -47,7 +45,7 @@ id	username
 Id	UserName
 1	alice
 -- a CHECK constraint is read as written
-0
+1
 0
 1
 1

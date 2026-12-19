@@ -9,22 +9,15 @@
 namespace DB
 {
 
-/// Whether `enable_case_insensitive_identifiers` applies to the built tree: only for text written by the user of the query.
-enum class IdentifierCaseFolding : uint8_t
-{
-    Disallowed, /// Identifiers and aliases are read as written.
-    Allowed,    /// They are lower-cased if the setting is active for the context.
-};
-
 /** Build query tree from AST.
   * AST that represent query ASTSelectWithUnionQuery, ASTSelectIntersectExceptQuery, ASTSelectQuery.
   * AST that represent a list of expressions ASTExpressionList.
   * AST that represent expression ASTIdentifier, ASTAsterisk, ASTLiteral, ASTFunction.
   *
   * For QUERY and UNION nodes contexts are created with respect to specified SETTINGS.
+  * Identifiers and aliases are lower-cased iff `isCaseInsensitiveIdentifiersSettingActive(context)`.
   */
-QueryTreeNodePtr buildQueryTree(
-    ASTPtr query, ContextPtr context, IdentifierCaseFolding identifier_case_folding = IdentifierCaseFolding::Disallowed);
+QueryTreeNodePtr buildQueryTree(ASTPtr query, ContextPtr context);
 
 /// For table function only
 class TableFunctionNode;

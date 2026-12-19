@@ -304,6 +304,8 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     }
 
     auto execution_context = Context::createCopy(context);
+    /// A DDL expression is case-sensitive (decision D): read its identifiers as written.
+    execution_context->setIdentifiersReadAsWritten(true);
 
     /// `rewrite_in_to_join` turns `x IN (SELECT ...)` into a correlated `EXISTS`, whose subquery
     /// only the planner of a whole query can execute. Standalone actions are executed on a block

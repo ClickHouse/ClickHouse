@@ -16308,6 +16308,10 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     if (!command.isDropOrRename() || unfinished_mutations.empty())
         return;
 
+    /// The dropped column name is compared with the real identifier names of the mutation command: read them as written.
+    auto build_context = Context::createCopy(local_context);
+    build_context->setIdentifiersReadAsWritten(true);
+
     auto throw_exception = [] (
         const std::string & mutation_name,
         const std::string & action_name,
@@ -16356,7 +16360,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     ASTPtr predicate(alter->predicate);
                     normalizeSetOperations(predicate, local_context);
 
-                    auto query_tree = buildQueryTree(predicate, local_context);
+                    auto query_tree = buildQueryTree(predicate, build_context);
                     auto identifiers = collectIdentifiersFullNames(query_tree);
 
                     if (identifiers.contains(command.column_name))
@@ -16374,7 +16378,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                         ASTPtr assignment_expression = assignment.expression();
                         normalizeSetOperations(assignment_expression, local_context);
 
-                        auto query_tree = buildQueryTree(assignment_expression, local_context);
+                        auto query_tree = buildQueryTree(assignment_expression, build_context);
                         auto identifiers = collectIdentifiersFullNames(query_tree);
                         if (identifiers.contains(command.column_name))
                             throw_exception(mutation_name, action, "column", command.column_name);

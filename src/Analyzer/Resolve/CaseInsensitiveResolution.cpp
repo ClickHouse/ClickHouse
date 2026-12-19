@@ -43,7 +43,8 @@ namespace ErrorCodes
 bool isCaseInsensitiveIdentifiersSettingActive(const ContextPtr & context)
 {
     return context->getSettingsRef()[Setting::enable_case_insensitive_identifiers]
-        && context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY;
+        && context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY
+        && !context->areIdentifiersReadAsWritten();
 }
 
 namespace

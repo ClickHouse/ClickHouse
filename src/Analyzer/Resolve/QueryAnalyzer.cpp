@@ -8131,7 +8131,7 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     /// Build the query tree from the view's inner query AST.
     ASTPtr view_ast = storage_snapshot->metadata->getSelectQuery().inner_query->clone();
     /// The query of the `view` table function is query text; the body of a stored view is marked in `view_context`.
-    auto view_query_tree = buildQueryTree(view_ast, view_context, IdentifierCaseFolding::Allowed);
+    auto view_query_tree = buildQueryTree(view_ast, view_context);
     QueryAnalyzer view_analyzer(this->only_analyze);
     view_analyzer.resolve(view_query_tree, {}, view_context);
 

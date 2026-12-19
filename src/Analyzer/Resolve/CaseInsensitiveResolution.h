@@ -18,7 +18,9 @@ namespace DB
 struct IdentifierResolveScope;
 struct AnalysisTableExpressionData;
 
-/// `enable_case_insensitive_identifiers` is on and the query is not a secondary one, whose names the initiator has resolved.
+/// `enable_case_insensitive_identifiers` applies: it is on, the query is not a secondary one whose names the initiator has
+/// resolved, and the context does not read identifiers as written (a stored definition, or names compared outside the analyzer).
+/// The only gate: used by `QueryTreeBuilder` to lower-case a tree and by the resolver to compare names ignoring case.
 bool isCaseInsensitiveIdentifiersSettingActive(const ContextPtr & context);
 
 /// With `enable_case_insensitive_identifiers` identifiers are lower-cased: finds the real names equal to one that is not found as written.

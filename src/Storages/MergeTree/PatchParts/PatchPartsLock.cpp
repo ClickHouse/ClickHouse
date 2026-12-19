@@ -423,6 +423,10 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
 {
     UpdateAffectedColumns res;
 
+    /// The "used" identifier names are compared with the real "updated" column names: read them as written.
+    auto build_context = Context::createCopy(context);
+    build_context->setIdentifiersReadAsWritten(true);
+
     for (const auto & command : commands)
     {
         auto alter = command.ast();
@@ -436,7 +440,7 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
         if (predicate)
             normalizeSetOperations(predicate, context);
 
-        auto query_tree = buildQueryTree(predicate, context);
+        auto query_tree = buildQueryTree(predicate, build_context);
         auto identifiers = collectIdentifiersFullNames(query_tree);
         std::move(identifiers.begin(), identifiers.end(), std::inserter(res.used, res.used.end()));
 
@@ -451,7 +455,7 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
             ASTPtr assignment_expression = assignment.expression();
             normalizeSetOperations(assignment_expression, context);
 
-            query_tree = buildQueryTree(assignment_expression, context);
+            query_tree = buildQueryTree(assignment_expression, build_context);
             identifiers = collectIdentifiersFullNames(query_tree);
             std::move(identifiers.begin(), identifiers.end(), std::inserter(res.used, res.used.end()));
         }

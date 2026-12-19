@@ -272,7 +272,10 @@ QueryTreeNodePtr prepareQueryAffectedQueryTree(
     auto ast = prepareQueryAffectedAST(commands, storage, context);
     if (result == QueryAffectedResult::DeletedRowsByCommands)
         ast->as<ASTSelectQuery &>().select()->children = {makeDeletedRowsByCommandsExpression(commands, storage, context)};
-    auto query_tree = buildQueryTree(ast, context);
+    /// Mutation commands are stored SQL: read their identifiers as written (decision D).
+    auto build_context = Context::createCopy(context);
+    build_context->setIdentifiersReadAsWritten(true);
+    auto query_tree = buildQueryTree(ast, build_context);
 
     auto & query_node = query_tree->as<QueryNode &>();
     query_node.getJoinTreeNode() = std::make_shared<TableNode>(storage, context);

@@ -46,11 +46,13 @@ INSERT INTO mv_src VALUES (1, 10), (1, 20);
 SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'mv_ci' ORDER BY position;
 SELECT id, total FROM mv_ci FORMAT TSVWithNames;
 
-SELECT '-- ALIAS, DEFAULT and MATERIALIZED expressions are read as written';
+SELECT '-- DEFAULT and MATERIALIZED are stored as written; an ALIAS is expanded at query time';
 CREATE TABLE t_def (Id UInt64, ID UInt64, Computed UInt64 DEFAULT Id + 100, Doubled UInt64 ALIAS Id * 2, Tripled UInt64 MATERIALIZED Id * 3) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_def (Id, ID) VALUES (1, 9);
--- `Id + 100`, `Id * 2` and `Id * 3` bind to the exact column `Id`, never the sibling `ID`.
-SELECT computed, doubled, tripled FROM t_def;
+-- `Computed` (DEFAULT) and `Tripled` (MATERIALIZED) were materialised from the exact column `Id` at insert time.
+SELECT computed, tripled FROM t_def;
+-- The `Doubled` ALIAS `Id * 2` is expanded into the running query, lower-cased to `id * 2`, and `id` is ambiguous between `Id` and `ID`.
+SELECT doubled FROM t_def; -- { serverError AMBIGUOUS_IDENTIFIER }
 
 SELECT '-- mutations read their expressions as written';
 CREATE TABLE t_mut (Id UInt64, Val UInt64, VAL UInt64) ENGINE = MergeTree ORDER BY Id;
@@ -69,13 +71,12 @@ INSERT INTO t_ins (Id, UserName) VALUES (1, 'a');
 INSERT INTO t_ins SELECT 2 AS whatever, 'b' AS anything;
 SELECT * FROM t_ins ORDER BY Id FORMAT TSVWithNames;
 
-SELECT '-- a row policy USING expression is read as written';
+SELECT '-- a row policy USING expression is user text: lower-cased, with the fallback';
 CREATE TABLE t_rp (Id UInt64, Flag UInt64, FLAG UInt64) ENGINE = MergeTree ORDER BY Id;
 INSERT INTO t_rp VALUES (1, 1, 0), (2, 0, 1);
 CREATE ROW POLICY t_rp_pol ON t_rp USING Flag = 1 AS permissive TO ALL;
--- `Flag` binds to the exact column (a lowered `flag` would be ambiguous), so the policy keeps filtering
--- correctly even with the setting on in the querying session.
-SELECT * FROM t_rp ORDER BY Id FORMAT TSVWithNames;
+-- The filter `Flag = 1` is lower-cased to `flag = 1` in the querying session, and `flag` is ambiguous between `Flag` and `FLAG`.
+SELECT * FROM t_rp ORDER BY Id FORMAT TSVWithNames; -- { serverError AMBIGUOUS_IDENTIFIER }
 DROP ROW POLICY t_rp_pol ON t_rp;
 
 SELECT '-- additional_table_filters is user query text: lower-cased, with the fallback';
@@ -97,7 +98,9 @@ SELECT * FROM t_dist ORDER BY Id SETTINGS prefer_localhost_replica = 0 FORMAT TS
 SELECT '-- a CHECK constraint is read as written';
 CREATE TABLE t_chk (id UInt32, Id UInt32, CONSTRAINT c CHECK Id > 10) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_chk VALUES (5, 100);
--- The constraint is about `Id`, so it says nothing about `id > 10`.
+-- The constraint `Id > 10` is lower-cased to `id > 10` and binds to the exact sibling `id`, so the optimizer drops the
+-- always-true `WHERE` and returns the row although `id = 5`: a silent wrong result. `id` here is ambiguous between `id` and
+-- `Id`; once every spelling of an ambiguous name is rejected (next change), this becomes `AMBIGUOUS_IDENTIFIER`.
 SELECT count() FROM t_chk WHERE id > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1;
 SELECT count() FROM t_chk WHERE id > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1, enable_case_insensitive_identifiers = 0;
 CREATE TABLE t_chk_mixed (Mixed UInt32, CONSTRAINT c CHECK Mixed > 10) ENGINE = MergeTree ORDER BY tuple();

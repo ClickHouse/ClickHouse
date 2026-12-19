@@ -709,6 +709,10 @@ protected:
     /// False in contexts of stored definitions such as view bodies and mutations: table names in them are read as written.
     /// The analyzer can also take the restriction as an argument (`QueryAnalysisPass`); then only nested query contexts get it.
     bool allow_compound_table_identifier_qualification = true;
+    /// Whether the identifiers of the analyzed text are compared as written, so `enable_case_insensitive_identifiers` does not
+    /// lower-case them: a stored definition, or text whose names are compared with real names outside the analyzer.
+    /// Unset follows the stored-definition marker `allow_compound_table_identifier_qualification`.
+    std::optional<bool> identifiers_read_as_written;
     /// False in contexts that analyze a stored definition (a default, a projection, a TTL), which was checked against the settings
     /// of the query that defined it: the aggregates in it are not checked against the settings of the current query
     /// (`IAggregateFunction::checkAllowedBySettings`). The settings themselves are kept, they are visible to the expression.
@@ -2259,6 +2263,10 @@ public:
 
     bool isCompoundTableIdentifierQualificationAllowed() const { return allow_compound_table_identifier_qualification; }
     void setAllowCompoundTableIdentifierQualification(bool value) { allow_compound_table_identifier_qualification = value; }
+
+    /// Identifiers in the text analyzed with this context are compared as written; `enable_case_insensitive_identifiers` does not apply.
+    bool areIdentifiersReadAsWritten() const { return identifiers_read_as_written.value_or(!allow_compound_table_identifier_qualification); }
+    void setIdentifiersReadAsWritten(bool value) { identifiers_read_as_written = value; }
 
     /// Whether the aggregates analyzed in this context are checked against its settings (`IAggregateFunction::checkAllowedBySettings`).
     /// Not without a query context: key and default expressions of a table are analyzed under the global context.

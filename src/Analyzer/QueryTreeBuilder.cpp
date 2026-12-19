@@ -110,8 +110,6 @@ public:
         bool lower_case_identifiers = false;
     };
 
-    explicit QueryTreeBuilder(IdentifierCaseFolding identifier_case_folding_) : identifier_case_folding(identifier_case_folding_) {}
-
     QueryTreeNodePtr buildQueryTreeNode(ASTPtr query_, ContextPtr context_);
 
     [[nodiscard]] std::shared_ptr<TableFunctionNode> buildTableFunction(const ASTPtr & table_function, const ContextPtr & context, BuildState state) const;
@@ -183,15 +181,11 @@ private:
 
     /// For an alias, a CTE, a window or a column name.
     [[nodiscard]] static String lowerName(const String & name, BuildState state);
-
-    const IdentifierCaseFolding identifier_case_folding;
 };
 
 QueryTreeBuilder::BuildState QueryTreeBuilder::getQueryBuildState(const ContextPtr & context) const
 {
-    return {.lower_case_identifiers = identifier_case_folding == IdentifierCaseFolding::Allowed
-        && isCaseInsensitiveIdentifiersSettingActive(context)
-        && context->isCompoundTableIdentifierQualificationAllowed()};
+    return {.lower_case_identifiers = isCaseInsensitiveIdentifiersSettingActive(context)};
 }
 
 Identifier QueryTreeBuilder::lowerIdentifier(Identifier identifier, BuildState state)
@@ -1456,15 +1450,15 @@ ColumnTransformersNodes QueryTreeBuilder::buildColumnTransformers(const ASTPtr &
 
 }
 
-QueryTreeNodePtr buildQueryTree(ASTPtr query, ContextPtr context, IdentifierCaseFolding identifier_case_folding)
+QueryTreeNodePtr buildQueryTree(ASTPtr query, ContextPtr context)
 {
-    QueryTreeBuilder builder(identifier_case_folding);
+    QueryTreeBuilder builder;
     return builder.buildQueryTreeNode(std::move(query), context);
 }
 
 std::shared_ptr<TableFunctionNode> buildTableFunctionQueryTree(ASTPtr query, ContextPtr context)
 {
-    QueryTreeBuilder builder(IdentifierCaseFolding::Disallowed);
+    QueryTreeBuilder builder;
     return builder.buildTableFunction(query, context, {});
 }
 

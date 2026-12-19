@@ -236,8 +236,11 @@ HypotheticalBinding bindDefinition(
     const auto & columns = metadata.getColumns();
     for (const auto & name : required_columns)
         bindColumn(name, columns, binding);
-    bindNames(*definition, columns, context, {}, binding);
-    bindExpansions(definition, columns, context, binding);
+    /// The matchers are built from AST names and compared with real columns: read the names as written.
+    auto build_context = Context::createCopy(context);
+    build_context->setIdentifiersReadAsWritten(true);
+    bindNames(*definition, columns, build_context, {}, binding);
+    bindExpansions(definition, columns, build_context, binding);
     for (const auto & [matcher, names] : binding.expansions)
         for (const auto & name : names)
             binding.expanded_columns.insert(columns.getColumnOrSubcolumn(GetColumnsOptions::All, name).getNameInStorage());

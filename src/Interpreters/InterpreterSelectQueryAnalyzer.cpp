@@ -479,7 +479,7 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
     ProfileEventTimeIncrement<Microseconds> analysis_time_watch(ProfileEvents::QueryAnalysisMicroseconds);
 
     /// The text of a query; stored SQL that comes here (a view body) is marked in the context.
-    auto query_tree = buildQueryTree(query, context, IdentifierCaseFolding::Allowed);
+    auto query_tree = buildQueryTree(query, context);
 
     QueryTreePassManager query_tree_pass_manager(context);
     /// Only this analysis swaps the view source in, so only it may analyze the view source table without data.

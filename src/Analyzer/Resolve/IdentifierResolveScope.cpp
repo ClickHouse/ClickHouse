@@ -47,7 +47,12 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         if (parent_scope && parent_scope->context)
             union_node->getMutableContext()->setDistributed(parent_scope->context->isDistributed());
         if (!allow_compound_table_identifier_qualification)
+        {
+            /// The table-namespaces marker must not flip the case decision the builder already made for this (sub)query.
+            bool read_as_written = union_node->getContext()->areIdentifiersReadAsWritten();
             union_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
+            union_node->getMutableContext()->setIdentifiersReadAsWritten(read_as_written);
+        }
 
         context = union_node->getContext();
     }
@@ -56,7 +61,12 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         if (parent_scope && parent_scope->context)
             query_node->getMutableContext()->setDistributed(parent_scope->context->isDistributed());
         if (!allow_compound_table_identifier_qualification)
+        {
+            /// The table-namespaces marker must not flip the case decision the builder already made for this (sub)query.
+            bool read_as_written = query_node->getContext()->areIdentifiersReadAsWritten();
             query_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
+            query_node->getMutableContext()->setIdentifiersReadAsWritten(read_as_written);
+        }
 
         context = query_node->getContext();
         group_by_use_nulls = context->getSettingsRef()[Setting::group_by_use_nulls]
@@ -71,10 +81,8 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
 
 bool IdentifierResolveScope::isCaseInsensitiveIdentifiersEnabled() const
 {
-    /// Off for stored SQL, which is analyzed again by other users and in the background, and for a secondary query.
-    return isCaseInsensitiveIdentifiersSettingActive(context)
-        && allow_compound_table_identifier_qualification
-        && context->isCompoundTableIdentifierQualificationAllowed();
+    /// One predicate over the context, the same the builder used to lower-case the tree.
+    return isCaseInsensitiveIdentifiersSettingActive(context);
 }
 
 [[maybe_unused]] const IdentifierResolveScope * IdentifierResolveScope::getNearestQueryScope() const

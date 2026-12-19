@@ -1,0 +1,4 @@
+-- a SQL UDF body with a subquery over a mixed-case table resolves through the fallback (I2)
+1	0
+-- a UDF whose parameters differ only in case fails when called with the setting on
+BAD_ARGUMENTS
