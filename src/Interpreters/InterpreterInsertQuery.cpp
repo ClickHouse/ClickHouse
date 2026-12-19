@@ -30,6 +30,7 @@
 #include <Interpreters/QueryNormalizer.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Interpreters/processColumnTransformers.h>
+#include <Interpreters/readInOrderForInsertSelect.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -92,6 +93,7 @@ namespace Setting
     extern const SettingsBool async_insert_select_as_async_insert;
     extern const SettingsBool distributed_foreground_insert;
     extern const SettingsBool insert_null_as_default;
+    extern const SettingsBool optimize_insert_select_in_order;
     extern const SettingsBool optimize_trivial_insert_select;
     extern const SettingsBool parallel_view_processing;
     extern const SettingsDeduplicateInsertSelectMode deduplicate_insert_select;
@@ -159,7 +161,7 @@ namespace ErrorCodes
 
 InterpreterInsertQuery::InterpreterInsertQuery(
     const ASTPtr & query_ptr_, ContextMutablePtr context_, bool allow_materialized_, bool no_squash_, bool no_destination_, bool async_insert_,
-    bool is_initial_insert_, bool positional_arguments_already_resolved_)
+    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_)
     : WithMutableContext(context_)
     , logger(getLogger("InterpreterInsertQuery"))
     , query_ptr(query_ptr_)
@@ -169,6 +171,8 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , async_insert(async_insert_)
     , is_initial_insert(is_initial_insert_)
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
+    , query_snapshot_store(std::move(query_snapshot_store_))
+    , query_snapshot_participant(std::move(query_snapshot_participant_))
 {
     checkStackSize();
     if (auto quota = getContext()->getQuota())
@@ -659,8 +663,10 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table, query_ptr, std::make_shared<const Block>(std::move(query_sample_block)),
         async_insert, /*skip_destination_table*/ no_destination, max_insert_threads,
-        context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1);
+        context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1, query_snapshot_store);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
+    if (query.returning)
+        returning_metadata = insert_dependencies->getDestinationMetadata();
 
     const auto & settings = context->getSettingsRef();
 
@@ -906,7 +912,28 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
             .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
-        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline();
+
+        /// The rows of a single stream are written by a single thread in their order, so if they can be read in the order
+        /// of the table without sorting, its blocks are already sorted and form parts that do not overlap by the sorting key.
+        /// With several insert threads the streams are not merged: the merge takes one thread, while the streams are read,
+        /// sorted and written in parallel, which is faster even though the parts overlap.
+        /// Parallel replicas have to agree on the order of reading, which is decided before this point.
+        InterpreterSelectQueryAnalyzer::QueryPlanCallback read_in_order;
+        if (select_context->getSettingsRef()[Setting::optimize_insert_select_in_order]
+            && max_insert_threads == 1
+            && !no_destination
+            && !select_context->canUseTaskBasedParallelReplicas())
+        {
+            read_in_order = [&](QueryPlan & select_plan, const QueryPlanOptimizationSettings & optimization_settings)
+            {
+                auto metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
+                const auto insert_header = getSampleBlock(query, table, metadata_snapshot, getContext(), no_destination, allow_materialized);
+                if (tryReadInOrderForInsertSelect(select_plan, optimization_settings, insert_header, table, metadata_snapshot, select_context))
+                    LOG_DEBUG(logger, "The rows of INSERT ... SELECT are read in the order of the sorting key of the table");
+            };
+        }
+
+        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline(read_in_order, query_snapshot_participant);
         select_ignores_quota = interpreter_select_analyzer.ignoreQuota();
         return select_pipeline;
     }();
@@ -1249,12 +1276,11 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
             || hidden_views_forward_to_separate_context);
 
     /// A non-parallel quorum insert (`insert_quorum >= 2` or `'auto'`, with `insert_quorum_parallel = 0`)
-    /// permits a single in-flight quorum part per table: every `ReplicatedMergeTreeSink` checks in
-    /// `onStart` that the quorum of all previous writes is already satisfied (`checkQuorumPrecondition`)
-    /// and throws `UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE` otherwise. With a write fan-out every branch
-    /// runs its own sink - including branches that receive no data - so sibling sinks of the same
-    /// `INSERT` race against the not-yet-satisfied quorum node of the part committed by the branch that
-    /// got the data. Keep such inserts single-stream.
+    /// permits a single in-flight quorum part per table: every `ReplicatedMergeTreeSink` checks before
+    /// it writes its first rows that the quorum of all previous writes is already satisfied
+    /// (`checkQuorumPrecondition`) and throws `UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE` otherwise. With a
+    /// write fan-out the blocks of one `INSERT` go to several sinks, so a sink races against the
+    /// not-yet-satisfied quorum node of the part committed by a sibling sink. Keep such inserts single-stream.
     const bool sequential_quorum_insert = !settings[Setting::insert_quorum_parallel]
         && (settings[Setting::insert_quorum].is_auto || settings[Setting::insert_quorum].valueOr(0) >= 2);
 
@@ -1269,6 +1295,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         insert_threads,
         context);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
+    if (query.returning)
+        returning_metadata = insert_dependencies->getDestinationMetadata();
 
     QueryPipeline pipeline
         = buildPushPipelineFromDependencies(
@@ -1889,8 +1917,8 @@ BlockIO InterpreterInsertQuery::execute()
 
 void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StoragePtr & table, BlockIO & res)
 {
-    if (!returning_output)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING has no output for the inserted data");
+    if (!returning_output || !returning_metadata)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING has no output or metadata for the inserted data");
 
     if (!res.pipeline.completed())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING is not completed");
@@ -1904,7 +1932,7 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
 
     /// The RETURNING query reads the inserted data instead of the table,
     /// the same way as a materialized view reads the inserted blocks instead of its source table.
-    auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+    /// The table may have been altered since the data was built, so its structure is described by `returning_metadata`.
     std::shared_ptr<StorageValues> inserted_data_storage;
 
     /// `EXPLAIN PIPELINE` only prints the pipeline, which is not executed. Building the RETURNING query must not run the insert
@@ -1914,11 +1942,11 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
     {
         auto empty_block = inserted_data.getHeader().cloneEmpty();
         insert_for_explain = std::move(inserted_data);
-        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), metadata_snapshot->getColumns(), std::move(empty_block));
+        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), returning_metadata->getColumns(), std::move(empty_block));
     }
     else
     {
-        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), metadata_snapshot->getColumns(), std::move(inserted_data));
+        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), returning_metadata->getColumns(), std::move(inserted_data));
     }
 
     auto select_context = Context::createCopy(context);
