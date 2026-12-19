@@ -5550,6 +5550,22 @@ FunctionBasePtr createFunctionBaseCast(
     {
     }
 
+    /// A smaller `DateTime64` scale rounds distinct values to one, so that cast is not strict, which
+    /// `ToDateTimeMonotonicity` cannot tell: it does not see the scale of the result.
+    if (const auto * to_datetime64 = typeid_cast<const DataTypeDateTime64 *>(monotonicity_result_type.get()))
+    {
+        monotonicity = [to_scale = to_datetime64->getScale(), datetime64_monotonicity = std::move(monotonicity)](
+            const IDataType & type, const Field & left, const Field & right)
+        {
+            auto result = datetime64_monotonicity(type, left, right);
+            const auto from = removeLowCardinalityAndNullable(type.getPtr());
+            const auto * from_datetime64 = typeid_cast<const DataTypeDateTime64 *>(from.get());
+            if (from_datetime64 && from_datetime64->getScale() > to_scale)
+                result.is_strict = false;
+            return result;
+        };
+    }
+
     return std::make_unique<detail::FunctionCast>(
         *settings, name, std::move(monotonicity), data_types, return_type, diagnostic, cast_type, nulls_from_source_only);
 }

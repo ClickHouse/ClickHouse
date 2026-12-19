@@ -320,6 +320,7 @@ private:
         bool & is_smallest_column_requested,
         Aliases & aliases,
         bool cast_drifted_columns,
+        bool cast_for_order,
         const NameSet & child_dependency_names) const;
 
     /// An object of this helper class is created

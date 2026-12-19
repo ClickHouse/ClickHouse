@@ -1,0 +1,21 @@
+-- a child loses a column the Merge table declares
+INCOMPATIBLE_COLUMNS
+-- retried
+1	11
+2	1
+-- a child changes the type of a column
+1	2026-01-01 00:00:00.001
+2	2026-01-01 00:00:00.002
+-- retried
+1	2026-01-01 00:00:00.001
+2	2026-01-01 00:00:00.002
+-- the child whose conversion breaks the order is dropped
+1
+5
+-- the child whose conversion breaks the order is dropped, and another child loses a column
+INCOMPATIBLE_COLUMNS
+-- a local table starts matching the regexp of a Merge table with a filter of additional_table_filters
+INCOMPATIBLE_COLUMNS
+-- retried
+1
+5

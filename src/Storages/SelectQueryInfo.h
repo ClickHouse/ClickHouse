@@ -172,6 +172,11 @@ struct SelectQueryInfo
     /// Configured in StorageDistributed::getQueryProcessingStage()
     ClusterPtr optimized_cluster;
 
+    /// Whether the children of a `Merge` table evaluate the query in its types, see `merge_table_cast_columns_in_children`.
+    ///
+    /// Configured in StorageMerge::getQueryProcessingStage()
+    bool merge_children_cast_columns = false;
+
     TreeRewriterResultPtr syntax_analyzer_result;
 
     /// This is an additional filer applied to current table.
