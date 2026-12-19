@@ -614,23 +614,9 @@ END
 
 `transform` 함수는 `NULL`에서는 작동하지 않습니다.
 
-## 이어 붙이기 연산자 {#concatenation-operator}
+## 연결 연산자 {#concatenation-operator}
 
-`s1 || s2` – `concat(s1, s2) function.`
-
-27.1 버전부터는 첫 번째 피연산자가 배열이고 두 번째 피연산자는 배열이 아닌 경우, 또는 첫 번째 피연산자가 튜플이고 두 번째 피연산자는 튜플이 아닌 경우, 두 번째 피연산자가 첫 번째 피연산자의 원소로 추가됩니다:
-
-```sql
-SELECT [1, 2] || 3, (1, 2) || 3;
-```
-
-```text
-┌─concat([1, 2], 3)─┬─concat((1, 2), 3)─┐
-│ [1,2,3]           │ (1,2,3)           │
-└───────────────────┴───────────────────┘
-```
-
-`function_concat_appends_elements_to_arrays_and_tuples` 설정을 `0`으로 지정하면 두 피연산자를 모두 문자열로 변환하던 이전 동작으로 복원됩니다.
+`s1 || s2` – `concat(s1, s2)` 함수입니다.
 
 ## 람다 생성 연산자 {#lambda-creation-operator}
 

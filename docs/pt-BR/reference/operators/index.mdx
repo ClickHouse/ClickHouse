@@ -617,21 +617,7 @@ A função `transform` não funciona com `NULL`.
 
 ## Operador de concatenação {#concatenation-operator}
 
-`s1 || s2` – A `concat(s1, s2) function.`
-
-A partir da versão 27.1, quando o primeiro operando é um array e o segundo não, ou quando o primeiro é uma tupla e o segundo não, o segundo operando é adicionado ao primeiro como um elemento:
-
-```sql
-SELECT [1, 2] || 3, (1, 2) || 3;
-```
-
-```text
-┌─concat([1, 2], 3)─┬─concat((1, 2), 3)─┐
-│ [1,2,3]           │ (1,2,3)           │
-└───────────────────┴───────────────────┘
-```
-
-Definir a configuração `function_concat_appends_elements_to_arrays_and_tuples` como `0` restaura o comportamento anterior, que converte ambos os operandos em strings.
+`s1 || s2` – A função `concat(s1, s2) function.`
 
 ## Operador de criação de lambda {#lambda-creation-operator}
 
