@@ -112,7 +112,8 @@ static Field dateTime64StepResult(Int128 ticks, UInt32 scale)
   * or `DateTime64(0)` (whole seconds), which agrees with the narrow one wherever the result fits, and return the
   * result when it does not fit the storage type, so that the sequence stays monotonic: a border within the range of
   * the type stops the filling there, and `FillingRow` rejects a value the column cannot hold instead of writing a
-  * wrapped-around one. Kinds whose result is not of the storage type (e.g. an hour step over `Date`) are left as is.
+  * wrapped-around one. Kinds whose result is not of the storage type (an hour step over `Date`, a millisecond step
+  * over `DateTime`) are converted to whole days or seconds first (see `wholeDaysStep` and `fixedLengthStep`).
   */
 template <typename Impl, typename T>
 static std::optional<Int64> calendarStepOutOfStorageType(T value, Int64 delta, const DateLUTImpl & date_lut, const DateLUTImpl & utc_time_zone)
@@ -132,11 +133,12 @@ static std::optional<Int64> calendarStepOutOfStorageType(T value, Int64 delta, c
     return {};
 }
 
-/** A step of a fixed-length kind over DateTime64 is a fixed number of ticks of the column. Returns the step as a
-  * number of units and the number of ticks per unit, or nothing for the kinds that are not of fixed length.
+/** A step of a fixed-length kind over DateTime64 is a fixed number of ticks of the column, and so is one over
+  * DateTime, whose ticks are the seconds of scale 0. Returns the step as a number of units and the number of ticks
+  * per unit, or nothing for the kinds that are not of fixed length.
   *
-  * A unit finer than the scale of the column (e.g. `MILLISECOND` over `DateTime64(2)`) is not a whole number of
-  * ticks. The generic functions adding such a unit return the result in the finer scale of the unit
+  * A unit finer than the scale of the column (e.g. `MILLISECOND` over `DateTime64(2)` or `DateTime`) is not a whole
+  * number of ticks. The generic functions adding such a unit return the result in the finer scale of the unit
   * (`toDateTime64(..., 2) + INTERVAL 1 MILLISECOND` is a `DateTime64(3)`), which the filling would store back with
   * the scale of the column, so such a step is converted to whole ticks of the column instead, and a step that is
   * not a whole number of ticks is rejected: the column cannot hold the values it would generate.
@@ -146,9 +148,10 @@ static std::optional<Int64> calendarStepOutOfStorageType(T value, Int64 delta, c
   * ticks instead, which keeps exactly the same values before the bound (`STALENESS INTERVAL 1 MILLISECOND` over
   * `DateTime64(0)` keeps only the data value itself, like a one-second staleness).
   */
-static std::optional<std::pair<Int64, Int64>> fixedLengthStep(IntervalKind::Kind kind, Int64 step, UInt32 scale, bool exclusive_bound)
+static std::optional<std::pair<Int64, Int64>> fixedLengthStep(
+    IntervalKind::Kind kind, Int64 step, UInt32 scale, bool exclusive_bound, const IDataType & column_type)
 {
-    auto ticks = [kind, step, scale, exclusive_bound](Int64 seconds_per_unit, UInt32 unit_scale) -> std::pair<Int64, Int64>
+    auto ticks = [kind, step, scale, exclusive_bound, &column_type](Int64 seconds_per_unit, UInt32 unit_scale) -> std::pair<Int64, Int64>
     {
         if (unit_scale <= scale)
             return {step, seconds_per_unit * DecimalUtils::scaleMultiplier<Int64>(scale - unit_scale)};
@@ -161,8 +164,8 @@ static std::optional<std::pair<Int64, Int64>> fixedLengthStep(IntervalKind::Kind
         }
         if (step % units_per_tick != 0)
             throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
-                "WITH FILL STEP INTERVAL {} {} is not a whole number of ticks of the ORDER BY column type DateTime64({})",
-                step, IntervalKind(kind).toKeyword(), scale);
+                "WITH FILL STEP INTERVAL {} {} is not a whole number of ticks of the ORDER BY column type {}",
+                step, IntervalKind(kind).toKeyword(), column_type.getName());
         return {step / units_per_tick, 1};
     };
 
@@ -176,6 +179,34 @@ static std::optional<std::pair<Int64, Int64>> fixedLengthStep(IntervalKind::Kind
         case IntervalKind::Kind::Hour: return ticks(3600, 0);
         default: return {};
     }
+}
+
+/** A step of a fixed-length kind finer than a day over Date or Date32 is a whole number of days of the column. The
+  * generic functions adding such a kind return the result in seconds or in finer ticks (`toDate(...) + INTERVAL 24
+  * HOUR` is a `DateTime`), which the filling would store back as a number of days. Returns the step as a number of
+  * days instead, with the rules of `fixedLengthStep` for a unit finer than a tick: a step that is not a whole number
+  * of days is rejected, and a step of `STALENESS` is rounded away from zero. A step shorter than a day is rejected,
+  * as for the longer kinds. Returns nothing for the kinds of a day or longer.
+  */
+static std::optional<Int64> wholeDaysStep(IntervalKind kind, Int64 step, bool exclusive_bound, const IDataType & column_type)
+{
+    if (kind.getKind() >= IntervalKind::Kind::Day)
+        return {};
+
+    static constexpr Int64 nanoseconds_per_day = 86'400'000'000'000;
+    const Int64 units_per_day = nanoseconds_per_day / kind.toAvgNanoseconds();
+    const auto whole = std::div(step, units_per_day);
+    if (whole.quot == 0)
+        throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
+            "Value of step is too low ({} seconds). Must be >= 1 day", step * kind.toAvgNanoseconds() / 1'000'000'000);
+
+    if (exclusive_bound)
+        return whole.quot + (whole.rem > 0) - (whole.rem < 0);
+    if (whole.rem != 0)
+        throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
+            "WITH FILL STEP INTERVAL {} {} is not a whole number of days of the ORDER BY column type {}",
+            step, kind.toKeyword(), column_type.getName());
+    return whole.quot;
 }
 
 /** Computes the number of units a calendar step of `jumps_count` steps adds, and returns true when it (or, for a
@@ -251,20 +282,28 @@ static FillColumnDescription::StepFunction getStepFunction(
     {
         if (which.isDate() || which.isDate32())
         {
+            IntervalKind::Kind kind = step_kind->getKind();
             Int64 step_value = step.safeGet<Int64>();
-            Int64 avg_seconds = 0;
-            if (common::mulOverflow(step_value, static_cast<Int64>(step_kind->toAvgSeconds()), avg_seconds))
-                throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
-                                "Overflow in WITH FILL step value");
-            if (avg_seconds > -86400 && avg_seconds < 86400)
-                throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
-                                "Value of step is too low ({} seconds). Must be >= 1 day", avg_seconds);
-        }
+            if (const auto days = wholeDaysStep(*step_kind, step_value, exclusive_bound, *type))
+            {
+                kind = IntervalKind::Kind::Day;
+                step_value = *days;
+            }
+            else
+            {
+                Int64 avg_seconds = 0;
+                if (common::mulOverflow(step_value, static_cast<Int64>(step_kind->toAvgSeconds()), avg_seconds))
+                    throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
+                                    "Overflow in WITH FILL step value");
+                if (avg_seconds > -86400 && avg_seconds < 86400)
+                    throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
+                                    "Value of step is too low ({} seconds). Must be >= 1 day", avg_seconds);
+            }
 
-        if (which.isDate())
-            return getStepFunction<UInt16>(step_kind.value(), step.safeGet<Int64>(), DateLUT::instance());
-        else if (which.isDate32())
-            return getStepFunction<Int32>(step_kind.value(), step.safeGet<Int64>(), DateLUT::instance());
+            if (which.isDate())
+                return getStepFunction<UInt16>(kind, step_value, DateLUT::instance());
+            return getStepFunction<Int32>(kind, step_value, DateLUT::instance());
+        }
         else if (const auto * date_time = checkAndGetDataType<DataTypeDateTime>(type.get()))
         {
             /// The functions adding seconds, minutes and hours multiply the step by the length of the unit with
@@ -272,22 +311,14 @@ static FillColumnDescription::StepFunction getStepFunction(
             /// 5124095576030432 HOUR`, whose length in seconds wraps to 3584) lands on a value that is still in
             /// the range of the column and ahead of the current one. Add the seconds of these kinds with saturation
             /// instead, as for DateTime64: a result out of the range of the column is returned as is, so that
-            /// `FillingRow` stops the filling at its border or rejects a value the column cannot hold.
+            /// `FillingRow` stops the filling at its border or rejects a value the column cannot hold. A step of a
+            /// finer kind is converted to whole seconds, the ticks of the column.
             const Int64 step_value = step.safeGet<Int64>();
-            Int64 seconds_per_unit = 0;
-            switch (step_kind->getKind())
+            if (const auto fixed_length_step = fixedLengthStep(step_kind->getKind(), step_value, /*scale=*/0, exclusive_bound, *type))
             {
-                case IntervalKind::Kind::Second: seconds_per_unit = 1; break;
-                case IntervalKind::Kind::Minute: seconds_per_unit = 60; break;
-                case IntervalKind::Kind::Hour: seconds_per_unit = 3600; break;
-                default: break;
-            }
-
-            if (seconds_per_unit)
-            {
-                return [step_value, seconds_per_unit](Field & field, Int64 jumps_count)
+                return [step_units = fixed_length_step->first, seconds_per_unit = fixed_length_step->second](Field & field, Int64 jumps_count)
                 {
-                    const Int64 res = addStepSaturating(static_cast<UInt32>(field.safeGet<UInt32>()), step_value, jumps_count, seconds_per_unit);
+                    const Int64 res = addStepSaturating(static_cast<UInt32>(field.safeGet<UInt32>()), step_units, jumps_count, seconds_per_unit);
 
                     if (res < 0 || res > static_cast<Int64>(std::numeric_limits<UInt32>::max()))
                         field = res;
@@ -310,7 +341,7 @@ static FillColumnDescription::StepFunction getStepFunction(
             /// of a fixed-length step exactly instead (see `dateTime64StepResult`): a value past the range of the
             /// column shortens the jump, and a single such step is rejected as a value the column cannot hold or
             /// stops the filling at its border.
-            if (const auto fixed_length_step = fixedLengthStep(step_kind->getKind(), converted_step, date_time64->getScale(), exclusive_bound))
+            if (const auto fixed_length_step = fixedLengthStep(step_kind->getKind(), converted_step, date_time64->getScale(), exclusive_bound, *type))
             {
                 return [step_units = fixed_length_step->first, step_ticks = fixed_length_step->second](Field & field, Int64 jumps_count)
                 {
@@ -527,22 +558,16 @@ static bool tryConvertFields(FillColumnDescription & descr, const DataTypePtr & 
   */
 /** Walks a fill with an INTERVAL step over Date or DateTime from FROM towards the boundary of the storage type in
   * the fill direction, and returns the last value the filling generates within the boundary. The fill is anchored
-  * at FROM, so the walk does not depend on the data. A step of a fixed length (a day or week over Date, a second,
-  * minute or hour over DateTime) advances by many steps at once, as `FillingRow::doLongJump` does, which is exact
-  * for such a step; any other step is a calendar step of at least a day, so the boundary is at most tens of
-  * thousands of steps away and the walk takes them one at a time. Returns nothing for the kinds finer than a
-  * second over DateTime, whose results are not of the storage type.
+  * at FROM, so the walk does not depend on the data. A step of a fixed length (a week or a finer kind over Date, an
+  * hour or a finer kind over DateTime) advances by many steps at once, as `FillingRow::doLongJump` does, which is
+  * exact for such a step; any other step is a calendar step of at least a day, so the boundary is at most tens of
+  * thousands of steps away and the walk takes them one at a time.
   */
-static std::optional<Field> walkIntervalFillToStorageTypeBoundary(const FillColumnDescription & descr, int direction)
+static Field walkIntervalFillToStorageTypeBoundary(const FillColumnDescription & descr, int direction)
 {
     const WhichDataType which(descr.fill_column_type);
     const auto kind = descr.step_kind->getKind();
-    if (which.isDateTime() && kind < IntervalKind::Kind::Second)
-        return {};
-
-    const bool fixed_length = which.isDate()
-        ? kind == IntervalKind::Kind::Day || kind == IntervalKind::Kind::Week
-        : kind <= IntervalKind::Kind::Hour;
+    const bool fixed_length = kind <= (which.isDate() ? IntervalKind::Kind::Week : IntervalKind::Kind::Hour);
 
     const Field & boundary = direction > 0 ? descr.fill_representable_max : descr.fill_representable_min;
 
@@ -624,13 +649,10 @@ static std::optional<Field> fillValueRequiredToFitColumnType(const FillColumnDes
         if (which.isDate32() || which.isDateTime64())
             return {};
 
-        auto last_value = walkIntervalFillToStorageTypeBoundary(descr, direction);
-        if (!last_value)
-            return descr.fill_to;
-
-        Field next_value = *last_value;
+        Field last_value = walkIntervalFillToStorageTypeBoundary(descr, direction);
+        Field next_value = last_value;
         descr.step_func(next_value, 1);
-        if (less(*last_value, next_value, direction) && less(next_value, descr.fill_to, direction))
+        if (less(last_value, next_value, direction) && less(next_value, descr.fill_to, direction))
             return next_value;
         return last_value;
     }
