@@ -1814,7 +1814,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
         const bool is_kafka = engine_name == "Kafka";
         const bool is_queue = engine_name == "S3Queue" || engine_name == "AzureQueue";
         const bool is_paimon = startsWith(engine_name, "Paimon");
-        for (auto & change : storage.settings->changes)
+        for (auto & change : mutableNode(storage.settings)->changes)
         {
             const bool is_keeper_path = (is_kafka && change.name == "kafka_keeper_path")
                 || (is_queue && (change.name == "keeper_path" || change.name == "s3queue_keeper_path"))
