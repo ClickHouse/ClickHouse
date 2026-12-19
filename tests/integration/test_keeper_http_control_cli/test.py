@@ -7,7 +7,12 @@ import pytest
 import requests
 
 import helpers.keeper_utils as keeper_utils
-from helpers.cluster import ClickHouseCluster, ClickHouseInstance
+from helpers.cluster import (
+    ClickHouseCluster,
+    ClickHouseInstance,
+    get_docker_compose_path,
+    run_and_check,
+)
 
 cluster = ClickHouseCluster(__file__)
 CONFIG_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "configs")
@@ -283,6 +288,33 @@ def test_http_commands_complete(started_cluster):
         finally:
             if client.exists(dirname):
                 client.rmr(dirname)
+
+
+def test_dashboard_cli(started_cluster):
+    # Run the script served by Keeper with the same Node.js image as the Web UI tests.
+    script_path = os.path.join(os.path.dirname(__file__), "dashboard_harness.js")
+    compose_path = os.path.join(
+        get_docker_compose_path(), "docker_compose_mysql_js_client.yml"
+    )
+    with open(script_path, "rb") as script:
+        output = run_and_check(
+            cluster.compose_cmd(
+                "--env-file",
+                node1.env_file,
+                "-f",
+                compose_path,
+                "run",
+                "--rm",
+                "--no-deps",
+                "-T",
+                "mysqljs1",
+                "node",
+                "-",
+                f"http://{node1.ip_address}:9182/dashboard",
+            ),
+            input=script.read(),
+        )
+    assert "Dashboard CLI checks passed" in output
 
 
 def test_http_commands_quoted_semicolon_node(started_cluster):

@@ -521,7 +521,12 @@
             border: 1px solid var(--storage-ui-button-border-color);
         }
 
-        .cli-button:hover {
+        .cli-button:disabled {
+            cursor: wait;
+            opacity: 0.5;
+        }
+
+        .cli-button:hover:not(:disabled) {
             background-color: var(--storage-ui-button-hover-color);
         }
 
@@ -832,13 +837,13 @@
                     </div>
                 </div>
 
-                <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem;">
-                    <button class="cli-button monospace" onclick="runQuickCommand('ruok')" title="Tests if the server is running in a non-error state">ruok</button>
-                    <button class="cli-button monospace" onclick="runQuickCommand('mntr')" title="Outputs monitoring metrics">mntr</button>
-                    <button class="cli-button monospace" onclick="runQuickCommand('stat')" title="Lists brief details for the server">stat</button>
-                    <button class="cli-button monospace" onclick="runQuickCommand('conf')" title="Prints serving configuration">conf</button>
-                    <button class="cli-button monospace" onclick="runQuickCommand('ls \'/\'')" title="List root children">ls '/'</button>
-                    <button class="cli-button monospace" onclick="runQuickCommand('help')" title="Show available commands">help</button>
+                <div id="quick-commands" style="display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem;">
+                    <button class="cli-button monospace" onclick="executeCommand('ruok')" title="Tests if the server is running in a non-error state">ruok</button>
+                    <button class="cli-button monospace" onclick="executeCommand('mntr')" title="Outputs monitoring metrics">mntr</button>
+                    <button class="cli-button monospace" onclick="executeCommand('stat')" title="Lists brief details for the server">stat</button>
+                    <button class="cli-button monospace" onclick="executeCommand('conf')" title="Prints serving configuration">conf</button>
+                    <button class="cli-button monospace" onclick="executeCommand('ls \'/\'')" title="List root children">ls '/'</button>
+                    <button class="cli-button monospace" onclick="executeCommand('help')" title="Show available commands">help</button>
                 </div>
 
                 <div id="command-scrolling-container"
@@ -1959,21 +1964,25 @@
     const COMPLETION_DISPLAY_LIMIT = 1000;
     let pending_completion_display = null;
 
-    function setPendingCompletionDisplay(matches) {
-        pending_completion_display = matches;
+    function setPendingCompletionDisplay(prefix) {
+        pending_completion_display = prefix;
         const prompt = document.querySelector(".command-prompt");
         if (prompt)
-            prompt.classList.toggle("pending-completion", matches !== null);
+            prompt.classList.toggle("pending-completion", prefix !== null);
+    }
+
+    function commonPrefixLength(a, b) {
+        let i = 0;
+        while (i < a.length && a[i] === b[i]) ++i;
+        // Two different supplementary code points can share a high surrogate.
+        if (i && /[\uD800-\uDBFF]/.test(a[i - 1])) --i;
+        return i;
     }
 
     function longestCommonPrefix(strings) {
-        if (strings.length === 0) return "";
-        let common = strings[0];
-        for (let i = 1; i < strings.length; i++) {
-            while (!strings[i].startsWith(common)) {
-                common = common.slice(0, -1);
-            }
-        }
+        let common = strings[0] ?? "";
+        for (let i = 1; common && i < strings.length; ++i)
+            common = common.slice(0, commonPrefixLength(common, strings[i]));
         return common;
     }
 
@@ -1987,30 +1996,8 @@
         return new TextDecoder().decode(bytes.subarray(0, n));
     }
 
-    function formatColumns(items) {
+    function formatCompletionColumns(items, lcp = longestCommonPrefix(items)) {
         if (items.length === 0) return "";
-        const maxLen = items.reduce((max, s) => Math.max(max, s.length), 0);
-        const colWidth = maxLen + 2;
-        const termWidth = 80;
-        const cols = Math.max(1, Math.floor(termWidth / colWidth));
-        const rows = Math.ceil(items.length / cols);
-        let result = "";
-        for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < cols; c++) {
-                const idx = r + c * rows;
-                if (idx >= items.length) break;
-                result += items[idx].padEnd(c < cols - 1 ? colWidth : 0);
-            }
-            result += "\n";
-        }
-        return result;
-    }
-
-    /// Match replxx (keeper-client) LCP highlighting, using magenta (35) rather than
-    /// bright-magenta (95) so the dashboard palette (.ansi-magenta) stays consistent.
-    function formatCompletionColumns(items) {
-        if (items.length === 0) return "";
-        const lcp = longestCommonPrefix(items);
         const maxLen = items.reduce((max, s) => Math.max(max, s.length), 0);
         const colWidth = maxLen + 2;
         const termWidth = 80;
@@ -2036,83 +2023,86 @@
         return result;
     }
 
-    function showCompletionMatches(inputValue, matches) {
-        appendToOutput(`➜ ${cli_cwd} ${inputValue}\n`);
-        if (matches.length > COMPLETION_DISPLAY_LIMIT) {
-            /// Hide the live prompt until y/n/Tab.
-            setPendingCompletionDisplay(matches);
-            appendToOutput(`Display all ${matches.length} possibilities? (y/n) `);
-        } else {
-            appendToOutput(formatCompletionColumns(matches));
-        }
-        scrollCommandOutputToBottom();
+    let completion_request = null;
+
+    function cancelCompletion() {
+        completion_request?.abort();
+        completion_request = null;
+        setPendingCompletionDisplay(null);
     }
 
-    let tab_completion_in_progress = false;
-
-    async function handleTabCompletion(input) {
-        if (tab_completion_in_progress) return;
-        tab_completion_in_progress = true;
-        try { await handleTabCompletionImpl(input); } finally { tab_completion_in_progress = false; }
+    function applyCompletion(input, prefix, completed, suffix) {
+        // The text after the caret may already contain part of the completion.
+        // Keep following arguments and reuse an existing closing quote.
+        const added = completed.slice(prefix.length);
+        const overlap = commonPrefixLength(added, suffix);
+        let tail = suffix.slice(overlap);
+        if (overlap < added.length && tail[0] === added.at(-1) && /(?:^|[^\\])(?:\\\\)*['"]$/.test(completed))
+            tail = tail.slice(1);
+        input.value = completed + tail;
+        input.setSelectionRange(completed.length, completed.length);
     }
 
-    async function handleTabCompletionImpl(input) {
-        const requestValue = input.value;
-        const requestCwd = cli_cwd;
-        const requestStart = input.selectionStart;
-        const requestEnd = input.selectionEnd;
-        const cursor = requestStart ?? input.value.length;
-        const prefix = input.value.substring(0, cursor);
-        const suffix = input.value.substring(cursor);
-
+    async function handleTabCompletion(input, confirmedPrefix = null) {
+        if (input.disabled || completion_request) return;
+        const request = new AbortController();
+        completion_request = request;
+        const {value, selectionStart, selectionEnd} = input;
+        const cwd = cli_cwd;
+        const prefix = confirmedPrefix ?? value.slice(0, selectionStart);
         try {
             const url = new URL(window.location);
             url.pathname = "/api/v1/commands";
-            url.search = "?" + new URLSearchParams({
-                complete: prefix,
-                cwd: cli_cwd,
-            }).toString();
-            const res = await fetch(url.toString());
+            const params = new URLSearchParams({complete: prefix, cwd});
+            if (confirmedPrefix === null)
+                params.set("complete_limit", COMPLETION_DISPLAY_LIMIT);
+            url.search = params.toString();
+            const res = await fetch(url, {signal: request.signal});
             if (!res.ok) return;
             const data = await res.json();
-            // Discard if the user typed, moved the caret, or changed cwd while the request was in flight.
-            if (input.value !== requestValue || cli_cwd !== requestCwd
-                || input.selectionStart !== requestStart
-                || input.selectionEnd !== requestEnd)
+            if (request.signal.aborted || input.value !== value || cli_cwd !== cwd
+                || input.selectionStart !== selectionStart || input.selectionEnd !== selectionEnd)
                 return;
 
-            const matches = Array.isArray(data.completions) ? data.completions : [];
-            if (matches.length === 0) return;
-
-            const replaceStart = Number.isFinite(data.replace_start) ? data.replace_start : 0;
-            const head = sliceByUtf8ByteOffset(prefix, replaceStart);
-
-            const applyCompletion = (inserted) => {
-                const completedPrefix = head + inserted;
-                input.value = completedPrefix + suffix;
-                input.setSelectionRange(completedPrefix.length, completedPrefix.length);
-            };
-
-            if (matches.length === 1) {
-                applyCompletion(matches[0]);
+            const matches = data.completions;
+            if (confirmedPrefix !== null) {
+                appendToOutput(formatCompletionColumns(matches));
+                scrollCommandOutputToBottom();
                 return;
             }
 
-            applyCompletion(longestCommonPrefix(matches));
-            showCompletionMatches(input.value, matches);
-        } catch (e) { /* ignore fetch errors */ }
+            const count = data.completion_count ?? matches.length;
+            if (!count) return;
+            const head = sliceByUtf8ByteOffset(prefix, data.replace_start);
+            const replacement = data.common_prefix ?? longestCommonPrefix(matches);
+            applyCompletion(input, prefix, head + replacement, value.slice(selectionEnd));
+            if (count === 1) return;
+
+            appendToOutput(`➜ ${cwd} ${input.value}\n`);
+            if (count > COMPLETION_DISPLAY_LIMIT) {
+                setPendingCompletionDisplay(prefix);
+                appendToOutput(`Display all ${count} possibilities? (y/n) `);
+            } else {
+                appendToOutput(formatCompletionColumns(matches, replacement));
+            }
+            scrollCommandOutputToBottom();
+        } catch (err) {
+            if (!request.signal.aborted)
+                console.warn("Keeper completion failed", err);
+        } finally {
+            if (completion_request === request)
+                completion_request = null;
+        }
     }
 
     function clearCommandOutput() {
         document.querySelector("#command-output").innerHTML = "";
-        /// Cancel any in-flight "Display all N possibilities? (y/n)" so Clear /
-        /// Ctrl+L cannot leave the prompt hidden via .pending-completion.
-        setPendingCompletionDisplay(null);
+        cancelCompletion();
     }
 
     function appendToOutput(text) {
         const command_output = document.querySelector("#command-output");
-        command_output.innerHTML += ansiToHtml(text);
+        command_output.insertAdjacentHTML("beforeend", ansiToHtml(text));
     }
 
     function scrollCommandOutputToBottom() {
@@ -2125,34 +2115,32 @@
         document.getElementById("command-cwd").textContent = cli_cwd;
     }
 
-    function runQuickCommand(command) {
-        let command_input = document.querySelector("#command");
-        command_input.value = "";
-        executeCommand(command);
+    function setCommandBusy(busy) {
+        document.querySelector("#command").disabled = busy;
+        for (const button of document.querySelectorAll("#quick-commands button"))
+            button.disabled = busy;
     }
 
     async function executeCommand(command) {
         const command_input = document.querySelector("#command");
         const command_output = document.querySelector("#command-output");
 
-        if (command.trim() === "")
+        if (command_input.disabled || command.trim() === "")
             return;
+
+        cancelCompletion();
+        command_input.value = "";
 
         if (cli_history.length === 0 || cli_history[cli_history.length - 1] !== command)
             cli_history.push(command);
         cli_history_index = cli_history.length;
-
-        /// Mouse-triggered actions (quick-command buttons) bypass the keydown
-        /// handler that dismisses the large-completion prompt; clear it so the
-        /// prompt is not left hidden under .pending-completion while the command runs.
-        setPendingCompletionDisplay(null);
 
         appendToOutput(`➜ ${cli_cwd} ${command}\n`);
         scrollCommandOutputToBottom();
 
         /// `cd` is executed on the server so path resolution and existence
         /// checks match `keeper-client` instead of a second JS implementation.
-        command_input.disabled = true;
+        setCommandBusy(true);
         try {
             const url = new URL(window.location);
             url.pathname = "/api/v1/commands";
@@ -2182,7 +2170,7 @@
         } catch (err) {
             appendToOutput(`Unexpected error: ${err.message || err}\n`);
         } finally {
-            command_input.disabled = false;
+            setCommandBusy(false);
             command_input.focus();
             scrollCommandOutputToBottom();
         }
@@ -2202,52 +2190,31 @@
         });
 
         function handleCompletionDisplayKeys(event) {
-            if (pending_completion_display === null)
+            const prefix = pending_completion_display;
+            if (prefix === null)
                 return false;
 
-            switch (event.key) {
-                case "y":
-                case "Y":
-                case "Tab": {
-                    event.preventDefault();
-                    const answer = (event.code === "Tab") ? "" : "y";
-                    appendToOutput(answer + "\n" + formatCompletionColumns(pending_completion_display));
-                    setPendingCompletionDisplay(null);
-                    scrollCommandOutputToBottom();
-                    return true;
-                }
-                case "n":
-                case "N":
-                    event.preventDefault();
-                    appendToOutput("n\n");
-                    setPendingCompletionDisplay(null);
-                    scrollCommandOutputToBottom();
-                    return true;
-                case "Enter":
-                    event.preventDefault();
-                    appendToOutput("\n");
-                    setPendingCompletionDisplay(null);
-                    scrollCommandOutputToBottom();
-                    return true;
-                case "c":
-                case "C":
-                    if (event.ctrlKey) {
-                        event.preventDefault();
-                        appendToOutput("^C\n");
-                        setPendingCompletionDisplay(null);
-                        scrollCommandOutputToBottom();
-                        return true;
-                    }
-                    break;
-            }
-
-            appendToOutput("\n");
             setPendingCompletionDisplay(null);
+            const key = event.key.toLowerCase();
+            const confirm = key === "y" || key === "tab";
+            const cancel = event.ctrlKey && key === "c";
+            if (confirm || cancel || key === "n" || key === "enter")
+                event.preventDefault();
+            const answer = cancel ? "^C" : (key === "y" || key === "n" ? key : "");
+            appendToOutput(answer + "\n");
             scrollCommandOutputToBottom();
+            if (confirm)
+                handleTabCompletion(command_input, prefix);
             return true;
         }
 
+        command_input.addEventListener("input", cancelCompletion);
         command_input.addEventListener("keydown", function (event) {
+            if (event.ctrlKey && event.code === "KeyL") {
+                event.preventDefault();
+                clearCommandOutput();
+                return;
+            }
             if (handleCompletionDisplayKeys(event))
                 return;
 
@@ -2258,9 +2225,7 @@
                     break;
                 case "Enter": {
                     event.preventDefault();
-                    const command = command_input.value;
-                    command_input.value = "";
-                    executeCommand(command);
+                    executeCommand(command_input.value);
                     break;
                 }
                 case "ArrowUp":
@@ -2280,15 +2245,10 @@
                         command_input.value = "";
                     }
                     break;
-                case "KeyL":
-                    if (event.ctrlKey) {
-                        event.preventDefault();
-                        clearCommandOutput();
-                    }
-                    break;
                 case "KeyC":
                     if (event.ctrlKey) {
                         event.preventDefault();
+                        cancelCompletion();
                         if (command_input.value !== "") {
                             appendToOutput(`➜ ${cli_cwd} ${command_input.value}^C\n`);
                             command_input.value = "";
