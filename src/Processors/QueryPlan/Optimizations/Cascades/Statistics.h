@@ -114,6 +114,13 @@ void remapColumnStatsOfStep(
 
 std::optional<ExpressionStatistics> estimateStatistics(QueryPlan::Node & node);
 
+/// Applies to `statistics` of the output of `step` what the step's own predicate guarantees about its columns: a column
+/// that the predicate fixes to a constant (an equality with a constant at the top of the predicate or under `AND`) has
+/// one distinct value. The predicate is the filter of a `FilterStep` and the `PREWHERE` of a `MergeTree` read. The
+/// estimators give a predicate a selectivity, which only lowers the row count, so every way of getting the statistics
+/// of such a step needs this.
+void applyPredicateGuarantees(const IQueryPlanStep & step, ExpressionStatistics & statistics);
+
 /// Sets `physical_read_bytes` from the rows the primary key keeps (`physical_selected_rows`,
 /// from the index analysis): a filter off the sorting key prunes no granules, and each
 /// surviving granule is read whole. The output estimate acts as a lower bound: stat hints mark

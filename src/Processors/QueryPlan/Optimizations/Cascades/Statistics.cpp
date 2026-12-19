@@ -4,7 +4,10 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <Common/VectorWithMemoryTracking.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnConst.h>
+#include <Functions/IFunction.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/IDataType.h>
 #include <IO/Operators.h>
@@ -446,6 +449,72 @@ static std::optional<ExpressionStatistics> estimateObjectStorageReadStatistics(
     /// The scan also reads the deleted rows; they are left out, so this is the cost of reading the live rows.
     fillPhysicalReadBytes(stats, rows);
     return stats;
+}
+
+namespace
+{
+
+const ActionsDAG::Node * skipAliasNodes(const ActionsDAG::Node * node)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.front();
+    return node;
+}
+
+/// The inputs of `actions` that `predicate` fixes to a constant: `input = constant` at the top or under `AND`.
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> inputsFixedByPredicate(const ActionsDAG::Node & predicate)
+{
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> inputs;
+    VectorWithMemoryTracking<const ActionsDAG::Node *> nodes{&predicate};
+    while (!nodes.empty())
+    {
+        const auto * node = skipAliasNodes(nodes.back());
+        nodes.pop_back();
+        if (node->type != ActionsDAG::ActionType::FUNCTION || !node->function_base)
+            continue;
+
+        const String & name = node->function_base->getName();
+        if (name == "and")
+        {
+            nodes.insert(nodes.end(), node->children.begin(), node->children.end());
+            continue;
+        }
+        if (name != "equals" || node->children.size() != 2)
+            continue;
+
+        auto is_constant = [](const ActionsDAG::Node * child) { return child->column && isColumnConst(*child->column); };
+        const auto * left = skipAliasNodes(node->children[0]);
+        const auto * right = skipAliasNodes(node->children[1]);
+        const auto * column = is_constant(right) ? left : is_constant(left) ? right : nullptr;
+        if (column && column->type == ActionsDAG::ActionType::INPUT)
+            inputs.insert(column);
+    }
+    return inputs;
+}
+
+/// Gives NDV 1 to the output columns of `actions` that carry an input that `predicate` fixes to a constant.
+void applyPredicateOfActions(const ActionsDAG & actions, const String & predicate_name, ExpressionStatistics & statistics)
+{
+    const auto * predicate = actions.tryFindInOutputs(predicate_name);
+    if (!predicate)
+        return;
+    const auto fixed_inputs = inputsFixedByPredicate(*predicate);
+    if (fixed_inputs.empty())
+        return;
+    for (const auto * output : actions.getOutputs())
+        if (fixed_inputs.contains(skipAliasNodes(output)))
+            statistics.column_statistics[output->result_name].num_distinct_values = 1;
+}
+
+}
+
+void applyPredicateGuarantees(const IQueryPlanStep & step, ExpressionStatistics & statistics)
+{
+    if (const auto * filter_step = typeid_cast<const FilterStep *>(&step))
+        applyPredicateOfActions(filter_step->getExpression(), filter_step->getFilterColumnName(), statistics);
+    else if (const auto * read_step = typeid_cast<const ReadFromMergeTree *>(&step))
+        if (const auto & prewhere_info = read_step->getPrewhereInfo())
+            applyPredicateOfActions(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, statistics);
 }
 
 std::optional<ExpressionStatistics> estimateStatistics(QueryPlan::Node & node)

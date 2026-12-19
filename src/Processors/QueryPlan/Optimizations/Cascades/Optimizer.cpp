@@ -229,6 +229,8 @@ std::pair<GroupId, ExpressionProperties> CascadesOptimizer::addGroup(QueryPlan::
     }
 
     std::optional<ExpressionStatistics> prepopulated_statistics = estimateStatistics(node);
+    if (prepopulated_statistics)
+        applyPredicateGuarantees(*node.step, *prepopulated_statistics);
 
     auto group_expression = std::make_shared<GroupExpression>(std::move(node.step));
     auto group_id = memo.addGroup(group_expression);

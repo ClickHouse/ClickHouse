@@ -230,6 +230,8 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
         group->statistics = ExpressionStatistics();
     }
 
+    applyPredicateGuarantees(*plan_step, *group->statistics);
+
     LOG_TEST(log, "Derived statistics for group #{}:\n{}",
         group_id, group->statistics->dump());
 }
