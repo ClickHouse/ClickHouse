@@ -3990,6 +3990,17 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             }
                         }
 
+                        if (auto * function_node = current->as<FunctionNode>())
+                        {
+                            replace_recursive(function_node->getParametersNode());
+                            replace_recursive(function_node->getArgumentsNode());
+
+                            /// An identifier in the window slot is a window name from OVER w, not a column.
+                            if (function_node->hasWindow() && function_node->getWindowNode()->as<WindowNode>())
+                                replace_recursive(function_node->getWindowNode());
+                            return;
+                        }
+
                         if (!current->as<LambdaNode>() && !current->as<MatcherNode>()
                             && !isTableExpressionNodeType(current->getNodeType()))   /// table, table function, query, union
                         {
