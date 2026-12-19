@@ -15,7 +15,7 @@
         CREATE TABLE map_contains_value_subcolumn_perf
         (
             id UInt64,
-            m Map(String, UInt64)
+            m Map(String, UInt64) CODEC(LZ4)
         )
         ENGINE = MergeTree
         ORDER BY id

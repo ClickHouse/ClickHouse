@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import uuid
 from typing import Dict
 
@@ -240,7 +241,7 @@ def check_backup_and_restore(
     node.query(
         f"""
     DROP TABLE IF EXISTS data SYNC;
-    CREATE TABLE data (key Int, value String, array Array(String)) Engine=MergeTree() ORDER BY tuple() SETTINGS storage_policy='{storage_policy}', min_bytes_for_full_part_storage = 0;
+    CREATE TABLE data (key Int, value String, array Array(String)) Engine=MergeTree() ORDER BY tuple() SETTINGS storage_policy='{storage_policy}', min_bytes_for_full_part_storage = 0, enable_adaptive_codec_selection = 0;
     INSERT INTO data SELECT * FROM generateRandom('key Int, value String, array Array(String)') LIMIT {size} {format_settings(insert_settings)};
     {optimize_table_query}
     """
@@ -718,6 +719,178 @@ def test_backup_to_s3_native_copy_multipart(cluster):
         )
         > 0
     )
+
+
+def _list_backup_objects(cluster, backup_name):
+    return list(
+        cluster.minio_client.list_objects(
+            "root", f"data/backups/{backup_name}/", recursive=True
+        )
+    )
+
+
+def test_backup_to_s3_packed_format(cluster):
+    # Packing coalesces many small backup data files into a few pack objects, cutting the objects (and PUT
+    # requests) written. Restore downloads each pack with one GET and writes each member with one PUT.
+    node = cluster.instances["node"]
+    storage_policy = "policy_s3"
+    backup_name = new_backup_name()
+    backup_destination = f"S3('http://minio1:9001/root/data/backups/{backup_name}', 'minio', '{minio_secret_key}')"
+    _, restore_events = check_backup_and_restore(
+        cluster,
+        storage_policy,
+        backup_destination,
+        backup_settings={"backup_use_packed_format": 1, "id": backup_name},
+    )
+
+    # Each member read is bounded to its range. Restore reads the metadata, each pack's index (at most the whole
+    # pack) and every stored byte once, so at most twice the backup; an unbounded read per member pulls the rest
+    # of its pack each time.
+    backup_objects = _list_backup_objects(cluster, backup_name)
+    backup_size = sum(o.size for o in backup_objects)
+    assert (
+        restore_events["ReadBufferFromS3Bytes"] <= 2 * backup_size
+    ), f"restore read {restore_events['ReadBufferFromS3Bytes']} bytes from a backup of {backup_size} bytes"
+    packs = sum(1 for o in backup_objects if o.object_name.rsplit("/", 1)[-1].startswith("packs_"))
+    assert restore_events.get("BackupPackDownloads", 0) == packs, f"events={restore_events} packs={packs}"
+
+    # Fewer objects than files: the MinIO listing holds one object per entry plus the .backup manifest. The
+    # listing is the ground truth, since native-copy CopyObject / UploadPartCopy events are not recorded in
+    # system.blob_storage_log.
+    num_files, num_entries = map(
+        int,
+        node.query(
+            f"SELECT num_files, num_entries FROM system.backups WHERE id = '{backup_name}'"
+        ).split(),
+    )
+    objects = len(backup_objects)
+    assert (
+        objects == num_entries + 1 and num_entries < num_files
+    ), f"packing did not reduce backup object count: objects={objects} entries={num_entries} files={num_files}"
+
+
+def test_backup_to_s3_full_pack_is_single_put(cluster):
+    # backup_pack_size bounds the whole pack object, front index included, and its default is the single-part
+    # upload limit, so a full pack is one PutObject. Files of ~20 KB leave a full pack less slack than its index.
+    node = cluster.instances["node"]
+    name = f"full_pack_{uuid.uuid4().hex}"
+    columns = ", ".join(f"c{i} String" for i in range(100))
+    # The second argument keeps the 100 calls distinct, otherwise they collapse into one column of duplicates.
+    values = ", ".join(f"randomString(10, {i})" for i in range(100))
+    try:
+        node.query(
+            f"CREATE TABLE {name} ({columns}) ENGINE=MergeTree ORDER BY tuple() "
+            "SETTINGS min_bytes_for_wide_part=0, min_bytes_for_full_part_storage=0"
+        )
+        node.query(f"SYSTEM STOP MERGES {name}")
+        for _ in range(20):
+            node.query(f"INSERT INTO {name} SELECT {values} FROM numbers(2000)")
+
+        query_id = uuid.uuid4().hex
+        node.query(
+            f"BACKUP TABLE {name} TO S3('http://minio1:9001/root/data/backups/{name}', 'minio', '{minio_secret_key}') "
+            "SETTINGS backup_use_packed_format=1",
+            query_id=query_id,
+        )
+        events = get_events_for_query(node, query_id)
+        requests = {
+            event: events.get(event, 0)
+            for event in ("S3PutObject", "S3CreateMultipartUpload", "S3UploadPart", "S3CompleteMultipartUpload")
+        }
+        pack_sizes = sorted(
+            o.size for o in _list_backup_objects(cluster, name) if o.object_name.rsplit("/", 1)[-1].startswith("packs_")
+        )
+        # More than one pack: the first one filled up to backup_pack_size.
+        assert len(pack_sizes) > 1, pack_sizes
+        assert pack_sizes[-1] <= 32 * 1024 * 1024, pack_sizes
+        assert requests["S3PutObject"] >= len(pack_sizes), requests
+        assert requests["S3CreateMultipartUpload"] == 0, f"requests={requests} pack_sizes={pack_sizes}"
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {name} SYNC")
+
+
+def test_restore_from_s3_incremental_downloads_each_pack_once(cluster):
+    # RESTORE from object storage downloads each pack of a backup and of its base once, and reads members from there.
+    # Red if BackupPackDownloads != the number of pack objects, if a Log file that grew since the base restores wrong, if
+    # the downloaded packs bypass the query's temporary data, or if they outlive the restore.
+    node = cluster.instances["node"]
+    name = f"pack_download_{uuid.uuid4().hex}"
+    log_table = f"{name}_log"
+    backups = [f"{name}_base", name]
+    small_parts = (
+        "max_block_size=100, max_insert_block_size=100, min_insert_block_size_rows=0, min_insert_block_size_bytes=0, "
+        "max_insert_threads=1"
+    )
+
+    def insert(start):
+        node.query(
+            f"INSERT INTO {name} SELECT number, toString(number) FROM numbers({start}, 3000) SETTINGS {small_parts}"
+        )
+        # A Log table's files grow on insert, so the incremental backup stores only their new bytes.
+        node.query(f"INSERT INTO {log_table} SELECT number, toString(number) FROM numbers({start}, 3000)")
+
+    def destination(backup):
+        return f"S3('http://minio1:9001/root/data/backups/{backup}', 'minio', '{minio_secret_key}')"
+
+    def manifest(backup):
+        response = cluster.minio_client.get_object("root", f"data/backups/{backup}/.backup")
+        try:
+            return response.read().decode("utf-8")
+        finally:
+            response.close()
+            response.release_conn()
+
+    # Truncate system.query_log so the flush below covers only this test's rows.
+    node.query("TRUNCATE TABLE IF EXISTS system.query_log")
+    try:
+        node.query(
+            f"CREATE TABLE {name} (a UInt64, s String) ENGINE=MergeTree ORDER BY a "
+            "SETTINGS min_bytes_for_wide_part=0, min_bytes_for_full_part_storage=0"
+        )
+        node.query(f"SYSTEM STOP MERGES {name}")
+        node.query(f"CREATE TABLE {log_table} (a UInt64, s String) ENGINE=Log")
+        insert(0)
+        node.query(
+            f"BACKUP TABLE {name}, TABLE {log_table} TO {destination(backups[0])} SETTINGS backup_use_packed_format=1"
+        )
+        insert(3000)
+        node.query(
+            f"BACKUP TABLE {name}, TABLE {log_table} TO {destination(backups[1])} "
+            f"SETTINGS backup_use_packed_format=1, base_backup={destination(backups[0])}"
+        )
+
+        files = re.findall(r"<file>.*?</file>", manifest(backups[1]), re.S)
+        assert any("<base_size>" in f and "<packed>true</packed>" in f for f in files), "no packed file grew"
+        pack_sizes = [
+            o.size
+            for backup in backups
+            for o in _list_backup_objects(cluster, backup)
+            if o.object_name.rsplit("/", 1)[-1].startswith("packs_")
+        ]
+        assert len(pack_sizes) >= 2, pack_sizes
+
+        temporary_files_query = "SELECT value FROM system.metrics WHERE metric = 'TemporaryFilesForBackupPacks'"
+        temporary_files_before = node.query(temporary_files_query)
+        query_id = uuid.uuid4().hex
+        node.query(
+            f"RESTORE TABLE {name} AS {name}_restored, TABLE {log_table} AS {log_table}_restored "
+            f"FROM {destination(backups[1])}",
+            query_id=query_id,
+        )
+        for table in (name, log_table):
+            expected = node.query(f"SELECT count(), sum(sipHash64(*)) FROM {table}")
+            assert node.query(f"SELECT count(), sum(sipHash64(*)) FROM {table}_restored") == expected, table
+
+        events = get_events_for_query(node, query_id)
+        assert events.get("BackupPackDownloads", 0) == len(pack_sizes), f"events={events} pack_sizes={pack_sizes}"
+        # The downloaded packs are written to their scope in the query's temporary data, which counts their bytes.
+        assert events.get("BackupPackDownloadBytes", 0) == sum(pack_sizes), f"events={events} pack_sizes={pack_sizes}"
+        # The files are released with the backup at the end of the restore.
+        assert node.query(temporary_files_query) == temporary_files_before
+    finally:
+        for table in (name, log_table):
+            node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            node.query(f"DROP TABLE IF EXISTS {table}_restored SYNC")
 
 
 @pytest.fixture(scope="module")
