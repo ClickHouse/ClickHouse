@@ -38,10 +38,8 @@ static inline Float64 quantileExactInterpolationDelta(const Value & a, const Val
 }
 
 
-/// Whether the range looks partitioned around `nth` or the position before it, as the previous call on the same
-/// state leaves it: `nth[0]` or `nth[-1]` is not less than up to 8 evenly spaced samples before `nth` (or than
-/// itself if `nth` is first) and not greater than up to 8 samples after it. The last element is not sampled: a
-/// running window frame appends its new value there.
+/// Whether a previous selection on the same state left the range partitioned around `nth` or `nth - 1`, judged by up
+/// to 8 samples on each side. The last element, where a running window frame appends, is not sampled.
 template <typename T, typename Less>
 bool quantileExactLooksPartitioned(const T * first, const T * nth, const T * last, Less & less)
 {
@@ -68,16 +66,8 @@ bool quantileExactLooksPartitioned(const T * first, const T * nth, const T * las
     return index >= 1 && !less(nth[-1], max_left) && !less(min_right, nth[-1]);
 }
 
-/** Moves the element of sorted rank `nth - first` to `nth`, with no greater element before it and no smaller one
-  * after it, as `::nth_element` (Floyd-Rivest) does. Unordered ranges use `ipnsort::try_select`, whose partition and
-  * small sort do not branch on the compared values. Floyd-Rivest is kept for:
-  * - more than 4096 values: its pivot comes from a sample near the target;
-  * - more than 600 values with the target in the outer 1/32: its pivot comes from a sample near the target;
-  * - at least 17 values, the target in the lower half and a range that looks partitioned around `nth`: the previous
-  *   call on the same state left it partitioned, as in a running window frame;
-  * - at least 64 values whose evenly spaced sample is nearly ordered: its first pivot is near the target.
-  * A sorted range needs no work and a reversed one is reversed.
-  */
+/// Same result as `::nth_element`. Unordered ranges of up to 4096 values use `ipnsort::try_select`, whose partition
+/// does not branch on the values; outer targets and ranges that look nearly ordered or partitioned keep Floyd-Rivest.
 template <typename T>
 void quantileExactNthElementImpl(T * first, T * nth, T * last)
 {
@@ -103,7 +93,6 @@ void quantileExactNthElementImpl(T * first, T * nth, T * last)
         return;
     }
 
-    /// Below 256 values a central target skips the sample: a nearly ordered range mostly passed the check above.
     if (len >= 256 || (len >= 64 && (index > len / 2 || index < len / 8)))
     {
         const size_t samples = len > 600 ? 128 : 32;
@@ -140,7 +129,6 @@ void quantileExactNthElementImpl(T * first, T * nth, T * last)
         }
     }
 
-    /// Floyd-Rivest finishes a range where 16 rounds of partitioning did not, which bounds unlucky pivots.
     if (!ipnsort::try_select(first, nth, last, less))
         ::nth_element(first, nth, last);
 }
