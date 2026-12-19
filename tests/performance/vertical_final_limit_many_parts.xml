@@ -1,0 +1,23 @@
+<test iceberg="0">
+    <!-- Not on Iceberg tables: they do not support FINAL. -->
+    <create_query>
+        CREATE TABLE vertical_final_many (c1 String, c2 String, c3 Nullable(String), c4 LowCardinality(String), c5 LowCardinality(Nullable(String)), c6 Nullable(Bool), c7 LowCardinality(Nullable(String)), c8 Nullable(DateTime64(3)), c9 Nullable(DateTime64(3)), c10 DateTime64(3), c11 UInt8, c12 String)
+        ENGINE = ReplacingMergeTree(c10)
+        PARTITION BY toYYYYMMDD(c10)
+        ORDER BY (c2, c1)
+    </create_query>
+    <create_query>CREATE VIEW vertical_final_many_v AS SELECT t.* FROM vertical_final_many AS t FINAL WHERE t.c11 = 0</create_query>
+
+    <fill_query>SYSTEM STOP MERGES vertical_final_many</fill_query>
+    <!-- 402 one-granule parts, one per partition, each spanning the keys o100..o299. -->
+    <fill_query>INSERT INTO vertical_final_many SELECT toString(k), concat('o', toString(100 + (cityHash64(k, 9) % 200))), concat('c', toString(k % 5000)), ['s1', 's2', 's3'][1 + (cityHash64(k, v) % 3)], NULL, (cityHash64(k, 3) % 2) = 1, ['k1', 'k2', 'k3'][1 + (cityHash64(k, 4) % 3)], toDateTime64('2025-01-01 00:00:00', 3) + (cityHash64(k, 5) % 20000000), toDateTime64('2025-01-01 00:00:00', 3) + (cityHash64(k, 6) % 20000000), toDateTime64('2025-01-01 00:00:00', 3) + ((cityHash64(k, 7) % 400) + v) * 86400 + v, 0, '' FROM (SELECT intDiv(number, 3) AS k, number % 3 AS v FROM numbers(3000000)) SETTINGS max_partitions_per_insert_block = 0, max_insert_block_size = 4000000, min_insert_block_size_rows = 4000000, min_insert_block_size_bytes = 0</fill_query>
+    <!-- One 40,000-row part whose first 12,000 rows have the lowest key o000 and hold every match of the first query. -->
+    <fill_query>INSERT INTO vertical_final_many SELECT toString(2000000 + number), if(number &lt; 12000, 'o000', concat('o', toString(100 + (number % 200)))), if(number &lt; 12000, 'cx', 'cy'), if(number % 4 = 0, 's4', 's1'), if(number % 4 = 0, 'e1', NULL), (number % 2) = 1, 'k2', toDateTime64('2025-01-01 00:00:00', 3) + number, toDateTime64('2025-01-01 00:00:00', 3) + number, toDateTime64('2026-06-01 00:00:00', 3), 0, repeat('x', 400) FROM numbers(40000)</fill_query>
+    <fill_query>SELECT throwIf(count() != 403, 'vertical_final_limit_many_parts: expected 403 active parts') FROM system.parts WHERE database = currentDatabase() AND table = 'vertical_final_many' AND active</fill_query>
+
+    <query>SELECT c1, c5, c8, c9, c7, c6, c12 FROM vertical_final_many_v WHERE c3 = 'cx' AND c4 = 's4' AND c5 = 'e1' LIMIT 5 FORMAT Null</query>
+    <query>SELECT c1 FROM vertical_final_many_v WHERE c4 = 's2' LIMIT 5 FORMAT Null</query>
+
+    <drop_query>DROP VIEW IF EXISTS vertical_final_many_v</drop_query>
+    <drop_query>DROP TABLE IF EXISTS vertical_final_many</drop_query>
+</test>

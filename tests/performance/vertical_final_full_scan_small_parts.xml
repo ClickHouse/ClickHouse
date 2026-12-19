@@ -1,0 +1,22 @@
+<test iceberg="0">
+    <!-- Not on Iceberg tables: they do not support FINAL. -->
+    <create_query>
+        CREATE TABLE vertical_final_full_scan (d Date, k String, ts DateTime('UTC'), v Float64)
+        ENGINE = ReplacingMergeTree
+        PARTITION BY (d, toHour(ts))
+        ORDER BY (k, ts)
+    </create_query>
+
+    <fill_query>SYSTEM STOP MERGES vertical_final_full_scan</fill_query>
+    <!-- 24 hourly partitions, each with one part for the hour and two small parts that re-cover its last 10 minutes and its last minute.
+         The partition key is not implied by the sorting key, so FINAL merges all 72 parts together. -->
+    <fill_query>INSERT INTO vertical_final_full_scan SELECT toDate(ts), toString(number % 2000), ts, number % 997 FROM (SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + intDiv(number, 2000) * 60 AS ts FROM numbers(2880000)) SETTINGS max_insert_block_size = 10000000, min_insert_block_size_rows = 10000000, min_insert_block_size_bytes = 0, max_insert_block_size_bytes = 0</fill_query>
+    <fill_query>INSERT INTO vertical_final_full_scan SELECT toDate(ts), toString(number % 2000), ts, number % 991 FROM (SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + intDiv(number, 2000) * 60 AS ts FROM numbers(2880000)) WHERE intDiv(number, 2000) % 60 >= 50 SETTINGS max_insert_block_size = 10000000, min_insert_block_size_rows = 10000000, min_insert_block_size_bytes = 0, max_insert_block_size_bytes = 0</fill_query>
+    <fill_query>INSERT INTO vertical_final_full_scan SELECT toDate(ts), toString(number % 2000), ts, number % 983 FROM (SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + intDiv(number, 2000) * 60 AS ts FROM numbers(2880000)) WHERE intDiv(number, 2000) % 60 = 59 SETTINGS max_insert_block_size = 10000000, min_insert_block_size_rows = 10000000, min_insert_block_size_bytes = 0, max_insert_block_size_bytes = 0</fill_query>
+    <fill_query>SELECT throwIf(count() != 72, 'vertical_final_full_scan_small_parts: expected 72 active parts') FROM system.parts WHERE database = currentDatabase() AND table = 'vertical_final_full_scan' AND active</fill_query>
+
+    <!-- The pinned aggregator spills once per input block, so the time follows the number of blocks the FINAL read emits. -->
+    <query>SELECT k, argMax(v, ts) FROM vertical_final_full_scan FINAL GROUP BY k SETTINGS max_threads = 8, max_bytes_before_external_group_by = 10000000, enable_adaptive_aggregator = 0, use_aggregation_memory_tracker = 0 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS vertical_final_full_scan</drop_query>
+</test>
