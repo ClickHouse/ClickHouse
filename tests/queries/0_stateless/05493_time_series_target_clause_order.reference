@@ -6,8 +6,7 @@ CreateQuery ts (children 3)
  ViewTargets (children 2)
   Columns definition (children 1)
    ExpressionList (children 1)
-    ColumnDeclaration extra (children 2)
-     Identifier extra
+    ColumnDeclaration extra (children 1)
      DataType UInt8
   Storage definition (children 1)
    Function MergeTree
@@ -18,8 +17,7 @@ CreateQuery ts (children 3)
  ViewTargets (children 2)
   Columns definition (children 1)
    ExpressionList (children 1)
-    ColumnDeclaration extra (children 2)
-     Identifier extra
+    ColumnDeclaration extra (children 1)
      DataType UInt8
   Storage definition (children 1)
    Function MergeTree
@@ -30,8 +28,7 @@ CreateQuery ts (children 3)
  ViewTargets (children 3)
   Columns definition (children 1)
    ExpressionList (children 1)
-    ColumnDeclaration extra (children 2)
-     Identifier extra
+    ColumnDeclaration extra (children 1)
      DataType UInt8
   Storage definition (children 1)
    Function ReplacingMergeTree
@@ -44,8 +41,7 @@ CreateQuery ts (children 3)
  ViewTargets (children 3)
   Columns definition (children 1)
    ExpressionList (children 1)
-    ColumnDeclaration extra (children 2)
-     Identifier extra
+    ColumnDeclaration extra (children 1)
      DataType UInt8
   Storage definition (children 1)
    Function ReplacingMergeTree

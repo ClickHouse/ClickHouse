@@ -541,11 +541,12 @@ bool ParserTablePropertiesDeclarationList::parseImpl(Pos & pos, ASTPtr & node, E
             {
                 if (!primary_key_from_columns)
                     primary_key_from_columns = makeASTOperator("tuple");
+                ASTPtr column_identifier;
                 if (auto name_id = cd->getNameIdentifier())
-                {
-                    auto column_identifier = name_id->clone();
-                    primary_key_from_columns->children[0]->as<ASTExpressionList>()->children.push_back(column_identifier);
-                }
+                    column_identifier = name_id->clone();
+                else
+                    column_identifier = make_intrusive<ASTIdentifier>(cd->getName());
+                primary_key_from_columns->children[0]->as<ASTExpressionList>()->children.push_back(column_identifier);
                 /// The specifier's meaning has been transferred to `primary_key_from_columns`, which
                 /// `ParserCreateQuery` normalizes into the storage definition. Clear it so the final
                 /// AST is the same as for a query that spelled the primary key at the table level:

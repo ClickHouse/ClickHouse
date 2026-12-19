@@ -73,12 +73,29 @@ ColumnDefaultKind toColumnDefaultKind(ColumnDefaultSpecifier specifier)
 
 String ASTColumnDeclaration::getName() const
 {
-    return getIdentifierName(getChildOrNull(NAME));
+    if (const auto & name_id = getChildOrNull(NAME))
+        return getIdentifierName(name_id);
+    return name;
 }
 
-void ASTColumnDeclaration::setName(const String & name)
+void ASTColumnDeclaration::setName(ASTPtr && node)
 {
-    setChild(NAME, make_intrusive<ASTIdentifier>(name));
+    if (node)
+    {
+        if (const auto * ident = node->as<ASTIdentifier>(); ident && !ident->isParam())
+        {
+            name = ident->full_name;
+            resetChild(NAME);
+            return;
+        }
+    }
+    setChild(NAME, std::move(node));
+}
+
+void ASTColumnDeclaration::setName(const String & n)
+{
+    name = n;
+    resetChild(NAME);
 }
 
 void ASTColumnDeclaration::resetChild(IndexSlot slot)
@@ -130,11 +147,12 @@ ASTPtr ASTColumnDeclaration::clone() const
 
 void ASTColumnDeclaration::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
 {
-    /// The name is a child, hashed by the default implementation. The rest of the non-child members
-    /// carry meaning and must be hashed here: `x UInt8 DEFAULT 1` and `x UInt8 MATERIALIZED 1` differ
-    /// only in `default_specifier`.
+    /// A plain name is stored in the `name` member and is part of `getID`, which the default
+    /// implementation hashes; a parameterized name is stored as the NAME child and hashed by the
+    /// child recursion. The rest of the non-child members carry meaning and must be hashed here:
+    /// `x UInt8 DEFAULT 1` and `x UInt8 MATERIALIZED 1` differ only in `default_specifier`.
     /// The expected size is for 64-bit targets; the layout differs on 32-bit ones (the wasm parser build).
-    static_assert(sizeof(void *) != 8 || sizeof(*this) == 48, "If members were added to ASTColumnDeclaration, hash them here unless they are purely cosmetic.");
+    static_assert(sizeof(void *) != 8 || sizeof(*this) == 72, "If members were added to ASTColumnDeclaration, hash them here unless they are purely cosmetic.");
     hash_state.update(default_specifier);
     hash_state.update(null_modifier.has_value());
     if (null_modifier.has_value())

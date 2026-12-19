@@ -37,6 +37,10 @@ public:
     bool primary_key_specifier : 1 = false;
 
 private:
+    /// Source of truth for a plain (non-parameterized) column name. For a parameterized name
+    /// (`{name:Identifier}`) the name is stored as the NAME child instead and this is left empty.
+    String name;
+
     /// Pack 9 indices (4 bits each) into a single UInt64. 0xF means "not set".
     static constexpr UInt8 kNotSet = 0xF;
     static constexpr UInt64 kAllNotSet = 0xFFFFFFFFFFFFFFFFULL;
@@ -94,14 +98,15 @@ public:
     ASTPtr getCollation() const { return getChildOrNull(COLLATION); }
     ASTPtr getSettings() const { return getChildOrNull(SETTINGS); }
 
-    /// Name of the column, derived from the NAME identifier child.
-    /// Throws UNEXPECTED_AST_STRUCTURE if the NAME child is null or not an `ASTIdentifier`.
+    /// Name of the column: the `name` member for a plain name, or the NAME identifier child's
+    /// resolved name for a parameterized name (`{name:Identifier}`), which is empty before substitution.
     String getName() const;
 
-    /// The NAME identifier child (may be null only in a malformed/partially built node).
+    /// The NAME identifier child: null for a plain name (stored in the `name` member), non-null only
+    /// for a parameterized name.
     ASTPtr getNameIdentifier() const { return getChildOrNull(NAME); }
 
-    void setName(ASTPtr && node) { setChild(NAME, std::move(node)); }
+    void setName(ASTPtr && node);
     void setName(const String & name);
 
     void setType(ASTPtr && node) { setChild(TYPE, std::move(node)); }
