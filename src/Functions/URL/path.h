@@ -24,17 +24,18 @@ struct ExtractPath
         /// 1. http://host/path
         /// 2. host/path
         /// We search for first slash and if there is subsequent slash, then skip and repeat search for the next slash.
+        /// A `?` or `#` before that slash starts the query string or fragment: then there is no path.
 
-        pos = find_first_symbols<'/'>(pos, end);
-        if (end == pos)
+        pos = find_first_symbols<'/', '?', '#'>(pos, end);
+        if (end == pos || *pos != '/')
             return;
 
         bool has_subsequent_slash = pos + 1 < end && pos[1] == '/';
         if (has_subsequent_slash)
         {
             /// Search for next slash.
-            pos = find_first_symbols<'/'>(pos + 2, end);
-            if (end == pos)
+            pos = find_first_symbols<'/', '?', '#'>(pos + 2, end);
+            if (end == pos || *pos != '/')
                 return;
         }
 

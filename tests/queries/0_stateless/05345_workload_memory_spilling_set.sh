@@ -71,9 +71,11 @@ INSERT INTO set_spill SELECT number FROM numbers(30000);
 
 # PK analysis builds this set in a separate pipeline. The reader must keep it spillable in
 # `PREWHERE`, while preserving the explicit elements used to select marks.
+# Blocks of one granule keep the readers running until the strings exceed the soft limit.
 run_query prewhere "
     SELECT count(), sum(k), length(groupArray(repeat('x', 16384))) FROM set_spill
     PREWHERE k IN (SELECT toUInt128(if(number < 10000, number * 2, 10000000 + number)) FROM numbers(140000))
+    SETTINGS max_block_size = 1024
 "
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
