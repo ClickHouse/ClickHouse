@@ -448,6 +448,7 @@ void ColumnGeometries::convert(size_t row)
     }
 
     chassert(used <= max_points);
+    converted_units = (point_end - point_begin) + (sequence_end - sequence_begin) + (polygon_end - polygon_begin);
     converted_row = row;
 }
 
