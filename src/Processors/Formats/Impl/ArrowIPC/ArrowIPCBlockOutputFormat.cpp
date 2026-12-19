@@ -34,6 +34,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE;
 }
 
@@ -356,6 +357,12 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
     return {column, type};
 }
 
+void ArrowIPCBlockOutputFormat::checkRowGroupSize() const
+{
+    if (format_settings.arrow.row_group_size == 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting output_format_arrow_row_group_size must be greater than 0");
+}
+
 void ArrowIPCBlockOutputFormat::writeRecordBatch(
     const Columns & columns, const DataTypes & types, size_t begin, size_t end)
 {
@@ -367,6 +374,8 @@ void ArrowIPCBlockOutputFormat::writeRecordBatch(
 
 void ArrowIPCBlockOutputFormat::consume(Chunk chunk)
 {
+    checkRowGroupSize();
+
     /// Not in `writeChunk`: a reader gets the schema on the first chunk even when batches are combined.
     writeSchemaIfNeeded();
 
@@ -425,9 +434,11 @@ void ArrowIPCBlockOutputFormat::writeChunk(Chunk chunk)
         record_types[i] = std::move(substituted_type);
     }
 
-    /// One record batch per chunk, unless the chunk exceeds what a record batch can address; then it is
-    /// written as several batches over successive row ranges. The limit is measured on the chunk's own
+    /// One record batch per chunk, unless the chunk has more rows than `output_format_arrow_row_group_size`
+    /// or exceeds what a record batch can address; then it is written as several batches over successive
+    /// row ranges. Smaller chunks are not combined here. The byte limit is measured on the chunk's own
     /// columns, since a dictionary-encoded one is already reduced to fixed-width indexes by now.
+    const size_t max_rows = format_settings.arrow.row_group_size;
     size_t offset = 0;
     do
     {
@@ -441,6 +452,8 @@ void ArrowIPCBlockOutputFormat::writeChunk(Chunk chunk)
             format_settings.arrow.output_variant_as_json_string ? &format_settings : nullptr);
         /// A row that does not fit on its own cannot be represented at all; let the encoder reject it.
         rows = std::min(std::max<size_t>(rows, 1), num_rows - offset);
+        if (max_rows)
+            rows = std::min(rows, max_rows);
 
         writeRecordBatch(record_columns, record_types, offset, offset + rows);
         offset += rows;
@@ -449,6 +462,8 @@ void ArrowIPCBlockOutputFormat::writeChunk(Chunk chunk)
 
 void ArrowIPCBlockOutputFormat::finalizeImpl()
 {
+    checkRowGroupSize();
+
     /// The whole output of a result that never reached a target leaves through here.
     if (staged.getNumRows())
         writeChunk(std::move(staged));
