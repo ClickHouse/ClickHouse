@@ -520,13 +520,43 @@ static Aggregator::Params::TopKParams topKByAllKeys(size_t num_key_columns, size
     };
 }
 
+/// Skips the steps that only rename columns. Query-based parallel replicas analyze the query they send to the replicas
+/// on its own, and when it is a subquery its columns get other table aliases than the ones of the outer query, so the
+/// planner renames them above the read. `liftUpUnion` then pushes the rename below the `Union`, into each branch.
+static QueryPlan::Node * skipRenames(QueryPlan::Node * node)
+{
+    while (node->children.size() == 1)
+    {
+        const auto * expression_step = typeid_cast<const ExpressionStep *>(node->step.get());
+        if (!expression_step)
+            break;
+
+        const auto & dag = expression_step->getExpression();
+        if (!dag.trivial())
+            break;
+
+        for (const auto * output : dag.getOutputs())
+        {
+            while (output->type == ActionsDAG::ActionType::ALIAS)
+                output = output->children.front();
+            if (output->type != ActionsDAG::ActionType::INPUT)
+                return node;
+        }
+
+        node = node->children.front();
+    }
+    return node;
+}
+
 /// `GROUP BY ... LIMIT n` without `ORDER BY` that merges the partial states of parallel replicas:
 ///
 ///   Limit - [Expression] - MergingAggregated - Union - Aggregating (the local replica, partial)
 ///                                                    - ReadFromRemoteParallelReplicas / ReadFromParallelReplicas
 ///
-/// or without the `Union` when nothing is read locally. Any `n` groups answer the query, so it may return the smallest
-/// `n` by the keys, which a sort above the merge selects. Then each replica may keep only its smallest `n` groups: a
+/// or without the `Union` when nothing is read locally, and with the renames of the columns in between (`skipRenames`):
+/// a rename keeps the values of the keys, so the heap of each replica and the sort above the merge order the groups the
+/// same way. Any `n` groups answer the query, so it may return the smallest `n` by the keys, which a sort above the merge
+/// selects. Then each replica may keep only its smallest `n` groups: a
 /// group beyond them on one of them is beyond the smallest `n` overall. The local aggregation gets the heap here, the
 /// remote ones through `distributed_group_by_top_k`.
 ///
@@ -551,12 +581,17 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
     if (merging_step.memoryBoundMergingWillBeUsed())
         return;
 
-    QueryPlan::Node * input_node = merging_node->children.front();
+    QueryPlan::Node * input_node = skipRenames(merging_node->children.front());
     VectorWithMemoryTracking<QueryPlan::Node *> sources;
     if (typeid_cast<const UnionStep *>(input_node->step.get()))
-        sources = input_node->children;
+    {
+        for (auto * child : input_node->children)
+            sources.push_back(skipRenames(child));
+    }
     else
+    {
         sources = {input_node};
+    }
 
     VectorWithMemoryTracking<ReadFromParallelRemoteReplicasStep *> parallel_replicas_reads;
     VectorWithMemoryTracking<ReadFromParallelReplicasStep *> plan_fragment_reads;
