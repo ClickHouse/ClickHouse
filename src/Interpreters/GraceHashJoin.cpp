@@ -169,6 +169,7 @@ public:
     {
         std::unique_lock<std::mutex> lock(right_file_mutex);
         addBlockImpl(block, right_file, lock);
+        right_rows += block.rows();
         addToRightPart(block);
     }
 
@@ -183,11 +184,13 @@ public:
         std::unique_lock<std::mutex> lock(right_file_mutex, std::try_to_lock);
         if (!addBlockImpl(block, right_file, lock))
             return false;
+        right_rows += block.rows();
         addToRightPart(block);
         return true;
     }
 
     bool empty() const { return is_empty.load(); }
+    size_t rightRows() const { return right_rows.load(); }
 
     VectorWithMemoryTracking<RightPart> startJoining()
     {
@@ -279,6 +282,7 @@ private:
     mutable std::mutex right_file_mutex;
 
     std::atomic_bool is_empty = true;
+    std::atomic<size_t> right_rows = 0;
     /// Guarded by `right_file_mutex`.
     VectorWithMemoryTracking<RightPart> right_parts = {RightPart{}};
     size_t right_part_bytes = 0;
@@ -976,8 +980,8 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
         const size_t load_streams = std::min({num_streams, max_threads, right_parts.size()});
         /// Not with join size limits, which would count every bucket's empty two-level table.
         bool parallel = load_streams > 1 && !table_join->legacyJoinSizeLimitsTriggerSpilling() && table_join->sizeLimits().max_bytes == 0
-            && table_join->hashJoinLayout() == HashJoinLayout::PARALLEL
-            && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, {}, 0);
+            && table_join->preferParallelHashLayout(
+                table_join->hashJoinLayout(), current_bucket->rightRows(), table_join->parallelHashJoinThreshold());
         hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), prev_keys_num, parallel ? load_streams : 0);
         hash_join_has_rows_without_keys = false;
         /// The bucket splits at half of the threshold: an empty two-level table that took more than half of that would split it on every block.
