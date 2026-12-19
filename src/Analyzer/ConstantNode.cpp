@@ -361,7 +361,7 @@ bool ConstantNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
 {
     const auto & rhs_typed = assert_cast<const ConstantNode &>(rhs);
 
-    if (!getResultType()->equals(*rhs_typed.getResultType()))
+    if (!isSameType(*getResultType(), *rhs_typed.getResultType()))
         return false;
 
     /// With equal types, the elements of two deferred values are `Field`s of the same types.
@@ -398,7 +398,9 @@ void ConstantNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*c
     else
         getColumn()->updateHashFast(hash_state);
 
-    type->updateHash(hash_state);
+    const auto type_name = type->getName();
+    hash_state.update(type_name.size());
+    hash_state.update(type_name);
 }
 
 QueryTreeNodePtr ConstantNode::cloneImpl() const
