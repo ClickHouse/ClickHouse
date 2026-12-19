@@ -708,6 +708,25 @@ SchemaCache::Keys getKeysForSchemaCache(
     return cache_keys;
 }
 
+SchemaCacheLookupKeys::SchemaCacheLookupKeys(
+    const std::optional<String> & format, const std::optional<FormatSettings> & format_settings_, const ContextPtr & context_)
+    : format_settings(format_settings_)
+    , context(context_)
+{
+    if (format)
+        formats.push_back(*format);
+    else
+        std::ranges::copy(FormatFactory::instance().getAllInputFormats(), std::back_inserter(formats));
+}
+
+const SchemaCache::Key & SchemaCacheLookupKeys::get(size_t i, const String & source)
+{
+    while (keys.size() <= i)
+        keys.push_back(getKeyForSchemaCache("", formats[keys.size()], format_settings, context));
+    keys[i].source = source;
+    return keys[i];
+}
+
 std::optional<UInt128> getColumnNamesHashForNumRowsCache(
     const String & format, const std::optional<FormatSettings> & format_settings, const Block & header, const ContextPtr & context)
 {
