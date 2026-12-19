@@ -21,20 +21,33 @@
 
 namespace Poco
 {
+namespace Util
+{
+    class AbstractConfiguration;
+}
+
 namespace Net
 {
 
 
     NetSSL_API int checkDistrustedCertificate(X509 * certificate);
     /// Checks the certificate against the list of distrusted public keys built into
-    /// the binary, and returns `X509_V_OK` if it is not on the list, `X509_V_ERR_CERT_REVOKED`
-    /// if it is, or another `X509_V_ERR_*` code if the check itself failed.
+    /// the binary and against the configured one, and returns `X509_V_OK` if it is on neither list,
+    /// `X509_V_ERR_CERT_REVOKED` if it is, or another `X509_V_ERR_*` code if the check itself failed.
     ///
-    /// The list contains the keys of CA certificates that must not be trusted even if
+    /// The lists contain the keys of CA certificates that must not be trusted even if
     /// the trust store of the operating system still contains them, e.g. because their
     /// private keys are compromised. A key is identified by the SHA-256 of its DER-encoded
     /// `SubjectPublicKeyInfo`, so that every certificate of the same key is rejected,
     /// including cross-signed ones.
+
+    NetSSL_API void loadDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, bool only_if_not_loaded = false);
+    /// Replaces the configured list with `openSSL.distrustedPublicKeys`: one `sha256` element of 64 hexadecimal digits
+    /// per key, absent or empty clears it. Throws `SSLException` on any other content and keeps the current list.
+    /// With `only_if_not_loaded`, empty entries with a `from_zk` substitution that is not done yet are skipped.
+
+    NetSSL_API void validateDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config);
+    /// Throws what `loadDistrustedPublicKeys` would throw for `config`, and changes nothing.
 
 
 }

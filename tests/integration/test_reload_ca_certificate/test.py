@@ -46,6 +46,11 @@ keeper_nodes = [
     cluster.add_instance(f"node{i}", main_configs=[f"configs/keeper{i}.xml", "configs/ssl_with_default_cas.xml"] + CERT_FILES) for i in (1, 2, 3)
 ]
 
+# Uses the embedded Keeper of node1 as its ZooKeeper, over TLS.
+node_with_secure_zookeeper = cluster.add_instance(
+    "node_with_secure_zookeeper", main_configs=["configs/ssl.xml", "configs/zookeeper_secure.xml"] + CERT_FILES, stay_alive=True
+)
+
 
 @pytest.fixture(scope="module")
 def started_cluster():
@@ -273,3 +278,119 @@ def test_keeper_raft_reloads_ca(started_cluster):
 
     assert raft_port_accepts_client_certificate(keeper_nodes[0], keeper_nodes[1], "cert2")
     assert not raft_port_accepts_client_certificate(keeper_nodes[0], keeper_nodes[1], "cert1")
+
+
+DISTRUSTED_KEYS_CONFIG = f"{CONFIG_DIR}/ssl_distrusted_public_keys.xml"
+
+
+def spki_sha256(cert):
+    """SHA-256 of the DER-encoded `SubjectPublicKeyInfo` of the certificate, computed by the openssl CLI."""
+    return node.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"openssl x509 -in {CONFIG_DIR}/{cert}.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -r | cut -d' ' -f1",
+        ]
+    ).strip()
+
+
+def set_distrusted_keys(*certs):
+    """List the public keys of the given certificates in `openSSL.distrustedPublicKeys` of `node`, and reload the config."""
+    if certs:
+        # The file must sort after ssl.xml: its `<openSSL replace="replace">` would drop an `openSSL` element merged before it.
+        keys = "".join(f"<sha256>{spki_sha256(cert)}</sha256>" for cert in certs)
+        content = f"<clickhouse><openSSL><distrustedPublicKeys>{keys}</distrustedPublicKeys></openSSL></clickhouse>"
+        node.exec_in_container(
+            ["bash", "-c", f"echo '{content}' > {DISTRUSTED_KEYS_CONFIG}.tmp && mv {DISTRUSTED_KEYS_CONFIG}.tmp {DISTRUSTED_KEYS_CONFIG}"]
+        )
+    else:
+        node.exec_in_container(["rm", "-f", DISTRUSTED_KEYS_CONFIG])
+    node.query("SYSTEM RELOAD CONFIG")
+
+
+def secure_client_query_distrusting(cert, config_path):
+    """Run `clickhouse client --secure` against `node` with its own config that distrusts the public key of `cert`."""
+    content = (
+        f"<clickhouse><openSSL><client><caConfig>{CONFIG_DIR}/ca.crt</caConfig><loadDefaultCAFile>false</loadDefaultCAFile></client>"
+        f"<distrustedPublicKeys><sha256>{spki_sha256(cert)}</sha256></distrustedPublicKeys></openSSL></clickhouse>"
+    )
+    node.exec_in_container(["bash", "-c", f"echo '{content}' > {config_path}"])
+    return node.exec_in_container(
+        ["bash", "-c", f"clickhouse client --config-file {config_path} --secure --host node --port 9440 -q 'SELECT 1' 2>&1"],
+        nothrow=True,
+    )
+
+
+def test_distrusted_public_keys(started_cluster):
+    """A certificate chain with a public key listed in `openSSL.distrustedPublicKeys` is rejected in both directions, following the config on reload."""
+    # `node` connects to its own HTTPS port, which serves cert1 issued by ca1. `Connection: close` rules out reusing a pooled connection.
+    query = "SELECT * FROM url('https://node:8443/?query=SELECT%201', 'TSV', 'x UInt8', headers('Connection'='close'))"
+    client_config = "/tmp/client_distrusted_public_keys.xml"
+
+    set_trusted_cas(node, "ca1", "ca2")
+    node.query("SYSTEM RELOAD CONFIG")
+    try:
+        assert https_request_with_client_certificate("cert1") == "1\n"
+        assert https_request_with_client_certificate("cert2") == "1\n"
+        assert node.query(query) == "1\n"
+
+        set_distrusted_keys("ca1")
+        assert https_request_with_client_certificate("cert1") is None
+        assert https_request_with_client_certificate("cert2") == "1\n"
+        # Without retries: the refusal is final, and each retry would only wait for the backoff.
+        error = node.query_and_get_error(query, settings={"http_max_tries": 1})
+        assert "certificate verify failed" in error, error
+
+        # An invalid entry rejects the reload, and the list stays.
+        content = "<clickhouse><openSSL><distrustedPublicKeys><sha256>not-a-hash</sha256></distrustedPublicKeys></openSSL></clickhouse>"
+        node.exec_in_container(["bash", "-c", f"echo '{content}' > {DISTRUSTED_KEYS_CONFIG}"])
+        error = node.query_and_get_error("SYSTEM RELOAD CONFIG")
+        assert "must be the SHA-256" in error, error
+        assert https_request_with_client_certificate("cert1") is None
+        assert https_request_with_client_certificate("cert2") == "1\n"
+
+        set_distrusted_keys("ca2")
+        assert https_request_with_client_certificate("cert2") is None
+        assert https_request_with_client_certificate("cert1") == "1\n"
+        assert node.query(query) == "1\n"
+
+        set_distrusted_keys()
+        assert https_request_with_client_certificate("cert1") == "1\n"
+        assert https_request_with_client_certificate("cert2") == "1\n"
+        assert node.query(query) == "1\n"
+
+        # A client reads the list from its own config file.
+        output = secure_client_query_distrusting("ca1", client_config)
+        assert "certificate verify failed" in output, output
+        assert secure_client_query_distrusting("ca2", client_config) == "1\n"
+    finally:
+        node.exec_in_container(["rm", "-f", DISTRUSTED_KEYS_CONFIG, client_config])
+        node.query("SYSTEM RELOAD CONFIG")
+
+
+@pytest.mark.parametrize(
+    "element, zookeeper_value",
+    [
+        pytest.param("sha256", "{key}", id="sha256"),
+        pytest.param("include", "<sha256>{key}</sha256>", id="include"),
+    ],
+)
+def test_distrusted_public_keys_from_zookeeper(started_cluster, element, zookeeper_value):
+    """A `from_zk` entry is not substituted yet when the server first connects to ZooKeeper over TLS: the startup must not reject it."""
+    instance = node_with_secure_zookeeper
+    # The HTTPS port of `node` serves cert1 issued by ca1.
+    query = "SELECT * FROM url('https://node:8443/?query=SELECT%201', 'TSV', 'x UInt8', headers('Connection'='close'))"
+    assert instance.query(query) == "1\n"
+
+    zookeeper_node = f"distrusted_key_{element}"
+    value = zookeeper_value.format(key=spki_sha256("ca1"))
+    instance.query(f"INSERT INTO system.zookeeper (name, path, value) VALUES ('{zookeeper_node}', '/', '{value}')")
+    content = f'<clickhouse><openSSL><distrustedPublicKeys><{element} from_zk="/{zookeeper_node}"/></distrustedPublicKeys></openSSL></clickhouse>'
+    instance.exec_in_container(["bash", "-c", f"echo '{content}' > {DISTRUSTED_KEYS_CONFIG}"])
+    try:
+        instance.restart_clickhouse()
+        error = instance.query_and_get_error(query, settings={"http_max_tries": 1})
+        assert "certificate verify failed" in error, error
+    finally:
+        instance.exec_in_container(["rm", "-f", DISTRUSTED_KEYS_CONFIG])
+        instance.restart_clickhouse()

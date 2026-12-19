@@ -54,8 +54,10 @@
 
 #if USE_SSL
 #    include <Poco/Net/Context.h>
+#    include <Poco/Net/DistrustedCertificates.h>
 #    include <Poco/Net/SecureServerSocket.h>
 #    include <Server/CertificateReloader.h>
+#    include <base/argsToConfig.h>
 #endif
 
 #include <Server/ProtocolServerAdapter.h>
@@ -659,6 +661,15 @@ try
         unused_event,
         [&](ConfigurationPtr loaded_config, bool /* initial_loading */)
         {
+#if USE_SSL
+            /// From the file with the command line on top, as `config()` will see it, and before `config().replace`:
+            /// an invalid entry rejects the reload.
+            Poco::AutoPtr<Poco::Util::LayeredConfiguration> file_and_command_line(new Poco::Util::LayeredConfiguration);
+            file_and_command_line->add(loaded_config, PRIO_DEFAULT);
+            argsToConfig(argv(), *file_and_command_line, PRIO_APPLICATION - 100);
+            Poco::Net::loadDistrustedPublicKeys(*file_and_command_line);
+#endif
+
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
             updateLevels(config(), logger());

@@ -1,0 +1,12 @@
+<clickhouse>
+    <!-- The embedded Keeper of node1, over TLS. -->
+    <zookeeper>
+        <node>
+            <host>node1</host>
+            <port>9281</port>
+            <secure>1</secure>
+        </node>
+    </zookeeper>
+    <!-- The test writes the distrusted key into ZooKeeper through `system.zookeeper`. -->
+    <allow_zookeeper_write>1</allow_zookeeper_write>
+</clickhouse>

@@ -4,12 +4,19 @@
 
 #include <gtest/gtest.h>
 
+#include <Common/Config/ConfigHelper.h>
+#include <base/scope_guard.h>
+
 #include <Poco/Net/Context.h>
 #include <Poco/Net/DistrustedCertificates.h>
+#include <Poco/Net/SSLException.h>
+#include <Poco/Util/XMLConfiguration.h>
 
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509_vfy.h>
+
+#include <fmt/format.h>
 
 #include <memory>
 #include <string_view>
@@ -132,6 +139,61 @@ TEST(DistrustedCertificates, RejectedEvenIfTrusted)
 {
     EXPECT_EQ(verifyTrustedRoot(emsign_ecc_root_g3), X509_V_ERR_CERT_REVOKED);
     EXPECT_EQ(verifyTrustedRoot(emsign_root_g1), X509_V_OK);
+}
+
+TEST(DistrustedCertificates, FromConfiguration)
+{
+    auto load = [](std::string_view keys, bool only_if_not_loaded = false)
+    {
+        auto config = DB::ConfigHelper::createFromXMLString(
+            fmt::format("<clickhouse><openSSL><distrustedPublicKeys>{}</distrustedPublicKeys></openSSL></clickhouse>", keys));
+        Poco::Net::loadDistrustedPublicKeys(*config, only_if_not_loaded);
+    };
+    auto validate = [](std::string_view keys)
+    {
+        Poco::Net::validateDistrustedPublicKeys(*DB::ConfigHelper::createFromXMLString(
+            fmt::format("<clickhouse><openSSL><distrustedPublicKeys>{}</distrustedPublicKeys></openSSL></clickhouse>", keys)));
+    };
+    auto check = [](std::string_view pem) { return Poco::Net::checkDistrustedCertificate(parseCertificate(pem).get()); };
+
+    load("");
+    SCOPE_EXIT(load(""));
+    EXPECT_EQ(check(emsign_root_g1), X509_V_OK);
+
+    /// The second key is the SHA-256 of the `SubjectPublicKeyInfo` of `emSign Root CA - G1`, in lowercase.
+    load(R"(
+        <sha256>0000000000000000000000000000000000000000000000000000000000000000</sha256>
+        <sha256> 376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c </sha256>)");
+    EXPECT_EQ(check(emsign_root_g1), X509_V_ERR_CERT_REVOKED);
+    EXPECT_EQ(check(emsign_ecc_root_g3), X509_V_ERR_CERT_REVOKED);
+
+    /// An invalid list is rejected, and the loaded one is kept.
+    for (std::string_view invalid : {
+             "<sha256>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01</sha256>",
+             "<sha256>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01g</sha256>",
+             "<sha256>37:6a:1a:70:82:a5:93:dc:cc:20:d5:61:d1:19:e9:ab:8d:30:f1:1c:c3:21:d0:a3:7f:a4:1f:0d:f2:84:e0:1c</sha256>",
+             "<sha265>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha265>",
+             /// A `from_zk` substitution that did not happen, e.g. because the node does not exist.
+             R"(<sha256 from_zk="/missing_node"/>)",
+             R"(<include from_zk="/missing_node"/>)",
+             "376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c"})
+    {
+        EXPECT_THROW(load(invalid), Poco::Net::SSLException) << invalid;
+        EXPECT_THROW(validate(invalid), Poco::Net::SSLException) << invalid;
+        EXPECT_EQ(check(emsign_root_g1), X509_V_ERR_CERT_REVOKED) << invalid;
+    }
+
+    /// Validation does not replace the list.
+    validate("");
+    EXPECT_EQ(check(emsign_root_g1), X509_V_ERR_CERT_REVOKED);
+
+    /// The first context of a program does not replace a list that the program has loaded itself.
+    load("", /* only_if_not_loaded = */ true);
+    EXPECT_EQ(check(emsign_root_g1), X509_V_ERR_CERT_REVOKED);
+
+    load("");
+    EXPECT_EQ(check(emsign_root_g1), X509_V_OK);
+    EXPECT_EQ(check(emsign_ecc_root_g3), X509_V_ERR_CERT_REVOKED);
 }
 
 #endif

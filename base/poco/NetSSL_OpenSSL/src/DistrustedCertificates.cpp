@@ -12,8 +12,16 @@
 
 
 #include "Poco/Net/DistrustedCertificates.h"
+#include "Poco/Net/SSLException.h"
+#include "Poco/String.h"
+#include "Poco/Util/AbstractConfiguration.h"
 #include <algorithm>
 #include <array>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 #include <openssl/evp.h>
 #include <openssl/x509_vfy.h>
 
@@ -22,21 +30,39 @@ namespace
 {
 	using SPKIHash = std::array<unsigned char, 32>;
 
-	consteval unsigned char hexDigit(char c)
+	constexpr int hexDigit(char c)
 	{
 		if (c >= '0' && c <= '9')
 			return c - '0';
 		if (c >= 'A' && c <= 'F')
 			return c - 'A' + 10;
-		throw "Invalid hex digit";
+		if (c >= 'a' && c <= 'f')
+			return c - 'a' + 10;
+		return -1;
+	}
+
+	constexpr std::optional<SPKIHash> parseSPKIHash(std::string_view hex)
+	{
+		SPKIHash result{};
+		if (hex.size() != 2 * result.size())
+			return std::nullopt;
+		for (size_t i = 0; i < result.size(); ++i)
+		{
+			int high = hexDigit(hex[2 * i]);
+			int low = hexDigit(hex[2 * i + 1]);
+			if (high < 0 || low < 0)
+				return std::nullopt;
+			result[i] = static_cast<unsigned char>(high << 4 | low);
+		}
+		return result;
 	}
 
 	consteval SPKIHash fromHex(const char (&hex)[65])
 	{
-		SPKIHash result{};
-		for (size_t i = 0; i < result.size(); ++i)
-			result[i] = static_cast<unsigned char>(hexDigit(hex[2 * i]) << 4 | hexDigit(hex[2 * i + 1]));
-		return result;
+		std::optional<SPKIHash> result = parseSPKIHash(std::string_view(hex, 64));
+		if (!result)
+			throw "Invalid hex digit";
+		return *result;
 	}
 
 	/// SHA-256 of the DER-encoded `SubjectPublicKeyInfo` of every distrusted key.
@@ -59,6 +85,11 @@ namespace
 		fromHex("0A6C2B2CA5B364207954171987AC9D2178561569D8205457E77CA90C32EDE282"), /// emSign Root CS CA - G3
 		fromHex("8D417DB2DD8BF5E3084D1E3F196D583849D81BDD4C00C70B9D39369E96B8C782"), /// emSign ECC Root CA - G3
 	};
+
+	/// `openSSL.distrustedPublicKeys`. Not destroyed: the verify callback can still run on other threads during exit.
+	[[clang::no_destroy]] std::mutex configured_keys_mutex;
+	[[clang::no_destroy]] std::vector<SPKIHash> configured_keys;
+	bool configured_keys_loaded = false;
 }
 
 
@@ -88,7 +119,67 @@ int checkDistrustedCertificate(X509 * certificate)
 	if (std::find(std::begin(distrusted_keys), std::end(distrusted_keys), hash) != std::end(distrusted_keys))
 		return X509_V_ERR_CERT_REVOKED;
 
+	std::lock_guard lock(configured_keys_mutex);
+	if (std::find(configured_keys.begin(), configured_keys.end(), hash) != configured_keys.end())
+		return X509_V_ERR_CERT_REVOKED;
+
 	return X509_V_OK;
+}
+
+
+static std::vector<SPKIHash> parseDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, bool only_if_not_loaded)
+{
+	const std::string prefix = "openSSL.distrustedPublicKeys";
+	Poco::Util::AbstractConfiguration::Keys names;
+	config.keys(prefix, names);
+	if (names.empty() && !Poco::trim(config.getString(prefix, "")).empty())
+		throw SSLException("Configuration error: " + prefix + " must contain one 'sha256' element per key");
+
+	std::vector<SPKIHash> keys;
+	for (const std::string & name : names)
+	{
+		const std::string value = Poco::trim(config.getString(prefix + "." + name));
+
+		/// Not substituted yet, e.g. `<sha256 from_zk="..."/>` or `<include from_zk="..."/>`: the server reads `from_zk`
+		/// after its first connection to ZooKeeper, then loads the list itself.
+		if (value.empty() && only_if_not_loaded && config.has(prefix + "." + name + "[@from_zk]"))
+			continue;
+
+		if (name != "sha256" && !name.starts_with("sha256["))
+			throw SSLException("Configuration error: unknown element " + prefix + "." + name + ", expected 'sha256'");
+
+		std::optional<SPKIHash> hash = parseSPKIHash(value);
+		if (!hash)
+			throw SSLException("Configuration error: " + prefix + "." + name + " must be the SHA-256 of a DER-encoded "
+				"SubjectPublicKeyInfo as 64 hexadecimal digits, got '" + value + "'");
+		keys.push_back(*hash);
+	}
+	return keys;
+}
+
+
+void validateDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config)
+{
+	parseDistrustedPublicKeys(config, /* only_if_not_loaded = */ false);
+}
+
+
+void loadDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, bool only_if_not_loaded)
+{
+	if (only_if_not_loaded)
+	{
+		std::lock_guard lock(configured_keys_mutex);
+		if (configured_keys_loaded)
+			return;
+	}
+
+	std::vector<SPKIHash> keys = parseDistrustedPublicKeys(config, only_if_not_loaded);
+
+	std::lock_guard lock(configured_keys_mutex);
+	if (only_if_not_loaded && configured_keys_loaded)
+		return;
+	configured_keys.swap(keys);
+	configured_keys_loaded = true;
 }
 
 

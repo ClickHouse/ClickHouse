@@ -1202,6 +1202,27 @@ Keys for server/client settings:
 | `verificationDepth` | The maximum length of the verification chain. Verification will fail if the certificate chain length exceeds the set value.                                                                                                                                                                                                                                                                                                                                            | `9`                                        |
 | `verificationMode` | The method for checking the node's certificates. Details are in the description of the [Context](https://github.com/ClickHouse-Extras/poco/blob/master/NetSSL_OpenSSL/include/Poco/Net/Context.h) class. Possible values: `none`, `relaxed`, `strict`, `once`.                                                                                                                                                                                                         | `relaxed`                                  |
 
+Since version 27.1, `distrustedPublicKeys` lists public keys that are not trusted, in addition to the ones built into ClickHouse. Set it directly in `openSSL`, not in `server` or `client`. A certificate chain with a certificate of such a key is rejected like a revoked certificate. This applies to incoming and outgoing connections. Like a revoked certificate, it is accepted where certificates are not verified (`verificationMode` `none`) or where `invalidCertificateHandler` accepts invalid certificates.
+
+Add one `sha256` element per key. Its value is the SHA-256 of the DER-encoded `SubjectPublicKeyInfo`, in hexadecimal. It is not the fingerprint of the certificate. To compute it:
+
+```bash
+openssl x509 -in ca.crt -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -r | cut -d' ' -f1
+```
+
+The server and Keeper reload the list without a restart, like the certificates. An invalid entry is an error, and the previous list stays. Established connections and TLS sessions resumed from before the reload are not checked again. A restart ends them.
+
+`clickhouse-client`, `clickhouse-local` and the other programs that read the `openSSL` section of their configuration also read this list from it.
+
+```xml
+<openSSL>
+    <distrustedPublicKeys>
+        <!-- One element per key, computed with the command above. -->
+        <sha256>8a963a9422ea172cd379aace1891ef68a4976ecf048504cc2c601c1879197f02</sha256>
+    </distrustedPublicKeys>
+</openSSL>
+```
+
 **Example of settings:**
 
 ```xml
