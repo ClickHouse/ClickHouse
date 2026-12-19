@@ -204,6 +204,7 @@ DatabaseTablesIteratorPtr DatabaseMySQL::getTablesIterator(ContextPtr local_cont
 DatabaseDetachedTablesSnapshotIteratorPtr DatabaseMySQL::getDetachedTablesIterator(
     ContextPtr /* context */, const FilterByNameFunction & filter_by_table_name, bool /* skip_not_loaded */) const
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::getDetachedTablesIterator");
     SnapshotDetachedTables snapshot;
     std::lock_guard lock(mutex);
     for (const auto & table_name : remove_or_detach_tables)
@@ -338,6 +339,7 @@ void DatabaseMySQL::fetchTablesIntoLocalCache(ContextPtr local_context) const
 
 void DatabaseMySQL::destroyLocalCacheExtraTables(const std::map<String, UInt64> & tables_with_modification_time) const
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::destroyLocalCacheExtraTables");
     for (auto iterator = local_tables_cache.begin(); iterator != local_tables_cache.end();)
     {
         if (tables_with_modification_time.contains(iterator->first))
@@ -509,6 +511,7 @@ void DatabaseMySQL::drop(ContextPtr)
 void DatabaseMySQL::cleanOutdatedTables()
 {
     DB::setThreadName(ThreadName::MYSQL_DATABASE_CLEANUP);
+    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::cleanOutdatedTables");
 
     std::unique_lock lock{mutex};
 
@@ -702,6 +705,7 @@ void DatabaseMySQL::detachTablePermanently(ContextPtr local_context, const Strin
     if (!persistent)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DETACH TABLE is not supported for non-persistent MySQL database");
 
+    auto component_guard = Coordination::setCurrentComponent("DatabaseMySQL::detachTablePermanently");
     auto db_disk = getDisk();
     std::lock_guard lock{mutex};
 
