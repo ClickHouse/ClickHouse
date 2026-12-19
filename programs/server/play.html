@@ -6347,12 +6347,7 @@ class QueryResultElement extends HTMLElement
     /// value is not something a menu can offer: an array/tuple/map (whose rendered JSON is not a value
     /// the column can be compared against), a long string (a whole paragraph is not a useful filter),
     /// or a type where the operators below would not type-check.
-    ///
-    /// Every value arrives as text (the page requests a `JSONStrings…` format), so a numeric column's
-    /// literal is the text itself - a column the server typed as a number cannot spell anything that
-    /// is not a number - while a date's, an enum's and a string's are quoted, and the substring option
-    /// becomes a `LIKE` pattern with the value's own `%` and `_` escaped so it matches literally.
-    _cellFilterOptions(name, is_null, text)
+    _cellFilterOptions(name, is_null, text, type)
     {
         /// A NULL is filterable whatever the column's type is, and only with the null predicates:
         /// `= NULL` is never true.
@@ -6369,7 +6364,10 @@ class QueryResultElement extends HTMLElement
         }
         if (this._column_is_number[name])
         {
-            return QueryResultElement._COMPARISON_OPERATORS.map(op => ({ label: op, suffix: op + ' ' + text }));
+            /// A bare decimal literal is a `Float64` and can compare unequal to the selected `Float32`.
+            /// Quote the value so the server parses it at the column's precision.
+            const literal = this._unwrapScalarType(type) === 'Float32' ? quoteStringLiteral(text) : text;
+            return QueryResultElement._COMPARISON_OPERATORS.map(op => ({ label: op, suffix: op + ' ' + literal }));
         }
         /// A `Date` / `DateTime` is ordered like a number, and is compared against the very text the
         /// server rendered it as: a string literal on the other side of the comparison is parsed as the
@@ -6419,7 +6417,7 @@ class QueryResultElement extends HTMLElement
         /// per-type maps are unreliable anyway, each namesake having overwritten the other's.
         if (this._duplicate_columns.has(column.name)) { return; }
         const text = td._filterText || '';
-        const options = this._cellFilterOptions(column.name, this._cellIsNull(td, column.name, text), text);
+        const options = this._cellFilterOptions(column.name, this._cellIsNull(td, column.name, text), text, column.type);
         if (options.length === 0) { return; }
 
         const button = document.createElement('span');

@@ -2,9 +2,7 @@
 /// Executable regression harness for the `/play` RESULT SHAPE - the sort, the per-column filters and
 /// the selected page a result is (re)produced with.
 ///
-/// Runs the REAL shape helpers extracted from the served `play.html` - the module-level functions
-/// between `sanitizeSortColumns` and `commitResultShape`, which are pure functions of their arguments
-/// and need no DOM - and asserts the contracts the controls in the result view rest on:
+/// Runs the result controls from the served `play.html` without a DOM.
 ///
 ///  - `applySortToggle` implements the sort-arrow semantics: an active direction deactivates, the
 ///    other direction replaces it, a plain click makes the column the only sort key, Shift appends
@@ -77,6 +75,13 @@ function extractShapeHelpers(js) {
     return sandbox;
 }
 
+function extractResultPrototype(js, helpers) {
+    const start = js.indexOf('class QueryResultElement extends HTMLElement');
+    const end = js.indexOf("customElements.define('query-result'", start);
+    if (start < 0 || end < 0) throw new Error('query result class not found in the page script');
+    return vm.runInNewContext('(' + js.slice(start, end) + ')', { ...helpers, HTMLElement: Object }).prototype;
+}
+
 let failures = 0;
 
 function check(scenario, what, actual, expected) {
@@ -116,7 +121,8 @@ async function main() {
     } else {
         html = fs.readFileSync(src, 'utf8');
     }
-    const H = extractShapeHelpers(extractScript(html));
+    const js = extractScript(html);
+    const H = extractShapeHelpers(js);
 
     /// Contract 1: the sort-arrow semantics of a single column.
     {
@@ -215,6 +221,17 @@ async function main() {
         /// the value ends up as `\%` in the pattern, i.e. `\\%` in the literal.
         check('literals', 'contains on a value with a percent matches it literally',
             'LIKE ' + H.quoteStringLiteral('%' + H.escapeLikePattern('a%b') + '%'), "LIKE '%a\\\\%b%'");
+    }
+
+    {
+        const result = Object.create(extractResultPrototype(js, H));
+        result._column_is_bool = {};
+        result._column_is_number = { reading: true };
+        for (const [type, literal] of [['Float32', "'21.3'"], ['Nullable(Float32)', "'21.3'"], ['Float64', '21.3']]) {
+            const options = result._cellFilterOptions('reading', false, '21.3', type);
+            const equal = options.find(option => option.label === '=');
+            check('cell-filter', type + ' equality', H.filterExpression({ reading: equal.suffix }), '(`reading` = ' + literal + ')');
+        }
     }
 
     /// Contract 7: the construction settings a shaped run sends. A page becomes `limit` + `page`, never
