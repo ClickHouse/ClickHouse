@@ -460,7 +460,17 @@ ExecutableFunctionPtr FunctionCast::prepare(const ColumnsWithTypeAndName & /*sam
 template <typename ToDataType>
 FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_type, const ToDataType * const to_type, bool requested_result_is_nullable) const
 {
-    TypeIndex from_type_index = from_type->getTypeId();
+    const TypeIndex source_type_index = from_type->getTypeId();
+    /// An `Enum8`/`Enum16` column is the `ColumnVector<Int8>`/`ColumnVector<Int16>` holding its
+    /// underlying values, so the accurate path can dispatch it as that integer.
+    TypeIndex from_type_index = source_type_index;
+    if (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
+    {
+        if (source_type_index == TypeIndex::Enum8)
+            from_type_index = TypeIndex::Int8;
+        else if (source_type_index == TypeIndex::Enum16)
+            from_type_index = TypeIndex::Int16;
+    }
     WhichDataType which(from_type_index);
     TypeIndex to_type_index = to_type->getTypeId();
     WhichDataType to(to_type_index);
@@ -512,7 +522,7 @@ FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_t
     /// Only a conversion asked for a nullable result reports a failure as NULL, see prepareUnpackDictionaries.
     const bool reports_failures = requested_result_is_nullable && cast_type == CastType::accurateOrNull;
 
-    return [this, from_type_index, to_type, reports_failures]
+    return [this, from_type_index, source_type_index, to_type, reports_failures]
         (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * column_nullable, size_t input_rows_count)
     {
         ColumnPtr result_column;
@@ -657,7 +667,7 @@ case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
             {
                 throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
                     "Conversion from {} to {} is not supported",
-                    from_type_index, to_type->getName());
+                    source_type_index, to_type->getName());
             }
         }
 
@@ -4216,7 +4226,22 @@ FunctionCast::WrapperType FunctionCast::createColumnToVariantWrapper(const DataT
         return createStringToVariantWrapper();
 
     if (!variant_discr_opt)
+    {
+        /// As for any other target type, a `LowCardinality` source converts as its dictionary type.
+        const auto * from_low_cardinality = typeid_cast<const DataTypeLowCardinality *>(from_type.get());
+        if (from_low_cardinality && to_variant.tryGetVariantDiscriminator(removeNullable(from_low_cardinality->getDictionaryType())->getName()))
+        {
+            DataTypePtr dictionary_type = from_low_cardinality->getDictionaryType();
+            auto dictionary_wrapper = createColumnToVariantWrapper(dictionary_type, to_variant);
+            return [dictionary_wrapper, dictionary_type]
+                   (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
+            {
+                ColumnsWithTypeAndName args{{arguments.front().column->convertToFullColumnIfLowCardinality(), dictionary_type, arguments.front().name}};
+                return dictionary_wrapper(args, result_type, nullable_source, input_rows_count);
+            };
+        }
         throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Cannot convert type {} to {}. Conversion to Variant allowed only for types from this Variant", from_type->getName(), to_variant.getName());
+    }
 
     return [variant_discr = *variant_discr_opt]
            (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t) -> ColumnPtr
@@ -5456,9 +5481,9 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
     FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
-    TupleElementsMatching tuple_elements_matching)
+    const InternalCastSettings & internal_settings)
 {
-    return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior, tuple_elements_matching);
+    return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior, internal_settings);
 }
 
 FunctionBasePtr createFunctionBaseCast(

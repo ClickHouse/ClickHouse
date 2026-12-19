@@ -319,8 +319,42 @@ void optimizeTreeSecondPass(
 
     Stack stack;
 
+    const auto rerun_filter_push_down = [&](bool rewrite_regardless_of_settings)
+    {
+        traverseQueryPlan(stack, root,
+            [&](auto & frame_node)
+            {
+                /// If there are multiple Expression nodes below Filter node then we need to repeat merging Filter and Expression
+                while (true)
+                {
+                    size_t changed_nodes = 0;
+                    /// The rerun has to see the same `extra_settings` the main passes do. A
+                    /// default-constructed struct reads every field as zero, and
+                    /// `max_step_description_length` coming out 0 truncates the description of every step
+                    /// merged here to the empty string.
+                    if (rewrite_regardless_of_settings || optimization_settings.merge_expressions)
+                        changed_nodes += tryMergeExpressions(&frame_node, nodes, extra_settings);
+                    if (rewrite_regardless_of_settings || optimization_settings.merge_filters)
+                        changed_nodes += tryMergeFilters(&frame_node, nodes, extra_settings);
+                    if (rewrite_regardless_of_settings || optimization_settings.filter_push_down)
+                        changed_nodes += tryPushDownFilter(&frame_node, nodes, extra_settings);
+
+                    if (!changed_nodes)
+                        break;
+                }
+
+                /// `tryMergeExpressions` fuses an expression step into a filter step, which makes those
+                /// expressions required outputs of the filter, so they run on the rows the filter removes.
+                /// `trySplitFilter` splits such a filter; it also extracts a logical join's ON conditions.
+                if ((rewrite_regardless_of_settings || optimization_settings.split_filter)
+                    && typeid_cast<FilterStep *>(frame_node.step.get()))
+                    trySplitFilter(&frame_node, nodes, extra_settings);
+            });
+    };
+
     /// Before the join reordering and index analysis below, which read the join kinds it rewrites.
-    convertOuterJoinToInnerJoinTransitively(optimization_settings, root);
+    if (convertOuterJoinToInnerJoinTransitively(optimization_settings, root))
+        rerun_filter_push_down(/*rewrite_regardless_of_settings=*/false);
 
     /// Before index analysis, so the copied conjuncts take part in it, and before the runtime
     /// filters, which would hide the source filters
@@ -441,38 +475,9 @@ void optimizeTreeSecondPass(
 
     /// A new filter node has to be pushed down. Runtime filters are re-merged unconditionally as
     /// before; a copied predicate alone is no reason to run a rewrite the user turned off
-    const bool rewrite_regardless_of_settings = join_runtime_filters_were_added;
     if (join_runtime_filters_were_added || predicates_were_propagated)
     {
-        traverseQueryPlan(stack, root,
-            [&](auto & frame_node)
-            {
-                /// If there are multiple Expression nodes below Filter node then we need to repeat merging Filter and Expression
-                while (true)
-                {
-                    size_t changed_nodes = 0;
-                    /// The rerun has to see the same `extra_settings` the main passes do. A
-                    /// default-constructed struct reads every field as zero, and
-                    /// `max_step_description_length` coming out 0 truncates the description of every step
-                    /// merged here to the empty string.
-                    if (rewrite_regardless_of_settings || optimization_settings.merge_expressions)
-                        changed_nodes += tryMergeExpressions(&frame_node, nodes, extra_settings);
-                    if (rewrite_regardless_of_settings || optimization_settings.merge_filters)
-                        changed_nodes += tryMergeFilters(&frame_node, nodes, extra_settings);
-                    if (rewrite_regardless_of_settings || optimization_settings.filter_push_down)
-                        changed_nodes += tryPushDownFilter(&frame_node, nodes, extra_settings);
-
-                    if (!changed_nodes)
-                        break;
-                }
-
-                /// `tryMergeExpressions` fuses an expression step into a filter step, which makes those
-                /// expressions required outputs of the filter, so they run on the rows the filter removes.
-                /// `trySplitFilter` splits such a filter; it also extracts a logical join's ON conditions.
-                if ((rewrite_regardless_of_settings || optimization_settings.split_filter)
-                    && typeid_cast<FilterStep *>(frame_node.step.get()))
-                    trySplitFilter(&frame_node, nodes, extra_settings);
-            });
+        rerun_filter_push_down(/*rewrite_regardless_of_settings=*/join_runtime_filters_were_added);
 
         /// After the __applyFilter conjuncts settled, register them on the reading steps
         /// (both the read-time index analysis and seal-gated reading consume them).
@@ -820,10 +825,7 @@ void optimizeTreeSecondPass(
             /// `optimizeAggregationInOrder` (`aggregation_in_order`), `optimizeDistinctInOrder`
             /// (`distinct_in_order`) and `optimizeLimitByInOrder` (`limit_by_in_order`; it skips parallel
             /// replicas reads for now, but takes the subquery's value so that this stays correct once it does
-            /// not). Also take `push_limit_by_into_sort`: `pushLimitByIntoSort` does not request reading in
-            /// order, but it decides whether the read opts out of `PrefetchingConcatProcessor`, which should
-            /// follow the same settings as the rest of the read-in-order decision. If a new such optimization
-            /// is added, its gate must be added here too.
+            /// not). If a new such optimization is added, its gate must be added here too.
             auto local_optimization_settings = optimization_settings;
             if (auto local_context = read_from_local->getContext())
             {
@@ -834,7 +836,6 @@ void optimizeTreeSecondPass(
                 local_optimization_settings.aggregation_in_order = subquery_optimization_settings.aggregation_in_order;
                 local_optimization_settings.distinct_in_order = subquery_optimization_settings.distinct_in_order;
                 local_optimization_settings.limit_by_in_order = subquery_optimization_settings.limit_by_in_order;
-                local_optimization_settings.push_limit_by_into_sort = subquery_optimization_settings.push_limit_by_into_sort;
                 local_optimization_settings.reuse_storage_ordering_for_window_functions
                     = subquery_optimization_settings.reuse_storage_ordering_for_window_functions;
                 local_optimization_settings.enable_parallel_replicas = false;
@@ -1172,6 +1173,13 @@ void optimizeTreeSecondPass(
     /// Keep `SortingStep` while building distributed fragments; replace it only when optimizing a local executable plan.
     if (optimization_settings.use_shuffle_for_order_by_rand && !optimization_settings.make_distributed_plan)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { useShuffleForOrderByRand(frame_node); });
+
+    /// After every pass that replaces a sorting or a reading step, puts a step between them, or changes what the read reads:
+    /// the index analysis that this pass makes is the one that the read uses for the pipeline.
+    /// A distributed plan gets exchange steps later. The reads of a plan without `query_plan_optimize_primary_key` have
+    /// no index conditions: the pass runs on that plan again when it replaces the single-node plan and gets its analysis.
+    if (!optimization_settings.make_distributed_plan && optimization_settings.query_plan_optimize_primary_key)
+        traverseQueryPlan(stack, root, [&](auto & frame_node) { useConcatForReadInOrderOfSinglePart(frame_node); });
 
     /// After every pass that merges, splits or moves expression steps.
     disableCompilationOverAtMostOneRow(root);
