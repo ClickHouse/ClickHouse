@@ -1469,6 +1469,9 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         rabbitMQSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .supports_deferred_load = true,
+            .defers_only_without_dependent_views = true,
+            .is_streaming = true,
             .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,
             .named_collection_argument = true,

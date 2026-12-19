@@ -1,0 +1,6 @@
+lazy_load_tables = 0
+ABORTED
+parts	1
+lazy_load_tables = 1
+ABORTED
+parts	1
