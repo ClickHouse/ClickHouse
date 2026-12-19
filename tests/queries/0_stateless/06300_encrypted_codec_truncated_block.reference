@@ -1,0 +1,4 @@
+Can't decrypt data, the block is too short to hold the nonce flag
+Can't decrypt data, the block is too short to hold the nonce
+Can't decrypt data, the block is too short to hold the tag
+Can't decrypt data, uncompressed_size 5 is wrong
