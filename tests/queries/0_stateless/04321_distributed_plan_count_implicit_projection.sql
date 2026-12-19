@@ -20,8 +20,9 @@ SET make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_ex
     distributed_plan_max_rows_to_broadcast = 0, distributed_plan_default_reader_bucket_count = 3,
     optimize_use_implicit_projections = 1;
 
--- Trivial count over a distributed read (counted from part metadata).
-SELECT count() FROM (SELECT x FROM t_one) SETTINGS distributed_plan_fallback_to_local_execution = 0;
+-- Trivial count over a distributed read (counted from part metadata). Without the subquery, `count` would be
+-- computed by `optimize_trivial_count_query` without a read to distribute, so it is kept unflattened.
+SELECT count() FROM (SELECT x FROM t_one) SETTINGS distributed_plan_fallback_to_local_execution = 0, optimize_flatten_redundant_subqueries = 0;
 -- Primary-key range: full granules counted from the index, only the boundary granule scanned.
 SELECT count() FROM t_cnt WHERE k > 100000 SETTINGS distributed_plan_fallback_to_local_execution = 0;
 -- Non-index filter: a real per-row scan (always correct; guards against regression the other way).

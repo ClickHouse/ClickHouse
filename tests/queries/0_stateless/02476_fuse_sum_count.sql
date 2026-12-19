@@ -1,3 +1,5 @@
+-- `FlattenRedundantSubqueriesPass` keeps the subqueries with `enable_parallel_replicas`, which the test runner randomizes.
+SET enable_parallel_replicas = 0;
 SET optimize_syntax_fuse_functions = 1;
 SET optimize_arithmetic_operations_in_aggregate_functions = 1;
 

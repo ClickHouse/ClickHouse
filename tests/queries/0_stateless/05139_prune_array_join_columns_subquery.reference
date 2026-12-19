@@ -150,7 +150,7 @@ UNION id: 0, union_mode: UNION_ALL
 4
 8
           ReadFromMergeTree (default.t_nested)
-          Header: n.b Array(Int64)
+          Header: n.a Array(Int64)
 -- numeric tupleElement index inside subquery
 3	5
 4	6
