@@ -7,42 +7,42 @@
       "versionId": "9cbe33c1dbb615c7d8632c847277cf81e8fa71f0376e101f3c1b96ac8c9896e3",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-19T17:19:02.793Z",
+          "updatedAt": "2026-12-19T20:47:33.452Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ja": {
-          "updatedAt": "2026-12-19T17:19:02.912Z",
+          "updatedAt": "2026-12-19T20:47:33.573Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ko": {
-          "updatedAt": "2026-12-19T17:19:03.014Z",
+          "updatedAt": "2026-12-19T20:47:33.690Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-19T17:19:03.123Z",
+          "updatedAt": "2026-12-19T20:47:33.808Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ru": {
-          "updatedAt": "2026-12-19T17:19:03.222Z",
+          "updatedAt": "2026-12-19T20:47:33.919Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "zh": {
-          "updatedAt": "2026-12-19T17:19:03.322Z",
+          "updatedAt": "2026-12-19T20:47:34.028Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ar": {
-          "updatedAt": "2026-12-19T17:19:03.425Z",
+          "updatedAt": "2026-12-19T20:47:34.135Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "fr": {
-          "updatedAt": "2026-12-19T17:19:03.523Z",
+          "updatedAt": "2026-12-19T20:47:34.241Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         }
@@ -152924,47 +152924,47 @@
     },
     {
       "fileId": "e46eb23523f6284846f26e18145aa5d858fe1983f7240b83f7e4f5ffe64eaf5a",
-      "versionId": "09e965fd2123841ee98d94a3af9ea508c044789ab915a25c1862c76572ec61d1",
+      "versionId": "55d39af049438e37ff9ce6d3587a276984a1123764b08b15ce503c248873126c",
       "translations": {
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:39.869Z",
-          "fileName": "ko/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
-          "postProcessHash": "f3580a5bd9a82b7a4d1f43acd6e68c8e22ac63fa151576e4c4c2168a1ee9436d"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.876Z",
-          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
-          "postProcessHash": "9b812809f932e5eb96ad40da5ec406082034b569e458ae4c3c828d5e4323020e"
+        "fr": {
+          "updatedAt": "2026-12-19T20:47:37.717Z",
+          "fileName": "fr/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
+          "postProcessHash": "b4b992d341d4a15c618dd38f7ddcb43b5c86668dc736e83e767438dc04ade57c"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.879Z",
+          "updatedAt": "2026-12-19T20:47:37.718Z",
           "fileName": "zh/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
-          "postProcessHash": "4525d313e9b067e9732cd00e46b0c2ced1aeffac762c294dc6bf9c9e29487c43"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.881Z",
-          "fileName": "es/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
-          "postProcessHash": "aac056f93cc89bc554306a1c1a7c127577778116500b570a73942bdc360a82b4"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.881Z",
-          "fileName": "fr/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
-          "postProcessHash": "567d9d8c5aa8c3d240bc38473756edd4e111ef636bf43bab0ec0aa5e48e1c974"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.884Z",
-          "fileName": "ru/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
-          "postProcessHash": "1bb54eaed26b3e8294fdd48b8bc1b06349abb6c176fd9dacb49f25abad8335a5"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.890Z",
-          "fileName": "ar/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
-          "postProcessHash": "46ae06e46ba898fefff5b34a7c63124c11b1f33dca5ac5841f82be34cacb9398"
+          "postProcessHash": "88c705aad63ab7a00b35c123c29691b6e0af09c30c82f75b45d8b0ffdb0bfa24"
         },
         "ja": {
-          "updatedAt": "2026-11-25T16:59:39.891Z",
+          "updatedAt": "2026-12-19T20:47:37.718Z",
           "fileName": "ja/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
-          "postProcessHash": "ab14d3c2b69d864d25a89ab0b946e0834b8085e9287eccc9f3f4c3e30c71e428"
+          "postProcessHash": "f40a5b98159147a43e88922ecc4dc54cfa915e10343535d3c20c08defbea4e33"
+        },
+        "ko": {
+          "updatedAt": "2026-12-19T20:47:37.719Z",
+          "fileName": "ko/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
+          "postProcessHash": "e08c1bba72f0b63210b2fa7368fa61149a71e8fee5d547d5831df0856d56b358"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-19T20:47:37.719Z",
+          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
+          "postProcessHash": "51cf14c61d34830b440b13c7e369256888f42146b592f9934bb7e5e277a69971"
+        },
+        "ru": {
+          "updatedAt": "2026-12-19T20:47:37.720Z",
+          "fileName": "ru/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
+          "postProcessHash": "8b71a1ca974004e251ac5f0399f521c94dc15964c4cb711877ff0af69f31f05e"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T20:47:37.720Z",
+          "fileName": "es/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
+          "postProcessHash": "7876088d4f2d9d3d850d727aed81ad3d079fd082b4da23ae49a5c90f0edbc517"
+        },
+        "ar": {
+          "updatedAt": "2026-12-19T20:47:37.721Z",
+          "fileName": "ar/concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx",
+          "postProcessHash": "91a74faf707836f11fff7858f6d444faf57c96590da924d093b35a7fc6b6b397"
         }
       },
       "fileName": "concepts/features/connect-to-clickhouse/protocols/arrow-flight.mdx"
