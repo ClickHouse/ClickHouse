@@ -27,8 +27,9 @@ BINARIES = [
 ELF_BINARIES = BINARIES[:2]
 OBJECT_SUFFIXES = (".o", ".a")
 GENERATED_SUFFIXES = (".h", ".hpp", ".c", ".cc", ".cpp", ".cxx", ".inc", ".def", ".rs", ".S", ".s")
-# Not outputs of the build: the intermediate files of Cargo (the Rust libraries are compared after it) and caches.
-SKIPPED_DIRECTORIES = {"cargo", "thinlto-cache", "CMakeScratch"}
+# Not outputs of the build: the intermediate files of Cargo (the Rust libraries are compared after it), the project
+# that Corrosion builds during the configuration to find the libraries that Rust needs, and caches.
+SKIPPED_DIRECTORIES = {"cargo", "corrosion", "thinlto-cache", "CMakeScratch"}
 
 
 def sha256_of_file(path):
