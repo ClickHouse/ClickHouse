@@ -5,14 +5,19 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
+#include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
+
+#include <algorithm>
 
 #include <boost/functional/hash.hpp>
 #include <fmt/format.h>
@@ -296,6 +301,104 @@ String formatKeyHeader(const Memo & memo, const DecisionLabels & labels, const D
         label ? DecisionLabels::format(*label) : String("D?"), key.group_id, dumpTypedProperties(key.required_properties), rows);
 }
 
+/// The value that pins `alternative` among `alternatives`: its name, or its number when another alternative has the same name.
+String formatPinValue(const GroupExpressions & alternatives, const GroupExpressionPtr & alternative)
+{
+    const String name = getChoiceName(*alternative);
+    size_t same_name = 0;
+    size_t number = 0;
+    for (size_t i = 0; i < alternatives.size(); ++i)
+    {
+        if (getChoiceName(*alternatives[i]) == name)
+            ++same_name;
+        if (alternatives[i] == alternative)
+            number = i + 1;
+    }
+    if (same_name > 1)
+        return std::to_string(number);
+    WriteBufferFromOwnString out;
+    writeJSONString(name, out, FormatSettings{});
+    return out.str();
+}
+
+bool isExchange(const GroupExpression & expression)
+{
+    return dynamic_cast<const LogicalExchangeStep *>(expression.getQueryPlanStep()) != nullptr;
+}
+
+/// The two sides of a close call. When both have the same name, the properties they produce tell them apart, and when
+/// these are the same too, their inputs do.
+String formatChoicePair(const GroupExpression & chosen, const GroupExpression & other, const DecisionLabels & labels)
+{
+    const String chosen_name = getChoiceName(chosen);
+    const String other_name = getChoiceName(other);
+    if (chosen_name != other_name)
+        return fmt::format("{} -> {}", chosen_name, other_name);
+    if (chosen.properties.dump() != other.properties.dump())
+        return fmt::format("{} {} -> {}", chosen_name, chosen.properties.dump(), other.properties.dump());
+    return fmt::format("{} ({}) -> ({})", chosen_name, formatInputs(chosen, labels).substr(2), formatInputs(other, labels).substr(2));
+}
+
+/// For each decision of the plan, the cheapest other alternative within `max_delta` of the chosen one, with the pin that
+/// selects it, closest first. Choices between operators or strategies come first; choices that only move an exchange
+/// (where the plan gathers, shuffles or broadcasts) are listed apart, because most of them are small shifts of one step.
+void formatCloseCalls(
+    WriteBuffer & out,
+    const Memo & memo,
+    const CostConfig & cost_config,
+    const DecisionLabels & labels,
+    const VectorWithMemoryTracking<ExtractedNode> & nodes)
+{
+    static constexpr size_t max_lines = 8;
+    static constexpr Float64 max_delta = 0.5;
+
+    struct CloseCall
+    {
+        Float64 delta = 0;
+        String line;
+    };
+    VectorWithMemoryTracking<CloseCall> strategy_calls;
+    VectorWithMemoryTracking<CloseCall> exchange_calls;
+    UnorderedSetWithMemoryTracking<DecisionKey, DecisionKeyHash> seen;
+    for (const auto & node : nodes)
+    {
+        if (!seen.insert(node.key).second)
+            continue;
+        const auto alternatives = getDecisionAlternatives(memo, node.key);
+        const Float64 chosen_cost = node.chosen->cost->subtree_cost.total(cost_config);
+        GroupExpressionPtr runner_up;
+        for (const auto & alternative : alternatives)
+            if (alternative != node.chosen
+                && (!runner_up || alternative->cost->subtree_cost.total(cost_config) < runner_up->cost->subtree_cost.total(cost_config)))
+                runner_up = alternative;
+        if (!runner_up || chosen_cost <= 0)
+            continue;
+
+        const Float64 delta = runner_up->cost->subtree_cost.total(cost_config) / chosen_cost - 1;
+        if (delta > max_delta)
+            continue;
+        const String label = DecisionLabels::format(*labels.find(node.key));
+        CloseCall call{delta, fmt::format("  {}  {}  {:+.1f}%  {{\"{}\": {}}}",
+            label, formatChoicePair(*node.chosen, *runner_up, labels), delta * 100, label, formatPinValue(alternatives, runner_up))};
+        (isExchange(*node.chosen) || isExchange(*runner_up) ? exchange_calls : strategy_calls).push_back(std::move(call));
+    }
+
+    auto print = [&](VectorWithMemoryTracking<CloseCall> & calls, const char * title)
+    {
+        if (calls.empty())
+            return;
+        std::stable_sort(calls.begin(), calls.end(), [](const CloseCall & lhs, const CloseCall & rhs) { return lhs.delta < rhs.delta; });
+        out << title << "\n";
+        for (size_t i = 0; i < std::min(calls.size(), max_lines); ++i)
+            out << calls[i].line << "\n";
+        if (calls.size() > max_lines)
+            out << "  ... " << (calls.size() - max_lines) << " more\n";
+        out << "\n";
+    };
+    print(strategy_calls, "Close calls between operators or strategies (the cheapest other alternative within +50%, and its pin):");
+    print(exchange_calls, "Close calls that move an exchange (gather, shuffle or broadcast at another place):");
+}
+
 }
 
 String formatChoicesReport(
@@ -309,6 +412,9 @@ String formatChoicesReport(
 {
     WriteBufferFromOwnString out;
     out << "digest " << memo_digest << "\n";
+    const size_t node_count = memo.getContext().cluster_node_count;
+    out << "planned for " << node_count << (node_count == 1 ? " node" : " nodes")
+        << "; the parameter `_internal_cascades_cluster_node_count` plans for another node count, 1 gives the one-node plan\n";
     if (pins)
     {
         if (pins->digest_mismatch)
@@ -316,7 +422,16 @@ String formatChoicesReport(
         else
             out << "pins: " << pins->used_keys.size() << " applied\n";
     }
+    if (pins && pins->active() && !nodes.empty())
+    {
+        const auto & root = nodes.front();
+        const auto best = memo.getGroup(root.key.group_id)->getBestImplementation(root.key.required_properties, cost_config).expression;
+        const Float64 best_cost = best->cost->subtree_cost.total(cost_config);
+        out << fmt::format("plan cost {:.4g}, the best plan without pins {:.4g} ({:+.1f}%)\n",
+            root.subtree_cost, best_cost, best_cost > 0 ? (root.subtree_cost / best_cost - 1) * 100 : 0.0);
+    }
     out << "\n";
+    formatCloseCalls(out, memo, cost_config, labels, nodes);
 
     UnorderedSetWithMemoryTracking<DecisionKey, DecisionKeyHash> printed_keys;
     UnorderedSetWithMemoryTracking<DecisionKey, DecisionKeyHash> mentioned_keys;
