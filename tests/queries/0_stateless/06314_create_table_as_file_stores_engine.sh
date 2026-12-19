@@ -44,6 +44,7 @@ ${CLICKHOUSE_LOCAL} --config-file "$local_config" --path "$local_dir" --query "
 "
 cp "$(find "$local_dir" -path '*shard*' -name '*.bin' | head -n 1)" "${CLICKHOUSE_USER_FILES}/${dir}/key=7/d.bin"
 rm -rf "$local_dir" "$local_config"
+printf ' a \n' > "${CLICKHOUSE_USER_FILES}/${dir}/trim.csv"
 
 show_tables="SELECT name, engine, replaceAll(create_table_query, currentDatabase(), 'db') FROM system.tables WHERE database = currentDatabase() ORDER BY name"
 
@@ -66,6 +67,8 @@ $CLICKHOUSE_CLIENT -q "
     -- The Hive partition column is in the stored column list.
     CREATE TABLE t_file_hive AS file(${p} || 'key=7/h.csv');
     CREATE TABLE t_file_archive AS file(${p} || 'none.zip :: a.csv', 'CSV', 'x UInt32');
+    -- The table reads with the format settings of the server, the function with those of the query.
+    CREATE TABLE t_file_settings AS file(${p} || 'trim.csv', 'CSV', 's String');
 
     -- These keep the table function.
     CREATE TABLE t_file_list (x UInt32, s String) AS file(${p} || 'a.csv', 'CSV');
@@ -96,6 +99,9 @@ $CLICKHOUSE_CLIENT -q "
     SELECT '--- t_file_hive';
     SELECT * FROM t_file_hive ORDER BY ALL;
     SELECT * FROM file(${p} || 'key=7/h.csv') ORDER BY ALL;
+    SELECT '--- t_file_settings';
+    SELECT concat('[', s, ']') FROM t_file_settings SETTINGS input_format_csv_trim_whitespaces = 0;
+    SELECT concat('[', s, ']') FROM file(${p} || 'trim.csv', 'CSV', 's String') SETTINGS input_format_csv_trim_whitespaces = 0;
     SELECT '--- t_file_distributed';
     SELECT id, key FROM t_file_distributed ORDER BY id;
 
@@ -113,6 +119,8 @@ $CLICKHOUSE_CLIENT -q "
     ATTACH TABLE t_file_hive;
     DETACH TABLE t_file_archive;
     ATTACH TABLE t_file_archive;
+    DETACH TABLE t_file_settings;
+    ATTACH TABLE t_file_settings;
     DETACH TABLE t_file_list;
     ATTACH TABLE t_file_list;
     DETACH TABLE t_file_copy;
@@ -121,6 +129,9 @@ $CLICKHOUSE_CLIENT -q "
     ATTACH TABLE t_file_array;
     DETACH TABLE t_file_distributed;
     ATTACH TABLE t_file_distributed;
+    SELECT '--- after ATTACH';
+    SELECT * FROM t_file_auto ORDER BY ALL;
+    SELECT * FROM t_file_hive ORDER BY ALL;
 
     SELECT '--- the definitions after the tables are attached again';
     ${show_tables};
