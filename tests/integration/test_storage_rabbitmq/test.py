@@ -1899,6 +1899,46 @@ def test_rabbitmq_virtual_columns_with_materialized_view(rabbitmq_cluster, db, u
     assert table_name_result == "rabbitmq_virtuals_mv\t10\n"
 
 
+@pytest.mark.parametrize(
+    "name_type, names",
+    [
+        ("String", ["a", "b", "c"]),
+        ("UInt64", [100, 101, 102]),
+    ],
+)
+def test_rabbitmq_physical_column_overrides_virtual_column(rabbitmq_cluster, db, unique, name_type, names):
+    exchange = f"{unique}_{name_type}"
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq (key UInt64, _exchange_name {name_type})
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_exchange_name = '{exchange}',
+                     rabbitmq_format = 'JSONEachRow',
+                     rabbitmq_flush_interval_ms = 500;
+        CREATE TABLE {db}.view (key UInt64, name {name_type}) ENGINE = MergeTree ORDER BY key;
+        CREATE MATERIALIZED VIEW {db}.consumer TO {db}.view AS
+            SELECT key, _exchange_name AS name FROM {db}.rabbitmq;
+    """
+    )
+    instance.wait_for_log_line(rf"StorageRabbitMQ \({db}\.rabbitmq\).*Started streaming to 1 attached views")
+
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        rabbitmq_cluster.rabbitmq_ip, rabbitmq_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    for i, name in enumerate(names):
+        channel.basic_publish(exchange=exchange, routing_key="", body=json.dumps({"key": i, "_exchange_name": name}))
+    connection.close()
+
+    check_expected_result_polling(len(names), f"SELECT count() FROM {db}.view")
+
+    expected = "".join(f"{i}\t{name}\n" for i, name in enumerate(names))
+    assert TSV(instance.query(f"SELECT key, name FROM {db}.view ORDER BY key")) == TSV(expected)
+
+
 def test_rabbitmq_many_consumers_to_each_queue(rabbitmq_cluster, db, unique):
     instance.query(
         f"""
