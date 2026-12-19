@@ -1157,18 +1157,19 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
     {
         const ColumnDescription * column_desc = metadata ? metadata->getColumns().tryGet(column_name) : nullptr;
         const Float64 equal_factor = getEqualFactor(column_desc ? column_desc->type : nullptr);
+        const bool may_hold_null = !column_desc || canContainNull(*column_desc->type);
         Float64 equal_selectivity = 0;
         for (const Range & range : ranges.ranges)
         {
             if (range.isInfinite())
-                return Selectivity{1.0, 0.0, /*uses_default_=*/ !column_desc || canContainNull(*column_desc->type)};
+                return Selectivity{1.0, 0.0, may_hold_null};
 
             if (range.left == range.right)
                 equal_selectivity += equal_factor;
             else
                 return Selectivity::fromDefaultFactor(default_cond_range_factor);
         }
-        return Selectivity{std::min(equal_selectivity, 1.0), 0, /*uses_default_=*/ !ranges.ranges.empty()};
+        return Selectivity{std::min(equal_selectivity, 1.0), 0, /*uses_default_=*/ may_hold_null || !ranges.ranges.empty()};
     };
 
     auto get_estimator = [&](const String & column_name) -> const ColumnEstimator *
