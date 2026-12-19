@@ -121,6 +121,8 @@ struct MemoryWorkerConfig
     bool correct_tracker = false;
     uint64_t decay_adjustment_period_ms = 0;
     bool use_cgroup = true;
+    /// Without cgroup usage, read the resident memory from the OS instead of jemalloc.
+    bool use_os_rss = false;
     double rss_speculative_reserve_ratio = 0.0;
     double dynamic_hard_limit_ratio = 0.0;
 };
