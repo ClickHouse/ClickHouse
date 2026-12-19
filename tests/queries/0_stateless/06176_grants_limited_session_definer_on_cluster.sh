@@ -47,9 +47,10 @@ cleanup
 admin "CREATE TABLE ${db}.secret (s String) ENGINE = MergeTree ORDER BY s"
 admin "INSERT INTO ${db}.secret VALUES ('hidden')"
 admin "CREATE USER ${user} IDENTIFIED WITH plaintext_password BY 'full',
-    plaintext_password BY 'token' GRANTS (CREATE VIEW ON ${db}.*, SELECT ON ${db}.v_full, CLUSTER ON *.*, READ ON DISK)"
+    plaintext_password BY 'token' GRANTS (CREATE VIEW ON ${db}.*, SELECT ON ${db}.v_full, CLUSTER ON *.*, READ ON DISK),
+    plaintext_password BY 'definer' GRANTS (CREATE VIEW ON ${db}.*, SELECT ON ${db}.secret, CLUSTER ON *.*, READ ON DISK, SET DEFINER ON ${user})"
 admin "GRANT SELECT, CREATE VIEW ON ${db}.* TO ${user}"
-admin "GRANT CLUSTER ON *.*, READ ON DISK TO ${user}"
+admin "GRANT CLUSTER ON *.*, READ ON DISK, SET DEFINER ON ${user} TO ${user}"
 
 echo "-- The unlimited credential makes its own user the definer of a view on the cluster without any grant"
 login "full" "CREATE VIEW ${db}.v_full ${cluster} (s String) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM ${db}.secret"
@@ -65,3 +66,8 @@ login_expect_error "token" "SET DEFINER" "RESTORE TABLE ${db}.v_full AS ${db}.v_
 
 echo "-- The refused statements created nothing"
 admin "SELECT name FROM system.tables WHERE database = '${db}' AND name LIKE 'v\\_%' ORDER BY name"
+
+echo "-- A limited session that lists SET DEFINER on its own user can do both"
+login "definer" "CREATE VIEW ${db}.v_current ${cluster} (s String) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT s FROM ${db}.secret"
+login "definer" "RESTORE TABLE ${db}.v_full AS ${db}.v_restored ${cluster} FROM ${backup} FORMAT Null"
+admin "SELECT name, match(create_table_query, 'DEFINER = ${user} SQL SECURITY DEFINER') FROM system.tables WHERE database = '${db}' AND name IN ('v_current', 'v_restored') ORDER BY name"

@@ -7,3 +7,6 @@ SET DEFINER
 SET DEFINER
 -- The refused statements created nothing
 v_full
+-- A limited session that lists SET DEFINER on its own user can do both
+v_current	1
+v_restored	1
