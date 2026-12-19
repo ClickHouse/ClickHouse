@@ -33,3 +33,13 @@ ORDER BY cosineDistance(embedding, [1.0, 0.0])
 LIMIT 3; -- { serverError ILLEGAL_COLUMN }
 
 DROP TABLE tab;
+
+-- A column of the table named `_distance` is not the virtual column: the query reads it and runs without the index.
+SET allow_reserved_column_names = 1;
+CREATE TABLE tab (k UInt32, v Array(Float32), INDEX iv v TYPE vector_similarity('hnsw', 'L2Distance', 2))
+ENGINE = MergeTree ORDER BY k;
+INSERT INTO tab VALUES (1, [0, 0]), (2, [1, 1]), (3, [5, 5]);
+ALTER TABLE tab ADD COLUMN _distance Float32 DEFAULT 1.5;
+SELECT k, _distance FROM tab ORDER BY L2Distance(v, [0.9, 0.9]) LIMIT 2;
+SELECT k FROM tab ORDER BY L2Distance(v, [0.9, 0.9]) LIMIT 2;
+DROP TABLE tab;
