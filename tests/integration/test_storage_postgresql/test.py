@@ -786,6 +786,51 @@ def test_uuid(started_cluster):
     assert result.strip() == "Nullable(UUID)"
 
 
+def test_not_equals_nan_not_pushed_down(started_cluster):
+    # PostgreSQL treats `NaN` as equal to itself, so `NaN != NaN` is false there but true in ClickHouse.
+    # If both sides of `!=` may be `NaN`, the predicate must be applied in ClickHouse, otherwise PostgreSQL
+    # drops the `NaN` row. https://github.com/ClickHouse/ClickHouse/issues/137012
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("drop table if exists select_nan")
+    cursor.execute(
+        "create table select_nan (f double precision not null, i integer not null, n double precision)"
+    )
+    cursor.execute("insert into select_nan values ('NaN', 1, NULL), (1, 1, 1)")
+
+    node1.query("drop table if exists pg_nan")
+    node1.query(
+        """
+        CREATE TABLE pg_nan (f Float64, i Int32, n Nullable(Float64))
+        ENGINE = PostgreSQL(postgres1, table='select_nan')
+        """
+    )
+
+    def select(condition):
+        return node1.query(f"SELECT f FROM pg_nan WHERE {condition} ORDER BY f").strip()
+
+    assert select("f != f") == "nan"
+    assert select("(f, i) != (f, i)") == "nan"
+    assert select("NOT (f = f OR i = 5)") == "nan"
+    # `NOT (f != f)` is safe to push down: PostgreSQL returns more rows, and ClickHouse removes them.
+    assert select("NOT (f != f)") == "1"
+    # A comparison of two conditions: `f = f` is true for `NaN` in PostgreSQL and false in ClickHouse.
+    assert select("(f = f) = (i = 9)") == "nan"
+    # The same inside a tuple operand.
+    assert select("((f = f), i) < ((i = 9), 2)") == "nan"
+    # `NULL AND true` is `NULL` in PostgreSQL, and `NULL AND false` is `false` in ClickHouse.
+    assert select("isNotNull(n = 1 AND f = f)") == "1\nnan"
+    # `NOT IN` is a chain of `!=`: PostgreSQL reads `'-nan'` as `NaN`, and ClickHouse does not match it.
+    assert select("f NOT IN ('-nan', 1)") == "nan"
+    assert select("f NOT IN (1, 2)") == "nan"
+    assert select("f != 'nan'") == "1\nnan"
+    # A floating-point column compared with a plain number is still safe to push down.
+    assert select("f != 5") == "1\nnan"
+    assert select("(f, i) != (5, 1)") == "1\nnan"
+
+    node1.query("drop table pg_nan")
+    cursor.execute("drop table select_nan")
+
+
 def test_auto_close_connection(started_cluster):
     conn = get_postgres_conn(
         started_cluster.postgres_ip, started_cluster.postgres_port, database=False

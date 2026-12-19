@@ -530,12 +530,10 @@ bool fieldRequiresClickHouseOnlySyntax(const Field & field)
     }
 }
 
-/// Returns true if `node` references a column of UUID type, including when that reference
-/// is nested inside a tuple or another expression (e.g. the row comparison
-/// `(uuid_col, x) < (...)`). ClickHouse and external databases (e.g. PostgreSQL) sort UUIDs
-/// differently, so range comparisons involving a UUID column cannot be pushed down without
-/// silently dropping rows.
-bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available_columns)
+/// Returns true if `node` references a column whose type (with `LowCardinality` / `Nullable` unwrapped)
+/// satisfies `predicate`, including when the reference is nested inside a tuple or another expression.
+template <typename Predicate>
+bool containsColumnOfType(const ASTPtr & node, const NamesAndTypesList & available_columns, const Predicate & predicate)
 {
     /// The depth of the AST is user-controlled: fail with TOO_DEEP_RECURSION instead of exhausting the stack.
     checkStackSize();
@@ -545,14 +543,133 @@ bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available
         for (const auto & column : available_columns)
             if (column.name == identifier->name())
                 /// Unwrap LowCardinality / Nullable so e.g. LowCardinality(UUID) is recognised too.
-                return WhichDataType(removeLowCardinalityAndNullable(column.type)).isUUID();
+                return predicate(WhichDataType(removeLowCardinalityAndNullable(column.type)));
         return false;
     }
 
     for (const auto & child : node->children)
-        if (containsUUIDColumn(child, available_columns))
+        if (containsColumnOfType(child, available_columns, predicate))
             return true;
 
+    return false;
+}
+
+/// Returns true if `node` references a column of UUID type, including when that reference
+/// is nested inside a tuple or another expression (e.g. the row comparison
+/// `(uuid_col, x) < (...)`). ClickHouse and external databases (e.g. PostgreSQL) sort UUIDs
+/// differently, so range comparisons involving a UUID column cannot be pushed down without
+/// silently dropping rows.
+bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available_columns)
+{
+    return containsColumnOfType(node, available_columns, [](const WhichDataType & type) { return type.isUUID(); });
+}
+
+bool containsFloatColumn(const ASTPtr & node, const NamesAndTypesList & available_columns)
+{
+    return containsColumnOfType(node, available_columns, [](const WhichDataType & type) { return type.isFloat(); });
+}
+
+/// Returns true if `field` is, or contains, a value that PostgreSQL may compare as `NaN`: a `NaN`, a string
+/// (PostgreSQL reads `'nan'` as `NaN`), `NULL` or anything unknown. Plain numbers are not.
+bool fieldMayBeNaN(const Field & field)
+{
+    checkStackSize();
+
+    switch (field.getType())
+    {
+        case Field::Types::UInt64:
+        case Field::Types::Int64:
+        case Field::Types::UInt128:
+        case Field::Types::Int128:
+        case Field::Types::UInt256:
+        case Field::Types::Int256:
+        case Field::Types::Bool:
+        case Field::Types::Decimal32:
+        case Field::Types::Decimal64:
+        case Field::Types::Decimal128:
+        case Field::Types::Decimal256: return false;
+        case Field::Types::Float64: return std::isnan(field.safeGet<Float64>());
+        case Field::Types::Tuple:
+            for (const auto & element : field.safeGet<Tuple>())
+                if (fieldMayBeNaN(element))
+                    return true;
+            return false;
+        default: return true;
+    }
+}
+
+/// Counts the operands in `node` (looking through tuples) that may be `NaN`: floating-point columns and
+/// literals for which `fieldMayBeNaN` holds. Sets `understood` to false if `node` contains anything but a
+/// column, a literal or a tuple of those, e.g. a nested comparison.
+size_t countNaNCapableOperands(const ASTPtr & node, const NamesAndTypesList & available_columns, bool & understood)
+{
+    checkStackSize();
+
+    if (const auto * function = node->as<ASTFunction>())
+    {
+        if (function->name != "tuple" && !function->name.empty())
+        {
+            understood = false;
+            return 0;
+        }
+        size_t count = 0;
+        if (function->arguments)
+            for (const auto & child : function->arguments->children)
+                count += countNaNCapableOperands(child, available_columns, understood);
+        return count;
+    }
+    if (node->as<ASTIdentifier>())
+        return containsFloatColumn(node, available_columns) ? 1 : 0;
+    if (const auto * literal = node->as<ASTLiteral>())
+        return fieldMayBeNaN(literal->value) ? 1 : 0;
+
+    understood = false;
+    return 0;
+}
+
+/// Returns true if the comparison `function` may compare two `NaN` values: more than one of its operands may be
+/// `NaN`, or it holds something other than columns, literals and tuples of those.
+bool mayCompareTwoNaNs(const ASTFunction & function, const NamesAndTypesList & available_columns)
+{
+    bool understood = true;
+    size_t nan_capable_operands = 0;
+    for (const auto & argument : function.arguments->children)
+        nan_capable_operands += countNaNCapableOperands(argument, available_columns, understood);
+    return !understood || nan_capable_operands > 1;
+}
+
+bool isComparisonName(const String & name)
+{
+    return name == "equals" || name == "notEquals" || name == "less" || name == "greater" || name == "lessOrEquals"
+        || name == "greaterOrEquals" || name == "in" || name == "notIn";
+}
+
+/// Returns true if an operand of the comparison `function` is itself a condition (a comparison, or `AND` / `OR` / `NOT`)
+/// over a floating-point column, e.g. `(f = g) = (id = 9)`. There the inner condition is a value that is compared, not
+/// something that filters rows, and `NaN` makes PostgreSQL and ClickHouse disagree about that value: `f = g` is true for
+/// two `NaN` values in PostgreSQL and false in ClickHouse. Then the outer comparison can drop a row ClickHouse keeps.
+bool hasConditionOperandOverFloatColumn(const ASTFunction & function, const NamesAndTypesList & available_columns)
+{
+    checkStackSize();
+
+    for (const auto & argument : function.arguments->children)
+    {
+        const auto * operand = argument->as<ASTFunction>();
+        if (!operand)
+            continue;
+
+        /// A tuple operand, e.g. `((f = g), id) < ((id = 9), 2)`, is compared element-wise by the external
+        /// database, so a condition inside it is as unsafe as a direct condition operand.
+        if (operand->name == "tuple" || operand->name.empty())
+        {
+            if (operand->arguments && hasConditionOperandOverFloatColumn(*operand, available_columns))
+                return true;
+        }
+        else if (
+            (isComparisonName(operand->name) || operand->name == "and" || operand->name == "or" || operand->name == "not")
+            && containsFloatColumn(argument, available_columns))
+            return true;
+    }
     return false;
 }
 
@@ -852,6 +969,23 @@ bool isCompatible(
                     return false;
         }
 
+        /// PostgreSQL treats `NaN` as equal to itself, ClickHouse does not. So for two `NaN` values `!=` is false in
+        /// PostgreSQL and true in ClickHouse, and under `NOT` the same holds for `=`: PostgreSQL drops a row that
+        /// ClickHouse keeps, and the local filter cannot bring such a row back. This needs both sides to be able to
+        /// be `NaN`, e.g. `f != f`, `NOT (f = g)` or `f != 'nan'` (PostgreSQL reads the string as `NaN`). A tuple
+        /// `!=` arrives as `NOT (a = c AND b = d)`. A floating-point column compared with a number is safe and
+        /// stays pushed down, and so is the opposite pair, `=` and `NOT (... != ...)`: PostgreSQL returns more rows
+        /// there, and ClickHouse removes them. A comparison of two conditions, `(f = g) = (id = 9)`, is not a
+        /// comparison of values and is kept local too, and so is `IS NULL` over such a condition, e.g.
+        /// `isNotNull(n = 1 AND f = f)`: `NULL AND true` is `NULL` in PostgreSQL and `false` in ClickHouse. See
+        /// https://github.com/ClickHouse/ClickHouse/issues/137012.
+        if (literal_escaping_style == LiteralEscapingStyle::PostgreSQL
+            && ((name == (negated ? "equals" : "notEquals") && containsFloatColumn(node, available_columns)
+                 && mayCompareTwoNaNs(*function, available_columns))
+                || ((isComparisonName(name) || name == "isNull" || name == "isNotNull")
+                    && hasConditionOperandOverFloatColumn(*function, available_columns))))
+            return false;
+
         /// A tuple with zero or one elements is represented by a function tuple(x) and is not compatible,
         /// but a normal tuple with more than one element is represented as a parenthesized expression (x, y) and is perfectly compatible.
         /// So to support tuple with zero or one elements we can clear function name to get (x) instead of tuple(x)
@@ -877,9 +1011,19 @@ bool isCompatible(
         if ((name == "in" || name == "notIn") && !removeNullMembersFromINSet(*function))
             return false;
 
-        const bool is_comparison = name == "equals" || name == "notEquals"
-            || name == "less" || name == "greater" || name == "lessOrEquals" || name == "greaterOrEquals"
-            || name == "in" || name == "notIn";
+        /// `f NOT IN (a, b)` is `f != a AND f != b`, and `f IN (a, b)` under `NOT` is the same. PostgreSQL reads a string
+        /// like `'-nan'` as `NaN` and finds it in the set, but ClickHouse reads it with the sign bit set and does not match
+        /// the `NaN` it gets from PostgreSQL, so a `NaN` row is dropped that ClickHouse keeps. Keep such a predicate local
+        /// when a member of the set may be `NaN`. The `NULL` members are removed above.
+        if (literal_escaping_style == LiteralEscapingStyle::PostgreSQL && name == (negated ? "in" : "notIn")
+            && function->arguments->children.size() == 2 && containsFloatColumn(function->arguments->children[0], available_columns))
+        {
+            bool understood = true;
+            if (countNaNCapableOperands(function->arguments->children[1], available_columns, understood) > 0 || !understood)
+                return false;
+        }
+
+        const bool is_comparison = isComparisonName(name);
 
         /// The converter is asked about the comparisons of a column, and `1 = 1` has no column.
         if (literal_converter && is_comparison && !isConstantCondition(*function)
