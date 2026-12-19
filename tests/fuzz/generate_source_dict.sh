@@ -67,6 +67,7 @@ SCANNED_TREES=(
     "$SOURCE_ROOT/src/Formats"
     "$SOURCE_ROOT/src/WindowFunctions"
     "$SOURCE_ROOT/src/Storages/ObjectStorage/StorageObjectStorageDefinitions.h"
+    "$SOURCE_ROOT/src/Core/Streaming/StreamColumns.cpp"
 )
 
 # A missing path is a nonzero grep just like an empty match set is, and the
@@ -239,9 +240,9 @@ done >> "$LABEL_FRAGMENTS_FILE"
     # Every identifier-shaped string literal in the initializer is taken,
     # except the compile-time name fragments collected above. Three declaration
     # shapes carry no registered names and are dropped whole: map-typed lookup
-    # tables (their literals are labels keyed by something else, e.g.
-    # capnp_simple_type_names in src/Formats/CapnProtoSchema.cpp maps Cap'n
-    # Proto type enums to "Data" / "Interface" / "AnyPointer"), initializers
+    # tables (their literals are labels keyed by something else, e.g. a map
+    # from the type enum of a foreign schema language to the names of its
+    # types, such as "Data" / "Interface" / "AnyPointer"), initializers
     # composing the name with + (their literals are fragments, e.g.
     # std::string("L") + FuncLabel::name + "Normalize" in
     # src/Functions/vectorFunctions.cpp; the composed names live in the
@@ -334,6 +335,15 @@ done >> "$LABEL_FRAGMENTS_FILE"
         "$SOURCE_ROOT/src/AggregateFunctions" \
         "$SOURCE_ROOT/src/TableFunctions" \
         | tr '\0' '\n' | optional_grep -aoE '"[^"]+"' | tr -d '"' | identifiers_only
+
+    # Names of the stream column accessor functions (timeAttribute, ...),
+    # registered as factory.registerFunction(getStreamColumnAccessorName(
+    # StreamColumn::TimeAttribute), ...): the helper returns them from a switch,
+    # which the brace-free helper pass above does not match.
+    awk '/getStreamColumnAccessorName\(/, /^}/' \
+        "$SOURCE_ROOT/src/Core/Streaming/StreamColumns.cpp" \
+        | optional_grep -aoE 'return[[:space:]]+"[^"]+"' \
+        | optional_grep -aoE '"[^"]+"' | tr -d '"' | identifiers_only
 
     # Functions, aliases and data type families registered with a string
     # literal, e.g. factory.registerAlias("SUBSTRING", ...), including calls
