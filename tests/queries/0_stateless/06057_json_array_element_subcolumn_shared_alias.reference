@@ -1,0 +1,54 @@
+-- { echoOn }
+
+SELECT json.a[1].b AS x, count() FROM t_json GROUP BY x ORDER BY toString(x);
+\N	1
+1	1
+x	1
+SELECT json.a[1].b AS x, count() FROM t_json GROUP BY x ORDER BY x;
+1	1
+x	1
+\N	1
+SELECT json.a[1].b AS x, count() FROM t_json GROUP BY x HAVING isNotNull(x) OR count() > 0 ORDER BY toString(x);
+\N	1
+1	1
+x	1
+SELECT json.a[1].b AS x, count() FROM t_json GROUP BY x WITH ROLLUP ORDER BY toString(x), count();
+\N	1
+\N	3
+1	1
+x	1
+SELECT json.a[1].b AS x FROM t_json WHERE toString(x) != 'zz' ORDER BY toString(x);
+\N
+1
+x
+SELECT json.a[1].b.c AS x, count() FROM t_json_deep GROUP BY x ORDER BY toString(x);
+\N	1
+1	1
+x	1
+SELECT json.a[-1].b AS x, count() FROM t_json GROUP BY x ORDER BY toString(x);
+\N	1
+1	1
+x	1
+SELECT json.a[id].b AS x, count() FROM t_json GROUP BY x ORDER BY toString(x);
+\N	2
+1	1
+SELECT t.json.a[1].b AS x, count() FROM t_json_tuple GROUP BY x ORDER BY toString(x);
+\N	1
+1	1
+x	1
+SELECT json.a[1].b AS x, count() FROM t_json_memory GROUP BY x ORDER BY toString(x);
+\N	1
+1	1
+x	1
+SELECT json.a[1].b AS x, count() FROM t_json GROUP BY x ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+1	1
+x	1
+\N	1
+SELECT toString(json.a[1].b) AS x, count() FROM t_json GROUP BY x ORDER BY x;
+	1
+1	1
+x	1
+-- The rewrite applies: the subcolumn is read and no `tupleElement` is left.
+SELECT countIf(explain ILIKE '%Array(JSON)%') > 0, countIf(explain ILIKE '%function_name: tupleElement%') = 0
+FROM (EXPLAIN QUERY TREE SELECT json.a[1].b AS x, count() FROM t_json GROUP BY x ORDER BY toString(x));
+1	1

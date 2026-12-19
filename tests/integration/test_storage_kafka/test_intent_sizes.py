@@ -234,6 +234,93 @@ def test_intent_replay_after_failed_insert(kafka_cluster):
             )
 
 
+def test_intent_replay_of_message_unreadable_alone(kafka_cluster):
+    # A message that cannot be read even alone (a 15 GiB string, over the server memory limit) is
+    # taken by the error mode in the retry that reads it alone. When the insert of that error row
+    # fails, its intent of 1 is replayed, and the replay must reach the error mode again instead
+    # of failing on the memory limit forever. The good rows that follow must arrive exactly once.
+    memory_limit = int(
+        instance.query(
+            "SELECT value FROM system.server_settings WHERE name = 'max_server_memory_usage'"
+        ).strip()
+    )
+    if memory_limit >= 15 * 1024**3:
+        pytest.skip("the server memory limit fits the unreadable message")
+
+    instance.rotate_logs()
+
+    topic_name = "topic_intent_replay_unreadable"
+    messages = [k.row_binary_message(0, b"", declared_size=15 * 1024**3)]
+    messages += [k.row_binary_message(i, b"v") for i in range(1, 9)]
+    k.kafka_produce(kafka_cluster, topic_name, messages)
+
+    with k.existing_kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        # The same failpoints as in `test_intent_replay_after_failed_insert`: the first insert
+        # commits its rows, but reports `UNKNOWN_STATUS_OF_INSERT`, so its intent is replayed.
+        instance.query(
+            "SYSTEM ENABLE FAILPOINT replicated_merge_tree_commit_zk_fail_after_op"
+        )
+        instance.query(
+            "SYSTEM ENABLE FAILPOINT replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault"
+        )
+        try:
+            instance.query(
+                f"""
+                CREATE TABLE test.dst (key UInt64, value String, memory_error UInt8)
+                ENGINE = ReplicatedMergeTree('/clickhouse/tables/test/dst_intent_replay_unreadable', 'r1')
+                ORDER BY key;
+
+                CREATE TABLE test.kafka (key UInt64, value String) ENGINE = Kafka
+                SETTINGS kafka_broker_list = 'kafka1:19092',
+                         kafka_topic_list = '{topic_name}',
+                         kafka_group_name = '{topic_name}',
+                         kafka_format = 'RowBinary',
+                         kafka_keeper_path = '/clickhouse/{{database}}/kafka',
+                         kafka_replica_name = 'r1',
+                         kafka_handle_error_mode = 'stream',
+                         kafka_max_block_size = 4,
+                         kafka_poll_max_batch_size = 2,
+                         format_binary_max_string_size = 0
+                SETTINGS allow_kafka_offsets_storage_in_keeper = 1;
+
+                CREATE MATERIALIZED VIEW test.kafka_mv TO test.dst AS
+                SELECT key, value, position(_error, 'memory limit exceeded') > 0 AS memory_error
+                FROM test.kafka;
+                """
+            )
+
+            # Pin the test premise: the first insert is the error row of the single-message retry.
+            instance.wait_for_log_line(
+                f"Saving intent of 1 for topic-partition \\[{topic_name}:0\\]"
+            )
+            instance.wait_for_log_line("UNKNOWN_STATUS_OF_INSERT")
+
+            instance.query_with_retry(
+                "SELECT uniqExact(key) FROM test.dst WHERE NOT memory_error",
+                retry_count=120,
+                sleep_time=1,
+                check_callback=lambda x: int(x) == 8,
+            )
+            result = instance.query(
+                "SELECT key, value FROM test.dst WHERE NOT memory_error ORDER BY key"
+            )
+            assert TSV(result) == TSV("\n".join(f"{i}\tv" for i in range(1, 9)))
+
+            # The error row may be inserted twice: its text carries the current memory usage, so
+            # the replay of its failed insert is not deduplicated.
+            result = instance.query(
+                "SELECT DISTINCT key, value FROM test.dst WHERE memory_error"
+            )
+            assert TSV(result) == TSV("0\t")
+        finally:
+            instance.query(
+                "SYSTEM DISABLE FAILPOINT replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault"
+            )
+            instance.query(
+                "SYSTEM DISABLE FAILPOINT replicated_merge_tree_commit_zk_fail_after_op"
+            )
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")

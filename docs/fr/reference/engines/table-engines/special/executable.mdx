@@ -12,14 +12,16 @@ doc_type: 'reference'
 
 Les moteurs de table `Executable` et `ExecutablePool` vous permettent de définir une table dont les lignes sont générées à partir d’un script que vous définissez (en écrivant des lignes sur **stdout**). Le script exécutable est stocké dans le répertoire `user_scripts` et peut lire des données à partir de n’importe quelle source.
 
-* Tables `Executable` : le script est exécuté à chaque requête
-* Tables `ExecutablePool` : maintiennent un pool de processus persistants et y puisent des processus pour les lectures
+<Note>
+  Avec le paramètre du serveur [`filesystem_isolation`](/fr/reference/settings/server-settings/settings/other#filesystem_isolation), activé par le fichier `config.xml` installé par les paquets, le script s’exécute dans le système de fichiers isolé du serveur. Il peut être lancé depuis `user_scripts_path`, mais son interpréteur, les bibliothèques dont il a besoin et les fichiers qu’il lit doivent être rendus visibles au moyen de `filesystem_isolation_paths`. L’image Docker par défaut, construite `FROM scratch`, ne contient ni interpréteur de commandes ni interpréteur de script. Consultez [UDF exécutables avec isolation du système de fichiers](/fr/reference/functions/regular-functions/udf#filesystem-isolation).
+</Note>
+
+* Tables `Executable` : le script est exécuté à chaque requête
+* Tables `ExecutablePool` : maintiennent un pool de processus persistants et y puisent des processus pour les lectures
 
 Vous pouvez, si vous le souhaitez, inclure une ou plusieurs requêtes d’entrée qui envoient leurs résultats vers **stdin** pour que le script puisse les lire.
 
-<div id="creating-an-executable-table">
-  ## Création d&#39;une table `Executable`
-</div>
+## Création d&#39;une table `Executable` {#creating-an-executable-table}
 
 Le moteur de table `Executable` nécessite deux paramètres : le nom du script et le format des données entrantes. Vous pouvez également transmettre une ou plusieurs requêtes d&#39;entrée :
 
@@ -101,9 +103,7 @@ SELECT * FROM my_executable_table
 └───┴────────────┘
 ```
 
-<div id="passing-query-results-to-a-script">
-  ## Transmettre les résultats d’une requête à un script
-</div>
+## Transmettre les résultats d’une requête à un script {#passing-query-results-to-a-script}
 
 Les utilisateurs du site Hacker News laissent des commentaires. Python propose une boîte à outils de traitement automatique du langage naturel (`nltk`) avec un `SentimentIntensityAnalyzer` permettant de déterminer si les commentaires sont positifs, négatifs ou neutres, notamment en leur attribuant une valeur comprise entre -1 (un commentaire très négatif) et 1 (un commentaire très positif). Créons une table `Executable` qui calcule le sentiment des commentaires Hacker News à l’aide de `nltk`.
 
@@ -202,9 +202,7 @@ La réponse se présente ainsi :
 └──────────┴───────────┘
 ```
 
-<div id="creating-an-executablepool-table">
-  ## Création d’une table `ExecutablePool`
-</div>
+## Création d’une table `ExecutablePool` {#creating-an-executablepool-table}
 
 La syntaxe de `ExecutablePool` est similaire à celle de `Executable`, mais quelques paramètres propres à une table `ExecutablePool` sont à noter :
 
