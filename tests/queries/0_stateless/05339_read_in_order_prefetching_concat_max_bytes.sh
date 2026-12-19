@@ -2,7 +2,9 @@
 # Tags: no-random-settings, no-random-merge-tree-settings
 # The read-ahead budget of `PrefetchingConcatProcessor` (`read_in_order_max_bytes_to_prefetch`)
 # must not affect the order or the content of the result, whether the budget is exhausted
-# immediately (0, 1 byte), partway, or never.
+# immediately (1 byte), partway, or never. With 0 the streams are merged instead, so the results
+# are also compared with the `MergingSortedTransform` plan.
+# The budget is at least `prefer_external_sort_block_bytes` for each stream, so that setting is 1 here.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -27,10 +29,10 @@ $CLICKHOUSE_CLIENT -q "
 for budget in 0 1 100000 1000000000
 do
     $CLICKHOUSE_CLIENT -q "SELECT * FROM t_prefetching_concat_max_bytes WHERE key LIKE '%/v' ORDER BY key
-        SETTINGS $SETTINGS, read_in_order_max_bytes_to_prefetch = $budget" > "${CLICKHOUSE_TMP}/result_${budget}.tsv"
+        SETTINGS $SETTINGS, prefer_external_sort_block_bytes = 1, read_in_order_max_bytes_to_prefetch = $budget" > "${CLICKHOUSE_TMP}/result_${budget}.tsv"
     echo "$budget $(wc -l < "${CLICKHOUSE_TMP}/result_${budget}.tsv")"
     LC_ALL=C sort -c -s -t $'\t' -k1,1 "${CLICKHOUSE_TMP}/result_${budget}.tsv" && echo "sorted"
-    cmp -s "${CLICKHOUSE_TMP}/result_0.tsv" "${CLICKHOUSE_TMP}/result_${budget}.tsv" && echo "same as with no budget"
+    cmp -s "${CLICKHOUSE_TMP}/result_0.tsv" "${CLICKHOUSE_TMP}/result_${budget}.tsv" && echo "same as merged"
 done
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_prefetching_concat_max_bytes"

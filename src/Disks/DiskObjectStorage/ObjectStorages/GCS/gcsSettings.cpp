@@ -1,4 +1,5 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
+#include <base/clickhouseGetEnv.h>
 
 #if USE_GOOGLE_CLOUD
 
@@ -271,7 +272,7 @@ static String resolveGCSEndpoint(const String & endpoint_override)
 {
     for (const char * name : {"CLOUD_STORAGE_EMULATOR_ENDPOINT", "CLOUD_STORAGE_TESTBENCH_ENDPOINT"})
     {
-        if (const char * value = std::getenv(name)) // NOLINT(concurrency-mt-unsafe)
+        if (const char * value = clickhouseGetEnv(name))
             return value;
     }
     if (!endpoint_override.empty())
@@ -694,8 +695,12 @@ std::shared_ptr<gc::Credentials> makeGCSCredentials(
             /// authenticating as the server's ambient Google identity.
             return gc::MakeInsecureCredentials();
         case GCSCredentialSource::ApplicationDefault:
-            /// Application Default Credentials: GOOGLE_APPLICATION_CREDENTIALS, the GCE/GKE metadata
-            /// server, or the gcloud SDK configuration.
+            /// Application Default Credentials, the first of: the file that `GOOGLE_APPLICATION_CREDENTIALS`
+            /// names, the credentials file of `gcloud` under `$HOME/.config/gcloud/` if the server can see
+            /// that it exists, the GCE/GKE metadata server (Workload Identity). A server usually keeps the
+            /// `HOME` of the user that started it and may not search that directory (`/root` in the
+            /// official image): that is no file rather than an error, see `MaybeLoadCredsFromAdcPaths`
+            /// in the SDK.
             return gc::MakeGoogleDefaultCredentials(std::move(token_request_options));
     }
     UNREACHABLE();
@@ -845,7 +850,7 @@ std::unique_ptr<gcs::Client> getGCSClient(const GCSObjectStorageSettings & setti
                 ? settings.token_proxy_resolver
                 : settings.other_scheme_token_proxy_resolver;
             if (!token_proxy_resolver)
-                token_proxy_resolver = ProxyConfigurationResolverProvider::get(token_proxy_protocol, context->getConfigRef());
+                token_proxy_resolver = ProxyConfigurationResolverProvider::get(token_proxy_protocol, context->getConfigRefSlow());
             token_request_options.set<::ClickHouse::PocoRestProxyConfigProviderOption>(makeGCSProxyConfigProvider(token_proxy_resolver));
             token_request_options.set<::ClickHouse::PocoRestProxyErrorReportOption>(makeGCSProxyErrorReporter(token_proxy_resolver));
         }
@@ -864,9 +869,9 @@ std::unique_ptr<gcs::Client> getGCSClient(const GCSObjectStorageSettings & setti
         auto https_resolver = token_scheme_is_https ? settings.token_proxy_resolver : settings.other_scheme_token_proxy_resolver;
         auto http_resolver = token_scheme_is_https ? settings.other_scheme_token_proxy_resolver : settings.token_proxy_resolver;
         if (!https_resolver)
-            https_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::Protocol::HTTPS, context->getConfigRef());
+            https_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::Protocol::HTTPS, context->getConfigRefSlow());
         if (!http_resolver)
-            http_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::Protocol::HTTP, context->getConfigRef());
+            http_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::Protocol::HTTP, context->getConfigRefSlow());
         token_request_options.set<::ClickHouse::PocoRestProxyConfigProviderOption>(
             makeGCSApplicationDefaultProxyConfigProvider(https_resolver, http_resolver, gc::internal::GceMetadataHostname()));
         /// A failure is reported to both resolvers: each one invalidates only a cached proxy it handed out itself.
@@ -908,7 +913,7 @@ std::unique_ptr<gcs::Client> getGCSClient(const GCSObjectStorageSettings & setti
         auto token_proxy_resolver = settings.token_proxy_resolver;
         if (!token_proxy_resolver)
             token_proxy_resolver = ProxyConfigurationResolverProvider::get(
-                gcsProxyProtocol(settings.google_adc_token_uri), context->getConfigRef());
+                gcsProxyProtocol(settings.google_adc_token_uri), context->getConfigRefSlow());
         options.set<::ClickHouse::PocoRestTokenProxyConfigProviderOption>(makeGCSProxyConfigProvider(token_proxy_resolver));
         options.set<::ClickHouse::PocoRestTokenProxyErrorReportOption>(makeGCSProxyErrorReporter(token_proxy_resolver));
     }
@@ -1003,7 +1008,7 @@ std::unique_ptr<gcs::Client> getGCSClient(const GCSObjectStorageSettings & setti
     auto proxy_resolver = settings.proxy_resolver;
     if (!proxy_resolver)
         proxy_resolver = ProxyConfigurationResolverProvider::get(
-            gcsProxyProtocol(resolved_endpoint), context->getConfigRef());
+            gcsProxyProtocol(resolved_endpoint), context->getConfigRefSlow());
     options.set<::ClickHouse::PocoRestProxyConfigProviderOption>(makeGCSProxyConfigProvider(proxy_resolver));
     options.set<::ClickHouse::PocoRestProxyErrorReportOption>(makeGCSProxyErrorReporter(proxy_resolver));
 
