@@ -75,6 +75,7 @@
 
 #include <Formats/FormatFactory.h>
 #include <Storages/StorageInput.h>
+#include <Storages/StorageMaterializedView.h>
 
 #include <Access/ContextAccess.h>
 #include <Access/EnabledQuota.h>
@@ -150,6 +151,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <unordered_set>
 
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -328,6 +330,43 @@ namespace FailPoints
     if (data[7] == 42)
         __builtin_trap();
 #endif
+}
+
+/// Whether an insert into `storage` writes into a table that is chosen only by the write itself, see
+/// `IStorage::choosesNestedInsertTargetOnWrite`: directly, through a chain of tables that forward the inserts
+/// (`Merge`, `Alias`), or through the materialized views that the insert triggers and their target tables.
+/// The whole graph is followed, however long the chains are: each table is visited once, so cycles terminate.
+static bool insertChoosesTargetOnWrite(const StoragePtr & storage, const ContextPtr & context)
+{
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+    std::vector<StoragePtr> to_visit{storage};
+
+    while (!to_visit.empty())
+    {
+        auto current = std::move(to_visit.back());
+        to_visit.pop_back();
+
+        if (!current || !visited.insert(current->getStorageID()).second)
+            continue;
+
+        if (current->choosesNestedInsertTargetOnWrite())
+            return true;
+
+        /// Only materialized views write into other tables. Those that cannot be resolved make the insert fail anyway.
+        for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(current->getStorageID()))
+        {
+            auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
+            if (const auto * materialized_view = view ? dynamic_cast<const StorageMaterializedView *>(view.get()) : nullptr)
+                to_visit.push_back(materialized_view->tryGetTargetTable());
+        }
+
+        if (current->insertsThroughNestedQuery())
+            to_visit.push_back(current->tryGetNestedInsertTarget());
+        else if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(current.get()))
+            to_visit.push_back(materialized_view->tryGetTargetTable());
+    }
+
+    return false;
 }
 
 static void checkASTSizeLimits(const IAST & ast, const Settings & settings)
@@ -3628,6 +3667,9 @@ static BlockIO executeQueryImpl(
                 reason = "asynchronous insert queue is not configured";
             else if (insert_query->returning)
                 reason = "the query has RETURNING";
+            /// The background flush would choose the table again, and could write into a table created after the query.
+            else if (insert_table && insertChoosesTargetOnWrite(insert_table, context))
+                reason = "the table to write is chosen by each insert";
             /// `INSERT ... SELECT` (including `FROM input()`) is routed through
             /// `InterpreterInsertQuery::execute` instead, so it must not reach `pushQueryWithInlinedData`.
             else if (!insert_query->select && insert_query->hasInlinedData())

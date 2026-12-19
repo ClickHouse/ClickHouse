@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `InsertDependenciesBuilder::insertReachesSerialDestination` decides whether the `max_insert_threads`
-# write fan-out of an `INSERT` into an `Alias` destination is safe. An `AliasSink` forwards the write
+# write fan-out of an `INSERT` into an `Alias` destination is safe. A `NestedInsertSink` forwards the write
 # through a *nested* `INSERT` into the target (docs/reference/engines/table-engines/special/alias.mdx:
 # "All read and write operations are forwarded to the target table"), so the dependent-view graph of
 # that target is invisible to the outer builder and has to be walked separately. If something reached
@@ -14,7 +14,7 @@
 #     `MergeTreeData::isInsertOrderSensitive` in src/Storages/MergeTree/MergeTreeData.cpp), which
 #     parallel sinks do not preserve.
 #
-# Every case is a control/case pair over one topology: `EXPLAIN PIPELINE` has as many `AliasSink`s as
+# Every case is a control/case pair over one topology: `EXPLAIN PIPELINE` has as many `NestedInsertSink`s as
 # the pinned `max_insert_threads` (4) while the hidden graph is harmless, and exactly 1 once it
 # reaches a serial destination.
 
@@ -30,7 +30,7 @@ SETTINGS="--max_threads=8 --max_threads_min_free_memory_per_thread=0"
 SETTINGS="$SETTINGS --max_insert_threads_min_free_memory_per_thread=0 --max_insert_threads=4"
 SETTINGS="$SETTINGS --parallel_view_processing=1 --use_strict_insert_block_limits=0"
 
-alias_sinks() { $CLICKHOUSE_CLIENT $SETTINGS -q "EXPLAIN PIPELINE $1" | grep -c "AliasSink"; }
+alias_sinks() { $CLICKHOUSE_CLIENT $SETTINGS -q "EXPLAIN PIPELINE $1" | grep -c "NestedInsertSink"; }
 
 # A database supplied with `clickhouse-test --database` is not dropped after the test, so every
 # object created below is removed again - children before their targets - once before the first case

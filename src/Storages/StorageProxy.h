@@ -43,6 +43,9 @@ public:
     bool supportsParallelInsert() const override { return getNested()->supportsParallelInsert(); }
     bool locksTableUntilSinkFinishes() const override { return getNested()->locksTableUntilSinkFinishes(); }
     bool isInsertOrderSensitive() const override { return getNested()->isInsertOrderSensitive(); }
+    bool insertsThroughNestedQuery() const override { return getNested()->insertsThroughNestedQuery(); }
+    StoragePtr tryGetNestedInsertTarget() const override { return getNested()->tryGetNestedInsertTarget(); }
+    bool choosesNestedInsertTargetOnWrite() const override { return getNested()->choosesNestedInsertTargetOnWrite(); }
     bool supportsDeduplication() const override { return getNested()->supportsDeduplication(); }
     bool noPushingToViewsOnInserts() const override { return getNested()->noPushingToViewsOnInserts(); }
     bool hasEvenlyDistributedRead() const override { return getNested()->hasEvenlyDistributedRead(); }
