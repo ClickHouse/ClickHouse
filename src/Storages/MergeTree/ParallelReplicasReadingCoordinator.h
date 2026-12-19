@@ -38,7 +38,8 @@ public:
     void markReplicaAsUnavailable(size_t replica_number);
 
     /// The same for a replica that has not been given ranges to read: its share is not lost. Returns false, and leaves
-    /// the replica as it is, if it has been given some.
+    /// the replica as it is, if it has been given some, or if it is the last replica that could read: then the error of
+    /// the replica, not a lost connection, is why the query cannot run.
     bool markReplicaAsUnavailableIfUnused(size_t replica_number);
 
     std::optional<size_t> getSnapshotReplicaNum() const { return snapshot_replica_num; }

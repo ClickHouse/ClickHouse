@@ -96,6 +96,9 @@ def load_catalog_impl(started_cluster):
             "s3.endpoint": f"http://{started_cluster.minio_ip}:{started_cluster.minio_port}",
             "s3.access-key-id": minio_access_key,
             "s3.secret-access-key": minio_secret_key,
+            # The REST catalog server closes a keep-alive connection after 30 s idle, and a request sent as it
+            # closes gets no response, so do not reuse connections.
+            "header.Connection": "close",
         },
     )
 
@@ -1104,6 +1107,59 @@ def test_plain_optimize_rejected_with_catalog(started_cluster):
     assert node.query(f"SELECT symbol, bid, ask FROM {table_ref} ORDER BY ALL") == rows_before
 
 
+def test_optimize_modifiers_rejected_with_catalog(started_cluster):
+    node1 = started_cluster.instances["node1"]
+    node2 = started_cluster.instances["node2"]
+
+    test_ref = f"test_optimize_modifiers_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(root_namespace)
+    create_table(catalog, root_namespace, table_name, DEFAULT_SCHEMA, PartitionSpec(), DEFAULT_SORT_ORDER)
+    for node in [node1, node2]:
+        create_clickhouse_iceberg_database(
+            started_cluster, node, CATALOG_NAME, additional_settings={"allow_experimental_iceberg_compaction": 0}
+        )
+
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+    node1.query(
+        f"INSERT INTO {table_ref} VALUES (NULL, 'AAPL', 193.24, 193.31, tuple('bot'))",
+        settings={"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1},
+    )
+
+    def catalog_state():
+        table = catalog.load_table(f"{root_namespace}.{table_name}")
+        return table.metadata_location, table.metadata.current_snapshot_id
+
+    state_before = catalog_state()
+    rows_before = node1.query(f"SELECT symbol, bid, ask FROM {table_ref} ORDER BY ALL")
+
+    parallel_replicas_settings = {
+        "parallel_replicas_for_cluster_engines": 1,
+        "enable_parallel_replicas": 2,
+        "cluster_for_parallel_replicas": "cluster_simple",
+    }
+    # Without parallel replicas the table is a `StorageObjectStorage`, with them a `StorageObjectStorageCluster`.
+    for extra_settings in [{}, parallel_replicas_settings]:
+        for modifiers, message in [
+            ("DEDUPLICATE", "DEDUPLICATE cannot be specified when optimizing table of type"),
+            ("PARTITION tuple() FINAL", "Partition cannot be specified when optimizing table of type"),
+        ]:
+            with pytest.raises(QueryRuntimeException) as exc_info:
+                node1.query(
+                    f"OPTIMIZE TABLE {table_ref} {modifiers}",
+                    settings={"allow_experimental_iceberg_compaction": 1, **extra_settings},
+                )
+            error = str(exc_info.value)
+            assert message in error, error
+            assert "NOT_IMPLEMENTED" in error, error
+
+    assert catalog_state() == state_before
+    assert node1.query(f"SELECT symbol, bid, ask FROM {table_ref} ORDER BY ALL") == rows_before
+
+
 def test_optimize_manifest_with_catalog(started_cluster):
     # OPTIMIZE TABLE ... MANIFEST on a catalog-managed table must consolidate the per-insert manifests
     # and commit the new snapshot back through the catalog, without changing the data.
@@ -1718,6 +1774,19 @@ def test_create_without_engine_arguments(started_cluster, engine_clause):
     create_clickhouse_iceberg_database(
         started_cluster, node, CATALOG_NAME, additional_settings={"storage_endpoint": "http://minio1:9001"}
     )
+
+    # A refused definition must not create the table in the catalog, so the corrected definition below succeeds.
+    error = node.query_and_get_error(
+        f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}` (x String, vec Array(Float32) CODEC(Quantized('int8', 8))){engine_clause}",
+        settings={
+            "allow_experimental_database_iceberg": 1,
+            "write_full_path_in_iceberg_metadata": 1,
+            "enable_quantized_codec": 1,
+        },
+    )
+    assert "ILLEGAL_COLUMN" in error, error
+    assert node.query(f"SHOW TABLES FROM {CATALOG_NAME} LIKE '%{table_name}%'") == ""
+
     node.query(
         f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}` (x String){engine_clause}",
         settings={
@@ -2097,6 +2166,45 @@ def test_drop_table_purge_query_setting(started_cluster):
         assert list_s3_objects(started_cluster.minio_client, "warehouse-rest", f"{table_name}/") == ([] if purge else files)
 
 
+def test_drop_table_keeps_table_at_same_location(started_cluster):
+    # Dropping a catalog table must not delete the files of another table at the same location.
+    node1 = started_cluster.instances["node1"]
+    node2 = started_cluster.instances["node2"]
+
+    test_ref = f"test_drop_table_keeps_table_at_same_location_{uuid.uuid4()}"
+    namespace = f"{test_ref}_namespace"
+    table_name = f"{test_ref}_table"
+    table_name_2 = f"{test_ref}_table_2"
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(namespace)
+
+    for name, symbol in ((table_name, "aaa"), (table_name_2, "bbb")):
+        table = catalog.create_table(
+            identifier=f"{namespace}.{name}",
+            schema=DEFAULT_SCHEMA,
+            location=f"s3://warehouse-rest/{test_ref}",
+            partition_spec=DEFAULT_PARTITION_SPEC,
+            sort_order=DEFAULT_SORT_ORDER,
+        )
+        table.append(pa.Table.from_pylist([{**generate_record(), "symbol": symbol} for _ in range(3)]))
+
+    create_clickhouse_iceberg_database(started_cluster, node1, CATALOG_NAME)
+    create_clickhouse_iceberg_database(started_cluster, node2, CATALOG_NAME)
+
+    # With parallel replicas the table is a cluster storage, which loads its metadata before the drop.
+    node1.query(
+        f"DROP TABLE {CATALOG_NAME}.`{namespace}.{table_name}`",
+        settings={
+            "iceberg_delete_data_on_drop": 1,
+            "parallel_replicas_for_cluster_engines": 1,
+            "enable_parallel_replicas": 2,
+            "cluster_for_parallel_replicas": "cluster_simple",
+        },
+    )
+    assert not catalog.table_exists(f"{namespace}.{table_name}")
+    assert node1.query(f"SELECT symbol FROM {CATALOG_NAME}.`{namespace}.{table_name_2}`") == "bbb\nbbb\nbbb\n"
+
+
 def test_create_table_order_by(started_cluster):
     # `ORDER BY` must reach the catalog as the table's write order.
     node = started_cluster.instances["node1"]
@@ -2224,6 +2332,64 @@ def test_cluster_select(started_cluster):
         assert len(cluster_secondary_queries) == 1
 
     assert node2.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}`", settings={"parallel_replicas_for_cluster_engines": 1, "enable_parallel_replicas": 2, "cluster_for_parallel_replicas": "cluster_simple"}) == 'pablo\n'
+
+
+def test_cluster_select_subquery_reads_once(started_cluster):
+    # A subquery that the initiator reads with parallel replicas turned off still shares the files between replicas.
+    node1 = started_cluster.instances["node1"]
+    node2 = started_cluster.instances["node2"]
+
+    test_ref = f"test_cluster_subquery_{uuid.uuid4().hex[:8]}"
+    namespace = f"{test_ref}_namespace"
+    table_name = f"{test_ref}_t"
+    set_table_name = f"{test_ref}_u"
+    table_ref = f"{CATALOG_NAME}.`{namespace}.{table_name}`"
+    set_table_ref = f"{CATALOG_NAME}.`{namespace}.{set_table_name}`"
+
+    for node in [node1, node2]:
+        create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_iceberg_table(started_cluster, node1, namespace, table_name, "(id Int64)")
+    create_clickhouse_iceberg_table(started_cluster, node1, namespace, set_table_name, "(id Int64)")
+
+    insert_settings = {"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1}
+    # One data file per INSERT.
+    for i in range(4):
+        node1.query(f"INSERT INTO {table_ref} VALUES ({2 * i + 1}), ({2 * i + 2})", settings=insert_settings)
+    node1.query(f"INSERT INTO {set_table_ref} VALUES (1), (2), (3)", settings=insert_settings)
+
+    parallel_replicas = {
+        "enable_parallel_replicas": 1,
+        "max_parallel_replicas": 2,
+        "cluster_for_parallel_replicas": "cluster_simple",
+        "parallel_replicas_for_cluster_engines": 1,
+    }
+    assert node1.query(f"SELECT sum(id) FROM {table_ref}", settings=parallel_replicas) == "36\n"
+    for query, expected in [
+        (f"SELECT (SELECT sum(id) FROM {table_ref})", "36"),
+        (f"SELECT (SELECT count() FROM {table_ref}) SETTINGS optimize_trivial_count_query = 0", "8"),
+        (f"SELECT (SELECT uniqExact(id) FROM (SELECT id FROM {table_ref} ORDER BY id LIMIT 4))", "4"),
+        (f"SELECT (SELECT sum(id) FROM {table_ref} WHERE id IN (SELECT id FROM {set_table_ref}))", "6"),
+        (f"SELECT (SELECT sum(id) FROM {table_ref} WHERE id IN (SELECT id FROM {set_table_ref} ORDER BY id LIMIT 2))", "3"),
+    ]:
+        assert node1.query(query, settings=parallel_replicas).strip() == expected, query
+
+    # Each replica gets the query once, and together they read every row once.
+    query_id = uuid.uuid4().hex
+    node1.query(f"SELECT (SELECT sum(id) FROM {table_ref})", settings=parallel_replicas, query_id=query_id)
+    for node in [node1, node2]:
+        node.query("SYSTEM FLUSH LOGS system.query_log")
+    reads = [
+        node.query(
+            f"SELECT count(), sum(read_rows) FROM system.query_log WHERE initial_query_id = '{query_id}'"
+            " AND NOT is_initial_query AND type = 'QueryFinish'"
+        ).split()
+        for node in [node1, node2]
+    ]
+    assert [int(r[0]) for r in reads] == [1, 1], reads
+    assert sum(int(r[1]) for r in reads) == 8, reads
+
+    drop_clickhouse_iceberg_table(node1, namespace, table_name)
+    drop_clickhouse_iceberg_table(node1, namespace, set_table_name)
 
 
 def test_cluster_insert(started_cluster):
