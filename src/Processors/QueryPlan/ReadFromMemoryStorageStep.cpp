@@ -21,6 +21,7 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Functions/FunctionTopKFilter.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/getColumnFromBlock.h>
@@ -72,7 +73,7 @@ extern const int LOGICAL_ERROR;
 
 }
 
-/// In-source filtering for the TopN threshold, the row-level security filter and PREWHERE.
+/// In-source filtering for the row-level security filter, PREWHERE and the TopN threshold.
 /// The steps are applied to every stored block one after another, and each step reads its columns
 /// only for the rows that passed the previous steps. A conjunction in PREWHERE is split into several
 /// steps, like `MergeTreeSelectProcessor` does with `enable_multiple_prewhere_read_steps`, with the
@@ -107,7 +108,7 @@ struct MemorySourceFilter
     /// evaluating the steps on them. There are two conditions:
     /// - PREWHERE, which the source evaluates itself. No row passing the steps is the same as no row
     ///   satisfying PREWHERE only if no other step (the row-level security filter, the TopN threshold)
-    ///   has removed rows before it, so only then the source writes the entries.
+    ///   has removed rows, so only then the source writes the entries.
     /// - The filter of the query pushed down to the read (`filter_actions_dag`), the same key as for
     ///   `MergeTree`. Its entries are written by the `FilterTransform` of the `WHERE` filter, from the
     ///   `MarkRangesInfo` of the chunks, which the source attaches when it has removed no rows itself.
@@ -278,6 +279,86 @@ static Columns readColumnsFromBlock(const Block & src, const NamesAndTypesList &
 
     fillColumnsMissingFromBlock(block, columns_to_read, columns, nested_arrays);
     return columns;
+}
+
+/// Reads the columns only for the rows of the block that `cut` keeps. The stored columns are cut before they are
+/// converted to the types of the read, because a conversion can fail on a value, and its exception must not disclose
+/// a row that the read skips, e.g. one hidden by the row-level security filter (a `String` value stored before
+/// `ALTER TABLE ... MODIFY COLUMN` to `UInt64`).
+static Columns readColumnsFromBlockRows(
+    const Block & src, const NamesAndTypesList & columns_to_read, const Names & nested_arrays, const std::function<ColumnPtr(const IColumn &)> & cut)
+{
+    /// A subcolumn that the stored column also has is read from it with its stored type (a compressed `String` gives
+    /// `size` without decompressing the characters), and only its kept rows are converted to the type of the read.
+    NameSet full_names;
+    for (const auto & column : columns_to_read)
+        if (!column.isSubcolumn())
+            full_names.insert(column.name);
+
+    NamesAndTypesList as_stored;
+    NamesAndTypesList to_cut;
+    for (const auto & column : columns_to_read)
+    {
+        const auto * stored = column.isSubcolumn() && !full_names.contains(column.getNameInStorage())
+            ? src.findByName(column.getNameInStorage()) : nullptr;
+        DataTypePtr stored_subcolumn_type;
+        if (stored && stored->column
+            && (stored->type->equals(*column.getTypeInStorage())
+                || (!stored->type->hasDynamicStructure() && !column.getTypeInStorage()->hasDynamicStructure())))
+            stored_subcolumn_type = stored->type->tryGetSubcolumnType(column.getSubcolumnName());
+
+        if (stored_subcolumn_type)
+            as_stored.emplace_back(column.getNameInStorage(), column.getSubcolumnName(), stored->type, stored_subcolumn_type);
+        else
+            to_cut.push_back(column);
+    }
+
+    if (!as_stored.empty())
+    {
+        Columns stored_columns = readColumnsFromBlock(src, as_stored, nested_arrays);
+        Columns cut_columns = to_cut.empty() ? Columns{} : readColumnsFromBlockRows(src, to_cut, nested_arrays, cut);
+
+        Columns columns;
+        columns.reserve(columns_to_read.size());
+        auto stored_it = stored_columns.begin();
+        auto cut_it = cut_columns.begin();
+        auto as_stored_it = as_stored.begin();
+        for (const auto & column : columns_to_read)
+        {
+            if (as_stored_it != as_stored.end() && as_stored_it->name == column.name)
+            {
+                columns.push_back(castColumn({cut(**stored_it), as_stored_it->type, ""}, column.type));
+                ++stored_it;
+                ++as_stored_it;
+            }
+            else
+            {
+                columns.push_back(std::move(*cut_it));
+                ++cut_it;
+            }
+        }
+        return columns;
+    }
+
+    NameSet stored_names(nested_arrays.begin(), nested_arrays.end());
+    for (const auto & column : columns_to_read)
+        stored_names.insert(column.getNameInStorage());
+
+    Block cut_src;
+    for (const auto & elem : src)
+        if (stored_names.contains(elem.name))
+            cut_src.insert({cut(*elem.column->decompress()), elem.type, elem.name});
+
+    /// None of the columns is stored in the block, so they are filled with the defaults for all its rows.
+    if (!cut_src.columns())
+    {
+        Columns columns = readColumnsFromBlock(src, columns_to_read, nested_arrays);
+        for (auto & column : columns)
+            column = cut(*column);
+        return columns;
+    }
+
+    return readColumnsFromBlock(cut_src, columns_to_read, nested_arrays);
 }
 
 class MemorySource : public ISource
@@ -556,7 +637,10 @@ private:
             if (missing.empty())
                 return;
 
-            Columns columns = readColumnsFromBlock(src, missing, nested_arrays);
+            Columns columns = combined_mask.empty()
+                ? readColumnsFromBlock(src, missing, nested_arrays)
+                : readColumnsFromBlockRows(
+                    src, missing, nested_arrays, [&](const IColumn & column) { return column.filter(combined_mask, num_rows); });
 
             auto column_it = columns.begin();
             for (const auto & name_and_type : missing)
@@ -564,8 +648,6 @@ private:
                 ColumnPtr column = std::move(*column_it);
                 ++column_it;
                 num_read_bytes += column->byteSize();
-                if (!combined_mask.empty())
-                    column = column->filter(combined_mask, num_rows);
                 block.insert({column, name_and_type.type, name_and_type.name});
             }
         };
@@ -733,7 +815,7 @@ protected:
 
         MutableColumns result_columns = getPort().getHeader().cloneEmptyColumns();
         size_t num_rows = 0;
-        /// The size of the whole deferred columns materialized from the blocks.
+        /// The size of the deferred columns materialized from the blocks for the requested rows.
         size_t num_read_bytes = 0;
 
         for (const auto & [block_index, rows_in_block] : block_rows)
@@ -744,12 +826,13 @@ protected:
 
             const Block & src = (*data)[block_index];
 
-            Columns block_columns = readColumnsFromBlock(src, columns, nested_arrays);
+            Columns block_columns = readColumnsFromBlockRows(
+                src, columns, nested_arrays, [&](const IColumn & column) { return column.index(*rows_in_block, 0); });
 
             for (size_t i = 0; i < block_columns.size(); ++i)
             {
                 num_read_bytes += block_columns[i]->byteSize();
-                result_columns[i]->insertRangeFrom(*block_columns[i]->index(*rows_in_block, 0), 0, rows_in_block->size());
+                result_columns[i]->insertRangeFrom(*block_columns[i], 0, rows_in_block->size());
             }
 
             num_rows += rows_in_block->size();
@@ -759,7 +842,7 @@ protected:
 
         /// Reports the read progress explicitly, because the automatic accounting of `ISource` uses
         /// the returned chunk, which holds only the requested rows, while the deferred columns of each
-        /// block are materialized as a whole (and decompressed for a table with `compress = true`).
+        /// block are decompressed as a whole for a table with `compress = true`.
         /// The rows are already counted by the main branch, so only the requested rows are reported here,
         /// the same as the automatic accounting would do.
         progress(num_rows, num_read_bytes);
@@ -1163,8 +1246,7 @@ std::unique_ptr<LazilyReadFromMemoryStorage> ReadFromMemoryStorageStep::keepOnly
 
 MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAndTypesList & physical_columns) const
 {
-    /// The threshold filter runs first and shrinks the block before the other steps, which then see
-    /// a different set of rows. `tryOptimizeTopK` checks that the filters do not depend on that, but
+    /// `tryOptimizeTopK` checks that the filters do not depend on the set of rows they see, but
     /// `optimizePrewhere` may have moved such a condition into PREWHERE after it.
     const bool filters_depend_on_row_set
         = (query_info.row_level_filter && query_info.row_level_filter->actions.hasNonDeterministicOrStatefulFunctions())
@@ -1174,37 +1256,8 @@ MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAnd
     auto result = std::make_shared<MemorySourceFilter>();
     ExpressionActionsSettings actions_settings(context);
 
-    /// Drop the rows that cannot enter the top-K heap of the query. The comparison is cheap and, once
-    /// the threshold is set, usually the most selective of the filters, so it goes first: the columns
-    /// of the later steps are then read only for the few remaining rows, and a block where no row is
-    /// within the threshold is skipped after reading only the sort column.
-    if (use_top_k_filter)
-    {
-        const auto sort_column = physical_columns.tryGetByName(top_k_filter->column_name);
-        if (!sort_column)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The sort column '{}' of the TopN filter is not read", top_k_filter->column_name);
-
-        ActionsDAG dag({*sort_column});
-        const auto * input_node = dag.getInputs().front();
-        const auto & filter_node = dag.addFunction(
-            createInternalFunctionTopKFilterResolver(top_k_filter->threshold_tracker), {input_node}, {});
-        dag.getOutputs() = {input_node, &filter_node};
-
-        /// The steps find columns in the block by name.
-        if (!physical_columns.contains(filter_node.result_name) && !output_header->has(filter_node.result_name))
-        {
-            String filter_column_name = filter_node.result_name;
-            result->steps.push_back({
-                .actions = std::make_shared<ExpressionActions>(std::move(dag), actions_settings),
-                .filter_column_name = std::move(filter_column_name),
-                .remove_filter_column = true,
-                .input_columns = {},
-            });
-        }
-    }
-
-    /// The row-level security filter runs first, so PREWHERE expressions are never evaluated
-    /// on the rows the policy hides.
+    /// The row-level security filter runs first, so the other steps never evaluate expressions
+    /// (or read the columns converted to the current types) on the rows the policy hides.
     if (query_info.row_level_filter)
     {
         const auto & row_level_filter = *query_info.row_level_filter;
@@ -1251,6 +1304,33 @@ MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAnd
                 .actions = std::make_shared<ExpressionActions>(prewhere_info.prewhere_actions.clone(), actions_settings),
                 .filter_column_name = prewhere_info.prewhere_column_name,
                 .remove_filter_column = prewhere_info.remove_prewhere_column,
+                .input_columns = {},
+            });
+        }
+    }
+
+    /// Drop the rows that cannot enter the top-K heap of the query. It goes after PREWHERE, because reading
+    /// the sort column converted to the current type can fail on a row that PREWHERE drops.
+    if (use_top_k_filter)
+    {
+        const auto sort_column = physical_columns.tryGetByName(top_k_filter->column_name);
+        if (!sort_column)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The sort column '{}' of the TopN filter is not read", top_k_filter->column_name);
+
+        ActionsDAG dag({*sort_column});
+        const auto * input_node = dag.getInputs().front();
+        const auto & filter_node = dag.addFunction(
+            createInternalFunctionTopKFilterResolver(top_k_filter->threshold_tracker), {input_node}, {});
+        dag.getOutputs() = {input_node, &filter_node};
+
+        /// The steps find columns in the block by name.
+        if (!physical_columns.contains(filter_node.result_name) && !output_header->has(filter_node.result_name))
+        {
+            String filter_column_name = filter_node.result_name;
+            result->steps.push_back({
+                .actions = std::make_shared<ExpressionActions>(std::move(dag), actions_settings),
+                .filter_column_name = std::move(filter_column_name),
+                .remove_filter_column = true,
                 .input_columns = {},
             });
         }
