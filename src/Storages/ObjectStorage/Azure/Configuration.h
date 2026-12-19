@@ -107,6 +107,10 @@ public:
     String getRawURI() const override;
     String getURIForAccessCheck(const String & write_path) const override;
 
+    [[nodiscard]] const Paths & getPathsUnlocked() const override { return blobs_paths; }
+    Paths & getMutablePathsUnlocked() override { return blobs_paths; }
+    void setPathsUnlocked(const Paths & paths) override { blobs_paths = paths; }
+
     String getNamespace() const override { return connection_params.getContainer(); }
 
     std::string getMetadataLocationURI() const override;
@@ -153,9 +157,6 @@ public:
     }
 
 protected:
-    const Paths & getPathsImpl() const override TSA_REQUIRES_SHARED(paths_mutex) { return blobs_paths; }
-    void setPathsImpl(const Paths & paths) override TSA_REQUIRES(paths_mutex) { blobs_paths = paths; }
-
     void fromDisk(const String & disk_name, ASTs & args, ContextPtr context, bool with_structure) override;
 private:
     void fromNamedCollection(const NamedCollection & collection, ContextPtr context) override;
@@ -163,7 +164,7 @@ private:
     ASTPtr extractExtraCredentials(ASTs & args);
 
     Path blob_path;
-    Paths blobs_paths TSA_GUARDED_BY(paths_mutex);
+    Paths blobs_paths;
     AzureBlobStorage::ConnectionParams connection_params;
     String blob_version_id;
     DiskPtr disk;

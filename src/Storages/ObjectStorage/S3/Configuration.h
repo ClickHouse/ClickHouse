@@ -147,6 +147,13 @@ public:
     void setRawPath(const Path & path) override { url.key = path.path; }
     [[nodiscard]] String getRawURI() const override { return String(std::string_view(url.uri_str)); }
 
+    [[nodiscard]] const Paths & getPathsUnlocked() const override { return keys; }
+    Paths & getMutablePathsUnlocked() override { return keys; }
+    void setPathsUnlocked(const Paths & paths) override
+    {
+        keys = paths;
+    }
+
     [[nodiscard]] String getNamespace() const override { return url.bucket; }
     [[nodiscard]] String getDataSourceDescription() const override;
     [[nodiscard]] String getDataSourceDescriptionForNamespace(const String & object_namespace) const override;
@@ -173,7 +180,7 @@ public:
     S3::URI url;
 
 
-    Paths keys TSA_GUARDED_BY(paths_mutex);
+    Paths keys;
 
     std::unique_ptr<S3Settings> s3_settings;
     std::map<String, String> explicit_request_settings;
@@ -194,12 +201,6 @@ protected:
     bool recognize_gcs_virtual_hosted_urls = false;
     /// See `S3StorageParsedArguments::extra_key_value_argument_names`.
     std::span<const std::string_view> extra_key_value_argument_names;
-
-    const Paths & getPathsImpl() const override TSA_REQUIRES_SHARED(paths_mutex) { return keys; }
-    void setPathsImpl(const Paths & paths) override TSA_REQUIRES(paths_mutex)
-    {
-        keys = paths;
-    }
 
     void fromDisk(const String & disk_name, ASTs & args, ContextPtr context, bool with_structure) override;
 
