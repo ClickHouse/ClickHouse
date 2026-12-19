@@ -571,6 +571,10 @@ void DatabaseOnDisk::renameTable(
 
     table_lock = table->lockExclusively(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
+    /// The table gives its UUID up below, and nothing can fill these entries again under the lock.
+    if (from_atomic_to_ordinary)
+        DatabaseCatalog::instance().removeCacheEntriesOfTable(table->getStorageID().uuid);
+
     detachTable(local_context, table_name);
 
     UUID prev_uuid = UUIDHelpers::Nil;
