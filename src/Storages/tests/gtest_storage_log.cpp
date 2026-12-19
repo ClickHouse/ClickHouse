@@ -29,7 +29,7 @@ static DB::StoragePtr createStorage(DB::DiskPtr & disk)
     using namespace DB;
 
     NamesAndTypesList names_and_types;
-    names_and_types.emplace_back("a", std::make_shared<DataTypeUInt64>());
+    names_and_types.emplace_back("a", DB::make_intrusive<DataTypeUInt64>());
 
     StoragePtr table = std::make_shared<StorageLog>(
         "Log", disk, "table/", StorageID("test", "test"), ColumnsDescription{names_and_types},
@@ -128,7 +128,7 @@ static std::string readData(DB::StoragePtr & table, const DB::ContextPtr context
     Block sample;
     {
         ColumnWithTypeAndName col;
-        col.type = std::make_shared<DataTypeUInt64>();
+        col.type = DB::make_intrusive<DataTypeUInt64>();
         col.name = "a";
         sample.insert(std::move(col));
     }
@@ -143,7 +143,6 @@ static std::string readData(DB::StoragePtr & table, const DB::ContextPtr context
 
     CompletedPipelineExecutor executor(pipeline);
     executor.execute();
-    // output->flush();
 
     out_buf.finalize();
     return out_buf.str();
