@@ -1,3 +1,5 @@
+#include <IO/S3/ReadCancellationScope.h>
+#include <IO/QueryReadCancellationException.h>
 #include <IO/HTTPCommon.h>
 #include <IO/S3Common.h>
 #include "config.h"
@@ -58,6 +60,10 @@ namespace FailPoints
 {
     extern const char s3_read_buffer_throw_expired_token[];
     extern const char s3_send_request_throw_expired_token[];
+    extern const char s3_prefetch_throw_expired_token[];
+    extern const char s3_prefetch_before_get_object[];
+    extern const char s3_prefetch_before_retry[];
+    extern const char s3_prefetch_after_successful_get[];
     extern const char s3_read_inject_etag_mismatch[];
 }
 
@@ -209,11 +215,20 @@ bool ReadBufferFromS3::nextImpl()
 
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3Microseconds);
 
+        if (!impl && S3::ReadCancellationScope::isEnabled())
+        {
+            FailPointInjection::pauseFailPoint(attempt == 1
+                ? FailPoints::s3_prefetch_before_get_object : FailPoints::s3_prefetch_before_retry);
+            S3::ReadCancellationScope::check();
+        }
+
         try
         {
             if (!impl)
             {
                 impl = initialize(attempt);
+                if (S3::ReadCancellationScope::isEnabled())
+                    FailPointInjection::pauseFailPoint(FailPoints::s3_prefetch_after_successful_get);
 
                 if (use_external_buffer)
                 {
@@ -231,6 +246,10 @@ bool ReadBufferFromS3::nextImpl()
             /// Try to read a next portion of data.
             next_result = impl->next();
             break;
+        }
+        catch (const QueryReadCancellationException &)
+        {
+            throw;
         }
         catch (...)
         {
@@ -325,6 +344,7 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3Microseconds);
 
         std::optional<Aws::S3::Model::GetObjectResult> result;
+        S3::ReadCancellationScope::check();
 
         try
         {
@@ -351,6 +371,10 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
 
             /// Read remaining bytes after the end of the payload
             body.tryIgnore(std::numeric_limits<size_t>::max());
+        }
+        catch (const QueryReadCancellationException &)
+        {
+            throw;
         }
         catch (...)
         {
@@ -389,8 +413,9 @@ bool ReadBufferFromS3::processException(size_t read_offset, size_t attempt) cons
         bucket, key, version_id.empty() ? "Latest" : version_id, read_offset, attempt, request_settings[S3RequestSetting::max_single_read_retries].value,
         getCurrentExceptionMessage(/* with_stacktrace = */ false));
 
-
-    /// Throws the cancellation cause, and is a no-op off-query, so an ordinary network error still retries.
+    /// Keep a storage failure received before cancellation.
+    if (S3::ReadCancellationScope::isCancelled())
+        return false;
     CurrentThread::checkIfNotCancelled();
 
     if (auto * s3_exception = current_exception_cast<S3Exception *>())
@@ -662,12 +687,15 @@ Aws::S3::Model::GetObjectResult ReadBufferFromS3::sendRequest(size_t attempt, si
     /// therefore only fires on multi-fill streaming reads), this failpoint fires inside
     /// `sendRequest` itself, so it covers both `nextImpl`-driven reads and the
     /// `readBigAt` range-read path used by Parquet column-chunk reads.
-    fiu_do_on(FailPoints::s3_send_request_throw_expired_token,
+    /// Check the read scope before consuming the prefetch test's one-shot error.
+    if (USE_LIBFIU && FailPointInjection::hasAnyFailPointBeenRegistered()
+        && (fiu_fail(FailPoints::s3_send_request_throw_expired_token)
+            || (S3::ReadCancellationScope::isEnabled() && fiu_fail(FailPoints::s3_prefetch_throw_expired_token)))) [[unlikely]]
     {
         throw S3Exception(
             Aws::S3::S3Errors::UNKNOWN,
             "Unable to parse ExceptionName: ExpiredToken Message: The provided token has expired.");
-    });
+    }
 
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromS3InitMicroseconds);
 
