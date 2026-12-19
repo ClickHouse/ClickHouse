@@ -32,9 +32,12 @@ void StorageSystemCurrentRoles::fillData(MutableColumns & res_columns, ContextPt
     auto user = access->tryGetUser();
 
     size_t column_index = 0;
-    auto & column_role_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_admin_option = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
-    auto & column_is_default = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_role_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_admin_option = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_is_default = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
 
     auto add_row = [&](const String & role_name, bool admin_option, bool is_default)
     {

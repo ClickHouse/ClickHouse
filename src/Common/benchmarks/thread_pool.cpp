@@ -222,7 +222,7 @@ struct Run
 
     void onPhaseEnd() noexcept
     {
-        if (phase++ == 0)
+        if (phase == 0)
         {
             waitUntilIdle();
             lock_wait_start = LockWait::now();
@@ -235,6 +235,7 @@ struct Run
             waitUntilIdle();
             lock_wait_end = LockWait::now();
         }
+        ++phase;
     }
 
     /// An exception stops every scheduler at its next check, so none waits at a barrier forever.

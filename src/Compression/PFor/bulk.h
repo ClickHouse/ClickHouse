@@ -14,10 +14,12 @@ inline ALWAYS_INLINE size_t putVarint(uint8_t * p, uint64_t v) noexcept
     size_t n = 0;
     while (v >= 0x80)
     {
-        p[n++] = static_cast<uint8_t>(v | 0x80u);
+        p[n] = static_cast<uint8_t>(v | 0x80u);
+        ++n;
         v >>= 7;
     }
-    p[n++] = static_cast<uint8_t>(v);
+    p[n] = static_cast<uint8_t>(v);
+    ++n;
     return n;
 }
 
@@ -29,7 +31,8 @@ inline ALWAYS_INLINE size_t getVarint(const uint8_t * p, uint64_t & v) noexcept
     uint8_t b = 0;
     do
     {
-        b = p[n++];
+        b = p[n];
+        ++n;
         v |= static_cast<uint64_t>(b & 0x7Fu) << shift;
         shift += 7;
     } while (b & 0x80u);
@@ -46,7 +49,8 @@ inline ALWAYS_INLINE const uint8_t * getVarintChecked(const uint8_t * p, const u
     {
         if (p >= end || shift >= 64)
             return nullptr;
-        const uint8_t b = *p++;
+        const uint8_t b = *p;
+        ++p;
         // 10th byte (shift == 63) holds only bit 63: payload must be 0 or 1 with no continuation, else the value exceeds 64 bits.
         if (shift == 63 && b > 1)
             return nullptr;

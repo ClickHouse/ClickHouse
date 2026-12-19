@@ -545,7 +545,10 @@ private:
             if (samples[i].first == samples[last_unique].first)
                 samples[last_unique].second = TimeSeriesDuplicateTimestampRule::floatSampleWinner(samples[last_unique].second, samples[i].second);
             else
-                samples[++last_unique] = samples[i];
+            {
+                ++last_unique;
+                samples[last_unique] = samples[i];
+            }
         }
         samples.resize_assume_reserved(last_unique + 1);
     }
@@ -663,7 +666,8 @@ private:
 
             if (left->first == right->first)
             {
-                *out++ = Sample{left->first, TimeSeriesDuplicateTimestampRule::floatSampleWinner(left->second, right->second)};
+                *out = Sample{left->first, TimeSeriesDuplicateTimestampRule::floatSampleWinner(left->second, right->second)};
+                ++out;
                 ++left;
                 ++right;
                 continue;
@@ -711,7 +715,8 @@ private:
                     out = mergeSortedRuns(runs[i].first, runs[i].second, runs[i + 1].first, runs[i + 1].second, out);
                 else
                     out = std::copy(runs[i].first, runs[i].second, out);
-                runs[num_runs_after_pass++] = Run{merged_begin, out};
+                runs[num_runs_after_pass] = Run{merged_begin, out};
+                ++num_runs_after_pass;
             }
             runs.resize(num_runs_after_pass);
             /// The next pass writes no more samples than this pass has written.
@@ -958,7 +963,10 @@ private:
             size_t batch_samples = group[batch_begin]->size();
             while (batch_end != group.size() && batch_samples < MIN_SAMPLES_FOR_CHUNKED_MERGE
                 && group[batch_end]->size() < MIN_SAMPLES_FOR_CHUNKED_MERGE)
-                batch_samples += group[batch_end++]->size();
+            {
+                batch_samples += group[batch_end]->size();
+                ++batch_end;
+            }
 
             ChunkList list;
             if (batch_end - batch_begin > 1)
@@ -984,12 +992,14 @@ private:
                 if (i + 1 < lists.size())
                 {
                     ChunkList merged = mergeOrderedChunkLists(std::move(lists[i]), std::move(lists[i + 1]));
-                    lists[num_lists_after_pass++] = std::move(merged);
+                    lists[num_lists_after_pass] = std::move(merged);
+                    ++num_lists_after_pass;
                 }
                 else
                 {
                     /// The list without a pair is the last of at least three, so it never moves to itself.
-                    lists[num_lists_after_pass++] = std::move(lists[i]);
+                    lists[num_lists_after_pass] = std::move(lists[i]);
+                    ++num_lists_after_pass;
                 }
             }
             lists.resize(num_lists_after_pass);

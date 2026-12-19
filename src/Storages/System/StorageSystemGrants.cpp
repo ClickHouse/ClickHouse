@@ -66,21 +66,32 @@ void StorageSystemGrants::fillData(MutableColumns & res_columns, ContextPtr cont
 
     size_t column_index = 0;
     auto & column_user_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_user_name_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+    auto & column_user_name_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
     auto & column_role_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_role_name_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
-    auto & column_access_type = assert_cast<ColumnInt16 &>(*res_columns[column_index++]).getData();
-    auto & column_access_object = assert_cast<ColumnString &>(*res_columns[column_index++]);
+    auto & column_role_name_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
+    auto & column_access_type = assert_cast<ColumnInt16 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_access_object = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
     auto & column_database = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_database_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+    auto & column_database_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
     auto & column_table = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_table_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+    auto & column_table_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
     auto & column_column = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_column_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
-    auto & column_is_partial_revoke = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
-    auto & column_grant_option = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
-    auto & column_is_wildcard = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
-    auto & column_is_obsolete = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_column_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
+    auto & column_is_partial_revoke = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_grant_option = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_is_wildcard = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_is_obsolete = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
 
     auto add_row = [&](const String & grantee_name,
                        AccessEntityType grantee_type,

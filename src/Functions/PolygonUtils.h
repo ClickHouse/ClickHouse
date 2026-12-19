@@ -66,7 +66,8 @@ inline constexpr Float64 max_abs_polygon_coordinate = 1e150;
         int v_exponent = 0;
         auto u_mantissa = static_cast<Int64>(std::frexp(u, &u_exponent) * 0x1p53);
         auto v_mantissa = static_cast<Int64>(std::frexp(v, &v_exponent) * 0x1p53);
-        terms[num_terms++] = {static_cast<__int128>(u_mantissa) * v_mantissa * sign, u_exponent + v_exponent};
+        terms[num_terms] = {static_cast<__int128>(u_mantissa) * v_mantissa * sign, u_exponent + v_exponent};
+        ++num_terms;
     };
     add_product(ax, by, 1);
     add_product(ay, bx, -1);
@@ -597,8 +598,13 @@ void PointInPolygonWithGrid<CoordinateType>::buildGrid()
             auto add_crossings = [&](const Ring & ring)
             {
                 for (size_t i = 0; i + 1 < ring.size() && num_crossings < std::size(crossings); ++i)
+                {
                     if (crossesBox(ring[i], ring[i + 1], cell_box, exact_sides))
-                        crossings[num_crossings++] = {&ring, i};
+                    {
+                        crossings[num_crossings] = {&ring, i};
+                        ++num_crossings;
+                    }
+                }
             };
             add_crossings(polygon.outer);
             for (const auto & inner : polygon.inners)
@@ -772,7 +778,7 @@ bool PointInPolygonWithGrid<CoordinateType>::isInside(const Polygon & poly, Coor
         bool inside = false;
         if (ring.empty())
             return inside;
-        for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
+        for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i, ++i)
         {
             const Point & a = ring[i];
             const Point & b = ring[j];

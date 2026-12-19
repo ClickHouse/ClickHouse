@@ -110,7 +110,8 @@ public:
         if (this->data(rhs).version == 0)
             return;
 
-        UInt64 version = this->data(place).version++;
+        UInt64 version = this->data(place).version;
+        ++this->data(place).version;
         if (version == 0)
         {
             for (auto & rhs_elem : rhs_set)
@@ -285,7 +286,8 @@ public:
         if (this->data(rhs).version == 0)
             return;
 
-        UInt64 version = this->data(place).version++;
+        UInt64 version = this->data(place).version;
+        ++this->data(place).version;
         if (version == 0)
         {
             bool inserted = false;

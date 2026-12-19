@@ -413,7 +413,8 @@ private:
             }
         }
 
-        new_configs->counter = counter++;
+        new_configs->counter = counter;
+        ++counter;
         object_configs = new_configs;
         has_uncollected_changes = false;
     }

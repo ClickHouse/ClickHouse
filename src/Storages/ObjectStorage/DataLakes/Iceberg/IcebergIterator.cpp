@@ -779,7 +779,8 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntryInTopKO
 
     while (order.next_file < order.files.size())
     {
-        auto & file = order.files[order.next_file++];
+        auto & file = order.files[order.next_file];
+        ++order.next_file;
         if (order.canBeSkipped(file))
         {
             ProfileEvents::increment(ProfileEvents::IcebergTopKPrunedFiles);

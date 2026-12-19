@@ -4583,7 +4583,8 @@ TYPED_TEST(CoordinationChangelogTest, ReadAheadPoolSaturationFallsBackToDirectRe
             EXPECT_EQ(commit_entry->get_term(), 1u);
             continue;
         }
-        auto peer_batch = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, next_peer_id++);
+        auto peer_batch = changelog.log_entries_ext(1, 6, /*batch_size_hint_in_bytes=*/0, next_peer_id);
+        ++next_peer_id;
         ASSERT_NE(peer_batch, nullptr);
         EXPECT_EQ(peer_batch->size(), 5u);
     }

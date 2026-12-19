@@ -110,7 +110,8 @@ struct TestPipeline
         auto input = transform->getInputs().begin();
         for (auto & source : filter_inputs)
         {
-            connect(source->getOutputs().front(), *input++);
+            connect(source->getOutputs().front(), *input);
+            ++input;
             processors->emplace_back(std::move(source));
         }
 
@@ -299,7 +300,8 @@ std::vector<String> runForward(Processors sources, UInt64 max_received_state_byt
     auto input = transform->getInputs().begin();
     for (auto & source : sources)
     {
-        connect(source->getOutputs().front(), *input++);
+        connect(source->getOutputs().front(), *input);
+        ++input;
         processors->emplace_back(std::move(source));
     }
 

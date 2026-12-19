@@ -301,7 +301,8 @@ bool RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readRow(MutableColumns &
             do
             {
                 format_reader->skipFieldDelimiter();
-                format_reader->skipField(file_column++);
+                format_reader->skipField(file_column);
+                ++file_column;
             }
             while (!format_reader->checkForEndOfRow());
         }

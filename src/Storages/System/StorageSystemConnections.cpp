@@ -55,23 +55,42 @@ void StorageSystemConnections::fillData(MutableColumns & res_columns, ContextPtr
             continue;
 
         size_t i = 0;
-        res_columns[i++]->insert(conn.connection_id);
-        res_columns[i++]->insert(conn.info.protocol);
-        res_columns[i++]->insertData(IPv6ToBinary(conn.peer.client_address).data(), 16);
-        res_columns[i++]->insert(conn.peer.client_port);
-        res_columns[i++]->insert(conn.info.server_port);
-        res_columns[i++]->insert(conn.peer.user);
-        res_columns[i++]->insert(conn.is_active ? "active" : "idle");
-        res_columns[i++]->insert(conn.query_id);
-        res_columns[i++]->insert(conn.peer.client_name);
-        res_columns[i++]->insert(conn.info.client_version_major);
-        res_columns[i++]->insert(conn.info.client_version_minor);
-        res_columns[i++]->insert(conn.info.client_version_patch);
-        res_columns[i++]->insert(static_cast<UInt32>(conn.info.connected_time));
+        res_columns[i]->insert(conn.connection_id);
+        ++i;
+        res_columns[i]->insert(conn.info.protocol);
+        ++i;
+        res_columns[i]->insertData(IPv6ToBinary(conn.peer.client_address).data(), 16);
+        ++i;
+        res_columns[i]->insert(conn.peer.client_port);
+        ++i;
+        res_columns[i]->insert(conn.info.server_port);
+        ++i;
+        res_columns[i]->insert(conn.peer.user);
+        ++i;
+        res_columns[i]->insert(conn.is_active ? "active" : "idle");
+        ++i;
+        res_columns[i]->insert(conn.query_id);
+        ++i;
+        res_columns[i]->insert(conn.peer.client_name);
+        ++i;
+        res_columns[i]->insert(conn.info.client_version_major);
+        ++i;
+        res_columns[i]->insert(conn.info.client_version_minor);
+        ++i;
+        res_columns[i]->insert(conn.info.client_version_patch);
+        ++i;
+        res_columns[i]->insert(static_cast<UInt32>(conn.info.connected_time));
+        ++i;
         if (conn.last_query_time != 0)
-            res_columns[i++]->insert(static_cast<UInt32>(conn.last_query_time));
+        {
+            res_columns[i]->insert(static_cast<UInt32>(conn.last_query_time));
+            ++i;
+        }
         else
-            res_columns[i++]->insertDefault();
+        {
+            res_columns[i]->insertDefault();
+            ++i;
+        }
     }
 }
 

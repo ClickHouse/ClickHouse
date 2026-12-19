@@ -606,8 +606,12 @@ void StorageBuffer::read(
                         {
                             if (output != &predicate)
                                 new_outputs.push_back(output);
-                            else if (++occurrences == 1)
-                                new_outputs.push_back(&alias);
+                            else
+                            {
+                                ++occurrences;
+                                if (occurrences == 1)
+                                    new_outputs.push_back(&alias);
+                            }
                         }
                         if (occurrences > 1 || !remove_filter_column)
                             new_outputs.push_back(&predicate);
@@ -1839,10 +1843,13 @@ void registerStorageBuffer(StorageFactory & factory)
 
         size_t i = 0;
 
-        String destination_database = checkAndGetLiteralArgument<String>(engine_args[i++], "destination_database");
-        String destination_table = checkAndGetLiteralArgument<String>(engine_args[i++], "destination_table");
+        String destination_database = checkAndGetLiteralArgument<String>(engine_args[i], "destination_database");
+        ++i;
+        String destination_table = checkAndGetLiteralArgument<String>(engine_args[i], "destination_table");
+        ++i;
 
-        UInt64 num_buckets = checkUnderflowAndGetUInt64(engine_args[i++], "num_buckets");
+        UInt64 num_buckets = checkUnderflowAndGetUInt64(engine_args[i], "num_buckets");
+        ++i;
         if (num_buckets == 0)
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument 'num_buckets' must be a positive integer, got '{}'",
@@ -1853,18 +1860,33 @@ void registerStorageBuffer(StorageFactory & factory)
         StorageBuffer::Thresholds max;
         StorageBuffer::Thresholds flush;
 
-        min.time =  checkUnderflowAndGetUInt64(engine_args[i++], "min_time");
-        max.time =  checkUnderflowAndGetUInt64(engine_args[i++], "max_time");
-        min.rows =  checkUnderflowAndGetUInt64(engine_args[i++], "min_rows");
-        max.rows =  checkUnderflowAndGetUInt64(engine_args[i++], "max_rows");
-        min.bytes = checkUnderflowAndGetUInt64(engine_args[i++], "min_bytes");
-        max.bytes = checkUnderflowAndGetUInt64(engine_args[i++], "max_bytes");
+        min.time =  checkUnderflowAndGetUInt64(engine_args[i], "min_time");
+        ++i;
+        max.time =  checkUnderflowAndGetUInt64(engine_args[i], "max_time");
+        ++i;
+        min.rows =  checkUnderflowAndGetUInt64(engine_args[i], "min_rows");
+        ++i;
+        max.rows =  checkUnderflowAndGetUInt64(engine_args[i], "max_rows");
+        ++i;
+        min.bytes = checkUnderflowAndGetUInt64(engine_args[i], "min_bytes");
+        ++i;
+        max.bytes = checkUnderflowAndGetUInt64(engine_args[i], "max_bytes");
+        ++i;
         if (engine_args.size() > i)
-            flush.time = checkUnderflowAndGetUInt64(engine_args[i++], "flush_time");
+        {
+            flush.time = checkUnderflowAndGetUInt64(engine_args[i], "flush_time");
+            ++i;
+        }
         if (engine_args.size() > i)
-            flush.rows = checkUnderflowAndGetUInt64(engine_args[i++], "flush_rows");
+        {
+            flush.rows = checkUnderflowAndGetUInt64(engine_args[i], "flush_rows");
+            ++i;
+        }
         if (engine_args.size() > i)
-            flush.bytes = checkUnderflowAndGetUInt64(engine_args[i++], "flush_bytes");
+        {
+            flush.bytes = checkUnderflowAndGetUInt64(engine_args[i], "flush_bytes");
+            ++i;
+        }
 
         /// If destination_id is not set, do not write data from the buffer, but simply empty the buffer.
         StorageID destination_id = StorageID::createEmpty();

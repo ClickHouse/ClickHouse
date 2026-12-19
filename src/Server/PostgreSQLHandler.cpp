@@ -1472,8 +1472,12 @@ static String rewritePgTableIsVisible(const String & query)
         {
             if (tokens[close].type == TokenType::OpeningRoundBracket)
                 ++depth;
-            else if (tokens[close].type == TokenType::ClosingRoundBracket && --depth == 0)
-                break;
+            else if (tokens[close].type == TokenType::ClosingRoundBracket)
+            {
+                --depth;
+                if (depth == 0)
+                    break;
+            }
         }
         if (close >= tokens.size())
         {

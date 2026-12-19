@@ -313,7 +313,8 @@ NodeRef BlockData::appendNodeNoResize(BlockPtr block, FullNode & node)
     /// Fixed-size fields.
     *p = char(uint8_t(node.action));
     ++p;
-    char * const varints_size_byte = p++; // filled in at the end
+    char * const varints_size_byte = p; // filled in at the end
+    ++p;
 
     char * const varints_begin = p;
 

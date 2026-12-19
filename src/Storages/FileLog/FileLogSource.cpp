@@ -188,11 +188,12 @@ Chunk FileLogSource::generate()
             if (exception_message)
             {
                 auto & skipped = skipped_records[consumer->getFileName()];
-                if (skipped.count++ == 0)
+                if (skipped.count == 0)
                 {
                     skipped.first_offset = consumer->getOffset();
                     skipped.first_error = std::move(*exception_message);
                 }
+                ++skipped.count;
             }
         }
 

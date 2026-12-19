@@ -1396,8 +1396,14 @@ TEST(ObjectStorageParallelListing, ComponentRegexpsMakeUpWholeGlobRegexp)
                 }
 
                 size_t position = 0;
-                while (position < length && ++letters[position] == alphabet.size())
-                    letters[position++] = 0;
+                while (position < length)
+                {
+                    ++letters[position];
+                    if (letters[position] != alphabet.size())
+                        break;
+                    letters[position] = 0;
+                    ++position;
+                }
                 if (position == length)
                     break;
             }

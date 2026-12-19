@@ -1667,7 +1667,8 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
         auto pools = shard.pool->getShuffledPools(settings);
         chassert(pools.size() == 1);
 
-        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index++};
+        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index};
+        ++replica_index;
         auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
             pools.at(0).pool,
             query_str,

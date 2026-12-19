@@ -32,15 +32,20 @@ void StorageSystemStatements::fillData(MutableColumns & res_columns, ContextPtr,
         for (const auto & [statement_name, documentation] : creator()->getDocumentation())
         {
             size_t i = 0;
-            res_columns[i++]->insert(statement_name);
-            res_columns[i++]->insert(documentation.syntaxAsString());
-            res_columns[i++]->insert(boost::algorithm::trim_copy(documentation.description));
-            res_columns[i++]->insert(documentation.parent);
+            res_columns[i]->insert(statement_name);
+            ++i;
+            res_columns[i]->insert(documentation.syntaxAsString());
+            ++i;
+            res_columns[i]->insert(boost::algorithm::trim_copy(documentation.description));
+            ++i;
+            res_columns[i]->insert(documentation.parent);
+            ++i;
 
             Array related;
             for (const auto & related_name : documentation.related)
                 related.push_back(related_name);
-            res_columns[i++]->insert(related);
+            res_columns[i]->insert(related);
+            ++i;
         }
     }
 }

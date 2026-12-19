@@ -47,22 +47,38 @@ void StorageSystemReplicatedFetches::fillData(MutableColumns & res_columns, Cont
             continue;
 
         size_t i = 0;
-        res_columns[i++]->insert(fetch.database);
-        res_columns[i++]->insert(fetch.table);
-        res_columns[i++]->insert(fetch.elapsed);
-        res_columns[i++]->insert(fetch.progress);
-        res_columns[i++]->insert(fetch.result_part_name);
-        res_columns[i++]->insert(fetch.result_part_path);
-        res_columns[i++]->insert(fetch.partition_id);
-        res_columns[i++]->insert(fetch.total_size_bytes_compressed);
-        res_columns[i++]->insert(fetch.bytes_read_compressed);
-        res_columns[i++]->insert(fetch.source_replica_path);
-        res_columns[i++]->insert(fetch.source_replica_hostname);
-        res_columns[i++]->insert(fetch.source_replica_port);
-        res_columns[i++]->insert(fetch.interserver_scheme);
-        res_columns[i++]->insert(fetch.uri);
-        res_columns[i++]->insert(fetch.to_detached);
-        res_columns[i++]->insert(fetch.thread_id);
+        res_columns[i]->insert(fetch.database);
+        ++i;
+        res_columns[i]->insert(fetch.table);
+        ++i;
+        res_columns[i]->insert(fetch.elapsed);
+        ++i;
+        res_columns[i]->insert(fetch.progress);
+        ++i;
+        res_columns[i]->insert(fetch.result_part_name);
+        ++i;
+        res_columns[i]->insert(fetch.result_part_path);
+        ++i;
+        res_columns[i]->insert(fetch.partition_id);
+        ++i;
+        res_columns[i]->insert(fetch.total_size_bytes_compressed);
+        ++i;
+        res_columns[i]->insert(fetch.bytes_read_compressed);
+        ++i;
+        res_columns[i]->insert(fetch.source_replica_path);
+        ++i;
+        res_columns[i]->insert(fetch.source_replica_hostname);
+        ++i;
+        res_columns[i]->insert(fetch.source_replica_port);
+        ++i;
+        res_columns[i]->insert(fetch.interserver_scheme);
+        ++i;
+        res_columns[i]->insert(fetch.uri);
+        ++i;
+        res_columns[i]->insert(fetch.to_detached);
+        ++i;
+        res_columns[i]->insert(fetch.thread_id);
+        ++i;
     }
 }
 

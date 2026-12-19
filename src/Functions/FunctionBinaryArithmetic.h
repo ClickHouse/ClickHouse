@@ -657,12 +657,22 @@ private:
     {
         UInt64 res = 0;
         while (start_a < end_a && start_b < end_b)
-            res += Op::template apply<UInt8>(*start_a++, *start_b++);
+        {
+            res += Op::template apply<UInt8>(*start_a, *start_b);
+            ++start_a;
+            ++start_b;
+        }
 
         while (start_a < end_a)
-            res += Op::template apply<UInt8>(*start_a++, 0);
+        {
+            res += Op::template apply<UInt8>(*start_a, 0);
+            ++start_a;
+        }
         while (start_b < end_b)
-            res += Op::template apply<UInt8>(0, *start_b++);
+        {
+            res += Op::template apply<UInt8>(0, *start_b);
+            ++start_b;
+        }
         return res;
     }
 };

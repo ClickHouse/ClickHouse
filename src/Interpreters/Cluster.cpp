@@ -894,7 +894,8 @@ Cluster::Cluster(Cluster::ReplicasAsShardsTag, const Cluster & from, const Setti
                     continue;   /// Duplicate host, skip.
 
                 ShardInfo info;
-                info.shard_num = ++shard_num;
+                ++shard_num;
+                info.shard_num = shard_num;
                 info.weight = 1;
 
                 if (address.is_local)

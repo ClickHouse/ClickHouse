@@ -987,7 +987,10 @@ void HashJoin::initRowStore(const Block & block)
             row_store_types.push_back(types[i]);
         }
         else
-            access_indexes.push_back({ColumnAccessIndex::Type::Columns, remaining_columns++});
+        {
+            access_indexes.push_back({ColumnAccessIndex::Type::Columns, remaining_columns});
+            ++remaining_columns;
+        }
     }
 
     RowDataStore::RowLayoutPtr layout = RowDataStore::computeLayout(row_store_columns, row_store_types);

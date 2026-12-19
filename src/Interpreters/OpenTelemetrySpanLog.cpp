@@ -107,25 +107,39 @@ void OpenTelemetrySpanLogElement::appendToBlock(MutableColumns & columns) const
     /// a flush is slower than the rate at which spans are produced the queue keeps growing, and
     /// `SYSTEM FLUSH LOGS opentelemetry_span_log` starts to exceed its 180 s timeout.
     const auto & hostname = getFQDNOrHostName();
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(hostname.data(), hostname.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(hostname.data(), hostname.size());
+    ++i;
     const std::string_view clickhouse_version = VERSION_STRING;
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(clickhouse_version.data(), clickhouse_version.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(clickhouse_version.data(), clickhouse_version.size());
+    ++i;
     const std::string_view system_processor = SYSTEM_PROCESSOR;
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(system_processor.data(), system_processor.size());
-    typeid_cast<ColumnUUID &>(*columns[i++]).getData().push_back(span.trace_id);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(span.span_id);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(span.parent_span_id);
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(span.operation_name.data(), span.operation_name.size());
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<Int8>(span.kind));
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(span.start_time_us);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(span.finish_time_us);
-    typeid_cast<ColumnUInt16 &>(*columns[i++]).getData().push_back(
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(system_processor.data(), system_processor.size());
+    ++i;
+    typeid_cast<ColumnUUID &>(*columns[i]).getData().push_back(span.trace_id);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(span.span_id);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(span.parent_span_id);
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(span.operation_name.data(), span.operation_name.size());
+    ++i;
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(static_cast<Int8>(span.kind));
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(span.start_time_us);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(span.finish_time_us);
+    ++i;
+    typeid_cast<ColumnUInt16 &>(*columns[i]).getData().push_back(
         DateLUT::instance().toDayNum(span.finish_time_us / 1000000).toUnderType());
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<Int8>(span.status_code));
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(span.status_message.data(), span.status_message.size());
+    ++i;
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(static_cast<Int8>(span.status_code));
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(span.status_message.data(), span.status_message.size());
+    ++i;
 
     {
-        auto & column_map = typeid_cast<ColumnMap &>(*columns[i++]);
+        auto & column_map = typeid_cast<ColumnMap &>(*columns[i]);
+        ++i;
         auto & offsets = column_map.getNestedColumn().getOffsets();
         auto & tuple_column = column_map.getNestedData();
         auto & key_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(0));

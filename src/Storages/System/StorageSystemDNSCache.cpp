@@ -54,10 +54,14 @@ void StorageSystemDNSCache::fillData(MutableColumns & res_columns, ContextPtr, c
             reported_elements.insert(HostIPPair(hostname, ip));
 
             size_t i = 0;
-            res_columns[i++]->insert(hostname);
-            res_columns[i++]->insert(ip);
-            res_columns[i++]->insert(address.family());
-            res_columns[i++]->insert(static_cast<UInt32>(std::chrono::system_clock::to_time_t(entry.cached_at)));
+            res_columns[i]->insert(hostname);
+            ++i;
+            res_columns[i]->insert(ip);
+            ++i;
+            res_columns[i]->insert(address.family());
+            ++i;
+            res_columns[i]->insert(static_cast<UInt32>(std::chrono::system_clock::to_time_t(entry.cached_at)));
+            ++i;
         }
     }
 }

@@ -861,7 +861,8 @@ void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
         if (read_name.empty() /* empty string is a marker of the end of settings */)
             break;
 
-        if (++num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
+        ++num_settings;
+        if (num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
             BaseSettingsHelpers::throwTooManySettings("settings");
 
         std::string_view name = TTraits::resolveName(read_name);
@@ -1403,7 +1404,11 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
         { \
             SettingsLayout layout; \
             for (size_t i = 0; i < static_cast<size_t>(SettingID::NUM_SETTINGS); ++i) \
-                layout.local_index[i] = layout.type_counts[static_cast<size_t>(setting_type_tags[i])]++; \
+            { \
+                size_t & type_count = layout.type_counts[static_cast<size_t>(setting_type_tags[i])]; \
+                layout.local_index[i] = type_count; \
+                ++type_count; \
+            } \
             return layout; \
         } \
         constexpr SettingsLayout settings_layout = computeSettingsLayout(); \

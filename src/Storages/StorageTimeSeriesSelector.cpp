@@ -273,7 +273,8 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
         if (args.size() == min_num_args)
         {
             /// timeSeriesSelector( '[my_db.]my_time_series_table', ... )
-            auto table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            auto table_name = getStringConstArgument(args[argument_index], context, "table_name");
+            ++argument_index;
             auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
             time_series_storage_id.database_name = qualified_name.database;
             time_series_storage_id.table_name = qualified_name.table;
@@ -281,8 +282,10 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
         else
         {
             /// timeSeriesSelector( 'mydb', 'my_time_series_table', ... )
-            time_series_storage_id.database_name = getStringConstArgument(args[argument_index++], context, "database_name");
-            time_series_storage_id.table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            time_series_storage_id.database_name = getStringConstArgument(args[argument_index], context, "database_name");
+            ++argument_index;
+            time_series_storage_id.table_name = getStringConstArgument(args[argument_index], context, "table_name");
+            ++argument_index;
         }
     }
 
@@ -300,10 +303,13 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     auto tags_target_metadata = tags_target->getInMemoryMetadataPtr(context, false);
     DataTypePtr table_id_type = tags_target_metadata->columns.get(TimeSeriesColumnNames::ID).type;
 
-    PrometheusQueryTree selector{getStringConstArgument(args[argument_index++], context, "selector")};
+    PrometheusQueryTree selector{getStringConstArgument(args[argument_index], context, "selector")};
+    ++argument_index;
 
-    const auto min_time_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
-    const auto max_time_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
+    const auto min_time_value = evaluateConstantExpressionAsColumn(args[argument_index], context);
+    ++argument_index;
+    const auto max_time_value = evaluateConstantExpressionAsColumn(args[argument_index], context);
+    ++argument_index;
 
     UInt32 table_timestamp_scale = tryGetDecimalScale(*table_timestamp_type).value_or(0);
     UInt32 parameters_scale = getTimeScale(table_timestamp_scale, min_time_value.getType(), max_time_value.getType());
@@ -311,7 +317,8 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     auto max_time = parseTimeSeriesTimestamp(resolveActiveAlternative(max_time_value), parameters_scale);
 
     /// The argument `return_columns` names the columns returning the samples (see `Configuration::ReturnColumns`).
-    String return_columns_str = getStringConstArgument(args[argument_index++], context, "return_columns");
+    String return_columns_str = getStringConstArgument(args[argument_index], context, "return_columns");
+    ++argument_index;
     auto return_columns = parseReturnColumns(return_columns_str, function_name);
 
     chassert(argument_index == args.size());

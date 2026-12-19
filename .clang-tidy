@@ -226,6 +226,49 @@ Checks: [
 
 WarningsAsErrors: '*'
 
+# Checks defined by AST matchers in the syntax of clang-query. They are named `custom-<Name>`, enabled by '*' above,
+# and run only when clang-tidy is started with `--experimental-custom-checks` (see cmake/clang_tidy.cmake).
+CustomChecks:
+  # The result of `++` and `--` must not be used: an increment or decrement is a statement of its own
+  # (or a part of the `for` header), so that a statement has one visible effect.
+  # Bad: `x = a[i++];`, `while (n--)`, `return ++count;`. Good: `x = a[i]; ++i;`.
+  # `std::atomic` is exempt, because there the operator is a single atomic operation that cannot be split.
+  # The temporaries and cleanups that the compiler adds around a discarded result are looked through.
+  - Name: inc-dec-in-expression
+    Query: |
+      let incDec expr(anyOf(
+        unaryOperator(hasAnyOperatorName("++", "--")),
+        cxxOperatorCallExpr(
+          hasAnyOverloadedOperatorName("++", "--"),
+          unless(hasArgument(0, hasType(hasUnqualifiedDesugaredType(recordType(hasDeclaration(cxxRecordDecl(hasName("::std::atomic")))))))))
+      ))
+      let valueIsUsed anyOf(
+        hasParent(expr(unless(anyOf(binaryOperator(hasOperatorName(",")), cxxBindTemporaryExpr(), materializeTemporaryExpr(), exprWithCleanups())))),
+        hasParent(decl()),
+        hasParent(returnStmt()),
+        hasParent(coreturnStmt()),
+        hasParent(ifStmt(hasCondition(expr(equalsBoundNode("e"))))),
+        hasParent(whileStmt(hasCondition(expr(equalsBoundNode("e"))))),
+        hasParent(doStmt(hasCondition(expr(equalsBoundNode("e"))))),
+        hasParent(forStmt(hasCondition(expr(equalsBoundNode("e"))))),
+        hasParent(switchStmt(hasCondition(expr(equalsBoundNode("e"))))),
+        hasParent(cxxForRangeStmt(hasRangeInit(expr(equalsBoundNode("e"))))),
+        hasAncestor(cxxConstructorDecl(hasAnyConstructorInitializer(withInitializer(expr(equalsBoundNode("e"))))))
+      )
+      let cleanups exprWithCleanups(expr().bind("e"), valueIsUsed)
+      let materialized materializeTemporaryExpr(expr().bind("e"), anyOf(valueIsUsed, hasParent(cleanups)))
+      let temporary cxxBindTemporaryExpr(expr().bind("e"), anyOf(valueIsUsed, hasParent(cleanups), hasParent(materialized)))
+      match expr(
+        incDec,
+        expr().bind("e"),
+        anyOf(valueIsUsed, hasParent(cleanups), hasParent(materialized), hasParent(temporary)),
+        expr().bind("op")
+      )
+    Diagnostic:
+      - BindName: op
+        Message: "the result of an increment or decrement is used; make the increment or decrement a separate statement"
+        Level: Warning
+
 ExtraArgs:
 # clang-tidy 17 started to complain (for unknown reasons) that various pragmas are unknown ("clang-diagnostic-unknown-pragmas").
 # This is technically a compiler error, not a clang-tidy error. We could litter the code base with more pragmas that suppress

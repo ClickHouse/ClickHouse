@@ -2170,7 +2170,8 @@ void RefreshTask::readZnodesIfNeeded(std::shared_ptr<zkutil::ZooKeeper> zookeepe
         return;
 
     coordination.watches->should_reread_znodes.store(false);
-    const UInt64 read_number = ++coordination.znode_reads_started;
+    ++coordination.znode_reads_started;
+    const UInt64 read_number = coordination.znode_reads_started;
     const UInt64 syncs_requested = coordination.syncs_requested;
 
     lock.unlock();

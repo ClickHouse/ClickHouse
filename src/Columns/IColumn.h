@@ -202,7 +202,8 @@ public:
         size_t i = 0;
         mutable_column->forEachMutableSubcolumn([&](WrappedPtr & subcolumn)
         {
-            subcolumn = std::move(new_subcolumns[i++]);
+            subcolumn = std::move(new_subcolumns[i]);
+            ++i;
         });
 
         return std::move(mutable_column);

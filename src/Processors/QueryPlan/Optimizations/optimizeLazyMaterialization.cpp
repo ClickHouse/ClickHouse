@@ -176,7 +176,8 @@ static void markBlockDependentOutputsAsRequired(const ActionsDAG & dag, VectorWi
             auto & [node, next_child] = stack.top();
             if (next_child < node->children.size())
             {
-                const auto * child = node->children[next_child++];
+                const auto * child = node->children[next_child];
+                ++next_child;
                 if (!depends.contains(child))
                     stack.push({child, 0});
                 continue;
@@ -227,7 +228,10 @@ static void removeDanglingNodes(ActionsDAG & dag)
     {
         bool is_dangling = inputs.contains(outputs[i]) && !used_nodes.contains(outputs[i]);
         if (!is_dangling)
-            outputs[next_pos++] = outputs[i];
+        {
+            outputs[next_pos] = outputs[i];
+            ++next_pos;
+        }
     }
     outputs.resize(next_pos);
     dag.removeUnusedActions();
@@ -260,7 +264,8 @@ static void addRequiredInputDependenciesIntoNodesSet(const ActionsDAG & dag, Uno
 
             if (frame.next_child < frame.node->children.size())
             {
-                const auto * child = frame.node->children[frame.next_child++];
+                const auto * child = frame.node->children[frame.next_child];
+                ++frame.next_child;
                 if (visited.contains(child))
                     continue;
                 visited.insert(child);
@@ -813,7 +818,8 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             new_filter_step->setOptimizeConstantColumnsAfterFilter(main_filter_step.optimize_constant_columns_after_filter);
             new_step = std::move(new_filter_step);
         }
-        new_step->setStepDescription(*(main_split_step++)->step);
+        new_step->setStepDescription(*(main_split_step)->step);
+        ++main_split_step;
         main_plan.addStep(std::move(new_step));
     }
 
@@ -885,7 +891,8 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         if (!lazy_steps.empty())
             removeDanglingNodes(dag);
         auto lazy_step = std::make_unique<ExpressionStep>(result_plan.getCurrentHeader(), std::move(dag));
-        lazy_step->setStepDescription(*(lazy_split_step++)->step);
+        lazy_step->setStepDescription(*(lazy_split_step)->step);
+        ++lazy_split_step;
         result_plan.addStep(std::move(lazy_step));
     }
 

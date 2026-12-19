@@ -486,8 +486,9 @@ std::string Client::requestChallenge(const std::string & uri)
         LOG_WARNING(log, "Got ACME challenge request, but private key is not yet initialized");
         sleepForSeconds(1);
 
-        if (retry_budget-- == 0)
+        if (retry_budget == 0)
             break;
+        --retry_budget;
     }
 
     if (!keys_initialized)

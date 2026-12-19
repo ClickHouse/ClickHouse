@@ -178,7 +178,8 @@ bool azureCollectionArgumentsAreShowable(FunctionSecretArgumentsFinder & finder,
                 continue;
             return false;
         }
-        if (++positionals > positional_limit || !function->arguments->at(i)->tryGetLiteralText(nullptr))
+        ++positionals;
+        if (positionals > positional_limit || !function->arguments->at(i)->tryGetLiteralText(nullptr))
             return false;
     }
 

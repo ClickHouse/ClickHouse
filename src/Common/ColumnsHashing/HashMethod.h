@@ -1059,7 +1059,8 @@ private:
             if (!memoryIsZero(null_map, begin, end))
             {
                 chassert(num_maps_with_nulls < maps_with_nulls.size());
-                maps_with_nulls[num_maps_with_nulls++] = null_map;
+                maps_with_nulls[num_maps_with_nulls] = null_map;
+                ++num_maps_with_nulls;
             }
         }
 

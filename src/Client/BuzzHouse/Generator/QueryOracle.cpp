@@ -58,7 +58,8 @@ static void addOrderedDumpColumns(RandomGenerator & rg, SelectStatementCore * ss
     for (const auto & col : cols)
     {
         ExprOrderingTerm * eot = col_idx == 0 ? obs->mutable_ord_term() : obs->add_extra_ord_terms();
-        const String alias = "a" + std::to_string(col_idx++);
+        const String alias = "a" + std::to_string(col_idx);
+        ++col_idx;
         ExprColAlias * eca = ssc->add_result_columns()->mutable_eca();
 
         set_column(col, eca->mutable_expr());
@@ -1245,7 +1246,8 @@ void QueryOracle::dumpOracleIntermediateSteps(
             SQLQuery next2;
             Rename * ren1 = next.mutable_single_query()->mutable_explain()->mutable_inner_query()->mutable_rename();
             Rename * ren2 = next2.mutable_single_query()->mutable_explain()->mutable_inner_query()->mutable_rename();
-            const String tmp_name = "buzzhouse_oracle_tmp_" + std::to_string(gen.table_counter++);
+            const String tmp_name = "buzzhouse_oracle_tmp_" + std::to_string(gen.table_counter);
+            ++gen.table_counter;
 
             ren1->set_sobject(SQLObject::TABLE);
             t.setName(ren1->mutable_old_object()->mutable_est(), true);
@@ -1265,7 +1267,8 @@ void QueryOracle::dumpOracleIntermediateSteps(
             SQLQuery next2;
             Alter * alt1 = next.mutable_single_query()->mutable_explain()->mutable_inner_query()->mutable_alter();
             Alter * alt2 = next2.mutable_single_query()->mutable_explain()->mutable_inner_query()->mutable_alter();
-            const String fname = rg.nextIdentifier("f", gen.freeze_counter++, false);
+            const String fname = rg.nextIdentifier("f", gen.freeze_counter, false);
+            ++gen.freeze_counter;
 
             alt1->set_sobject(SQLObject::TABLE);
             t.setName(alt1->mutable_object()->mutable_est(), false);
@@ -1339,7 +1342,8 @@ void QueryOracle::dumpOracleIntermediateSteps(
         break;
         case DumpOracleStrategy::ALTER_COLUMN: {
             SQLQuery next2;
-            const String col_name = "buzzhouse_oracle_col_" + std::to_string(t.col_counter++);
+            const String col_name = "buzzhouse_oracle_col_" + std::to_string(t.col_counter);
+            ++t.col_counter;
 
             /// ALTER TABLE t ADD COLUMN col_name UInt8 DEFAULT 0
             Alter * alt1 = next.mutable_single_query()->mutable_explain()->mutable_inner_query()->mutable_alter();

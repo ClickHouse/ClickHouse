@@ -2070,7 +2070,9 @@ nuraft::ptr<nuraft::buffer> makeInstallBuffer(
     DB::KeeperStorage & storage, uint64_t idx, const DB::KeeperContextPtr & version_ctx)
 {
     static int iso_counter = 0;
-    const std::string iso_path = fmt::format("./iso_buf_{}", iso_counter++);
+    const int iso_id = iso_counter;
+    ++iso_counter;
+    const std::string iso_path = fmt::format("./iso_buf_{}", iso_id);
     fs::remove_all(iso_path);
     fs::create_directory(iso_path);
     SCOPE_EXIT({ fs::remove_all(iso_path); });
@@ -2757,7 +2759,8 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotTTLRoundTrip)
     create_request->include_ttl = true;
     create_request->ttl = ttl_ms;
 
-    storage.preprocessRequest(create_request, session_id, /*time=*/0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+    ++zxid;
+    storage.preprocessRequest(create_request, session_id, /*time=*/0, zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto responses = storage.processRequest(create_request, session_id, zxid);
     ASSERT_EQ(responses[0].response->error, Error::ZOK);
 
@@ -3532,10 +3535,14 @@ public:
 
     DB::SyncGuardPtr getDirectorySyncGuard(const String & path) const override
     {
-        if (fail_at && ++sync_calls == fail_at)
+        if (fail_at)
         {
-            /// Exercise the real sync error path without relying on a new test-only API.
-            return std::make_unique<DB::LocalDirectorySyncGuard>(std::numeric_limits<int>::max());
+            ++sync_calls;
+            if (sync_calls == fail_at)
+            {
+                /// Exercise the real sync error path without relying on a new test-only API.
+                return std::make_unique<DB::LocalDirectorySyncGuard>(std::numeric_limits<int>::max());
+            }
         }
         return DB::DiskLocal::getDirectorySyncGuard(path);
     }

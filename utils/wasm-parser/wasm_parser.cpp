@@ -220,7 +220,10 @@ size_t jsonNestingDepth(const char * json, size_t size)
         else if (c == '"')
             in_string = true;
         else if (c == '{' || c == '[')
-            max_depth = std::max(max_depth, ++depth);
+        {
+            ++depth;
+            max_depth = std::max(max_depth, depth);
+        }
         else if ((c == '}' || c == ']') && depth > 0)
             --depth;
     }

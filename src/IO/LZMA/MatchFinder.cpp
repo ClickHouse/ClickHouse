@@ -131,12 +131,13 @@ ALWAYS_INLINE inline Match * findInBinaryTree(
     while (true)
     {
         const UInt32 delta = pos - cur_match;
-        if (depth-- == 0 || delta >= cyclic_size)
+        if (depth == 0 || delta >= cyclic_size)
         {
             *ptr0 = EMPTY_HASH_VALUE;
             *ptr1 = EMPTY_HASH_VALUE;
             return matches;
         }
+        --depth;
 
         UInt32 * const pair = son + ((cyclic_pos - delta + (delta > cyclic_pos ? cyclic_size : 0)) << 1);
 
@@ -194,12 +195,13 @@ ALWAYS_INLINE inline void skipInBinaryTree(
     while (true)
     {
         const UInt32 delta = pos - cur_match;
-        if (depth-- == 0 || delta >= cyclic_size)
+        if (depth == 0 || delta >= cyclic_size)
         {
             *ptr0 = EMPTY_HASH_VALUE;
             *ptr1 = EMPTY_HASH_VALUE;
             return;
         }
+        --depth;
 
         UInt32 * pair = son + ((cyclic_pos - delta + (delta > cyclic_pos ? cyclic_size : 0)) << 1);
         const UInt8 * pb = cur - delta;
@@ -492,7 +494,8 @@ void MatchFinder::normalize()
 
 void MatchFinder::movePos()
 {
-    if (++cyclic_pos == cyclic_size)
+    ++cyclic_pos;
+    if (cyclic_pos == cyclic_size)
         cyclic_pos = 0;
 
     ++read_pos;
@@ -695,10 +698,19 @@ UInt32 MatchFinder::findInHashChainBatch(
     }
 
     UInt32 batch_size = 2;
-    if (third_position_score > 0 || ++batches_without_third >= 16)
+    if (third_position_score > 0)
     {
         batch_size = 3;
         batches_without_third = 0;
+    }
+    else
+    {
+        ++batches_without_third;
+        if (batches_without_third >= 16)
+        {
+            batch_size = 3;
+            batches_without_third = 0;
+        }
     }
 
     ChainSearch searches[BATCH_SIZE_MAX];
@@ -834,6 +846,7 @@ void MatchFinder::skipHC3(UInt32 amount)
 {
     do
     {
+        --amount;
         if (avail() < 3)
         {
             movePending();
@@ -852,7 +865,7 @@ void MatchFinder::skipHC3(UInt32 amount)
 
         son[cyclic_pos] = cur_match;
         movePos();
-    } while (--amount != 0);
+    } while (amount != 0);
 }
 
 UInt32 MatchFinder::findHC4(Match * matches)
@@ -883,7 +896,8 @@ UInt32 MatchFinder::findHC4(Match * matches)
     if (delta2 != delta3 && delta3 < cyclic_size && *(cur - delta3) == *cur)
     {
         len_best = 3;
-        matches[matches_count++].dist = delta3 - 1;
+        matches[matches_count].dist = delta3 - 1;
+        ++matches_count;
         delta2 = delta3;
     }
 
@@ -922,6 +936,7 @@ void MatchFinder::skipHC4(UInt32 amount)
 {
     do
     {
+        --amount;
         if (avail() < 4)
         {
             movePending();
@@ -941,7 +956,7 @@ void MatchFinder::skipHC4(UInt32 amount)
 
         son[cyclic_pos] = cur_match;
         movePos();
-    } while (--amount != 0);
+    } while (amount != 0);
 }
 
 UInt32 MatchFinder::findBT2(Match * matches)
@@ -963,6 +978,7 @@ void MatchFinder::skipBT2(UInt32 amount)
 {
     do
     {
+        --amount;
         MATCH_FINDER_HEADER(2, continue);
 
         const UInt32 hash_value = hash2(cur);
@@ -972,7 +988,7 @@ void MatchFinder::skipBT2(UInt32 amount)
 
         skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
         movePos();
-    } while (--amount != 0);
+    } while (amount != 0);
 }
 
 UInt32 MatchFinder::findBT3(Match * matches)
@@ -1018,6 +1034,7 @@ void MatchFinder::skipBT3(UInt32 amount)
 {
     do
     {
+        --amount;
         MATCH_FINDER_HEADER(3, continue);
 
         const Hash3 h(cur, hash_mask);
@@ -1031,7 +1048,7 @@ void MatchFinder::skipBT3(UInt32 amount)
 
         skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
         movePos();
-    } while (--amount != 0);
+    } while (amount != 0);
 }
 
 UInt32 MatchFinder::findBT4(Match * matches)
@@ -1064,7 +1081,8 @@ UInt32 MatchFinder::findBT4(Match * matches)
     if (delta2 != delta3 && delta3 < cyclic_size && *(cur - delta3) == *cur)
     {
         len_best = 3;
-        matches[matches_count++].dist = delta3 - 1;
+        matches[matches_count].dist = delta3 - 1;
+        ++matches_count;
         delta2 = delta3;
     }
 
@@ -1094,6 +1112,7 @@ void MatchFinder::skipBT4(UInt32 amount)
 {
     do
     {
+        --amount;
         MATCH_FINDER_HEADER(4, continue);
 
         const Hash4 h(cur, hash_mask);
@@ -1108,7 +1127,7 @@ void MatchFinder::skipBT4(UInt32 amount)
 
         skipInBinaryTree(len_limit, pos, cur, cur_match, depth, son.get(), cyclic_pos, cyclic_size);
         movePos();
-    } while (--amount != 0);
+    } while (amount != 0);
 }
 
 #undef MATCH_FINDER_HEADER

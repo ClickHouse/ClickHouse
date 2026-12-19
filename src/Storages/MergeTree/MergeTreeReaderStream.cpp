@@ -307,7 +307,8 @@ bool MergeTreeReaderStream::hasAtMostNDistinctMarks(size_t max_transitions) cons
     size_t num_distinct = 0;
     for (size_t pos = 0; pos < marks_count; pos = findNextDifferentMark(*marks, pos, marks_count))
     {
-        if (++num_distinct > max_transitions)
+        ++num_distinct;
+        if (num_distinct > max_transitions)
             return false;
     }
     return true;
@@ -546,7 +547,10 @@ void ReadRangesRegistry::merge(Ranges & ranges, size_t & merged) noexcept
         if (ranges[i].file == ranges[last].file && ranges[i].begin <= ranges[last].end)
             ranges[last].end = std::max(ranges[last].end, ranges[i].end);
         else
-            ranges[++last] = ranges[i];
+        {
+            ++last;
+            ranges[last] = ranges[i];
+        }
     }
     ranges.resize(last + 1);
     merged = ranges.size();

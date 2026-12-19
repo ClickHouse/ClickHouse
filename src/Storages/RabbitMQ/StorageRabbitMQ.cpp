@@ -1082,7 +1082,8 @@ RabbitMQConsumerPtr StorageRabbitMQ::popConsumer(std::chrono::milliseconds timeo
 
 RabbitMQConsumerPtr StorageRabbitMQ::createConsumer()
 {
-    return std::make_shared<RabbitMQConsumer>(configuration, queues, ++consumer_id, unique_strbase, log);
+    ++consumer_id;
+    return std::make_shared<RabbitMQConsumer>(configuration, queues, consumer_id, unique_strbase, log);
 }
 
 bool StorageRabbitMQ::hasDependencies(const StorageID & table_id)
@@ -1322,11 +1323,15 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
         return false;
     }
 
-    if ((queue_empty == num_created_consumers) && (++read_attempts == MAX_FAILED_READ_ATTEMPTS))
+    if (queue_empty == num_created_consumers)
     {
-        read_attempts = 0;
-        LOG_TRACE(log, "Reschedule streaming. Queues are empty.");
-        return false;
+        ++read_attempts;
+        if (read_attempts == MAX_FAILED_READ_ATTEMPTS)
+        {
+            read_attempts = 0;
+            LOG_TRACE(log, "Reschedule streaming. Queues are empty.");
+            return false;
+        }
     }
 
 

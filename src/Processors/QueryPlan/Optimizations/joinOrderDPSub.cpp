@@ -1110,7 +1110,8 @@ SelectivityEstimate DPSubJoinOrderOptimizer::computeSelectivityMask(
 
     /// Account for transitively-equivalent columns spanning both sides, visiting only the classes
     /// incident to the left relations. A generation stamp deduplicates classes without allocating
-    const UInt64 generation = ++dpsub_data.equiv_generation;
+    ++dpsub_data.equiv_generation;
+    const UInt64 generation = dpsub_data.equiv_generation;
 
     for (UInt32 remaining = left_mask; remaining;)
     {

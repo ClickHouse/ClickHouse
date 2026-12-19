@@ -579,7 +579,9 @@ void AggregatingStep::buildRadixUniqExact(
     size_t stream = 0;
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<RadixUniqExactRouteTransform>(header, result_header, state, stream++, key_position);
+        const size_t current_stream = stream;
+        ++stream;
+        return std::make_shared<RadixUniqExactRouteTransform>(header, result_header, state, current_stream, key_position);
     });
 
     /// The builds read the spilled keys back, and their memory adds up, so they run in as many threads as the ordinary
@@ -594,7 +596,10 @@ void AggregatingStep::buildRadixUniqExact(
 
         auto input = barrier->getInputs().begin();
         for (auto * port : ports)
-            connect(*port, *input++);
+        {
+            connect(*port, *input);
+            ++input;
+        }
 
         for (auto & output : barrier->getOutputs())
         {
@@ -947,6 +952,8 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             size_t counter = 0;
             pipeline.addSimpleTransform([&](const SharedHeader & header)
             {
+                const size_t current_variant = counter;
+                ++counter;
                 /// We want to merge aggregated data in batches of size
                 /// not greater than 'aggregation_in_order_max_block_bytes'.
                 /// So, we reduce 'max_bytes' value for aggregation in 'merge_threads' times.
@@ -958,7 +965,7 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
                     max_block_size,
                     aggregation_in_order_max_block_bytes / new_merge_threads,
                     many_data,
-                    counter++,
+                    current_variant,
                     limit_hint,
                     limit_hint_prefix_columns,
                     /// With `skip_merging` the `MergingAggregatedBucketTransform` below is never created,
@@ -1067,11 +1074,13 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header)
             {
+                const size_t current_variant = counter;
+                ++counter;
                 return std::make_shared<AggregatingTransform>(
                     header,
                     transform_params,
                     many_data,
-                    counter++,
+                    current_variant,
                     new_merge_threads,
                     new_temporary_data_merge_threads,
                     should_produce_results_in_order_of_bucket_number,
@@ -1380,8 +1389,10 @@ QueryPipelineBuilderPtr AggregatingProjectionStep::updatePipeline(
 
         pipeline.addSimpleTransform([&](const SharedHeader & header)
         {
+            const size_t current_variant = counter;
+            ++counter;
             return std::make_shared<AggregatingTransform>(
-                header, transform_params, many_data, counter++, new_merge_threads, new_temporary_data_merge_threads);
+                header, transform_params, many_data, current_variant, new_merge_threads, new_temporary_data_merge_threads);
         });
     };
 

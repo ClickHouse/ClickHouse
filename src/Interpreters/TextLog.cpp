@@ -87,32 +87,51 @@ void TextLogElement::appendToBlock(MutableColumns & columns) const
 
     /// Typed writes: `insert(Field)` on a `LowCardinality` column builds a temporary column per value.
     const auto & hostname = getFQDNOrHostName();
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(hostname.data(), hostname.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(hostname.data(), hostname.size());
+    ++i;
     const std::string_view clickhouse_version = VERSION_STRING;
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(clickhouse_version.data(), clickhouse_version.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(clickhouse_version.data(), clickhouse_version.size());
+    ++i;
     const std::string_view system_processor = SYSTEM_PROCESSOR;
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(system_processor.data(), system_processor.size());
-    typeid_cast<ColumnUInt16 &>(*columns[i++]).getData().push_back(static_cast<UInt16>(DateLUT::instance().toDayNum(event_time).toUnderType()));
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(event_time));
-    typeid_cast<ColumnDateTime64 &>(*columns[i++]).getData().push_back(event_time_microseconds);
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(system_processor.data(), system_processor.size());
+    ++i;
+    typeid_cast<ColumnUInt16 &>(*columns[i]).getData().push_back(static_cast<UInt16>(DateLUT::instance().toDayNum(event_time).toUnderType()));
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(event_time));
+    ++i;
+    typeid_cast<ColumnDateTime64 &>(*columns[i]).getData().push_back(event_time_microseconds);
+    ++i;
 
     auto thread_name_str = toString(thread_name);
-    columns[i++]->insertData(thread_name_str.data(), thread_name_str.size());
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(thread_id);
+    columns[i]->insertData(thread_name_str.data(), thread_name_str.size());
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(thread_id);
+    ++i;
 
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<Int8>(level));
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(query_id.data(), query_id.size());
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(logger_name.data(), logger_name.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(message.data(), message.size());
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(static_cast<Int8>(level));
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(query_id.data(), query_id.size());
+    ++i;
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(logger_name.data(), logger_name.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(message.data(), message.size());
+    ++i;
 
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(ClickHouseRevision::getVersionRevision());
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(ClickHouseRevision::getVersionRevision());
+    ++i;
 
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(source_file.data(), source_file.size());
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(source_line);
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(source_file.data(), source_file.size());
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(source_line);
+    ++i;
 
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(message_format_string.data(), message_format_string.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(message_format_string.data(), message_format_string.size());
+    ++i;
     for (const String * value : {&value1, &value2, &value3, &value4, &value5, &value6, &value7, &value8, &value9, &value10})
-        typeid_cast<ColumnString &>(*columns[i++]).insertData(value->data(), value->size());
+    {
+        typeid_cast<ColumnString &>(*columns[i]).insertData(value->data(), value->size());
+        ++i;
+    }
 }
 
 TextLog::TextLog(ContextPtr context_,

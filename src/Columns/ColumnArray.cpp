@@ -111,7 +111,8 @@ ColumnPtr gatherArrayRows(
             const size_t size = offsets_data[row] - offset;
             if (size == 1)
             {
-                *out++ = static_cast<Index>(offset);
+                *out = static_cast<Index>(offset);
+                ++out;
                 continue;
             }
             for (size_t j = 0; j < size; ++j)
@@ -1588,7 +1589,8 @@ void ColumnArray::filterString(FilterView filt)
             }
 
             prev_res_offset += array_size;
-            src_offsets[prev_res_array_offset++] = prev_res_offset;
+            src_offsets[prev_res_array_offset] = prev_res_offset;
+            ++prev_res_array_offset;
         }
 
         if (array_size)
@@ -1673,7 +1675,8 @@ void ColumnArray::filterTuple(FilterView filt)
         if (filt[i])
         {
             current_offset += res_offsets[i] - prev_offset;
-            res_offsets[offset_size++] = current_offset;
+            res_offsets[offset_size] = current_offset;
+            ++offset_size;
         }
         prev_offset = res_offsets[i];
     }
@@ -1766,7 +1769,8 @@ void ColumnArray::filterGeneric(FilterView filt)
         if (filt[i])
         {
             current_offset += res_offsets[i] - prev_offset;
-            res_offsets[offset_size++] = current_offset;
+            res_offsets[offset_size] = current_offset;
+            ++offset_size;
         }
 
         prev_offset = res_offsets[i];

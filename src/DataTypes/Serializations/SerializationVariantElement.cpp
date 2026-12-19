@@ -348,7 +348,10 @@ void SerializationVariantElement::deserializeBinaryBulkWithMultipleStreams(
         for (size_t i = discriminators_offset; i != discriminators_data.size(); ++i)
         {
             if (discriminators_data[i] == variant_discriminator)
-                inner_column->insertFrom(*variant, variant_offset++);
+            {
+                inner_column->insertFrom(*variant, variant_offset);
+                ++variant_offset;
+            }
             else
                 insertRowsForAbsentElement(*inner_column, 1);
         }
@@ -528,7 +531,10 @@ ColumnPtr SerializationVariantElement::VariantSubcolumnCreator::create(const DB:
             if (is_absent)
                 type_for_absent_rows->insertDefaultInto(*res);
             else
-                res->insertFrom(*prev, next++);
+            {
+                res->insertFrom(*prev, next);
+                ++next;
+            }
         }
         return res;
     }

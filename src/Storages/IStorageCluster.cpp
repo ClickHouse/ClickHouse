@@ -311,7 +311,8 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
             connection = std::move(try_results.front());
         }
 
-        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index++};
+        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index};
+        ++replica_index;
 
         auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
             std::vector<IConnectionPool::Entry>{std::move(connection)},

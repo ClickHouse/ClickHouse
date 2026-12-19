@@ -1062,7 +1062,8 @@ TEST_P(CoordinationTest, TestRequestBatchLogEntry)
     int64_t next_xid = 1;
     const auto make_request = [&](int64_t session_id, ZooKeeperRequestPtr request)
     {
-        request->xid = next_xid++;
+        request->xid = next_xid;
+        ++next_xid;
         return KeeperRequestForSession{.session_id = session_id, .request = std::move(request)};
     };
     const auto make_create = [&](int64_t session_id, const std::string & path, const std::string & data)

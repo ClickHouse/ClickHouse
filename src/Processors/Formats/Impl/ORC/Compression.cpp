@@ -48,7 +48,9 @@ size_t decompressLzo(const char * src, size_t src_size, char * dst, size_t dst_c
     {
         if (input >= input_end)
             throwMalformedLzo(offset());
-        return *input++;
+        const UInt8 byte = *input;
+        ++input;
+        return byte;
     };
 
     /// A run of zero bytes extends a length by 255 each, then the next byte is added.

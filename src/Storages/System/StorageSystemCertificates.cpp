@@ -70,18 +70,29 @@ static void populateTable(const X509Certificate & certificate, MutableColumns & 
 {
     size_t col = 0;
 
-    res_columns[col++]->insert(certificate.version());
-    res_columns[col++]->insert(certificate.serialNumber());
-    res_columns[col++]->insert(certificate.signatureAlgorithm());
-    res_columns[col++]->insert(certificate.issuerName());
-    res_columns[col++]->insert(certificate.validFrom());
-    res_columns[col++]->insert(certificate.expiresOn());
-    res_columns[col++]->insert(certificate.subjectName());
-    res_columns[col++]->insert(certificate.publicKeyAlgorithm());
+    res_columns[col]->insert(certificate.version());
+    ++col;
+    res_columns[col]->insert(certificate.serialNumber());
+    ++col;
+    res_columns[col]->insert(certificate.signatureAlgorithm());
+    ++col;
+    res_columns[col]->insert(certificate.issuerName());
+    ++col;
+    res_columns[col]->insert(certificate.validFrom());
+    ++col;
+    res_columns[col]->insert(certificate.expiresOn());
+    ++col;
+    res_columns[col]->insert(certificate.subjectName());
+    ++col;
+    res_columns[col]->insert(certificate.publicKeyAlgorithm());
+    ++col;
 
-    res_columns[col++]->insert(path);
-    res_columns[col++]->insert(def);
-    res_columns[col++]->insert(protocol);
+    res_columns[col]->insert(path);
+    ++col;
+    res_columns[col]->insert(def);
+    ++col;
+    res_columns[col]->insert(protocol);
+    ++col;
 }
 
 static void enumCertificates(const std::string & dir, bool def, MutableColumns & res_columns, const std::string & protocol)

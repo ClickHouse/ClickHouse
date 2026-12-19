@@ -149,7 +149,10 @@ RangesInDataParts tasksOf(const RangesInDataParts & parts, size_t batch_rows, si
                 size_t end = begin + 1;
                 size_t rows = granularity.getMarkRows(begin);
                 while (end < range.end && rows + granularity.getMarkRows(end) <= batch_rows)
-                    rows += granularity.getMarkRows(end++);
+                {
+                    rows += granularity.getMarkRows(end);
+                    ++end;
+                }
                 batches.push_back(MarkRange(begin, end));
                 begin = end;
             }

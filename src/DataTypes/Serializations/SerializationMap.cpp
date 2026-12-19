@@ -1239,14 +1239,16 @@ void collectMapFromBucketsWithOrderImpl(
 
         for (size_t j = 0; j < total_size; ++j)
         {
-            size_t bucket_idx = bucket_index_data[bucket_index_offset++];
+            size_t bucket_idx = bucket_index_data[bucket_index_offset];
+            ++bucket_index_offset;
             if (bucket_idx >= map_buckets.size())
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Bucket index {} is out of range, total buckets: {}", bucket_idx, map_buckets.size());
             if (bucket_positions[bucket_idx] >= bucket_ends[bucket_idx])
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "Bucket indexes of row {} of a Map column refer to bucket {} more times than it has key-value pairs in this row",
                     i, bucket_idx);
-            size_t pos = bucket_positions[bucket_idx]++;
+            size_t pos = bucket_positions[bucket_idx];
+            ++bucket_positions[bucket_idx];
             map_keys_column.insertFrom(*map_keys_buckets[bucket_idx], pos);
             map_values_column.insertFrom(*map_values_buckets[bucket_idx], pos);
         }

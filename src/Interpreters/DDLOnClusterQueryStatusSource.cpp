@@ -55,12 +55,18 @@ Chunk DDLOnClusterQueryStatusSource::generateChunkWithUnfinishedHosts() const
     {
         size_t num = 0;
         auto [host, port] = parseHostAndPort(host_id);
-        columns[num++]->insert(host);
-        columns[num++]->insert(port);
-        columns[num++]->insert(nullable_err_status ? Field{} : QueryStatus::UNFINISHED);
-        columns[num++]->insert(nullable_err_status ? Field{} : "Unfinished");
-        columns[num++]->insert(unfinished_hosts.size());
-        columns[num++]->insert(current_active_hosts.size());
+        columns[num]->insert(host);
+        ++num;
+        columns[num]->insert(port);
+        ++num;
+        columns[num]->insert(nullable_err_status ? Field{} : QueryStatus::UNFINISHED);
+        ++num;
+        columns[num]->insert(nullable_err_status ? Field{} : "Unfinished");
+        ++num;
+        columns[num]->insert(unfinished_hosts.size());
+        ++num;
+        columns[num]->insert(current_active_hosts.size());
+        ++num;
     }
     return Chunk(std::move(columns), unfinished_hosts.size());
 }
@@ -130,12 +136,18 @@ void DDLOnClusterQueryStatusSource::fillHostStatus(const String & host_id, const
 {
     size_t num = 0;
     auto [host, port] = parseHostAndPort(host_id);
-    columns[num++]->insert(host);
-    columns[num++]->insert(port);
-    columns[num++]->insert(status.code);
-    columns[num++]->insert(status.message);
-    columns[num++]->insert(waiting_hosts.size() - num_hosts_finished);
-    columns[num++]->insert(current_active_hosts.size());
+    columns[num]->insert(host);
+    ++num;
+    columns[num]->insert(port);
+    ++num;
+    columns[num]->insert(status.code);
+    ++num;
+    columns[num]->insert(status.message);
+    ++num;
+    columns[num]->insert(waiting_hosts.size() - num_hosts_finished);
+    ++num;
+    columns[num]->insert(current_active_hosts.size());
+    ++num;
 }
 
 bool DDLOnClusterQueryStatusSource::nullableErrorAndStatusFields(DistributedDDLOutputMode output_mode)

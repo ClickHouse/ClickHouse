@@ -959,7 +959,8 @@ void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
 
         /// Positional argument: the slot is counted over positionals only, and its visibility follows
         /// the signature rule computed above.
-        const size_t slot = positional_slot++;
+        const size_t slot = positional_slot;
+        ++positional_slot;
         if (slot >= first_hidden_slot)
         {
             replacement += HIDDEN_SECRET_LITERAL;

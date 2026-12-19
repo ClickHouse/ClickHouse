@@ -95,7 +95,8 @@ void visitNodesPostOrder(const ActionsDAG::NodeRawConstPtrs & roots, Visit && vi
             auto & [node, next_child] = stack.back();
             if (next_child < node->children.size())
             {
-                const auto * child = node->children[next_child++];
+                const auto * child = node->children[next_child];
+                ++next_child;
                 if (!skip(child) && visited.insert(child).second)
                     stack.emplace_back(child, 0); /// Invalidates `node` and `next_child`, which are not used again in this iteration.
                 continue;

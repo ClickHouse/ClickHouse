@@ -150,12 +150,14 @@ operator<<(std::basic_ostream<CharT,Traits>& out, pcg128_t value)
 
     char buffer[MAX_CHARS_128BIT];
     char* pos = buffer+sizeof(buffer);
-    *(--pos) = '\0';
+    --pos;
+    *(pos) = '\0';
     constexpr auto BASE = pcg128_t(10ULL);
     do {
         auto div = value / BASE;
         auto mod = uint32_t(value - (div * BASE));
-        *(--pos) = '0' + char(mod);
+        --pos;
+        *(pos) = '0' + char(mod);
         value = div;
     } while(value != pcg128_t(0ULL));
     return out << pos;
@@ -394,12 +396,17 @@ SrcIter uneven_copy_impl(
     src_t value = 0;
 
     while (dest_first != dest_last) {
-        if ((count++ % SCALE) == 0)
-            value = *src_first++;       // Get more bits
+        if ((count % SCALE) == 0)
+        {
+            value = *src_first;         // Get more bits
+            ++src_first;
+        }
         else
             value >>= DEST_BITS;        // Move down bits
+        ++count;
 
-        *dest_first++ = dest_t(value);  // Truncates, ignores high bits.
+        *dest_first = dest_t(value);    // Truncates, ignores high bits.
+        ++dest_first;
     }
     return src_first;
 }
@@ -424,11 +431,13 @@ SrcIter uneven_copy_impl(
         unsigned int shift = 0;
 
         for (size_t i = 0; i < SCALE; ++i) {
-            value |= dest_t(*src_first++) << shift;
+            value |= dest_t(*src_first) << shift;
+            ++src_first;
             shift += SRC_BITS;
         }
 
-        *dest_first++ = value;
+        *dest_first = value;
+        ++dest_first;
     }
     return src_first;
 }

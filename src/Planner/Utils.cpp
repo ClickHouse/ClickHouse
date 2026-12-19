@@ -917,7 +917,10 @@ bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsD
             size_t suffix = 0;
             String unique_name = "__filter_0";
             while (header.has(unique_name))
-                unique_name = "__filter_" + std::to_string(++suffix);
+            {
+                ++suffix;
+                unique_name = "__filter_" + std::to_string(suffix);
+            }
             filter_node = &dag.addAlias(*filter_node, std::move(unique_name));
         }
         outputs.push_back(filter_node);

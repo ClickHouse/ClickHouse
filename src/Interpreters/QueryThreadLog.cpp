@@ -106,45 +106,69 @@ void QueryThreadLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(event_time_microseconds);
-    columns[i++]->insert(query_start_time);
-    columns[i++]->insert(query_start_time_microseconds);
-    columns[i++]->insert(query_duration_ms);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(event_time_microseconds);
+    ++i;
+    columns[i]->insert(query_start_time);
+    ++i;
+    columns[i]->insert(query_start_time_microseconds);
+    ++i;
+    columns[i]->insert(query_duration_ms);
+    ++i;
 
-    columns[i++]->insert(read_rows);
-    columns[i++]->insert(read_bytes);
-    columns[i++]->insert(written_rows);
-    columns[i++]->insert(written_bytes);
+    columns[i]->insert(read_rows);
+    ++i;
+    columns[i]->insert(read_bytes);
+    ++i;
+    columns[i]->insert(written_rows);
+    ++i;
+    columns[i]->insert(written_bytes);
+    ++i;
 
-    columns[i++]->insert(memory_usage);
-    columns[i++]->insert(peak_memory_usage);
+    columns[i]->insert(memory_usage);
+    ++i;
+    columns[i]->insert(peak_memory_usage);
+    ++i;
 
     auto thread_name_str = toString(thread_name);
-    columns[i++]->insertData(thread_name_str.data(), thread_name_str.size());
-    columns[i++]->insert(thread_id);
-    columns[i++]->insert(master_thread_id);
+    columns[i]->insertData(thread_name_str.data(), thread_name_str.size());
+    ++i;
+    columns[i]->insert(thread_id);
+    ++i;
+    columns[i]->insert(master_thread_id);
+    ++i;
 
-    columns[i++]->insertData(current_database.data(), current_database.size());
-    columns[i++]->insertData(query.data(), query.size());
-    columns[i++]->insert(normalized_query_hash);
+    columns[i]->insertData(current_database.data(), current_database.size());
+    ++i;
+    columns[i]->insertData(query.data(), query.size());
+    ++i;
+    columns[i]->insert(normalized_query_hash);
+    ++i;
 
     QueryLogElement::appendClientInfo(client_info, columns, i);
 
-    columns[i++]->insert(ClickHouseRevision::getVersionRevision());
+    columns[i]->insert(ClickHouseRevision::getVersionRevision());
+    ++i;
 
     if (profile_counters)
     {
-        auto * column = columns[i++].get();
+        auto * column = columns[i].get();
+        ++i;
         ProfileEvents::dumpToMapColumn(*profile_counters, column, true);
     }
     else
     {
-        columns[i++]->insertDefault();
+        columns[i]->insertDefault();
+        ++i;
     }
 }
 

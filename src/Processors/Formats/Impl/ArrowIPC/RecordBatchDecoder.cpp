@@ -493,7 +493,9 @@ const flatbuf::FieldNode & RecordBatchDecoder::nextNode()
 {
     if (node_index >= current_num_nodes)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow IPC record batch has fewer field nodes than the schema requires");
-    return current_nodes[node_index++];
+    const flatbuf::FieldNode & node = current_nodes[node_index];
+    ++node_index;
+    return node;
 }
 
 const flatbuf::FieldNode & RecordBatchDecoder::peekNode(size_t offset) const
@@ -753,7 +755,9 @@ RecordBatchDecoder::Slice RecordBatchDecoder::nextBuffer()
 {
     if (buffer_index >= buffer_slices.size())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow IPC record batch has fewer buffers than the schema requires");
-    return buffer_slices[buffer_index++];
+    const Slice slice = buffer_slices[buffer_index];
+    ++buffer_index;
+    return slice;
 }
 
 namespace
@@ -1729,7 +1733,8 @@ bool RecordBatchDecoder::isSizeDeterminedSubtree(const ArrowField & field) const
 
 bool RecordBatchDecoder::bufferlessSubtreeDeclaresNulls(const ArrowField & field, size_t & node_offset) const
 {
-    const flatbuf::FieldNode & node = peekNode(node_offset++);
+    const flatbuf::FieldNode & node = peekNode(node_offset);
+    ++node_offset;
     /// A `null` array reports every row as null: that is its content, not validity data.
     if (field.type.kind == TypeKind::Null)
         return false;
@@ -2087,8 +2092,10 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
         /// the offsets-referenced row of another dense child, the row itself in the sparse layout.
         ChildState & child_state = child_states[local];
         const size_t src = child_state.size_determined
-            ? child_state.next_row++
+            ? child_state.next_row
             : (dense ? static_cast<size_t>(value_offsets[row]) : row);
+        if (child_state.size_determined)
+            ++child_state.next_row;
         /// A referenced null value in a nullable child becomes a `Variant` NULL.
         if (child_state.null_map && child_state.null_map->getData()[src])
         {

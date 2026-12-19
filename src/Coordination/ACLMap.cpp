@@ -91,10 +91,12 @@ ACLId NO_SANITIZE_UNSIGNED_OVERFLOW ACLMap::convertACLs(const Coordination::ACLs
 
     /// Start from one. After overflow, skip zero (sentinel) and IDs still in use.
     auto start = max_acl_id;
-    auto index = max_acl_id++;
+    auto index = max_acl_id;
+    ++max_acl_id;
     while (index == 0 || num_to_acl.contains(index))
     {
-        index = max_acl_id++;
+        index = max_acl_id;
+        ++max_acl_id;
         if (max_acl_id == start)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "All ACL IDs are in use");
     }

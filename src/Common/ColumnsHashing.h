@@ -463,7 +463,9 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
             const auto count_row = [&](size_t row)
             {
                 const auto position = indexes[row];
-                if (position_counts[position]++ == 0)
+                const UInt32 old_count = position_counts[position];
+                ++position_counts[position];
+                if (old_count == 0)
                 {
                     position_first_rows[position] = static_cast<UInt32>(row - row_begin);
                     counted_positions.push_back(static_cast<UInt32>(position));

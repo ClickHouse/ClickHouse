@@ -172,7 +172,8 @@ size_t ErrorPairHolder::increment(bool remote, const std::string & message, cons
     std::lock_guard lock(mutex);
     auto & error = remote ? value.remote : value.local;
 
-    error_index = error.count++;
+    error_index = error.count;
+    ++error.count;
     error.message = message;
     error.format_string = format_string;
     error.trace = trace;

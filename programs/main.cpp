@@ -728,7 +728,10 @@ int main(int argc_, char ** argv_)
         if (handle == nullptr || handle == INVALID_HANDLE_VALUE || !GetConsoleMode(handle, &mode))
             continue;
         if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0 || SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
-            original_console_output_modes[original_console_output_modes_size++] = {handle, mode};
+        {
+            original_console_output_modes[original_console_output_modes_size] = {handle, mode};
+            ++original_console_output_modes_size;
+        }
     }
 
     if (HANDLE input = GetStdHandle(STD_INPUT_HANDLE); input != nullptr && input != INVALID_HANDLE_VALUE)

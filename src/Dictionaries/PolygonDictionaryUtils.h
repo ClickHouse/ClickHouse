@@ -387,8 +387,9 @@ private:
             covered = 1;
         }
         size_t intersections = possible_ids.size() - covered;
-        if (intersections <= k_min_intersections || depth++ == k_max_depth || hasZeroSide())
+        if (intersections <= k_min_intersections || depth == k_max_depth || hasZeroSide())
             return std::make_unique<ReturnCell>(possible_ids, polygons, current_box, covered, check_cancellation);
+        ++depth;
         if (!std::isfinite(max_x - min_x) || !std::isfinite(max_y - min_y))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "PolygonDictionary polygons are too far apart for a grid index: a side of their bounding box exceeds the Float32 range");

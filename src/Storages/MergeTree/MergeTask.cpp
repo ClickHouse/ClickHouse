@@ -2141,9 +2141,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::calculateProjectionForBlock(
     if (squashed_chunk)
     {
         auto result = projection_squash_plan.getHeader()->cloneWithColumns(squashed_chunk.detachColumns());
+        ++ctx->projection_block_num;
         auto tmp_part = MergeTreeDataWriter::writeTempProjectionPart(
             *global_ctx->data, result, projection, global_ctx->new_data_part.get(),
-            global_ctx->compression_codec, ++ctx->projection_block_num,
+            global_ctx->compression_codec, ctx->projection_block_num,
             /*use_selected_codec=*/ false, global_ctx->is_explicit_recompression, global_ctx->context);
 
         tmp_part->finalize();
@@ -2189,9 +2190,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::finalizeProjections() const
         if (squashed_chunk)
         {
             auto result = projection_squash_plan.getHeader()->cloneWithColumns(squashed_chunk.detachColumns());
+            ++ctx->projection_block_num;
             auto temp_part = MergeTreeDataWriter::writeTempProjectionPart(
                 *global_ctx->data, result, projection, global_ctx->new_data_part.get(),
-                global_ctx->compression_codec, ++ctx->projection_block_num,
+                global_ctx->compression_codec, ctx->projection_block_num,
                 /*use_selected_codec=*/ false, global_ctx->is_explicit_recompression, global_ctx->context);
 
             temp_part->finalize();

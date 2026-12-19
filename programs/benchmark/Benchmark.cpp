@@ -1190,7 +1190,11 @@ private:
         bool should_reconnect = false;
         {
             std::lock_guard lock(queries_per_connection_mutex);
-            should_reconnect = reconnect > 0 && (++queries_per_connection[connection_index] % reconnect == 0);
+            if (reconnect > 0)
+            {
+                ++queries_per_connection[connection_index];
+                should_reconnect = queries_per_connection[connection_index] % reconnect == 0;
+            }
         }
 
         if (should_reconnect)

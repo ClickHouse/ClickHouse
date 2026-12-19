@@ -113,96 +113,198 @@ void writeCluster(
             size_t res_index = 0;
             const auto & address = shard_addresses[replica_index];
 
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(cluster_name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(shard_info.shard_num);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(shard_info.name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(shard_info.weight);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(shard_info.has_internal_replication);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(replica_index + 1);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.host_name);
-            if (columns_mask[src_index++])
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(cluster_name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(shard_info.shard_num);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(shard_info.name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(shard_info.weight);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(shard_info.has_internal_replication);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(replica_index + 1);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.host_name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
             {
                 auto resolved = address.getResolvedAddress();
-                res_columns[res_index++]->insert(resolved ? resolved->host().toString() : String());
+                res_columns[res_index]->insert(resolved ? resolved->host().toString() : String());
+                ++res_index;
             }
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.port);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.is_local);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.user);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.default_database);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(pool_status[replica_index].error_count);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(pool_status[replica_index].slowdown_count);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(pool_status[replica_index].estimated_recovery_time.count());
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.database_shard_name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.database_replica_name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(address.replica_group);
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.port);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.is_local);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.user);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.default_database);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(pool_status[replica_index].error_count);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(pool_status[replica_index].slowdown_count);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(pool_status[replica_index].estimated_recovery_time.count());
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.database_shard_name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.database_replica_name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(address.replica_group);
+                ++res_index;
+            }
+            ++src_index;
 
-            if (columns_mask[src_index++])
+            if (columns_mask[src_index])
             {
-                res_columns[res_index++]->insert(replicas_info.replicas_belong_to_shared_catalog);
+                res_columns[res_index]->insert(replicas_info.replicas_belong_to_shared_catalog);
+                ++res_index;
             }
-            if (columns_mask[src_index++])
+            ++src_index;
+            if (columns_mask[src_index])
             {
                 if (replicas.empty())
-                    res_columns[res_index++]->insertDefault();
+                {
+                    res_columns[res_index]->insertDefault();
+                    ++res_index;
+                }
                 else
                 {
                     const auto & replica_info = replicas[replica_idx];
-                    res_columns[res_index++]->insert(replica_info.is_active);
+                    res_columns[res_index]->insert(replica_info.is_active);
+                    ++res_index;
                 }
             }
-            if (columns_mask[src_index++])
+            ++src_index;
+            if (columns_mask[src_index])
             {
                 if (replicas.empty())
-                    res_columns[res_index++]->insertDefault();
+                {
+                    res_columns[res_index]->insertDefault();
+                    ++res_index;
+                }
                 else
                 {
                     const auto & replica_info = replicas[replica_idx];
-                    res_columns[res_index++]->insert(replica_info.unsynced_after_recovery);
+                    res_columns[res_index]->insert(replica_info.unsynced_after_recovery);
+                    ++res_index;
                 }
             }
-            if (columns_mask[src_index++])
+            ++src_index;
+            if (columns_mask[src_index])
             {
                 if (replicas.empty())
-                    res_columns[res_index++]->insertDefault();
+                {
+                    res_columns[res_index]->insertDefault();
+                    ++res_index;
+                }
                 else
                 {
                     const auto & replica_info = replicas[replica_idx];
                     if (replica_info.replication_lag != std::nullopt)
-                        res_columns[res_index++]->insert(*replica_info.replication_lag);
+                    {
+                        res_columns[res_index]->insert(*replica_info.replication_lag);
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
             }
-            if (columns_mask[src_index++])
+            ++src_index;
+            if (columns_mask[src_index])
             {
                 if (replicas.empty())
-                    res_columns[res_index++]->insertDefault();
+                {
+                    res_columns[res_index]->insertDefault();
+                    ++res_index;
+                }
                 else
                 {
                     const auto & replica_info = replicas[replica_idx];
                     if (replica_info.recovery_time != 0)
-                        res_columns[res_index++]->insert(replica_info.recovery_time);
+                    {
+                        res_columns[res_index]->insert(replica_info.recovery_time);
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
             }
+            ++src_index;
 
             ++replica_idx;
         }
@@ -291,7 +393,9 @@ void StorageSystemClusters::fillData(MutableColumns & res_columns, ContextPtr co
     {
         const bool has_replicas_info = with_replicas_info && entry.replicated;
         writeCluster(res_columns, columns_mask, entry.name, *entry.cluster,
-            has_replicas_info ? replicas_info[next_replicas_info++] : no_replicas_info);
+            has_replicas_info ? replicas_info[next_replicas_info] : no_replicas_info);
+        if (has_replicas_info)
+            ++next_replicas_info;
     }
 
 #if CLICKHOUSE_CLOUD

@@ -205,7 +205,8 @@ public:
         else
             task_filter->filter = std::move(partial);
 
-        if (--task_filter->streams_left > 0)
+        --task_filter->streams_left;
+        if (task_filter->streams_left > 0)
             return;
 
         /// Serialize first: the filter is moved into the lookup below, where `add` calls `finishInsert`.
@@ -348,7 +349,8 @@ void BuildRuntimeFilterStep::transformPipelineForTransport(QueryPipelineBuilder 
                     filter_name,
                     CurrentThread::get().tryGetQueryContext());
                 connect(*port, builder->getInputs().front());
-                connect(builder->getOutputs().back(), *resize_input++);
+                connect(builder->getOutputs().back(), *resize_input);
+                ++resize_input;
                 result.emplace_back(std::move(builder));
             }
 

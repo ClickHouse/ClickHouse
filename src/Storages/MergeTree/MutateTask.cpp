@@ -361,7 +361,8 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
             || (commands[i].max_parser_depth && commands[i].max_parser_depth < DBMS_DEFAULT_MAX_PARSER_DEPTH)
             || (commands[i].max_parser_backtracks && commands[i].max_parser_backtracks < DBMS_DEFAULT_MAX_PARSER_BACKTRACKS))
         {
-            result.push_back(commands[i++]);
+            result.push_back(commands[i]);
+            ++i;
             continue;
         }
 
@@ -3577,13 +3578,14 @@ void PartMergerWriter::writeTempProjectionPart(size_t projection_idx, Chunk chun
 
     auto result = projection_plan.getHeader()->cloneWithColumns(chunk.detachColumns());
 
+    ++projection_block_num;
     auto tmp_part = MergeTreeDataWriter::writeTempProjectionPart(
         *ctx->data,
         result,
         projection,
         ctx->new_data_part.get(),
         ctx->compression_codec,
-        ++projection_block_num,
+        projection_block_num,
         /*use_selected_codec=*/ ctx->source_part->default_codec_is_approximate,
         ctx->is_explicit_recompression,
         ctx->context);

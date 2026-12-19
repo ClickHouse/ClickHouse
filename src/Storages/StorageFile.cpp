@@ -246,7 +246,10 @@ size_t dotDotClimb(const std::string & pattern)
     for (const auto & segment : pathFromString(pattern))
     {
         if (segment == "..")
-            lowest = std::min(lowest, --depth);
+        {
+            --depth;
+            lowest = std::min(lowest, depth);
+        }
         else if (!segment.empty() && segment != "/" && segment != "." && segment != "**")
             ++depth;
     }
@@ -1455,7 +1458,8 @@ namespace
                     return {nullptr, std::nullopt, std::nullopt};
                 }
 
-                path = paths[current_index++];
+                path = paths[current_index];
+                ++current_index;
                 file_stat = getFileStat(path, false, -1, "File");
             } while (getContext()->getSettingsRef()[Setting::engine_file_skip_empty_files] && file_stat.st_size == 0);
 

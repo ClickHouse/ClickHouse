@@ -99,40 +99,86 @@ void StorageSystemErrors::fillData(MutableColumns & res_columns, ContextPtr cont
             size_t src_index = 0;
             size_t res_index = 0;
 
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(code);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(error.count);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(error.error_time_ms / 1000);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(error.message);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(error.format_string);
-            if (columns_mask[src_index++])
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(code);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(error.count);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(error.error_time_ms / 1000);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(error.message);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(error.format_string);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
             {
                 Array trace_array;
                 trace_array.reserve(error.trace.size());
                 for (size_t i = 0; i < error.trace.size(); ++i)
                     trace_array.emplace_back(StackTrace::resolveAddressForStorage(error.trace[i]));
 
-                res_columns[res_index++]->insert(trace_array);
+                res_columns[res_index]->insert(trace_array);
+                ++res_index;
             }
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(remote);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(error.query_id);
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(remote);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(error.query_id);
+                ++res_index;
+            }
+            ++src_index;
 
             /// `last_error_symbols` and `last_error_lines` require expensive symbolization
             /// (DWARF lookups), so resolve them only when at least one of the columns is requested.
-            const bool need_symbols = columns_mask[src_index++];
-            const bool need_lines = columns_mask[src_index++];
+            const bool need_symbols = columns_mask[src_index];
+            ++src_index;
+            const bool need_lines = columns_mask[src_index];
+            ++src_index;
             if (need_symbols || need_lines)
             {
-                IColumn * symbols_column = need_symbols ? res_columns[res_index++].get() : nullptr;
-                IColumn * lines_column = need_lines ? res_columns[res_index++].get() : nullptr;
+                IColumn * symbols_column = nullptr;
+                if (need_symbols)
+                {
+                    symbols_column = res_columns[res_index].get();
+                    ++res_index;
+                }
+                IColumn * lines_column = nullptr;
+                if (need_lines)
+                {
+                    lines_column = res_columns[res_index].get();
+                    ++res_index;
+                }
                 const size_t symbols_old_size = symbols_column ? symbols_column->size() : 0;
                 const size_t lines_old_size = lines_column ? lines_column->size() : 0;
 

@@ -946,8 +946,12 @@ bool Connection::processIncoming(Poco::Timespan timeout)
                 return true;
             /// Frames that are already there are read after the deadline too (to notice the closing of the connection
             /// behind heartbeats), but a bounded number: a peer that keeps sending heartbeats must not hold the call.
-            if (std::chrono::steady_clock::now() >= deadline && ++frames_after_deadline > MAX_FRAMES_AFTER_DEADLINE)
-                return false;
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                ++frames_after_deadline;
+                if (frames_after_deadline > MAX_FRAMES_AFTER_DEADLINE)
+                    return false;
+            }
             continue;
         }
 

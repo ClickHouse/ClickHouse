@@ -1711,7 +1711,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
         /// There will be only one replica, because we consider each replica as a shard
         for (const auto & try_result : try_results)
         {
-            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index++ };
+            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index };
+            ++replica_index;
 
             auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
                 std::vector<IConnectionPool::Entry>{try_result},

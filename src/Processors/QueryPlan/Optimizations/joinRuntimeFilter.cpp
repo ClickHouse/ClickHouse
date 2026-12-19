@@ -431,8 +431,12 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
             size_t count = 0;
             for (const auto & column : build_header)
             {
-                if (column.name == key_name && ++count > 1)
-                    return false;
+                if (column.name == key_name)
+                {
+                    ++count;
+                    if (count > 1)
+                        return false;
+                }
             }
         }
     }

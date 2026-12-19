@@ -69,14 +69,22 @@ void AsynchronousMetricLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t column_idx = 0;
 
-    columns[column_idx++]->insert(getFQDNOrHostName());
-    columns[column_idx++]->insert(VERSION_STRING);
-    columns[column_idx++]->insert(SYSTEM_PROCESSOR);
-    columns[column_idx++]->insert(event_date);
-    columns[column_idx++]->insert(event_time);
-    columns[column_idx++]->insert(metric_name);
-    columns[column_idx++]->insert(key);
-    columns[column_idx++]->insert(value);
+    columns[column_idx]->insert(getFQDNOrHostName());
+    ++column_idx;
+    columns[column_idx]->insert(VERSION_STRING);
+    ++column_idx;
+    columns[column_idx]->insert(SYSTEM_PROCESSOR);
+    ++column_idx;
+    columns[column_idx]->insert(event_date);
+    ++column_idx;
+    columns[column_idx]->insert(event_time);
+    ++column_idx;
+    columns[column_idx]->insert(metric_name);
+    ++column_idx;
+    columns[column_idx]->insert(key);
+    ++column_idx;
+    columns[column_idx]->insert(value);
+    ++column_idx;
 }
 
 void AsynchronousMetricLog::addValues(const AsynchronousMetricValues & values)

@@ -152,7 +152,8 @@ public:
         while (true)
         {
             need(pos, 1);
-            const uint8_t header = *pos++;
+            const uint8_t header = *pos;
+            ++pos;
             const uint8_t type = header & 0x0f;
             if (type == STOP)
                 return pos;
@@ -232,7 +233,9 @@ private:
         for (size_t i = 0; i < 10; ++i)
         {
             need(pos, 1);
-            if (!(*pos++ & 0x80))
+            const uint8_t byte = *pos;
+            ++pos;
+            if (!(byte & 0x80))
                 return pos;
         }
         throwInvalidData("Variable-length int over 10 bytes.");
@@ -245,7 +248,8 @@ private:
         for (size_t i = 0; i < 10; ++i)
         {
             need(pos, 1);
-            const uint8_t byte = *pos++;
+            const uint8_t byte = *pos;
+            ++pos;
             value |= static_cast<uint64_t>(byte & 0x7f) << (7 * i);
             if (!(byte & 0x80))
             {
@@ -330,7 +334,8 @@ private:
             case SET:
             {
                 need(pos, 1);
-                const uint8_t header = *pos++;
+                const uint8_t header = *pos;
+                ++pos;
                 int32_t count = (header >> 4) & 0x0f;
                 if (count == 15)
                     pos = readSize(pos, count);
@@ -347,7 +352,8 @@ private:
                 if (count == 0)
                     return pos;
                 need(pos, 1);
-                const uint8_t types = *pos++;
+                const uint8_t types = *pos;
+                ++pos;
                 const uint8_t key_type = types >> 4;
                 const uint8_t value_type = types & 0x0f;
                 checkType(key_type);

@@ -83,41 +83,65 @@ void QueryViewsLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType()); // event_date
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(event_time_microseconds);
-    columns[i++]->insert(view_duration_ms);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType()); // event_date
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(event_time_microseconds);
+    ++i;
+    columns[i]->insert(view_duration_ms);
+    ++i;
 
-    columns[i++]->insertData(initial_query_id.data(), initial_query_id.size());
-    columns[i++]->insertData(view_name.data(), view_name.size());
-    columns[i++]->insert(view_uuid);
-    columns[i++]->insert(view_type);
-    columns[i++]->insertData(view_query.data(), view_query.size());
-    columns[i++]->insertData(view_target.data(), view_target.size());
+    columns[i]->insertData(initial_query_id.data(), initial_query_id.size());
+    ++i;
+    columns[i]->insertData(view_name.data(), view_name.size());
+    ++i;
+    columns[i]->insert(view_uuid);
+    ++i;
+    columns[i]->insert(view_type);
+    ++i;
+    columns[i]->insertData(view_query.data(), view_query.size());
+    ++i;
+    columns[i]->insertData(view_target.data(), view_target.size());
+    ++i;
 
-    columns[i++]->insert(read_rows);
-    columns[i++]->insert(read_bytes);
-    columns[i++]->insert(written_rows);
-    columns[i++]->insert(written_bytes);
-    columns[i++]->insert(peak_memory_usage);
+    columns[i]->insert(read_rows);
+    ++i;
+    columns[i]->insert(read_bytes);
+    ++i;
+    columns[i]->insert(written_rows);
+    ++i;
+    columns[i]->insert(written_bytes);
+    ++i;
+    columns[i]->insert(peak_memory_usage);
+    ++i;
 
     if (profile_counters)
     {
-        auto * column = columns[i++].get();
+        auto * column = columns[i].get();
+        ++i;
         ProfileEvents::dumpToMapColumn(*profile_counters, column, true);
     }
     else
     {
-        columns[i++]->insertDefault();
+        columns[i]->insertDefault();
+        ++i;
     }
 
-    columns[i++]->insert(status);
-    columns[i++]->insert(exception_code);
-    columns[i++]->insertData(exception.data(), exception.size());
-    columns[i++]->insertData(stack_trace.data(), stack_trace.size());
+    columns[i]->insert(status);
+    ++i;
+    columns[i]->insert(exception_code);
+    ++i;
+    columns[i]->insertData(exception.data(), exception.size());
+    ++i;
+    columns[i]->insertData(stack_trace.data(), stack_trace.size());
+    ++i;
 }
 
 }

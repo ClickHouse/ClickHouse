@@ -758,7 +758,8 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                     places.push_back(it->getMapped());
                     if (records_end == records.size()) [[unlikely]]
                         records.resize(std::max<size_t>(2 * records_end, 4096));
-                    records[records_end++] = record;
+                    records[records_end] = record;
+                    ++records_end;
 
                     /// A record that combined several misses of its key stands for their rows (see
                     /// `AdaptiveMissCombiner`): each `count` takes one of them with the record's arguments
@@ -1270,7 +1271,8 @@ size_t Aggregator::collectAdaptiveTableStatistics(
                         }
                         if (table_threshold)
                         {
-                            rank_batch[batched_ranks++] = count;
+                            rank_batch[batched_ranks] = count;
+                            ++batched_ranks;
                             if (batched_ranks == rank_batch.size())
                                 offer_ranks();
                         }

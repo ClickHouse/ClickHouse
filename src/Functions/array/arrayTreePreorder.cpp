@@ -322,7 +322,11 @@ private:
         buffers.children.resize(n);
         buffers.stack.assign(buffers.child_offsets.begin(), buffers.child_offsets.end() - 1); /// Used as the fill cursors.
         for (size_t i = 0; i < n; ++i)
-            buffers.children[buffers.stack[tree_parent(i)]++] = static_cast<UInt32>(i);
+        {
+            UInt32 & cursor = buffers.stack[tree_parent(i)];
+            buffers.children[cursor] = static_cast<UInt32>(i);
+            ++cursor;
+        }
 
         UInt32 * order = &result.order->getData()[offset];
         UInt32 * size = &result.size->getData()[offset];

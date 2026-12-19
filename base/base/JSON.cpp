@@ -328,7 +328,10 @@ JSON::Pos JSON::skipArray() const
     ++pos;
     checkPos(pos);
     if (*pos == ']')
-        return ++pos;
+    {
+        ++pos;
+        return pos;
+    }
 
     while (true)
     {
@@ -342,7 +345,8 @@ JSON::Pos JSON::skipArray() const
                 ++pos;
                 break;
             case ']':
-                return ++pos;
+                ++pos;
+                return pos;
             default:
                 throw JSONException(std::string("JSON: expected one of ',]', got ") + *pos);
         }
@@ -358,7 +362,10 @@ JSON::Pos JSON::skipObject() const
     ++pos;
     checkPos(pos);
     if (*pos == '}')
-        return ++pos;
+    {
+        ++pos;
+        return pos;
+    }
 
     while (true)
     {
@@ -372,7 +379,8 @@ JSON::Pos JSON::skipObject() const
                 ++pos;
                 break;
             case '}':
-                return ++pos;
+                ++pos;
+                return pos;
             default:
                 throw JSONException(std::string("JSON: expected one of ',}', got ") + *pos);
         }

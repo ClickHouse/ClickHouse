@@ -89,12 +89,19 @@ inline Float64 sinSeries(Float64 sin_x, Float64 cos_x, const std::array<Float64,
     size_t count = Size - 1;
     size_t index = Size;
     Float64 ar = 2 * (cos_x - sin_x) * (cos_x + sin_x);
-    Float64 k0 = (count & 1) ? coefficients[--index] : 0;
+    Float64 k0 = 0;
+    if (count & 1)
+    {
+        --index;
+        k0 = coefficients[index];
+    }
     Float64 k1 = 0;
     for (size_t i = count / 2; i != 0; --i)
     {
-        k1 = ar * k0 - k1 + coefficients[--index];
-        k0 = ar * k1 - k0 + coefficients[--index];
+        --index;
+        k1 = ar * k0 - k1 + coefficients[index];
+        --index;
+        k0 = ar * k1 - k0 + coefficients[index];
     }
     return 2 * sin_x * cos_x * k0;
 }

@@ -1958,7 +1958,10 @@ DatabaseCatalog::TablesMarkedAsDropped DatabaseCatalog::getTablesToDrop()
         {
             if (first_async_drop_in_queue == it)
                 ++first_async_drop_in_queue;
-            result.splice(result.end(), tables_marked_dropped, it++);
+            /// Advance before `splice`: after it, the iterator of the moved element belongs to `result`.
+            auto to_move = it;
+            ++it;
+            result.splice(result.end(), tables_marked_dropped, to_move);
         }
         else
             ++it;
@@ -2661,7 +2664,8 @@ void DDLGuard::releaseTableLock() noexcept
 
     table_lock_removed = true;
     guards_lock.lock();
-    UInt32 counter = --it->second.counter;
+    --it->second.counter;
+    UInt32 counter = it->second.counter;
     if (table_lock.owns_lock())
         table_lock.unlock();
     if (counter == 0)

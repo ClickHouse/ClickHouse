@@ -170,8 +170,9 @@ DiskSelectorPtr DiskSelector::updateFromConfig(
             if (disk->isCustomDisk())
                 continue;
 
-            if (num_disks_removed_from_config++ > 0)
+            if (num_disks_removed_from_config > 0)
                 writeString(", ", warning);
+            ++num_disks_removed_from_config;
 
             writeBackQuotedString(name, warning);
         }

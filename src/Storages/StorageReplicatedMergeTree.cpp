@@ -908,7 +908,8 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
                 LOG_DEBUG(log, "Mutation {} is done {} or failed {} (status: '{}')", mutation_id, mutation_status->is_done, !mutation_status->latest_fail_reason.empty(), mutation_status->latest_fail_reason);
 
                 /// In some cases latest_fail_reason may be retryable and there's a chance it will be cleared after the next attempt
-                if (++retries_on_failed_mutation <= MAX_RETRIES_ON_FAILED_MUTATION)
+                ++retries_on_failed_mutation;
+                if (retries_on_failed_mutation <= MAX_RETRIES_ON_FAILED_MUTATION)
                     continue;
 
                 if (mutation_status->is_done)
@@ -1359,19 +1360,32 @@ void StorageReplicatedMergeTree::createReplicaAttempt(const StorageMetadataPtr &
     {
         size_t response_num = 0;
 
-        const auto & zk_host                        = response_exists[response_num++].data;
-        const auto & zk_log_pointer                 = response_exists[response_num++].data;
-        const auto & zk_queue                       = response_exists[response_num++].data;
-        const auto & zk_parts                       = response_exists[response_num++].data;
-        const auto & zk_flags                       = response_exists[response_num++].data;
-        const auto & zk_is_lost                     = response_exists[response_num++].data;
-        const auto & zk_metadata                    = response_exists[response_num++].data;
-        const auto & zk_columns                     = response_exists[response_num++].data;
-        const auto & zk_metadata_version            = response_exists[response_num++].data;
-        const auto & zk_min_unprocessed_insert_time = response_exists[response_num++].data;
-        const auto & zk_max_processed_insert_time   = response_exists[response_num++].data;
-        const auto & zk_mutation_pointer            = response_exists[response_num++].data;
-        const auto & zk_creator_info                = response_exists[response_num++].data;
+        const auto & zk_host                        = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_log_pointer                 = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_queue                       = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_parts                       = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_flags                       = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_is_lost                     = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_metadata                    = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_columns                     = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_metadata_version            = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_min_unprocessed_insert_time = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_max_processed_insert_time   = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_mutation_pointer            = response_exists[response_num].data;
+        ++response_num;
+        const auto & zk_creator_info                = response_exists[response_num].data;
+        ++response_num;
 
         /// The `metadata` and `columns` nodes could have been written by a server version that
         /// serialized the same table definition to a different text: the redundant parentheses
@@ -2545,7 +2559,8 @@ MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAnd
     {
         /// It still makes sense to make a few attempts on shutdown because we already did some job to create a part
         /// and also we want to reduce the probability of issues with unexpected parts on restart
-        if (++retries_count > MAX_RETRIES_ON_SHUTDOWN && (shutdown_called || partial_shutdown_called))
+        ++retries_count;
+        if (retries_count > MAX_RETRIES_ON_SHUTDOWN && (shutdown_called || partial_shutdown_called))
             throw Exception(ErrorCodes::ABORTED, "Cannot commit part because shutdown called");
 
         Coordination::Requests ops;
@@ -4321,9 +4336,12 @@ void StorageReplicatedMergeTree::cloneReplicaIfNeeded(zkutil::ZooKeeperPtr zooke
         if (source_replica_name == replica_name)
             continue;
 
-        auto get_is_lost     = replicas_info[replicas_info_num++];
-        auto get_log_pointer = replicas_info[replicas_info_num++];
-        auto get_queue       = replicas_info[replicas_info_num++];
+        auto get_is_lost     = replicas_info[replicas_info_num];
+        ++replicas_info_num;
+        auto get_log_pointer = replicas_info[replicas_info_num];
+        ++replicas_info_num;
+        auto get_queue       = replicas_info[replicas_info_num];
+        ++replicas_info_num;
 
         if (get_is_lost.error != Coordination::Error::ZOK)
         {
@@ -8755,8 +8773,10 @@ void StorageReplicatedMergeTree::getReplicaDelays(time_t & out_absolute_delay, t
 
         const auto & is_active_path              = replica_paths[replica_num];
 
-        const auto & is_active                   = replica_result[replica_num++];
-        const auto & min_unprocessed_insert_time = replica_result[replica_num++];
+        const auto & is_active                   = replica_result[replica_num];
+        ++replica_num;
+        const auto & min_unprocessed_insert_time = replica_result[replica_num];
+        ++replica_num;
 
         /// Skip dead replicas.
         if (is_active.error == Coordination::Error::ZNONODE)

@@ -171,132 +171,338 @@ void StorageSystemProjectionPartsColumns::processPart(
 
         size_t src_index = 0;
         size_t res_index = 0;
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(partition_str);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->name);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->getTypeName());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_part->name);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_part->uuid);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_part->getTypeName());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part_state == State::Active);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->getMarksCount());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->rows_count);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->getBytesOnDisk());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(columns_size.data_compressed);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(columns_size.data_uncompressed);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(columns_size.marks);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_part->getMarksCount());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_part->rows_count);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_part->getBytesOnDisk());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_columns_size.data_compressed);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_columns_size.data_uncompressed);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_columns_size.marks);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(UInt64(part->modification_time));
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(UInt64(part->remove_time.load(std::memory_order_relaxed)));
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(partition_str);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->name);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->getTypeName());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_part->name);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_part->uuid);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_part->getTypeName());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part_state == State::Active);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->getMarksCount());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->rows_count);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->getBytesOnDisk());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(columns_size.data_compressed);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(columns_size.data_uncompressed);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(columns_size.marks);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_part->getMarksCount());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_part->rows_count);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_part->getBytesOnDisk());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_columns_size.data_compressed);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_columns_size.data_uncompressed);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_columns_size.marks);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(UInt64(part->modification_time));
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(UInt64(part->remove_time.load(std::memory_order_relaxed)));
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(UInt64(use_count));
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(UInt64(use_count));
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(min_max_date.first);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(min_max_date.second);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(static_cast<UInt32>(min_max_time.first));
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(static_cast<UInt32>(min_max_time.second));
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(min_max_date.first);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(min_max_date.second);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(static_cast<UInt32>(min_max_time.first));
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(static_cast<UInt32>(min_max_time.second));
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_part->info.getPartitionId());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_part->info.min_block);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_part->info.max_block);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(parent_part->info.level);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(UInt64(parent_part->info.getDataVersion()));
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(index_size_in_bytes);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(index_size_in_allocated_bytes);
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_part->info.getPartitionId());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_part->info.min_block);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_part->info.max_block);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(parent_part->info.level);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(UInt64(parent_part->info.getDataVersion()));
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(index_size_in_bytes);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(index_size_in_allocated_bytes);
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(info.database);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(info.table);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(info.engine);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->getDataPartStorage().getDiskName());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->getDataPartStorage().getFullPath());
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(info.database);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(info.table);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(info.engine);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->getDataPartStorage().getDiskName());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->getDataPartStorage().getFullPath());
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column.name);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column.type->getName());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column_position);
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column.name);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column.type->getName());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column_position);
+            ++res_index;
+        }
+        ++src_index;
 
         auto column_info_it = columns_info.find(column.name);
         if (column_info_it != columns_info.end())
         {
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(column_info_it->second.default_kind);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(column_info_it->second.default_expression);
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insert(column_info_it->second.default_kind);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insert(column_info_it->second.default_expression);
+                ++res_index;
+            }
+            ++src_index;
         }
         else
         {
-            if (columns_mask[src_index++])
-                columns[res_index++]->insertDefault();
-            if (columns_mask[src_index++])
-                columns[res_index++]->insertDefault();
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
+            ++src_index;
         }
 
         ColumnSize column_size;
         if (columns_mask[src_index] || columns_mask[src_index + 1] || columns_mask[src_index + 2] || columns_mask[src_index + 3])
             column_size = part->getColumnSize(column.name);
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column_size.data_compressed + column_size.marks);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column_size.data_compressed);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column_size.data_uncompressed);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column_size.marks);
-        if (columns_mask[src_index++])
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column_size.data_compressed + column_size.marks);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column_size.data_compressed);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column_size.data_uncompressed);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column_size.marks);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
         {
             if (auto column_modification_time = part->getColumnModificationTime(column.name))
-                columns[res_index++]->insert(UInt64(column_modification_time.value()));
+            {
+                columns[res_index]->insert(UInt64(column_modification_time.value()));
+                ++res_index;
+            }
             else
-                columns[res_index++]->insertDefault();
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
         }
+        ++src_index;
 
         if (has_state_column)
-            columns[res_index++]->insert(IMergeTreeDataPart::stateString(part_state));
+        {
+            columns[res_index]->insert(IMergeTreeDataPart::stateString(part_state));
+            ++res_index;
+        }
     }
 }
 

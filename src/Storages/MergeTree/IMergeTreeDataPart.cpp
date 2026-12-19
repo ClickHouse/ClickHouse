@@ -4151,7 +4151,10 @@ std::vector<ColumnSize> IMergeTreeDataPart::getSubcolumnSizes(const NamesAndType
     auto sizes = calculateSubcolumnSizes(subcolumns);
     size_t i = 0;
     for (const auto & subcolumn : subcolumns)
-        subcolumns_sizes_cache.set(subcolumn.name, std::make_shared<ColumnSize>(sizes[i++]));
+    {
+        subcolumns_sizes_cache.set(subcolumn.name, std::make_shared<ColumnSize>(sizes[i]));
+        ++i;
+    }
     return sizes;
 }
 
@@ -4198,7 +4201,10 @@ std::optional<std::vector<std::pair<String, ColumnSize>>> IMergeTreeDataPart::ge
         auto calculated = getSubcolumnSizes(subcolumns);
         size_t i = 0;
         for (const auto & subcolumn : subcolumns)
-            sizes.emplace_back(subcolumn.name, calculated[i++]);
+        {
+            sizes.emplace_back(subcolumn.name, calculated[i]);
+            ++i;
+        }
     }
     return sizes;
 }

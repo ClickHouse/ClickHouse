@@ -459,7 +459,8 @@ void ObjectStorageParallelListingIterator::workerLoop(std::deque<ListRange> & lo
 
         std::unique_lock lock(mutex);
         chassert(outstanding_ranges > 0);
-        if (--outstanding_ranges == 0)
+        --outstanding_ranges;
+        if (outstanding_ranges == 0)
         {
             finished = true;
             lock.unlock();

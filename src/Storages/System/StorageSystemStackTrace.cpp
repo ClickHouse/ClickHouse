@@ -484,11 +484,16 @@ protected:
 
             if (!send_signal)
             {
-                res_columns[res_index++]->insert(thread_name);
-                res_columns[res_index++]->insert(tid);
-                res_columns[res_index++]->insertDefault();
-                res_columns[res_index++]->insertDefault();
-                res_columns[res_index++]->insertDefault();
+                res_columns[res_index]->insert(thread_name);
+                ++res_index;
+                res_columns[res_index]->insert(tid);
+                ++res_index;
+                res_columns[res_index]->insertDefault();
+                ++res_index;
+                res_columns[res_index]->insertDefault();
+                ++res_index;
+                res_columns[res_index]->insertDefault();
+                ++res_index;
             }
             else
             {
@@ -541,11 +546,16 @@ protected:
                         for (size_t i = stack_trace_offset; i < stack_trace_size; ++i)
                             arr.emplace_back(StackTrace::resolveAddressForStorage(frame_pointers[i]));
 
-                        res_columns[res_index++]->insert(thread_name);
-                        res_columns[res_index++]->insert(tid);
-                        res_columns[res_index++]->insertData(query_id_data, query_id_size);
-                        res_columns[res_index++]->insert(arr);
-                        res_columns[res_index++]->insert(untracked_memory_data);
+                        res_columns[res_index]->insert(thread_name);
+                        ++res_index;
+                        res_columns[res_index]->insert(tid);
+                        ++res_index;
+                        res_columns[res_index]->insertData(query_id_data, query_id_size);
+                        ++res_index;
+                        res_columns[res_index]->insert(arr);
+                        ++res_index;
+                        res_columns[res_index]->insert(untracked_memory_data);
+                        ++res_index;
 
                         continue;
                     }
@@ -556,11 +566,16 @@ protected:
                 else
                     LOG_DEBUG(log, "Cannot obtain a stack trace for thread {} ({})", tid, thread_name);
 
-                res_columns[res_index++]->insert(thread_name);
-                res_columns[res_index++]->insert(tid);
-                res_columns[res_index++]->insertDefault();
-                res_columns[res_index++]->insertDefault();
-                res_columns[res_index++]->insertDefault();
+                res_columns[res_index]->insert(thread_name);
+                ++res_index;
+                res_columns[res_index]->insert(tid);
+                ++res_index;
+                res_columns[res_index]->insertDefault();
+                ++res_index;
+                res_columns[res_index]->insertDefault();
+                ++res_index;
+                res_columns[res_index]->insertDefault();
+                ++res_index;
 #else
                 ++threads_captured;
                 Stopwatch watch;
@@ -609,21 +624,31 @@ protected:
                     for (size_t i = 0; i < stack_trace.getSize(); ++i)
                         arr.emplace_back(StackTrace::resolveAddressForStorage(stack_trace.getFramePointers()[i]));
 
-                    res_columns[res_index++]->insert(thread_name);
-                    res_columns[res_index++]->insert(tid);
-                    res_columns[res_index++]->insertData(query_id_data, query_id_size);
-                    res_columns[res_index++]->insert(arr);
-                    res_columns[res_index++]->insert(untracked_memory);
+                    res_columns[res_index]->insert(thread_name);
+                    ++res_index;
+                    res_columns[res_index]->insert(tid);
+                    ++res_index;
+                    res_columns[res_index]->insertData(query_id_data, query_id_size);
+                    ++res_index;
+                    res_columns[res_index]->insert(arr);
+                    ++res_index;
+                    res_columns[res_index]->insert(untracked_memory);
+                    ++res_index;
                     continue;
                 }
 
                 LOG_DEBUG(log, "Cannot obtain a stack trace for thread {} ({})", tid, thread_name);
 
-                res_columns[res_index++]->insert(thread_name);
-                res_columns[res_index++]->insert(tid);
-                res_columns[res_index++]->insertDefault();
-                res_columns[res_index++]->insertDefault();
-                res_columns[res_index++]->insertDefault();
+                res_columns[res_index]->insert(thread_name);
+                ++res_index;
+                res_columns[res_index]->insert(tid);
+                ++res_index;
+                res_columns[res_index]->insertDefault();
+                ++res_index;
+                res_columns[res_index]->insertDefault();
+                ++res_index;
+                res_columns[res_index]->insertDefault();
+                ++res_index;
 #endif
             }
         }

@@ -1031,11 +1031,21 @@ ColumnObject::InsertFromMapping ColumnObject::buildInsertFromMapping(const Colum
     {
         if (pos == sorted_dynamic_path_columns.size()
             || (src_pos != src_columns.size() && src_columns[src_pos].first < sorted_dynamic_path_columns[pos].first))
-            mapping.src_dynamic_paths_for_shared_data.push_back(src_pos++);
+        {
+            mapping.src_dynamic_paths_for_shared_data.push_back(src_pos);
+            ++src_pos;
+        }
         else if (src_pos == src_columns.size() || sorted_dynamic_path_columns[pos].first < src_columns[src_pos].first)
-            mapping.dynamic_paths_missing_in_src.push_back(pos++);
+        {
+            mapping.dynamic_paths_missing_in_src.push_back(pos);
+            ++pos;
+        }
         else
-            mapping.common_dynamic_paths.emplace_back(src_pos++, pos++);
+        {
+            mapping.common_dynamic_paths.emplace_back(src_pos, pos);
+            ++src_pos;
+            ++pos;
+        }
     }
 
     return mapping;

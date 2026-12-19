@@ -727,7 +727,10 @@ bool ColumnReplicated::getPermutationByNestedRows(
             size_t size = nested_limit;
             for (size_t nested_row = 0; nested_row < nested_rows; ++nested_row)
                 if (!is_sorted[nested_row])
-                    nested_permutation[size++] = nested_row;
+                {
+                    nested_permutation[size] = nested_row;
+                    ++size;
+                }
             chassert(size == nested_rows);
         }
     }
@@ -762,7 +765,11 @@ bool ColumnReplicated::getPermutationByNestedRows(
     for_index_data([&](const auto & index_data)
     {
         for (size_t row = 0; row < rows; ++row)
-            res[positions[index_data[row]]++] = row;
+        {
+            UInt32 & next_position = positions[index_data[row]];
+            res[next_position] = row;
+            ++next_position;
+        }
     });
 
     if (equal_ranges)
@@ -1259,7 +1266,8 @@ size_t filterRowsOfGroups(Columns & columns, const ReplicatedRowsGroups & groups
         PaddedPODArray<UInt32> rows_in_group(groups.num_groups, 0);
         for (size_t i = 0; i < num_rows; ++i)
         {
-            const bool is_kept = rows_in_group[group_of_row[i]]++ < max_rows_in_group;
+            const bool is_kept = rows_in_group[group_of_row[i]] < max_rows_in_group;
+            ++rows_in_group[group_of_row[i]];
             filter[i] = is_kept;
             rows_left += is_kept;
         }

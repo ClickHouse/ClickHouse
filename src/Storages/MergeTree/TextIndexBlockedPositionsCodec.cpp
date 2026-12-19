@@ -262,7 +262,8 @@ void TextIndexBlockedPositionsCodec::emitRanks(
         const UInt64 lane_end = scratch.doc_offsets[rank + 1];
         /// Every document has at least one position, and its first one is absolute; the rest are deltas.
         UInt32 position = scratch.values[scratch.doc_offsets[rank]];
-        *out++ = position;
+        *out = position;
+        ++out;
         for (UInt64 k = scratch.doc_offsets[rank] + 1; k < lane_end; ++k)
         {
             /// The writer emits strictly increasing positions, so a zero delta or a wrap means corruption.
@@ -271,7 +272,8 @@ void TextIndexBlockedPositionsCodec::emitRanks(
                 throw Exception(ErrorCodes::CORRUPTED_DATA,
                     "Corrupt text index positions: positions do not increase within a document");
             position += delta;
-            *out++ = position;
+            *out = position;
+            ++out;
         }
 
         offsets.push_back(static_cast<UInt32>(out - positions.data()));

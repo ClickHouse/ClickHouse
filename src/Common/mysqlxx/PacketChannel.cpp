@@ -257,7 +257,8 @@ void PacketChannel::writePacket(std::string_view head, std::string_view tail)
 
         char header[PACKET_HEADER_SIZE];
         writeUInt24(header, size);
-        header[3] = static_cast<char>(sequence++);
+        header[3] = static_cast<char>(sequence);
+        ++sequence;
         append(header, PACKET_HEADER_SIZE);
 
         size_t rest = size;
@@ -313,7 +314,8 @@ void PacketChannel::flushCompressed()
         }
 
         writeUInt24(compressed_output.data(), compressed_output.size() - COMPRESSED_PACKET_HEADER_SIZE);
-        compressed_output[3] = static_cast<char>(compressed_sequence++);
+        compressed_output[3] = static_cast<char>(compressed_sequence);
+        ++compressed_sequence;
         writeUInt24(compressed_output.data() + 4, is_compressed ? size : 0);
 
         transport.write(compressed_output.data(), compressed_output.size());

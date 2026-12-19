@@ -455,13 +455,17 @@ std::optional<StoredExpressions> collectStoredExpressions(
     else
     {
         String date_column_name;
-        if (!tryGetIdentifierNameInto(args.engine_args[arg_num++], date_column_name))
+        if (!tryGetIdentifierNameInto(args.engine_args[arg_num], date_column_name))
             return {};
+        ++arg_num;
 
         result.partition_by = makeASTFunction("toYYYYMM", make_intrusive<ASTIdentifier>(date_column_name));
 
         if (arg_cnt - arg_num == 3)
-            result.sample_by = args.engine_args[arg_num++];
+        {
+            result.sample_by = args.engine_args[arg_num];
+            ++arg_num;
+        }
 
         result.order_by = args.engine_args[arg_num];
     }

@@ -537,7 +537,8 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             size_t array_size = offsets[row_num] - offset;
 
             writeBSONTypeAndKeyName(BSONType::ARRAY, name, out);
-            writeBSONSize(nested_document_sizes[next_nested_document++], out);
+            writeBSONSize(nested_document_sizes[next_nested_document], out);
+            ++next_nested_document;
 
             for (size_t i = 0; i < array_size; ++i)
                 serializeField(nested_column, nested_type, offset + i, std::to_string(i));
@@ -555,7 +556,8 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
 
             BSONType bson_type =  tuple_type->hasExplicitNames() ? BSONType::DOCUMENT : BSONType::ARRAY;
             writeBSONTypeAndKeyName(bson_type, name, out);
-            writeBSONSize(nested_document_sizes[next_nested_document++], out);
+            writeBSONSize(nested_document_sizes[next_nested_document], out);
+            ++next_nested_document;
 
             for (size_t i = 0; i < nested_columns.size(); ++i)
                 serializeField(*nested_columns[i], nested_types[i], row_num, toValidUTF8String(nested_names[i]));
@@ -579,7 +581,8 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             size_t map_size = offsets[row_num] - offset;
 
             writeBSONTypeAndKeyName(BSONType::DOCUMENT, name, out);
-            writeBSONSize(nested_document_sizes[next_nested_document++], out);
+            writeBSONSize(nested_document_sizes[next_nested_document], out);
+            ++next_nested_document;
 
             WriteBufferFromOwnString buf;
             if (map_size)

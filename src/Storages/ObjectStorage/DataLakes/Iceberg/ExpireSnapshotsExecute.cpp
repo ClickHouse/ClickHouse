@@ -724,7 +724,7 @@ ExpireSnapshotsResult expireSnapshots(
     const bool catalog_commits_metadata = catalog && catalog->isTransactional();
 
     int max_retries = MAX_TRANSACTION_RETRIES;
-    while (--max_retries > 0)
+    for (--max_retries; max_retries > 0; --max_retries)
     {
         FileNamesGenerator filename_generator(
             persistent_table_components.path_resolver.getTableLocation(),

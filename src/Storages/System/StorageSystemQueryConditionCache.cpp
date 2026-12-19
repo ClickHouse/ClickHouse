@@ -54,17 +54,24 @@ void StorageSystemQueryConditionCache::fillData(MutableColumns & res_columns, Co
     for (const auto & [key, entry] : content)
     {
         ssize_t i = -1;
-        res_columns[++i]->insert(key);
+        ++i;
+        res_columns[i]->insert(key);
 #if defined(DEBUG_OR_SANITIZER_BUILD)
-        res_columns[++i]->insert(entry->table_id);
-        res_columns[++i]->insert(entry->part_name);
-        res_columns[++i]->insert(entry->condition);
-        res_columns[++i]->insert(entry->condition_hash);
+        ++i;
+        res_columns[i]->insert(entry->table_id);
+        ++i;
+        res_columns[i]->insert(entry->part_name);
+        ++i;
+        res_columns[i]->insert(entry->condition);
+        ++i;
+        res_columns[i]->insert(entry->condition_hash);
 #endif
-        res_columns[++i]->insert(QueryConditionCache::EntryWeight()(*entry));
+        ++i;
+        res_columns[i]->insert(QueryConditionCache::EntryWeight()(*entry));
 
         std::shared_lock lock(entry->mutex);
-        res_columns[++i]->insert(to_string(entry->matching_marks));
+        ++i;
+        res_columns[i]->insert(to_string(entry->matching_marks));
     }
 }
 

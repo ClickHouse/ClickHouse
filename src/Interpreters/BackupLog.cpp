@@ -71,27 +71,48 @@ ColumnsDescription BackupLogElement::getColumnsDescription()
 void BackupLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(std::chrono::system_clock::to_time_t(event_time)).toUnderType());
-    columns[i++]->insert(std::chrono::system_clock::to_time_t(event_time));
-    columns[i++]->insert(event_time_usec);
-    columns[i++]->insert(id);
-    columns[i++]->insert(name_);
-    columns[i++]->insert(base_backup_name);
-    columns[i++]->insert(query_id);
-    columns[i++]->insert(static_cast<Int8>(status));
-    columns[i++]->insert(error_message);
-    columns[i++]->insert(static_cast<Decimal64>(start_time_us));
-    columns[i++]->insert(static_cast<Decimal64>(end_time_us));
-    columns[i++]->insert(num_files);
-    columns[i++]->insert(total_size);
-    columns[i++]->insert(num_entries);
-    columns[i++]->insert(uncompressed_size);
-    columns[i++]->insert(compressed_size);
-    columns[i++]->insert(num_read_files);
-    columns[i++]->insert(num_read_bytes);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(std::chrono::system_clock::to_time_t(event_time)).toUnderType());
+    ++i;
+    columns[i]->insert(std::chrono::system_clock::to_time_t(event_time));
+    ++i;
+    columns[i]->insert(event_time_usec);
+    ++i;
+    columns[i]->insert(id);
+    ++i;
+    columns[i]->insert(name_);
+    ++i;
+    columns[i]->insert(base_backup_name);
+    ++i;
+    columns[i]->insert(query_id);
+    ++i;
+    columns[i]->insert(static_cast<Int8>(status));
+    ++i;
+    columns[i]->insert(error_message);
+    ++i;
+    columns[i]->insert(static_cast<Decimal64>(start_time_us));
+    ++i;
+    columns[i]->insert(static_cast<Decimal64>(end_time_us));
+    ++i;
+    columns[i]->insert(num_files);
+    ++i;
+    columns[i]->insert(total_size);
+    ++i;
+    columns[i]->insert(num_entries);
+    ++i;
+    columns[i]->insert(uncompressed_size);
+    ++i;
+    columns[i]->insert(compressed_size);
+    ++i;
+    columns[i]->insert(num_read_files);
+    ++i;
+    columns[i]->insert(num_read_bytes);
+    ++i;
 
     auto to_map_field = [](const std::map<String, String> & map)
     {
@@ -101,8 +122,10 @@ void BackupLogElement::appendToBlock(MutableColumns & columns) const
             map_field.push_back(Tuple{key, value});
         return map_field;
     };
-    columns[i++]->insert(to_map_field(settings));
-    columns[i++]->insert(to_map_field(engine_settings));
+    columns[i]->insert(to_map_field(settings));
+    ++i;
+    columns[i]->insert(to_map_field(engine_settings));
+    ++i;
 }
 
 }

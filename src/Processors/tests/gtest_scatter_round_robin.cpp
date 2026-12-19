@@ -180,7 +180,9 @@ TEST(ScatterRoundRobin, FinishedOutputDoesNotWedgeThePipeline)
     size_t bucket = 0;
     for (auto & output : scatter->getOutputs())
     {
-        if (bucket++ == 1)
+        const size_t current_bucket = bucket;
+        ++bucket;
+        if (current_bucket == 1)
         {
             connect(output, early_finisher->getInputs().front());
             processors.push_back(early_finisher);
@@ -217,7 +219,8 @@ TEST(ScatterByPartition, DoesNotPullAnotherChunkWhileOneIsPending)
     InputPort accepting(header);
     InputPort refusing(header);
     auto output_it = scatter->getOutputs().begin();
-    connect(*output_it++, accepting);
+    connect(*output_it, accepting);
+    ++output_it;
     connect(*output_it, refusing);
 
     /// `refusing` never asks for data, so the scatter cannot hand over its bucket.
@@ -265,7 +268,8 @@ TEST(ScatterByPartition, WaitsForDownstreamDemand)
         InputPort first(header);
         InputPort second(header);
         auto output = scatter->getOutputs().begin();
-        connect(*output++, first);
+        connect(*output, first);
+        ++output;
         connect(*output, second);
 
         EXPECT_EQ(scatter->prepare(), IProcessor::Status::PortFull);
@@ -308,7 +312,8 @@ TEST(ScatterByPartition, BroadcastsRowlessChunkInfo)
         InputPort first(header);
         InputPort second(header);
         auto output = scatter->getOutputs().begin();
-        connect(*output++, first);
+        connect(*output, first);
+        ++output;
         connect(*output, second);
         first.setNeeded();
         second.setNeeded();

@@ -921,7 +921,8 @@ void ServerAsynchronousMetrics::updateThreadStackStats()
             }
             else if (line_len < line_buf_size)
             {
-                line_buf[line_len++] = c;
+                line_buf[line_len] = c;
+                ++line_len;
             }
             /// Lines longer than line_buf_size get truncated. We only need
             /// the first few bytes for either the header start address or

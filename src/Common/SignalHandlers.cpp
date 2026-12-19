@@ -298,7 +298,11 @@ static DISABLE_SANITIZER_INSTRUMENTATION void appendToSanitizerReport(const char
 {
     unsigned long i = sanitizer_report_size;
     while (*str != '\0' && i < sizeof(sanitizer_report) - 1)
-        sanitizer_report[i++] = *str++;
+    {
+        sanitizer_report[i] = *str;
+        ++i;
+        ++str;
+    }
     sanitizer_report_size = i;
 }
 

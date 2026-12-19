@@ -419,7 +419,8 @@ namespace
             /// However gRPC calls can be tagged with `void *` tags only.
             /// The map `callbacks` here is used to keep callbacks until they're called.
             std::lock_guard lock{mutex};
-            size_t callback_id = next_callback_id++;
+            size_t callback_id = next_callback_id;
+            ++next_callback_id;
             auto & callback_in_map = callbacks[callback_id];
             callback_in_map = [this, callback, callback_id](bool ok)
             {

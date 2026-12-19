@@ -338,7 +338,10 @@ size_t DelimitedTextFieldIndex::build(Scanner & scanner, const char * begin, con
         }
 
         for (UInt64 newlines = masks.newlines; newlines; newlines = clearLowestBit(newlines))
-            row_ends[num_row_ends++] = static_cast<UInt32>(num_fields + std::popcount(masks.structural & bitsBelow(std::countr_zero(newlines))));
+        {
+            row_ends[num_row_ends] = static_cast<UInt32>(num_fields + std::popcount(masks.structural & bitsBelow(std::countr_zero(newlines))));
+            ++num_row_ends;
+        }
 
         num_fields += count;
 

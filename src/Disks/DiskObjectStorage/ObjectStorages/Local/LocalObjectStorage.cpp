@@ -412,7 +412,8 @@ void stampMTimeAfterReplacedVersion(const String & temp_path, const struct stat 
     /// served by the second candidate instead.
     std::array<struct timespec, 2> candidates = {replaced_mtime, replaced_mtime};
 
-    if (++candidates[0].tv_nsec >= 1'000'000'000)
+    ++candidates[0].tv_nsec;
+    if (candidates[0].tv_nsec >= 1'000'000'000)
     {
         candidates[0].tv_nsec = 0;
         ++candidates[0].tv_sec;

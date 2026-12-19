@@ -382,7 +382,12 @@ public:
     Node(Node && src) noexcept = default;
     Node & operator=(Node && src) noexcept = default;
 
-    [[nodiscard]] Iterator begin() const { return ++Iterator{*this}; }
+    [[nodiscard]] Iterator begin() const
+    {
+        Iterator it{*this};
+        ++it;
+        return it;
+    }
     [[nodiscard]] Iterator end() const { return Iterator{*this}; }
 
     Node & operator =(const Node & src)

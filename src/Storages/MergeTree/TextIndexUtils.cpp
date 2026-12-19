@@ -228,7 +228,9 @@ std::vector<TextIndexSegment> BuildTextIndexTransform::getSegments(const String 
 
 void BuildTextIndexTransform::writeTemporarySegment(size_t i)
 {
-    auto index_file_name = fmt::format("{}_{}_{}", index_file_prefix, segment_numbers[i]++, indexes[i]->getFileName());
+    const size_t segment_number = segment_numbers[i];
+    ++segment_numbers[i];
+    auto index_file_name = fmt::format("{}_{}_{}", index_file_prefix, segment_number, indexes[i]->getFileName());
     auto index_substreams = indexes[i]->getSubstreams();
 
     auto & aggregator_text = typeid_cast<MergeTreeIndexAggregatorText &>(*aggregators[i]);
@@ -538,7 +540,8 @@ void MergeTextIndexesTask::PositionsMerge::append(size_t source_idx, size_t coun
         if (!reader.dropped_runs.empty() && reader.dropped_runs.front().first == reader.next_rank)
         {
             auto & run = reader.dropped_runs.front();
-            if (++run.first == run.second)
+            ++run.first;
+            if (run.first == run.second)
                 reader.dropped_runs.pop_front();
             continue;
         }
@@ -851,7 +854,8 @@ void MergeTextIndexesTask::adjustPartOffsets(PostingsMergeCursor & cursor)
             continue;
         }
 
-        row_ids[num_kept++] = checkMergedRowId(*new_offset);
+        row_ids[num_kept] = checkMergedRowId(*new_offset);
+        ++num_kept;
     }
 
     num_dropped_row_ids += row_ids.size() - num_kept;
@@ -1047,11 +1051,15 @@ void MergeTextIndexesTask::PostingsMergeQueue::processWindow(Window window)
         while (word)
         {
             size_t bit = word_idx * 64 + std::countr_zero(word);
-            *out++ = static_cast<UInt32>(window.begin + bit);
+            *out = static_cast<UInt32>(window.begin + bit);
+            ++out;
             word &= word - 1;
 
             if (weights_out)
-                *weights_out++ = window_weights[bit];
+            {
+                *weights_out = window_weights[bit];
+                ++weights_out;
+            }
 
             if (positions)
             {

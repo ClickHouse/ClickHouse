@@ -63,67 +63,116 @@ void StorageSystemViewRefreshes::fillData(
             continue;
 
         std::size_t i = 0;
-        res_columns[i++]->insert(refresh.view_id.getDatabaseName());
-        res_columns[i++]->insert(refresh.view_id.getTableName());
-        res_columns[i++]->insert(refresh.view_id.uuid);
-        res_columns[i++]->insert(toString(refresh.state));
+        res_columns[i]->insert(refresh.view_id.getDatabaseName());
+        ++i;
+        res_columns[i]->insert(refresh.view_id.getTableName());
+        ++i;
+        res_columns[i]->insert(refresh.view_id.uuid);
+        ++i;
+        res_columns[i]->insert(toString(refresh.state));
+        ++i;
 
         if (refresh.znode.last_success_time.time_since_epoch().count() == 0)
         {
-            res_columns[i++]->insertDefault(); // NULL
-            res_columns[i++]->insertDefault();
+            res_columns[i]->insertDefault(); // NULL
+            ++i;
+            res_columns[i]->insertDefault();
+            ++i;
         }
         else
         {
-            res_columns[i++]->insert(refresh.znode.last_success_time.time_since_epoch().count());
-            res_columns[i++]->insert(refresh.znode.last_success_duration.count());
+            res_columns[i]->insert(refresh.znode.last_success_time.time_since_epoch().count());
+            ++i;
+            res_columns[i]->insert(refresh.znode.last_success_duration.count());
+            ++i;
         }
 
         if (refresh.znode.last_attempt_time.time_since_epoch().count() == 0)
-            res_columns[i++]->insertDefault();
+        {
+            res_columns[i]->insertDefault();
+            ++i;
+        }
         else
-            res_columns[i++]->insert(refresh.znode.last_attempt_time.time_since_epoch().count());
-        res_columns[i++]->insert(refresh.znode.last_attempt_replica);
+        {
+            res_columns[i]->insert(refresh.znode.last_attempt_time.time_since_epoch().count());
+            ++i;
+        }
+        res_columns[i]->insert(refresh.znode.last_attempt_replica);
+        ++i;
 
         if (refresh.next_refresh_time == std::chrono::system_clock::time_point::max())
-            res_columns[i++]->insertDefault(); // NULL when waiting indefinitely (e.g. dependencies not satisfied)
+        {
+            res_columns[i]->insertDefault(); // NULL when waiting indefinitely (e.g. dependencies not satisfied)
+            ++i;
+        }
         else
-            res_columns[i++]->insert(std::chrono::duration_cast<std::chrono::seconds>(refresh.next_refresh_time.time_since_epoch()).count());
+        {
+            res_columns[i]->insert(std::chrono::duration_cast<std::chrono::seconds>(refresh.next_refresh_time.time_since_epoch()).count());
+            ++i;
+        }
 
         if (refresh.unexpected_error.has_value())
-            res_columns[i++]->insert(*refresh.unexpected_error);
+        {
+            res_columns[i]->insert(*refresh.unexpected_error);
+            ++i;
+        }
         else if (!refresh.znode.last_attempt_error.empty())
-            res_columns[i++]->insert(refresh.znode.last_attempt_error);
+        {
+            res_columns[i]->insert(refresh.znode.last_attempt_error);
+            ++i;
+        }
         else if (refresh.refresh_running)
-            res_columns[i++]->insert(refresh.znode.previous_attempt_error);
+        {
+            res_columns[i]->insert(refresh.znode.previous_attempt_error);
+            ++i;
+        }
         else if (refresh.znode.last_attempt_succeeded || refresh.znode.last_attempt_time.time_since_epoch().count() == 0)
-            res_columns[i++]->insertDefault();
+        {
+            res_columns[i]->insertDefault();
+            ++i;
+        }
         else
-            res_columns[i++]->insert("Replica went away");
+        {
+            res_columns[i]->insert("Replica went away");
+            ++i;
+        }
 
         Int64 retries = refresh.znode.attempt_number;
         if (refresh.refresh_running && retries)
             retries -= 1;
-        res_columns[i++]->insert(retries);
+        res_columns[i]->insert(retries);
+        ++i;
         if (refresh.znode.last_attempt_replica.empty() || refresh.replica_name == refresh.znode.last_attempt_replica)
         {
-            res_columns[i++]->insert(
+            res_columns[i]->insert(
                 static_cast<double>(refresh.progress.read_rows)
                 / static_cast<double>(std::max(refresh.progress.total_rows_to_read, UInt64(1))));
-            res_columns[i++]->insert(refresh.progress.read_rows);
-            res_columns[i++]->insert(refresh.progress.read_bytes);
-            res_columns[i++]->insert(refresh.progress.total_rows_to_read);
-            res_columns[i++]->insert(refresh.progress.written_rows);
-            res_columns[i++]->insert(refresh.progress.written_bytes);
+            ++i;
+            res_columns[i]->insert(refresh.progress.read_rows);
+            ++i;
+            res_columns[i]->insert(refresh.progress.read_bytes);
+            ++i;
+            res_columns[i]->insert(refresh.progress.total_rows_to_read);
+            ++i;
+            res_columns[i]->insert(refresh.progress.written_rows);
+            ++i;
+            res_columns[i]->insert(refresh.progress.written_bytes);
+            ++i;
         }
         else
         {
-            res_columns[i++]->insert(Field());
-            res_columns[i++]->insert(Field());
-            res_columns[i++]->insert(Field());
-            res_columns[i++]->insert(Field());
-            res_columns[i++]->insert(Field());
-            res_columns[i++]->insert(Field());
+            res_columns[i]->insert(Field());
+            ++i;
+            res_columns[i]->insert(Field());
+            ++i;
+            res_columns[i]->insert(Field());
+            ++i;
+            res_columns[i]->insert(Field());
+            ++i;
+            res_columns[i]->insert(Field());
+            ++i;
+            res_columns[i]->insert(Field());
+            ++i;
         }
     }
 }

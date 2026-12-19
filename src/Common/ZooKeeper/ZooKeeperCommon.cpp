@@ -1917,7 +1917,8 @@ void ZooKeeperMultiResponse::fillLogElements(LogElements & elems, size_t idx) co
         chassert(!resp.zxid || resp.zxid == zxid);
         resp.xid = xid;
         resp.zxid = zxid;
-        resp.fillLogElements(elems, ++idx);
+        ++idx;
+        resp.fillLogElements(elems, idx);
     }
 }
 

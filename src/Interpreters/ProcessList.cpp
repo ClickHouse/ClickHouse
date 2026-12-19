@@ -1394,7 +1394,8 @@ void ProcessList::decrementWaiters(const QueryStatusPtr & status)
     if (status->waiting_threads == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong waiting thread amount: decrease to negative");
 
-    if (--status->waiting_threads == 0)
+    --status->waiting_threads;
+    if (status->waiting_threads == 0)
         decreaseWaitingQueryAmount();
 }
 

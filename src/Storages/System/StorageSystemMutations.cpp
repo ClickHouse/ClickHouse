@@ -248,45 +248,121 @@ void StorageSystemMutations::fillData(MutableColumns & res_columns, ContextPtr c
 
             size_t src_index = 0;
             size_t res_index = 0;
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(database);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(table);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.id);
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(database);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(table);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.id);
+                ++res_index;
+            }
+            ++src_index;
             /// Parsing the command costs much more than everything else here, so it is done only when the column is queried.
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(show_secrets ? status.command : hideSecretsInCommand(context, status.command));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(UInt64(status.create_time));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(UInt64(status.finish_time));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(block_partition_ids);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(block_numbers);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(parts_in_progress_names);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(parts_to_do_names);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(parts_to_do_names.size());
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(parts_postpone_reasons_map);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.is_done);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.is_killed);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.latest_failed_part);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(UInt64(status.latest_fail_time));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.latest_fail_reason);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.latest_fail_error_code_name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(status.affected_rows);
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(show_secrets ? status.command : hideSecretsInCommand(context, status.command));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(UInt64(status.create_time));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(UInt64(status.finish_time));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(block_partition_ids);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(block_numbers);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(parts_in_progress_names);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(parts_to_do_names);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(parts_to_do_names.size());
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(parts_postpone_reasons_map);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.is_done);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.is_killed);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.latest_failed_part);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(UInt64(status.latest_fail_time));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.latest_fail_reason);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.latest_fail_error_code_name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(status.affected_rows);
+                ++res_index;
+            }
+            ++src_index;
         }
     }
 }

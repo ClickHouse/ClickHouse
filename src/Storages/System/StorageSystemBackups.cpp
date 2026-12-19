@@ -50,24 +50,42 @@ ColumnsDescription StorageSystemBackups::getColumnsDescription()
 void StorageSystemBackups::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
     size_t column_index = 0;
-    auto & column_id = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_base_backup_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_query_id = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_status = assert_cast<ColumnInt8 &>(*res_columns[column_index++]);
-    auto & column_error = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_start_time = assert_cast<ColumnDateTime64 &>(*res_columns[column_index++]);
-    auto & column_end_time = assert_cast<ColumnDateTime64 &>(*res_columns[column_index++]);
-    auto & column_num_files = assert_cast<ColumnUInt64 &>(*res_columns[column_index++]);
-    auto & column_total_size = assert_cast<ColumnUInt64 &>(*res_columns[column_index++]);
-    auto & column_num_entries = assert_cast<ColumnUInt64 &>(*res_columns[column_index++]);
-    auto & column_uncompressed_size = assert_cast<ColumnUInt64 &>(*res_columns[column_index++]);
-    auto & column_compressed_size = assert_cast<ColumnUInt64 &>(*res_columns[column_index++]);
-    auto & column_num_read_files = assert_cast<ColumnUInt64 &>(*res_columns[column_index++]);
-    auto & column_num_read_bytes = assert_cast<ColumnUInt64 &>(*res_columns[column_index++]);
-    auto & column_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index++]);
-    auto & column_settings = assert_cast<ColumnMap &>(*res_columns[column_index++]);
-    auto & column_engine_settings = assert_cast<ColumnMap &>(*res_columns[column_index++]);
+    auto & column_id = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_base_backup_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_query_id = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_status = assert_cast<ColumnInt8 &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_error = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_start_time = assert_cast<ColumnDateTime64 &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_end_time = assert_cast<ColumnDateTime64 &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_num_files = assert_cast<ColumnUInt64 &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_total_size = assert_cast<ColumnUInt64 &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_num_entries = assert_cast<ColumnUInt64 &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_uncompressed_size = assert_cast<ColumnUInt64 &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_compressed_size = assert_cast<ColumnUInt64 &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_num_read_files = assert_cast<ColumnUInt64 &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_num_read_bytes = assert_cast<ColumnUInt64 &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_profile_events = assert_cast<ColumnMap &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_settings = assert_cast<ColumnMap &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_engine_settings = assert_cast<ColumnMap &>(*res_columns[column_index]);
+    ++column_index;
 
     auto add_string_map = [](ColumnMap & column_map, const std::map<String, String> & map)
     {

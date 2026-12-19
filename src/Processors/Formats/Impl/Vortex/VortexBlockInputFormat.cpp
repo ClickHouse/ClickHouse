@@ -820,7 +820,8 @@ VortexBlockInputFormat::readMinMaxFromStatistics(const VectorWithMemoryTracking<
 Chunk VortexBlockInputFormat::takePendingPiece()
 {
     auto & split = *pending_split;
-    DeliveredPiece piece = std::move(split.pieces[split.next_piece++]);
+    DeliveredPiece piece = std::move(split.pieces[split.next_piece]);
+    ++split.next_piece;
 
     if (split.next_piece == split.pieces.size())
     {

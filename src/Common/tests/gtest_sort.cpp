@@ -286,7 +286,8 @@ TEST(Sort, MoveBasedPartitionExceptionSafety)
         size_t calls = 0;
         auto less = [&](const Tracked & x, const Tracked & y)
         {
-            if (++calls > limit)
+            ++calls;
+            if (calls > limit)
                 throw ComparisonLimitReached{};
             return x.value < y.value;
         };

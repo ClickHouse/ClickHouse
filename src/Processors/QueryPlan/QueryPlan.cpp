@@ -1379,11 +1379,16 @@ void QueryPlan::explainEstimate(MutableColumns & columns) const
         size_t index = 0;
         const auto & database_name = counter.second->database_name;
         const auto & table_name = counter.second->table_name;
-        columns[index++]->insertData(database_name.c_str(), database_name.size());
-        columns[index++]->insertData(table_name.c_str(), table_name.size());
-        columns[index++]->insert(counter.second->parts);
-        columns[index++]->insert(counter.second->rows);
-        columns[index++]->insert(counter.second->marks);
+        columns[index]->insertData(database_name.c_str(), database_name.size());
+        ++index;
+        columns[index]->insertData(table_name.c_str(), table_name.size());
+        ++index;
+        columns[index]->insert(counter.second->parts);
+        ++index;
+        columns[index]->insert(counter.second->rows);
+        ++index;
+        columns[index]->insert(counter.second->marks);
+        ++index;
     }
 }
 
