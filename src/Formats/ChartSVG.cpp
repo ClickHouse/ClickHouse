@@ -70,6 +70,13 @@ constexpr Float64 KEY_SIZE = 10;
 constexpr Float64 TICK_LENGTH = 4;
 /// The radius of the rounded corners at the tip of a bar. The base of a bar is square.
 constexpr Float64 BAR_CORNER_RADIUS = 4;
+/// The width of a line whose points are far from each other, and of a line that has a point in every pixel or more.
+/// Between them, the width changes with the logarithm of the distance between the points, so that a dense line,
+/// which goes up and down at every pixel, does not become a solid stripe.
+constexpr Float64 MAX_LINE_WIDTH = 2;
+constexpr Float64 MIN_LINE_WIDTH = 1;
+/// The distance between the points from which a line has the largest width.
+constexpr Float64 POINT_SPACING_FOR_MAX_LINE_WIDTH = 4;
 /// The radius of the invisible area around a point of a line that shows its tooltip.
 constexpr Float64 HIT_RADIUS = 8;
 
@@ -270,11 +277,16 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
         dot_ring = 1;
     }
 
+    Float64 line_width = MAX_LINE_WIDTH;
+    if (scene.line_point_spacing < POINT_SPACING_FOR_MAX_LINE_WIDTH)
+        line_width = MIN_LINE_WIDTH
+            + (MAX_LINE_WIDTH - MIN_LINE_WIDTH) * std::max(std::log2(scene.line_point_spacing), 0.0) / std::log2(POINT_SPACING_FOR_MAX_LINE_WIDTH);
+
     out << "<style>"
         << "text{font:" << static_cast<UInt64>(FONT_SIZE) << R"(px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums})"
         << ".title{font-size:" << static_cast<UInt64>(TITLE_FONT_SIZE) << "px;font-weight:600}"
         << ".grid,.axis{fill:none;shape-rendering:crispEdges}"
-        << ".line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}"
+        << ".line{fill:none;stroke-width:" << x(line_width) << ";stroke-linejoin:round;stroke-linecap:round}"
         << ".dot{stroke-width:" << x(dot_ring) << "}"
         << ".hit{fill:transparent}"
         << ".bar:hover,.dot:hover{opacity:.75}";

@@ -3,6 +3,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
+#include <limits>
+
 
 namespace DB
 {
@@ -210,6 +212,9 @@ struct ChartScene
     String title; /// Also present in `texts`; kept separately as the description of the whole image.
     size_t num_series = 0;
     size_t num_visible_dots = 0;
+    /// The average distance along X between the adjacent points of the densest line, in the units of the device,
+    /// before the points that make no difference are left out. Infinite if there are no lines.
+    Float64 line_point_spacing = std::numeric_limits<Float64>::infinity();
 
     VectorWithMemoryTracking<Axis> axes;
     VectorWithMemoryTracking<Bar> bars;
