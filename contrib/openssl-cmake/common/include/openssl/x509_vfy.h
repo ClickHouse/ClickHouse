@@ -236,6 +236,13 @@ int X509_check_trust(X509 *x, int id, int flags);
 
 int X509_verify_cert(X509_STORE_CTX *ctx);
 int X509_STORE_CTX_verify(X509_STORE_CTX *ctx);
+/*
+ * ClickHouse: a process-wide check of every certificate of a chain that has
+ * verified, set before verification can run on other threads. A result other
+ * than X509_V_OK is reported for that certificate like any other chain error.
+ */
+typedef int (*X509_DISTRUSTED_CERT_CB)(const X509 *cert);
+void X509_set_distrusted_cert_cb(X509_DISTRUSTED_CERT_CB cb);
 STACK_OF(X509) *X509_build_chain(X509 *target, STACK_OF(X509) *certs,
                                  X509_STORE *store, int with_self_signed,
                                  OSSL_LIB_CTX *libctx, const char *propq);

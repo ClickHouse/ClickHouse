@@ -987,3 +987,52 @@ def test_tls_credentials_in_sql_named_collection(started_cluster):
     assert node.query("SELECT count() FROM postgresql(pg_ssl_sql)").strip() == "10"
 
     node.query("DROP NAMED COLLECTION pg_ssl_sql")
+
+
+DISTRUSTED_KEYS_CONFIG = "/etc/clickhouse-server/config.d/zz_distrusted_public_keys.xml"
+
+
+def set_distrusted_keys(*keys):
+    """List `keys` in `openSSL.distrustedPublicKeys` of `node`, and reload the config."""
+    if keys:
+        entries = "".join(f"<sha256>{key}</sha256>" for key in keys)
+        content = f"<clickhouse><openSSL><distrustedPublicKeys>{entries}</distrustedPublicKeys></openSSL></clickhouse>"
+        node.exec_in_container(
+            ["bash", "-c", f"echo '{content}' > {DISTRUSTED_KEYS_CONFIG}.tmp && mv {DISTRUSTED_KEYS_CONFIG}.tmp {DISTRUSTED_KEYS_CONFIG}"]
+        )
+    else:
+        node.exec_in_container(["rm", "-f", DISTRUSTED_KEYS_CONFIG])
+    node.query("SYSTEM RELOAD CONFIG")
+
+
+def test_distrusted_public_keys(started_cluster):
+    # libpq verifies the certificate of PostgreSQL itself, in its own TLS context, so this checks that the list
+    # applies to every verification of the process, not only to the connections of Poco.
+    query = f"SELECT count() FROM postgresql(pg_ssl, sslmode='verify-full', sslrootcert_pem='{quote_pem(ca_pem)}')"
+    ca_key = node.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"openssl x509 -in {CA_CERT_PATH} -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -r | cut -d' ' -f1",
+        ]
+    ).strip()
+    assert len(ca_key) == 64
+
+    try:
+        set_distrusted_keys(ca_key)
+        error = node.query_and_get_error(query)
+        # libpq prints only the OpenSSL error, not the reason of the verification.
+        assert "POSTGRESQL_CONNECTION_FAILURE" in error
+        assert "certificate verify failed" in error
+
+        # A key that is not in the chain changes nothing.
+        set_distrusted_keys("0" * 64)
+        assert node.query(query).strip() == "10"
+
+        set_distrusted_keys(ca_key)
+        assert "certificate verify failed" in node.query_and_get_error(query)
+
+        set_distrusted_keys()
+        assert node.query(query).strip() == "10"
+    finally:
+        set_distrusted_keys()

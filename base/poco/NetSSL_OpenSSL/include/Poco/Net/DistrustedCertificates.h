@@ -30,10 +30,11 @@ namespace Net
 {
 
 
-    NetSSL_API int checkDistrustedCertificate(X509 * certificate);
+    NetSSL_API int checkDistrustedCertificate(const X509 * certificate) noexcept;
     /// Checks the certificate against the list of distrusted public keys built into
     /// the binary and against the configured one, and returns `X509_V_OK` if it is on neither list,
     /// `X509_V_ERR_CERT_REVOKED` if it is, or another `X509_V_ERR_*` code if the check itself failed.
+    /// If nothing has loaded the configured list yet, loads it from the configuration of the application first.
     ///
     /// The lists contain the keys of CA certificates that must not be trusted even if
     /// the trust store of the operating system still contains them, e.g. because their
@@ -48,6 +49,10 @@ namespace Net
 
     NetSSL_API void validateDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config);
     /// Throws what `loadDistrustedPublicKeys` would throw for `config`, and changes nothing.
+
+    NetSSL_API void installDistrustedCertificateCheck();
+    /// Makes OpenSSL apply `checkDistrustedCertificate` to every certificate of every chain it verifies in the process,
+    /// whichever library verifies it. Call it at the start of the program, before other threads exist.
 
 
 }

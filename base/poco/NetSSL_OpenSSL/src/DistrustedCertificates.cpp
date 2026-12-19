@@ -15,6 +15,7 @@
 #include "Poco/Net/SSLException.h"
 #include "Poco/String.h"
 #include "Poco/Util/AbstractConfiguration.h"
+#include "Poco/Util/Application.h"
 #include <algorithm>
 #include <array>
 #include <mutex>
@@ -97,9 +98,42 @@ namespace Poco {
 namespace Net {
 
 
-int checkDistrustedCertificate(X509 * certificate)
+/// A program can verify a certificate before it creates its first Poco context, e.g. `clickhouse local` running `postgresql()`.
+static void seedDistrustedPublicKeys()
 {
-	X509_PUBKEY * key = X509_get_X509_PUBKEY(certificate);
+	{
+		std::lock_guard lock(configured_keys_mutex);
+		if (configured_keys_loaded)
+			return;
+	}
+
+	/// Without an application (library use) only an explicit load applies.
+	Poco::Util::AbstractConfiguration * config = nullptr;
+	try
+	{
+		config = &Poco::Util::Application::instance().config();
+	}
+	catch (Poco::NullPointerException &) // NOLINT(bugprone-empty-catch)
+	{
+	}
+	if (config)
+		loadDistrustedPublicKeys(*config, /* only_if_not_loaded = */ true);
+}
+
+
+int checkDistrustedCertificate(const X509 * certificate) noexcept
+{
+	/// An invalid configured list rejects every certificate. A Poco context reports the configuration error itself.
+	try
+	{
+		seedDistrustedPublicKeys();
+	}
+	catch (...)
+	{
+		return X509_V_ERR_UNSPECIFIED;
+	}
+
+	const X509_PUBKEY * key = X509_get_X509_PUBKEY(certificate);
 	if (key == nullptr)
 		return X509_V_ERR_UNSPECIFIED;
 
@@ -180,6 +214,19 @@ void loadDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, 
 		return;
 	configured_keys.swap(keys);
 	configured_keys_loaded = true;
+}
+
+
+/// Not `noexcept`: the type of the callback that OpenSSL calls.
+static int distrustedCertificateCallback(const X509 * certificate)
+{
+	return checkDistrustedCertificate(certificate);
+}
+
+
+void installDistrustedCertificateCheck()
+{
+	X509_set_distrusted_cert_cb(&distrustedCertificateCallback);
 }
 
 

@@ -1202,7 +1202,9 @@ Keys for server/client settings:
 | `verificationDepth` | The maximum length of the verification chain. Verification will fail if the certificate chain length exceeds the set value.                                                                                                                                                                                                                                                                                                                                            | `9`                                        |
 | `verificationMode` | The method for checking the node's certificates. Details are in the description of the [Context](https://github.com/ClickHouse-Extras/poco/blob/master/NetSSL_OpenSSL/include/Poco/Net/Context.h) class. Possible values: `none`, `relaxed`, `strict`, `once`.                                                                                                                                                                                                         | `relaxed`                                  |
 
-Since version 27.1, `distrustedPublicKeys` lists public keys that are not trusted, in addition to the ones built into ClickHouse. Set it directly in `openSSL`, not in `server` or `client`. A certificate chain with a certificate of such a key is rejected like a revoked certificate. This applies to incoming and outgoing connections. Like a revoked certificate, it is accepted where certificates are not verified (`verificationMode` `none`) or where `invalidCertificateHandler` accepts invalid certificates.
+Since version 27.1, `distrustedPublicKeys` lists public keys that are not trusted, in addition to the ones built into ClickHouse. Set it directly in `openSSL`, not in `server` or `client`. A certificate chain with a certificate of such a key is rejected like a revoked certificate.
+
+Both lists apply to every certificate that ClickHouse verifies with its built-in OpenSSL. This covers incoming and outgoing connections, including the ones of PostgreSQL, MySQL, gRPC, LDAP, Keeper and Delta Lake.
 
 Add one `sha256` element per key. Its value is the SHA-256 of the DER-encoded `SubjectPublicKeyInfo`, in hexadecimal. It is not the fingerprint of the certificate. To compute it:
 
@@ -1213,6 +1215,14 @@ openssl x509 -in ca.crt -pubkey -noout | openssl pkey -pubin -outform der | open
 The server and Keeper reload the list without a restart, like the certificates. An invalid entry is an error, and the previous list stays. Established connections and TLS sessions resumed from before the reload are not checked again. A restart ends them.
 
 `clickhouse-client`, `clickhouse-local` and the other programs that read the `openSSL` section of their configuration also read this list from it.
+
+Neither list applies in these cases:
+
+- Where certificates are not verified, e.g. with `verificationMode` `none`, or where invalid certificates are accepted, e.g. by `invalidCertificateHandler`. The same holds for a revoked certificate.
+- A chain that ends at an intermediate certificate which a trust store contains itself. List the key of that intermediate too.
+- `clickhouse chdig`, which has its own TLS library and root certificates.
+- Delta Lake on macOS, which verifies with the system keychain. Mark the certificate as untrusted there.
+- Programs and libraries that ClickHouse runs, e.g. ODBC drivers and executable user-defined functions. The trust store of the system applies to them.
 
 ```xml
 <openSSL>

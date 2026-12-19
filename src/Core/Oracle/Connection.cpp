@@ -30,7 +30,6 @@
 
 #if USE_SSL
 #include <Common/OpenSSLHelpers.h>
-#include <Poco/Net/DistrustedCertificates.h>
 #include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SecureStreamSocketImpl.h>
 #include <openssl/err.h>
@@ -231,19 +230,10 @@ namespace
   * The callback that Poco installs asks the handler of invalid certificates of the server configuration
   * (`openSSL.client.invalidCertificateHandler`) about a certificate that has failed the verification, and with
   * a handler that accepts everything the setting `verify_certificate` would mean nothing. This one takes the result
-  * of OpenSSL as it is and adds the check of the list of distrusted certificates, which Poco does in its callback.
+  * of OpenSSL as it is.
   */
-int verifyCertificate(int ok, X509_STORE_CTX * store)
+int verifyCertificate(int ok, X509_STORE_CTX *)
 {
-    if (X509 * certificate = X509_STORE_CTX_get_current_cert(store))
-    {
-        const int distrusted = Poco::Net::checkDistrustedCertificate(certificate);
-        if (distrusted != X509_V_OK)
-        {
-            X509_STORE_CTX_set_error(store, distrusted);
-            ok = 0;
-        }
-    }
     return ok;
 }
 
