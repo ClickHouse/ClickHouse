@@ -46,7 +46,7 @@ SELECT * FROM icebergS3('http://test.s3.amazonaws.com/clickhouse-bucket/test_tab
 ```
 
 <Warning>
-  ClickHouse 支持通过 `icebergS3`、`icebergAzure`、`icebergHDFS` 和 `icebergLocal` 表函数，以及 `IcebergS3`、`IcebergAzure`、`IcebergHDFS` 和 `IcebergLocal` 表引擎，读取 Iceberg 格式的 v1 和 v2 版本。对 v3 的支持不完整：支持读取删除向量；不支持清单合并整理。
+  ClickHouse 支持通过 `icebergS3`、`icebergAzure`、`icebergHDFS` 和 `icebergLocal` 表函数，以及 `IcebergS3`、`IcebergAzure`、`IcebergHDFS` 和 `IcebergLocal` 表引擎，读取 Iceberg 格式的 v1 和 v2 版本。对 v3 的支持不完整：支持删除向量；不支持清单合并整理。
 </Warning>
 
 ## 定义命名集合 {#defining-a-named-collection}
@@ -126,7 +126,7 @@ ClickHouse 支持 Iceberg 表的时间旅行功能，让您可以使用特定的
 
 ClickHouse 支持带有[位置删除](https://iceberg.apache.org/spec/#position-delete-files)和[等值删除](https://iceberg.apache.org/spec/#equality-delete-files)的 Iceberg 表。自 v25.8 起支持等值删除。
 
-ClickHouse 还支持读取[删除向量](https://iceberg.apache.org/spec/#deletion-vectors) (在 v3 中引入) 。该支持仅限只读：ClickHouse 不会写入、更新或压缩删除向量，且 Iceberg 格式版本 3 的表不支持 `ALTER TABLE ... DELETE` 和 `ALTER TABLE ... UPDATE`。
+ClickHouse 还支持[删除向量](https://iceberg.apache.org/spec/#deletion-vectors) (在 v3 中引入) ，可以读取删除向量。`ALTER TABLE ... DELETE` 和 `ALTER TABLE ... UPDATE` 要求写入格式为 `Parquet`，且当前快照中的数据文件均为 `Parquet` 格式。对于 format-version 2 的表，这些操作会写入位置删除文件；对于 format-version 3 的表，则会写入删除向量。ClickHouse 不会压缩删除向量。
 
 ### 基本用法 {#basic-usage}
 
@@ -316,6 +316,8 @@ SELECT * FROM spark_catalog.db.time_travel_example_3 TIMESTAMP AS OF ts; -- Fini
 * 选择版本号最高的文件
 
 * (对于格式为 `V.metadata.json` 或 `V-uuid.metadata.json` 的文件名，版本号显示为 `V`)
+
+* 读取时，文件名中不含版本号的文件 (即名称不属于 `v<N>.metadata.json`、`v<N>-<uuid>.metadata.json` 或 `<N>-<uuid>.metadata.json` 形式的文件) 会被跳过
 
 **注意**：除 `iceberg_list_only_v_prefixed_metadata_files` 外，上述所有设置都是表函数设置 (不是全局设置，也不是查询级设置) ，必须按如下所示指定：
 

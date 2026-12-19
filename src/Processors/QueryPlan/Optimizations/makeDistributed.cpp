@@ -28,6 +28,7 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
@@ -54,6 +55,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <fmt/ranges.h>
+#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
@@ -270,12 +272,6 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
                 "make_distributed_plan does not support a distributed read with a pinned block-number "
                 "boundary (for example select_sequential_consistency)"));
 
-    /// A `STREAM` read cannot be serialized, and every distributed read ships as a
-    /// serialized fragment; reject it here instead of from `serialize` mid-execution.
-    if (read->getQueryInfo().isStream())
-        return std::make_optional(
-            PreformattedMessage::create("make_distributed_plan does not support a distributed read with the STREAM modifier"));
-
     /// TODO(unique-key): support distributed plans.
     if (read->getStorageMetadata()->hasUniqueKey())
         return std::make_optional(
@@ -447,6 +443,10 @@ std::optional<PreformattedMessage> getReasonChildPlanSetsCannotBeShipped(QueryPl
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
+    /// The distributed executor takes the query context from the current thread.
+    if (!CurrentThread::tryGetQueryContext())
+        return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
+
     /// A distributed read is bucketed and pinned to the coordinator's part list, so it cannot be
     /// served from a projection (`ReadFromMergeTree::serialize` refuses it) and
     /// `disableProjectionsForDistributedPlan` turns projection rewrites off for a distributed plan.
@@ -809,6 +809,26 @@ static QueryPlanStepPtr makeMergeOfPartialStates(
     return merge_step;
 }
 
+/// True if a sorting step produces the input of `node`, through steps with one main input and no aggregation.
+static bool hasSortedInput(const QueryPlan::Node & node)
+{
+    const QueryPlan::Node * current = &node;
+    while (true)
+    {
+        const IQueryPlanStep * step = current->step.get();
+        const bool builds_beside_main_input = typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const MaterializingCTEsStep *>(step);
+        if (current->children.empty() || (current->children.size() > 1 && !builds_beside_main_input))
+            return false;
+
+        current = current->children.front();
+        step = current->step.get();
+        if (typeid_cast<const SortingStep *>(step))
+            return true;
+        if (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step))
+            return false;
+    }
+}
+
 void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Is this an aggregating step?
@@ -820,6 +840,10 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
     if (node.children.size() != 1)
         return;
     QueryPlan::Node * source = node.children[0];
+
+    /// The sorted gather below merges the sorted streams into one, so the aggregation stays above it and reads its input in order.
+    if (aggregationDependsOnInputOrder(*aggregating_step) && hasSortedInput(node))
+        return;
 
     Names aggregation_keys = aggregating_step->getParams().keys;
 
@@ -1041,6 +1065,10 @@ void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, Quer
     new_sorting_node.step = std::move(node.step);
     new_sorting_node.children = {&exchange_scatter_node};
 
+    /// The gather merges the sort's streams, so a split by the window's partitions would only stall that merge.
+    if (sorting_step->hasPartitions())
+        sorting_step->setPartitionByDescription({});
+
     QueryPlan::Node * gather_input = &new_sorting_node;
 
     if (const size_t local_limit = mustReadTillEnd(stack) ? 0 : sorting_step->getLimit())
@@ -1088,8 +1116,11 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     {
         /// Check if table is big enough for distributed read
         /// TODO: implement better logic for choosing number of parallel readers
+        /// A read narrowed to its top-K granules (see `tryOptimizeTopK`) is small for this reason only. Only the buckets
+        /// carry the narrowed marks to the workers, which read the whole table otherwise.
         auto analysis_result = read_from_merge_tree_step->getOrCreateAnalyzedResult();
-        if (analysis_result && analysis_result->selected_rows <= optimization_settings.distributed_plan_max_rows_to_broadcast)
+        if (analysis_result && analysis_result->selected_rows <= optimization_settings.distributed_plan_max_rows_to_broadcast
+            && !read_from_merge_tree_step->isSelectedForTopKFilterOptimization())
             return;
 
         if (configured_bucket_count == 0)
@@ -1292,6 +1323,8 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
         window_step->getSortSettings(), window_step->getFunctionSettings());
     bucket_window->setStepDescription(*window_step);
     gather_step->updateInputHeader(bucket_window->getOutputHeader());
+
+    sorting_step->setPartitionByDescription(partition_by);
 
     /// Move the gather above the window; the children links already form the target chain.
     subtree_root.step = std::move(gather_source.step);
