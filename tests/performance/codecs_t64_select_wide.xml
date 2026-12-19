@@ -1,4 +1,4 @@
-<test>
+<test iceberg="0">
     <settings>
         <max_threads>1</max_threads>
         <use_uncompressed_cache>0</use_uncompressed_cache>
