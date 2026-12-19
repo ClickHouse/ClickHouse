@@ -102,6 +102,12 @@ struct HasNonDeterministicFunctionsMatcher
         if (data.has_non_deterministic_functions)
             return;
 
+        if (const auto * function = node->as<ASTFunction>(); function && !canBeUserDefinedSQLFunctionCall(*function))
+        {
+            visitFunction(function->name, data, /*can_be_user_defined_sql_function_call=*/ false);
+            return;
+        }
+
         if (const auto * select = node->as<ASTSelectQuery>(); select && select->shuffle)
         {
             data.has_non_deterministic_functions = true;
@@ -119,7 +125,7 @@ struct HasNonDeterministicFunctionsMatcher
             visitFunction(apply->func_name, data);
     }
 
-    static void visitFunction(const String & name, Data & data)
+    static void visitFunction(const String & name, Data & data, bool can_be_user_defined_sql_function_call = true)
     {
         /// The `eval` table function hides its real query inside an opaque string argument, so the
         /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
@@ -136,7 +142,7 @@ struct HasNonDeterministicFunctionsMatcher
                 data.has_non_deterministic_functions = true;
             return;
         }
-        if (const auto udf_sql = UserDefinedSQLFunctionFactory::instance().tryGet(name))
+        if (const auto udf_sql = can_be_user_defined_sql_function_call ? UserDefinedSQLFunctionFactory::instance().tryGet(name) : nullptr)
         {
             /// Driver-created executable functions are also persisted in the SQL-object storage,
             /// but their determinism is described by the generated executable UDF configuration checked below.
@@ -147,9 +153,9 @@ struct HasNonDeterministicFunctionsMatcher
                 return;
             }
         }
-        if (const auto udf_executable = UserDefinedExecutableFunctionFactory::tryGet(name, data.context))
+        if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(name, data.context))
         {
-            if (!udf_executable->isDeterministic())
+            if (!*is_deterministic)
                 data.has_non_deterministic_functions = true;
             return;
         }
