@@ -1,4 +1,6 @@
---- set with no argument ---
+--- set with no argument uses default_set_size ---
+1
+--- set with too many arguments ---
 INCORRECT_QUERY
 --- ngrambf_v1 with no arguments ---
 BAD_ARGUMENTS
