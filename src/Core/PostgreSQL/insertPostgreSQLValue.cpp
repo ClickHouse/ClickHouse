@@ -11,6 +11,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -21,7 +22,11 @@
 #include <IO/WriteHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Common/assert_cast.h>
+#include <cctz/civil_time.h>
 #include <pqxx/pqxx>
+#include <algorithm>
+#include <limits>
+#include <optional>
 
 
 namespace DB
@@ -30,9 +35,121 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int DECIMAL_OVERFLOW;
     extern const int NOT_IMPLEMENTED;
 }
 
+namespace
+{
+
+int parseTimestampDigits(std::string_view digits)
+{
+    int value = 0;
+    for (char digit : digits)
+    {
+        if (!isNumericASCII(digit))
+            return -1;
+        value = value * 10 + (digit - '0');
+    }
+    return value;
+}
+
+/// Recognize the ISO output of PostgreSQL `timestamptz`. Other input, including text columns
+/// mapped to ClickHouse date/time types, continues to use the existing readers.
+std::optional<DateTime64> parsePostgreSQLTimestampWithOffset(std::string_view value, UInt32 scale)
+{
+    const bool bc = value.ends_with(" BC");
+    if (bc)
+        value.remove_suffix(3);
+
+    constexpr size_t suffix_length = 15; // -MM-DD hh:mm:ss
+    const size_t year_length = value.find('-');
+    if (year_length < 4 || year_length > 6 || value.size() < year_length + suffix_length + 3)
+        return std::nullopt;
+    const auto date_time = value.substr(year_length, suffix_length);
+    if (date_time[3] != '-' || date_time[6] != ' ' || date_time[9] != ':' || date_time[12] != ':')
+        return std::nullopt;
+
+    const size_t timestamp_length = year_length + suffix_length;
+    const auto offset_pos = value.find_first_of("+-", timestamp_length);
+    if (offset_pos == std::string_view::npos)
+        return std::nullopt;
+    const auto offset = value.substr(offset_pos + 1);
+    if (offset.size() != 2 && offset.size() != 5 && offset.size() != 8)
+        return std::nullopt;
+    if ((offset.size() >= 5 && offset[2] != ':') || (offset.size() == 8 && offset[5] != ':'))
+        return std::nullopt;
+
+    const int offset_hour = parseTimestampDigits(offset.substr(0, 2));
+    const int offset_minute = offset.size() >= 5 ? parseTimestampDigits(offset.substr(3, 2)) : 0;
+    const int offset_second = offset.size() == 8 ? parseTimestampDigits(offset.substr(6, 2)) : 0;
+    if (offset_hour < 0 || offset_hour > 23 || offset_minute < 0 || offset_minute > 59 || offset_second < 0 || offset_second > 59)
+        return std::nullopt;
+
+    Int64 offset_seconds = offset_hour * 3600 + offset_minute * 60 + offset_second;
+    if (value[offset_pos] == '-')
+        offset_seconds = -offset_seconds;
+
+    const int year = parseTimestampDigits(value.substr(0, year_length));
+    const int month = parseTimestampDigits(date_time.substr(1, 2));
+    const int day = parseTimestampDigits(date_time.substr(4, 2));
+    const int hour = parseTimestampDigits(date_time.substr(7, 2));
+    const int minute = parseTimestampDigits(date_time.substr(10, 2));
+    const int second = parseTimestampDigits(date_time.substr(13, 2));
+    if (year <= 0 || month < 1 || month > 12 || day < 1 || day > 31
+        || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59)
+        return std::nullopt;
+
+    const cctz::civil_second timestamp(bc ? 1 - year : year, month, day, hour, minute, second);
+    if (timestamp.month() != month || timestamp.day() != day)
+        return std::nullopt;
+
+    auto fraction = value.substr(timestamp_length, offset_pos - timestamp_length);
+    if (!fraction.empty())
+    {
+        if (fraction.front() != '.' || fraction.size() == 1)
+            return std::nullopt;
+        fraction.remove_prefix(1);
+        for (char digit : fraction)
+            if (!isNumericASCII(digit))
+                return std::nullopt;
+    }
+
+    Int64 fractional = 0;
+    for (size_t pos = 0; pos < scale; ++pos)
+        fractional = fractional * 10 + (pos < fraction.size() ? fraction[pos] - '0' : 0);
+
+    /// Combine in a wider type because the whole seconds can overflow before the fraction is added.
+    const Int64 whole = timestamp - cctz::civil_second(1970, 1, 1, 0, 0, 0) - offset_seconds;
+    const Int128 ticks = static_cast<Int128>(whole) * DecimalUtils::scaleMultiplier<Int64>(scale) + fractional;
+    if (ticks < std::numeric_limits<Int64>::min() || ticks > std::numeric_limits<Int64>::max())
+        throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "PostgreSQL timestamp is out of range for DateTime64({})", scale);
+    return DateTime64(static_cast<Int64>(ticks));
+}
+
+UInt32 parsePostgreSQLDateTime(std::string_view value, const DataTypeDateTime & type)
+{
+    if (const auto time = parsePostgreSQLTimestampWithOffset(value, 0))
+        return static_cast<UInt32>(std::clamp<Int64>(time->value, 0, std::numeric_limits<UInt32>::max()));
+
+    ReadBufferFromString in(value);
+    time_t time = 0;
+    readDateTimeText(time, in, type.getTimeZone());
+    return static_cast<UInt32>(std::max<time_t>(time, 0));
+}
+
+DateTime64 parsePostgreSQLDateTime64(std::string_view value, const DataTypeDateTime64 & type)
+{
+    if (const auto time = parsePostgreSQLTimestampWithOffset(value, type.getScale()))
+        return *time;
+
+    ReadBufferFromString in(value);
+    DateTime64 time = 0;
+    readDateTime64Text(time, type.getScale(), in, type.getTimeZone());
+    return time;
+}
+
+}
 
 void insertDefaultPostgreSQLValue(IColumn & column, const IColumn & sample_column)
 {
@@ -120,22 +237,14 @@ try
             break;
         case ExternalResultDescription::ValueType::vtDateTime:
         {
-            ReadBufferFromString in(value);
-            time_t time = 0;
-            readDateTimeText(time, in, assert_cast<const DataTypeDateTime *>(data_type.get())->getTimeZone());
-            time = std::max<time_t>(time, 0);
-            assert_cast<ColumnUInt32 &>(column).insertValue(static_cast<UInt32>(time));
+            const auto & datetime_type = assert_cast<const DataTypeDateTime &>(*data_type);
+            assert_cast<ColumnUInt32 &>(column).insertValue(parsePostgreSQLDateTime(value, datetime_type));
             break;
         }
         case ExternalResultDescription::ValueType::vtDateTime64:
         {
-            ReadBufferFromString in(value);
-            DateTime64 time = 0;
-            /// Parse with the column's own scale: the inferred type is no longer always `DateTime64(6)`
-            /// (a `timestamp(p)` carries its precision), and the stored value is in units of 10^-scale.
             const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*data_type);
-            readDateTime64Text(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone());
-            assert_cast<DataTypeDateTime64::ColumnType &>(column).insertValue(time);
+            assert_cast<DataTypeDateTime64::ColumnType &>(column).insertValue(parsePostgreSQLDateTime64(value, datetime64_type));
             break;
         }
         case ExternalResultDescription::ValueType::vtDecimal32: [[fallthrough]];
@@ -293,25 +402,12 @@ void preparePostgreSQLArrayInfo(
     else if (which.isDateTime())
         parser = [nested](std::string & field) -> Field
         {
-            ReadBufferFromString in(field);
-            time_t time = 0;
-            readDateTimeText(time, in, assert_cast<const DataTypeDateTime *>(nested.get())->getTimeZone());
-            time = std::max<time_t>(time, 0);
-            return time;
+            return parsePostgreSQLDateTime(field, assert_cast<const DataTypeDateTime &>(*nested));
         };
     else if (which.isDateTime64())
         parser = [nested](std::string & field) -> Field
         {
-            ReadBufferFromString in(field);
-            DateTime64 time = 0;
-            /// Parse with the element type's own scale: the inferred type is no longer always
-            /// `DateTime64(6)` (a `timestamp(p)` carries its precision), and the stored value is in
-            /// units of 10^-scale.
-            const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*nested);
-            readDateTime64Text(time, datetime64_type.getScale(), in, datetime64_type.getTimeZone());
-            /// No non-negative clamp here: unlike 32-bit `DateTime`, `DateTime64` has a valid
-            /// pre-epoch range, so negative values must be preserved (same as the scalar parser).
-            return time;
+            return parsePostgreSQLDateTime64(field, assert_cast<const DataTypeDateTime64 &>(*nested));
         };
     else if (which.isDecimal32())
         parser = [nested](std::string & field) -> Field
