@@ -1,4 +1,7 @@
 #include <Server/GRPCServer.h>
+#include <condition_variable>
+#include <deque>
+#include <list>
 #include <limits>
 #include <memory>
 #include <Poco/Net/SocketAddress.h>
@@ -104,9 +107,18 @@ namespace ServerSetting
     extern const ServerSettingsUInt32 listen_backlog;
 }
 
+namespace FailPoints
+{
+    /// Throws once when the thread of an accepted gRPC call is started.
+    extern const char grpc_server_fail_to_start_call[];
+    /// Throws once when the gRPC server requests the next call after accepting one.
+    extern const char grpc_server_fail_to_rearm_accept[];
+}
+
 namespace ErrorCodes
 {
     extern const int AUTHENTICATION_FAILED;
+    extern const int FAULT_INJECTED;
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int INVALID_GRPC_QUERY_INFO;
     extern const int INVALID_SESSION_TIMEOUT;
@@ -344,6 +356,56 @@ namespace
 
     using CompletionCallback = std::function<void(bool)>;
 
+    /// A boolean state protected by mutex able to wait until other thread sets it to a specific value.
+    class BoolState
+    {
+    public:
+        explicit BoolState(bool initial_value) : value(initial_value) {}
+
+        bool get() const
+        {
+            std::lock_guard lock{mutex};
+            return value;
+        }
+
+        void set(bool new_value)
+        {
+            std::lock_guard lock{mutex};
+            if (value == new_value)
+                return;
+            value = new_value;
+            changed.notify_all();
+        }
+
+        void wait(bool wanted_value) const
+        {
+            std::unique_lock lock{mutex};
+            changed.wait(lock, [this, wanted_value]() { return value == wanted_value; });
+        }
+
+        bool waitFor(bool wanted_value, std::chrono::milliseconds timeout) const
+        {
+            std::unique_lock lock{mutex};
+            return changed.wait_for(lock, timeout, [this, wanted_value]() { return value == wanted_value; });
+        }
+
+        /// Like `waitFor`, but a timeout of any length is waited in slices that `wait_for` can take.
+        bool waitForMilliseconds(bool wanted_value, UInt64 timeout_ms) const
+        {
+            Stopwatch watch;
+            for (UInt64 elapsed_ms = 0; elapsed_ms < timeout_ms; elapsed_ms = watch.elapsedMilliseconds())
+                if (waitFor(wanted_value, saturatedMilliseconds(timeout_ms - elapsed_ms)))
+                    return true;
+            return false;
+        }
+
+    private:
+        bool value;
+        mutable std::mutex mutex;
+        mutable std::condition_variable changed;
+    };
+
+
     /// Requests a connection and provides low-level interface for reading and writing.
     class BaseResponder
     {
@@ -407,7 +469,20 @@ namespace
         /// Makes the pending operations of this call complete (with `ok` set to false).
         void cancel() { grpc_context.TryCancel(); }
 
+        /// Whether gRPC has reported the call as done. Before the server sends the final status this
+        /// can only mean the client cancelled the call or went away (or the deadline expired).
+        bool isDone() const { return done.get(); }
+
+        /// The tag passed to `AsyncNotifyWhenDone` is owned by the responder, and gRPC delivers it once
+        /// the started call is finished or cancelled, so a started responder must not be destroyed
+        /// before that. The caller must make sure the call ends: either by finishing it, or by `cancel`.
+        void waitUntilDone() const { done.wait(true); }
+
     protected:
+        /// Must be called by `start` before requesting the call. gRPC delivers the tag only for a call
+        /// which has actually started, so a responder that never got a call is destroyed freely.
+        void notifyWhenDone() { grpc_context.AsyncNotifyWhenDone(&on_done); }
+
         CompletionCallback * getCallbackPtr(const CompletionCallback & callback)
         {
             /// It would be better to pass callbacks to gRPC calls.
@@ -436,6 +511,10 @@ namespace
         std::unordered_map<size_t, CompletionCallback> callbacks;
         size_t next_callback_id = 0;
         std::mutex mutex;
+
+        /// Set on queue_thread when gRPC delivers the `AsyncNotifyWhenDone` tag.
+        BoolState done{false};
+        CompletionCallback on_done = [this](bool) { done.set(true); };
     };
 
     enum CallType
@@ -482,6 +561,7 @@ namespace
                   grpc::ServerCompletionQueue & notification_queue,
                   const CompletionCallback & callback) override
         {
+            notifyWhenDone();
             grpc_service.RequestExecuteQuery(&grpc_context, &query_info.emplace(), &response_writer, &new_call_queue, &notification_queue, getCallbackPtr(callback));
         }
 
@@ -522,6 +602,7 @@ namespace
                   grpc::ServerCompletionQueue & notification_queue,
                   const CompletionCallback & callback) override
         {
+            notifyWhenDone();
             grpc_service.RequestExecuteQueryWithStreamInput(&grpc_context, &reader, &new_call_queue, &notification_queue, getCallbackPtr(callback));
         }
 
@@ -553,6 +634,7 @@ namespace
                   grpc::ServerCompletionQueue & notification_queue,
                   const CompletionCallback & callback) override
         {
+            notifyWhenDone();
             grpc_service.RequestExecuteQueryWithStreamOutput(&grpc_context, &query_info.emplace(), &writer, &new_call_queue, &notification_queue, getCallbackPtr(callback));
         }
 
@@ -593,6 +675,7 @@ namespace
                   grpc::ServerCompletionQueue & notification_queue,
                   const CompletionCallback & callback) override
         {
+            notifyWhenDone();
             grpc_service.RequestExecuteQueryWithStreamIO(&grpc_context, &reader_writer, &new_call_queue, &notification_queue, getCallbackPtr(callback));
         }
 
@@ -652,62 +735,26 @@ namespace
     };
 
 
-    /// A boolean state protected by mutex able to wait until other thread sets it to a specific value.
-    class BoolState
-    {
-    public:
-        explicit BoolState(bool initial_value) : value(initial_value) {}
-
-        bool get() const
-        {
-            std::lock_guard lock{mutex};
-            return value;
-        }
-
-        void set(bool new_value)
-        {
-            std::lock_guard lock{mutex};
-            if (value == new_value)
-                return;
-            value = new_value;
-            changed.notify_all();
-        }
-
-        void wait(bool wanted_value) const
-        {
-            std::unique_lock lock{mutex};
-            changed.wait(lock, [this, wanted_value]() { return value == wanted_value; });
-        }
-
-        bool waitFor(bool wanted_value, std::chrono::milliseconds timeout) const
-        {
-            std::unique_lock lock{mutex};
-            return changed.wait_for(lock, timeout, [this, wanted_value]() { return value == wanted_value; });
-        }
-
-        /// Like `waitFor`, but a timeout of any length is waited in slices that `wait_for` can take.
-        bool waitForMilliseconds(bool wanted_value, UInt64 timeout_ms) const
-        {
-            Stopwatch watch;
-            for (UInt64 elapsed_ms = 0; elapsed_ms < timeout_ms; elapsed_ms = watch.elapsedMilliseconds())
-                if (waitFor(wanted_value, saturatedMilliseconds(timeout_ms - elapsed_ms)))
-                    return true;
-            return false;
-        }
-
-    private:
-        bool value;
-        mutable std::mutex mutex;
-        mutable std::condition_variable changed;
-    };
-
-
     /// The responder of a call with the state shared with its fatal error callback.
     /// The callback captures it by `weak_ptr` and runs on another thread, possibly after the call is destroyed.
     class CallResponder
     {
     public:
-        explicit CallResponder(std::unique_ptr<BaseResponder> responder_) : responder(std::move(responder_)) {}
+        /// A call is created without a responder, so that a failure to create or register the call
+        /// cannot destroy a started responder: the `AsyncNotifyWhenDone` tag is owned by the responder.
+        void attach(std::unique_ptr<BaseResponder> && responder_)
+        {
+            std::lock_guard lock{mutex};
+            chassert(!responder);
+            responder = std::move(responder_);
+        }
+
+        /// Takes the responder back if the thread of the call could not be started.
+        std::unique_ptr<BaseResponder> detach()
+        {
+            std::lock_guard lock{mutex};
+            return std::move(responder);
+        }
 
         Poco::Net::SocketAddress getClientAddress() const
         {
@@ -804,16 +851,29 @@ namespace
                 responder->cancel();
         }
 
+        /// Whether gRPC has reported the call as done. Before the server sends the final status this
+        /// can only mean the client cancelled the call or went away (or the deadline expired).
+        bool isDone() const
+        {
+            std::lock_guard lock{mutex};
+            return !responder || responder->isDone();
+        }
+
         /// No read may be in progress: its completion tag is owned by the responder. A pending write is canceled.
         void close()
         {
             std::lock_guard lock{mutex};
-            if (responder && sending.get())
-            {
-                /// The pending write completes with `ok = false`.
+            if (!responder)
+                return;
+
+            /// If the call has not been finished, nothing would complete its pending operations
+            /// (and deliver the `AsyncNotifyWhenDone` tag) on its own. A pending write completes with `ok = false`.
+            if (!finished || sending.get())
                 responder->cancel();
-                sending.wait(false);
-            }
+            sending.wait(false);
+
+            /// The `AsyncNotifyWhenDone` tag is owned by the responder, so it has to outlive its delivery.
+            responder->waitUntilDone();
             responder.reset();
         }
 
@@ -910,11 +970,19 @@ namespace
     class Call // NOLINT(clang-analyzer-optin.performance.Padding)
     {
     public:
-        Call(CallType call_type_, std::shared_ptr<CallResponder> call_responder_, IServer & iserver_, LoggerRawPtr log_);
+        Call(CallType call_type_, IServer & iserver_, LoggerRawPtr log_);
+
+        /// The responder is attached separately and can be taken back while the call is not started,
+        /// so that a started responder is never destroyed by an exception, see `Runner::startCall`.
+        void attachResponder(std::unique_ptr<BaseResponder> && responder_) { call_responder->attach(std::move(responder_)); }
+        std::unique_ptr<BaseResponder> detachResponder() { return call_responder->detach(); }
 
         void run();
 
         void cancel() { call_responder->cancel(); }
+
+        /// Whether gRPC has reported the call as done, see `CallResponder::isDone`.
+        bool isDone() const { return call_responder->isDone(); }
 
     private:
         void receiveQuery();
@@ -932,6 +1000,8 @@ namespace
         void close();
 
         void readQueryInfo();
+        void startReadingQueryInfo();
+        void readAheadQueryInfo();
         void waitForInitialQueryInfo();
         void throwIfFailedToReadQueryInfo();
         bool isQueryCancelled();
@@ -995,6 +1065,12 @@ namespace
         bool need_input_data_from_query_info = true;
         bool need_input_data_delimiter = false;
 
+        /// Extra query infos read ahead by `readAheadQueryInfo` and not consumed by `readQueryInfo` yet,
+        /// in the order they were received. They precede `next_query_info_while_reading`.
+        /// Each one is stored with its cost, see `readAheadCost`, and `read_ahead_bytes` is the total cost.
+        std::deque<std::pair<GRPCQueryInfo, size_t>> read_ahead_query_infos;
+        size_t read_ahead_bytes = 0;
+
         Stopwatch query_time;
         UInt64 waited_for_client_reading = 0;
         UInt64 waited_for_client_writing = 0;
@@ -1007,8 +1083,8 @@ namespace
         std::atomic<bool> check_query_info_contains_cancel_only = false;
     };
 
-    Call::Call(CallType call_type_, std::shared_ptr<CallResponder> call_responder_, IServer & iserver_, LoggerRawPtr log_)
-        : call_type(call_type_), call_responder(std::move(call_responder_)), iserver(iserver_), log(log_)
+    Call::Call(CallType call_type_, IServer & iserver_, LoggerRawPtr log_)
+        : call_type(call_type_), call_responder(std::make_shared<CallResponder>()), iserver(iserver_), log(log_)
     {
     }
 
@@ -1256,6 +1332,15 @@ namespace
             while (block.empty() && pipeline_executor->pull(block));
 
             return block;
+        });
+
+        /// For admission queue disconnect detection: the call is done before we send the final status
+        /// only if the client cancelled it or disconnected.
+        /// The callback is called on call_thread by `ProcessList::insert` while the query waits there.
+        query_context->setConnectionAliveCheck([this]() -> bool
+        {
+            readAheadQueryInfo();
+            return !want_to_cancel.load() && !call_responder->isDone();
         });
 
         /// Start executing the query.
@@ -1721,11 +1806,13 @@ namespace
         session.reset();
     }
 
-    void Call::readQueryInfo()
+    void Call::startReadingQueryInfo()
     {
-        auto start_reading = [&]
+        reading_query_info.set(true);
+        /// If the read is not submitted (e.g. registering its callback throws), nothing would reset the flag,
+        /// and `close` would wait for it forever.
+        try
         {
-            reading_query_info.set(true);
             call_responder->read(next_query_info_while_reading, [this](bool ok)
             {
                 /// Called on queue_thread.
@@ -1752,7 +1839,37 @@ namespace
                 }
                 reading_query_info.set(false);
             });
-        };
+        }
+        catch (...)
+        {
+            reading_query_info.set(false);
+            throw;
+        }
+    }
+
+    /// The memory held by a query info buffered by `readAheadQueryInfo`. Not only `input_data` counts:
+    /// extra query infos can also carry arbitrarily large `external_tables`, so charge the whole message.
+    /// `ByteSizeLong` is not enough: the parser keeps the capacity of a string field which is overwritten
+    /// by a later occurrence of the same field in the message, so a message with a small serialized size
+    /// can hold a large allocation. `SpaceUsedLong` counts the retained storage, including the object itself,
+    /// which bounds the number of buffered messages even if they are empty.
+    size_t readAheadCost(const GRPCQueryInfo & query_info)
+    {
+        return query_info.SpaceUsedLong();
+    }
+
+    void Call::readQueryInfo()
+    {
+        if (!read_ahead_query_infos.empty())
+        {
+            /// The next query info has already been read by `readAheadQueryInfo`. A read of the following one
+            /// is in flight or finished, so it must not be started here.
+            auto & [read_ahead_query_info, cost] = read_ahead_query_infos.front();
+            query_info = std::move(read_ahead_query_info);
+            read_ahead_bytes -= cost;
+            read_ahead_query_infos.pop_front();
+            return;
+        }
 
         auto finish_reading = [&]
         {
@@ -1773,7 +1890,7 @@ namespace
         if (!initial_query_info_read)
         {
             /// Initial query info hasn't been read yet, so we're going to read it now.
-            start_reading();
+            startReadingQueryInfo();
         }
 
         /// Maybe it's reading a query info right now. Let it finish.
@@ -1783,8 +1900,39 @@ namespace
         {
             /// Next query info can contain more input data. Now we start reading a next query info,
             /// so another call of readQueryInfo() in the future will probably be able to take it.
-            start_reading();
+            startReadingQueryInfo();
         }
+    }
+
+    void Call::readAheadQueryInfo()
+    {
+        /// While the query waits in `ProcessList::insert` (for an admission slot or for a replaced query),
+        /// nothing consumes the extra query infos of a streaming input, so only a single speculative read
+        /// is in flight. If that read brings input data, a later query info with the `cancel` field would
+        /// stay unread until the query starts. To notice such cancellation, keep reading the stream ahead,
+        /// but buffer a limited amount of data, because a queued query must not hold unbounded memory.
+        /// The limit covers what is buffered here, on top of the single message the in-flight read holds
+        /// anyway, as it does without reading ahead.
+        static constexpr size_t max_read_ahead_bytes = 1024 * 1024;
+
+        if (!isInputStreaming(call_type) || !initial_query_info_read || want_to_cancel || failed_to_read_query_info)
+            return;
+        if (reading_query_info.get())
+            return;
+        if (!next_query_info_while_reading.next_query_info())
+            return; /// The client is not going to send more.
+
+        /// Check the cost of the message that has been read before buffering it: a single large message
+        /// must not be moved to the buffer, because the next read would then hold another one on top of it.
+        /// Leave it in `next_query_info_while_reading` instead, and stop reading ahead until it is consumed.
+        size_t cost = readAheadCost(next_query_info_while_reading);
+        if (read_ahead_bytes + cost > max_read_ahead_bytes)
+            return;
+
+        read_ahead_bytes += cost;
+        read_ahead_query_infos.emplace_back(std::move(next_query_info_while_reading), cost);
+        next_query_info_while_reading.Clear();
+        startReadingQueryInfo();
     }
 
     void Call::waitForInitialQueryInfo()
@@ -2100,12 +2248,31 @@ public:
             tryLogCurrentException(log, "~Runner");
         }
 
+        /// If `start` did not create the shutdown thread, shut down here: this is neither the completion-queue thread
+        /// nor a thread holding `mutex`, so the completion-queue thread keeps delivering the tags meanwhile.
+        if (shutdown_thread.joinable())
+            shutdown_thread.join();
+        else
+            shutdownServer();
+
         if (queue_thread.joinable())
             queue_thread.join();
     }
 
     void start()
     {
+        /// The thread for the blocking `grpc::Server::Shutdown` is created here rather than in `stop`, so that `stop`
+        /// cannot fail to schedule it: `stop` runs during the server shutdown, where an exception would skip
+        /// the cancellation of the queries and the shutdown deadline, and leave the server waiting forever.
+        shutdown_thread = ThreadFromGlobalPool{[this]
+        {
+            {
+                std::unique_lock lock{mutex};
+                stop_requested.wait(lock, [this] { return should_stop; });
+            }
+            shutdownServer();
+        }};
+
         startReceivingNewCalls();
 
         /// We run queue in a separate thread.
@@ -2126,6 +2293,9 @@ public:
     void stop()
     {
         std::lock_guard lock{mutex};
+        if (should_stop)
+            return;
+
         should_stop = true;
 
         /// Drop the calls that wait for a thread: other servers can hold every thread until a later phase of the shutdown.
@@ -2136,19 +2306,21 @@ public:
                 continue; /// Its job has taken it.
             pending->call = nullptr;
             call->cancel();
-            current_calls.erase(call);
+            /// The started responder owns the `AsyncNotifyWhenDone` tag, so the call is kept until `run` sees it delivered.
+            /// Moving the map node does not allocate.
+            cancelled_calls.insert(current_calls.extract(call));
         }
         waiting_calls.clear();
 
-        if (current_calls.empty())
-        {
-            /// If there are no current calls then we call shutdownQueue() to signal the queue to stop waiting for next events.
-            /// The following line will make CompletionQueue::Next() stop waiting if the queue is empty and return false instead.
-            shutdownQueue();
-
-            /// If there are some current calls then we can't call shutdownQueue() right now because we want to let the current calls finish.
-            /// In this case function shutdownQueue() will be called later in run().
-        }
+        /// `grpc::Server::Shutdown` without a deadline blocks until every call which gRPC has already matched is
+        /// released, including a call whose accept tag is still in the completion queue and has not reached
+        /// `onNewCall` yet. Such a call is released only by the completion-queue thread, which needs `mutex` for it.
+        /// So `grpc::Server::Shutdown` must run neither under `mutex` nor on the completion-queue thread: it runs on
+        /// its own thread, while the completion-queue thread keeps finishing the current calls and cancelling
+        /// the calls accepted after this point. It also must not block `stop`, because the server kills
+        /// the unfinished queries only after `stop` returns. The thread was created in `start`, so `stop` only wakes it up
+        /// and does not allocate anything.
+        stop_requested.notify_all();
     }
 
     size_t getNumCurrentCalls() const
@@ -2166,6 +2338,9 @@ public:
     size_t getNumRefusedCalls() const { return num_refused_calls; }
 
 private:
+    /// A responder is kept in a list node from its creation, so that its ownership is transferred without allocations.
+    using Responders = std::list<std::unique_ptr<BaseResponder>>;
+
     /// Shared by a waiting call's job and the runner, so that the job of a dropped call ends without using the runner.
     struct PendingCall
     {
@@ -2181,50 +2356,116 @@ private:
             makeResponderForNewCall(call_type);
     }
 
+    /// `mutex` is already locked. Either requests a new call, or throws and leaves no accept armed for `call_type`.
     void makeResponderForNewCall(CallType call_type)
     {
-        /// `mutex` is already locked.
-        responders_for_new_calls[call_type] = makeResponder(call_type);
+        /// The list node is allocated before the call is requested, so nothing can throw
+        /// after gRPC got the tags which point into the responder.
+        Responders new_responder;
+        new_responder.push_back(makeResponder(call_type));
 
-        responders_for_new_calls[call_type]->start(
+        new_responder.front()->start(
             owner.grpc_service, *owner.queue, *owner.queue,
             [this, call_type](bool ok) { onNewCall(call_type, ok); });
+
+        responders_for_new_calls[call_type].splice(responders_for_new_calls[call_type].end(), new_responder);
+    }
+
+    /// `mutex` is already locked. Requests new calls for the call types which have no accept armed.
+    /// A failure is not fatal: `run` retries it, and the completion queue keeps processing the other calls.
+    void rearmAccepts() noexcept
+    {
+        if (should_stop)
+            return;
+
+        for (CallType call_type : collections::range(CALL_MAX))
+        {
+            if (!responders_for_new_calls[call_type].empty())
+                continue;
+
+            try
+            {
+                fiu_do_on(FailPoints::grpc_server_fail_to_rearm_accept,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Failed to rearm an accept (failpoint `grpc_server_fail_to_rearm_accept`)");
+                });
+                makeResponderForNewCall(call_type);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, "Cannot accept new calls for now, will retry");
+                rearm_retry_time = std::chrono::system_clock::now() + rearm_retry_interval;
+                return;
+            }
+        }
+
+        rearm_retry_time.reset();
     }
 
     void onNewCall(CallType call_type, bool responder_started_ok)
     {
         std::lock_guard lock{mutex};
-        auto responder = std::move(responders_for_new_calls[call_type]);
+
+        /// Moving the list node never allocates, so the started responder is always owned by something
+        /// that survives an exception: gRPC will deliver the `AsyncNotifyWhenDone` tag owned by the responder.
+        Responders responder;
+        responder.splice(responder.end(), responders_for_new_calls[call_type]);
+
         if (should_stop)
+        {
+            /// A call which has started will deliver the `AsyncNotifyWhenDone` tag owned by the
+            /// responder, so keep the responder until then.
+            if (responder_started_ok)
+                cancelAndRetain(responder);
             return;
-        makeResponderForNewCall(call_type);
+        }
+
+        rearmAccepts();
+
+        /// Connection established and the responder has been started.
+        /// So we pass this responder to a Call and make another responder for next connection.
         if (responder_started_ok)
-            startCall(call_type, std::move(responder));
+            startCall(call_type, responder);
     }
 
-    void startCall(CallType call_type, std::unique_ptr<BaseResponder> responder)
+    /// `mutex` is already locked. Cancels a started call which cannot be handled and keeps its responder
+    /// until `run` sees its `AsyncNotifyWhenDone` tag delivered. Never allocates.
+    void cancelAndRetain(Responders & responder) noexcept
     {
-        /// `mutex` is already locked. An exception here would stop the queue thread, and with it every other call.
-        std::shared_ptr<CallResponder> call_responder;
+        responder.front()->cancel();
+        cancelled_responders.splice(cancelled_responders.end(), responder);
+    }
+
+    /// `mutex` is already locked. Creates a `Call` for the started `responder` and schedules a thread for it.
+    /// If any of that fails, the call is cancelled and its responder is retained, see `cancelAndRetain`.
+    /// An exception here would stop the queue thread, and with it every other call.
+    void startCall(CallType call_type, Responders & responder) noexcept
+    {
         Call * new_call_ptr = nullptr;
         try
         {
             if (waiting_calls.size() >= max_waiting_calls)
             {
                 ++num_refused_calls;
-                responder->cancel();
                 LOG_WARNING(log, "Refusing call {}: {} calls wait for a thread, which is the `listen_backlog` limit",
                     getCallName(call_type), waiting_calls.size());
+                cancelAndRetain(responder);
                 return;
             }
 
             auto pending = std::make_shared<PendingCall>();
-            call_responder = std::make_shared<CallResponder>(std::move(responder));
-            auto new_call = std::make_unique<Call>(call_type, call_responder, owner.iserver, owner.log);
+            /// The call has no responder yet, so it is destroyed freely if it cannot be registered.
+            auto new_call = std::make_unique<Call>(call_type, owner.iserver, owner.log);
             new_call_ptr = current_calls.emplace(new_call.get(), std::move(new_call)).first->first;
             pending->call = new_call_ptr;
             waiting_calls.emplace(new_call_ptr, pending);
 
+            new_call_ptr->attachResponder(std::move(responder.front()));
+
+            fiu_do_on(FailPoints::grpc_server_fail_to_start_call,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Failed to start a call (failpoint `grpc_server_fail_to_start_call`)");
+            });
             fiu_do_on(FailPoints::grpc_call_start_thread_fail,
             {
                 throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a task: failpoint `grpc_call_start_thread_fail`");
@@ -2246,19 +2487,19 @@ private:
         }
         catch (...)
         {
-            tryLogCurrentException(log, "Cannot start a call");
+            tryLogCurrentException(log, "Cannot start a call, cancelling it");
             ++num_refused_calls;
-            /// Nothing else would finish the call for the client.
-            if (call_responder)
-                call_responder->cancel();
-            else if (responder)
-                responder->cancel(); /// NOLINT(bugprone-use-after-move): null once moved into `call_responder`
+
             if (new_call_ptr)
             {
-                /// No job holds it: scheduling failed or was not reached.
+                /// No job holds the call: scheduling failed or was not reached. So nothing else uses the call and its responder.
+                if (!responder.front())
+                    responder.front() = new_call_ptr->detachResponder();
                 waiting_calls.erase(new_call_ptr);
                 current_calls.erase(new_call_ptr);
             }
+
+            cancelAndRetain(responder);
         }
     }
 
@@ -2291,7 +2532,13 @@ private:
         /// from `current_calls` to `finished_calls` (no allocation), and run() will actually destroy the `call`.
         std::lock_guard lock{mutex};
         waiting_calls.erase(call);
-        finished_calls.insert(current_calls.extract(call));
+        /// A call which failed before closing its responder still waits for the `AsyncNotifyWhenDone` tag owned by it.
+        if (call->isDone())
+            finished_calls.insert(current_calls.extract(call));
+        else
+            cancelled_calls.insert(current_calls.extract(call));
+        /// No tag has to follow the end of the last call, so `run` could miss it.
+        shutdownQueueIfNoCalls();
     }
 
     void run()
@@ -2301,34 +2548,85 @@ private:
         bool ok = false;
         void * tag = nullptr;
 
-        while (owner.queue->Next(&tag, &ok))
+        while (true)
         {
-            auto & callback = *static_cast<CompletionCallback *>(tag);
-            callback(ok);
+            /// Only this thread sets `rearm_retry_time`, so a retry cannot be missed while waiting without a deadline.
+            std::optional<std::chrono::system_clock::time_point> deadline;
+            {
+                std::lock_guard lock{mutex};
+                deadline = rearm_retry_time;
+            }
+
+            auto status = grpc::CompletionQueue::GOT_EVENT;
+            if (deadline)
+                status = owner.queue->AsyncNext(&tag, &ok, *deadline);
+            else if (!owner.queue->Next(&tag, &ok))
+                status = grpc::CompletionQueue::SHUTDOWN;
+
+            if (status == grpc::CompletionQueue::SHUTDOWN)
+                break;
+
+            if (status == grpc::CompletionQueue::GOT_EVENT)
+            {
+                /// A failure to handle one event must not stop the delivery of the tags of the other calls.
+                try
+                {
+                    auto & callback = *static_cast<CompletionCallback *>(tag);
+                    callback(ok);
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(log, "Cannot handle an event of the completion queue");
+                }
+            }
 
             std::lock_guard lock{mutex};
             finished_calls.clear(); /// Destroy finished calls.
+            std::erase_if(cancelled_responders, [](const auto & responder) { return responder->isDone(); });
+            std::erase_if(cancelled_calls, [](const auto & call) { return call.second->isDone(); });
+
+            if (rearm_retry_time && std::chrono::system_clock::now() >= *rearm_retry_time)
+                rearmAccepts();
 
             /// If (should_stop == true) we continue processing while there are current calls.
-            if (should_stop && current_calls.empty())
-                shutdownQueue();
+            /// `grpc::Server::Shutdown` waits on another thread for all started calls to be released, so the cancelled
+            /// responders must be destroyed for it to return, and that happens only when this thread delivers their tags.
+            shutdownQueueIfNoCalls();
         }
 
         /// CompletionQueue::Next() returns false if the queue is fully drained and shut down.
     }
 
-    /// Shutdown the queue if that isn't done yet.
-    void shutdownQueue()
+    /// Shuts down the gRPC server, which blocks until all the calls matched by gRPC are released, and then
+    /// the completion queue. Must be called without `mutex` and not on the completion-queue thread.
+    void shutdownServer() noexcept
     {
-        chassert(should_stop);
-        if (queue_is_shut_down)
+        try
+        {
+            /// Server should be shut down before CompletionQueue.
+            if (owner.grpc_server)
+                owner.grpc_server->Shutdown();
+
+            std::lock_guard lock{mutex};
+            should_stop = true;
+            server_is_shut_down = true;
+            shutdownQueueIfNoCalls();
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "shutdownServer");
+        }
+    }
+
+    /// Shuts down the completion queue if that isn't done yet, once the server is shut down and no call can start
+    /// an operation on the queue anymore. It makes `CompletionQueue::Next` return false after the queue is drained.
+    /// `mutex` is already locked.
+    void shutdownQueueIfNoCalls()
+    {
+        if (!server_is_shut_down || queue_is_shut_down || !current_calls.empty() || !cancelled_responders.empty() || !cancelled_calls.empty())
             return;
 
         queue_is_shut_down = true;
-
-        /// Server should be shut down before CompletionQueue.
-        if (owner.grpc_server)
-            owner.grpc_server->Shutdown();
 
         if (owner.queue)
             owner.queue->Shutdown();
@@ -2337,13 +2635,29 @@ private:
     GRPCServer & owner;
     LoggerRawPtr log;
     ThreadFromGlobalPool queue_thread;
+    /// Runs the blocking `grpc::Server::Shutdown` once `should_stop` is set, see `start` and `stop`.
+    ThreadFromGlobalPool shutdown_thread;
+    /// Notified when `should_stop` is set by `stop`, wakes up `shutdown_thread`.
+    std::condition_variable stop_requested;
+    bool server_is_shut_down = false;
     bool queue_is_shut_down = false;
-    std::vector<std::unique_ptr<BaseResponder>> responders_for_new_calls;
+    static constexpr auto rearm_retry_interval = std::chrono::seconds(1);
+
+    /// For each call type, the responder of the armed accept, or nothing if the accept could not be rearmed.
+    std::vector<Responders> responders_for_new_calls;
+    /// Set while some accept is not armed, see `rearmAccepts`.
+    std::optional<std::chrono::system_clock::time_point> rearm_retry_time;
     const size_t max_waiting_calls;
     std::map<Call *, std::unique_ptr<Call>> current_calls;
     std::map<Call *, std::unique_ptr<Call>> finished_calls;
     UnorderedMapWithMemoryTracking<Call *, std::shared_ptr<PendingCall>> waiting_calls;
     std::atomic<size_t> num_refused_calls = 0;
+    /// Responders of the started calls which were cancelled without a `Call`: accepted after `stop`, or failed
+    /// to be dispatched. They wait for gRPC to deliver their `AsyncNotifyWhenDone` tag.
+    Responders cancelled_responders;
+    /// Calls which waited for a thread and were dropped by `stop`. They wait for gRPC to deliver
+    /// the `AsyncNotifyWhenDone` tag owned by their responder.
+    std::map<Call *, std::unique_ptr<Call>> cancelled_calls;
     bool should_stop = false;
     mutable std::mutex mutex;
 };

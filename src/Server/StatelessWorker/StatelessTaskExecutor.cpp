@@ -401,6 +401,14 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                 if (query_condition_cache_delta)
                     query_context->setQueryConditionCacheSink(query_condition_cache_delta);
 
+                /// Let `ProcessList::insert` notice `cancelTask` while the task waits in the admission queue
+                /// (or in the `replace_running_query` wait); otherwise a cancelled task keeps its worker thread
+                /// and queue entry until it is admitted or the admission deadline expires.
+                query_context->setConnectionAliveCheck([is_task_cancelled]() -> bool
+                {
+                    return !is_task_cancelled();
+                });
+
                 auto query_scope = QueryScope::create(query_context);
 
                 if (logs_queue)
