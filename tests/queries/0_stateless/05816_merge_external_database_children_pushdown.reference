@@ -11,6 +11,14 @@ Strict mode, a table without STRICT:
 1
 Strict mode, a query-backed table:
 1
+MergeTree and MSSQL:
+2	l2
+2	two
+query: SELECT "id", "name" FROM "numbers" WHERE "id" = 2
+Strict mode, MergeTree and MSSQL:
+1
+Strict mode, MergeTree and a query-backed Oracle table:
+1
 MergeTree and MySQL:
 Query: SELECT `id`, `v` FROM `default`.`t_l` WHERE `id` = 5
 MergeTree and PostgreSQL:

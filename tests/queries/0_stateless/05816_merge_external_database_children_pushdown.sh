@@ -5,6 +5,8 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+# shellcheck source=./mssql.lib
+. "$CUR_DIR"/mssql.lib
 
 # Every external-database child of a `Merge` table gets the filter pushed down and checked by
 # `external_table_strict_query`, also when an earlier child has the same column structure.
@@ -12,7 +14,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 mkdir -p "${CLICKHOUSE_USER_FILES_UNIQUE}"
 DB_PATH="${CLICKHOUSE_USER_FILES_UNIQUE}/merge_external.db"
-trap 'rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE:?}"' EXIT
+trap 'mssql_cleanup; rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE:?}"' EXIT
 rm -f "$DB_PATH"
 
 sqlite3 "$DB_PATH" "
@@ -60,6 +62,37 @@ SELECT id, v FROM merge(currentDatabase(), '^t_(s|w)$') WHERE id = 5 SETTINGS ex
 echo 'Strict mode, a query-backed table:'
 ${CLICKHOUSE_LOCAL} --query="${TABLES}
 SELECT id, v FROM merge(currentDatabase(), '^t_(l|q)$') WHERE id = 5 SETTINGS external_table_strict_query = 1;
+" 2>&1 | grep -c 'INCORRECT_QUERY'
+
+start_fake_mssql_server main
+
+OTHER_TABLES="
+SET enable_mssql = 1, enable_oracle = 1;
+CREATE TABLE a_l (id Int32, name Nullable(String)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO a_l VALUES (2, 'l2');
+CREATE TABLE z_ms (id Int32, name Nullable(String))
+    ENGINE = MSSQL('127.0.0.1:${MSSQL_PORT}', 'testdb', 'numbers', 'tester', 'Pass word 😀') SETTINGS trust_server_certificate = 1;
+CREATE TABLE m_ms (id Int32, name Nullable(String)) ENGINE = Merge(currentDatabase(), '^(a_l|z_ms)\$');
+CREATE TABLE a_o (x Int64) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE z_or (x Int64) ENGINE = Oracle('127.0.0.1:1', 'service', query('SELECT 1 AS x FROM dual'), 'user', 'password');
+CREATE TABLE m_or (x Int64) ENGINE = Merge(currentDatabase(), '^(a_o|z_or)\$');
+"
+
+echo 'MergeTree and MSSQL:'
+${CLICKHOUSE_LOCAL} --query="${OTHER_TABLES}
+SELECT id, name FROM m_ms WHERE id = 2 ORDER BY name;
+"
+mssql_new_log_lines main '^query: SELECT'
+
+echo 'Strict mode, MergeTree and MSSQL:'
+${CLICKHOUSE_LOCAL} --query="${OTHER_TABLES}
+SELECT id, name FROM m_ms WHERE name LIKE 't%' SETTINGS external_table_strict_query = 1;
+" 2>&1 | grep -c 'INCORRECT_QUERY'
+
+# Nothing listens on the port 1: the query is refused before a connection is made.
+echo 'Strict mode, MergeTree and a query-backed Oracle table:'
+${CLICKHOUSE_LOCAL} --query="${OTHER_TABLES}
+SELECT x FROM m_or WHERE x = 1 SETTINGS external_table_strict_query = 1;
 " 2>&1 | grep -c 'INCORRECT_QUERY'
 
 ${CLICKHOUSE_CLIENT} --multiquery --query "

@@ -49,6 +49,8 @@ public:
 
     bool isExternalDatabase() const override { return true; }
 
+    bool readRequiresAnalyzedQuery() const override { return true; }
+
     void readImpl(
         QueryPlan & query_plan,
         const Names & column_names,
