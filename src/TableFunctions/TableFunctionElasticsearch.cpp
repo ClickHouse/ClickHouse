@@ -108,7 +108,7 @@ void TableFunctionElasticsearch::parseArguments(const ASTPtr & ast_function, Con
 {
     if (context->hasQueryContext() && !context->getSettingsRef()[Setting::enable_elasticsearch])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "The elasticsearch table function is experimental. Set `enable_elasticsearch` setting to enable it");
+            "The elasticsearch table function is disabled. Set `enable_elasticsearch` setting to enable it");
 
     const auto & func_args = ast_function->as<ASTFunction &>();
     if (!func_args.arguments)
@@ -159,7 +159,7 @@ void registerTableFunctionElasticsearch(TableFunctionFactory & factory)
     factory.registerFunction<TableFunctionElasticsearch>(
         {
             .description = R"DOCS_MD(
-<ExperimentalBadge/>
+<BetaBadge/>
 
 Allows `SELECT` queries on documents of an index in [Elasticsearch](https://www.elastic.co/elasticsearch). Each document is returned as one row: its `_source` is exposed as a single column of the [JSON](/reference/data-types/newjson) type, and the document id and index name are available as virtual columns. The function is read-only.
 
@@ -171,7 +171,7 @@ elasticsearch(named_collection[, query('...')][, key = value, ...][, structure =
 ```
 
 <Note>
-The Elasticsearch integration is experimental. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
+The Elasticsearch integration is in beta. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
 
 ```sql
 SET enable_elasticsearch = 1;

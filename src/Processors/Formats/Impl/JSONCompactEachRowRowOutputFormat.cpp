@@ -88,6 +88,9 @@ void JSONCompactEachRowRowOutputFormat::writeLine(std::span<const String> values
 
 void JSONCompactEachRowRowOutputFormat::writePrefix()
 {
+    if (!with_names && !with_types)
+        return;
+
     const auto & header = getPort(PortKind::Main).getHeader();
 
     if (with_names)
