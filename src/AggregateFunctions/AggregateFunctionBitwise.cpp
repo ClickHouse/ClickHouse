@@ -44,6 +44,8 @@ struct AggregateFunctionGroupBitOrData
 {
     T value = 0;
     static const char * name() { return "groupBitOr"; }
+    /// Whether `update` with a value that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = true;
     void update(T x) { value |= x; }
     void ALWAYS_INLINE updateMasked(T x, T keep_mask) { value |= x & keep_mask; }
 
@@ -68,6 +70,8 @@ struct AggregateFunctionGroupBitAndData
 {
     T value = -1; /// Two's complement arithmetic, sign extension.
     static const char * name() { return "groupBitAnd"; }
+    /// Whether `update` with a value that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = true;
     void update(T x) { value &= x; }
     void ALWAYS_INLINE updateMasked(T x, T keep_mask) { value &= x | ~keep_mask; }
 
@@ -92,6 +96,8 @@ struct AggregateFunctionGroupBitXorData
 {
     T value = 0;
     static const char * name() { return "groupBitXor"; }
+    /// Whether `update` with a value that the state already took leaves it unchanged.
+    static constexpr bool ignores_repeated_values = false;
     void update(T x) { value ^= x; }
     void ALWAYS_INLINE updateMasked(T x, T keep_mask) { value ^= x & keep_mask; }
 
@@ -114,7 +120,7 @@ struct AggregateFunctionGroupBitXorData
 
 /// Counts bitwise operation on numbers.
 template <typename T, typename Data>
-class AggregateFunctionBitwise final : public IAggregateFunctionDataHelper<Data, AggregateFunctionBitwise<T, Data>>
+class AggregateFunctionBitwise final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionBitwise<T, Data>>
 {
 private:
     MULTITARGET_FUNCTION_X86_V4(
@@ -190,17 +196,25 @@ private:
 
 public:
     explicit AggregateFunctionBitwise(const DataTypePtr & type)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionBitwise<T, Data>>({type}, {}, createResultType())
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionBitwise<T, Data>>({type}, {}, createResultType())
     {}
 
     [[nodiscard]] String getName() const override { return Data::name(); }
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeNumber<T>>();
+        return make_intrusive<DataTypeNumber<T>>();
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        if constexpr (Data::ignores_repeated_values)
+            return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+        else
+            return {};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
