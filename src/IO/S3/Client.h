@@ -256,6 +256,8 @@ public:
 
     const PocoHTTPClientConfiguration & getClientConfiguration() const { return client_configuration; }
 
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider() const { return credentials_provider; }
+
     /// For testing purposes only
     ClientCache * getRawCache() const { return cache.get(); }
 
@@ -325,6 +327,10 @@ private:
         bool warn_if_unproven) const;
 
     std::optional<S3::URI> getURIForBucket(std::string_view bucket) const;
+
+    /// The URI learned for the bucket of `request`, or else the regional endpoint for its region.
+    template <typename RequestType>
+    std::optional<S3::URI> getURIForRequest(const RequestType & request) const;
 
     bool checkIfWrongRegionDefined(std::string_view bucket, const Aws::S3::S3Error & error, Aws::String & region) const;
     void insertRegionOverride(std::string_view bucket, std::string_view region) const;
