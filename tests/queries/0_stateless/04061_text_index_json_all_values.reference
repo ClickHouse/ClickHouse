@@ -7,10 +7,6 @@ Parts: 1/4
 Granules: 1/4
 SELECT id FROM tab WHERE data.num = 42 ORDER BY id
 2
-Description: text GRANULARITY 100000000
-Condition: (mode: All; tokens: ["42"])
-Parts: 1/4
-Granules: 1/4
 SELECT id FROM tab WHERE data.key1 LIKE '%quick%' ORDER BY id
 0
 2
@@ -93,7 +89,7 @@ Condition: (mode: Any; tokens: ["brown", "dog", "fox", "jumps", "lazy", "quick",
 Parts: 2/4
 Granules: 2/4
 -- JSON values that are arrays
-SELECT id FROM tab WHERE data.tags = ['foo', 'bar'] ORDER BY id
+SELECT id FROM tab WHERE data.tags.:`Array(Nullable(String))` = ['foo', 'bar'] ORDER BY id
 0
 Description: text GRANULARITY 100000000
 Condition: (mode: All; tokens: ["bar", "foo"])

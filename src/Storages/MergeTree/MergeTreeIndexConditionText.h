@@ -252,6 +252,12 @@ private:
         bool allow_direct_read = true,
         const RPNBuilderFunctionTreeNode * condition_node = nullptr) const;
 
+    /// Whether `JSONAllValues` can answer `function_name(node, value)`; `node` reads a JSON path, possibly under a cast.
+    [[nodiscard]] bool canSearchJSONAllValues(
+        const RPNBuilderTreeNode & node, const String & function_name, const DataTypePtr & value_type, const Field & value) const;
+    /// Whether the text of every value of a JSON path of type `path_type` that equals `needle` has the tokens of `needle`.
+    [[nodiscard]] bool equalValuesContainTokens(const IDataType & path_type, const String & needle) const;
+
     /// `position(haystack, 'needle')`, `countSubstrings(haystack, 'needle')` and their `UTF8` and `CaseInsensitive` variants,
     /// used directly as a condition or compared with a constant so that the comparison rejects the zero result.
     bool traverseSubstringSearchNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;
