@@ -4,6 +4,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
@@ -13,7 +14,6 @@ namespace Setting
 {
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool join_use_nulls;
-    extern const SettingsBool enable_case_insensitive_identifiers;
 }
 
 namespace ErrorCodes
@@ -72,9 +72,10 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
 bool IdentifierResolveScope::isCaseInsensitiveIdentifiersEnabled() const
 {
     /// Stored SQL is analyzed again by other users and in the background, where the setting may be off.
+    /// A secondary (shard / parallel-replica) query is read as written, see `isCaseInsensitiveIdentifiersSettingActive`.
     return allow_compound_table_identifier_qualification
         && context->isCompoundTableIdentifierQualificationAllowed()
-        && context->getSettingsRef()[Setting::enable_case_insensitive_identifiers];
+        && isCaseInsensitiveIdentifiersSettingActive(context);
 }
 
 [[maybe_unused]] const IdentifierResolveScope * IdentifierResolveScope::getNearestQueryScope() const

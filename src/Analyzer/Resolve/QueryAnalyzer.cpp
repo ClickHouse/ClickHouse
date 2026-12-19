@@ -1673,6 +1673,21 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
             scope_to_resolve_alias_expression->pushExpressionNode(alias_node);
             SCOPE_EXIT({ scope_to_resolve_alias_expression->popExpressionNode(); });
             lookup_result = tryResolveIdentifier(alias_identifier_lookup, *scope_to_resolve_alias_expression, identifier_resolve_context);
+
+            /// The alias body is a bare identifier whose only real spelling differs in case (`Id AS y` referenced
+            /// as `y`): retry with the corrected name, as `resolveExpressionNode` does for a directly written
+            /// identifier. `FUNCTION` bodies get this via `resolveExpressionNode` below, so only `IDENTIFIER` needs it.
+            if (!lookup_result.resolved_identifier && isCaseInsensitiveFallbackEnabled(*scope_to_resolve_alias_expression))
+            {
+                auto candidates = CaseInsensitiveResolution::collectScopeCandidates(identifier, *scope_to_resolve_alias_expression);
+                if (auto corrected_identifier = CaseInsensitiveResolution::getUniqueCandidate(identifier, candidates, *scope_to_resolve_alias_expression))
+                {
+                    IdentifierLookup corrected_lookup{*corrected_identifier, identifier_lookup.lookup_context};
+                    if (alias_node->hasOriginalAST())
+                        corrected_lookup.original_ast_node = alias_node->getOriginalAST();
+                    lookup_result = tryResolveIdentifier(corrected_lookup, *scope_to_resolve_alias_expression, identifier_resolve_context);
+                }
+            }
         }
 
         /** The niladic-function fallback of `tryResolveIdentifier` is gated on the initial context, so that

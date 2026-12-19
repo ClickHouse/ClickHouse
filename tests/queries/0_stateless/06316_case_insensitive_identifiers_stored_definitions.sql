@@ -82,14 +82,14 @@ SELECT Id FROM t_rp ORDER BY Id SETTINGS additional_table_filters = {'t_rp' : 'i
 SELECT Id FROM t_rp ORDER BY Id SETTINGS additional_table_filters = {'t_rp' : 'flag = 1'}; -- { serverError AMBIGUOUS_IDENTIFIER }
 
 SELECT '-- Distributed / remote over a mixed-case table';
--- The real table name reaches the shard, so the data reads correctly written in any case.
--- Columns are listed explicitly (lower-cased by the fallback on the initiator, matching the shard block).
--- Note: `SELECT *` over a Distributed / cluster table executed on a remote shard is a known limitation with
--- this setting on: the initiator expands `*` to the real names while the shard returns the lower-cased ones,
--- so the two block structures disagree. It is avoided here; see the reported defect.
-SELECT id, username FROM cluster('test_shard_localhost', currentDatabase(), t_base) ORDER BY id;
+-- A shard / replica query is read as written: the initiator resolves the names and the real ones reach the
+-- shard, so both an explicit mixed-case column list and `SELECT *` read correctly. `prefer_localhost_replica = 0`
+-- forces real remote execution; `SELECT *` keeps the real column case in the header.
 CREATE TABLE t_dist AS t_base ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_base);
-SELECT id, username FROM t_dist ORDER BY id FORMAT TSVWithNames;
+SELECT id, username FROM cluster('test_shard_localhost', currentDatabase(), t_base) ORDER BY id SETTINGS prefer_localhost_replica = 0;
+SELECT * FROM cluster('test_shard_localhost', currentDatabase(), t_base) ORDER BY Id SETTINGS prefer_localhost_replica = 0 FORMAT TSVWithNames;
+SELECT id, username FROM t_dist ORDER BY id SETTINGS prefer_localhost_replica = 0 FORMAT TSVWithNames;
+SELECT * FROM t_dist ORDER BY Id SETTINGS prefer_localhost_replica = 0 FORMAT TSVWithNames;
 
 DROP TABLE t_as;
 DROP VIEW v_ci;

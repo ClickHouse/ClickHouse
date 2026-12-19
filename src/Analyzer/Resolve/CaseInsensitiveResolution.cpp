@@ -26,12 +26,19 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_identifiers;
     extern const SettingsBool enable_table_namespaces;
 }
 
 namespace ErrorCodes
 {
     extern const int AMBIGUOUS_IDENTIFIER;
+}
+
+bool isCaseInsensitiveIdentifiersSettingActive(const ContextPtr & context)
+{
+    return context->getSettingsRef()[Setting::enable_case_insensitive_identifiers]
+        && context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY;
 }
 
 namespace

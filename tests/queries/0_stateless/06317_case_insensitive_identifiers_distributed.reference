@@ -1,0 +1,34 @@
+-- explicit mixed-case columns over Distributed and cluster()/remote()
+1	alice
+2	bob
+1	alice
+2	bob
+1	alice
+2	bob
+-- SELECT * keeps the real column case in the header
+Id	UserName
+1	alice
+2	bob
+Id	UserName
+1	alice
+2	bob
+-- WHERE / GROUP BY / ORDER BY / aggregate alias / unaliased expression
+1	alice
+alice	1
+bob	1
+1
+2
+2
+3
+-- GLOBAL IN and GLOBAL JOIN with mixed-case keys
+1	alice
+1	alice
+-- two-level Distributed over Distributed
+1	alice
+2	bob
+Id	UserName
+1	alice
+2	bob
+-- parallel replicas: select-list alias in GROUP BY over a view
+alice	1
+bob	1

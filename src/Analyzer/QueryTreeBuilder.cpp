@@ -48,6 +48,7 @@
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 
 #include <Core/Settings.h>
 
@@ -65,7 +66,6 @@ namespace Setting
     extern const SettingsBool any_join_distinct_right_table_keys;
     extern const SettingsJoinStrictness join_default_strictness;
     extern const SettingsBool enable_order_by_all;
-    extern const SettingsBool enable_case_insensitive_identifiers;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsString implicit_table_at_top_level;
     extern const SettingsUInt64 max_query_size;
@@ -192,7 +192,8 @@ private:
 
 bool QueryTreeBuilder::isCaseInsensitiveIdentifiersEnabled(const ContextPtr & context) const
 {
-    return context->getSettingsRef()[Setting::enable_case_insensitive_identifiers]
+    /// A secondary (shard / parallel-replica) query is read as written, see `isCaseInsensitiveIdentifiersSettingActive`.
+    return isCaseInsensitiveIdentifiersSettingActive(context)
         && !building_table_function_arguments
         && context->isCompoundTableIdentifierQualificationAllowed();
 }

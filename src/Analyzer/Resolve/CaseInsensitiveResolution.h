@@ -5,6 +5,7 @@
 #include <Common/StringUtils.h>
 #include <Core/Names.h>
 #include <DataTypes/DataTypePtr_fwd.h>
+#include <Interpreters/Context_fwd.h>
 
 #include <algorithm>
 #include <functional>
@@ -14,6 +15,13 @@ namespace DB
 {
 
 struct IdentifierResolveScope;
+
+/// The `enable_case_insensitive_identifiers` feature as both the builder and the resolver gate it: the setting is
+/// on AND the query is not a secondary query. A secondary query (a shard or parallel-replica leg of a distributed
+/// query) is read as written, because the initiator has already resolved and lower-cased the names; lower-casing
+/// again on the shard would make its result names disagree with what the initiator expects. The setting bool is
+/// checked first, so with the setting off this is a single bool read and nothing else changes.
+bool isCaseInsensitiveIdentifiersSettingActive(const ContextPtr & context);
 
 /// Spelling correction for the setting `enable_case_insensitive_identifiers`. Used only after exact resolution failed.
 /// Every identifier reaching the resolver is already ASCII-lower-cased (the builder), so these helpers compare a
