@@ -1694,6 +1694,18 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
             }
         }
 
+        /** The same for the compatibility lookup of an `ALIAS` column of a table by the alias of `ARRAY JOIN`
+          * (see `tryResolveAliasColumnByArrayJoinAlias`): it is gated on the initial context as well, and it is
+          * the last step of the walk for the alias body.
+          */
+        if (!lookup_result.resolved_identifier
+            && !lookup_result.ambiguous_in_join_tree
+            && !identifier_resolve_context.isInitialContext()
+            && identifier_resolve_context.allow_to_check_join_tree)
+        {
+            lookup_result = tryResolveAliasColumnByArrayJoinAlias(alias_identifier_lookup, *scope_to_resolve_alias_expression);
+        }
+
         if (!lookup_result.resolved_identifier)
         {
             // Resolve may succeed in another place or scope
@@ -1929,6 +1941,33 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierInParentScopes(const 
     return resolve_result;
 }
 
+/** Compatibility with the old analyzer: an `ALIAS` column of a table that is named by the alias of an array-joined column.
+  * Example: SELECT aa.k FROM test_table ARRAY JOIN a AS aa; where `a.k` is `ALIAS mapKeys(a)`.
+  *
+  * It is the last step of the resolution of an identifier. The identifier is first resolved in the ordinary way in its
+  * scope and in all parent scopes, so an identifier that is resolved without this step keeps its meaning, and the
+  * queries that were analyzed without it are analyzed in the same way.
+  *
+  * Only the query that the identifier is in is checked: the scope of the identifier and, if it is not the scope of
+  * a query (the body of a lambda), its parent scopes up to the scope of the query. The queries around that query
+  * are not checked. The old analyzer had no correlated subqueries, so there is nothing to be compatible with, and
+  * the alias of `ARRAY JOIN` of a subquery is never taken for the same alias of the query around it.
+  */
+IdentifierResolveResult QueryAnalyzer::tryResolveAliasColumnByArrayJoinAlias(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope)
+{
+    for (auto * scope_to_check = &scope; scope_to_check; scope_to_check = scope_to_check->parent_scope)
+    {
+        auto resolve_result = identifier_resolver.tryResolveAliasColumnByArrayJoinAlias(identifier_lookup, *scope_to_check);
+        if (resolve_result.resolved_identifier)
+            return resolve_result;
+
+        if (isQueryOrUnionNode(scope_to_check->scope_node))
+            break;
+    }
+
+    return {};
+}
+
 static void correctColumnExpressionType(ColumnNode & column_node, const ContextPtr & context)
 {
     if (!column_node.hasExpression())
@@ -2130,6 +2169,21 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
             resolve_result.resolved_identifier = std::move(function_node);
             resolve_result.resolve_place = IdentifierResolvePlace::NILADIC_FUNCTION;
         }
+    }
+
+    /** Compatibility with the old analyzer: an `ALIAS` column of a table that is named by the alias of an array-joined column.
+      * Example: SELECT aa.k FROM test_table ARRAY JOIN a AS aa; where `a.k` is `ALIAS mapKeys(a)`.
+      *
+      * It is the last step: an identifier that is resolved in any other way, in this scope or in a parent scope,
+      * keeps its meaning. Like the niladic functions above, it is gated on the initial context: it is done once,
+      * after the whole scope walk, for the scope of the identifier and not for every parent scope of the walk.
+      */
+    if (!resolve_result.resolved_identifier
+        && !resolve_result.ambiguous_in_join_tree
+        && identifier_resolve_context.isInitialContext()
+        && identifier_resolve_context.allow_to_check_join_tree)
+    {
+        resolve_result = tryResolveAliasColumnByArrayJoinAlias(identifier_lookup, scope);
     }
 
     it->second.count--;
@@ -2780,6 +2834,33 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
 
 QueryTreeNodePtr createProjectionForUsing(const ColumnNode & using_column_node, JoinKind join_kind, IdentifierResolveScope & scope, std::optional<JoinTableSide> preserved_side);
 
+/** Returns true if the expression is a subcolumn of an array-joined column: `getSubcolumn(array_join_column, 'path')`,
+  * a subcolumn of such a subcolumn, or its conversion to the declared type of an `ALIAS` column with `_CAST`.
+  *
+  * A subcolumn of an array-joined column is resolved into such a function instead of a column, and so is
+  * an `ALIAS` column of the table that is named by the alias of an array-joined column.
+  */
+static bool isSubcolumnOfArrayJoinColumn(const QueryTreeNodePtr & expression)
+{
+    const IQueryTreeNode * node = expression.get();
+    while (const auto * function_node = node->as<FunctionNode>())
+    {
+        const auto & function_name = function_node->getFunctionName();
+        const auto & function_arguments = function_node->getArguments().getNodes();
+        if ((function_name != "getSubcolumn" && function_name != "_CAST") || function_arguments.size() != 2)
+            return false;
+
+        node = function_arguments[0].get();
+    }
+
+    const auto * column_node = node->as<ColumnNode>();
+    if (!column_node)
+        return false;
+
+    auto column_source = column_node->getColumnSourceOrNull();
+    return column_source && column_source->getNodeType() == QueryTreeNodeType::ARRAY_JOIN;
+}
+
 /// Resolve non qualified matcher, using scope join tree node.
 QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope)
 {
@@ -2836,21 +2917,36 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
 
             // TODO: Introduce IdentifierLookupContext::COLUMN and get rid of this check
             auto * resolved_column = resolve_result.resolved_identifier->as<ColumnNode>();
-            if (!resolved_column)
+
+            /// A subcolumn of an array-joined column is not a column node, but it is a column of the JOIN TREE.
+            /// Example: SELECT COLUMNS(aa.keys, aa.k) FROM test_table ARRAY JOIN a AS aa; where `a.k` is `ALIAS mapKeys(a)`.
+            bool is_subcolumn_of_array_join_column = !resolved_column
+                && resolve_result.isResolvedFromJoinTree()
+                && isSubcolumnOfArrayJoinColumn(resolve_result.resolved_identifier);
+
+            if (!resolved_column && !is_subcolumn_of_array_join_column)
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
                         "Identifier '{}' inside COLUMNS matcher must resolve into a column, but got {}. In scope {}",
                         identifier.getFullName(),
                         resolve_result.resolved_identifier->getNodeTypeName(),
                         scope.scope_node->formatASTForErrorMessage());
 
+            /// The result of the compatibility lookup (see `tryResolveAliasColumnByArrayJoinAlias`) has the name of the identifier
+            /// as it is written, also if it is a column: an `ARRAY JOIN` above can make the subcolumn a column, with the name
+            /// of the subcolumn. The projection and the transformers of the matcher take the name of the pair, and `APPLY`
+            /// names its result by the name that is recorded for the node, so it is recorded like for `keep_written_names`.
+            bool is_alias_column_by_array_join_alias = resolve_result.is_alias_column_by_array_join_alias;
+
             auto column_node = resolve_result.resolved_identifier;
-            if (keep_written_names)
+            if (keep_written_names || is_alias_column_by_array_join_alias)
             {
                 column_node = column_node->clone();
                 node_to_projection_name.emplace(column_node, identifier.getFullName());
             }
 
-            result.emplace_back(column_node, resolved_column->getColumnName());
+            bool has_name_of_resolved_column = resolved_column && !is_alias_column_by_array_join_alias;
+
+            result.emplace_back(column_node, has_name_of_resolved_column ? resolved_column->getColumnName() : identifier.getFullName());
         }
         return result;
     }
