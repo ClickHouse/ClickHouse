@@ -900,7 +900,7 @@ the statistics of the parts written with it have to be rematerialized after a do
 Default `max_rows` for `set` skip indexes declared without an argument, as in `TYPE set()`.
 An explicit argument, as in `TYPE set(1000)`, overrides it. `0` means unlimited.
 )", 0, \
-        {"26.12", 100, 100, "New setting"}) \
+        {"27.1", 100, 100, "New setting"}) \
     DECLARE(Bool, materialize_skip_indexes_on_merge, true, R"(
 When enabled, merges build and store skip indices for new parts.
 Otherwise they can be created/stored by explicit [MATERIALIZE INDEX](/reference/statements/alter/skipping-index#materialize-index)
