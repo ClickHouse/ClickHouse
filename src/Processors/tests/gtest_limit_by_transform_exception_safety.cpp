@@ -5,12 +5,14 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/Chunk.h>
 #include <Processors/ISimpleTransform.h>
+#include <Processors/Transforms/LimitByGroupFilter.h>
 #include <Processors/Transforms/LimitByTransform.h>
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTracker.h>
@@ -311,6 +313,30 @@ TEST(LimitByTransform, KeepsAGroupForEveryLowCardinalityKeyWhenAnAllocationThrow
             ++throwing_iterations;
         }
         EXPECT_GT(throwing_iterations, 0u);
+    }
+}
+
+/// A filter that keeps fingerprints keeps room for the fingerprint of the next group, so its fingerprints grow one group
+/// earlier than on demand. The growth estimate of a new key, which decides whether external `LIMIT BY` spills before
+/// inserting it, must cover that growth.
+TEST(LimitByGroupFilter, GrowthEstimateCoversFingerprints)
+{
+    const DataTypePtr key_type = make_intrusive<DataTypeDynamic>();
+    const SharedHeader header = makeHeader(key_type);
+    LimitByTransform owner(header, /*group_length_=*/ 1, /*group_offset_=*/ 0, Names{"key"});
+    LimitByGroupFilter filter(*header, Names{"key"}, /*group_offset_=*/ 0, /*group_limit_end_=*/ 1, owner, /*keep_fingerprints_=*/ true);
+    ASSERT_EQ(filter.getKeyRepresentation(), SpillKeyRepresentation::Hash128);
+
+    /// The first chunk also allocates the initial fingerprints.
+    filter.filter(makeKeyChunk(key_type, {Field(UInt64(0))}));
+    for (UInt64 key = 1; key < 1000; ++key)
+    {
+        Chunk chunk = makeKeyChunk(key_type, {Field(key)});
+        filter.prepareForInsert(chunk);
+        const size_t estimate = filter.estimateGrowthMemory(chunk);
+        const size_t bytes_before = filter.getTotalByteCount();
+        filter.filter(std::move(chunk));
+        ASSERT_LE(filter.getTotalByteCount() - bytes_before, estimate) << "key " << key;
     }
 }
 

@@ -548,8 +548,9 @@ ColumnRawPtrs LimitByGroupFilter::getKeyColumns(const Columns & columns) const
 size_t LimitByGroupFilter::estimateGroupStateGrowth(size_t new_groups) const
 {
     size_t growth = estimateVectorGrowth(group_counts, new_groups);
+    /// `group_fingerprints` also keeps room for the group after them.
     if (retains_fingerprints)
-        growth += estimateVectorGrowth(group_fingerprints, new_groups);
+        growth += estimateVectorGrowth(group_fingerprints, new_groups + 1);
     return growth;
 }
 
