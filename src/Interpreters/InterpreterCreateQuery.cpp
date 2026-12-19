@@ -33,6 +33,7 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
+#include <Common/randomSeed.h>
 #include <Common/thread_local_rng.h>
 #include <Common/typeid_cast.h>
 
@@ -3082,6 +3083,26 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
+    DatabasePtr database;
+    bool need_add_to_database = !create.isTemporary();
+    // In case of an ON CLUSTER query, the database may not be present on the initiator node
+    if (need_add_to_database)
+        database = DatabaseCatalog::instance().tryGetDatabase(database_name);
+
+    const bool select_bound_elsewhere = create.select && database && isFreshDefinition(mode) && !is_restore_from_backup && !internal
+        && current_database != database_name && database->shouldReplicateQuery(getContext(), query_ptr);
+
+    /// The replicas run the `SELECT` and the column defaults with the replicated database as the current database: qualify
+    /// them as a view's `SELECT`, after the SQL UDF substitution so that names from UDF bodies are qualified too.
+    if (select_bound_elsewhere && (!create.isView() || create.is_populate))
+    {
+        ApplyWithSubqueryVisitor::visit(*create.select, getContext()->getSettingsRef()[Setting::max_expanded_ast_elements].value);
+        AddDefaultDatabaseVisitor visitor(getContext(), current_database);
+        visitor.visit(*create.select);
+        if (create.columns_list)
+            visitor.visit(*create.columns_list);
+    }
+
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);
     rewriteTableFunctionToTableEngine(create, properties, mode);
@@ -3151,12 +3172,6 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 = getConstraintsDescription(create.columns_list->constraints, properties.columns, getContext());
     }
 
-    DatabasePtr database;
-    bool need_add_to_database = !create.isTemporary();
-    // In case of an ON CLUSTER query, the database may not be present on the initiator node
-    if (need_add_to_database)
-        database = DatabaseCatalog::instance().tryGetDatabase(database_name);
-
     if (create.refresh_strategy && !create.refresh_strategy->isAppend() && isFreshDefinition(mode))
     {
         if (database && database->getEngineName() != "Atomic" && database->getEngineName() != "Replicated")
@@ -3216,6 +3231,100 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
                 "CREATE AS SELECT is not supported with Replicated databases. Consider using separate CREATE and INSERT queries.");
+        }
+    }
+
+    if (select_bound_elsewhere && create.isCreateQueryWithImmediateInsertSelect())
+    {
+        /// A name left to the current database (the table of `joinGet`, `loop`, ...) binds to another object on the replicas:
+        /// refuse it by analyzing without a current database.
+        auto check = [&]
+        {
+            auto analysis_context = Context::createCopy(getContext());
+            analysis_context->makeQueryContext();
+            analysis_context->setCurrentDatabaseUnchecked("_no_current_database_" + toString(UUIDHelpers::generateV4()));
+            if (create.is_materialized_view)
+                analysis_context->setAllowCompoundTableIdentifierQualification(false);
+
+            InterpreterSelectQueryAnalyzer::getSampleBlock(create.select->clone(), analysis_context, SelectQueryOptions{}.analyze());
+            /// The replicas' INSERT also evaluates the defaults and CHECK constraints of the new table and of the `TO` table.
+            if (create.columns_list && create.columns_list->columns)
+            {
+                /// The columns are final here, so they are neither made `Nullable` nor flattened again.
+                analysis_context->setSetting("data_type_default_nullable", false);
+                analysis_context->setSetting("flatten_nested", false);
+                auto columns_list = create.columns_list->clone();
+                const auto & columns_ast = columns_list->as<ASTColumns &>();
+                auto columns = getColumnsDescription(columns_ast, analysis_context, mode, is_restore_from_backup);
+                std::ignore = getConstraintsDescription(columns_ast.constraints, columns, analysis_context, /* validate_expressions = */ true)
+                    .getExpressions(analysis_context, columns.getAllPhysical());
+            }
+            if (create.is_materialized_view && create.hasTargetTableID(ViewTarget::To))
+            {
+                if (auto target = DatabaseCatalog::instance().tryGetTable(create.getTargetTableID(ViewTarget::To), analysis_context))
+                {
+                    auto stored_context = createContextForStoredDefinition(analysis_context);
+                    auto target_metadata = target->getInMemoryMetadataPtr(stored_context, false);
+                    const auto & target_columns = target_metadata->getColumns();
+                    auto default_expr_list = make_intrusive<ASTExpressionList>();
+                    for (const auto & column : target_columns)
+                    {
+                        if (!column.default_desc.expression || column.default_desc.kind == ColumnDefaultKind::Alias)
+                            continue;
+                        auto expression = column.default_desc.expression->clone();
+                        expression->setAlias(column.name + "_tmp_check" + toString(randomSeed()));
+                        default_expr_list->children.push_back(std::move(expression));
+                    }
+                    if (!default_expr_list->children.empty())
+                        validateColumnsDefaultsAndGetSampleBlock(default_expr_list, target_columns.getAll(), stored_context);
+                    std::ignore = target_metadata->getConstraints().getExpressions(stored_context, target_columns.getAllPhysical());
+                }
+            }
+        };
+
+        /// The same test as the `IF NOT EXISTS` no-op of `doCreateTable`, detached tables included.
+        auto is_table_name_taken = [&]
+        {
+            if (database->isTableExist(create.getTable(), getContext()))
+                return true;
+            try
+            {
+                database->checkMetadataFilenameAvailability(create.getTable());
+            }
+            catch (const Exception & e)
+            {
+                if (e.code() == ErrorCodes::TABLE_ALREADY_EXISTS)
+                    return true;
+                throw;
+            }
+            return false;
+        };
+
+        try
+        {
+            check();
+        }
+        catch (Exception & e)
+        {
+            /// `IF NOT EXISTS` over an existing table is a no-op that does not run the SELECT: keep it one, and if the table
+            /// is dropped before the replicas get here, let them create it without running the SELECT.
+            if (create.if_not_exists && is_table_name_taken())
+            {
+                if (create.is_materialized_view)
+                    create.is_populate = false;
+                else
+                    create.is_create_empty = true;
+            }
+            else
+            {
+                if (e.code() == ErrorCodes::ACCESS_DENIED)
+                    throw;
+                e.addMessage("While checking the query as the replicas of the Replicated database {} run it: they use that database "
+                    "as the current database, not {}, so the query is checked without a current database. Qualify with a database "
+                    "every name that depends on the current database, such as the table of joinGet or a table argument of a "
+                    "table function", backQuoteIfNeed(database_name), backQuoteIfNeed(current_database));
+                throw;
+            }
         }
     }
 
