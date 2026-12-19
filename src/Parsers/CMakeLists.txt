@@ -62,3 +62,15 @@ if (LEXER_STANDALONE_BUILD)
     )
 endif ()
 
+
+# Not for merging: the benchmark behind the numbers of PR #144035, and the unit test of the memo as a target of its own,
+# to build it without the unit tests of the project.
+clickhouse_add_executable(incremental_parser_bench_local examples/incremental_parser_bench_local.cpp)
+target_link_libraries(incremental_parser_bench_local PRIVATE clickhouse_parsers dbms)
+add_library(local_gtest STATIC ${ClickHouse_SOURCE_DIR}/contrib/googletest/googletest/src/gtest-all.cc ${ClickHouse_SOURCE_DIR}/contrib/googletest/googletest/src/gtest_main.cc)
+target_include_directories(local_gtest SYSTEM PUBLIC ${ClickHouse_SOURCE_DIR}/contrib/googletest/googletest/include)
+target_include_directories(local_gtest SYSTEM PRIVATE ${ClickHouse_SOURCE_DIR}/contrib/googletest/googletest)
+target_compile_options(local_gtest PUBLIC -U_LIBCPP_DISALLOW_PRINTING_POINTERS -UFMT_DISALLOW_POINTERS)
+target_compile_options(local_gtest PRIVATE -w)
+clickhouse_add_executable(parse_memo_gtest tests/gtest_parse_memo.cpp)
+target_link_libraries(parse_memo_gtest PRIVATE local_gtest clickhouse_parsers dbms)
