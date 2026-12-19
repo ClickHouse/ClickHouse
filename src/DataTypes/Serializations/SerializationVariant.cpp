@@ -1176,6 +1176,7 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     auto & column_variant = assert_cast<ColumnVariant &>(column);
     FormatSettings modified_settings = settings;
     modified_settings.allow_special_bool_values = settings.allow_special_bool_values_inside_variant;
+    modified_settings.reject_narrow_float_overflow = true;
     bool time_overflow_saturated = false;
     size_t prev_size = 0;
 

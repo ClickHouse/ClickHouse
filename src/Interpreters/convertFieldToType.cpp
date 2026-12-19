@@ -1520,6 +1520,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         if (col->tryInsert(src))
             return src;
 
+        /// A `Float32` or `BFloat16` alternative must not turn a finite number parsed from a string into infinity.
+        FormatSettings variant_format_settings = format_settings;
+        variant_format_settings.reject_narrow_float_overflow = true;
+
         /// Note: the exact-alternative preference below applies only to fields that fall through to
         /// the conversion loop. A field accepted by the two fast paths above keeps `ColumnVariant`'s
         /// pre-existing alternative selection: the discriminator is chosen at column-insert time by
@@ -1543,7 +1547,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// when `convert_inexact_floats` was requested by the caller (the `values`/insert path).
         for (const auto & variant : type_variant->getVariants())
         {
-            auto res = tryConvertFieldToType(src, *variant, from_type_hint, format_settings, /*strict=*/true);
+            auto res = tryConvertFieldToType(src, *variant, from_type_hint, variant_format_settings, /*strict=*/true);
             if (!res.isNull())
                 return res;
         }
@@ -1552,7 +1556,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         {
             for (const auto & variant : type_variant->getVariants())
             {
-                auto res = tryConvertFieldToType(src, *variant, from_type_hint, format_settings, /*strict=*/false, convert_inexact_floats);
+                auto res = tryConvertFieldToType(src, *variant, from_type_hint, variant_format_settings, /*strict=*/false, convert_inexact_floats);
                 if (!res.isNull())
                     return res;
             }

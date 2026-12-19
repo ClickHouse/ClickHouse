@@ -314,6 +314,9 @@ struct FormatSettings : FormatSettingsEnums
     String bool_false_representation = "false";
     bool allow_special_bool_values = true;
     bool allow_special_bool_values_inside_variant = false;
+    /// Float32 and BFloat16 refuse a finite number that overflows to infinity. Set by `Variant` while it tries an alternative,
+    /// so the value can go to a wider one.
+    bool reject_narrow_float_overflow = false;
     /// If not null, the non-throwing readers of an integer into `Time` and `Time64` set it to true when they saturate an out-of-range value.
     bool * time_overflow_saturated = nullptr;
     /// If true, a Variant tries its variants in the fallback order of SerializationVariant.
