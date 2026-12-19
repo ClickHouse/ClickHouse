@@ -1,0 +1,14 @@
+-- { echo }
+
+SELECT hex(formatRow('Protobuf', CAST(NULL, 'Nullable(String)') AS s, toInt32(0) AS `s.extra`, toInt32(1) AS k));
+021001
+SELECT hex(formatRow('Protobuf', toInt32(0) AS `s.extra`, CAST(NULL, 'Nullable(String)') AS s, toInt32(1) AS k));
+021001
+SELECT hex(formatRow('Protobuf', CAST(NULL, 'Nullable(String)') AS s, toInt32(1) AS k));
+021001
+SELECT hex(formatRow('Protobuf', CAST('a', 'Nullable(String)') AS s, toInt32(0) AS `s.extra`, toInt32(1) AS k));
+070A030A01611001
+SELECT hex(formatRow('Protobuf', toInt32(0) AS `s.extra`, CAST('a', 'Nullable(String)') AS s, toInt32(1) AS k));
+070A030A01611001
+SELECT hex(formatRow('Protobuf', toInt32(0) AS `s.extra`, CAST('', 'Nullable(String)') AS s, toInt32(1) AS k));
+040A001001
