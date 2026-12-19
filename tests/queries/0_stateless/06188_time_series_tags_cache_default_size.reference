@@ -1,0 +1,50 @@
+--- 1 GiB working memory: shared default lowered, explicit 5 GiB per-table override, reset ---
+unset_in_show	0
+override_in_show	1
+reset_in_show	0
+shared_init=107374182
+shared_attach=107374182
+per_table=5368709120
+shared_attach=107374182
+--- 8 GiB working memory: shared default lowered to 10% ---
+shared_init=858993459
+shared_attach=858993459
+--- 64 GiB working memory: shared default capped at 5 GiB ---
+shared_init=5368709120
+shared_attach=5368709120
+--- multiple tables share one server-wide default cache with per-table isolation and invalidation ---
+isolated_insert	1	1
+shared_metrics	TimeSeriesTagsDeduplicationCacheBytes	320
+shared_metrics	TimeSeriesTagsDeduplicationCacheEntries	2
+entries_after_clear_t1	1
+after_clear_t1	2	1
+after_truncate_t1	1	1
+after_alter_t1	2	1
+entries_after_drop_t1	1
+after_drop_t1	1
+after_unrelated_uuid_ddl	1
+shared_init=107374182
+shared_attach=107374182
+shared_attach=107374182
+shared_attach=107374182
+shared_attach=107374182
+shared_attach=107374182
+--- warmed shared SLRU invalidation reclaims protected capacity ---
+warmed_initial	30000
+warmed_entries_after_clear	0
+warmed_after_clear	60000
+warmed_entries_after_truncate	0
+warmed_after_truncate	30000
+warmed_entries_after_alter	0
+warmed_after_alter	60000
+warmed_entries_after_drop	0
+warmed_after_drop_recreate	30000
+--- behavioral deduplication, disable, eviction, explicit 5 GiB, and reset ---
+default_dedup	1
+disabled_dedup	2
+eviction	e1	1
+eviction	e2	2
+eviction	e3	1
+eviction	e4	1
+explicit_5g	4
+after_reset	5

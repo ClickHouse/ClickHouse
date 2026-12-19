@@ -150,6 +150,8 @@
 #include <IO/AsyncReadCounters.h>
 #include <IO/UncompressedCache.h>
 #include <Storages/MergeTree/ColumnsCache.h>
+#include <Storages/TimeSeries/TimeSeriesDeduplicationCache.h>
+#include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <IO/MMappedFileCache.h>
 #include <IO/WriteSettings.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -312,6 +314,8 @@ namespace CurrentMetrics
     extern const Metric IndexMarkCacheFiles;
     extern const Metric MarkCacheBytes;
     extern const Metric MarkCacheFiles;
+    extern const Metric TimeSeriesTagsDeduplicationCacheBytes;
+    extern const Metric TimeSeriesTagsDeduplicationCacheEntries;
     extern const Metric UniqueKeyIndexCacheBytes;
     extern const Metric UniqueKeyIndexCacheEntries;
     extern const Metric DeleteBitmapCacheBytes;
@@ -784,6 +788,7 @@ struct ContextSharedPart : boost::noncopyable
     mutable ResourceManagerPtr resource_manager;
     mutable UncompressedCachePtr uncompressed_cache TSA_GUARDED_BY(mutex);            /// The cache of decompressed blocks.
     mutable MarkCachePtr mark_cache TSA_GUARDED_BY(mutex);                            /// Cache of marks in compressed files.
+    mutable TimeSeriesTagsDeduplicationCachePtr time_series_tags_deduplication_cache TSA_GUARDED_BY(mutex); /// Shared default deduplication cache for TimeSeries tags tables.
     mutable UniqueKeyIndexCachePtr unique_key_index_cache TSA_GUARDED_BY(mutex);               /// RocksDB-compatible block cache over CacheBase for the UNIQUE KEY index (nullptr when RocksDB unavailable or disabled).
     mutable DeleteBitmapCachePtr delete_bitmap_cache TSA_GUARDED_BY(mutex);           /// UNIQUE KEY per-part delete-bitmap cache.
     mutable UniqueKeySSTReaderCachePtr unique_key_sst_reader_cache TSA_GUARDED_BY(mutex);     /// Cache of opened UNIQUE KEY SST readers (nullptr when RocksDB unavailable or disabled).
@@ -5628,6 +5633,34 @@ void Context::clearMarkCache() const
     JemallocCacheArena::purge();
 }
 
+TimeSeriesTagsDeduplicationCachePtr Context::getOrCreateTimeSeriesTagsDeduplicationCache() const
+{
+    {
+        SharedLockGuard lock(shared->mutex);
+        if (shared->time_series_tags_deduplication_cache)
+            return shared->time_series_tags_deduplication_cache;
+    }
+
+    std::lock_guard lock(shared->mutex);
+    if (!shared->time_series_tags_deduplication_cache)
+    {
+        const Int64 memory_limit = total_memory_tracker.getHardLimit();
+        const size_t working_memory_bytes = (memory_limit > 0)
+            ? static_cast<size_t>(memory_limit)
+            : getMemoryAmountOrZero();
+        const size_t max_size_bytes = getDefaultTagsDeduplicationCacheSizeBytes(working_memory_bytes);
+        shared->time_series_tags_deduplication_cache = std::make_shared<TimeSeriesTagsDeduplicationCache>(
+            CurrentMetrics::TimeSeriesTagsDeduplicationCacheBytes,
+            CurrentMetrics::TimeSeriesTagsDeduplicationCacheEntries,
+            max_size_bytes);
+        LOG_DEBUG(
+            shared->log,
+            "Created shared TimeSeries tags deduplication cache with max_size_bytes = {}",
+            max_size_bytes);
+    }
+    return shared->time_series_tags_deduplication_cache;
+}
+
 void Context::setUniqueKeyIndexCache(
     [[maybe_unused]] const String & cache_policy,
     [[maybe_unused]] size_t max_cache_size_in_bytes,
@@ -6724,6 +6757,9 @@ void Context::clearCaches() const
     if (shared->delete_bitmap_cache)
         shared->delete_bitmap_cache->clear();
 
+    /// Intentionally not clearing `time_series_tags_deduplication_cache`: each table handle scopes its keys
+    /// with a fresh monotonic id, so recreated tables never collide with dropped ones and unrelated DDL must
+    /// not invalidate other tables' entries.
     /// Intentionally not clearing the query result cache which is transactionally inconsistent by design.
 }
 
