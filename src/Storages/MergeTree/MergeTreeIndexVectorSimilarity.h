@@ -147,8 +147,13 @@ public:
     ~MergeTreeIndexConditionVectorSimilarity() override = default;
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
-    [[nodiscard]] bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
-    [[nodiscard]] NearestNeighbours calculateApproximateNearestNeighbors(MergeTreeIndexGranulePtr granule) const override;
+    [[nodiscard]] bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
+    /// Allows MergeTree index analysis to keep using the vector index even after scalar indexes have
+    /// narrowed the readable marks, provided those restrictions can be passed as row filters.
+    bool supportsInTraversalVectorFilter() const override;
+    /// Optional `filter` is consumed only by the exact filtered-search fallback. Non-exact ANN
+    /// searches keep the existing postfilter behavior.
+    [[nodiscard]] NearestNeighbours calculateApproximateNearestNeighbors(MergeTreeIndexGranulePtr granule, const VectorSearchFilter * filter) const override;
     [[nodiscard]] std::string getDescription() const override { return ""; }
 
 private:
