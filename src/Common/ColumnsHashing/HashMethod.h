@@ -691,7 +691,7 @@ struct HashMethodFixedString : public columns_hashing_impl::HashMethodBase<
     static constexpr bool has_pre_computed_hashes = false;
 
     size_t n;
-    const ColumnFixedString::Chars * chars;
+    const UInt8 * chars;
 
     HashMethodFixedString(const ColumnRawPtrs & key_columns, const Sizes & /*key_sizes*/, const HashMethodContextPtr &, RowRange /*rows*/ = {}) : Base(key_columns[0])
     {
@@ -706,14 +706,14 @@ struct HashMethodFixedString : public columns_hashing_impl::HashMethodBase<
         }
         const ColumnFixedString & column_string = assert_cast<const ColumnFixedString &>(*column);
         n = column_string.getN();
-        chars = &column_string.getChars();
+        chars = column_string.getChars().data();
     }
 
     /// Returns the row's bytes in the padded source column, without persisting the key. The view remains
     /// valid for this block and permits reads up to 15 bytes past its end.
     [[nodiscard]] std::string_view getKeyBytes(size_t row) const
     {
-        return {reinterpret_cast<const char *>(&(*chars)[row * n]), n};
+        return {reinterpret_cast<const char *>(&chars[row * n]), n};
     }
 
     auto getKeyHolder(size_t row, [[maybe_unused]] Arena & pool) const
@@ -785,6 +785,9 @@ struct HashMethodKeysFixed
 
     PaddedPODArray<Key> prepared_keys;
 
+    /// The data of the key columns for `packFixed`: of the dictionaries for `LowCardinality` keys, of the nested columns for `Nullable` ones.
+    FixedColumnsData<sizeof(Key)> fixed_columns_data{};
+
     /// Set when this state covers only a sub-range of the block. `prepared_keys` then holds that
     /// sub-range, starting at `prepared_keys_begin`, or is empty; a row it does not hold is packed on
     /// its own.
@@ -853,6 +856,11 @@ struct HashMethodKeysFixed
                 else
                     low_cardinality_keys.nested_columns[i] = key_columns[i];
             }
+            fillFixedColumnsData(low_cardinality_keys.nested_columns, key_sizes, fixed_columns_data);
+        }
+        else
+        {
+            fillFixedColumnsData(Base::getActualColumns(), key_sizes, fixed_columns_data);
         }
 
         if (usePreparedKeys(key_sizes))
@@ -941,7 +949,7 @@ struct HashMethodKeysFixed
                 {
                     if (row >= prepared_keys_begin && row - prepared_keys_begin < prepared_keys.size())
                         return prepared_keys[row - prepared_keys_begin];
-                    return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, Base::createBitmap(row));
+                    return packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes, Base::createBitmap(row));
                 }
             }
 
@@ -949,12 +957,12 @@ struct HashMethodKeysFixed
                 return prepared_keys[row];
 
             auto bitmap = Base::createBitmap(row);
-            return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, bitmap);
+            return packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes, bitmap);
         }
         else
         {
             if constexpr (has_low_cardinality)
-                return packFixed<Key, true>(row, keys_size, low_cardinality_keys.nested_columns, key_sizes,
+                return packFixed<Key, true>(row, keys_size, fixed_columns_data.data(), key_sizes,
                                             &low_cardinality_keys.positions, &low_cardinality_keys.position_sizes);
 
             if constexpr (for_sub_range)
@@ -977,7 +985,7 @@ struct HashMethodKeysFixed
                 return packFixedShuffle<Key>(columns_data.get(), keys_size, key_sizes.data(), row, masks.get());
             }
 #endif
-            return packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes);
+            return packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes);
         }
     }
 
@@ -1064,7 +1072,7 @@ private:
             for (size_t k = 0; k < num_maps_with_nulls; ++k)
                 any_null |= maps_with_nulls[k][row];
             if (any_null)
-                prepared_keys[row - begin] = packFixed<Key>(row, keys_size, Base::getActualColumns(), key_sizes, Base::createBitmap(row));
+                prepared_keys[row - begin] = packFixed<Key>(row, keys_size, fixed_columns_data.data(), key_sizes, Base::createBitmap(row));
         }
     }
 };
@@ -1224,6 +1232,8 @@ struct HashMethodHashed
         size_t rows_end = 0;
         /// The number of rows of a run that match `last_row` one by one before its next rows are searched for.
         size_t scan_after = min_rows;
+        /// The rows a state that skips rows is never asked about, if known.
+        const UInt8 * skipped_rows = nullptr;
         bool enabled = false;
     };
     struct NoPreparedKeys {};
@@ -1239,9 +1249,8 @@ struct HashMethodHashed
         {
             prepared.rows_end = std::min(rows.end, key_columns.empty() ? 0 : key_columns[0]->size());
             prepared.enabled = !rows.skips_rows && prepared.rows_end >= rows.begin + PreparedKeys::min_rows;
-            /// A state that skips rows never scans: a scan would read rows that are never asked about.
             if (rows.skips_rows)
-                prepared.scan_after = std::numeric_limits<size_t>::max();
+                setSkippedRows(rows);
         }
     }
 
@@ -1321,7 +1330,15 @@ private:
 
     NO_INLINE void prepareRun(size_t row) requires (prepare_keys)
     {
-        const size_t end = key_slices.endOfEqualRows(row, std::min(prepared.rows_end, row + 1 + PreparedKeys::max_rows));
+        size_t end = std::min(prepared.rows_end, row + 1 + PreparedKeys::max_rows);
+        /// A state that skips rows scans no skipped row.
+        if (prepared.skipped_rows)
+        {
+            end = nextSkippedRow(row + 1, end);
+            if (end - row - 1 < prepared.scan_after)
+                end = row + 1;
+        }
+        end = key_slices.endOfEqualRows(row, end);
         prepared.begin = row + 1;
         prepared.size = end - prepared.begin;
         if (prepared.size)
@@ -1330,7 +1347,30 @@ private:
         if (prepared.size >= prepared.scan_after)
             prepared.scan_after = PreparedKeys::min_rows;
         else
+        {
             prepared.scan_after = std::min(2 * prepared.scan_after, PreparedKeys::max_rows);
+            /// A state that skips rows may look up no other row of this run, so count the next `scan_after` rows from this one.
+            last_row = row;
+        }
+    }
+
+    /// The first row in [begin, end) that a state that skips rows is not asked about, or `end`.
+    [[nodiscard]] size_t nextSkippedRow(size_t begin, size_t end) const requires (prepare_keys)
+    {
+        while (begin + 8 <= end && unalignedLoad<UInt64>(prepared.skipped_rows + begin) == 0)
+            begin += 8;
+        while (begin < end && !prepared.skipped_rows[begin])
+            ++begin;
+        return begin;
+    }
+
+    /// No scan without the skipped rows or byte-comparable keys; a block that skips no row scans like a state that skips none.
+    NO_INLINE void setSkippedRows(const RowRange & rows) requires (prepare_keys)
+    {
+        if (!rows.skipped_rows || !key_slices.isUsable())
+            prepared.scan_after = std::numeric_limits<size_t>::max();
+        else if (prepared.rows_end > rows.begin && !memoryIsZero(rows.skipped_rows, rows.begin, prepared.rows_end))
+            prepared.skipped_rows = rows.skipped_rows;
     }
 
     NO_INLINE void prepareKeys(size_t row) requires (prepare_keys)

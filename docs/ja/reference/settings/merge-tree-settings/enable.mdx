@@ -17,13 +17,11 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 ## enable_adaptive_codec_selection {#enable_adaptive_codec_selection}
 
-<BetaBadge />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "新しい設定"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "適応型コーデック選択が本番環境での利用に対応し、デフォルトで有効になりました。"}]}, {"id": "row-3","items": [{"label": "26.11"},{"label": "0"},{"label": "適応型コーデック選択がベータに移行しました。"}]}]} />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "0"},{"label": "新しい設定"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "適応型コーデック選択がベータに移行しました。"}]}]} />
-
-有効にすると、マージとミューテーションでは、デフォルトのコーデック (`CODEC` 句がない、または `CODEC(Default)`) を使用するカラムごとに、block 単位でコーデックが選択されます。
+有効にすると、マージとミューテーションでは、デフォルトコーデック (`CODEC` 句がない、または `CODEC(Default)`) を使用するカラムごとに、block 単位でコーデックが選択されます。
 候補は、テーブルのデフォルトコーデック (`default_compression_codec` 設定を参照) 、`NONE`、およびカラム型に適した特殊用途のコーデックです。これらはそれぞれ単独で試されるほか、デフォルトコーデックが `LZ4` や `ZSTD` などの汎用圧縮である場合は、各候補の後にデフォルトコーデックを組み合わせたものも試されます。
 出力サイズが最小のものが選択され、圧縮できない block は生データのまま保存されます。この選択は `adaptive_codec_selection_period` 個の block ごとに 1 つの block で行われ、その間の block では同じ選択結果が再利用されます。
 デフォルトコーデックに暗号化 (例: `AES_128_GCM_SIV`) が含まれるカラムはアダプティブ選択の対象にならないため、暗号化は常に適用されます。
@@ -105,6 +103,19 @@ block ごとのコーデックは、[`mergeTreeCodecBlockCounts`](/ja/reference/
 Full storage を使用する Wide パーツに対してミューテーションを実行する際、隣接する単一の `UPDATE _row_exists = 0` コマンドを結合します。永続化されたミューテーションコマンドおよびその
 バージョンは変更されません。
 各コマンドを個別に実行するには、false に設定します。
+
+## enable_text_index_phrase_search {#enable_text_index_phrase_search}
+
+**別名**: `allow_experimental_text_index_phrase_search`
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "新しい設定"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "フレーズ検索をベータに移行し、デフォルトで有効化しました。設定の別名 `allow_experimental_text_index_phrase_search` を追加しました。"}]}]} />
+
+`support_phrase_search` 引数を指定したテキストインデックスの作成を許可します。
+この引数を指定するとトークンの位置が保存され、フレーズの完全一致検索が可能になります。
 
 ## enable_the_endpoint_id_with_zookeeper_name_prefix {#enable_the_endpoint_id_with_zookeeper_name_prefix}
 

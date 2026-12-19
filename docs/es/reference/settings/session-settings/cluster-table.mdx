@@ -41,14 +41,15 @@ Requiere que todos los servidores del cluster lo admitan, ya que una tarea con u
 
 <SettingsInfoBlock type="ObjectStorageGranularityLevel" default_value="file" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "file"},{"label": "Nueva configuración."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "file"},{"label": "Nuevo ajuste."}]}]} />
 
-Controla cómo se dividen los datos en tareas al ejecutar una función de tabla cluster.
+Controla cómo se dividen los datos en tareas al ejecutar una función de tabla de clúster.
 
-Esta configuración define la granularidad de la distribución del trabajo en el clúster:
+Esta configuración define la granularidad de la distribución del trabajo en el cluster:
 
 * `file` — cada tarea procesa un archivo completo.
 * `bucket` — las tareas se crean para cada bloque de datos interno dentro de un archivo (por ejemplo, grupos de filas de Parquet).
+  Los formatos sin bloques internos, como `CSV`, siguen usando una tarea por archivo.
 
 Elegir una granularidad más fina (como `bucket`) puede mejorar el paralelismo al trabajar con un número reducido de archivos grandes.
 Por ejemplo, si un archivo Parquet contiene varios grupos de filas, habilitar la granularidad `bucket` permite que cada grupo se procese de forma independiente en distintos workers.

@@ -184,7 +184,8 @@ namespace
     struct LazyExecutionInfo
     {
         bool can_be_lazy_executed{};
-        /// For each node we need to know all it's ancestors that are short-circuit functions.
+        /// For each node we need to know its ancestors that are short-circuit functions, except the ones that reach it
+        /// only through a lazily executed argument of another short-circuit function.
         /// Also we need to know which arguments of this short-circuit functions are ancestors for the node
         /// (we will store the set of indexes of arguments), because for some short-circuit function we shouldn't
         /// enable lazy execution for nodes that are common descendants of different function arguments.
@@ -220,6 +221,7 @@ static void setLazyExecutionInfo(
     for (const auto & parent : node_info.parents)
     {
         setLazyExecutionInfo(parent, reverse_info, short_circuit_nodes, lazy_execution_infos);
+        bool is_executed_on_all_rows_of_parent = true;
         /// Update current node info according to parent info.
         if (short_circuit_nodes.contains(parent))
         {
@@ -232,10 +234,13 @@ static void setLazyExecutionInfo(
                     indexes.insert(i);
             }
 
+            /// Only the arguments with disabled lazy execution are executed on all rows of the function.
+            is_executed_on_all_rows_of_parent = false;
             for (auto idx : short_circuit_nodes.at(parent).arguments_with_disabled_lazy_execution)
             {
                 if (idx < parent->children.size() && node == parent->children[idx])
                 {
+                    is_executed_on_all_rows_of_parent = true;
                     /// We shouldn't add this index in node info in this case.
                     indexes.erase(idx);
                     /// Disable lazy execution for current node only if it's disabled for short-circuit node,
@@ -250,6 +255,10 @@ static void setLazyExecutionInfo(
         else
             /// If lazy execution is disabled for one of parents, we should disable it for current node.
             lazy_execution_info.can_be_lazy_executed &= lazy_execution_infos[parent].can_be_lazy_executed;
+
+        /// Example: if(cond1, expr, if(cond2, expr, 0)), expr is not a common descendant of the outer if arguments.
+        if (!is_executed_on_all_rows_of_parent)
+            continue;
 
         /// Update info about short-circuit ancestors according to parent info.
         for (const auto & [short_circuit_node, indexes] : lazy_execution_infos[parent].short_circuit_ancestors_info)
@@ -1304,7 +1313,7 @@ void ExpressionActions::execute(
     execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled, check_query_cancellation);
 
     if (block.empty())
-        block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), std::make_shared<DataTypeUInt8>(), "_dummy"});
+        block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), make_intrusive<DataTypeUInt8>(), "_dummy"});
 }
 
 Names ExpressionActions::getRequiredColumns() const

@@ -299,6 +299,12 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     readExprChild("order_by", order_by);
     readExprChild("sample_by", sample_by);
     readTypedChild.operator()<ASTIndexDeclaration>("index_decl", index_decl);
+    /// Only `ParserCreateIndexQuery` sets `part_of_create_index_query`, and `ASTCreateIndexQuery::convertToASTAlterCommand`
+    /// clears it in the command it builds. The index of an `ADD INDEX` with the flag is stored without its name, so the
+    /// definition can parse back as another index: `ADD INDEX x x + y` is stored as `INDEX x + y`, an index `x` on `+y`.
+    if (index_decl && index_decl->as<ASTIndexDeclaration &>().part_of_create_index_query)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'part_of_create_index_query' is not allowed for the index of an ALTER command during AST JSON deserialization");
     readTypedChild.operator()<ASTIdentifier>("index", index);
     readTypedChild.operator()<ASTConstraintDeclaration>("constraint_decl", constraint_decl);
     readTypedChild.operator()<ASTIdentifier>("constraint", constraint);
