@@ -2,6 +2,7 @@
 
 #include <Poco/String.h>
 
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/SipHash.h>
 #include <Parsers/ASTIdentifier.h>
@@ -361,6 +362,8 @@ namespace
 
 void tryFindInputTableFunction(const ASTPtr & ast, ASTPtr & input_function)
 {
+    checkStackSize();
+
     const auto * function = ast->as<ASTFunction>();
     if (!function)
         return;
@@ -402,6 +405,8 @@ void tryFindInputTableFunction(const ASTPtr & ast, ASTPtr & input_function)
 
 void ASTInsertQuery::tryFindInputFunction(const ASTPtr & ast, ASTPtr & input_function)
 {
+    checkStackSize();
+
     if (!ast)
         return;
     for (const auto & child : ast->children)

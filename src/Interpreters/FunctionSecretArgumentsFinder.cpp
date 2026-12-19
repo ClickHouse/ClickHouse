@@ -100,7 +100,7 @@ void FunctionSecretArgumentsFinder::markSecretArgument(size_t index, bool argume
         it->second &= argument_is_named;
 }
 
-void FunctionSecretArgumentsFinder::maskNestedSecretMap(std::string_view name, std::vector<std::string> visible_keys)
+void FunctionSecretArgumentsFinder::maskNestedSecretMap(std::string_view name, VectorWithMemoryTracking<std::string> visible_keys)
 {
     for (size_t i = 0, size = function->arguments->size(); i < size; ++i)
     {
