@@ -4,6 +4,7 @@ import struct
 import threading
 import time
 import uuid
+from datetime import datetime
 
 import pytest
 from kazoo.exceptions import NoNodeError, NodeExistsError
@@ -185,6 +186,196 @@ def test_handshake_to_continue_session_is_expired(started_cluster):
     finally:
         node2.start_clickhouse()
         node3.start_clickhouse()
+        wait_nodes()
+
+
+def test_close_without_quorum_after_client_shutdown(started_cluster):
+    wait_nodes()
+    client = get_keeper_socket(node1.name)
+    try:
+        req = int_long_int_long_struct.pack(0, 0, 10000, 0)
+        req += write_buffer(b"\x00" * 16) + bytes([0])
+        client.sendall(int_struct.pack(45) + req)
+        session_id = int_int_long_struct.unpack_from(client.recv(1_000), 4)[2]
+        assert session_id > 0
+
+        # Do not wait until node1 sees that the quorum is lost: that takes longer than the session timeout,
+        # and the session would expire first. With the other Keepers killed, the Close cannot be committed anyway.
+        node2.stop_clickhouse(kill=True)
+        node3.stop_clickhouse(kill=True)
+
+        close_xid, close_op = 0x7FFFFFFF, -11
+        # A heartbeat after the Close is not processed, and it must not keep the connection open either.
+        heartbeat_xid, heartbeat_op = -2, 11
+        client.sendall(
+            int_struct.pack(8)
+            + int_int_struct.pack(close_xid, close_op)
+            + int_struct.pack(8)
+            + int_int_struct.pack(heartbeat_xid, heartbeat_op)
+        )
+        client.shutdown(socket.SHUT_WR)
+        client.settimeout(20)
+        start = time.monotonic()
+        assert client.recv(1_000) == b""
+        # Without the fix, the connection stays open until the Close request times out.
+        assert time.monotonic() - start < 3
+        assert node1.contains_in_log(
+            f"Client closed connection after close request, session id #{session_id}"
+        )
+    finally:
+        client.close()
+        node2.start_clickhouse()
+        node3.start_clickhouse()
+        wait_nodes()
+
+
+def test_close_after_client_shutdown_answers_earlier_requests(started_cluster):
+    wait_nodes()
+    client = get_keeper_socket(node1.name)
+    try:
+        req = int_long_int_long_struct.pack(0, 0, 10000, 0)
+        req += write_buffer(b"\x00" * 16) + bytes([0])
+        client.sendall(int_struct.pack(45) + req)
+        assert int_int_long_struct.unpack_from(client.recv(1_000), 4)[2] > 0
+
+        create_xid, create_op = 1, 1
+        create = int_int_struct.pack(create_xid, create_op)
+        create += write_buffer(f"/test_close_{uuid.uuid4().hex}".encode())
+        create += write_buffer(b"")
+        # One ACL: all permissions for world:anyone. Flags 0 is a persistent node.
+        create += int_struct.pack(1) + int_struct.pack(31)
+        create += write_buffer(b"world") + write_buffer(b"anyone") + int_struct.pack(0)
+        close_xid, close_op = 0x7FFFFFFF, -11
+        client.sendall(
+            write_buffer(create)
+            + int_struct.pack(8)
+            + int_int_struct.pack(close_xid, close_op)
+        )
+        client.shutdown(socket.SHUT_WR)
+        client.settimeout(20)
+        data = b""
+        while chunk := client.recv(1_000):
+            data += chunk
+        # The Create was accepted before the Close, so its reply is sent even though the client stopped writing.
+        assert len(data) >= int_struct.size + reply_header_struct.size
+        xid, _, error = reply_header_struct.unpack_from(data, int_struct.size)
+        assert (xid, error) == (create_xid, 0)
+    finally:
+        client.close()
+
+
+def test_close_after_client_shutdown_answers_late_requests(started_cluster):
+    wait_nodes()
+    client = get_keeper_socket(node1.name)
+    try:
+        req = int_long_int_long_struct.pack(0, 0, 10000, 0)
+        req += write_buffer(b"\x00" * 16) + bytes([0])
+        client.sendall(int_struct.pack(45) + req)
+        session_id = int_int_long_struct.unpack_from(client.recv(1_000), 4)[2]
+        assert session_id > 0
+
+        create_xid, create_op = 1, 1
+        create = int_int_struct.pack(create_xid, create_op)
+        create += write_buffer(f"/test_close_late_{uuid.uuid4().hex}".encode())
+        create += write_buffer(b"")
+        create += int_struct.pack(1) + int_struct.pack(31)
+        create += write_buffer(b"world") + write_buffer(b"anyone") + int_struct.pack(0)
+        close_xid, close_op = 0x7FFFFFFF, -11
+
+        # Without the other Keepers the Create is not answered before the handler sees the end of the stream.
+        # Pause them instead of killing them: without a quorum the session is not refreshed, so the quorum
+        # must come back long before the session timeout, and a restart is too slow for that.
+        with cluster.pause_container(node2.name), cluster.pause_container(node3.name):
+            client.sendall(
+                write_buffer(create)
+                + int_struct.pack(8)
+                + int_int_struct.pack(close_xid, close_op)
+            )
+            client.shutdown(socket.SHUT_WR)
+            node1.wait_for_log_line(
+                f"Client closed connection after close request, session id #{session_id}",
+                timeout=5,
+            )
+
+        client.settimeout(20)
+        data = b""
+        while chunk := client.recv(1_000):
+            data += chunk
+        # The Create reply comes in a later poll than the end of the stream, and it must still be sent.
+        assert len(data) >= int_struct.size + reply_header_struct.size
+        assert reply_header_struct.unpack_from(data, int_struct.size)[0] == create_xid
+    finally:
+        client.close()
+        wait_nodes()
+
+
+def test_shutdown_after_client_shutdown_with_pending_request(started_cluster):
+    wait_nodes()
+    client = get_keeper_socket(node1.name)
+    try:
+        req = int_long_int_long_struct.pack(0, 0, 10000, 0)
+        req += write_buffer(b"\x00" * 16) + bytes([0])
+        client.sendall(int_struct.pack(45) + req)
+        session_id = int_int_long_struct.unpack_from(client.recv(1_000), 4)[2]
+        assert session_id > 0
+
+        create_xid, create_op = 1, 1
+        create = int_int_struct.pack(create_xid, create_op)
+        create += write_buffer(f"/test_shutdown_{uuid.uuid4().hex}".encode())
+        create += write_buffer(b"")
+        create += int_struct.pack(1) + int_struct.pack(31)
+        create += write_buffer(b"world") + write_buffer(b"anyone") + int_struct.pack(0)
+        close_xid, close_op = 0x7FFFFFFF, -11
+
+        def log_time(substring):
+            lines = node1.grep_in_log(substring, only_latest=True).splitlines()
+            if not lines:
+                return None
+            return datetime.strptime(lines[-1][:26], "%Y.%m.%d %H:%M:%S.%f")
+
+        # Without the other Keepers the Create is never committed, so the handler keeps waiting for its reply.
+        with cluster.pause_container(node2.name), cluster.pause_container(node3.name):
+            client.sendall(
+                write_buffer(create)
+                + int_struct.pack(8)
+                + int_int_struct.pack(close_xid, close_op)
+            )
+            client.shutdown(socket.SHUT_WR)
+            close_line = f"Client closed connection after close request, session id #{session_id}"
+            node1.wait_for_log_line(close_line, timeout=5)
+            close_time = log_time(close_line)
+
+            node1.exec_in_container(["bash", "-c", "pkill -15 clickhouse"], user="root")
+            # Without the fix, the handler wakes up only when its poll times out, 10 s (the session timeout)
+            # after the close line, and then ends at the drain check or as an expired session.
+            drain_line = f"Keeper TCP drain started, closing session #{session_id}$"
+            expired_line = f"Session #{session_id} expired"
+            node1.wait_for_log_line(f"{drain_line}|{expired_line}", timeout=60)
+
+            drain_begin_line = (
+                "Waiting for current connections to servers for tables to finish"
+            )
+            for _ in range(60):
+                drain_begin = log_time(drain_begin_line)
+                if drain_begin is not None and drain_begin > close_time:
+                    break
+                time.sleep(1)
+            else:
+                assert False, "Shutdown did not reach the connection drain"
+
+            # The shutdown can wait for the server's own Keeper client without a quorum. If the drain begins
+            # close to the poll timeout, the test cannot tell a wakeup by the drain from the poll timeout.
+            if (drain_begin - close_time).total_seconds() > 7:
+                pytest.skip(
+                    "Shutdown reached the connection drain too close to the session timeout"
+                )
+            handler_end = log_time(drain_line)
+            assert handler_end is not None, "The handler did not end at the drain"
+            assert (handler_end - drain_begin).total_seconds() < 2
+    finally:
+        client.close()
+        node1.stop_clickhouse()
+        node1.start_clickhouse()
         wait_nodes()
 
 
