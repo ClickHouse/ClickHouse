@@ -4951,6 +4951,16 @@ void ClientBase::initAIAgent()
     };
     hooks.check_query = [this](const String & query) { return checkAIQuery(query); };
     hooks.session_restrictions = [this] { return aiSessionRestrictions(); };
+    hooks.application = [this]() -> String
+    {
+        if (getName() == "local")
+            return AIPrompts::APPLICATION_LOCAL_NOTE;
+        /// The embedded client is a session of the server itself, reached over SSH or WebSocket:
+        /// the address the user reached it at is not the address of the native protocol.
+        if (isEmbeeddedClient())
+            return AIPrompts::APPLICATION_EMBEDDED_NOTE;
+        return fmt::format(AIPrompts::APPLICATION_CLIENT_NOTE, connection_parameters.host, connection_parameters.port);
+    };
     hooks.can_read_query_log = [this] { return aiQueryLogMarkerAllowed(); };
     hooks.session_was_replaced = [this] { return aiTurnSessionWasReplaced(); };
 
@@ -5047,8 +5057,36 @@ void ClientBase::initAIAgent()
     if (!transport)
         return;
 
+    /// The skills: the ones built into the binary, and the ones of the user, which are files on
+    /// the machine of the client. The embedded client runs in the server process, where the
+    /// files are not the ones of the user, so it has the built-in skills only.
+    AISkills skills = AISkills::builtin();
+    if (!isEmbeeddedClient())
+    {
+        if (!ai_config.skills_path.empty())
+        {
+            /// A directory that is named has to be there: a mistake in the path would otherwise
+            /// look like skills that the model never uses.
+            const fs::path directory = pathFromString(ai_config.skills_path);
+            if (!fs::is_directory(directory))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "`{}`, the directory of the skills of the AI agent (the `ai.skills_path` configuration parameter), "
+                    "is not a directory", ai_config.skills_path);
+            skills.addFromDirectory(directory);
+        }
+        else if (const auto directory = AISkills::defaultUserDirectory(); !directory.empty())
+            skills.addFromDirectory(directory);
+    }
+
     ai_agent = std::make_unique<AIAgent>(
-        ai_config, std::move(transport), hooks, ai_query_context, output_stream, stdout_is_a_tty, stdout_is_a_tty ? stdout_fd : -1);
+        ai_config,
+        std::move(transport),
+        hooks,
+        ai_query_context,
+        output_stream,
+        stdout_is_a_tty,
+        stdout_is_a_tty ? stdout_fd : -1,
+        std::move(skills));
 }
 
 bool ClientBase::processAIChat(const String & text_)
@@ -5061,11 +5099,13 @@ bool ClientBase::processAIChat(const String & text_)
     /// Once a conversation is going, the line editor stays in the AI mode, so a `?` typed at the
     /// start of the line is an ordinary character and the documented `? clear` arrives with it.
     /// Accept that spelling of the local commands too, instead of sending it to the provider as a
-    /// question with the old conversation still attached.
+    /// question with the old conversation still attached. A lone `?` is the help, as it is at
+    /// the SQL prompt: an empty line is not submitted in the AI mode, so this is how the help
+    /// is asked for there.
     if (text.starts_with('?'))
     {
         const String command = trim(text.substr(1), [](char c) { return isWhitespaceASCII(c); });
-        if (command == "clear" || command == "reset" || command == "login" || command == "logout"
+        if (command.empty() || command == "clear" || command == "reset" || command == "login" || command == "logout"
             || command == "model" || command.starts_with("model ") || command == "fix")
             text = command;
     }
@@ -5293,6 +5333,17 @@ bool ClientBase::processAIChat(const String & text_)
             output_stream << "Type `? login` to choose the AI provider, `? logout` to forget the one chosen this way,\n"
                              "and `? model` to choose the model.\n"
                              "\n" << flush;
+
+        /// The skills, with where each one comes from: this is how the user sees that a skill of
+        /// their own was found. The texts are from files, so they are made safe for a terminal.
+        if (const auto & skills = ai_agent->getSkills(); !skills.empty())
+        {
+            output_stream << "The agent has skills for some kinds of tasks and uses one when the question asks for it:\n";
+            for (const auto & skill : skills.all())
+                output_stream << "  " << skill.name << " (" << AIAgentDisplay::sanitizeForTerminal(skill.origin) << ") - "
+                              << AIAgentDisplay::sanitizeForTerminal(skill.description) << "\n";
+            output_stream << "\n" << flush;
+        }
 
         output_stream << ai_agent->status() << "\n\n" << flush;
         return true;

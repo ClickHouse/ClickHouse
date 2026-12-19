@@ -112,6 +112,47 @@ bool AIClientTransport::isModelUnavailableError(std::string_view error)
     return std::ranges::any_of(complaints, [&](std::string_view complaint) { return lowercase_error.find(complaint, model_pos) != String::npos; });
 }
 
+bool AIClientTransport::replyWasCutOff(ai::FinishReason finish_reason, std::string_view provider_response)
+{
+    if (finish_reason == ai::kFinishReasonLength)
+        return true;
+
+    /// A reply that the SDK reports as one that ends in tool calls can be one that was cut after
+    /// them: the response of the provider says how it ended.
+    if (finish_reason != ai::kFinishReasonToolCalls || provider_response.empty())
+        return false;
+
+    const auto response = ai::JsonValue::parse(provider_response, nullptr, /*allow_exceptions=*/ false);
+    if (!response.is_object())
+        return false;
+
+    const auto string_member = [](const ai::JsonValue & object, const char * name) -> std::string_view
+    {
+        const auto it = object.find(name);
+        if (it == object.end() || !it->is_string())
+            return {};
+        return it->get_ref<const std::string &>();
+    };
+
+    /// The OpenAI Responses API: `"status": "incomplete"` with `"incomplete_details": {"reason": "max_output_tokens"}`.
+    if (string_member(response, "status") == "incomplete")
+    {
+        const auto details = response.find("incomplete_details");
+        return details != response.end() && details->is_object() && string_member(*details, "reason") == "max_output_tokens";
+    }
+
+    /// The Gemini API: `"candidates": [{"finishReason": "MAX_TOKENS", ...}]`. A long answer of a
+    /// model that can continue one ends with `CONTINUATION` at the same limit.
+    const auto candidates = response.find("candidates");
+    if (candidates != response.end() && candidates->is_array() && !candidates->empty() && candidates->front().is_object())
+    {
+        const auto reason = string_member(candidates->front(), "finishReason");
+        return reason == "MAX_TOKENS" || reason == "CONTINUATION";
+    }
+
+    return false;
+}
+
 bool AIClientTransport::isPresentableModelName(std::string_view name)
 {
     return !name.empty() && name.size() <= MAX_MODEL_NAME_BYTES
@@ -222,6 +263,7 @@ AIAgentStep AIClientTransport::generate(const String & system_prompt, const ai::
     step.text = result.text;
     step.tool_calls = result.tool_calls;
     step.usage = result.usage;
+    step.truncated = replyWasCutOff(result.finish_reason, result.provider_metadata.value_or(""));
 
     /// One model call makes one turn of the assistant.
     if (result.response_messages.size() == 1 && result.response_messages.front().role == ai::kMessageRoleAssistant)
