@@ -42,6 +42,7 @@
 
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/DDLTask.h>
@@ -490,8 +491,19 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
     const auto virtuals = MergeTreeData::createVirtuals(&partition_key);
     const auto sorting_key = KeyDescription::getKeyFromAST(expressions->order_by, columns, virtuals, context);
     const auto primary_key = expressions->primary_key ? KeyDescription::getPrimaryKeyFromAST(expressions->primary_key, sorting_key, columns, virtuals, context) : sorting_key;
-    KeyDescription::getKeyFromAST(expressions->sample_by, columns, virtuals, context);
+    const auto sampling_key = KeyDescription::getKeyFromAST(expressions->sample_by, columns, virtuals, context);
     KeyDescription::getKeyFromAST(expressions->unique_key, columns, virtuals, context);
+
+    /// The keys resolve virtual columns, but an inserted block has none of them, so no insert could pass.
+    const auto physical_columns = columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns());
+    for (const auto * key : {&partition_key, &sorting_key, &primary_key, &sampling_key})
+    {
+        for (const auto & name : key->expression->getRequiredColumns())
+        {
+            if (!physical_columns.contains(name) && virtuals.has(name))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Virtual column `{}` cannot be used in a key of the table", name);
+        }
+    }
 
     for (const auto & index : expressions->indices)
         IndexDescription::getIndexFromAST(
