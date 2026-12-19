@@ -1,0 +1,8 @@
+against finished_mutations_to_keep=0
+mutations after first cleanup for table data_mt
+mutations after second cleanup for table data_mt
+against finished_mutations_to_keep=1
+mutations after first cleanup for table data_mt
+mutation_4.txt
+mutations after second cleanup for table data_mt
+mutation_7.txt

@@ -1,0 +1,8 @@
+legacy znodes:	1
+pending legacy mutations:	1
+String
+pending legacy mutations:	1
+LowCardinality(String)
+a	11
+b	2
+c	3
