@@ -1,0 +1,171 @@
+---
+title: '如何重命名名称中包含点号的列'
+sidebarTitle: '重命名名称中包含点号的列'
+slug: /resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name
+description: '为什么对名称中包含点号的列执行 RENAME COLUMN 会报错“Cannot rename column from nested struct to normal column and vice versa”，以及如何将数据迁移到新列。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Managing Data', 'Troubleshooting']
+keywords: ['RENAME COLUMN', 'Nested', 'dot in column name', 'BAD_ARGUMENTS', 'MATERIALIZE COLUMN', 'share_nested_offsets']
+---
+
+`ALTER TABLE ... RENAME COLUMN` 无法在列名中添加或移除点号。ClickHouse 会将列名中第一个点号之前的部分视为 [`Nested`](/zh/reference/data-types/nested-data-structures/index) 结构的名称，而重命名操作不允许将列移入或移出此类结构。若要去掉点号，请先以新名称添加一列，再将数据复制到新列中，最后删除旧列。
+
+## 错误信息 {#the-error}
+
+```sql
+CREATE TABLE events
+(
+    id UInt32,
+    `payload.status` String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events VALUES (1, 'new'), (2, 'paid'), (3, 'shipped');
+
+ALTER TABLE events RENAME COLUMN `payload.status` TO payload_status;
+```
+
+```text
+Code: 36. DB::Exception: Cannot rename column from nested struct to normal column and vice versa. (BAD_ARGUMENTS)
+```
+
+## 原因说明 {#why-this-happens}
+
+列名中包含点号是合法的。`Nested` 列的元素正是以这种形式存储的 (`payload Nested(status String)` 会变为类型为 `Array(String)` 的列 `payload.status`) ，而对嵌套 JSON 进行扁平化处理的摄取工具通常也会生成此类名称。因此，无论列是什么类型，`RENAME COLUMN` 都会将 `payload` 视为嵌套结构的名称：
+
+* 在同一前缀内重命名可以成功：例如将 `payload.status` 重命名为 `payload.state`。
+* 重命名为另一个前缀会失败，并报错 `Cannot rename column from one nested name to another`。
+* 在包含点号的名称与不含点号的名称之间相互重命名会失败，并报出上述错误。
+
+相关说明请参阅 [`ALTER TABLE ... COLUMN` 的限制](/zh/reference/statements/alter/column#limitations)。
+
+## 将数据复制到新列 {#copy-the-data-to-a-new-column}
+
+添加新列，并以旧列作为其 `DEFAULT` 表达式：
+
+```sql
+ALTER TABLE events ADD COLUMN payload_status String DEFAULT `payload.status`;
+```
+
+此操作仅更改表元数据。此后，读取 `payload_status` 将返回 `payload.status` 的值，而仍只写入 `payload.status` 的 `INSERT` 会在两列中存储相同的值。您可以按自己的节奏，将读取方和写入方逐步切换到新名称。
+
+然后，将新列的值写入现有的数据分区片段：
+
+```sql
+ALTER TABLE events MATERIALIZE COLUMN payload_status SETTINGS mutations_sync = 2;
+```
+
+[`MATERIALIZE COLUMN`](/zh/reference/statements/alter/column#materialize-column) 是一种变更操作：它会重写每个数据片段中的该列，默认在后台执行。设置 [`mutations_sync = 2`](/zh/reference/settings/session-settings/mutations#mutations_sync) 后，该语句会等到所有副本上的变更全部完成后才返回。如果运行时未使用此设置，请等待 [`system.mutations`](/zh/reference/system-tables/mutations) 显示该变更已完成：
+
+```sql
+SELECT command, is_done
+FROM system.mutations
+WHERE database = currentDatabase() AND table = 'events';
+```
+
+```text
+   ┌─command─────────────────────────────┬─is_done─┐
+1. │ (MATERIALIZE COLUMN payload_status) │       1 │
+   └─────────────────────────────────────┴─────────┘
+```
+
+<Warning>
+  在变更完成之前，请勿继续操作。在数据分区片段被重写之前，其中 `payload_status` 的值仅以基于 `payload.status` 的表达式形式存在。如果过早移除 `DEFAULT` 表达式，这些 parts 中各行的 `payload_status` 将为空。
+</Warning>
+
+当变更完成，且不再有任何写入操作写入旧列后，移除这两列之间的依赖关系，并删除旧列：
+
+```sql
+ALTER TABLE events MODIFY COLUMN payload_status REMOVE DEFAULT;
+ALTER TABLE events DROP COLUMN `payload.status`;
+
+SELECT * FROM events ORDER BY id;
+```
+
+```text
+   ┌─id─┬─payload_status─┐
+1. │  1 │ new            │
+2. │  2 │ paid           │
+3. │  3 │ shipped        │
+   └────┴────────────────┘
+```
+
+如果不先执行 `REMOVE DEFAULT` 这一步，`DROP COLUMN` 会被拒绝，因为 `payload_status` 仍依赖于旧列 (报错 `ILLEGAL_COLUMN`) 。
+
+## 如果该列属于 sorting key {#if-the-column-is-part-of-the-sorting-key}
+
+`ORDER BY`、`PRIMARY KEY` 或 `PARTITION BY` 表达式中用到的列无法删除，因此上述步骤中的最后一步会失败：
+
+```sql
+CREATE TABLE events_by_status
+(
+    `payload.status` String,
+    id UInt32
+)
+ENGINE = MergeTree
+ORDER BY (`payload.status`, id);
+
+INSERT INTO events_by_status VALUES ('new', 1), ('paid', 2), ('shipped', 3);
+
+ALTER TABLE events_by_status DROP COLUMN `payload.status`;
+```
+
+```text
+Code: 524. DB::Exception: Trying to ALTER DROP key `payload.status` column which is a part of key expression. (ALTER_OF_COLUMN_IS_FORBIDDEN)
+```
+
+有两种方案可选：
+
+* 保留已存储的列，并通过 `ALIAS` 列为其指定另一个名称，具体请参阅[如何重命名属于 sorting key 的列](/zh/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column)。
+* 使用所需的列名创建一张新表，通过 `INSERT INTO ... SELECT` 复制数据，然后使用 [`EXCHANGE TABLES`](/zh/reference/statements/exchange) 交换这两张表：
+
+```sql
+CREATE TABLE events_by_status_new
+(
+    payload_status String,
+    id UInt32
+)
+ENGINE = MergeTree
+ORDER BY (payload_status, id);
+
+INSERT INTO events_by_status_new (payload_status, id)
+SELECT `payload.status`, id
+FROM events_by_status;
+
+EXCHANGE TABLES events_by_status AND events_by_status_new;
+
+SELECT * FROM events_by_status ORDER BY id;
+```
+
+```text
+   ┌─payload_status─┬─id─┐
+1. │ new            │  1 │
+2. │ paid           │  2 │
+3. │ shipped        │  3 │
+   └────────────────┴────┘
+```
+
+交换完成后，`events_by_status_new` 中保存的是旧数据，可以将其删除。在 `INSERT INTO ... SELECT` 开始之后插入旧表的行不会被复制，交换完成后，这些行只存在于你即将删除的那张表中。请在复制开始前停止写入操作，等 `EXCHANGE TABLES` 完成后再恢复写入。此后，凡是指定该列名的 `INSERT`，都必须使用 `payload_status`。
+
+## 在新表中避免该问题 {#avoid-the-problem-in-new-tables}
+
+如果您能够控制摄取管道，请将其配置为使用其他分隔符 (例如 `_`) 来连接扁平化的键。
+
+从 26.4 版本起，还可以在创建 `MergeTree` 表时指定设置 [`share_nested_offsets = 0`](/zh/reference/settings/merge-tree-settings/other#share_nested_offsets)。在这类表中，列名中的点号不再具有特殊含义，重命名操作也能正常执行：
+
+```sql
+CREATE TABLE events_plain_names
+(
+    id UInt32,
+    `payload.status` String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS share_nested_offsets = 0;
+
+ALTER TABLE events_plain_names RENAME COLUMN `payload.status` TO payload_status;
+```
+
+该设置只能在建表时指定。对现有表执行 `ALTER TABLE ... MODIFY SETTING share_nested_offsets = 0` 会失败，并报错 `Setting 'share_nested_offsets' is readonly for storage 'MergeTree'`。

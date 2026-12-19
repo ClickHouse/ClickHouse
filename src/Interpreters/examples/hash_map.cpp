@@ -80,7 +80,7 @@ int mainEntryExampleHashMap(int argc, char ** argv)
     AggregateFunctionFactory factory;
     DataTypes data_types_empty;
     DataTypes data_types_uint64;
-    data_types_uint64.push_back(std::make_shared<DataTypeUInt64>());
+    data_types_uint64.push_back(DB::make_intrusive<DataTypeUInt64>());
 
     std::vector<Key> data(n);
     Value value;

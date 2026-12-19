@@ -161,6 +161,7 @@ const std::unordered_set<String> & nonDeterministicFunctions()
         /// `anyRespectNulls` / `anyLastRespectNulls` are aliases; these are the
         /// names they are registered under and are equally valid in a query.
         "any_respect_nulls", "anyLast_respect_nulls",
+        "groupArray_respect_nulls",
         "uniqHLL12", "uniqCombined", "uniqCombined64", "uniqTheta",
         /// Approximate quantile/median functions: State/Merge gives different results
         /// than direct computation due to approximate merging algorithms. Block both
@@ -373,9 +374,9 @@ bool namesNonDeterministicRegularFunction(const String & name, const ContextPtr 
     if (UserDefinedSQLFunctionFactory::instance().tryGet(name))
         /// SQL UDF determinism is not introspectable — treat as non-deterministic.
         return true;
-    if (const auto udf_exec = UserDefinedExecutableFunctionFactory::tryGet(name, context))
-        if (!udf_exec->isDeterministic())
-            return true;
+    if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(name, context); is_deterministic && !*is_deterministic)
+        return true;
+
     return false;
 }
 
