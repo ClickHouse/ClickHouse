@@ -9,12 +9,26 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+#if USE_EMBEDDED_COMPILER
+/// The code of the JIT of `DivideFloatingImpl`. It is not in the method of the struct, which is a function for every pair of types
+/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
+static NO_INLINE llvm::Value * compileDivideFloating(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool /*is_signed*/)
+{
+    if (left->getType()->isIntegerTy())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "DivideFloatingImpl expected a floating-point type");
+    return b.CreateFDiv(left, right);
+}
+#endif
+
 template <typename A, typename B>
 struct DivideFloatingImpl
 {
     using ResultType = typename NumberTraits::ResultOfFloatingPointDivision<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = true;
+    static constexpr bool has_right_constant_loop = true;
 
     /// Documentation-only — see `PlusImpl::signature_documentation`.
     static constexpr auto signature_documentation = "(Any, Any) -> Any";
@@ -28,11 +42,9 @@ struct DivideFloatingImpl
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = true;
 
-    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
+    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
     {
-        if (left->getType()->isIntegerTy())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "DivideFloatingImpl expected a floating-point type");
-        return b.CreateFDiv(left, right);
+        return compileDivideFloating(b, left, right, is_signed);
     }
 #endif
 };
@@ -40,6 +52,8 @@ struct DivideFloatingImpl
 template <typename A, typename B>
 struct DivideFloatingOrNullImpl : DivideFloatingImpl<A, B>
 {
+    /// Unlike in `divide`, a constant left argument is rare, so there is no loop for it: see `NumericKernels`.
+    static constexpr bool has_left_constant_loop = false;
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = false;
 #endif
@@ -179,7 +193,7 @@ private:
         const auto right = recursiveRemoveLowCardinality(arguments[1].type);
         const bool constant_unsigned_divisor_fits = isUInt(right) && arguments[1].column
             && isColumnConst(*arguments[1].column)
-            && accurateLess((*arguments[1].column)[0], Field(UInt256(1) << (8 * right->getSizeOfValueInMemory() - 1)));
+            && accurateLess((*arguments[1].column)[0], Field(UInt512(1) << (8 * right->getSizeOfValueInMemory() - 1)));
         /// Reuse `intDiv` where its operand casts preserve every input value, including a signed
         /// dividend with a narrower unsigned divisor or a constant that fits its signed cast.
         /// This retains its constant-divisor kernels and monotonicity metadata, under the stable

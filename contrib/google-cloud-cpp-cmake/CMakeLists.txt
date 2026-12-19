@@ -58,6 +58,11 @@ add_library(gRPC::grpc++ ALIAS _ch_contrib_grpc)
 add_library(gRPC::grpc ALIAS _ch_contrib_grpc)
 
 include(google_cloud_cpp_common)
+
+# `google::cloud::internal::GetEnv`, the function through which the SDK reads its variables: `GOOGLE_APPLICATION_CREDENTIALS`
+# and the location of the `gcloud` configuration (the Application Default Credentials, documented as what GCS uses when no
+# credentials are given), the endpoint of an emulator, `GOOGLE_CLOUD_UNIVERSE_DOMAIN`.
+clickhouse_allow_getenv("${GOOGLE_CLOUD_CPP_DIR}/google/cloud/internal/getenv.cc")
 include(google_cloud_cpp_grpc_utils)
 
 # KMS
@@ -85,6 +90,30 @@ add_library(nlohmann_json::nlohmann_json ALIAS _nlohmann_json)
 include(google_cloud_cpp_rest_internal)
 include(google_cloud_cpp_storage)
 
+# BigQuery Storage Read API: only the protocol, that is, the messages and the gRPC stub of the service generated from
+# the protos of `googleapis`. The client is implemented in ClickHouse (`src/Storages/BigQuery`) on top of gRPC and
+# the native Arrow IPC reader, so the client library `google/cloud/bigquery` is not built.
+set(BIGQUERY_STORAGE_PROTO_DIR "${EXTERNAL_GOOGLEAPIS_SOURCE}/google/cloud/bigquery/storage/v1")
+google_cloud_cpp_grpcpp_library(
+    google_cloud_cpp_bigquery_storage_protos
+    "${BIGQUERY_STORAGE_PROTO_DIR}/arrow.proto"
+    "${BIGQUERY_STORAGE_PROTO_DIR}/avro.proto"
+    "${BIGQUERY_STORAGE_PROTO_DIR}/protobuf.proto"
+    "${BIGQUERY_STORAGE_PROTO_DIR}/storage.proto"
+    "${BIGQUERY_STORAGE_PROTO_DIR}/stream.proto"
+    "${BIGQUERY_STORAGE_PROTO_DIR}/table.proto"
+    PROTO_PATH_DIRECTORIES
+    "${EXTERNAL_GOOGLEAPIS_SOURCE}"
+    "${PROTO_INCLUDE_DIR}")
+external_googleapis_set_version_and_alias(bigquery_storage_protos)
+target_link_libraries(google_cloud_cpp_bigquery_storage_protos PUBLIC
+    google-cloud-cpp::api_annotations_protos
+    google-cloud-cpp::api_client_protos
+    google-cloud-cpp::api_field_behavior_protos
+    google-cloud-cpp::api_resource_protos
+    google-cloud-cpp::rpc_status_protos)
+add_library(ch_contrib::bigquery_storage_protos ALIAS google_cloud_cpp_bigquery_storage_protos)
+
 # Common
 list(APPEND GOOGLE_CLOUD_CPP_PUBLIC_INCLUDES "${GOOGLE_CLOUD_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}")
 
@@ -104,6 +133,7 @@ list(APPEND GOOGLE_CLOUD_CPP_PRIVATE_LIBS
     google_cloud_cpp_rest_internal
     google_cloud_cpp_storage
     google_cloud_cpp_storage_protos
+    google_cloud_cpp_bigquery_storage_protos
 )
 
 list(APPEND GOOGLE_CLOUD_CPP_PRIVATE_LIBS_EXTRA
