@@ -1,5 +1,6 @@
 #pragma once
 
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -7,7 +8,6 @@ namespace DB
 {
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 class ISerialization;

@@ -8,6 +8,7 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -164,9 +165,9 @@ bool ParserCreateIndexQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expect
     return true;
 }
 
-std::map<String, Documentation> ParserCreateIndexQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateIndexQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE INDEX"] =
     {
