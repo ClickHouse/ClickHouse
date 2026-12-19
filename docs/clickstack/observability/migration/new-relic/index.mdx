@@ -1,0 +1,99 @@
+---
+slug: /clickstack/observability/migration/new-relic
+title: 'Migrating from New Relic OTLP'
+sidebarTitle: 'Migrating from New Relic OTLP'
+description: 'Move OpenTelemetry data you send to New Relic over to managed or self-managed ClickHouse Observability by changing the endpoint and header.'
+doc_type: 'guide'
+keywords: ['New Relic', 'NRDOT', 'migration', 'OpenTelemetry', 'OTLP', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
+<ClickStackIntegrates signals={['logs', 'traces', 'metrics']} />
+
+This guide is for OpenTelemetry data you send to New Relic over OTLP: from OpenTelemetry SDKs, or from a collector such as NRDOT, New Relic's distribution of the OpenTelemetry Collector. Moving that data to ClickHouse Observability is an endpoint and header change. New Relic's own APM and infrastructure agents use New Relic's protocol and can't send to other backends. Pick the path that matches your setup:
+
+| Your setup | What to change |
+| --- | --- |
+| Applications send OTLP straight to New Relic | [Point the SDKs at ClickHouse Observability](#from-opentelemetry-sdks) |
+| An OpenTelemetry Collector or NRDOT exports to New Relic | [Add an exporter](#from-a-collector) and send to both while you compare |
+| Applications run New Relic APM agents | [Switch to OpenTelemetry instrumentation](#from-new-relic-agents) |
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+<ManagedTelemetryCredentials />
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `authorization` header.
+
+</Tab>
+</Tabs>
+
+## From OpenTelemetry SDKs {#from-opentelemetry-sdks}
+
+Applications that send straight to New Relic use New Relic's OTLP endpoint (`https://otlp.nr-data.net`, `https://otlp.eu01.nr-data.net` in the EU, or `https://gov-otlp.nr-data.net` for FedRAMP) and an `api-key` header with the license key. Set these values instead:
+
+```shell
+export OTEL_EXPORTER_OTLP_ENDPOINT='https://YOUR_OTEL_ENDPOINT:4318'
+export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
+export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_API_KEY'
+```
+
+Remove the `api-key` entry from `OTEL_EXPORTER_OTLP_HEADERS` and any signal-specific endpoint variables that still point at New Relic.
+
+## From an OpenTelemetry Collector or NRDOT {#from-a-collector}
+
+A collector that exports to New Relic uses the `otlphttp` exporter with New Relic's endpoint and `api-key` header. Add a second `otlphttp` exporter for ClickHouse Observability and list it next to the New Relic exporter, so both receive the same data until you switch over:
+
+```yaml
+exporters:
+  # Your existing New Relic exporter stays as it is.
+  otlphttp/newrelic:
+    endpoint: https://otlp.nr-data.net
+    headers:
+      api-key: ${env:NEW_RELIC_LICENSE_KEY}
+  otlphttp/clickstack:
+    endpoint: https://YOUR_OTEL_ENDPOINT:4318
+    headers:
+      authorization: Bearer YOUR_API_KEY
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/newrelic, otlphttp/clickstack]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/newrelic, otlphttp/clickstack]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/newrelic, otlphttp/clickstack]
+```
+
+Keep your own receivers and processors; only the `otlphttp/clickstack` exporter and its entries in `exporters` are new. When you're ready to switch, remove the New Relic exporter.
+
+Tested with the OpenTelemetry Collector Contrib 0.165.0, December 2026.
+
+## From New Relic APM agents {#from-new-relic-agents}
+
+New Relic's APM agents send data in New Relic's format, so they can't point at ClickHouse Observability. Replace the agent with OpenTelemetry instrumentation for that language, for example the [Java](/clickstack/observability/ingesting-data/sdks/java), [Python](/clickstack/observability/ingesting-data/sdks/python), or [Node.js](/clickstack/observability/ingesting-data/sdks/nodejs) guides. For a Java service, that means swapping the `-javaagent:newrelic.jar` flag for the OpenTelemetry Java agent.
+
+Dashboards and alerts built on NRQL don't carry over. Rebuild the ones you need in ClickHouse Observability once data arrives.
+
+## Verify {#verify}
+
+Open **Search** and filter on `ServiceName`. Services keep the `service.name` they already send, so the names you used in New Relic appear unchanged.
