@@ -22,3 +22,15 @@ EOF
 $CLICKHOUSE_LOCAL --config-file config.yaml --path data --query "
     SELECT cache_name, match(path, '^/.+/data/cache/relative_cache/?$') FROM system.filesystem_cache_settings ORDER BY cache_name
 "
+
+cat > config_empty_caches_path.yaml <<EOF
+filesystem_caches_path: ''
+filesystem_caches:
+    cache:
+        path: 'relative_cache'
+        max_size: '1G'
+EOF
+
+$CLICKHOUSE_LOCAL --config-file config_empty_caches_path.yaml --path data --query "
+    SELECT cache_name, match(path, '^/.+/data/caches/relative_cache/?$') FROM system.filesystem_cache_settings ORDER BY cache_name
+"
