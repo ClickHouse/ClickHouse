@@ -42,6 +42,18 @@
                 <replica><host>127.0.0.3</host><port>9000</port><user>inq_user</user></replica>
             </shard>
         </inq_pr>
+        <ck_pr>
+            <shard>
+                <replica><host>127.0.0.2</host><port>9000</port><user>ck_user</user></replica>
+                <replica><host>127.0.0.3</host><port>9000</port><user>ck_user</user></replica>
+            </shard>
+        </ck_pr>
+        <ckc_pr>
+            <shard>
+                <replica><host>127.0.0.2</host><port>9000</port><user>ckc_user</user></replica>
+                <replica><host>127.0.0.3</host><port>9000</port><user>ckc_user</user></replica>
+            </shard>
+        </ckc_pr>
         <ro_lp>
             <shard>
                 <replica><host>127.0.0.1</host><port>9000</port><user>ro_user</user></replica>

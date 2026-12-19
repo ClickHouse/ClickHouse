@@ -19,6 +19,8 @@ USERS = {
     "lp_user": "SETTINGS parallel_replicas_local_plan = 1 CONST",
     "inq_user": "SETTINGS parallel_replicas_allow_in_with_subquery = 0 CONST",
     "prof_user": "SETTINGS enable_parallel_replicas = 1, parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 0",
+    "ck_user": "SETTINGS parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'k'",
+    "ckc_user": "SETTINGS parallel_replicas_custom_key = 'k' CONST",
 }
 
 PARALLEL_REPLICAS = {
@@ -30,6 +32,7 @@ PARALLEL_REPLICAS = {
 
 COUNT_AND_SUM = "SELECT count(), sum(k) FROM t"
 IN_SUBQUERY = "SELECT count(), sum(k) FROM t WHERE k IN (SELECT number FROM numbers(500))"
+JOIN = "SELECT count(), sum(a.k) FROM t AS a INNER JOIN t AS b ON a.k = b.k"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -130,9 +133,10 @@ def test_replica_takes_initiator_defaults():
 
 
 def test_nested_settings_do_not_change_topology():
+    # Checks the query text that is sent to the replicas, which plan-based parallel replicas do not send.
     query_id = str(uuid.uuid4())
     query = "SELECT count(), sum(k) FROM (SELECT k FROM t SETTINGS parallel_replicas_local_plan = 1)"
-    assert run(query, "rw_pr", query_id=query_id) == "1000\t499500\n"
+    assert run(query, "rw_pr", query_id=query_id, parallel_replicas_plan_based=0) == "1000\t499500\n"
     assert followers(query_id) in (1, 2)
 
 
@@ -150,6 +154,15 @@ def test_replica_user_profile_with_initiator_values(plan_based):
     query_id = str(uuid.uuid4())
     assert run(COUNT_AND_SUM, "prof_pr", query_id=query_id, parallel_replicas_plan_based=plan_based) == "1000\t499500\n"
     assert followers(query_id) in (1, 2)
+
+
+@pytest.mark.parametrize("plan_based", [0, 1])
+def test_replica_user_profile_with_custom_key(plan_based):
+    # A replica with a custom key reads both tables of a JOIN without the coordinator.
+    query_id = str(uuid.uuid4())
+    assert run(JOIN, "ck_pr", query_id=query_id, parallel_replicas_plan_based=plan_based) == "1000\t499500\n"
+    assert followers(query_id) in (1, 2)
+    assert_refused(JOIN, "ckc_pr", "ckc_user", "parallel_replicas_custom_key", parallel_replicas_plan_based=plan_based)
 
 
 def test_readonly_replica_user_without_parallel_replicas():

@@ -42,10 +42,11 @@ struct ParallelReplicasFollowerSetting
 };
 
 /// The settings with which a follower plans its part of a task-based parallel replicas read.
-constexpr std::array<ParallelReplicasFollowerSetting, 12> parallel_replicas_follower_settings{{
+constexpr std::array<ParallelReplicasFollowerSetting, 13> parallel_replicas_follower_settings{{
     {"enable_parallel_replicas", FollowerSettingComparison::ENABLED},
     {"max_parallel_replicas", FollowerSettingComparison::MORE_THAN_ONE},
     {"parallel_replicas_mode", FollowerSettingComparison::VALUE},
+    {"parallel_replicas_custom_key", FollowerSettingComparison::VALUE},
     {"parallel_replicas_prefer_local_replica", FollowerSettingComparison::VALUE},
     {"parallel_replicas_for_non_replicated_merge_tree", FollowerSettingComparison::VALUE},
     {"parallel_replicas_for_queries_with_multiple_tables", FollowerSettingComparison::VALUE},
