@@ -18,6 +18,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Formats/FormatFactory.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <IO/ReadBufferFromString.h>
@@ -45,6 +46,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
     extern const SettingsBool validate_enum_literals_in_operators;
 }
 
@@ -641,6 +643,13 @@ std::optional<MapIndexInfo> tryResolveMapInfoFromNode(
     return tryParseMapSubcolumn(key_node.getColumnName(), header, index_nodes, is_shadowing_column);
 }
 
+FormatSettings getComparisonFormatSettings(const ContextPtr & context)
+{
+    FormatSettings format_settings = getFormatSettings(context);
+    format_settings.date_time_input_format = context->getSettingsRef()[Setting::cast_string_to_date_time_mode];
+    return format_settings;
+}
+
 }
 
 MergeTreeIndexConditionBloomFilter::MergeTreeIndexConditionBloomFilter(
@@ -661,6 +670,7 @@ MergeTreeIndexConditionBloomFilter::MergeTreeIndexConditionBloomFilter(
     , index_nodes(std::move(index_nodes_))
     , json_index_columns(collectJSONIndexColumns(header, index_nodes))
     , validate_enum_literals_in_operators(context_->getSettingsRef()[Setting::validate_enum_literals_in_operators])
+    , comparison_format_settings(getComparisonFormatSettings(context_))
 {
     if (!predicate)
     {
@@ -1597,7 +1607,10 @@ bool MergeTreeIndexConditionBloomFilter::traverseTreeEquals(
                 return true;
             }
 
-            auto converted_field = convertFieldToType(value_field, *actual_type, value_type.get());
+            /// Like `equals`, which parses only a text constant with its format settings.
+            const bool is_text_constant = value_type && isStringOrFixedString(removeLowCardinalityAndNullable(value_type));
+            auto converted_field = convertFieldToType(
+                value_field, *actual_type, value_type.get(), is_text_constant ? comparison_format_settings : getDefaultFormatSettings());
             if (converted_field.isNull())
                 return false;
 
