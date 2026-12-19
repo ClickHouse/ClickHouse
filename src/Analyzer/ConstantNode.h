@@ -99,11 +99,6 @@ public:
         return source_expression;
     }
 
-    QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::CONSTANT;
-    }
-
     DataTypePtr getResultType() const override;
 
     /// Check if conversion to AST requires wrapping with _CAST function.

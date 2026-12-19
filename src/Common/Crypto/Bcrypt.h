@@ -40,6 +40,9 @@ std::optional<Hash> hashPassword(std::string_view password, std::string_view set
 /// Returns whether the variant, the work factor and the salt of `hash` are well-formed. It does not compute anything.
 bool isValidHash(std::string_view hash);
 
+/// Returns the work factor of `hash` if its variant, work factor and salt are well-formed, otherwise `std::nullopt`.
+std::optional<int> getWorkFactor(std::string_view hash);
+
 /// Returns whether `password` matches `hash`, comparing in constant time, or `std::nullopt` if `hash` is malformed.
 std::optional<bool> checkPassword(std::string_view password, std::string_view hash);
 

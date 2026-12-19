@@ -40,6 +40,8 @@ public:
 
     String getName() const override { return "NestedInsertSink"; }
 
+    void setCheckPreconditionsOnStart(bool value) override { check_preconditions_on_start = value; }
+
     void onStart() override;
     void consume(Chunk & chunk) override;
     void onFinish() override;
@@ -51,6 +53,7 @@ private:
     const Names columns_to_insert;
     const bool explicit_column_list;
     const bool async_insert;
+    bool check_preconditions_on_start = false;
 
     /// The structure of the data pushed into the nested query before the conversion to the types of the target table.
     Block insert_header;

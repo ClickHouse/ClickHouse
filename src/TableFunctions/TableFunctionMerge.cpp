@@ -3,7 +3,9 @@
 #include <Core/Settings.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableFunctionNode.h>
@@ -53,6 +55,8 @@ class TableFunctionMerge : public ITableFunction
 public:
     static constexpr auto name = "merge";
     std::string getName() const override { return name; }
+
+    ASTPtr getTableEngineDefinition() const override;
 
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
@@ -130,6 +134,21 @@ void TableFunctionMerge::parseArguments(const ASTPtr & ast_function, ContextPtr 
                         "Table function 'merge' requires from 1 to 2 parameters: "
                         "merge(['db_name',] 'tables_regexp')");
     }
+}
+
+ASTPtr TableFunctionMerge::getTableEngineDefinition() const
+{
+    ASTPtr database = make_intrusive<ASTLiteral>(source_database_name_or_regexp);
+    if (database_is_regexp)
+        database = makeASTFunction("REGEXP", database);
+
+    auto engine = makeASTFunction("Merge", database, make_intrusive<ASTLiteral>(source_table_regexp));
+    engine->setNoEmptyArgs(true);
+    engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
+
+    auto storage = make_intrusive<ASTStorage>();
+    storage->set(storage->engine, engine);
+    return storage;
 }
 
 ColumnsDescription TableFunctionMerge::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const

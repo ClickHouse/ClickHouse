@@ -41,6 +41,7 @@ public:
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return getNested()->supportedPrewhereColumnsIncludeSubcolumns(); }
     bool supportsReplication() const override { return getNested()->supportsReplication(); }
     bool supportsParallelInsert() const override { return getNested()->supportsParallelInsert(); }
+    bool locksTableUntilSinkFinishes() const override { return getNested()->locksTableUntilSinkFinishes(); }
     bool isInsertOrderSensitive() const override { return getNested()->isInsertOrderSensitive(); }
     bool insertsThroughNestedQuery() const override { return getNested()->insertsThroughNestedQuery(); }
     StoragePtr tryGetNestedInsertTarget() const override { return getNested()->tryGetNestedInsertTarget(); }

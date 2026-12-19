@@ -108,6 +108,16 @@ void NestedInsertSink::onStart()
 
     block_io = interpreter.execute();
 
+    /// The nested INSERT is written after the source table of the outer one, so its sinks check before any data flows.
+    if (check_preconditions_on_start)
+    {
+        for (const auto & processor : block_io.pipeline.getProcessors())
+        {
+            if (auto * sink = dynamic_cast<SinkToStorage *>(processor.get()))
+                sink->setCheckPreconditionsOnStart(true);
+        }
+    }
+
     const auto & nested_header = block_io.pipeline.getHeader();
     if (!blocksHaveEqualStructure(insert_header, nested_header))
     {
