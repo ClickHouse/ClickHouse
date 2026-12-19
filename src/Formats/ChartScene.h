@@ -4,6 +4,7 @@
 #include <base/types.h>
 
 #include <limits>
+#include <optional>
 
 
 namespace DB
@@ -107,6 +108,8 @@ struct ChartScene
         String text;
         Anchor anchor = Anchor::Start;
         TextRole role = TextRole::Label;
+        /// The series of the name of a legend item or of a value written next to its mark.
+        std::optional<size_t> series;
     };
 
     /// An axis line with ticks. A vertical axis is drawn at the left of the plot, a horizontal one at its bottom.
