@@ -17,9 +17,10 @@ struct KostikConsistentHashImpl
     using BucketsType = ResultType;
     static constexpr auto max_buckets = 32768;
 
-    static ResultType apply(UInt64 hash, BucketsType n)
+    static ALWAYS_INLINE ResultType apply(UInt64 hash, BucketsType n)
     {
-        return static_cast<ResultType>(ConsistentHashing(hash, n));
+        /// Inlined into the loop over rows: a call per row costs more than the hash.
+        [[clang::always_inline]] return static_cast<ResultType>(ConsistentHashing(hash, n));
     }
 };
 

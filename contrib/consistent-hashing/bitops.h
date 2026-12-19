@@ -46,7 +46,7 @@ inline uint32_t HI_32(uint64_t x) { return static_cast<uint32_t>(x >> 32); }
  * NOTE: value cannot be zero
  */
 template <typename T>
-static inline unsigned GetValueBitCount(T value) noexcept {
+inline unsigned GetValueBitCount(T value) noexcept {
     using TCvt = std::make_unsigned_t<std::decay_t<T>>;
     return GetValueBitCountImpl(static_cast<TCvt>(value));
 }
