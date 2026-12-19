@@ -1,0 +1,19 @@
+-- row-dependent expression with an offset: shard plans sort and limit
+6
+-- row-dependent expression with an offset: network budget and result
+1	2	1024
+1	3	1024
+2	4	1024
+2	5	1024
+3	6	1024
+-- no limit push down with extremes: shard plans sort and limit
+6
+-- no limit push down with extremes: network budget and result
+0	1024
+0	1024
+1	1024
+1	1024
+2	1024
+
+0	1024
+2	1024

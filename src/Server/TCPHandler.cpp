@@ -87,6 +87,7 @@
 #endif
 
 #include <Core/Protocol.h>
+#include <Core/QueryCoordination.h>
 #include <Storages/MergeTree/RequestResponse.h>
 #include <Interpreters/ClientInfo.h>
 
@@ -946,6 +947,33 @@ void TCPHandler::runImpl()
                         catch (...)
                         {
                             killQueryIfStoppedByClient(*query_state);
+                            throw;
+                        }
+                    });
+
+                query_state->query_context->setQueryCoordinationCallback(
+                    [this, &query_state](QueryCoordinationRequest request)
+                    {
+                        std::lock_guard lock(*callback_mutex);
+
+                        checkIfQueryCanceled(*query_state);
+
+                        try
+                        {
+                            if (client_tcp_protocol_version < DBMS_MIN_PROTOCOL_VERSION_WITH_QUERY_COORDINATION)
+                                throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Client does not support query coordination requests");
+
+                            request.request_id = next_query_coordination_request_id++;
+                            const UInt64 request_id = request.request_id;
+                            const size_t candidate_rows = request.mode == QueryCoordinationRequestMode::Candidates
+                                ? request.payload.rows()
+                                : 0;
+                            sendQueryCoordinationRequest(request);
+                            return receiveQueryCoordinationResponse(*query_state, request_id, candidate_rows);
+                        }
+                        catch (...)
+                        {
+                            query_state->stop_query = true;
                             throw;
                         }
                     });
@@ -2021,6 +2049,16 @@ void TCPHandler::sendMergeTreeReadTaskRequest(ParallelReadRequest request)
 }
 
 
+void TCPHandler::sendQueryCoordinationRequest(const QueryCoordinationRequest & request)
+{
+    writeVarUInt(Protocol::Server::QueryCoordinationRequest, *out);
+    request.serialize(*out, client_tcp_protocol_version);
+
+    out->finishChunk();
+    out->sync();
+}
+
+
 void TCPHandler::sendProfileInfo(QueryState &, const ProfileInfo & info)
 {
     writeVarUInt(Protocol::Server::ProfileInfo, *out);
@@ -2727,6 +2765,67 @@ InitialAllRangesAnnouncementResponse TCPHandler::receiveAllRangesAnnouncementRes
             throw Exception(
                 ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT,
                 "Received {} packet after sending an initial parallel-replicas announcement",
+                Protocol::Client::toString(packet_type));
+    }
+}
+
+
+QueryCoordinationResponse TCPHandler::receiveQueryCoordinationResponse(
+    QueryState & state, UInt64 expected_request_id, size_t candidate_rows)
+{
+    /// The initiator answers only after it has collected the candidates of every shard, which may take as long as the
+    /// slowest shard. Do not block in the socket read for that long: poll, so that `KILL QUERY` of this shard query
+    /// stops the wait instead of holding `callback_mutex` (and with it the cancellation of the query) until the
+    /// response arrives. Nothing has been read from the socket when this throws, so the connection stays at a packet boundary.
+    const QueryStatusPtr process_list_element = state.query_context->getProcessListElement();
+    /// A zero `receive_timeout` means no limit, as for the blocking socket read.
+    const UInt64 receive_timeout_us = static_cast<UInt64>(receive_timeout.totalMicroseconds());
+    const UInt64 poll_timeout_us = std::max<UInt64>(
+        5000, receive_timeout_us ? std::min<UInt64>(interactive_delay, receive_timeout_us) : interactive_delay);
+    Stopwatch watch;
+    while (!in->poll(poll_timeout_us))
+    {
+        if (process_list_element)
+            process_list_element->throwIfKilled();
+
+        const UInt64 elapsed_us = watch.elapsedMicroseconds();
+        if (receive_timeout_us && elapsed_us > receive_timeout_us)
+            throw NetException(
+                ErrorCodes::SOCKET_TIMEOUT,
+                "Timeout exceeded while waiting for a query coordination response from the client. Waited for {} seconds, timeout is {} seconds.",
+                elapsed_us / 1000000,
+                receive_timeout.totalSeconds());
+    }
+
+    UInt64 packet_type = 0;
+    state.at_packet_boundary = false;
+    readVarUInt(packet_type, *in);
+
+    switch (packet_type)
+    {
+        case Protocol::Client::Cancel:
+            state.at_packet_boundary = true;  /// no body, and `processCancel` throws
+            processCancel(state);
+            throw Exception(ErrorCodes::ABORTED, "Query coordination request was cancelled");
+
+        case Protocol::Client::QueryCoordinationResponse:
+        {
+            auto response = QueryCoordinationResponse::deserialize(*in, candidate_rows);
+            /// The whole packet is consumed, so the connection stays usable even if the response is rejected below.
+            state.at_packet_boundary = true;
+            if (response.request_id != expected_request_id)
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Query coordination response ID {} does not match request ID {}",
+                    response.request_id,
+                    expected_request_id);
+            return response;
+        }
+
+        default:
+            throw Exception(
+                ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT,
+                "Received {} packet after sending a query coordination request",
                 Protocol::Client::toString(packet_type));
     }
 }

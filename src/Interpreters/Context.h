@@ -7,6 +7,7 @@
 #include <Access/Common/SQLSecurityDefs.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Block_fwd.h>
+#include <Core/QueryCoordination.h>
 #include <Core/Joins.h>
 #include <Common/Exception.h>
 #include <Common/MultiVersion.h>
@@ -518,6 +519,7 @@ protected:
     QueryConditionCacheSinkPtr query_condition_cache_sink;
 
     BlockMarshallingCallback block_marshalling_callback;
+    std::optional<QueryCoordinationCallback> query_coordination_callback;
 
     bool is_under_restore = false;
 
@@ -2443,6 +2445,10 @@ public:
 
     BlockMarshallingCallback getBlockMarshallingCallback() const;
     void setBlockMarshallingCallback(BlockMarshallingCallback && callback);
+
+    bool hasQueryCoordinationCallback() const;
+    QueryCoordinationCallback getQueryCoordinationCallback() const;
+    void setQueryCoordinationCallback(QueryCoordinationCallback callback);
 
     UUID getParallelReplicasGroupUUID() const;
     void setParallelReplicasGroupUUID(UUID uuid);

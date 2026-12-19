@@ -193,6 +193,7 @@ When a feature is active, its fields **must** be present on the wire. The protoc
 | GROUP_CONCAT_EMPTY_STRING | 54501 | Block (Column) | Unlimited `groupConcat` with a non-empty delimiter uses state version `1`. The length prefix distinguishes no rows (`00`) from one empty string (`80 00`), without a trailing field. |
 | QUERY_PLAN_SERIALIZATION_RANGE | 54502 | ServerHello, Addendum | Both sides send the whole range of the query-plan serialization versions that they can write and read, and the set of the plan formats. ServerHello appends `VarUInt query_plan_serialization_min_version` and `VarUInt query_plan_serialization_formats` at its tail, after `cluster_function_protocol_version` (the maximum version is field 13). Addendum appends `VarUInt query_plan_serialization_min_version`, `VarUInt query_plan_serialization_max_version` and `VarUInt query_plan_serialization_formats` after `parallel_replicas_protocol_version`. The formats are a bitmap: bit N is the plan format with the identifier N, and only bit `0` (`Binary`) is defined. The writer of a plan chooses the highest version in both ranges and a format in both sets, or fails with `NOT_IMPLEMENTED` (code `48`) if there is none. Below this revision a peer sends only its maximum version (the server) or nothing (the client): its minimum version counts as the minimum of the writer, and its formats as `Binary` only. External clients send their range and formats too; a client that never sends a `QueryPlan` packet can send `0`, `0`, `0`. |
 | INTERSERVER_SECRET_V3 | 54503 | ClientHello, Query | Since version 27.1. Each field of the inter-server `auth_hash` is prefixed with its size in decimal and `:`, and `current_roles` is always a field (empty when the list is absent). The `salt` of the initiator starts with `hash_v3:`. A server rejects that salt from a client that declares a lower version, so the versions cannot be lowered on the way to fall back to the previous digest. Below this version both sides compute the previous digest. See [Inter-server authentication](#inter-server-authentication). |
+| QUERY_COORDINATION | 54508 | QueryCoordinationRequest, QueryCoordinationResponse | A shard executing a serialized query plan may send [`QueryCoordinationRequest`](#querycoordinationrequest) (server packet `19`) during the query and wait for [`QueryCoordinationResponse`](#querycoordinationresponse) (client packet `15`). It is used by distributed lazy materialization of Top-K queries. The initiator asks for it in the serialized plan only when the shard's revision is at least `54508`; below it neither packet is sent. Inter-server only. |
 
 ## Packet envelope {#packet-envelope}
 
@@ -470,7 +471,7 @@ A client packet that cannot appear at the current point of the exchange is a pro
 | `READY` (waiting for a `Query`, `Ping`, or `TablesStatusRequest`) | Any packet other than `Query` (1), `Ping` (4), `TablesStatusRequest` (5), and `Cancel` (3), which is ignored here — for example `Hello` (0), `Data` (2), `Scalar` (7), `IgnoredPartUUIDs` (8), or `QueryPlan` (13) | Terminates the connection. No `Exception` packet is sent, because the peer has not necessarily authenticated yet — in the [inter-server secret](#inter-server-secret) mode authentication happens only while the `Query` packet is being read. |
 | Reading the query's input (after `Query`, before the end-of-data marker or the end of an `INSERT` row stream) | `Hello` (0), `Query` (1), `TablesStatusRequest` (5), `IgnoredPartUUIDs` (8), and a `QueryPlan` (13) that is out of place — one that does not follow a `Query` with `stage = QueryPlan`, or a second one for the same query | Sends an [`Exception`](#exception) with code `101` (`UNEXPECTED_PACKET_FROM_CLIENT`) and terminates the connection. |
 | Executing the query (after its input has ended)      | Any packet other than `Cancel` (3), `IgnoredPartUUIDs` (8), and the inter-server read-task replies described in the next row, including a late `QueryPlan` (13) | Terminates the connection without an `Exception` packet, as for an unknown packet-type code. |
-| Executing a distributed query, while the server waits for a reply to its own request | Any packet other than `Cancel` (3) and the requested reply: `ReadTaskResponse` (9) after a `ReadTaskRequest`, `MergeTreeReadTaskResponse` (10) after a `MergeTreeReadTaskRequest`, or [`MergeTreeAllRangesAnnouncementResponse`](#mergetreeallrangesannouncementresponse) (14) after a `MergeTreeAllRangesAnnouncement` that expects one. These replies are inter-server only and are accepted only while their request is outstanding; at any other point they fall under the previous row. | Sends an [`Exception`](#exception) with code `101` (`UNEXPECTED_PACKET_FROM_CLIENT`) and terminates the connection. |
+| Executing a distributed query, while the server waits for a reply to its own request | Any packet other than `Cancel` (3) and the requested reply: `ReadTaskResponse` (9) after a `ReadTaskRequest`, `MergeTreeReadTaskResponse` (10) after a `MergeTreeReadTaskRequest`, [`MergeTreeAllRangesAnnouncementResponse`](#mergetreeallrangesannouncementresponse) (14) after a `MergeTreeAllRangesAnnouncement` that expects one, or [`QueryCoordinationResponse`](#querycoordinationresponse) (15) after a `QueryCoordinationRequest`. These replies are inter-server only and are accepted only while their request is outstanding; at any other point they fall under the previous row. | Sends an [`Exception`](#exception) with code `101` (`UNEXPECTED_PACKET_FROM_CLIENT`) and terminates the connection. |
 | Executing the query (after its input has ended)      | `IgnoredPartUUIDs` (8) | Sends an [`Exception`](#exception) with code `101` (`UNEXPECTED_PACKET_FROM_CLIENT`) and terminates the connection, as while reading the query's input. |
 | Any state                                             | An unknown packet-type code | Terminates the connection. |
 
@@ -984,6 +985,33 @@ Below version `8` the announcement is fire-and-forget regardless of mode, and th
 | 1 | size    | UInt64 (little-endian) | Number of mark-range pairs that follow. Note: little-endian fixed-width, **not** VarUInt. |
 | 2 | ranges  | `size` repetitions of `(UInt64 begin, UInt64 end)`, each little-endian | Half-open `[begin, end)` mark intervals. |
 
+### QueryCoordinationRequest (packet type 19) {#querycoordinationrequest}
+
+Server → Client, inter-server only. Gated by `QUERY_COORDINATION` (v54508, see the [feature table](#feature-table)). External clients never receive this packet.
+
+A shard that executes a serialized query plan with a distributed Top-K candidate limit sends its candidate sort keys to the initiator and stops producing rows until it gets the reply. The initiator collects the candidates of every shard, chooses the rows of the global Top-K, and answers each shard with the ordinals of its rows that are part of the result. The shard then sends only those rows in ordinary `Data` packets. While a request is outstanding, the shard accepts only `Cancel` (3) and `QueryCoordinationResponse` (15) — see [Protocol violations](#protocol-violations).
+
+| # | Field      | Type    | Description |
+|---|------------|---------|-------------|
+| 1 | request_id | VarUInt | Chosen by the shard. The response must echo it; a response with a different ID is rejected with `INCORRECT_DATA`. |
+| 2 | kind       | VarUInt | `0` = `DistributedTopKCandidates`, the only kind. An unknown kind is rejected. |
+| 3 | version    | VarUInt | Version of the request layout. Currently `1`; `0` and values above the current one are rejected with `UNKNOWN_PROTOCOL`. |
+| 4 | mode       | VarUInt | `0` = `Candidates`: a candidate block follows. `1` = `FallbackAll`: no body follows, and the shard asks to send all of its rows unfiltered (for example, because its candidates do not fit into the limits). |
+| 5 | candidates | [Data](#data) block body, `Native` format | Only for `mode = Candidates`. One block with the sort key columns of the shard's candidate rows, in the shard's sort order, written with the negotiated revision. It is not compressed even when the connection uses compression, and has no external-table name prefix. The ordinal of a candidate is its row number in this block. |
+
+### QueryCoordinationResponse (packet type 15) {#querycoordinationresponse}
+
+Client → Server, inter-server only. Gated by `QUERY_COORDINATION` (v54508). The initiator sends it once in reply to each `QueryCoordinationRequest`. Instead of the response, the initiator can send `Cancel` (3): the shard then cancels the query.
+
+| # | Field             | Type    | Description |
+|---|-------------------|---------|-------------|
+| 1 | request_id        | VarUInt | The `request_id` of the request this packet answers. |
+| 2 | mode              | VarUInt | `0` = `Selected`: the shard sends only the rows listed below. `1` = `FallbackAll`: the shard sends all of its candidate rows, and the list below must be empty. |
+| 3 | size              | VarUInt | Number of ordinals that follow. It must not exceed the number of candidate rows in the request. |
+| 4 | selected_ordinals | `size` × VarUInt | Ordinals of the selected candidate rows, each below the number of candidate rows and without duplicates. |
+
+A malformed response (unknown mode, an ordinal out of range, ordinals for `FallbackAll`) is rejected with `INCORRECT_DATA`, and the shard closes the connection: the rest of the packet is not read.
+
 ## Packet type reference {#packet-type-reference}
 
 ### Client → Server {#client-to-server}
@@ -1005,6 +1033,7 @@ Below version `8` the announcement is fire-and-forget regardless of mode, and th
 | 12   | SSHChallengeResponse      | [SSH auth](#ssh-authentication) | SSH auth challenge response |
 | 13   | QueryPlan                 | [QueryPlan](#queryplan) | Query plan |
 | 14   | MergeTreeAllRangesAnnouncementResponse | [MergeTreeAllRangesAnnouncementResponse](#mergetreeallrangesannouncementresponse) | Initiator's reply to a follower's [`MergeTreeAllRangesAnnouncement`](#packet-type-reference) (gated on `parallel_replicas_protocol_version ≥ 8` — see [VERSIONED_PARALLEL_REPLICAS_PROTOCOL](#feature-table)). Inter-server only — external clients never send. |
+| 15   | QueryCoordinationResponse | [QueryCoordinationResponse](#querycoordinationresponse) | Initiator's reply to a shard's `QueryCoordinationRequest` (gated on `QUERY_COORDINATION`, v54508). Inter-server only — external clients never send. |
 
 ### Server → Client {#server-to-client}
 
@@ -1029,6 +1058,7 @@ Below version `8` the announcement is fire-and-forget regardless of mode, and th
 | 16   | MergeTreeReadTaskRequest       | not specified       | Parallel read task assignment |
 | 17   | TimezoneUpdate                 | [TimezoneUpdate](#timezoneupdate) | Server timezone update |
 | 18   | SSHChallenge                   | [SSH auth](#ssh-authentication) | SSH auth challenge |
+| 19   | QueryCoordinationRequest       | [QueryCoordinationRequest](#querycoordinationrequest) | Shard's distributed Top-K candidates (gated on `QUERY_COORDINATION`, v54508). Inter-server only. |
 
 ### QueryPlan {#queryplan}
 
