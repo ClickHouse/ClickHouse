@@ -33,8 +33,7 @@ set (SRCS
     src/ASCIIEncoding.cpp
     src/AsyncChannel.cpp
     src/AtomicCounter.cpp
-    src/Base64Decoder.cpp
-    src/Base64Encoder.cpp
+    src/Base64.cpp
     src/BinaryReader.cpp
     src/BinaryWriter.cpp
     src/Bugcheck.cpp
@@ -50,8 +49,6 @@ set (SRCS
     src/DateTimeFormat.cpp
     src/DateTimeFormatter.cpp
     src/DateTimeParser.cpp
-    src/Debugger.cpp
-    src/DeflatingStream.cpp
     src/DirectoryIterator.cpp
     src/Environment.cpp
     src/Error.cpp
@@ -62,8 +59,8 @@ set (SRCS
     src/Exception.cpp
     src/File.cpp
     src/FileChannel.cpp
+    src/FileDescriptor.cpp
     src/FileStream.cpp
-    src/FileStreamFactory.cpp
     src/Format.cpp
     src/Formatter.cpp
     src/FormattingChannel.cpp
@@ -108,11 +105,9 @@ set (SRCS
     src/SplitterChannel.cpp
     src/Stopwatch.cpp
     src/StreamChannel.cpp
-    src/StreamConverter.cpp
     src/StreamCopier.cpp
     src/String.cpp
     src/StringTokenizer.cpp
-    src/SyslogChannel.cpp
     src/TemporaryFile.cpp
     src/TextConverter.cpp
     src/TextEncoding.cpp
@@ -126,8 +121,6 @@ set (SRCS
     src/Unicode.cpp
     src/UnicodeConverter.cpp
     src/URI.cpp
-    src/URIStreamFactory.cpp
-    src/URIStreamOpener.cpp
     src/UTF16Encoding.cpp
     src/UTF32Encoding.cpp
     src/UTF8Encoding.cpp
@@ -139,6 +132,13 @@ set (SRCS
     src/VarIterator.cpp
     src/Void.cpp
 )
+
+if (NOT OS_WINDOWS)
+    # Wraps syslog(3). Upstream Poco builds it on Unix only, and `LoggingFactory` registers
+    # the channel under the same condition; Windows has no equivalent (upstream offers
+    # `EventLogChannel` instead, which this fork does not carry).
+    list (APPEND SRCS src/SyslogChannel.cpp)
+endif ()
 
 add_library (_poco_foundation ${SRCS})
 add_library (Poco::Foundation ALIAS _poco_foundation)
@@ -182,13 +182,23 @@ target_compile_options (_poco_foundation
 target_compile_definitions (_poco_foundation
     PRIVATE
         POCO_UNBUNDLED
-        POCO_UNBUNDLED_ZLIB
     PUBLIC
         POCO_ENABLE_CPP11
-        POCO_OS_FAMILY_UNIX
 )
 
+if (OS_WINDOWS)
+    # `POCO_WIN32_UTF8` selects Poco's `*_WIN32U` implementations, which take and return UTF-8
+    # and convert to UTF-16 at the Win32 boundary. Without it Poco would use the `*_WIN32`
+    # variants, which pass byte strings to the `*A` Win32 entry points and so mangle any path
+    # or environment value outside the active code page. We only carry the UTF-8 variants.
+    target_compile_definitions (_poco_foundation PUBLIC POCO_OS_FAMILY_WINDOWS POCO_WIN32_UTF8)
+else ()
+    target_compile_definitions (_poco_foundation PUBLIC POCO_OS_FAMILY_UNIX)
+endif ()
+
 target_include_directories (_poco_foundation SYSTEM PUBLIC "include")
+# For <base/clickhouseGetEnv.h>, the only way to read the environment (the header does not need the `common` library).
+target_include_directories (_poco_foundation PRIVATE "${ClickHouse_SOURCE_DIR}/base")
 
 target_link_libraries (_poco_foundation
     PRIVATE
