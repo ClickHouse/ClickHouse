@@ -130,6 +130,12 @@ struct IMergeTreeIndexGranule
 
     /// The in-memory size of the granule. Not expected to be 100% accurate.
     [[nodiscard]] virtual size_t memoryUsageBytes() const = 0;
+
+    /// A granule taken from an aggregator holds what is written to a part, and `deserializeBinary` may adjust it
+    /// when it is read back (the `minmax` index widens the bounds of a `Bool`). A caller that checks a condition on
+    /// a granule from an aggregator without writing it (`EXPLAIN WHATIF`) calls this method first, so the condition
+    /// sees what it would see for an index read from a part.
+    virtual void adjustLikeDeserialized() {}
 };
 
 using MergeTreeIndexGranulePtr = std::shared_ptr<IMergeTreeIndexGranule>;

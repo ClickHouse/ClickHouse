@@ -14,8 +14,8 @@ SET rewrite_intersect_except_distinct_to_join = 0;
 DROP TABLE IF EXISTS t_intex_l;
 DROP TABLE IF EXISTS t_intex_r;
 
-CREATE TABLE t_intex_l (a UInt64) ENGINE = MergeTree ORDER BY a;
-CREATE TABLE t_intex_r (a UInt64) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE t_intex_l (a UInt64) ENGINE = MergeTree ORDER BY a SETTINGS add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE t_intex_r (a UInt64) ENGINE = MergeTree ORDER BY a SETTINGS add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_intex_l SELECT number FROM numbers(1000);
 INSERT INTO t_intex_r SELECT number FROM numbers(1000);
 

@@ -1,4 +1,6 @@
--- a projection added with `rewrite_count_distinct_if_with_count_distinct_implementation` keeps the rewrite on later INSERTs
+-- A projection added with `rewrite_count_distinct_if_with_count_distinct_implementation` in the session of the ALTER
+-- is analyzed with the server settings, as a reload of the stored definition does, so later INSERTs with a different
+-- value of the setting calculate the same columns, and the parts stay readable after a reload.
 
 DROP TABLE IF EXISTS t_projection_count_distinct_if_rewrite;
 
@@ -16,7 +18,7 @@ SELECT column FROM system.projection_parts_columns
 WHERE database = currentDatabase() AND table = 't_projection_count_distinct_if_rewrite' AND active
 ORDER BY column_position;
 
-SELECT c, finalizeAggregation(`uniqExactIf(a, greater(a, 1))`)
+SELECT c, finalizeAggregation(`countDistinctIf(a, greater(a, 1))`)
 FROM mergeTreeProjection(currentDatabase(), 't_projection_count_distinct_if_rewrite', 'p')
 ORDER BY c;
 

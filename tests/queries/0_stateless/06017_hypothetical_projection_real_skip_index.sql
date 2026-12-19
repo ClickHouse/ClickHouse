@@ -5,10 +5,10 @@ SET optimize_use_projections = 1, optimize_use_implicit_projections = 0, prefer_
 SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, optimize_projection_skip_index_ratio = 0.5, max_rows_to_read = 0;
 
 CREATE TABLE t_skip (a UInt64, b UInt64, c UInt64, INDEX idx_c c TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY a
-    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 CREATE TABLE t_skip_real (a UInt64, b UInt64, c UInt64, INDEX idx_c c TYPE minmax GRANULARITY 1, PROJECTION p_b (SELECT a, b, c ORDER BY b))
     ENGINE = MergeTree ORDER BY a
-    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_skip SELECT number, number % 20, number FROM numbers(20000);
 INSERT INTO t_skip_real SELECT * FROM t_skip;
 

@@ -56,7 +56,9 @@ DROP TABLE IF EXISTS u_06290;
 DROP TABLE IF EXISTS w_06290;
 DROP TABLE IF EXISTS ice_06290;
 
-CREATE TABLE t_06290 (k Int64, v Int64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
+-- `add_minmax_index_for_numeric_columns = 0`: an implicit minmax index on `v` would skip the first two
+-- granules before the `WHERE` filter reads them, and they would never be recorded.
+CREATE TABLE t_06290 (k Int64, v Int64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_06290 SELECT number, number FROM numbers(2048);
 
 -- The build sides of the joins. Their keys are a subset of `k`, so each join contributes a runtime
