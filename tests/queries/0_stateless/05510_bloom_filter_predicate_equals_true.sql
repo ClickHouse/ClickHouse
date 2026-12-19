@@ -39,7 +39,7 @@ FROM (SELECT groupArray(trimLeft(explain)) AS e FROM (EXPLAIN indexes = 1 SELECT
 SELECT 'equals = 1', arrayFirst(x -> startsWith(x, 'Granules:'), arraySlice(e, indexOf(e, 'Name: bf_name')))
 FROM (SELECT groupArray(trimLeft(explain)) AS e FROM (EXPLAIN indexes = 1 SELECT * FROM peoples WHERE (name = 'Tom') = 1));
 
--- `= 0` selects the rows where the predicate is false, so the index cannot be used.
+-- `= 0` selects the rows where the predicate is false, so the index cannot skip granules.
 SELECT 'has = 0', arrayFirst(x -> startsWith(x, 'Granules:'), arraySlice(e, indexOf(e, 'Name: bf_friends')))
 FROM (SELECT groupArray(trimLeft(explain)) AS e FROM (EXPLAIN indexes = 1 SELECT * FROM peoples WHERE has(friends, 'Alice') = 0));
 

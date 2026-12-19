@@ -6,7 +6,7 @@ has != 0	Granules: 1/2
 hasAny = 1	Granules: 1/2
 equals	Granules: 1/2
 equals = 1	Granules: 1/2
-has = 0	
+has = 0	Granules: 2/2
 has = 1	1
 has = 1	1
 has = true	1
