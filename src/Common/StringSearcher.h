@@ -291,7 +291,8 @@ public:
             return haystack_end;
         }
 
-        while (haystack < haystack_end)
+        const UInt8 * const last_start = haystack_end - needle_size;
+        while (haystack <= last_start)
         {
 #if defined(__AVX2__) || CH_SIMD_ARM
             if (haystack + N <= haystack_end)
@@ -311,6 +312,8 @@ public:
 
                 const auto offset = __builtin_ctz(mask);
                 haystack += offset;
+                if (haystack > last_start)
+                    return haystack_end;
 
                 if (haystack + N <= haystack_end)
                 {
@@ -346,9 +349,6 @@ public:
                 }
             }
 #endif
-
-            if (haystack == haystack_end)
-                return haystack_end;
 
             if (*haystack == l || *haystack == u)
             {
@@ -426,6 +426,8 @@ private:
     const uint8_t * const needle;
     const size_t needle_size;
     const uint8_t * const needle_end = needle + needle_size;
+    /// A match covers exactly one haystack code point per needle code point (a needle that is not valid UTF-8 never matches).
+    const size_t needle_code_points;
     bool first_needle_symbol_is_ascii = false;
     uint8_t l = 0;
     uint8_t u = 0;
