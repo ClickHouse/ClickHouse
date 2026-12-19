@@ -35,7 +35,13 @@ class KeeperDispatcher
 private:
     friend class KeeperDispatcherTestAccessor;
 
-    using ClusterUpdateQueue = ConcurrentBoundedQueue<ClusterUpdateAction>;
+    struct QueuedClusterUpdate
+    {
+        ClusterUpdateAction action;
+        /// Set by `clusterUpdateThread` once the update is accepted, if the producer waits for that.
+        std::shared_ptr<std::atomic<bool>> accepted;
+    };
+    using ClusterUpdateQueue = ConcurrentBoundedQueue<QueuedClusterUpdate>;
 
     SnapshotsQueue snapshots_queue{1};
 
@@ -75,7 +81,7 @@ private:
     LoggerPtr log;
 
     /// Counter for new session_id requests.
-    std::atomic<int64_t> internal_session_id_counter{0};
+    std::atomic<int64_t> internal_session_id_counter;
 
     KeeperSnapshotManagerS3 snapshot_s3;
 
@@ -125,7 +131,13 @@ private:
     void clusterUpdateThread();
 
     using ConfigCheckCallback = std::function<bool(KeeperServer * server)>;
-    void executeClusterUpdateActionAndWaitConfigChange(const ClusterUpdateAction & action, ConfigCheckCallback check_callback, size_t max_action_wait_time_ms, int64_t retry_count);
+    void executeClusterUpdateActionAndWaitConfigChange(
+        const ClusterUpdateAction & action,
+        ConfigCheckCallback check_callback,
+        UInt64 max_action_wait_time_ms,
+        UInt64 retry_count,
+        const Stopwatch & total_watch,
+        UInt64 max_total_wait_time_ms);
 
     /// Verify some logical issues in command, like duplicate ids, wrong leadership transfer and etc
     void checkReconfigCommandPreconditions(Poco::JSON::Object::Ptr reconfig_command);
@@ -164,7 +176,7 @@ public:
     bool isServerActive() const;
 
     void updateConfiguration(const Poco::Util::AbstractConfiguration & config, const MultiVersion<Macros>::Version & macros);
-    void pushClusterUpdates(ClusterUpdateActions && actions);
+    void pushClusterUpdates(ClusterUpdateActions && actions, std::shared_ptr<std::atomic<bool>> accepted = nullptr);
     bool reconfigEnabled() const;
 
     /// Process reconfiguration 4LW command: rcfg, it's another option to update cluster configuration
@@ -205,6 +217,10 @@ public:
     /// Put request to ClickHouse Keeper
     bool putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64);
 
+    /// Same as `putRequest`, but does not wait when the request queue is full (see `KeeperRequestDispatcher::tryPutRequest`).
+    /// The old dispatcher has no such try, so with it the call waits as `putRequest` does.
+    PutRequestResult tryPutRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry);
+
     /// Get new session ID
     int64_t getSessionID(int64_t session_timeout_ms);
 
@@ -216,7 +232,7 @@ public:
     void finishSession(int64_t session_id);
 
     /// Invoked when a request completes.
-    void updateKeeperStatLatency(uint64_t process_time_ms, uint64_t subrequests = 1);
+    void updateKeeperStatLatency(uint64_t process_time_ms);
 
     /// Are we leader
     bool isLeader() const
@@ -243,6 +259,11 @@ public:
     bool hasLeader() const
     {
         return server->isLeaderAlive();
+    }
+
+    int64_t getLeaderID() const
+    {
+        return server->getLeaderID();
     }
 
     bool isObserver() const

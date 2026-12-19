@@ -5,6 +5,7 @@
 #include <boost/algorithm/string/join.hpp>
 #include <pcg-random/pcg_random.hpp>
 #include <Common/DateLUT.h>
+#include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/randomSeed.h>
 
@@ -13,7 +14,13 @@ namespace DB
 
 namespace ErrorCodes
 {
+extern const int FAULT_INJECTED;
 extern const int LOGICAL_ERROR;
+}
+
+namespace FailPoints
+{
+extern const char kafka2_throw_after_taking_replica_tmp_lock[];
 }
 
 namespace fs = std::filesystem;
@@ -23,7 +30,10 @@ namespace
 const std::string lock_file_name{"lock"};
 const std::string commit_file_name{"committed"};
 const std::string intent_file_name{"intention"};
-constexpr auto LOCKS_REFRESH_POLLS = 15;
+/// A replica below its permanent quota only waits for free topic partitions. If it can't take them in this many rounds,
+/// it is probably not polling at all, so the free topic partitions mustn't stay unconsumed because of it. Only the rounds
+/// in which the consumer polled its assignment count, see `lockTemporaryLocksLocked`.
+constexpr size_t MAX_ROUNDS_TO_YIELD_TO_REPLICA_BELOW_QUOTA = 8;
 
 std::optional<int64_t> getNumber(zkutil::ZooKeeper & keeper, const fs::path & path)
 {
@@ -55,29 +65,31 @@ int64_t KeeperHandlingConsumer::MessageInfo::currentOffset() const
     return kafka_consumer.currentOffset();
 }
 
-String KeeperHandlingConsumer::MessageInfo::currentKey() const
+std::string_view KeeperHandlingConsumer::MessageInfo::currentKey() const
 {
     return kafka_consumer.currentKey();
 }
 
-String KeeperHandlingConsumer::MessageInfo::currentPayload() const
+std::string_view KeeperHandlingConsumer::MessageInfo::currentPayload() const
 {
     return kafka_consumer.currentPayload();
 }
 
-boost::optional<cppkafka::MessageTimestamp> KeeperHandlingConsumer::MessageInfo::currentTimestamp() const
+std::optional<int64_t> KeeperHandlingConsumer::MessageInfo::currentTimestampMs() const
 {
-    return kafka_consumer.currentTimestamp();
+    return kafka_consumer.currentTimestampMs();
 }
 
-const cppkafka::Message::HeaderListType & KeeperHandlingConsumer::MessageInfo::currentHeaderList() const
+const VectorWithMemoryTracking<Kafka::RecordHeader> & KeeperHandlingConsumer::MessageInfo::currentHeaderList() const
 {
     return kafka_consumer.currentHeaderList();
 }
 
-KeeperHandlingConsumer::OffsetGuard::OffsetGuard(KeeperHandlingConsumer & consumer_, const int64_t new_offset_)
+KeeperHandlingConsumer::OffsetGuard::OffsetGuard(
+    KeeperHandlingConsumer & consumer_, const int64_t new_offset_, const bool replays_existing_intent_)
     : consumer(&consumer_)
     , new_offset(new_offset_)
+    , replays_existing_intent(replays_existing_intent_)
 {
 }
 
@@ -85,6 +97,7 @@ KeeperHandlingConsumer::OffsetGuard::OffsetGuard(OffsetGuard && other) noexcept
     : needs_rollback(other.needs_rollback)
     , consumer(other.consumer)
     , new_offset(other.new_offset)
+    , replays_existing_intent(other.replays_existing_intent)
 {
     if (&other != this)
     {
@@ -107,6 +120,17 @@ void KeeperHandlingConsumer::OffsetGuard::commit()
     needs_rollback = false;
 }
 
+void KeeperHandlingConsumer::OffsetGuard::rollbackBeforeInsert()
+{
+    chassert(needs_rollback && consumer);
+    /// A replayed intent must survive the rollback: the insert of an earlier attempt may have
+    /// committed the rows of the batch, so deduplication still needs the exact replay.
+    if (!replays_existing_intent)
+        consumer->discardIntentSizeNoThrow();
+    consumer->rollbackToCommittedOffsetsNoThrow();
+    needs_rollback = false;
+}
+
 KeeperHandlingConsumer::KeeperHandlingConsumer(
     const KafkaConsumer2Ptr & kafka_consumer_,
     const std::shared_ptr<zkutil::ZooKeeper> & keeper_,
@@ -115,12 +139,14 @@ KeeperHandlingConsumer::KeeperHandlingConsumer(
     size_t idx_,
     const LoggerPtr & log_,
     size_t num_consumers_,
+    std::atomic<bool> & replica_holds_tmp_lock_,
     UInt64 partition_shard_num_,
     UInt64 shard_count_)
     : keeper_path(keeper_path_)
     , replica_name(replica_name_)
     , idx(idx_)
     , num_consumers(std::max<size_t>(num_consumers_, 1))
+    , replica_holds_tmp_lock(replica_holds_tmp_lock_)
     , partition_shard_num(partition_shard_num_)
     , shard_count(shard_count_)
     , kafka_consumer(kafka_consumer_)
@@ -147,21 +173,28 @@ void KeeperHandlingConsumer::setKeeper(const std::shared_ptr<zkutil::ZooKeeper> 
     }
     keeper = keeper_;
     tmp_locks_quota = 0;
+    rounds_with_replica_below_quota = 0;
     assigned_topic_partitions.clear();
     topic_partition_index_to_consume_from = 0;
     poll_count = 0;
 }
 
-std::optional<KeeperHandlingConsumer::CannotPollReason> KeeperHandlingConsumer::prepareToPoll()
+std::optional<KeeperHandlingConsumer::CannotPollReason> KeeperHandlingConsumer::prepareToPoll(UInt64 locks_refresh_polls)
 {
     chassert(isInUse());
-    LOG_TRACE(log, "Polling consumer {} for events", idx);
-    /// Always poll consumer for events to enable librdkafka callbacks to be handled
-    kafka_consumer->pollEvents();
 
     /// If the consumer has some permanent locks and the lock mustn't be refreshed yet, the consumer should be able to poll.
-    if (!assigned_topic_partitions.empty() && poll_count <= LOCKS_REFRESH_POLLS)
+    if (!assigned_topic_partitions.empty() && poll_count <= locks_refresh_polls)
         return std::nullopt;
+
+    const bool polled_assignment = !assigned_topic_partitions.empty();
+    if (polled_assignment)
+        LOG_DEBUG(
+            log,
+            "Consumer {} refreshing its Keeper locks after {} polls (stream_kafka_locks_refresh_polls = {})",
+            idx,
+            poll_count,
+            locks_refresh_polls);
 
     assigned_topic_partitions.clear();
     // Clear temporary locks to give a chance to lock them as permanent locks and to make it possible to gather available topic partitions only once.
@@ -212,7 +245,12 @@ std::optional<KeeperHandlingConsumer::CannotPollReason> KeeperHandlingConsumer::
             std::lock_guard lock(topic_partition_locks_mutex);
             // These operations are expected to be fast, because they only modify in-memory data and read/write to Keeper. For huge number of topic partitions
             updatePermanentLocksLocked(available_topic_partitions, all_topic_partitions.size(), active_replicas_info.active_replica_count);
-            lockTemporaryLocksLocked(available_topic_partitions, active_replicas_info.has_replica_without_locks);
+            const size_t node_quota = std::max<size_t>(all_topic_partitions.size() / active_replicas_info.active_replica_count, 1);
+            lockTemporaryLocksLocked(
+                available_topic_partitions,
+                active_replicas_info.has_replica_without_locks,
+                active_replicas_info.min_locks_of_replica_with_locks < node_quota,
+                polled_assignment);
             poll_count = 0;
 
             assigned_topic_partitions.reserve(permanent_locks.size() + tmp_locks.size());
@@ -266,11 +304,29 @@ KeeperHandlingConsumer::getLockedTopicPartitions()
     LOG_TRACE(log, "Starting to lookup replica's state");
     TopicPartitionSet locked_partitions;
     auto lock_nodes = keeper->getChildren(keeper_path / "topic_partition_locks");
-    std::unordered_set<String> replicas_with_lock;
+    std::unordered_map<String, size_t> lock_count_by_replica;
 
+    Strings lock_paths;
+    lock_paths.reserve(lock_nodes.size());
     for (const auto & lock_name : lock_nodes)
+        lock_paths.push_back(keeper_path / "topic_partition_locks" / lock_name);
+
+    /// Locks are released and re-acquired as replicas rebalance. A lock listed by
+    /// getChildren() may already be gone by the time we read it; such a lock is held
+    /// by no one, so skip it instead of failing the whole polling round. Batched tryGet
+    /// also replaces N sequential synchronous gets with a single round-trip.
+    auto lock_responses = keeper->tryGet(lock_paths);
+
+    for (size_t i = 0; i < lock_nodes.size(); ++i)
     {
-        replicas_with_lock.insert(keeper->get(keeper_path / "topic_partition_locks" / lock_name));
+        const auto & lock_response = lock_responses[i];
+        if (lock_response.error == Coordination::Error::ZNONODE)
+            continue;
+        if (lock_response.error != Coordination::Error::ZOK)
+            throw Coordination::Exception::fromPath(lock_response.error, lock_paths[i]);
+        ++lock_count_by_replica[lock_response.data];
+
+        const auto & lock_name = lock_nodes[i];
         auto base = lock_name.substr(0, lock_name.size() - 5); // drop ".lock"
         auto sep = base.rfind('_');
         if (sep == String::npos)
@@ -289,45 +345,70 @@ KeeperHandlingConsumer::getLockedTopicPartitions()
         already_locked_partitions_str.push_back(fmt::format("[{}:{}]", already_locks.topic, already_locks.partition_id));
     LOG_INFO(log, "Already locked topic partitions are [{}]", boost::algorithm::join(already_locked_partitions_str, ", "));
 
-    return {locked_partitions, getActiveReplicasInfo(replicas_with_lock)};
+    return {locked_partitions, getActiveReplicasInfo(lock_count_by_replica)};
 }
 
 KeeperHandlingConsumer::ActiveReplicasInfo
-KeeperHandlingConsumer::getActiveReplicasInfo(const std::unordered_set<String> & replicas_with_lock)
+KeeperHandlingConsumer::getActiveReplicasInfo(const std::unordered_map<String, size_t> & lock_count_by_replica)
 {
     const auto replica_names = keeper->getChildren(keeper_path / "replicas");
 
-    /// Fast path: when partition affinity is disabled, all replicas share the same
-    /// layout, so we can count them without reading individual znode data.
+    /// In affinity mode only replicas of our own shard share the quota; the shard num is stored
+    /// as the replica znode data. Filter by it first so we don't probe is_active for discarded replicas.
+    Strings candidates;
     if (shard_count == 0)
     {
-        const auto replicas_count = replica_names.size();
-        LOG_TEST(log, "There are {} replicas with lock and there are {} replicas in total", replicas_with_lock.size(), replicas_count);
-        return ActiveReplicasInfo{replicas_count, replicas_with_lock.size() < replicas_count};
+        candidates = replica_names;
     }
-
-    /// Only count replicas with the same shard num (stored as replica_path znode data).
-    const auto my_shard_num = toString(partition_shard_num);
-
-    size_t matching_replica_count = 0;
-    size_t matching_replicas_with_lock = 0;
-    for (const auto & name : replica_names)
+    else
     {
-        String remote_replica_data;
-        if (!keeper->tryGet(keeper_path / "replicas" / name, remote_replica_data))
-            continue;
+        const auto my_shard_num = toString(partition_shard_num);
 
-        if (remote_replica_data != my_shard_num)
-            continue;
+        Strings replica_paths;
+        replica_paths.reserve(replica_names.size());
+        for (const auto & name : replica_names)
+            replica_paths.push_back(keeper_path / "replicas" / name);
 
-        matching_replica_count++;
-        if (replicas_with_lock.contains(name))
-            matching_replicas_with_lock++;
+        auto shard_num_responses = keeper->tryGet(replica_paths);
+        for (size_t i = 0; i < replica_names.size(); ++i)
+        {
+            const auto & response = shard_num_responses[i];
+            if (response.error == Coordination::Error::ZOK && response.data == my_shard_num)
+                candidates.push_back(replica_names[i]);
+        }
     }
 
-    LOG_TEST(log, "There are {} replicas with lock and there are {} replicas in total (shard_num={})",
-             matching_replicas_with_lock, matching_replica_count, my_shard_num);
-    return ActiveReplicasInfo{matching_replica_count, matching_replicas_with_lock < matching_replica_count};
+    /// The replica znode is persistent and outlives a dead replica, so is_active is the liveness signal.
+    Strings is_active_paths;
+    is_active_paths.reserve(candidates.size());
+    for (const auto & name : candidates)
+        is_active_paths.push_back(keeper_path / "replicas" / name / "is_active");
+
+    auto is_active_responses = keeper->exists(is_active_paths);
+
+    size_t active_replica_count = 0;
+    size_t active_replicas_with_lock = 0;
+    size_t min_locks_of_replica_with_locks = std::numeric_limits<size_t>::max();
+    for (size_t i = 0; i < candidates.size(); ++i)
+    {
+        if (is_active_responses[i].error != Coordination::Error::ZOK)
+            continue;
+
+        ++active_replica_count;
+        if (const auto it = lock_count_by_replica.find(candidates[i]); it != lock_count_by_replica.end())
+        {
+            ++active_replicas_with_lock;
+            min_locks_of_replica_with_locks = std::min(min_locks_of_replica_with_locks, it->second);
+        }
+    }
+
+    /// Clamp to 1: our own is_active may be transiently missing, and 0 would divide by zero in
+    /// updatePermanentLocksLocked (its chassert is a no-op in the release build).
+    active_replica_count = std::max<size_t>(active_replica_count, 1);
+    LOG_TEST(log, "There are {} active replicas with lock, {} active replicas out of {} total replicas (shard_count={})",
+             active_replicas_with_lock, active_replica_count, replica_names.size(), shard_count);
+    const auto has_replica_without_locks = active_replicas_with_lock < active_replica_count;
+    return ActiveReplicasInfo{active_replica_count, has_replica_without_locks, min_locks_of_replica_with_locks};
 }
 
 std::pair<KeeperHandlingConsumer::TopicPartitions, KeeperHandlingConsumer::ActiveReplicasInfo>
@@ -361,9 +442,10 @@ KeeperHandlingConsumer::createLocksInfoIfFree(const TopicPartition & partition_t
     {
         using zkutil::EphemeralNodeHolder;
         LockedTopicPartitionInfo lock_info{
-            EphemeralNodeHolder::create(lock_file_path, *keeper, replica_name),
-            getNumber(*keeper, topic_partition_path / commit_file_name),
-            getNumber(*keeper, topic_partition_path / intent_file_name)};
+            .release_replica_tmp_lock = {},
+            .lock = EphemeralNodeHolder::create(lock_file_path, *keeper, replica_name),
+            .committed_offset = getNumber(*keeper, topic_partition_path / commit_file_name),
+            .intent_size = getNumber(*keeper, topic_partition_path / intent_file_name)};
 
         LOG_TRACE(
             log,
@@ -393,38 +475,82 @@ KeeperHandlingConsumer::createLocksInfoIfFree(const TopicPartition & partition_t
 }
 
 void KeeperHandlingConsumer::lockTemporaryLocksLocked(
-    const TopicPartitions & available_topic_partitions, const bool has_replica_without_locks) TSA_REQUIRES(topic_partition_locks_mutex)
+    const TopicPartitions & available_topic_partitions,
+    const bool has_replica_without_locks,
+    const bool has_replica_below_quota,
+    const bool polled_assignment) TSA_REQUIRES(topic_partition_locks_mutex)
 {
+    /// A consumer without topic partitions refreshes its locks on every reschedule instead of every
+    /// `stream_kafka_locks_refresh_polls` polls, so its refreshes would end the yield rounds within seconds.
+    if (!has_replica_below_quota)
+        rounds_with_replica_below_quota = 0;
+    else if (polled_assignment)
+        ++rounds_with_replica_below_quota;
+    scope_guard release_replica_tmp_lock;
+
     /// There are no available topic partitions, so drop the quota to 0
     if (available_topic_partitions.empty())
     {
         LOG_TRACE(log, "There are no available topic partitions to lock");
         tmp_locks_quota = 0;
-        return;
     }
-    LOG_TRACE(log, "Starting to lock temporary locks");
-
-    /// We have some temporary lock quota, but there is at least one replica without locks, let's drop the quote to give
-    /// the other replica a chance to lock some partitions
-    if (tmp_locks_quota > 0 && has_replica_without_locks)
+    /// A replica below its permanent quota only takes free topic partitions, so a temporary lock taken now would block it
+    else if (has_replica_below_quota && rounds_with_replica_below_quota <= MAX_ROUNDS_TO_YIELD_TO_REPLICA_BELOW_QUOTA)
     {
-        LOG_TRACE(log, "There is at least one consumer without locks, won't lock any temporary locks this round");
+        LOG_TRACE(log, "There is at least one replica below its permanent quota, leaving the free topic partitions to it");
         tmp_locks_quota = 0;
-        return;
     }
-
-    /// We have some temporary lock quota, but it is greater than the number of available topic partitions, so we will
-    /// reduce the quota to give other replicas a chance to lock some partitions
-    if (tmp_locks_quota > 0 && tmp_locks_quota <= available_topic_partitions.size())
+    /// We had a temporary lock, but there is at least one replica without locks, let's drop the quota to give the other
+    /// replica a chance to lock some partitions
+    else if (tmp_locks_quota > 0 && has_replica_without_locks)
     {
-        LOG_TRACE(log, "Reducing temporary locks to give other replicas a chance to lock some partitions");
-        tmp_locks_quota = std::min(tmp_locks_quota - 1, available_topic_partitions.size() - 1);
+        LOG_TRACE(log, "There is at least one replica without locks, won't lock any temporary locks this round");
+        tmp_locks_quota = 0;
     }
+    /// A replica without locks might not consume at all, so covering its topic partitions is not limited per replica
+    else if (has_replica_without_locks)
+    {
+        tmp_locks_quota = 1;
+    }
+    /// The replica below its quota didn't take the free topic partitions during the yield rounds, so it is probably not
+    /// polling. Cover its share without the per-replica limit by growing the quota by one per round. The quota is not
+    /// dropped in every other round: the polling cursor survives the refresh, so alternating the size of the assignment
+    /// could skip the temporary partitions in every round.
+    else if (has_replica_below_quota)
+    {
+        if (tmp_locks_quota > available_topic_partitions.size())
+            tmp_locks_quota = std::min(tmp_locks_quota - 1, available_topic_partitions.size() - 1);
+        else
+            tmp_locks_quota = std::min(available_topic_partitions.size(), tmp_locks_quota + 1);
+    }
+    /// Otherwise the replica holds at most one temporary lock, i.e. at most its permanent quota + 1 topic partitions.
+    /// The guard is created before the flag is taken, because creating it may throw and a flag taken without a guard
+    /// would never be given back.
     else
     {
-        tmp_locks_quota = std::min(available_topic_partitions.size(), tmp_locks_quota + 1);
+        release_replica_tmp_lock = [flag = &replica_holds_tmp_lock] { flag->store(false); };
+        if (bool expected = false; replica_holds_tmp_lock.compare_exchange_strong(expected, true))
+        {
+            tmp_locks_quota = 1;
+            fiu_do_on(FailPoints::kafka2_throw_after_taking_replica_tmp_lock,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after taking the temporary lock of the replica");
+            });
+        }
+        else
+        {
+            release_replica_tmp_lock.release();
+            LOG_TRACE(log, "Another consumer of this replica holds its temporary lock");
+            tmp_locks_quota = 0;
+        }
     }
-    LOG_INFO(log, "The consumer can take {} temporary locks in the current round", tmp_locks_quota);
+    /// Logged for every round, including the ones that reset the quota, so the sequence of quotas can be followed
+    LOG_INFO(
+        log,
+        "The consumer can take {} temporary locks in the current round (available={}, idx={})",
+        tmp_locks_quota,
+        available_topic_partitions.size(),
+        idx);
 
     if (tmp_locks_quota == 0)
         return;
@@ -442,6 +568,11 @@ void KeeperHandlingConsumer::lockTemporaryLocksLocked(
             continue;
         tmp_locks.emplace(TopicPartition(tp), std::move(*maybe_lock));
     }
+
+    /// The temporary lock of the replica is given back with the temporary lock it was taken for, or here if no topic
+    /// partition could be locked
+    if (release_replica_tmp_lock && !tmp_locks.empty())
+        tmp_locks.begin()->second.release_replica_tmp_lock = std::move(release_replica_tmp_lock);
 }
 
 // If the number of locks on a replica is greater than it can hold, then we first release the partitions that we can no
@@ -564,7 +695,10 @@ void KeeperHandlingConsumer::saveIntentSize(const KafkaConsumer2::TopicPartition
     }
 
     const auto partition_prefix = getTopicPartitionPath(topic_partition);
-    writeTopicPartitionInfoToKeeper(partition_prefix / intent_file_name, toString(intent));
+    Coordination::Requests ops;
+    keeper->checkExistsAndGetCreateAncestorsOps(partition_prefix / intent_file_name, ops);
+    addSetOrCreateRequest(ops, partition_prefix / intent_file_name, toString(intent));
+    executeMultiInKeeper(std::move(ops));
 }
 
 void KeeperHandlingConsumer::saveCommittedOffset(const int64_t new_offset)
@@ -578,7 +712,19 @@ void KeeperHandlingConsumer::saveCommittedOffset(const int64_t new_offset)
 
     auto & topic_partition = assigned_topic_partitions[topic_partition_index_to_consume_from];
     const auto partition_prefix = getTopicPartitionPath(topic_partition);
-    writeTopicPartitionInfoToKeeper(partition_prefix / commit_file_name, toString(new_offset));
+
+    /// Commit the offset and remove the intent atomically. An interruption between the two would
+    /// leave an advanced offset together with the intent of the already committed batch, and the
+    /// next owner of the topic-partition would try to replay a batch that does not start at the
+    /// committed offset. With fewer new messages than the stale intent, every replay would come up
+    /// short and be discarded, blocking the partition until enough new messages arrive.
+    Coordination::Requests ops;
+    keeper->checkExistsAndGetCreateAncestorsOps(partition_prefix / commit_file_name, ops);
+    addSetOrCreateRequest(ops, partition_prefix / commit_file_name, toString(new_offset));
+    if (keeper->exists(partition_prefix / intent_file_name))
+        ops.emplace_back(zkutil::makeRemoveRequest(partition_prefix / intent_file_name, -1));
+    executeMultiInKeeper(std::move(ops));
+
     last_commit_timestamp = timeInSeconds(std::chrono::system_clock::now());
     ++num_commits;
     {
@@ -587,22 +733,50 @@ void KeeperHandlingConsumer::saveCommittedOffset(const int64_t new_offset)
         lock_info.committed_offset = new_offset;
         lock_info.intent_size.reset();
     }
-    // This is best effort, if it fails we will override it in the next round
-    keeper->tryRemove(partition_prefix / intent_file_name, -1);
     LOG_TEST(
         log, "Saved offset {} for topic-partition [{}:{}]", new_offset, topic_partition.topic, topic_partition.partition_id);
     kafka_consumer->commit(TopicPartitionOffset{{topic_partition}, new_offset});
 }
 
-void KeeperHandlingConsumer::writeTopicPartitionInfoToKeeper(const std::filesystem::path & keeper_path_to_data, const String & data)
+void KeeperHandlingConsumer::discardIntentSizeNoThrow() noexcept
 {
-    Coordination::Requests ops;
-    keeper->checkExistsAndGetCreateAncestorsOps(keeper_path_to_data, ops);
-    if (keeper->exists(keeper_path_to_data))
-        ops.emplace_back(zkutil::makeSetRequest(keeper_path_to_data, data, -1));
-    else
-        ops.emplace_back(zkutil::makeCreateRequest(keeper_path_to_data, data, zkutil::CreateMode::Persistent));
+    /// Callable while an exception or a cancellation is propagating, so it must not throw. The
+    /// removal is best effort: a leftover intent describes messages that were never inserted, so
+    /// replaying it just inserts them, it cannot cause duplicates.
+    LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
+    try
+    {
+        if (topic_partition_index_to_consume_from >= assigned_topic_partitions.size())
+            return;
 
+        auto & topic_partition = assigned_topic_partitions[topic_partition_index_to_consume_from];
+        {
+            std::lock_guard lock(topic_partition_locks_mutex);
+            getTopicPartitionLockLocked(topic_partition).intent_size.reset();
+        }
+        keeper->tryRemove(getTopicPartitionPath(topic_partition) / intent_file_name, -1);
+        LOG_TEST(
+            log,
+            "Discarded the intent for topic-partition [{}:{}], because the batch was abandoned before the insert started",
+            topic_partition.topic,
+            topic_partition.partition_id);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Failed to discard the intent of an abandoned batch");
+    }
+}
+
+void KeeperHandlingConsumer::addSetOrCreateRequest(Coordination::Requests & ops, const std::filesystem::path & path, const String & data)
+{
+    if (keeper->exists(path))
+        ops.emplace_back(zkutil::makeSetRequest(path, data, -1));
+    else
+        ops.emplace_back(zkutil::makeCreateRequest(path, data, zkutil::CreateMode::Persistent));
+}
+
+void KeeperHandlingConsumer::executeMultiInKeeper(Coordination::Requests ops)
+{
     Coordination::Responses responses;
     const auto code = keeper->tryMulti(ops, responses);
     if (code != Coordination::Error::ZOK)
@@ -613,7 +787,7 @@ bool KeeperHandlingConsumer::startUsing(const ConfigCreator & config_creator)
 {
     auto create_consumer = !kafka_consumer->hasConsumer();
     if (create_consumer)
-        kafka_consumer->createConsumer(config_creator(kafka_consumer));
+        kafka_consumer->createConsumer(config_creator());
 
     in_use = true;
 
@@ -624,12 +798,6 @@ void KeeperHandlingConsumer::stopUsing()
 {
     in_use = false;
     last_used_usec = timeInMicroseconds(std::chrono::system_clock::now());
-}
-
-CppKafkaConsumerPtr KeeperHandlingConsumer::moveConsumer() const
-{
-    chassert(!isInUse() && "KeeperHandlingConsumer cannot destroy consumer when it is in use!");
-    return kafka_consumer->moveConsumer();
 }
 
 std::optional<KeeperHandlingConsumer::OffsetGuard> KeeperHandlingConsumer::poll(MessageSinkFunction & message_sink)
@@ -655,6 +823,18 @@ std::optional<KeeperHandlingConsumer::OffsetGuard> KeeperHandlingConsumer::poll(
             return std::make_pair(lock_info.committed_offset, lock_info.intent_size);
         });
 
+    if (intent_size.has_value())
+        LOG_TRACE(
+            log,
+            "Replaying the previous batch of {} messages for topic-partition [{}:{}] to produce a block identical to the failed "
+            "insert for deduplication",
+            *intent_size,
+            topic_partition.topic,
+            topic_partition.partition_id);
+
+    const bool retry = partitions_to_retry.contains(topic_partition);
+    const bool single_message_batch = retry && !intent_size.has_value();
+
     MessageInfo message_info(*kafka_consumer);
     ReadBufferPtr buf;
     uint64_t consumed_messages = 0;
@@ -663,21 +843,70 @@ std::optional<KeeperHandlingConsumer::OffsetGuard> KeeperHandlingConsumer::poll(
     {
         while (true)
         {
-            buf = kafka_consumer->consume(topic_partition, intent_size);
+            /// When replaying an intent, never consume past it: a batch with different messages would have a different
+            /// hash, and deduplication could not filter out the messages inserted by the previous (failed) attempt.
+            std::optional<uint64_t> messages_left;
+            if (intent_size.has_value())
+                messages_left = *intent_size - consumed_messages;
+            else if (single_message_batch)
+                messages_left = 1 - consumed_messages;
+            buf = kafka_consumer->consume(topic_partition, messages_left);
             last_poll_timestamp = timeInSeconds(std::chrono::system_clock::now());
+
+            /// The batch is incomplete: `consume` dropped the messages it had pulled, but the Kafka
+            /// position moved past them. Committing here would skip them. Must precede `message_info`,
+            /// whose getters read `current[-1]`.
+            if (kafka_consumer->wasStoppedWhileConsuming())
+            {
+                LOG_TRACE(
+                    log,
+                    "Discarding the batch of {} messages for topic-partition [{}:{}], because the consumer was stopped",
+                    consumed_messages,
+                    topic_partition.topic,
+                    topic_partition.partition_id);
+                rollbackToCommittedOffsetsNoThrow();
+                return std::nullopt;
+            }
+
             if (buf)
             {
                 ++consumed_messages;
                 last_read_offset = message_info.currentOffset();
             }
+            /// Each `consume` call returns at most one message and pulls at most `messages_left` messages
+            /// into the consumer, so a replay cannot run past the intent.
+            chassert(!intent_size.has_value() || consumed_messages <= *intent_size);
             /// Let's call message sink even if we couldn't pull any messages, so it can count of how many failed polled attempts did we have
-            if (message_sink(buf, message_info, kafka_consumer->hasMorePolledMessages(), kafka_consumer->isStalled()))
+            const bool sink_requests_stop = message_sink(
+                buf, message_info, kafka_consumer->hasMorePolledMessages(), kafka_consumer->isStalled(), intent_size.has_value(), retry);
+            const bool intent_is_fulfilled = intent_size.has_value() && consumed_messages >= *intent_size;
+            const bool single_message_is_read = single_message_batch && consumed_messages >= 1;
+            if (sink_requests_stop || intent_is_fulfilled || single_message_is_read)
             {
                 if (consumed_messages == 0)
                     return std::nullopt;
 
+                /// The batch ended short of the intent: the flush timer expired or the polls stalled before all the
+                /// intended messages arrived. Inserting a smaller batch would produce a different block hash, and
+                /// deduplication could not protect against duplicates. Drop the batch and let a later attempt replay
+                /// the intent from the committed offset.
+                if (intent_size.has_value() && consumed_messages < *intent_size)
+                {
+                    LOG_WARNING(
+                        log,
+                        "Replayed only {} messages out of the intended {} for topic-partition [{}:{}]. Discarding the batch, "
+                        "because deduplication cannot handle a block that differs from the failed insert",
+                        consumed_messages,
+                        *intent_size,
+                        topic_partition.topic,
+                        topic_partition.partition_id);
+                    rollbackToCommittedOffsets();
+                    return std::nullopt;
+                }
+
                 saveIntentSize(topic_partition, committed_offset, consumed_messages);
-                return OffsetGuard(*this, last_read_offset + 1);
+                partitions_to_retry.erase(topic_partition);
+                return OffsetGuard(*this, last_read_offset + 1, /* replays_existing_intent = */ intent_size.has_value());
             }
         }
     }
@@ -688,6 +917,21 @@ std::optional<KeeperHandlingConsumer::OffsetGuard> KeeperHandlingConsumer::poll(
         /// batch would commit past messages that were never delivered.
         rollbackToCommittedOffsetsNoThrow();
         throw;
+    }
+}
+
+void KeeperHandlingConsumer::markCurrentPartitionForRetry() noexcept
+{
+    chassert(isInUse() && !assigned_topic_partitions.empty());
+    /// Called while a memory limit error is handled, where the memory tracker can still raise another one.
+    LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
+    try
+    {
+        partitions_to_retry.insert(assigned_topic_partitions[topic_partition_index_to_consume_from]);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Failed to mark the topic-partition for a retry");
     }
 }
 
@@ -737,7 +981,8 @@ StorageKafkaUtils::ConsumerStatistics KeeperHandlingConsumer::getStat() const
     }
 
     return {
-        .consumer_id = consumer_stat.consumer_id,
+        /// The consumer id is the id of a member of a consumer group, and the consumer is not a member of one.
+        .consumer_id = {},
         .assignments = std::move(assignments),
         .last_poll_time = last_poll_timestamp.load(),
         .num_messages_read = consumer_stat.num_messages_read,
@@ -749,7 +994,9 @@ StorageKafkaUtils::ConsumerStatistics KeeperHandlingConsumer::getStat() const
         .exceptions_buffer = std::move(consumer_stat.exceptions_buffer),
         .in_use = in_use.load(),
         .last_used_usec = last_used_usec.load(),
-        .rdkafka_stat = std::move(consumer_stat.rdkafka_stat),
+        /// No statistics JSON for `Kafka2` (it never had them: with librdkafka they were turned off
+        /// with `statistics.interval.ms = 0`).
+        .rdkafka_stat = "",
     };
 }
 

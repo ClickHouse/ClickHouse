@@ -25,8 +25,13 @@ class RemoteQueryExecutor;
 class RemoteQueryExecutorReadContext : public AsyncTaskExecutor
 {
 public:
+    /// fragment_trace_context_: the tracing context of the executor's fragment span, which the fiber
+    /// runs inside (the executor owns and finishes that span; empty when the query is not traced).
     explicit RemoteQueryExecutorReadContext(
-        RemoteQueryExecutor & executor_, bool suspend_when_query_sent_, bool read_packet_type_separately_);
+        RemoteQueryExecutor & executor_,
+        bool suspend_when_query_sent_,
+        bool read_packet_type_separately_,
+        OpenTelemetry::TracingContextOnThread fragment_trace_context_);
 
     ~RemoteQueryExecutorReadContext() override;
 
@@ -36,14 +41,16 @@ public:
 
     bool isInProgress() const { return is_in_progress.load(std::memory_order_relaxed); }
 
-    /// Cancel without waiting for the packet that is already in flight. Only valid when the
-    /// connection will be disconnected rather than returned to the pool, since it leaves the
-    /// socket part-way through a packet.
+    /// Cancel without waiting for the packet that is already in flight, once the query is sent.
+    /// Only valid when the connection will be disconnected rather than returned to the pool, since
+    /// it leaves the socket part-way through a packet.
     void skipDrainOnCancel() { skip_drain_on_cancel.store(true, std::memory_order_relaxed); }
 
     bool isCancelled() const { return AsyncTaskExecutor::isCancelled() || is_pipe_alarmed; }
 
     bool isQuerySent() const { return is_query_sent;  }
+
+    bool isCancelSent() const { return cancel_sent; }
 
     int getFileDescriptor() const { return epoll.getFileDescriptor(); }
 
@@ -108,11 +115,12 @@ private:
     int pipe_fd[2] = { -1, -1 };
     std::atomic_bool is_pipe_alarmed = false;
 
-    Epoll epoll;
+    Epoll epoll{EpollNesting::AsyncReadContext};
 
     std::string connection_fd_description;
     bool suspend_when_query_sent = false;
     bool is_query_sent = false;
+    bool cancel_sent = false;
     const bool read_packet_type_separately = false;
 };
 
@@ -128,6 +136,7 @@ public:
     void cancel() {}
     void setTimer() {}
     void skipDrainOnCancel() {}
+    bool isCancelSent() const { return false; }
 };
 
 }

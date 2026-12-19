@@ -2,7 +2,7 @@
 title: 'إعدادات الجلسة distributed_index_analysis_*'
 sidebarTitle: 'distributed_index_analysis_*'
 toc_max_heading_level: 2
-description: 'إعدادات الجلسة في ClickHouse ضمن المجموعة المُولَّدة distributed_index_analysis_*.'
+description: 'إعدادات الجلسة في ClickHouse ضمن المجموعة المُولَّدة distributed_index_analysis_*.'
 doc_type: 'reference'
 ---
 
@@ -11,20 +11,19 @@ doc_type: 'reference'
 import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/ExperimentalBadge.jsx";
+import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 هذه الإعدادات متاحة في [system.settings](/ar/reference/system-tables/settings)، وقد أُنشئت تلقائيًا استنادًا إلى [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="distributed_index_analysis">
-  ## distributed_index_analysis
-</div>
+## distributed_index_analysis {#distributed_index_analysis}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "0"},{"label": "إعداد تجريبي جديد"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "نُقل تحليل الفهرس الموزَّع إلى مرحلة Beta."}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "0"},{"label": "إعداد تجريبي جديد"}]}]} />
 
-سيُوزَّع تحليل الفهرس عبر النسخ المتماثلة.
+سيُوزَّع تحليل الفهرس عبر النسخ المتماثلة.
 ويكون ذلك مفيدًا مع التخزين المشترك والكميات الضخمة من البيانات في الـ cluster.
 ويستخدم النسخ المتماثلة من cluster&#95;for&#95;parallel&#95;replicas.
 
@@ -34,9 +33,7 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 * [distributed&#95;index&#95;analysis&#95;min&#95;parts&#95;to&#95;activate](/ar/reference/settings/merge-tree-settings/distributed-index#distributed_index_analysis_min_parts_to_activate)
 * [distributed&#95;index&#95;analysis&#95;min&#95;indexes&#95;bytes&#95;to&#95;activate](/ar/reference/settings/merge-tree-settings/distributed-index#distributed_index_analysis_min_indexes_bytes_to_activate)
 
-<div id="distributed_index_analysis_for_non_shared_merge_tree">
-  ## distributed_index_analysis_for_non_shared_merge_tree
-</div>
+## distributed_index_analysis_for_non_shared_merge_tree {#distributed_index_analysis_for_non_shared_merge_tree}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -44,9 +41,17 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 يُفعِّل تحليل الفهرس الموزّع حتى للمحركات التي لا تستخدم SharedMergeTree (وهو محرك متاح في Cloud فقط).
 
-<div id="distributed_index_analysis_only_on_coordinator">
-  ## distributed_index_analysis_only_on_coordinator
-</div>
+## distributed_index_analysis_on_stateless_workers {#distributed_index_analysis_on_stateless_workers}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد"}]}]} />
+
+يُشغّل تحليل الفهارس الموزّع على stateless worker ضمن الاستعلام الأولي الذي يُنفَّذ وفق خطة تنفيذ موزعة (`make_distributed_plan`) ويحتفظ بعمّال أو يمكنه استئجارهم، وذلك بشكل مستقل عن `distributed_index_analysis`. يحلّل العمّال الجداول المخزّنة في التخزين الكائني لجدول مشترك. حاليًا، يؤدي تفعيل هذا الإعداد إلى إيقاف تحليل الفهرس على النسخ المتماثلة (`distributed_index_analysis`)، ومن ثَمّ تُحلَّل محليًا عمليات القراءة التي لا يتولاها العمّال، وكذلك عمليات القراءة الخاصة بالاستعلامات الأخرى. يحتاج العمّال إلى عمليات تبادل تدفقي: فعند استخدام عمليات تبادل من النوع `Persisted` (عبر `distributed_plan_force_exchange_kind`، أو عند عدم تهيئة أي مستمع للتدفق) تُحلَّل عمليات القراءة محليًا. وتنطبق هنا إعدادات MergeTree ‏`distributed_index_analysis_min_parts_to_activate` و`distributed_index_analysis_min_indexes_bytes_to_activate`.
+
+## distributed_index_analysis_only_on_coordinator {#distributed_index_analysis_only_on_coordinator}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
