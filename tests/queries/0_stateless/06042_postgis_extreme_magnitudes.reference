@@ -1,0 +1,35 @@
+-- a vertex that is 1e100 away from the line that replaces it, and the nearest point of a line at the scales of 1e100 and 1e-100
+LINESTRING(0 0,0 1e+100,1e+100 0)	LINESTRING(0 0,1e+100 0)
+0.5	0.75
+-- the limit is a half of the length at every scale
+MULTIPOINT(0 0,1 0)	0	0	1	1
+MULTIPOINT(0 0,1e100 0)	0	0	1	1
+MULTIPOINT(0 0,1e-100 0)	0	0	1	1
+MULTIPOINT(0 0,1e150 0)	0	0	1	1
+MULTIPOINT(0 0,1e-150 0)	0	0	1	1
+-- two discs around points above the ends of a segment: a gap in the middle (0), no gap (1)
+[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]	[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]
+-- the number of results that are not the result of the usual scale multiplied by the power of two
+lineLocatePointCartesian	0.42736364359012463	0
+simplify 0.5	6	0
+simplify 3	3	0
+centroidCartesian	(6.3311688311688314,5.491341991341992)	0
+minimumBoundingRadius	((6.1,5.1),5.96824932455071)	0
+minimumBoundingCircle	17	0
+delaunayTriangles	10	0
+voronoiPolygons	8	0
+voronoiLines	17	0
+triangulatePolygon	9	0
+concaveHull	9	0
+bufferCartesian	71	0
+bufferCartesian mitre	11	0
+offsetCurveCartesian	14	0
+makeValid	MULTIPOLYGON(((3 3,6 6,6 0,3 3)),((0 0,0 6,3 3,0 0)))	0
+geometryIsValidDetail	(false,'Self-intersection',(3,3))	0
+clusterKMeans	[1,1,0]	0
+-- coordinates next to the largest number: a result that fits into the numbers, and an error for one that does not
+((1.7e308,8.5e307),8.5e307)	((0,0),inf)
+POINT(1.65e+308 1.65e+308)
+MULTIPOLYGON(((-1.7e+308 -1.7e+308,1.7e+308 -1.7e+308,1.7e+308 1.7e+308,-1.7e+308 -1.7e+308)))
+POLYGON((1.1e+308 1.1e+308,1.1e+308 -1.1e+308,-1.1e+308 -1.1e+308,-1.1e+308 1.1e+308,1.1e+308 1.1e+308))
+(false,'Self-intersection',(0,0))

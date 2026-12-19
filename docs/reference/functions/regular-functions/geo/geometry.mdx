@@ -8,11 +8,15 @@ doc_type: 'reference'
 
 ## Geometry {#geometry}
 
-Geometry functions allow you to calculate perimeter, area and length for geometric types such as POLYGON, LINESTRING, MULTIPOLYGON, MULTILINESTRING, RING, and POINT. Use geometries in Geometry type. If the input value is `NULL`, all functions below will return 0.
+Geometry functions allow you to calculate perimeter, area and length for geometric types such as POLYGON, LINESTRING, MULTIPOLYGON, MULTILINESTRING, RING, and POINT. Use geometries in Geometry type, in one of the geometry data types, or as a string with WKT or WKB. If the input value is `NULL`, all functions below will return 0.
+
+Many more functions for geometries, with the names of PostGIS as aliases, are described in [PostGIS-compatible functions](/reference/functions/regular-functions/geo/postgis).
 
 ## perimeterCartesian {#perimetercartesian}
 
 Calculates the perimeter of the given Geometry object in the Cartesian (flat) coordinate system.
+
+Aliases: `ST_Perimeter`, `ST_Perimeter2D`. For a line, the function returns its length, while `ST_Perimeter` of PostGIS returns 0.
 
 **Syntax**
 
@@ -43,6 +47,10 @@ SELECT perimeterCartesian(geom) FROM geo_dst;
 ## areaCartesian {#areacartesian}
 
 Calculates the area of the given Geometry object in the Cartesian coordinate system.
+The area of a polygon is the area of its exterior ring without the areas of its holes, and it does not depend on the direction of the rings.
+Points and lines have no area, so the function returns 0 for them.
+
+Aliases: `ST_Area`, `ST_Area2D`.
 
 **Syntax**
 
@@ -66,7 +74,7 @@ SELECT areaCartesian(geom) FROM geo_dst;
 
 ```response title="Response"
 ┌─areaCartesian(geom)─┐
-│ -1                  │
+│ 1                   │
 └─────────────────────┘
 ```
 
@@ -103,6 +111,8 @@ SELECT perimeterSpherical(geom) FROM geo_dst;
 ## areaSpherical {#areaspherical}
 
 Calculates the area of a Geometry object on the surface of a sphere.
+The area of a polygon is the area of its exterior ring without the areas of its holes, and it does not depend on the direction of the rings.
+Points and lines have no area, so the function returns 0 for them.
 
 **Syntax**
 
@@ -125,9 +135,9 @@ SELECT areaSpherical(geom) FROM geo_dst;
 ```
 
 ```response title="Response"
-┌─areaSpherical(geom)────┐
-│ -0.0003046096848622019 │
-└────────────────────────┘
+┌─areaSpherical(geom)───┐
+│ 0.0003046096848622019 │
+└───────────────────────┘
 ```
 
 ## lengthCartesian {#lengthcartesian}
@@ -137,7 +147,7 @@ A `MultiLineString` has the total length of its lines, and a `Ring` is measured 
 Points, polygons and multipolygons have no length, so the function returns 0 for them: use [perimeterCartesian](#perimetercartesian) for the perimeter of a polygon.
 To measure an array of arrays of points, cast it to `MultiLineString`: without a type name, it has the type `Polygon`.
 
-Alias: `ST_Length`.
+Aliases: `ST_Length`, `ST_Length2D`.
 
 **Syntax**
 

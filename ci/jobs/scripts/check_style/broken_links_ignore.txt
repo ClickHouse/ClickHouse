@@ -42,3 +42,6 @@ https://github.com/facebook/zstd/releases/download/v
 
 # The private repository: unreachable without credentials.
 https://github.com/ClickHouse/clickhouse-private
+
+# The EPSG registry is reachable, but requests from CI runners time out.
+https://epsg.org

@@ -1,0 +1,430 @@
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+1
+Valid Geometry
+0
+Too few points in geometry component[0 0]
+0
+Too few points in geometry component[3 4]
+0
+Too few points in geometry component[2 2]
+0
+Too few points in geometry component[0 0]
+0
+Too few points in geometry component[1 1]
+0
+Too few points in geometry component[1 1]
+0
+Too few points in geometry component[5 5]
+0
+Invalid Coordinate[nan 1]
+0
+Invalid Coordinate[nan 1]
+0
+Invalid Coordinate[nan 1]
+0
+Self-intersection[5 5]
+0
+Self-intersection[1.23529411764706 0.411764705882353]
+0
+Self-intersection[1 3]
+0
+Self-intersection[1 1]
+0
+Self-intersection[10 5]
+0
+Self-intersection[0 4]
+0
+Self-intersection[10 10]
+0
+Self-intersection[3 5]
+0
+Self-intersection[2 4]
+0
+Self-intersection[4 4]
+0
+Self-intersection[4 4]
+0
+Self-intersection[0 0]
+0
+Ring Self-intersection[1 1]
+0
+Ring Self-intersection[5 0]
+0
+Ring Self-intersection[5 0]
+0
+Ring Self-intersection[10 10]
+0
+Ring Self-intersection[1 2]
+0
+Ring Self-intersection[8 -2]
+0
+Hole lies outside shell[20 20]
+0
+Hole lies outside shell[10 5]
+0
+Hole lies outside shell[-5 -5]
+0
+Holes are nested[3 3]
+0
+Holes are nested[3 3]
+0
+Holes are nested[1 1]
+0
+Nested shells[2 2]
+0
+Nested shells[2 2]
+0
+Nested shells[4 2]
+0
+Nested shells[2 2]
+0
+Interior is disconnected[5 0]
+0
+Interior is disconnected[5 10]
+0
+Interior is disconnected[7 2]
+0
+Interior is disconnected[6 4]
+0
+Too few points in geometry component[5 5]
+0
+Self-intersection[5 5]
+0
+Hole lies outside shell[20 20]
+0
+Nested shells[6 6]
+0
+Too few points in geometry component
+POINT(0 0)
+Too few points in geometry component
+0
+Invalid Coordinate
+Invalid Coordinate
+0
+Self-intersection
+POINT(5 5)
+Self-intersection
+0
+Ring Self-intersection
+POINT(1 1)
+Ring Self-intersection
+0
+Hole lies outside shell
+POINT(20 20)
+Hole lies outside shell
+0
+Holes are nested
+POINT(3 3)
+Holes are nested
+0
+Nested shells
+POINT(2 2)
+Nested shells
+0
+Interior is disconnected
+POINT(5 0)
+Interior is disconnected
+1
+1
+1
+Valid Geometry
+1
+Valid Geometry
+0
+Interior is disconnected
+0
+Interior is disconnected
+0
+Interior is disconnected
+0
+Interior is disconnected
+1
+Valid Geometry
+0
+Interior is disconnected
+0
+Self-intersection
+0
+Hole lies outside shell
+0
+Self-intersection
+1
+Valid Geometry
+0
+Self-intersection
+0
+Interior is disconnected
+0
+Nested shells
+0
+Too few points in geometry component
+1
+Valid Geometry
+1
+Valid Geometry
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+1
+Ring Self-intersection
+POINT(5 0)
+0
+Ring Self-intersection
+POINT(1 1)
+0
+Ring Self-intersection
+POINT(3 3)
+Interior is disconnected
+POINT(1 1)
+Interior is disconnected
+POINT(3 3)
+0
+1
+0
+1
+1
+0
+0
+1
+Ring Self-intersection
+Valid Geometry
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+\N
+Nullable(UInt8)	Nullable(UInt8)	Nullable(UInt8)	UInt8	UInt8	Nullable(UInt8)
+Nullable(String)	Nullable(String)	Nullable(String)	String	String	Nullable(String)
+Nullable(Tuple(valid Bool, reason String, location Point))	Nullable(Tuple(valid Bool, reason String, location Point))	Nullable(Tuple(valid Bool, reason String, location Point))	Nullable(Tuple(valid Bool, reason String, location Point))
+Tuple(valid Bool, reason String, location Point)	Tuple(valid Bool, reason String, location Point)
+Bool	String	Point	Nullable(Bool)	Nullable(String)	Nullable(Point)
+0	0	0	0
+Self-intersection[5 5]	Self-intersection	Self-intersection[5 5]	Self-intersection[5 5]
+(false,'Self-intersection',(5,5))	(false,'Self-intersection',(5,5))	(false,'Self-intersection',(5,5))	(false,'Self-intersection',(5,5))
+(false,'Self-intersection',(5,5))	false	Self-intersection	(5,5)	POINT(5 5)
+(true,'',(nan,nan))	true		(nan,nan)	POINT EMPTY
+(false,'Self-intersection',(5,5))	false	Self-intersection	(5,5)	POINT(5 5)
+(true,'',(nan,nan))	true		(nan,nan)	POINT EMPTY
+(false,'Self-intersection',(1.5,0.5))	(false,'Ring Self-intersection',(5,0))	(true,'',(nan,nan))	(true,'',(nan,nan))
+\N	\N	\N	\N	\N
+1	Valid Geometry	(true,'',(nan,nan))
+1	Valid Geometry	(true,'',(nan,nan))
+1	Valid Geometry	(true,'',(nan,nan))
+0	Too few points in geometry component[3 4]	(false,'Too few points in geometry component',(3,4))
+0	Too few points in geometry component[3 4]	(false,'Too few points in geometry component',(3,4))
+0	Too few points in geometry component[2 2]	(false,'Too few points in geometry component',(2,2))
+1	Valid Geometry	(true,'',(nan,nan))
+0	Self-intersection[5 5]	(false,'Self-intersection',(5,5))
+1	Valid Geometry	(true,'',(nan,nan))
+0	Hole lies outside shell[20 20]	(false,'Hole lies outside shell',(20,20))
+0	Nested shells[2 2]	(false,'Nested shells',(2,2))
+1	Valid Geometry	(true,'',(nan,nan))
+1	Valid Geometry	Valid Geometry	(true,'',(nan,nan))
+0	Too few points in geometry component[0 0]	Too few points in geometry component	(false,'Too few points in geometry component',(0,0))
+0	Interior is disconnected[5 0]	Interior is disconnected	(false,'Interior is disconnected',(5,0))
+0	Nested shells[2 2]	Nested shells	(false,'Nested shells',(2,2))
+1	Valid Geometry	Valid Geometry	(true,'',(nan,nan))
+0	Too few points in geometry component[0 0]	Too few points in geometry component	(false,'Too few points in geometry component',(0,0))
+0	Holes are nested[3 3]	Holes are nested	(false,'Holes are nested',(3,3))
+0	Self-intersection[2 4]	Self-intersection	(false,'Self-intersection',(2,4))
+1	Valid Geometry	(true,'',(nan,nan))
+1	Valid Geometry	(true,'',(nan,nan))
+1	Valid Geometry	(true,'',(nan,nan))
+1	Valid Geometry	(true,'',(nan,nan))
+1	Valid Geometry	(true,'',(nan,nan))
+1	Valid Geometry	(true,'',(nan,nan))
+1	Valid Geometry
+0	Self-intersection[5 5]
+1	Valid Geometry
+1	Valid Geometry
+1	Valid Geometry
+1	Valid Geometry
+1	Valid Geometry
+0	Hole lies outside shell[20 20]
+0	Self-intersection[5.71428571428571 0]
+0	Interior is disconnected[5 10]
+1	Valid Geometry
+0	Nested shells[2 2]
+1	Valid Geometry
+0	Self-intersection[5 5]
+1	Valid Geometry
+0	Nested shells[2 2]
+0	Too few points in geometry component[1 1]
+0	Too few points in geometry component[1 1]
+0	Too few points in geometry component[1 1]
+0	Too few points in geometry component[1 1]
+0	Too few points in geometry component[3 3]
+1	Valid Geometry
+1	Valid Geometry
+0	Too few points in geometry component[20 20]
+0	Too few points in geometry component[3 4]
+0	Too few points in geometry component[1 1]
+0	Too few points in geometry component[0 0]
+0	Too few points in geometry component[5 5]
+0	Too few points in geometry component[3 3]
+1	Valid Geometry	Valid Geometry	(true,'',(nan,nan))
+1	Valid Geometry	Valid Geometry	(true,'',(nan,nan))
+1	Valid Geometry	Valid Geometry	(true,'',(nan,nan))
+0	Invalid Coordinate[inf 1]	Invalid Coordinate	(false,'Invalid Coordinate',(inf,1))
+0	Invalid Coordinate[1 -inf]	Invalid Coordinate	(false,'Invalid Coordinate',(1,-inf))
+0	Invalid Coordinate[nan 1]	Invalid Coordinate	(false,'Invalid Coordinate',(nan,1))
+0	Invalid Coordinate[1 -inf]	Invalid Coordinate	(false,'Invalid Coordinate',(1,-inf))
+0	Invalid Coordinate[inf 2]	Invalid Coordinate	(false,'Invalid Coordinate',(inf,2))
+0	Invalid Coordinate[nan 0]	Invalid Coordinate	(false,'Invalid Coordinate',(nan,0))
+0	Invalid Coordinate[3 nan]	Invalid Coordinate	(false,'Invalid Coordinate',(3,nan))
+0	Invalid Coordinate[inf 10]	Invalid Coordinate	(false,'Invalid Coordinate',(inf,10))
+0	Invalid Coordinate[4 nan]	Invalid Coordinate	(false,'Invalid Coordinate',(4,nan))
+0	Invalid Coordinate[-inf 21]	Invalid Coordinate	(false,'Invalid Coordinate',(-inf,21))
+0	Invalid Coordinate[inf 1]	Invalid Coordinate	(false,'Invalid Coordinate',(inf,1))
+0	Invalid Coordinate[inf 0]	Invalid Coordinate	(false,'Invalid Coordinate',(inf,0))
+1	1	Valid Geometry	Valid Geometry
+0	0	Self-intersection[5 5]	Self-intersection
+0	0	Interior is disconnected[5 0]	Interior is disconnected
+1	1	Valid Geometry	Valid Geometry
+0	1	Ring Self-intersection[5 0]	Valid Geometry
+0	0	Nested shells[2 2]	Nested shells
+0	0	Too few points in geometry component[0 0]	Too few points in geometry component
+1	1	Valid Geometry	Valid Geometry
+1	1	Valid Geometry	Valid Geometry
+0	0	Interior is disconnected[7 2]	Interior is disconnected
+1	1	Valid Geometry	Valid Geometry
+0	1	Ring Self-intersection[10 10]	Valid Geometry
+(true,'',(nan,nan))	(true,'',(nan,nan))
+(false,'Self-intersection',(5,5))	(false,'Self-intersection',(5,5))
+(false,'Interior is disconnected',(5,0))	(false,'Interior is disconnected',(5,0))
+(true,'',(nan,nan))	(true,'',(nan,nan))
+(false,'Ring Self-intersection',(5,0))	(true,'',(nan,nan))
+(false,'Nested shells',(2,2))	(false,'Nested shells',(2,2))
+(false,'Too few points in geometry component',(0,0))	(false,'Too few points in geometry component',(0,0))
+(true,'',(nan,nan))	(true,'',(nan,nan))
+(true,'',(nan,nan))	(true,'',(nan,nan))
+(false,'Interior is disconnected',(7,2))	(false,'Interior is disconnected',(7,2))
+(true,'',(nan,nan))	(true,'',(nan,nan))
+(false,'Ring Self-intersection',(10,10))	(true,'',(nan,nan))
+1	Valid Geometry	(true,'',(nan,nan))
+0	Self-intersection[5 5]	(false,'Self-intersection',(5,5))
+0	Interior is disconnected[5 0]	(false,'Interior is disconnected',(5,0))
+1	Valid Geometry	(true,'',(nan,nan))
+0	Ring Self-intersection[5 0]	(true,'',(nan,nan))
+0	Nested shells[2 2]	(false,'Nested shells',(2,2))
+0	Too few points in geometry component[0 0]	(false,'Too few points in geometry component',(0,0))
+1	Valid Geometry	(true,'',(nan,nan))
+0	Interior is disconnected[7 2]	(false,'Interior is disconnected',(7,2))
+1	Valid Geometry	(true,'',(nan,nan))
+0	Ring Self-intersection[10 10]	(true,'',(nan,nan))
+0	0	Ring Self-intersection	(false,'Ring Self-intersection',(5,0))
+1	1	Valid Geometry	(true,'',(nan,nan))
+2	0	Ring Self-intersection	(false,'Ring Self-intersection',(5,0))
+3	1	Valid Geometry	(true,'',(nan,nan))
+0	0
+1	0
+0	0
+1	0
+0	1	Valid Geometry	(true,'',(nan,nan))
+1	1	Valid Geometry	(true,'',(nan,nan))
+2	0	Self-intersection[4 4]	(false,'Self-intersection',(4,4))
+3	0	Self-intersection[4 2]	(false,'Self-intersection',(4,2))
+4	0	Self-intersection[4 1.5]	(false,'Self-intersection',(4,1.5))
+1	Valid Geometry	Too few points in geometry component[0 0]
+1	Valid Geometry	Valid Geometry
+1	Invalid Coordinate[2 inf]	Valid Geometry
+1	Valid Geometry	Valid Geometry	(true,'',(nan,nan))
+\N	\N	\N	\N
+0	Too few points in geometry component[0 0]	Too few points in geometry component	(false,'Too few points in geometry component',(0,0))
+0	(false,'Ring Self-intersection',(5,0))
+\N	\N
+0	(false,'Ring Self-intersection',(5,0))
+1	(true,'',(nan,nan))
+1000	666	666	334
+0	1	Valid Geometry
+1	1	Valid Geometry
+2	1	Valid Geometry
+3	0	Self-intersection
+4	1	Valid Geometry
+5	1	Valid Geometry
+1	0
+0	1
+1
+Self-intersection[5 5]
+Hole lies outside shell[20 20]	Valid Geometry
+Nested shells
+(false,'Self-intersection',(5,5))
+(false,'Hole lies outside shell',(20,20))	false	Hole lies outside shell	(20,20)
+(true,'',(nan,nan))

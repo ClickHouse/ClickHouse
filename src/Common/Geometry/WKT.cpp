@@ -1,6 +1,7 @@
 #include <Common/Geometry/WKT.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Interrupt.h>
 
 #include <fast_float/fast_float.h>
 
@@ -458,6 +459,8 @@ public:
     /// Whether there is a member of a list in parentheses to read: the list is not closed.
     bool hasNext()
     {
+        /// Every loop over the members of a list asks here for a step. A member can be nothing but a comma.
+        checkInterrupt();
         skipSpaces();
         return pos != end && *pos != ')';
     }
@@ -677,7 +680,8 @@ private:
         String description(message);
         if (place == ErrorPlace::Token)
         {
-            std::string_view token = peekToken();
+            /// A token is quoted up to the length that the text is quoted to: it can be all of a long text.
+            std::string_view token = peekToken().substr(0, text.size());
             if (!token.empty())
             {
                 description += " at '";

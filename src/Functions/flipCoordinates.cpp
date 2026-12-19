@@ -10,6 +10,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Functions/geometryFunctions.h>
 
 namespace DB
 {
@@ -47,8 +48,24 @@ public:
         return "(T) -> T";
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override
+    /// A `String` with WKT or WKB is a geometry as well, and the result for it is `Geometry`, which the signature
+    /// cannot say. It is NULL for a NULL string: the default implementation for `Nullable` gives an empty string
+    /// in its place, and `parseGeometryColumn` takes it as NULL.
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
+        if (arguments.size() == 1 && isGeometryText(arguments[0].type))
+            return GeometryResultColumn::getDataType({});
+        return IFunction::getReturnTypeImpl(arguments);
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        if (isGeometryText(arguments[0].type))
+        {
+            ColumnsWithTypeAndName geometries{{parseGeometryColumn(arguments[0], input_rows_count, getName()), result_type, arguments[0].name}};
+            return executeImpl(geometries, result_type, input_rows_count);
+        }
+
         const ColumnWithTypeAndName & arg = arguments[0];
 
         ColumnPtr column = arg.column;
@@ -233,6 +250,7 @@ Flips the x and y coordinates of geometric objects. This operation swaps latitud
 For a Point, it swaps the x and y coordinates. For complex geometries (MultiPoint, LineString, Polygon, MultiPolygon, Ring, MultiLineString), it recursively applies the transformation to each coordinate pair.
 
 The function supports both individual geometry types (Point, MultiPoint, Ring, Polygon, MultiPolygon, LineString, MultiLineString) and the Geometry variant type.
+A `String` with WKT or WKB is taken as a geometry too, and the result for it is `Geometry`.
 )";
     FunctionDocumentation::Syntax syntax = "flipCoordinates(geometry)";
     FunctionDocumentation::Arguments arguments = {
@@ -270,6 +288,7 @@ The function supports both individual geometry types (Point, MultiPoint, Ring, P
     };
 
     factory.registerFunction<FunctionFlipCoordinates>(function_documentation);
+    registerPostGISAliases(factory, FunctionFlipCoordinates::name, {"ST_FlipCoordinates"});
 }
 
 }

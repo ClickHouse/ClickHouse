@@ -1,0 +1,45 @@
+Two different points are not equal and do not intersect
+0	0	0	0	[0,1]
+1	0	0	0	0	0	0	0	0	FF0FFF0F2	0FFFFFFF2
+0	0	0	1	1
+Every row of a column, with a constant and without it
+0	1	1	1	0FFFFFFF2
+1e-170	0	0	0	FF0FFF0F2
+-1e-170	0	0	0	FF0FFF0F2
+1e-300	0	0	0	FF0FFF0F2
+5e-324	0	0	0	FF0FFF0F2
+1	0	0	0	FF0FFF0F2
+200	0	200	200	200	200	199
+3500	500	500	500
+Sets of points
+0	1	1	1	0	1	0	0F0FFF0F2	0FFFFFFF2
+1	0
+No other geometry of the array changes whether two geometries intersect
+[0,1]	[0,1,2]
+[0,1,2]	[0,1,2,1]
+[0,0,1,2,2,0]
+[0,0,0,1,0]
+0	1	1	[0,1]	[0,1,2]	[0,0,1]	[0,1,2]	[0,1,0,0]
+0	1	[0,1,0]	[0,1,0,2]
+0	1	[0,1]	[0,1,2]	[0,0,1]	[0,1,2,2,2]
+The union, the intersection and the differences of sets of points
+MULTIPOINT((1e-170 1e+308),(5 5),(0 1e+308))	POINT(5 5)	POINT(1e-170 1e+308)	MULTIPOINT((1e-170 1e+308),(0 1e+308))
+MULTIPOINT((0 1e+308),(1e-170 1e+308))	MULTIPOINT((0 1e+308),(1e-170 1e+308))
+The points that are not repeated
+POINT(1e-170 1e+308)	MULTIPOINT((0 1e+308),(1e-170 1e+308))	MULTIPOINT((1e-170 1e+308),(0 1e+308))	LINESTRING(3 3,1e-170 1e+308,0 1e+308,5 5)	POLYGON((0 0,1e-170 0,1e+308 0,1e+308 1e+308,0 1e+308,0 0))
+MULTIPOINT((1e-170 1),(0 1))	MULTIPOINT((1e-200 0),(2e-200 0))	MULTIPOINT((0 1),(1e-170 1))	MULTIPOINT((0 0))
+LINESTRING(3 3,1e-170 1e+308,0 1e+308,5 5)	LINESTRING(3 3,1e-170 1e+308,0 1e+308,5 5)	LINESTRING(3 3,1e-170 1e+308,0 1e+308,5 5)	MULTIPOINT((1e-170 1e+308),(0 1e+308),(0 1e+308))
+0	MULTIPOINT((0 1e+308))	MULTIPOINT((0 1e+308))
+1e-170	MULTIPOINT((0 1e+308),(1e-170 1e+308))	MULTIPOINT((0 1e+308),(1e-170 1e+308))
+1	MULTIPOINT((0 1e+308),(1 1e+308))	MULTIPOINT((0 1e+308),(1 1e+308))
+Points are returned as they are
+MULTIPOINT((5 5),(1e-170 1e+308),(0 1e+308))	MULTIPOINT((1e-170 1e+308),(0 1e+308),(5 5))	MULTIPOINT((1e-170 1e+308),(0 1e+308),(5 5))	POINT(1e-170 1e+308)	MULTIPOINT((1e-170 1e+308),(0 1e+308),(5 5))	POINT(1e-170 1e+308)	MULTIPOINT((1e-170 1e+308),(0 1e+308),(5 5))	MULTIPOINT((1e-170 1e+308),(0 1e+308),(5 5))	MULTIPOINT((1e-170 1e+308),(0 1e+308),(5 5))	POINT(1e-170 1e+308)	MULTIPOINT((1e-170 1e+308),(0 1e+308),(5 5))
+LINESTRING(1e-170 1e+308,0 1e+308,5 5)	LINESTRING(1e-170 1e+308,0 1e+308,5 5)	LINESTRING(1e-170 1e+308,0 1e+308,5 5)
+['POINT(1e-170 1e+308)']	['MULTIPOINT((1e-170 1e+308),(0 1e+308),(1e-170 1e+308))']
+['POINT(3e-170 -1e+308)','MULTIPOINT((0 1e+308),(1e-170 1e+300),(1e-170 1e+308),(2e-170 1e+308),(4e-170 1e+308))']
+['MULTIPOINT((-1e+308 -1e+308),(-1e+308 1e+308),(0 0),(1 1e-170))','MULTIPOINT((1.5e+308 -1e+308),(1.5e+308 1e+308))']	['MULTIPOINT((-1e+308 -1e+308),(0 0),(1 1e-170),(1e+308 -1e+308))','MULTIPOINT((-1e+308 1.5e+308),(1e+308 1.5e+308))']
+The points inside of a rectangle
+POINT(1e-170 1e+300)	POINT(1e-170 1e+300)	POINT EMPTY	POINT(1e-170 1e+300)	POINT EMPTY	POINT(2e-170 1e+300)
+MULTIPOINT((1e-170 1e+300),(0 1e+300))	POINT(1e-170 1e+300)	MULTIPOINT EMPTY
+What is calculated is in the unit of the largest coordinate, where the small one is zero
+0	1	POINT(0 1e+308)	1	[0,0]	MULTIPOINT((0 1e+308))

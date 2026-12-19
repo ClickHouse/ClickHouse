@@ -1,0 +1,14 @@
+-- A String alternative of a Variant is a geometry for every function
+LINESTRING(3 4,5 6)	ST_LineString	0	2
+LINESTRING(7 8,9 10)	ST_LineString	4326	2
+POINT(1 2)	ST_Point	0	\N
+\N	\N	\N	\N
+-- Long numbers are read as before
+POINT(1.5 1)
+POINT(1 0.111111111111111)
+POINT(12 -1)
+POINT EMPTY
+POINT(2 1)
+POINT(3 4.555555555555555)
+POINT(0 5)
+POINT(1 2)

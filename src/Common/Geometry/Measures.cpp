@@ -1,4 +1,5 @@
 #include <Common/Geometry/Measures.h>
+#include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Math.h>
 #include <base/defines.h>
 
@@ -77,6 +78,8 @@ inline bool samePoint(const Point & a, const Point & b, Spherical)
 /// The trapezoidal rule: the sum of `(x1 + x2) * (y1 - y2)` over the segments, halved.
 Float64 closedRingArea(PointsView ring, bool append_first, Cartesian)
 {
+    /// A ring is a step: a geometry can have millions of them.
+    checkInterrupt();
     const size_t size = ring.size();
     if (size + append_first < min_ring_size)
         return 0;
@@ -84,9 +87,15 @@ Float64 closedRingArea(PointsView ring, bool append_first, Cartesian)
     const Point * points = ring.data();
 
     /// The additions must be done in this order, one by one, so the loop is bound by the latency of an addition.
+    /// A ring of millions of points is gone through in blocks, with a look at the query between them.
     Float64 sum = 0;
-    for (size_t i = 1; i < size; ++i)
-        sum += (points[i - 1].x + points[i].x) * (points[i - 1].y - points[i].y);
+    for (size_t begin = 1; begin < size; begin += interrupt_period)
+    {
+        const size_t end = std::min(size, begin + interrupt_period);
+        for (size_t i = begin; i < end; ++i)
+            sum += (points[i - 1].x + points[i].x) * (points[i - 1].y - points[i].y);
+        checkInterruptAfterPass(end - begin);
+    }
 
     if (append_first)
         sum += (points[size - 1].x + points[0].x) * (points[size - 1].y - points[0].y);
@@ -133,6 +142,7 @@ inline Float64 wrappedLongitude(Float64 lon)
 /// equal longitudes (in degrees, up to the machine epsilon, and without wrapping: 180 and -180 differ).
 Float64 closedRingArea(PointsView ring, bool append_first, Spherical)
 {
+    checkInterrupt();
     const size_t size = ring.size();
     const size_t closed_size = size + append_first;
     if (closed_size < min_ring_size)
@@ -156,6 +166,7 @@ Float64 closedRingArea(PointsView ring, bool append_first, Spherical)
 
     for (size_t i = 1; i < closed_size; ++i)
     {
+        checkInterruptAtStep(i);
         const Point & p1 = points[i - 1];
         const Point & p2 = points[i == size ? 0 : i];
 
@@ -348,6 +359,8 @@ struct LineSum
 template <typename Sum>
 inline void addSegmentLengths(PointsView line, Sum & sum, Cartesian)
 {
+    /// A line is a step: a geometry can have millions of them.
+    checkInterrupt();
     const size_t size = line.size();
     const Point * points = line.data();
 
@@ -362,6 +375,7 @@ inline void addSegmentLengths(PointsView line, Sum & sum, Cartesian)
             lengths[i] = std::sqrt(dy * dy + dx * dx);
         }
         sum.add(lengths, count);
+        checkInterruptAfterPass(count);
     }
 }
 
@@ -375,6 +389,7 @@ inline Float64 sinOrZero(Float64 x)
 template <typename Sum>
 inline void addSegmentLengths(PointsView line, Sum & sum, Spherical)
 {
+    checkInterrupt();
     const size_t size = line.size();
     if (size < 2)
         return;
@@ -393,6 +408,7 @@ inline void addSegmentLengths(PointsView line, Sum & sum, Spherical)
 
     for (size_t i = 1; i < size; ++i)
     {
+        checkInterruptAtStep(i);
         Float64 lon = points[i].x * degrees_to_radians;
         Float64 lat = points[i].y * degrees_to_radians;
 

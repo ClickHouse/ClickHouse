@@ -1,0 +1,18 @@
+-- the points in two orders, and the nearest of them alone
+20015114.24103861	20015114.24103861	20015114.24103861
+1	1	0
+POINT(179.999999 0)	POINT(179.999999 0)
+LINESTRING(0 0,179.999999 0)	LINESTRING(179.999999 0,0 0)
+1	POINT(179.999999 0)
+-- every order of the points gives one distance, the least of the distances to the points
+1	1	1	POINT(179.9999994 -0.0000005)
+-- the same with more points than are compared without a tree, and with two sets of points
+1	1
+1	1
+-- farther from the opposite point, where the search skips what is surely not nearer
+1	1
+1	1
+-- the end of a line that is the nearest to the point opposite to its other end, and to a point inside of it
+1	1	POINT(180 0.000003)	POINT(180 0.000003)
+POINT(180 0.000003)	POINT(180 0.000003)
+1	0	1	0

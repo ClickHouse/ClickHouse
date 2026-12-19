@@ -1,0 +1,33 @@
+a hole of a polygon
+0	0	0	1	1	1
+1	1	1	1	0	0	1
+1	0	1
+a closed line
+0	0	0	1	1
+0
+0	1	0	1	0
+0	0	1	1
+points around a place
+0	0	0	1
+0	1	1
+polygons around a place
+0	1	1
+0	0	1
+0	0	1	0	1
+the boundary is near the limit
+1	1.9999	0
+1	0	1
+small and large distances and coordinates
+0	0	0	0	1	1	1
+0	0	0	0	1	1	1
+0	0	0	0	1
+0	0	1	1
+convex first geometries and small second ones need no buffer
+0	1	1	0	1	0	1	0
+geometries of the native types
+0	0	1	1	0	0	1
+a constant first argument, a constant second argument, no constant arguments
+[0,0,1,1,1,1,0,0,1,1,1,1]
+[0,1,1,1,1,1,1,1,0,0,1,1,0,0,0,1,0,1,1,1]
+[1,1,0,1]
+1320	1369
