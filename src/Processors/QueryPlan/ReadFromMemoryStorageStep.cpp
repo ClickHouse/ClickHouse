@@ -48,7 +48,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <numeric>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -57,6 +56,7 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -452,7 +452,7 @@ class MemorySource : public ISource
         for (const auto & name_type : virtuals)
             res.insert({name_type.type->createColumn(), name_type.type, name_type.name});
         if (with_global_row_index)
-            res.insert({ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), global_row_index_column_name});
+            res.insert({ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), global_row_index_column_name});
         return res;
     }
 
@@ -547,7 +547,7 @@ protected:
             {
                 num_rows = src.rows();
                 auto global_row_index = ColumnUInt64::create(num_rows);
-                std::iota(global_row_index->getData().begin(), global_row_index->getData().end(), (*block_start_rows)[current_index]);
+                iota(global_row_index->getData().data(), global_row_index->getData().size(), (*block_start_rows)[current_index]);
                 read_bytes += global_row_index->byteSize();
                 columns.push_back(std::move(global_row_index));
             }
@@ -1029,7 +1029,7 @@ private:
 
                     if (combined_mask.empty())
                     {
-                        combined_mask.assign(*filter_description.data);
+                        combined_mask.assign(filter_description.data->begin(), filter_description.data->end());
                     }
                     else
                     {
@@ -1063,7 +1063,7 @@ private:
                 if (combined_mask.empty() || combined_mask[row])
                     global_row_index_data.push_back(block_start_row + row);
             chassert(global_row_index_data.size() == num_rows);
-            block.insert({std::move(global_row_index), std::make_shared<DataTypeUInt64>(), global_row_index_column_name});
+            block.insert({std::move(global_row_index), make_intrusive<DataTypeUInt64>(), global_row_index_column_name});
         }
 
         progress(num_scanned_rows, num_read_bytes);
@@ -1297,7 +1297,7 @@ public:
     }
 
 private:
-    VectorWithMemoryTracking<MemoryLazyBlockRows> groupRowsByBlock(const PaddedPODArray<UInt64> & rows) const
+    VectorWithMemoryTracking<MemoryLazyBlockRows> groupRowsByBlock(PaddedSpan<const UInt64> rows) const
     {
         VectorWithMemoryTracking<MemoryLazyBlockRows> res;
         if (rows.empty())
@@ -1414,7 +1414,7 @@ void ReadFromMemoryStorageStep::rebuildOutputHeader()
         query_info.prewhere_info);
 
     if (read_global_row_index)
-        header.insert({ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), global_row_index_column_name});
+        header.insert({ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), global_row_index_column_name});
 
     output_header = std::make_shared<const Block>(std::move(header));
 }
