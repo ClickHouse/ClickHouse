@@ -485,4 +485,8 @@ private:
     std::vector<std::pair<StoragePtr, String>> keyed_recursive_cte_tables_in_resolve_process;
 };
 
+/// Returns true for `count`, `countState` and their variants whose arguments the analyzer resolves without
+/// unqualified matchers, so `count(*)` and `countIf(*, cond)` read no columns.
+bool isCountFunctionIgnoringUnqualifiedMatchers(const String & function_name);
+
 }
