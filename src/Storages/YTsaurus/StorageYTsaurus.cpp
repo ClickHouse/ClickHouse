@@ -181,8 +181,9 @@ void registerStorageYTsaurus(StorageFactory & factory)
         if (isFreshDefinition(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_ytsaurus_table_engine])
             throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Table engine YTsaurus is experimental. "
                 "Set `enable_ytsaurus_table_engine` setting to enable it");
-        auto configuration = StorageYTsaurus::getConfiguration(
-            args.engine_args, YTsaurusSettings::createFromQuery(*args.storage_def), args.getLocalContext(), &args.table_id);
+        YTsaurusSettings settings;
+        settings.loadFromQuery(*args.storage_def);
+        auto configuration = StorageYTsaurus::getConfiguration(args.engine_args, settings, args.getLocalContext(), &args.table_id);
         /// Skipped for a stored definition so that a forbidden header does not block server startup;
         /// the client still checks it.
         if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))

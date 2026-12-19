@@ -118,7 +118,7 @@ private:
 
     const ConnectionInfo connection_info;
     LoggerPtr log;
-    /// `CacheDictionary` can call `loadIds` / `loadKeys` concurrently on the same `YTsarususDictionarySource`,
+    /// `CacheDictionary` can call `loadIds` / `loadKeys` concurrently on the same `YTsaurusDictionarySource`,
     /// so a single `YTsaurusClient` can be used by several threads at once. This index is only a round-robin hint
     /// for proxy selection, but it must still be accessed atomically to avoid a data race.
     std::atomic<size_t> recently_used_url_index = 0;
