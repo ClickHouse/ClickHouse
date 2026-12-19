@@ -1,0 +1,35 @@
+SELECT _CAST(__table1.a_u16, \'UInt32\') AS `if(1, a_u16, b_u32)`\nFROM default.t_if_const_diff_types AS __table1
+SELECT _CAST(__table1.a_u16, \'UInt32\') AS `if(0, b_u32, a_u16)`\nFROM default.t_if_const_diff_types AS __table1
+SELECT _CAST(__table1.a_u16, \'UInt32\') AS `multiIf(1, a_u16, b_u32)`\nFROM default.t_if_const_diff_types AS __table1\nSETTINGS optimize_multiif_to_if = 0
+SELECT _CAST(__table1.arr_u16, \'Array(UInt32)\') AS `if(1, arr_u16, arr_u32)`\nFROM default.t_if_const_diff_types AS __table1
+SELECT _CAST(_CAST(__table1.a_u8, \'UInt16\'), \'UInt32\') AS `if(1, if(1, a_u8, a_u16), b_u32)`\nFROM default.t_if_const_diff_types AS __table1
+SELECT _CAST(__table1.arr_u16, \'Array(UInt32)\') AS `if(dictHas(\'default.d_if_const_diff_types\', 1), arr_u32, arr_u16)`\nFROM default.t_if_const_diff_types AS __table1
+0	0	0	0
+1	10	UInt32	[1,2]	Array(UInt32)	10	Nullable(UInt32)	42	String
+2	20	UInt32	[3,4]	Array(UInt32)	20	Nullable(UInt32)	hi	String
+1	UInt8	\N	Nullable(UInt32)
+61620000	61620000	61620000
+2	2
+1
+1
+1	1
+1	1
+2	1
+String	String
+0
+10	Nullable(UInt32)	1
+20	Nullable(UInt32)	1
+\N	Nullable(UInt32)	2
+10	10	0	1
+20	20	0	1
+10	\N	1	1
+20	\N	1	1
+\N	\N	3	2
+1	10	UInt32
+1	10	UInt32
+2	20	UInt32
+2	20	UInt32
+1	7	UInt32
+1	7	UInt32
+2	7	UInt32
+2	7	UInt32
