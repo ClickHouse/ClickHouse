@@ -1,0 +1,58 @@
+<test>
+    <settings>
+        <query_plan_join_swap_table>false</query_plan_join_swap_table>
+        <enable_join_runtime_filters>0</enable_join_runtime_filters>
+        <collect_hash_table_stats_during_joins>0</collect_hash_table_stats_during_joins>
+        <max_bytes_ratio_before_external_join>0</max_bytes_ratio_before_external_join>
+    </settings>
+
+    <!-- Once the first round has seen all 300000 keys, the build can discard entire blocks of duplicates. -->
+    <query>
+        SELECT count()
+        FROM numbers(1000000) AS l
+        LEFT SEMI JOIN (SELECT number % 300000 AS k FROM numbers_mt(60000000)) AS r ON l.number = r.k
+        SETTINGS max_threads = 2, max_bytes_before_external_join = 0
+        FORMAT Null
+    </query>
+
+    <!-- Keep the input ordered. After 20 million rows repeating 300000 keys, every remaining key is new.
+         The probe visits both ranges. Each key has the same payload on every occurrence. -->
+    <query>
+        SELECT count(), sum(r.v)
+        FROM (SELECT number * 10000 AS k FROM numbers(3000)) AS l
+        ANY LEFT JOIN
+        (
+            SELECT if(number &lt; 20000000, number % 300000, number) AS k, k + 1 AS v
+            FROM numbers(30000000)
+        ) AS r ON l.k = r.k
+        SETTINGS max_threads = 4, max_bytes_before_external_join = 0
+        FORMAT Null
+    </query>
+
+    <!-- A spill with 32 rows per variable-length key. Half the probe keys match. -->
+    <query>
+        SELECT count(), sum(l.v), sum(r.v)
+        FROM (SELECT toString(intHash64(number * 2)) AS k, number AS v FROM numbers(60000)) AS l
+        ALL INNER JOIN
+        (
+            SELECT toString(intHash64(number % 60000)) AS k, number AS v
+            FROM numbers_mt(1920000)
+        ) AS r ON l.k = r.k
+        SETTINGS max_threads = 8, max_bytes_before_external_join = 33554432
+        FORMAT Null
+    </query>
+
+    <!-- A spill with four rows per composite key. The join must also return the unmatched half of the build. -->
+    <query>
+        SELECT count(), sum(l.v), sum(r.v)
+        FROM (SELECT toUInt32(number % 1000) AS k1, intDiv(number, 1000) AS k2, number + 1 AS v FROM numbers(250000)) AS l
+        ALL RIGHT JOIN
+        (
+            WITH number % 500000 AS id
+            SELECT toUInt32(id % 1000) AS k1, intDiv(id, 1000) AS k2, number AS v
+            FROM numbers_mt(2000000)
+        ) AS r ON l.k1 = r.k1 AND l.k2 = r.k2
+        SETTINGS max_threads = 8, max_bytes_before_external_join = 41943040
+        FORMAT Null
+    </query>
+</test>
