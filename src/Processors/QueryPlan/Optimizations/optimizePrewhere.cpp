@@ -44,6 +44,7 @@ namespace Setting
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool optimize_move_to_prewhere_if_final;
     extern const SettingsBool optimize_prewhere_after_pushdown;
+    extern const SettingsBool optimize_use_projections;
     extern const SettingsBool use_statistics;
     extern const SettingsBool vector_search_with_rescoring;
 }
@@ -603,8 +604,15 @@ bool optimizePrewhere(
     if (optimize_result.prewhere_nodes.empty())
         return false;
 
+    /// The read has already analyzed its indexes with the implied hints, so they need no filter step. Projection
+    /// analysis, which runs later on the filters of the plan steps, still does.
+    const bool projections_are_analyzed = (read_from_merge_tree_step && read_from_merge_tree_step->getHypotheticalProjection())
+        || (settings[Setting::optimize_use_projections] && storage_snapshot->metadata->hasProjections());
+    /// Under FINAL it is computed below from what is left of the filter.
+    bool fully_moved_to_prewhere = optimize_result.fully_moved_to_prewhere
+        || (optimize_result.only_implied_index_hints_left && filter_step->removesFilterColumn() && !projections_are_analyzed);
+
     PrewhereInfoPtr prewhere_info = std::make_shared<PrewhereInfo>();
-    bool fully_moved_to_prewhere = optimize_result.fully_moved_to_prewhere;
     ActionsDAG remaining_expr;
     if (is_final)
     {
