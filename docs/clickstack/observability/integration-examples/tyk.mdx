@@ -1,0 +1,132 @@
+---
+slug: /clickstack/observability/integration-examples/tyk
+title: 'Monitoring Tyk Gateway with ClickHouse Observability'
+sidebarTitle: 'Tyk Gateway'
+description: 'Send traces and metrics from Tyk Gateway to ClickHouse Observability with the built-in OpenTelemetry exporter.'
+doc_type: 'guide'
+keywords: ['Tyk', 'Tyk Gateway', 'API gateway', 'OTLP', 'traces', 'metrics', 'OpenTelemetry', 'ClickHouse Observability']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+import { ClickStackIntegrates } from '/snippets/components/ClickStackIntegrates/ClickStackIntegrates.jsx'
+
+import ManagedTelemetryCredentials from '/snippets/clickstack/_managed_telemetry_credentials.mdx';
+
+<ClickStackIntegrates signals={['traces', 'metrics']} />
+
+Tyk Gateway has a built-in OpenTelemetry exporter for traces and, from Tyk 5.13, metrics. You turn it on in the gateway configuration and point it at ClickHouse Observability, with no collector or Tyk Pump in between.
+
+## Prerequisites {#prerequisites}
+
+- **License:** Open source. OpenTelemetry export is part of the Tyk Gateway code under the Mozilla Public License 2.0, so it works in Tyk OSS and in Tyk Self-Managed.
+- **Version:** Tyk Gateway 5.2 or later for traces. Metrics, and the `opentelemetry.traces` layout in the first example below, need 5.13.0 or later.
+- **Tested with:** Tyk Gateway 5.13.0, December 2026.
+- Access to the gateway's `tyk.conf` file or its `TYK_GW_*` environment variables.
+
+## Connection details {#connection-details}
+
+<Tabs>
+<Tab title="Fully managed">
+
+<BetaBadge label="Beta offering" />
+
+<ManagedTelemetryCredentials />
+
+</Tab>
+<Tab title="Self-managed" id="self-managed">
+
+Use your collector's OTLP HTTP endpoint, for example `http://YOUR_COLLECTOR_HOST:4318`, in the examples below. If your collector doesn't require authentication, leave out the `Authorization` header. If it uses plain HTTP, also leave out the `tls` block.
+
+</Tab>
+</Tabs>
+
+## Configure the exporter {#configure-exporter}
+
+The exporter uses gRPC by default, so set `exporter` to `http`. Tyk takes only the host and port from `endpoint` and sends to the `/v1/traces` and `/v1/metrics` paths on it. The `https` scheme doesn't turn on TLS: set `tls.enable` to `true`, or Tyk sends plain HTTP.
+
+<Tabs>
+<Tab title="Configuration file">
+
+Merge the following into your `tyk.conf`:
+
+```json
+{
+  "opentelemetry": {
+    "traces": {
+      "enabled": true,
+      "exporter": "http",
+      "endpoint": "https://YOUR_OTEL_ENDPOINT:4318",
+      "headers": {
+        "Authorization": "Bearer YOUR_API_KEY"
+      },
+      "tls": {
+        "enable": true
+      }
+    },
+    "metrics": {
+      "enabled": true
+    }
+  }
+}
+```
+
+</Tab>
+<Tab title="Environment variables">
+
+Set the following on the gateway, for example on its container in Docker or Kubernetes:
+
+```shell
+export TYK_GW_OPENTELEMETRY_TRACES_ENABLED=true
+export TYK_GW_OPENTELEMETRY_TRACES_EXPORTER=http
+export TYK_GW_OPENTELEMETRY_TRACES_ENDPOINT=https://YOUR_OTEL_ENDPOINT:4318
+export TYK_GW_OPENTELEMETRY_TRACES_HEADERS="Authorization:Bearer YOUR_API_KEY"
+export TYK_GW_OPENTELEMETRY_TRACES_TLS_ENABLE=true
+export TYK_GW_OPENTELEMETRY_METRICS_ENABLED=true
+```
+
+The headers variable takes `name:value` pairs separated by commas.
+
+</Tab>
+</Tabs>
+
+Metrics reuse the exporter, endpoint, headers, and TLS settings from `traces` unless you set them under `metrics`. Restart the gateway to apply the change.
+
+### Tyk 5.2 to 5.12 {#older-versions}
+
+Before 5.13, the gateway exports traces only and reads its settings from the root of the `opentelemetry` block:
+
+```json
+{
+  "opentelemetry": {
+    "enabled": true,
+    "exporter": "http",
+    "endpoint": "https://YOUR_OTEL_ENDPOINT:4318",
+    "headers": {
+      "Authorization": "Bearer YOUR_API_KEY"
+    },
+    "tls": {
+      "enable": true
+    }
+  }
+}
+```
+
+The matching environment variables leave out `TRACES_`, for example `TYK_GW_OPENTELEMETRY_ENDPOINT`. Tyk 5.13 and later still read this layout, but it's deprecated.
+
+## What Tyk sends {#what-tyk-sends}
+
+- Each request produces two spans: one for the whole request and one for the upstream call. To add a span for each middleware, turn on detailed tracing for the API. Tyk OAS APIs use `server.detailedTracing`, also available as **OpenTelemetry Tracing** in the API Designer, and Tyk Classic APIs use `detailed_tracing`.
+- Tyk traces every request by default. To trace a share of requests, set `sampling.type` to `TraceIDRatioBased` and `sampling.rate` to a value from `0.0` to `1.0` under `traces`.
+- Tyk reads and writes W3C trace context by default, so spans from instrumented upstream services join the gateway's trace.
+- Metrics go out every 60 seconds, set by `metrics.export_interval`. They cover request rate, errors, and duration per API, plus Go runtime metrics that you can turn off with `metrics.runtime_metrics` set to `false`.
+
+## Verify {#verify}
+
+Send a few requests through the gateway, then open **Search** and select your traces source. Tyk sets `service.name` to `tyk-gateway`, which you can change with `resource_name`, and adds span attributes such as `tyk.api.name`, `tyk.api.id`, and `tyk.api.path`. Metrics include `http.server.request.duration` and `tyk.api.requests.total`.
+
+## Troubleshooting {#troubleshooting}
+
+- **No data arrives.** Check that `exporter` is `http` and that `tls.enable` is `true`. Without TLS turned on, Tyk sends plain HTTP even when the endpoint starts with `https://`. Also check that the header reads `Authorization: Bearer` followed by your API key.
+- **Traces arrive but metrics don't.** Metrics need Tyk Gateway 5.13.0 or later with `metrics.enabled` set to `true`.
+- **Each trace has only two spans.** Turn on detailed tracing for the API, as described in [What Tyk sends](#what-tyk-sends).
