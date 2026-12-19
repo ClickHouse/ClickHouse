@@ -282,6 +282,35 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
     return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
 }
 
+/// The context to analyze the sharding key of a definition that a user supplies.
+///
+/// The analysis runs the scalar subqueries of the key, replacing them with their results in the definition, and builds
+/// its functions, some of which check the grants when they are built (`joinGet`, `dictGet`). So it is done with
+/// the access rights of the user, and not with the global context the storage holds, which is allowed everything.
+///
+/// The expression that the table keeps is built with the global context, because it lives as long as the table.
+/// The names in the key must mean the same objects in both: a table or a dictionary named without a database is
+/// looked up in the default database of the server, and the temporary tables of the session are not seen. So this is
+/// a copy of the global context with the identity of the user, and not the context of the query: with the latter,
+/// the grant would be checked on one object while the table uses another one with the same name.
+ContextPtr getContextToAnalyzeShardingKeyOfUser(const ContextPtr & global_context, const ContextPtr & query_context)
+{
+    auto user_id = query_context->getUserID();
+    if (!user_id)
+        return global_context;
+
+    auto context = Context::createCopy(global_context);
+    context->setUser(*user_id, query_context->getExternalRoles());
+    /// The current roles include the external roles, which are not granted locally, so they are set without the grant check.
+    context->setCurrentRoles(query_context->getCurrentRoles(), /* check_grants = */ false);
+    /// The limits of the query apply to the subqueries of the key.
+    context->setSettings(query_context->getSettingsRef());
+    /// `setUser` switches the context to the default database of the user, if the user has one.
+    /// Names are looked up as in the stored expression: in the current database of the global context.
+    context->setCurrentDatabaseUnchecked(global_context->getCurrentDatabase(), /* allow_empty = */ true);
+    return context;
+}
+
 void checkShardingKeyExistsAndIsNumeric(const ASTPtr & sharding_key_ast, ContextPtr context, const NamesAndTypesList & columns)
 {
     if (!sharding_key_ast)
@@ -442,6 +471,13 @@ StorageDistributed::StorageDistributed(
 
     if (sharding_key_)
     {
+        /// The table functions `remote` and `cluster` create the storage with the context of the query.
+        /// Their sharding key is supplied by the user now, so it is analyzed with the access rights of that user.
+        /// (The `Distributed` engine checks the sharding key in `registerStorageDistributed`.)
+        if (owned_cluster)
+            checkShardingKeyExistsAndIsNumeric(
+                sharding_key_, getContextToAnalyzeShardingKeyOfUser(getContext(), context_), storage_metadata.getColumns().getAllPhysical());
+        /// The expression lives as long as the table, so it is built with the global context.
         sharding_key_expr = buildShardingKeyExpression(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical(), false);
         sharding_key_column_name = sharding_key_->getColumnName();
         sharding_key_is_deterministic = isExpressionActionsDeterministic(sharding_key_expr);
@@ -2113,8 +2149,15 @@ void registerStorageDistributed(StorageFactory & factory)
             storage_policy = checkAndGetLiteralArgument<String>(engine_args[4], "storage_policy");
         }
 
+        /// A definition the user supplies now is analyzed with the access rights of that user.
+        /// A definition read back from metadata has no user.
+        const bool is_fresh_definition = !(isLoadingFromExistingMetadata(args.mode) || args.query.attach_short_syntax);
+
         /// Check that sharding_key exists in the table and has numeric type.
-        checkShardingKeyExistsAndIsNumeric(sharding_key_ast, context, args.columns.getAllPhysical());
+        checkShardingKeyExistsAndIsNumeric(
+            sharding_key_ast,
+            is_fresh_definition ? getContextToAnalyzeShardingKeyOfUser(context, local_context) : context,
+            args.columns.getAllPhysical());
 
         /// TODO: move some arguments from the arguments to the SETTINGS.
         DistributedSettings distributed_settings = context->getDistributedSettings();
@@ -2150,7 +2193,7 @@ void registerStorageDistributed(StorageFactory & factory)
         /// local shard is not made against the global context the constructor holds. Skipped when the
         /// definition comes from already-validated metadata, which has no user to check against.
         ColumnsDescription columns = args.columns;
-        if (columns.empty() && !(isLoadingFromExistingMetadata(args.mode) || args.query.attach_short_syntax))
+        if (columns.empty() && is_fresh_definition)
         {
             /// Expanded first, so this resolves the same cluster the constructor will: a Replicated
             /// database's implicit cluster is found by the expanded name only.

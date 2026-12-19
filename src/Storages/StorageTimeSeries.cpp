@@ -1,5 +1,6 @@
 #include <Storages/StorageTimeSeries.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -8,7 +9,9 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Storages/AlterCommands.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesColumnsValidator.h>
 #include <Storages/TimeSeries/TimeSeriesDefinitionNormalizer.h>
@@ -205,7 +208,7 @@ void StorageTimeSeries::dropInnerTableIfAny(bool sync, ContextPtr local_context)
             /// DDLGuards must be locked in order of increasing table name, so the inner guard
             /// may be requested only when this table's name sorts first.
             bool may_lock_ddl_guard = getStorageID().getQualifiedName() < target.table_id.getQualifiedName();
-            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), local_context, target.table_id,
+            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, target.table_id,
                                                 sync, /* ignore_sync_setting= */ true, may_lock_ddl_guard);
         }
     }
@@ -216,11 +219,27 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
     if (!has_inner_tables)
         return;
 
+    /// The inner tables are truncated one by one, so everything is authorized before the first of them is changed.
+    /// The grant on an inner table itself is not required. But a table that stands in place of an inner table can pass
+    /// `TRUNCATE` on to other tables, as an `Alias` does, and that requires the grants on those tables.
+    for (const auto & target : targets)
+    {
+        if (!target.is_inner_table)
+            continue;
+
+        auto inner_table = DatabaseCatalog::instance().tryGetTable(target.table_id, local_context);
+        if (auto alias = castStorage<StorageAlias>(inner_table, DeferredTable::Load))
+        {
+            for (const auto & [database, table] : alias->getTargetChain())
+                local_context->checkAccess(AccessType::TRUNCATE, database, table);
+        }
+    }
+
     for (const auto & target : targets)
     {
         /// We truncate only inner tables here.
         if (target.is_inner_table)
-            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Truncate, getContext(), local_context, target.table_id, /* sync= */ true);
+            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Truncate, local_context, target.table_id, /* sync= */ true);
     }
 }
 

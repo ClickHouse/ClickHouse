@@ -127,6 +127,7 @@ static struct InitFiu
     PAUSEABLE(storage_merge_tree_background_clear_old_parts_pause) \
     PAUSEABLE_ONCE(storage_shared_merge_tree_mutate_pause_before_wait) \
     PAUSEABLE(database_replicated_startup_pause) \
+    PAUSEABLE(refresh_mv_pause_before_exchange) \
     ONCE(keeper_leader_sets_invalid_digest) \
     ONCE(parallel_replicas_wait_for_unused_replicas) \
     REGULAR(plain_object_storage_copy_fail_on_file_move) \
@@ -135,6 +136,7 @@ static struct InitFiu
     PAUSEABLE(database_replicated_stop_entry_execution) \
     PAUSEABLE_ONCE(database_replicated_pause_before_initial_query_execution) \
     REGULAR(remove_merge_tree_part_delay) \
+    REGULAR(text_index_preprocessor_analysis_throw) \
     REGULAR(plain_object_storage_copy_temp_source_file_fail_on_file_move) \
     REGULAR(plain_object_storage_copy_temp_target_file_fail_on_file_move) \
     REGULAR(output_format_sleep_on_progress) \

@@ -451,7 +451,7 @@ ASTPtr StorageWindowView::getCleanupQuery()
 
 void StorageWindowView::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
 {
-    InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Truncate, getContext(), local_context, inner_table_id, true);
+    InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Truncate, local_context, inner_table_id, true);
 }
 
 bool StorageWindowView::optimize(
@@ -496,7 +496,7 @@ void StorageWindowView::alter(
     output_header.clear();
 
     InterpreterDropQuery::executeDropQuery(
-    ASTDropQuery::Kind::Drop, getContext(), local_context, inner_table_id, true);
+    ASTDropQuery::Kind::Drop, local_context, inner_table_id, true);
 
     /// create inner table
     auto create_context = Context::createCopy(local_context);
@@ -1782,10 +1782,10 @@ void StorageWindowView::dropInnerTableIfAny(bool sync, ContextPtr local_context)
     try
     {
         InterpreterDropQuery::executeDropQuery(
-            ASTDropQuery::Kind::Drop, getContext(), local_context, inner_table_id, sync);
+            ASTDropQuery::Kind::Drop, local_context, inner_table_id, sync);
 
         if (has_inner_target_table)
-            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), local_context, target_table_id, sync, /* ignore_sync_setting */ true);
+            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, target_table_id, sync, /* ignore_sync_setting */ true);
     }
     catch (...)
     {
