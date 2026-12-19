@@ -16,16 +16,16 @@ public:
         current_index = range_ptr->ranges[current_range].first;
     }
 
-    const char * getName() const override { return "VisitorJSONPathRange"; }
+    [[nodiscard]] const char * getName() const { return "VisitorJSONPathRange"; }
 
-    VisitorStatus apply(typename JSONParser::Element & element) const override
+    VisitorStatus apply(typename JSONParser::Element & element) const
     {
         typename JSONParser::Array array = element.getArray();
         element = array[current_index];
         return VisitorStatus::Ok;
     }
 
-    VisitorStatus visit(typename JSONParser::Element & element) override
+    VisitorStatus visit(typename JSONParser::Element & element)
     {
         if (!element.isArray())
         {
@@ -55,14 +55,14 @@ public:
         return status;
     }
 
-    void reinitialize() override
+    void reinitialize()
     {
         current_range = 0;
         current_index = range_ptr->ranges[current_range].first;
         this->setExhausted(false);
     }
 
-    void updateState() override
+    void updateState()
     {
         if (current_index == range_ptr->ranges[current_range].second)
         {

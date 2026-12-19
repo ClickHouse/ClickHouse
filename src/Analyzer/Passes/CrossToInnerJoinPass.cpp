@@ -76,7 +76,7 @@ bool canMoveToJoinExpression(const QueryTreeNodePtr & node)
 
         if (const auto * function_node = current->as<FunctionNode>())
         {
-            if (function_node->isWindowFunction() || !function_node->isOrdinaryFunction())
+            if (function_node->isWindowCall() || !function_node->isOrdinaryCall())
                 return false;
 
             auto function_base = function_node->getFunction();
@@ -221,9 +221,9 @@ public:
                             graph.nodes[*rhs_index].edges[*lhs_index] = edge;
                         }
 
-                        /// Such a key matches NULLs that `equals` does not, so WHERE keeps the condition too.
-                        if (JoinCommon::keyMatchesNullAsValue(lhs_equi_argument->getResultType())
-                            || JoinCommon::keyMatchesNullAsValue(rhs_equi_argument->getResultType()))
+                        /// Such a key matches pairs `equals` rejects, so WHERE keeps the condition too.
+                        if (JoinCommon::keyMatchesValuesEqualsRejects(lhs_equi_argument->getResultType())
+                            || JoinCommon::keyMatchesValuesEqualsRejects(rhs_equi_argument->getResultType()))
                             other_conditions.push_back(condition->clone());
 
                         edge->equi_conditions.push_back(std::move(condition));
@@ -285,9 +285,6 @@ public:
                         active_set.insert(dest);
                 }
 
-                // std::cerr << "Added : " << graph.nodes[node].table_node->dumpTree() << std::endl;
-                // if (auto conj = makeConjunction(equi_conditions))
-                //     std::cerr << "Cond : " << conj->dumpTree() << std::endl;
                 res.emplace_back(graph.nodes[node].table_node, std::move(equi_conditions), graph.nodes[node].join_type);
             }
         }
@@ -388,9 +385,9 @@ public:
     }
 
 private:
-    bool isEnabled() const { return getSettings()[Setting::cross_to_inner_join_rewrite]; }
+    [[nodiscard]] bool isEnabled() const { return getSettings()[Setting::cross_to_inner_join_rewrite]; }
 
-    bool forceRewrite(bool is_comma) const
+    [[nodiscard]] bool forceRewrite(bool is_comma) const
     {
         /// Comma join can be forced to rewrite
         return is_comma && getSettings()[Setting::cross_to_inner_join_rewrite] >= 2;

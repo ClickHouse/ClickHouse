@@ -20,9 +20,11 @@ namespace ErrorCodes
 class AggregateFunctionCombinatorIf final : public IAggregateFunctionCombinator
 {
 public:
-    String getName() const override { return "If"; }
+    [[nodiscard]] String getName() const override { return "If"; }
 
-    DataTypes transformArguments(const DataTypes & arguments) const override
+    [[nodiscard]] VariantArgumentsOfNestedFunction getVariantArgumentsOfNestedFunction() const override { return VariantArgumentsOfNestedFunction::Forwarded; }
+
+    [[nodiscard]] DataTypes transformArguments(const DataTypes & arguments) const override
     {
         if (arguments.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -43,7 +45,7 @@ public:
         return DataTypes(arguments.begin(), std::prev(arguments.end()));
     }
 
-    AggregateFunctionPtr transformAggregateFunction(
+    [[nodiscard]] AggregateFunctionPtr transformAggregateFunction(
         const AggregateFunctionPtr & nested_function,
         const AggregateFunctionProperties &,
         const DataTypes & arguments,
@@ -94,16 +96,15 @@ private:
         {
             const ColumnNullable * nullable_column = assert_cast<const ColumnNullable *>(filter_column);
             filter_column = nullable_column->getNestedColumnPtr().get();
-            const UInt8 * filter_null_map = nullable_column->getNullMapData().data();
 
-            return assert_cast<const ColumnUInt8 &>(*filter_column).getData()[row_num] && !filter_null_map[row_num];
+            return assert_cast<const ColumnUInt8 &>(*filter_column).getData()[row_num] && !nullable_column->isNullAt(row_num);
         }
 
         return assert_cast<const ColumnUInt8 &>(*filter_column).getData()[row_num];
     }
 
 public:
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
@@ -161,7 +162,7 @@ public:
             return;
 
         const ColumnNullable * column = assert_cast<const ColumnNullable *>(columns[0]);
-        const UInt8 * null_map = column->getNullMapData().data();
+        const UInt8 * null_map = column->getNullMapRawDataOrZeros();
         const IColumn * columns_param[] = {&column->getNestedColumn()};
 
         const IColumn * filter_column = columns[num_arguments - 1];
@@ -173,7 +174,9 @@ public:
         {
             const ColumnNullable * nullable_column = assert_cast<const ColumnNullable *>(filter_column);
             filter_column = nullable_column->getNestedColumnPtr().get();
-            filter_null_map = nullable_column->getNullMapData().data();
+            /// nullptr if the filter has no null map, which means it has no NULLs.
+            if (auto map = nullable_column->tryGetNullMapData())
+                filter_null_map = map->data();
         }
 
         filter_values = assert_cast<const ColumnUInt8 *>(filter_column)->getData().data();
@@ -182,6 +185,21 @@ public:
         {
             /// The nested function skips the rows that are NULL or fail the condition at position 1.
             const IColumn * columns_with_filter[] = {columns_param[0], filter_column};
+
+            if (!column->hasNullMap())
+            {
+                /// No NULLs at all: take the same path as for non-`Nullable` arguments.
+                if constexpr (result_is_nullable)
+                {
+                    if (!countBytesInFilter(filter_values, row_begin, row_end))
+                        return;
+                    this->setFlag(place);
+                }
+                this->nested_function->addBatchSinglePlace(
+                    row_begin, row_end, this->nestedPlace(place), columns_with_filter, arena, 1);
+                return;
+            }
+
             if constexpr (result_is_nullable)
             {
                 if (!countBytesInFilterWithNull(assert_cast<const ColumnUInt8 &>(*filter_column).getData(), null_map, row_begin, row_end))
@@ -222,7 +240,7 @@ public:
 
 #if USE_EMBEDDED_COMPILER
 
-    bool isCompilable() const override
+    [[nodiscard]] bool isCompilable() const override
     {
         return canBeNativeType(*this->argument_types.back()) && this->nested_function->isCompilable();
     }
@@ -279,7 +297,7 @@ private:
 
 public:
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return Base::getName();
     }
@@ -353,7 +371,7 @@ public:
                 if (is_nullable[arg])
                 {
                     const ColumnNullable & nullable_col = assert_cast<const ColumnNullable &>(*columns[arg]);
-                    null_map = nullable_col.getNullMapData().data();
+                    null_map = nullable_col.getNullMapRawDataOrZeros();
                     nested_columns[arg] = &nullable_col.getNestedColumn();
                 }
                 else
@@ -379,7 +397,7 @@ public:
         {
             const ColumnNullable * nullable_column = assert_cast<const ColumnNullable *>(columns[filter_column_num]);
             const IColumn & filter_column = nullable_column->getNestedColumn();
-            const UInt8 * filter_null_map = nullable_column->getNullMapColumn().getData().data();
+            const UInt8 * filter_null_map = nullable_column->getNullMapRawDataOrZeros();
             const UInt8 * filter_values = assert_cast<const ColumnUInt8 &>(filter_column).getData().data();
 
             for (size_t i = row_begin; i < row_end; i++)
@@ -403,8 +421,7 @@ public:
                 const ColumnNullable & nullable_col = assert_cast<const ColumnNullable &>(*columns[arg]);
                 if (arg != filter_column_num)
                 {
-                    const ColumnUInt8 & nullmap_column = nullable_col.getNullMapColumn();
-                    const UInt8 * col_null_map = nullmap_column.getData().data();
+                    const UInt8 * col_null_map = nullable_col.getNullMapRawDataOrZeros();
                     for (size_t r = row_begin; r < row_end; r++)
                         final_null_flags[r] |= !!col_null_map[r];
                 }
@@ -421,6 +438,52 @@ public:
             this->nested_function->addBatchSinglePlaceNotNull(
                 row_begin, row_end, this->nestedPlace(place), nested_columns.data(), final_null_flags.get(), arena, -1);
         }
+    }
+
+    void addBatchSinglePlaceNotNull(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr __restrict place,
+        const IColumn ** columns,
+        const UInt8 * null_map,
+        Arena * arena,
+        ssize_t) const final
+    {
+        if (filter_is_only_null)
+            return;
+
+        const size_t filter_column_num = number_of_arguments - 1;
+        auto final_null_flags = std::make_unique_for_overwrite<UInt8[]>(row_end);
+        std::copy(null_map + row_begin, null_map + row_end, final_null_flags.get() + row_begin);
+
+        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+        for (size_t arg = 0; arg < number_of_arguments; ++arg)
+        {
+            if (is_nullable[arg])
+            {
+                const ColumnNullable & nullable_col = assert_cast<const ColumnNullable &>(*columns[arg]);
+                if (auto col_null_map_data = nullable_col.tryGetNullMapData())
+                {
+                    const UInt8 * col_null_map = col_null_map_data->data();
+                    for (size_t row = row_begin; row < row_end; ++row)
+                        final_null_flags[row] |= col_null_map[row];
+                }
+                nested_columns[arg] = &nullable_col.getNestedColumn();
+            }
+            else
+                nested_columns[arg] = columns[arg];
+        }
+
+        const UInt8 * filter_values = assert_cast<const ColumnUInt8 &>(*nested_columns[filter_column_num]).getData().data();
+        for (size_t row = row_begin; row < row_end; ++row)
+            final_null_flags[row] |= !filter_values[row];
+
+        if (memoryIsByte(final_null_flags.get(), row_begin, row_end, 1))
+            return;
+
+        this->setFlag(place);
+        this->nested_function->addBatchSinglePlaceNotNull(
+            row_begin, row_end, this->nestedPlace(place), nested_columns.data(), final_null_flags.get(), arena, -1);
     }
 
     void addBatch( /// NOLINT
@@ -449,7 +512,7 @@ public:
 
 #if USE_EMBEDDED_COMPILER
 
-    bool isCompilable() const override
+    [[nodiscard]] bool isCompilable() const override
     {
         return canBeNativeType(*this->argument_types.back()) && this->nested_function->isCompilable();
     }
@@ -556,7 +619,7 @@ private:
         if (is_nullable[filter_column_num])
         {
             const ColumnNullable & nullable_column = assert_cast<const ColumnNullable &>(*columns[filter_column_num]);
-            const UInt8 * filter_null_map = nullable_column.getNullMapData().data();
+            const UInt8 * filter_null_map = nullable_column.getNullMapRawDataOrZeros();
             const UInt8 * filter_values = assert_cast<const ColumnUInt8 &>(nullable_column.getNestedColumn()).getData().data();
             for (size_t i = row_begin; i < row_end; ++i)
                 condition[i] = !filter_null_map[i] && filter_values[i];
@@ -574,7 +637,7 @@ private:
             if (is_nullable[arg])
             {
                 const ColumnNullable & nullable_col = assert_cast<const ColumnNullable &>(*columns[arg]);
-                const UInt8 * col_null_map = nullable_col.getNullMapData().data();
+                const UInt8 * col_null_map = nullable_col.getNullMapRawDataOrZeros();
                 for (size_t i = row_begin; i < row_end; ++i)
                     condition[i] &= !col_null_map[i];
                 nested_columns[arg] = &nullable_col.getNestedColumn();

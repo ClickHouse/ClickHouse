@@ -1,5 +1,6 @@
 import contextlib
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -141,6 +142,8 @@ def test_dynamic_handler_put_delete_still_readonly():
             "CREATE DATABASE IF NOT EXISTS test_put_delete_db"
         )
 
+        modifying_query_body = "CREATE DATABASE IF NOT EXISTS test_default_query_put_db"
+
         for method in ("PUT", "DELETE"):
             # A read-only query is allowed over PUT/DELETE for a config handler (nothing to force).
             res_select = cluster.instance.http_request(
@@ -161,6 +164,27 @@ def test_dynamic_handler_put_delete_still_readonly():
             assert (
                 "Cannot execute query in readonly mode" in res_modify.content.decode()
             ), method
+
+
+        # The default query parameter name is also used by configured dynamic handlers. It must not
+        # enable the built-in path-upload mutation exception for a handler-owned PUT route.
+        res_default_modify = cluster.instance.http_request(
+            "test_dynamic_handler_default_query_put",
+            method="PUT",
+            data=modifying_query_body,
+        )
+        assert 200 != res_default_modify.status_code
+        assert "Cannot execute query in readonly mode" in res_default_modify.content.decode()
+
+        # A configured handler that owns a path with a format-looking suffix must also keep the
+        # request readonly; the built-in path-upload exception is only for its catch-all handler.
+        res_default_suffix_modify = cluster.instance.http_request(
+            "test_dynamic_handler_default_query_put.CSV",
+            method="PUT",
+            data=modifying_query_body,
+        )
+        assert 200 != res_default_suffix_modify.status_code
+        assert "Cannot execute query in readonly mode" in res_default_suffix_modify.content.decode()
 
 
 def test_predefined_query_handler():
@@ -197,7 +221,7 @@ def test_predefined_query_handler():
         )
 
         assert (
-            500
+            400
             == cluster.instance.http_request(
                 "test_predefined_handler_get?max_threads=1",
                 method="GET",
@@ -237,6 +261,35 @@ def test_predefined_query_handler():
         assert res3.status_code == 200
         assert cluster.instance.query("SELECT * FROM test_table") == "100\tTEST\n"
         cluster.instance.query("DROP TABLE test_table")
+
+        # `_request_body` is bound from the request body only. A capture group binding it would leave the body
+        # unread, and the unread body would be appended to the handler's query, extending its SQL.
+        res_capture = cluster.instance.http_request(
+            "test_predefined_handler_request_body_capture/bob",
+            method="POST",
+            data="UNION ALL SELECT 1+1".encode("utf8"),
+        )
+        assert res_capture.status_code != 200
+        assert b"BAD_ARGUMENTS" in res_capture.content
+
+        # A `_request_body` left in a named session must not be used either: it would leave the body unread, and
+        # the unread body would be appended to the handler's query. The parameter is bound from the current body.
+        session_params = {"session_id": "test_predefined_handler_request_body_session"}
+        res_set = cluster.instance.http_request(
+            "test_predefined_handler_request_body_session_query",
+            method="POST",
+            params={**session_params, "query": "SET param__request_body = 'Stale'"},
+        )
+        assert res_set.status_code == 200, res_set.content
+        res_session = cluster.instance.http_request(
+            "test_predefined_handler_request_body",
+            method="POST",
+            params=session_params,
+            headers={"Content-Type": "text/plain"},
+            data=" UNION ALL SELECT 1+1".encode("utf8"),
+        )
+        assert res_session.status_code == 200, res_session.content
+        assert res_session.content == b"Welcome,  UNION ALL SELECT 1+1\n"
 
         cluster.instance.http_request(
             "test_predefined_handler_get?max_threads=1&param_setting_name=max_threads",
@@ -335,6 +388,70 @@ def test_predefined_query_handler():
             .decode()
             == "without_password"
         )
+
+        # The request body is the data of an `INSERT` only; it never extends the stored query.
+        for method, url in (
+            ("POST", "test_predefined_handler_body_select"),
+            ("GET", "test_predefined_handler_auth_without_password"),
+        ):
+            for body in (b" UNION ALL SELECT 'extended'", b" this-is-not-sql"):
+                response = cluster.instance.http_request(
+                    url,
+                    method=method,
+                    headers={"Content-Type": "text/plain"},
+                    data=body,
+                )
+                assert response.status_code == 200, (method, url, body, response.content)
+                assert response.content == b"without_password\n", (method, url, body, response.content)
+
+        # A rule that does not read the body accepts a `POST` without `Content-Length`; a rule that reads it does not.
+        def lengthless_post(url):
+            return cluster.instance.exec_in_container(
+                ["bash", "-c", f"curl -sS --max-time 30 -X POST -w '%{{http_code}}' http://localhost:8123/{url}"]
+            )
+
+        assert lengthless_post("test_predefined_handler_body_select") == "without_password\n200"
+        for url in ("test_predefined_handler_request_body", "test_predefined_handler_body_insert"):
+            output = lengthless_post(url)
+            assert output.endswith("411") and "HTTP_LENGTH_REQUIRED" in output, (url, output)
+
+        cluster.instance.query("CREATE TABLE test_table_body (s String) ENGINE = Memory")
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_insert",
+            method="POST",
+            data=b"hello\nworld\n",
+        )
+        assert response.status_code == 200, response.content
+        assert cluster.instance.query("SELECT s FROM test_table_body ORDER BY s") == "hello\nworld\n"
+        # A leading newline in the body is data, not skipped.
+        cluster.instance.query("TRUNCATE TABLE test_table_body")
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_insert",
+            method="POST",
+            data=b"\nhello\n",
+        )
+        assert response.status_code == 200, response.content
+        assert cluster.instance.query("SELECT s FROM test_table_body ORDER BY s") == "\nhello\n"
+        cluster.instance.query("DROP TABLE test_table_body")
+
+        # The body of an `INSERT ... SELECT ... FROM input(...)` is only the data of `input`, never SQL.
+        cluster.instance.query("CREATE TABLE test_table_input (x UInt64) ENGINE = Memory")
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_input",
+            method="POST",
+            data=b"UNION ALL SELECT 99 FORMAT TSV\n1\n",
+        )
+        assert response.status_code != 200, response.content
+        assert b"UNKNOWN_FORMAT" in response.content, response.content
+        assert cluster.instance.query("SELECT count() FROM test_table_input") == "0\n"
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_input_format",
+            method="POST",
+            data=b"1\n2\n",
+        )
+        assert response.status_code == 200, response.content
+        assert cluster.instance.query("SELECT x FROM test_table_input ORDER BY x") == "1\n2\n"
+        cluster.instance.query("DROP TABLE test_table_input")
 
 
 def test_predefined_handler_absent_header():
@@ -1090,3 +1207,38 @@ def test_catch_all_handler():
             response = cluster.instance.http_request(path, method="GET")
             assert response.status_code == 200, f"{path} -> {response.status_code}"
             assert response.content == b"catch-all matched", path
+
+
+def test_command_line_handlers_survive_reload():
+    # The configuration file has no <http_handlers>: the rule comes only from the command line.
+    cluster = ClickHouseCluster(__file__, "test_command_line_handlers_survive_reload")
+    instance = cluster.add_instance(
+        "command_line_handlers",
+        user_configs=["users.d/users.yaml"],
+        extra_args="--http_handlers.rule.url=/command_line "
+        "--http_handlers.rule.handler.type=static "
+        "--http_handlers.rule.handler.response_content=from_command_line",
+    )
+    try:
+        cluster.start()
+        instance.wait_for_log_line("Ready for connections")
+        response = instance.http_request("command_line", method="GET")
+        assert response.content == b"from_command_line"
+
+        reloaded = "config.xml', performed update on configuration"
+        loads = int(instance.count_in_log(reloaded))
+        instance.query("SYSTEM RELOAD CONFIG")
+        instance.query("SYSTEM RELOAD CONFIG")
+        # The log is written asynchronously: wait until both reloads are in it.
+        for _ in range(300):
+            if int(instance.count_in_log(reloaded)) >= loads + 2:
+                break
+            time.sleep(0.1)
+        assert int(instance.count_in_log(reloaded)) >= loads + 2
+
+        # An unchanged configuration must not restart the listener.
+        assert int(instance.count_in_log("Stopped listening for http://")) == 0
+        response = instance.http_request("command_line", method="GET")
+        assert response.content == b"from_command_line"
+    finally:
+        cluster.shutdown()

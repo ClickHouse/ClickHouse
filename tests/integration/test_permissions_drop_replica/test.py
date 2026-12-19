@@ -90,11 +90,9 @@ def test_drop_permissions(start_cluster):
         got_error = node1.query_and_get_error(
             "SYSTEM DROP REPLICA 'node2'", user="test_user_xnhds"
         )
-        # this operation should not fail silently
-        assert (
-            "DB::Exception: Access denied for SYSTEM DROP REPLICA. Not enough permissions to drop these databases:"
-            in got_error
-        )
+        # this operation should not fail silently; the user cannot see the databases,
+        # so the error asks for the global privilege instead of naming them
+        assert "it's necessary to have the grant SYSTEM DROP REPLICA ON *.*" in got_error
 
         # drop replica node2 from replica node1 but using user with privileges
         # this will remove all replicated table metadata belonging to node2 from keeper

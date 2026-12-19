@@ -2,6 +2,7 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Columns/IColumn.h>
 #include <Common/AsynchronousMetrics.h>
 #include <Common/CurrentMetrics.h>
@@ -84,6 +85,7 @@ enum class EntityType : int8_t
     AsynchronousMetric = 19,
     SystemTable = 20,
     Statement = 21,
+    WindowFunction = 22,
 };
 
 std::vector<std::pair<String, Int8>> getTypeEnumValues()
@@ -110,6 +112,7 @@ std::vector<std::pair<String, Int8>> getTypeEnumValues()
         {"Asynchronous Metric", static_cast<Int8>(EntityType::AsynchronousMetric)},
         {"System Table", static_cast<Int8>(EntityType::SystemTable)},
         {"Statement", static_cast<Int8>(EntityType::Statement)},
+        {"Window Function", static_cast<Int8>(EntityType::WindowFunction)},
     };
 }
 
@@ -431,7 +434,7 @@ std::string_view aliasSource(const std::unordered_map<String, String> & source_b
     return it != source_by_name.end() ? std::string_view(it->second) : std::string_view{};
 }
 
-/// For function-like factories (regular and aggregate functions) which carry `FunctionDocumentation` and have aliases.
+/// For function-like factories (regular, aggregate and window functions) which carry `FunctionDocumentation` and have aliases.
 template <typename Factory>
 void addFunctionLike(MutableColumns & res_columns, EntityType type, const Factory & factory)
 {
@@ -1225,13 +1228,13 @@ ColumnsDescription StorageSystemDocumentation::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "The name of the entity, e.g. `domainWithoutWWW` or `MergeTree`."},
-        {"type", std::make_shared<DataTypeEnum8>(getTypeEnumValues()), "The kind of the entity, e.g. `Function` or `Table Engine`."},
-        {"description", std::make_shared<DataTypeString>(),
+        {"name", make_intrusive<DataTypeString>(), "The name of the entity, e.g. `domainWithoutWWW` or `MergeTree`."},
+        {"type", make_intrusive<DataTypeEnum8>(getTypeEnumValues()), "The kind of the entity, e.g. `Function` or `Table Engine`."},
+        {"description", make_intrusive<DataTypeString>(),
             "The reference documentation of the entity rendered as Markdown, assembled from the embedded documentation "
             "and including syntax, examples and other structured parts, if any. Website pages may add MDX-only preambles "
             "or guidance outside their generated bodies."},
-        {"source", std::make_shared<DataTypeString>(),
+        {"source", make_intrusive<DataTypeString>(),
             "The path to the source file where the entity's documentation is defined, relative to the repository root. "
             "Empty if the source location is unknown."},
     };
@@ -1241,6 +1244,7 @@ void StorageSystemDocumentation::fillData(MutableColumns & res_columns, ContextP
 {
     addFunctionLike(res_columns, EntityType::Function, FunctionFactory::instance());
     addFunctionLike(res_columns, EntityType::AggregateFunction, AggregateFunctionFactory::instance());
+    addFunctionLike(res_columns, EntityType::WindowFunction, WindowFunctionFactory::instance());
 
     {
         const auto & factory = TableFunctionFactory::instance();

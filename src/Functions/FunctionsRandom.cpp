@@ -1,10 +1,11 @@
 #include <Functions/FunctionsRandom.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/VectorExtension.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/TargetSpecific.h>
 #include <Common/randomSeed.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
+#include <base/sanitizer_defs.h>
 #if defined(__AVX2__)
 #  include <x86intrin.h>
 #endif
@@ -51,7 +52,7 @@
 #else
 #  define RAND_ARS_NEON 0
 #endif
-#if defined(__AVX2__) && USE_MULTITARGET_CODE
+#if defined(__AVX2__) && USE_X86_64_MULTITARGET_CODE
 #  define RAND_ARS_VAES 1
 #else
 #  define RAND_ARS_VAES 0
@@ -65,7 +66,7 @@ namespace
 /// NOTE Probably
 ///    http://www.pcg-random.org/
 /// or http://www.math.sci.hiroshima-u.ac.jp/~m-mat/MT/SFMT/
-/// or http://docs.yeppp.info/c/group__yep_random___w_e_l_l1024a.html
+/// or https://web.archive.org/web/20161206133310/http://docs.yeppp.info/c/group__yep_random___w_e_l_l1024a.html
 /// could go better.
 
 struct LinearCongruentialGenerator
@@ -82,7 +83,8 @@ struct LinearCongruentialGenerator
         current = value;
     }
 
-    [[maybe_unused]] UInt32 next()
+    /// The generator works modulo 2^64.
+    [[maybe_unused]] NO_SANITIZE_UNSIGNED_OVERFLOW UInt32 next()
     {
         current = current * a + c;
         return static_cast<UInt32>(current >> 16);
@@ -146,6 +148,7 @@ struct ArsParams
     }
 
     /// Step the Weyl sequence to the next round key.
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void advanceKey()
     {
         key_lo += weyl_0;
@@ -252,10 +255,8 @@ void RandImpl::execute(char * output, size_t size)
 
 #else
 
-using namespace VectorExtension;
-
 /// The Murmur finalizer of intHash64, applied to four values at once.
-inline UInt64x4 intHash64x4(UInt64x4 x)
+inline UInt64x4 NO_SANITIZE_UNSIGNED_OVERFLOW intHash64x4(UInt64x4 x)
 {
     x ^= x >> 33;
     x *= 0xff51afd7ed558ccdULL;
@@ -270,7 +271,9 @@ inline UInt64x4 intHash64x4(UInt64x4 x)
 inline UInt64x4 calcSeeds(UInt64 rand_seed, size_t offset, const char * output)
 {
     const UInt64 additional_seed = reinterpret_cast<intptr_t>(output);
-    return intHash64x4(intHash64x4(unalignedLoad<UInt64x4>(&random_numbers[offset]) + additional_seed) ^ rand_seed);
+    UInt64x4 numbers;
+    __builtin_memcpy(&numbers, &random_numbers[offset], sizeof(numbers));
+    return intHash64x4(intHash64x4(numbers + additional_seed) ^ rand_seed);
 }
 
 /* Takes 2 vectors with LinearCongruentialGenerator states and combines them into vector with random values.
@@ -278,8 +281,8 @@ inline UInt64x4 calcSeeds(UInt64 rand_seed, size_t offset, const char * output)
  */
 inline UInt64x4 combineValues(UInt64x4 a, UInt64x4 b)
 {
-    auto xa = reinterpret_cast<__m256i>(a);
-    auto xb = reinterpret_cast<__m256i>(b);
+    auto xa = __builtin_bit_cast(__m256i, a);
+    auto xb = __builtin_bit_cast(__m256i, b);
     /// Every state is 8-byte value and we need to use only 4 from the middle.
     /// Swap the low half and the high half of every state to move these bytes from the middle to sides.
     /// xa = xa[1, 0, 3, 2, 5, 4, 7, 6]
@@ -288,7 +291,7 @@ inline UInt64x4 combineValues(UInt64x4 a, UInt64x4 b)
     /// Just blend them to get the result vector.
     /// result = xa[0],xb[1,2],xa[3,4],xb[5,6],xa[7,8],xb[9,10],xa[11,12],xb[13,14],xa[15]
     __m256i result = _mm256_blend_epi16(xa, xb, 0x66);
-    return reinterpret_cast<UInt64x4>(result);
+    return __builtin_bit_cast(UInt64x4, result);
 }
 
 /// Used on any x86-64 CPU without VAES.
@@ -318,16 +321,16 @@ static void executeLinearCongruential(char * output, size_t size)
     {
         gens1 = gens1 * a + c;
         gens2 = gens2 * a + c;
-        unalignedStore<UInt64x4>(output, combineValues(gens1, gens2));
+        SIMD::store(output, combineValues(gens1, gens2));
         gens3 = gens3 * a + c;
         gens4 = gens4 * a + c;
-        unalignedStore<UInt64x4>(output + sizeof(UInt64x4), combineValues(gens3, gens4));
+        SIMD::store(output + sizeof(UInt64x4), combineValues(gens3, gens4));
         gens1 = gens1 * a + c;
         gens2 = gens2 * a + c;
-        unalignedStore<UInt64x4>(output + 2 * sizeof(UInt64x4), combineValues(gens1, gens2));
+        SIMD::store(output + 2 * sizeof(UInt64x4), combineValues(gens1, gens2));
         gens3 = gens3 * a + c;
         gens4 = gens4 * a + c;
-        unalignedStore<UInt64x4>(output + 3 * sizeof(UInt64x4), combineValues(gens3, gens4));
+        SIMD::store(output + 3 * sizeof(UInt64x4), combineValues(gens3, gens4));
         output += bytes_per_write;
     }
 
