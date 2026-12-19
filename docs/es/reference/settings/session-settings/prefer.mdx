@@ -80,9 +80,9 @@ Resultado:
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.5"},{"label": "16744704"},{"label": "Da preferencia al número máximo de bytes por bloque para la ordenación externa; reduce el uso de memoria durante la fusión."}]}]} />
 
-Tamaño de bloque preferido, en bytes, para los archivos de volcado a disco de las operaciones `ORDER BY`, `DISTINCT` y `LIMIT BY` externas, y para los bloques que devuelve la fusión de estos archivos. Los bloques más pequeños reducen el uso de memoria al fusionar los archivos de volcado.
+Tamaño de bloque preferido, en bytes, para los archivos de volcado a disco que utilizan las operaciones `ORDER BY` y `DISTINCT` externas. Los bloques más pequeños reducen el uso de memoria al fusionar los archivos de volcado.
 
-El tamaño de bloque se estima a partir del tamaño medio de fila, y cada bloque conserva al menos 128 filas, por lo que los bloques con filas grandes pueden superar este objetivo. Establézcalo en `0` para dimensionar los bloques únicamente en función del límite de filas.
+El tamaño de bloque se estima a partir del tamaño medio de fila, por lo que los bloques con filas excepcionalmente grandes pueden superar este objetivo. Establézcalo en `0` para dimensionar los bloques únicamente en función del límite de filas.
 
 ## prefer_global_in_and_join {#prefer_global_in_and_join}
 

@@ -7,7 +7,6 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <Core/Names.h>
-#include <Core/SerializationVersions.h>
 #include <Core/Types.h>
 
 namespace DB
@@ -34,11 +33,7 @@ struct AggregateDescription
 using AggregateDescriptions = std::vector<AggregateDescription>;
 
 void serializeAggregateDescriptions(
-    const AggregateDescriptions & aggregates,
-    WriteBuffer & out,
-    DataTypeBinaryEncodingVersion type_encoding_version,
-    bool for_cache_key = false,
-    const Block * input_header = nullptr);
+    const AggregateDescriptions & aggregates, WriteBuffer & out, bool for_cache_key = false, const Block * input_header = nullptr);
 void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBuffer & in, size_t max_type_complexity);
 
 /// Variant for aggregates whose argument names the planner removed (the `Rollup` and `Cube` steps:
@@ -46,11 +41,7 @@ void deserializeAggregateDescriptions(AggregateDescriptions & aggregates, ReadBu
 /// writer takes the argument types from the resolved function; the reader resolves the same
 /// function from them and leaves the argument names empty, mirroring the writer's state.
 void serializeAggregateDescriptionsWithoutArguments(
-    const AggregateDescriptions & aggregates,
-    WriteBuffer & out,
-    DataTypeBinaryEncodingVersion type_encoding_version,
-    bool for_cache_key = false,
-    const Block * input_header = nullptr);
+    const AggregateDescriptions & aggregates, WriteBuffer & out, bool for_cache_key = false, const Block * input_header = nullptr);
 void deserializeAggregateDescriptionsWithoutArguments(AggregateDescriptions & aggregates, ReadBuffer & in, size_t max_type_complexity);
 
 /// The aggregate functions of a deserialized query plan are resolved from the types written in the plan,

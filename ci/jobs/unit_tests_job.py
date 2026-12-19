@@ -8,7 +8,6 @@ from ci.praktika.utils import Shell
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--gtest_filter", default="")
-    parser.add_argument("--binary", default="unit_tests_dbms")
     args = parser.parse_args()
 
     # Our static OpenSSL must ignore the image's system openssl.cnf.
@@ -29,7 +28,7 @@ if __name__ == "__main__":
         command_launcher = ""
 
     R = Result.from_gtest_run(
-        unit_tests_path=f"./ci/tmp/{args.binary}",
+        unit_tests_path="./ci/tmp/unit_tests_dbms",
         command_launcher=command_launcher,
         gtest_filter=args.gtest_filter,
     )
@@ -88,7 +87,7 @@ if __name__ == "__main__":
     if profraw_files:
         # Auto-detect available LLVM profdata tool
         llvm_profdata = None
-        for ver in ["23", "22", "21", "20", "19", "18", "17", "16", ""]:
+        for ver in ["22", "21", "20", "19", "18", "17", "16", ""]:
             cmd = f"llvm-profdata{'-' + ver if ver else ''}"
             if Shell.check(f"command -v {cmd}", verbose=False):
                 llvm_profdata = cmd

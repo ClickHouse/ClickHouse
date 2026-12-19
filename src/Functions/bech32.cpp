@@ -13,8 +13,6 @@
 
 #include <bech32.h>
 
-#include <optional>
-
 
 namespace
 {
@@ -98,7 +96,10 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_COLUMN;
+    extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
+    extern const int TOO_MANY_ARGUMENTS_FOR_FUNCTION;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -117,26 +118,58 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<EncodeToBech32Representation>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
+    bool isVariadic() const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    size_t getNumberOfArguments() const override { return 0; }
 
     /// Not injective: on any encoding error - most easily, data too long for a valid Bech32 string -
     /// the function returns an empty string, so arbitrarily many distinct inputs share that result.
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return false; }
+    bool isInjective(const ColumnsWithTypeAndName &) const override { return false; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return "(StringOrFixedString, StringOrFixedString, [NativeUInt | String]) -> String";
+        if (arguments.size() < 2)
+            throw Exception(
+                ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION,
+                "At least two string arguments (human_readable_part, data) are required for function {}",
+                getName());
+
+        if (arguments.size() > 3)
+            throw Exception(
+                ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION,
+                "A maximum of 3 arguments (human_readable_part, data, witness_version | 'bech32' | 'bech32m') are allowed for function {}",
+                getName());
+
+        /// check first two args, human_readable_part and input string
+        for (size_t i = 0; i < 2; ++i)
+            if (!WhichDataType(arguments[i]).isStringOrFixedString())
+                throw Exception(
+                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Illegal type {} of argument {} of function {}, expected String or FixedString",
+                    arguments[i]->getName(),
+                    i + 1,
+                    getName());
+
+        /// check 3rd (optional) arg: either a witness version (UInt*) or encoding variant ('bech32'/'bech32m')
+        size_t arg_idx = 2;
+        if (arguments.size() == 3 && !WhichDataType(arguments[arg_idx]).isNativeUInt() && !WhichDataType(arguments[arg_idx]).isString())
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of argument {} of function {}, expected unsigned integer (witness version) or String ('bech32'/'bech32m')",
+                arguments[arg_idx]->getName(),
+                arg_idx + 1,
+                getName());
+
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         bool have_witness_version = false;
         bool have_encoding_variant = false;
@@ -211,16 +244,16 @@ public:
 
         if (const ColumnString * col0_string = checkAndGetColumn<ColumnString>(col0.get()))
         {
-            ColumnString::CharsView col0_vec = col0_string->getChars();
-            ColumnString::OffsetsView col0_offsets = col0_string->getOffsets();
+            const ColumnString::Chars & col0_vec = col0_string->getChars();
+            const ColumnString::Offsets * col0_offsets = &col0_string->getOffsets();
 
             return chooseCol1AndExecute(col0_vec, col0_offsets, col1, col2, input_rows_count, have_witness_version, 0, have_encoding_variant, explicit_encoding);
         }
 
         if (const ColumnFixedString * col0_fixed_string = checkAndGetColumn<ColumnFixedString>(col0.get()))
         {
-            ColumnString::CharsView col0_vec = col0_fixed_string->getChars();
-            std::optional<ColumnString::OffsetsView> col0_offsets; /// dummy
+            const ColumnString::Chars & col0_vec = col0_fixed_string->getChars();
+            const ColumnString::Offsets * col0_offsets = nullptr; /// dummy
 
             return chooseCol1AndExecute(col0_vec, col0_offsets, col1, col2, input_rows_count, have_witness_version, col0_fixed_string->getN(), have_encoding_variant, explicit_encoding);
         }
@@ -230,9 +263,9 @@ public:
     }
 
 private:
-    [[nodiscard]] ColumnPtr chooseCol1AndExecute(
-        ColumnString::CharsView col0_vec,
-        std::optional<ColumnString::OffsetsView> col0_offsets,
+    ColumnPtr chooseCol1AndExecute(
+        const ColumnString::Chars & col0_vec,
+        const ColumnString::Offsets * col0_offsets,
         const ColumnPtr & col1,
         const ColumnPtr & col2,
         const size_t input_rows_count,
@@ -243,16 +276,16 @@ private:
     {
         if (const ColumnString * col1_str_ptr = checkAndGetColumn<ColumnString>(col1.get()))
         {
-            ColumnString::CharsView col1_vec = col1_str_ptr->getChars();
-            ColumnString::OffsetsView col1_offsets = col1_str_ptr->getOffsets();
+            const ColumnString::Chars & col1_vec = col1_str_ptr->getChars();
+            const ColumnString::Offsets * col1_offsets = &col1_str_ptr->getOffsets();
 
             return execute(col0_vec, col0_offsets, col1_vec, col1_offsets, col2, input_rows_count, have_witness_version, col0_width, 0, have_encoding_variant, explicit_encoding);
         }
 
         if (const ColumnFixedString * col1_fstr_ptr = checkAndGetColumn<ColumnFixedString>(col1.get()))
         {
-            ColumnString::CharsView col1_vec = col1_fstr_ptr->getChars();
-            std::optional<ColumnString::OffsetsView> col1_offsets; /// dummy
+            const ColumnString::Chars & col1_vec = col1_fstr_ptr->getChars();
+            const ColumnString::Offsets * col1_offsets = nullptr; /// dummy
 
             return execute(
                 col0_vec, col0_offsets, col1_vec, col1_offsets, col2, input_rows_count, have_witness_version, col0_width, col1_fstr_ptr->getN(), have_encoding_variant, explicit_encoding);
@@ -262,10 +295,10 @@ private:
     }
 
     static ColumnPtr execute(
-        ColumnString::CharsView human_readable_part_vec,
-        std::optional<ColumnString::OffsetsView> human_readable_part_offsets,
-        ColumnString::CharsView data_vec,
-        std::optional<ColumnString::OffsetsView> data_offsets,
+        const ColumnString::Chars & human_readable_part_vec,
+        const ColumnString::Offsets * human_readable_part_offsets,
+        const ColumnString::Chars & data_vec,
+        const ColumnString::Offsets * data_offsets,
         const ColumnPtr & witness_version_col,
         const size_t input_rows_count,
         const bool have_witness_version = false,
@@ -294,8 +327,7 @@ private:
             size_t data_new_offset = data_width == 0 ? (*data_offsets)[i] : data_prev_offset + data_width;
 
             /// NUL chars are used to pad fixed width strings, so we remove them here since they are not valid inputs anyway
-            while (human_readable_part_width > 0 && human_readable_part_new_offset > human_readable_part_prev_offset
-                   && human_readable_part_vec[human_readable_part_new_offset - 1] == 0)
+            while (human_readable_part_width > 0 && human_readable_part_vec[human_readable_part_new_offset - 1] == 0 && human_readable_part_new_offset > human_readable_part_prev_offset)
                 --human_readable_part_new_offset;
 
             /// max encodable data to stay within 90-char limit on Bech32 output
@@ -400,26 +432,54 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<DecodeFromBech32Representation>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
+    bool isVariadic() const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    size_t getNumberOfArguments() const override { return 0; }
 
     /// Bech32 and Bech32m are each bijective, but since our decode function accepts either of them,
     /// then decode(bech32(input)) == decode(bech32m(input))
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return false; }
+    bool isInjective(const ColumnsWithTypeAndName &) const override { return false; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return "(StringOrFixedString, [String]) -> Tuple(String, String)";
+        if (arguments.empty())
+            throw Exception(
+                ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION,
+                "At least 1 argument (address) is required for function {}",
+                getName());
+
+        if (arguments.size() > 2)
+            throw Exception(
+                ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION,
+                "A maximum of 2 arguments (address[, 'raw']) are allowed for function {}",
+                getName());
+
+        WhichDataType dtype(arguments[0]);
+        if (!dtype.isStringOrFixedString())
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}", arguments[0]->getName(), getName());
+
+        if (arguments.size() == 2 && !WhichDataType(arguments[1]).isString())
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of argument 2 of function {}, expected String ('raw')",
+                arguments[1]->getName(),
+                getName());
+
+        DataTypes types(tuple_size);
+        for (size_t i = 0; i < tuple_size; ++i)
+            types[i] = std::make_shared<DataTypeString>();
+
+        return std::make_shared<DataTypeTuple>(types);
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         bool raw_mode = false;
         if (arguments.size() == 2)
@@ -475,16 +535,16 @@ public:
 
         if (const ColumnString * col = checkAndGetColumn<ColumnString>(column.get()))
         {
-            ColumnString::CharsView in_vec = col->getChars();
-            ColumnString::OffsetsView in_offsets = col->getOffsets();
+            const ColumnString::Chars & in_vec = col->getChars();
+            const ColumnString::Offsets * in_offsets = &col->getOffsets();
 
             return execute(in_vec, in_offsets, input_rows_count, 0, raw_mode);
         }
 
         if (const ColumnFixedString * col_fix_string = checkAndGetColumn<ColumnFixedString>(column.get()))
         {
-            ColumnString::CharsView in_vec = col_fix_string->getChars();
-            std::optional<ColumnString::OffsetsView> in_offsets; /// dummy
+            const ColumnString::Chars & in_vec = col_fix_string->getChars();
+            const ColumnString::Offsets * in_offsets = nullptr; /// dummy
 
             return execute(in_vec, in_offsets, input_rows_count, col_fix_string->getN(), raw_mode);
         }
@@ -495,7 +555,7 @@ public:
 
 private:
     static ColumnPtr
-    execute(ColumnString::CharsView in_vec, std::optional<ColumnString::OffsetsView> in_offsets, size_t input_rows_count, size_t col_width = 0, bool raw_mode = false)
+    execute(const ColumnString::Chars & in_vec, const ColumnString::Offsets * in_offsets, size_t input_rows_count, size_t col_width = 0, bool raw_mode = false)
     {
         auto col0_res = ColumnString::create();
         auto col1_res = ColumnString::create();
@@ -525,7 +585,7 @@ private:
             size_t new_offset = col_width == 0 ? (*in_offsets)[i] : prev_offset + col_width;
 
             /// NUL chars are used to pad fixed width strings, so we remove them here since they are not valid inputs anyway
-            while (col_width > 0 && new_offset > prev_offset && in_vec[new_offset - 1] == 0)
+            while (col_width > 0 && in_vec[new_offset - 1] == 0 && new_offset > prev_offset)
                 --new_offset;
 
             /// enforce char limit
