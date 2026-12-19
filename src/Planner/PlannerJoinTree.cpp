@@ -1007,7 +1007,7 @@ void prepareBuildQueryPlanForTableExpression(const QueryTreeNodePtr & table_expr
     else if ((query_node || union_node) && select_query_options.check_subquery_table_access)
     {
         /// Check permissions for all tables referenced in the subquery.
-        /// This is needed because in only_analyze mode, subqueries are not recursively planned,
+        /// This is needed because in only_analyze mode, subqueries inside expressions are not planned,
         /// so their permission checks would otherwise be skipped.
         checkAccessRightsForSubquery(table_expression, query_context);
     }
@@ -3489,47 +3489,33 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
     }
     else if (query_node || union_node)
     {
-        if (select_query_options.only_analyze)
-        {
-            auto projection_columns = query_node ? query_node->getProjectionColumns() : union_node->computeProjectionColumns();
-            Block source_header;
-            for (auto & projection_column : projection_columns)
-                source_header.insert(ColumnWithTypeAndName(projection_column.type, projection_column.name));
-
-            auto read_nothing = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(source_header));
-            read_nothing->setStepDescription("Read from NullSource");
-            query_plan.addStep(std::move(read_nothing));
-        }
+        std::shared_ptr<GlobalPlannerContext> subquery_planner_context;
+        if (wrap_read_columns_in_subquery)
+            subquery_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
         else
+            subquery_planner_context = planner_context->getGlobalPlannerContext();
+
+        auto subquery_options = select_query_options.subquery();
+
+        /// When `parallel_replicas_for_queries_with_multiple_tables` is disabled, the outer query
+        /// has already turned off parallel replicas in the planner context (see `buildJoinTreeQueryPlan`).
+        /// A subquery is planned by an independent `Planner` using its own context, so this decision
+        /// would not reach it, and a single-table subquery of a multi-table query could still be read
+        /// with parallel replicas. Propagate only the parallel replicas switch (not the whole context,
+        /// which would clobber the subquery's own settings and bound resources) to the subquery.
+        if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+            && !settings[Setting::allow_experimental_parallel_reading_from_replicas])
         {
-            std::shared_ptr<GlobalPlannerContext> subquery_planner_context;
-            if (wrap_read_columns_in_subquery)
-                subquery_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
-            else
-                subquery_planner_context = planner_context->getGlobalPlannerContext();
-
-            auto subquery_options = select_query_options.subquery();
-
-            /// When `parallel_replicas_for_queries_with_multiple_tables` is disabled, the outer query
-            /// has already turned off parallel replicas in the planner context (see `buildJoinTreeQueryPlan`).
-            /// A subquery is planned by an independent `Planner` using its own context, so this decision
-            /// would not reach it, and a single-table subquery of a multi-table query could still be read
-            /// with parallel replicas. Propagate only the parallel replicas switch (not the whole context,
-            /// which would clobber the subquery's own settings and bound resources) to the subquery.
-            if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
-                && !settings[Setting::allow_experimental_parallel_reading_from_replicas])
-            {
-                disableParallelReplicasForSubqueries(table_expression);
-            }
-
-            Planner subquery_planner(table_expression, subquery_options, subquery_planner_context);
-            /// Propagate storage limits to subquery
-            subquery_planner.addStorageLimits(*select_query_info.storage_limits);
-            subquery_planner.buildQueryPlanIfNeeded();
-            const auto & mapping = subquery_planner.getQueryNodeToPlanStepMapping();
-            query_node_to_plan_step_mapping.insert(mapping.begin(), mapping.end());
-            query_plan = std::move(subquery_planner).extractQueryPlan();
+            disableParallelReplicasForSubqueries(table_expression);
         }
+
+        Planner subquery_planner(table_expression, subquery_options, subquery_planner_context);
+        /// Propagate storage limits to subquery
+        subquery_planner.addStorageLimits(*select_query_info.storage_limits);
+        subquery_planner.buildQueryPlanIfNeeded();
+        const auto & mapping = subquery_planner.getQueryNodeToPlanStepMapping();
+        query_node_to_plan_step_mapping.insert(mapping.begin(), mapping.end());
+        query_plan = std::move(subquery_planner).extractQueryPlan();
 
         auto & alias_column_expressions = table_expression_data.getAliasColumnExpressions();
         if (!alias_column_expressions.empty() && query_plan.isInitialized() && till_stage == QueryProcessingStage::FetchColumns)
