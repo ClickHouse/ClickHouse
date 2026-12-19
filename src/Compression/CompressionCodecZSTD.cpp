@@ -21,6 +21,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace DB
@@ -276,7 +277,15 @@ void registerCodecZSTD(CompressionCodecFactory & factory)
             if (!literal || !isInt64OrUInt64orBoolFieldType(literal->value.getType()))
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "ZSTD codec argument must be integer");
 
-            level = static_cast<int>(literal->value.safeGet<UInt64>());
+            const Field & level_field = literal->value;
+            const bool level_fits_int = level_field.getType() == Field::Types::Int64
+                ? std::in_range<int>(level_field.safeGet<Int64>())
+                : std::in_range<int>(level_field.safeGet<UInt64>());
+            if (!level_fits_int)
+                throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER,
+                    "ZSTD codec level is out of range, given {}", fieldToString(level_field));
+
+            level = static_cast<int>(level_field.safeGet<UInt64>());
             if (level > ZSTD_maxCLevel())
             {
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER,
@@ -289,18 +298,22 @@ void registerCodecZSTD(CompressionCodecFactory & factory)
                 if (!window_literal || !isInt64OrUInt64orBoolFieldType(window_literal->value.getType()))
                     throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "ZSTD codec second argument must be integer");
 
-                const int window_log = static_cast<int>(window_literal->value.safeGet<UInt64>());
+                const UInt64 window_log_value = window_literal->value.safeGet<UInt64>();
 
                 ZSTD_bounds window_log_bounds = ZSTD_cParam_getBounds(ZSTD_c_windowLog);
                 if (ZSTD_isError(window_log_bounds.error))
                     throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "ZSTD windowLog parameter is not supported {}",
                         std::string(ZSTD_getErrorName(window_log_bounds.error)));
                 // 0 means "use default" for libzstd
-                if (window_log != 0 && (window_log > window_log_bounds.upperBound || window_log < window_log_bounds.lowerBound))
+                if (window_log_value != 0
+                    && (window_log_value > static_cast<UInt64>(window_log_bounds.upperBound)
+                        || window_log_value < static_cast<UInt64>(window_log_bounds.lowerBound)))
                     throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER,
                                     "ZSTD codec can't have window log more than {} and lower than {}, given {}",
                                     toString(window_log_bounds.upperBound),
-                                    toString(window_log_bounds.lowerBound), toString(window_log));
+                                    toString(window_log_bounds.lowerBound), fieldToString(window_literal->value));
+
+                const int window_log = static_cast<int>(window_log_value);
 
                 return std::make_shared<CompressionCodecZSTD>(level, window_log);
             }
