@@ -658,6 +658,10 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     if (query.storage && query.storage->engine && query.storage->engine->name == "Alias")
         return false;
 
+    /// A lazy proxy is not counted as a user of the `RabbitMQ` queues, so dropping a table that shares them deletes them.
+    if (query.storage && query.storage->engine && query.storage->engine->name == "RabbitMQ")
+        return false;
+
     if (query.storage && query.storage->engine && isEagerEngine(query.storage->engine->name))
         return false;
 
