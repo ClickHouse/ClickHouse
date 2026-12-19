@@ -20,8 +20,7 @@ constexpr UInt64 DEFAULT_RUNTIME_BLOOM_FILTER_BYTES = 512 * 1024;
 constexpr UInt64 DEFAULT_RUNTIME_BLOOM_FILTER_HASH_FUNCTIONS = 3;
 /// Max size up to which the Bloom filter grows before the false positive rate starts degrading.
 constexpr UInt64 MAX_STATS_SIZED_BLOOM_FILTER_BYTES = 4 * 1024 * 1024;
-/// At three hash functions this achieves a 12.5% false positive rate, and about 0.7% with the 8 bits per key of a split
-/// block filter.
+/// With the 8 bits per key of a split block bloom filter this achieves a false positive rate of about 0.7%.
 constexpr Float64 RUNTIME_BLOOM_FILTER_TARGET_FILL_RATE = 0.5;
 
 }
