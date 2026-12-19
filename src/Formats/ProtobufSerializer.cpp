@@ -2291,6 +2291,12 @@ namespace
                 nested_serializer->resetState();
         }
 
+        void throwPendingErrors() override
+        {
+            if (nested_serializer)
+                nested_serializer->throwPendingErrors();
+        }
+
         /// The presence tag is published before the selected branch payload is read. If the nested
         /// step throws, take the tag back so the presence column does not run one row ahead of the
         /// branch columns (the same row-level rollback the `Nullable` and array serializers do).
@@ -2481,6 +2487,8 @@ namespace
             nested_serializer->resetState();
         }
 
+        void throwPendingErrors() override { nested_serializer->throwPendingErrors(); }
+
         void describeTree(WriteBuffer & out, size_t indent) const override
         {
             writeIndent(out, indent) << "ProtobufSerializerNullable ->\n";
@@ -2607,11 +2615,11 @@ namespace
 
             if (!default_value_column)
             {
-                ColumnPtr nested_column = column_lc.getDictionary().getNestedColumn();
-                default_value_column = nested_column->cloneEmpty();
-                nested_serializer->setColumns(&default_value_column, 1);
-                nested_serializer->insertDefaults(0);
+                auto value_column = column_lc.getDictionary().getNestedColumn()->cloneEmpty();
                 read_value_column_set = false;
+                nested_serializer->setColumns(&value_column, 1);
+                nested_serializer->insertDefaults(0);
+                default_value_column = std::move(value_column);
             }
 
             column_lc.insertFromFullColumn(*default_value_column, 0);
@@ -2819,7 +2827,10 @@ namespace
                     tuple_data_type->getName());
             }
 
-            insertDefaults(row_num);
+            /// A singular field supplies the only tuple element. Converting its default first can fail
+            /// even when the value on the wire fits the column (e.g. an empty string versus `"2"` for `UInt64`).
+            if (field_descriptor.is_repeated() || tuple_size != 1)
+                insertDefaults(row_num);
 
             try
             {
@@ -2929,7 +2940,11 @@ namespace
         {
             field_infos.reserve(field_descs_.size());
             for (auto & desc : field_descs_)
+            {
+                if (desc.field_descriptor && desc.field_descriptor->message_type() && !desc.field_descriptor->is_repeated())
+                    has_singular_message_fields = true;
                 field_infos.emplace_back(std::move(desc.column_indices), desc.field_descriptor, std::move(desc.field_serializer));
+            }
 
             ::sort(field_infos.begin(), field_infos.end(),
                       [](const FieldInfo & lhs, const FieldInfo & rhs) { return lhs.field_tag < rhs.field_tag; });
@@ -3051,6 +3066,7 @@ namespace
                 {
                     last_field_index = 0;
                     last_field_tag = field_infos[0].field_tag;
+                    const bool row_exists = row_num < old_size;
 
                     int field_tag = 0;
                     while (reader->readFieldNumber(field_tag))
@@ -3058,9 +3074,15 @@ namespace
                         size_t field_index = findFieldIndexByFieldTag(field_tag);
                         if (field_index == static_cast<size_t>(-1))
                             continue;
-                        auto * field_serializer = field_infos[field_index].field_serializer.get();
-                        field_serializer->readRow(row_num);
-                        field_infos[field_index].field_read = true;
+                        auto & info = field_infos[field_index];
+                        /// A singular field keeps its last occurrence, also over an earlier occurrence of the parent message.
+                        if ((info.field_read || row_exists) && info.keeps_last_occurrence)
+                        {
+                            popFieldRows(info, row_num);
+                            info.pending_error = nullptr;
+                        }
+                        keepConversionError(info, [&] { info.field_serializer->readRow(row_num); });
+                        info.field_read = true;
                     }
 
                     for (auto & info : field_infos)
@@ -3082,6 +3104,10 @@ namespace
                                 else
                                     info.field_serializer->insertDefaults(row_num);
                             }
+                            else if (info.keeps_last_occurrence)
+                            {
+                                keepConversionError(info, [&] { info.field_serializer->insertDefaults(row_num); });
+                            }
                             else
                             {
                                 info.field_serializer->insertDefaults(row_num);
@@ -3096,10 +3122,21 @@ namespace
                     reader->endMessage(false);
 
                 addDefaultsToMissingColumns(row_num);
+
+                /// A later occurrence of a singular parent message can still replace the values.
+                if ((has_pending_errors || has_singular_message_fields) && (!parent_field_descriptor || parent_field_descriptor->is_repeated()))
+                    throwPendingErrors();
             }
             catch (...)
             {
                 popRowsAddedSince(old_size);
+                if (row_num < old_size)
+                {
+                    LockMemoryExceptionInThread lock(VariableContext::Global);
+                    for (auto & column : mutable_columns)
+                        if (column->size() < old_size)
+                            insertDefaultBorrowed(*column);
+                }
                 resetState();
                 throw;
             }
@@ -3110,7 +3147,7 @@ namespace
             size_t old_size = mutable_columns.empty() ? 0 : mutable_columns[0]->size();
             try
             {
-                for (const FieldInfo & info : field_infos)
+                for (FieldInfo & info : field_infos)
                 {
                     if (!info.field_serializer)
                         continue;
@@ -3121,6 +3158,8 @@ namespace
                         : nullptr;
                     if (nullable_ser)
                         nullable_ser->insertNestedDefaults(row_num, emptyWrapperDefault(*info.field_descriptor), /* is_null = */ true);
+                    else if (info.keeps_last_occurrence && parent_field_descriptor && !parent_field_descriptor->is_repeated())
+                        keepConversionError(info, [&] { info.field_serializer->insertDefaults(row_num); });
                     else
                         info.field_serializer->insertDefaults(row_num);
                 }
@@ -3139,12 +3178,28 @@ namespace
             for (auto & info : field_infos)
             {
                 info.field_read = false;
+                info.pending_error = nullptr;
                 if (info.field_serializer)
                     info.field_serializer->resetState();
             }
 
+            has_pending_errors = false;
             last_field_tag = 0;
             last_field_index = static_cast<size_t>(-1);
+        }
+
+        void throwPendingErrors() override
+        {
+            if (!has_pending_errors && !has_singular_message_fields)
+                return;
+            for (auto & info : field_infos)
+            {
+                if (info.pending_error)
+                    std::rethrow_exception(info.pending_error);
+                if (info.field_serializer)
+                    info.field_serializer->throwPendingErrors();
+            }
+            has_pending_errors = false;
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -3246,6 +3301,8 @@ namespace
                 , field_tag(field_descriptor_ ? field_descriptor_->number() : -1)
                 , should_pack_repeated(field_descriptor_ ? shouldPackRepeated(*field_descriptor_) : false)
                 , field_serializer(std::move(field_serializer_))
+                , keeps_last_occurrence(field_descriptor && !field_descriptor->is_repeated() && !field_descriptor->message_type()
+                    && !dynamic_cast<const ProtobufSerializerOneOf *>(field_serializer.get()))
             {
             }
             VectorWithMemoryTracking<size_t> column_indices;
@@ -3253,8 +3310,40 @@ namespace
             int field_tag;
             bool should_pack_repeated;
             std::unique_ptr<ProtobufSerializer> field_serializer;
+            bool keeps_last_occurrence;
+            std::exception_ptr pending_error;
             bool field_read = false;
         };
+
+        void popFieldRows(const FieldInfo & info, size_t row_num)
+        {
+            for (size_t column_index : info.column_indices)
+            {
+                auto & column = *mutable_columns[column_index];
+                if (column.size() > row_num)
+                    popBackBorrowed(column, column.size() - row_num);
+            }
+        }
+
+        /// For a field that keeps its last occurrence, a value that does not fit fails the row only if no later
+        /// occurrence of the field replaces it. Until then the row holds the column's default, which is never seen.
+        template <typename Func>
+        void keepConversionError(FieldInfo & info, Func && func)
+        {
+            try
+            {
+                func();
+            }
+            catch (...)
+            {
+                if (!info.keeps_last_occurrence || getCurrentExceptionCode() != ErrorCodes::PROTOBUF_BAD_CAST)
+                    throw;
+                info.pending_error = std::current_exception();
+                has_pending_errors = true;
+                for (size_t column_index : info.column_indices)
+                    insertDefaultBorrowed(*mutable_columns[column_index]);
+            }
+        }
 
         const FieldDescriptor * const parent_field_descriptor;
         bool has_envelope_as_parent = false;
@@ -3268,6 +3357,9 @@ namespace
         UnorderedMapWithMemoryTracking<int, size_t> field_index_by_field_tag;
         MutableColumns mutable_columns;
         bool has_missing_columns = false;
+        /// A nested message under a singular field keeps its conversion errors until this message throws them.
+        bool has_singular_message_fields = false;
+        bool has_pending_errors = false;
         int last_field_tag = 0;
         size_t last_field_index = static_cast<size_t>(-1);
     };
@@ -3406,6 +3498,7 @@ namespace
         void readRow(size_t row_num) override { message_serializer->readRow(row_num); }
         void insertDefaults(size_t row_num) override { message_serializer->insertDefaults(row_num); }
         void resetState() override { message_serializer->resetState(); }
+        void throwPendingErrors() override { message_serializer->throwPendingErrors(); }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
         {
