@@ -155,7 +155,7 @@ size_t countCaptureGroups(const std::string & pattern)
         {
             if (i + 1 < pattern.size() && pattern[i + 1] == '?')
             {
-                /// `(?...)` is usually non-capturing, except named groups `(?<name>...)` and `(?P<name>...)`.
+                /// `(?...)` is usually non-capturing, except named groups `(?<name>...)`, `(?'name'...)` and `(?P<name>...)`.
                 if (i + 2 < pattern.size() && pattern[i + 2] == '<')
                 {
                     /// `(?<=...` and `(?<!...` are lookbehind (non-capturing); otherwise it is a named group.
@@ -165,6 +165,12 @@ size_t countCaptureGroups(const std::string & pattern)
                 }
                 else if (i + 2 < pattern.size() && pattern[i + 2] == 'P')
                 {
+                    ++count;
+                }
+                else if (i + 2 < pattern.size() && pattern[i + 2] == '\'')
+                {
+                    /// `(?'name'...)` is a named capturing group. The `(?('name')...)` conditional shares
+                    /// this prefix; counting it too is conservative and safe.
                     ++count;
                 }
                 continue;
