@@ -251,13 +251,17 @@ protected:
 
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(filter_column.get()))
         {
-            auto materialized = ColumnUInt8::create(rows_in_chunk);
-            auto & out = materialized->getData();
-            const auto & data = assert_cast<const ColumnUInt8 &>(nullable->getNestedColumn()).getData();
-            const auto & nullmap = nullable->getNullMapData();
-            for (size_t i = 0; i < rows_in_chunk; ++i)
-                out[i] = data[i] & ~nullmap[i];
-            filter_column = std::move(materialized);
+            if (auto nullmap = nullable->tryGetNullMapData())
+            {
+                auto materialized = ColumnUInt8::create(rows_in_chunk);
+                auto & out = materialized->getData();
+                const auto & data = assert_cast<const ColumnUInt8 &>(nullable->getNestedColumn()).getData();
+                for (size_t i = 0; i < rows_in_chunk; ++i)
+                    out[i] = data[i] & ~(*nullmap)[i];
+                filter_column = std::move(materialized);
+            }
+            else
+                filter_column = nullable->getNestedColumnPtr();
         }
 
         const auto & filter = assert_cast<const ColumnUInt8 &>(*filter_column).getData();
@@ -370,9 +374,9 @@ public:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Dictionary has no keys");
 
         if (key_types.size() == 1)
-            return std::make_shared<DataTypeArray>(key_types[0]);
+            return make_intrusive<DataTypeArray>(key_types[0]);
 
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(key_types));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(key_types));
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -857,13 +861,17 @@ private:
 
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(filter_column.get()))
             {
-                auto materialized = ColumnUInt8::create(rows_in_chunk);
-                auto & filter_data = materialized->getData();
-                const auto & data = assert_cast<const ColumnUInt8 &>(nullable->getNestedColumn()).getData();
-                const auto & nullmap = nullable->getNullMapData();
-                for (size_t i = 0; i < rows_in_chunk; ++i)
-                    filter_data[i] = data[i] & ~nullmap[i];
-                filter_column = std::move(materialized);
+                if (auto nullmap = nullable->tryGetNullMapData())
+                {
+                    auto materialized = ColumnUInt8::create(rows_in_chunk);
+                    auto & filter_data = materialized->getData();
+                    const auto & data = assert_cast<const ColumnUInt8 &>(nullable->getNestedColumn()).getData();
+                    for (size_t i = 0; i < rows_in_chunk; ++i)
+                        filter_data[i] = data[i] & ~(*nullmap)[i];
+                    filter_column = std::move(materialized);
+                }
+                else
+                    filter_column = nullable->getNestedColumnPtr();
             }
 
             const auto & filter = assert_cast<const ColumnUInt8 &>(*filter_column).getData();
