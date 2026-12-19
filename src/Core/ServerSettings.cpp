@@ -1320,6 +1320,13 @@ Possible values:
 - `0` — Disabled.
 - `1` — Enabled.
 )", 0) \
+    DECLARE(Seconds, http_shutdown_poll_interval, 1, R"(
+How often, in seconds, an idle HTTP connection checks whether the server is shutting down
+while waiting for the first or next request. Smaller intervals let the server stop sooner
+at the cost of more frequent wakeups. This does not change the request or keep-alive timeout.
+
+Set to `0` to disable periodic checks and wait for socket activity or the full timeout.
+)", 0) \
     DECLARE(Seconds, keep_alive_timeout, DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT, R"(
 The number of seconds that ClickHouse waits for incoming requests for HTTP protocol before closing the connection.
 
