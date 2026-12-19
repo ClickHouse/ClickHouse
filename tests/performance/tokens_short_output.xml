@@ -4,4 +4,6 @@
     <query>SELECT count() FROM numbers(2000000) WHERE NOT ignore(tokens(toFixedString(concat(toString(number), ' a bb ccc'), 48))) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM numbers(1000000) WHERE NOT ignore(tokens(concat(toString(number), '|a|bb|ccc|dddd'), 'splitByString', ['|'])) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM numbers(300000) WHERE NOT ignore(tokensForLikePattern(concat(toString(number), ' abc def'))) SETTINGS max_threads=1</query>
+    <query>SELECT count() FROM numbers(2000000) WHERE NOT ignore(tokensForLikePattern(concat(toString(number), ' abcdefghijklmnopqrstuvwxyz0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ status 200'))) SETTINGS max_threads = 1</query>
+    <query>SELECT count() FROM numbers(2000000) WHERE NOT ignore(tokensForLikePattern(concat('%', toString(number), '_a%b\\_c d\\%e%f_g ab\\cd\\ef'))) SETTINGS max_threads = 1</query>
 </test>

@@ -85,6 +85,16 @@ public:
     /// It skips unescaped `%` and `_` and supports escaping symbols, but it is less lightweight.
     virtual bool nextInStringLike(const char * data, size_t length, size_t & pos, String & out) const = 0;
 
+    /// The same as `nextInStringLike`, but the token is returned as `token`: a slice of `data` where the tokenizer
+    /// can return one, a view of `buffer` otherwise. By default, every token is copied into `buffer`.
+    virtual bool nextInStringLikeView(const char * data, size_t length, size_t & pos, String & buffer, std::string_view & token) const
+    {
+        if (!nextInStringLike(data, length, pos, buffer))
+            return false;
+        token = buffer;
+        return true;
+    }
+
     /// Updates Bloom filter from exact-match string filter value
     virtual void stringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter) const = 0;
 
@@ -294,6 +304,7 @@ struct SplitByNonAlphaTokenizer final : public ITokenizerHelper<SplitByNonAlphaT
 
     bool nextInString(const char * data, size_t length, size_t & __restrict pos, size_t & __restrict token_start, size_t & __restrict token_length) const override;
     bool nextInStringLike(const char * data, size_t length, size_t & __restrict pos, String & token) const override;
+    bool nextInStringLikeView(const char * data, size_t length, size_t & pos, String & buffer, std::string_view & token) const override;
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
