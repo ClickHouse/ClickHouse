@@ -929,8 +929,9 @@ void registerTemplateSchemaReader(FormatFactory & factory)
             auto idx_getter = [&](const String &) -> std::optional<size_t> { return index++; };
             ParsedTemplateFormatString row_format;
             const auto & template_settings = settings.template_settings;
+            /// Format detection and row count caching also build this key. Only schema inference requires column names.
             if (!template_settings.row_format.empty() || !template_settings.row_format_template.empty())
-                row_format = fillRowFormat(settings, idx_getter, false);
+                row_format = fillRowFormat(settings, idx_getter, /*allow_indexes=*/true);
             UnorderedSetWithMemoryTracking<FormatSettings::EscapingRule> visited_escaping_rules;
             /// Length prefixes keep the cache key unambiguous when templates contain separators.
             String result = fmt::format("row_format={}:{}, resultset_format={}:{}, row_between_delimiter={}:{}, row_format_template={}:{}, resultset_format_template={}:{}",
