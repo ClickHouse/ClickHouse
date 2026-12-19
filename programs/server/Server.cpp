@@ -1592,6 +1592,10 @@ try
         }
 #endif
     };
+    /// Released only after the global context is shut down and the background threads below are joined,
+    /// so no other process uses the same path while this one may still write to it.
+    std::optional<StatusFile> status;
+
     /// Wait for all threads to avoid possible use-after-free (for example logging objects can be already destroyed).
     SCOPE_EXIT_SAFE({
         Stopwatch watch;
@@ -1933,7 +1937,7 @@ try
 
     global_context->setPath(path_str);
 
-    StatusFile status{pathToGenericString(path / "status"), StatusFile::write_full_info};
+    status.emplace(pathToGenericString(path / "status"), StatusFile::write_full_info);
 
     ServerUUID::load(path / "uuid", log);
 
