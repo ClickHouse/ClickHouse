@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Names.h>
 #include <Core/Range.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
@@ -260,7 +261,7 @@ public:
     using Base = std::map<String, ColumnStatisticsPtr>;
     using Base::Base;
 
-    explicit ColumnsStatistics(const ColumnsDescription & columns);
+    explicit ColumnsStatistics(const ColumnsDescription & columns, const NameSet & exclude_columns = {});
     [[nodiscard]] ColumnsStatistics cloneEmpty() const;
 
     void build(const Block & block);
