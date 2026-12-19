@@ -34,7 +34,8 @@ struct AIAgentStep
 
     /// The model stopped because its output reached the limit of a call (`ai.max_tokens`), not
     /// because it was done. A tool call that the output ends in is incomplete, with whatever of
-    /// its arguments was written by then, so the agent runs no tool of such a step.
+    /// its arguments was written by then, or is missing altogether, so the agent runs no tool of
+    /// such a step: the calls that are complete are a part of what the model asked for.
     bool truncated = false;
 
     /// The turn of the model as the client of its provider returned it, when it has parts that
@@ -117,6 +118,15 @@ public:
     /// Region that does not exist is not resolved - as the message of its exception together
     /// with the stack trace, and the `bedrock` provider passes it on. Exposed for tests.
     static String withoutStackTrace(String error);
+
+    /// Whether a reply ended at the limit of the output (`ai.max_tokens`) and not where the model
+    /// meant it to. `finish_reason` is what the SDK reports, and `provider_response` is the
+    /// response of the provider as it came, which the SDK keeps. The finish reason is not enough:
+    /// the OpenAI Responses API and the Gemini API return the tool calls that are complete before
+    /// the place where the reply was cut, and the SDK then drops the call that is cut and reports
+    /// a reply that ends in tool calls, because its own tool loop goes on with them. Run as they
+    /// are, they would be a part of what the model asked for, taken for all of it. Exposed for tests.
+    static bool replyWasCutOff(ai::FinishReason finish_reason, std::string_view provider_response);
 
     /// Whether a model name can be shown in a terminal as it is and offered for a choice: the
     /// names come from whatever answers at the address of the provider. A name with anything
