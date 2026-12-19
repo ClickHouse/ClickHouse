@@ -56,7 +56,7 @@ def create_client(node: ClickHouseInstance):
 
 def test_reconfig_add():
     """
-    Add a node to another node. Then add another node to two.
+    Add a node to another node. Then add another node to two before it is started.
     """
     global zk1, zk2, zk3
     zk1 = create_client(node1)
@@ -116,8 +116,9 @@ def test_reconfig_add():
     for i in range(100):
         zk2.create(f"/test_four_{i}", "somedata")
 
-    node3.start_clickhouse()
+    # node3 is still stopped, so its first join fails and the add has to be retried
     config = zk2.reconfig(joining="server.3=node3:9234", leaving=None, new_members=None)
+    node3.start_clickhouse()
     ku.wait_until_connected(cluster, node3)
 
     print("After adding 3", config)

@@ -231,6 +231,8 @@ public:
     enum class ConfigUpdateState : uint8_t
     {
         Accepted,
+        /// `add_srv` accepted the server, it is in the configuration only if its join succeeds
+        JoinStarted,
         Declined,
         WaitBeforeChangingLeader
     };
