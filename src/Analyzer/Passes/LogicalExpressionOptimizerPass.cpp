@@ -1178,6 +1178,13 @@ static void convertNotEqualsChainToNotIn(
             continue;
         }
 
+        /// A `Bool` may hold a byte other than 0 or 1, which `notEquals` compares as is, while the set does not.
+        if (isBool(removeLowCardinalityAndNullable(expression.node->getResultType())))
+        {
+            std::move(not_equals_entries.begin(), not_equals_entries.end(), std::back_inserter(output));
+            continue;
+        }
+
         /// `transform_null_in` renames the `in` family during resolution, which every pass runs after.
         const auto not_in_function_name
             = getInFunctionNameForPassCreatedNode("notIn", expression.node->getResultType(), context);
@@ -2990,6 +2997,14 @@ private:
             /// `equals` on a `Variant` may compare the constant within each row's own alternative, while
             /// the set stores it in one alternative, so the two can match different rows.
             if (anyInTypeTree(*expression.node->getResultType(), [](const IDataType & type) { return isVariant(type); }))
+            {
+                std::move(equals_functions.begin(), equals_functions.end(), std::back_inserter(or_operands));
+                continue;
+            }
+
+            /// A `Bool` may hold a byte other than 0 or 1 (e.g. from `reinterpret`), which `equals` compares as is,
+            /// while the set keeps only 0 and 1 and normalizes the byte, so the two can match different rows.
+            if (isBool(removeLowCardinalityAndNullable(expression.node->getResultType())))
             {
                 std::move(equals_functions.begin(), equals_functions.end(), std::back_inserter(or_operands));
                 continue;
