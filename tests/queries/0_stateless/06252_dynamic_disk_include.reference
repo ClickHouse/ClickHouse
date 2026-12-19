@@ -1,0 +1,19 @@
+disabled by default
+(ACCESS_DENIED)
+allowed by the setting
+2
+files in the path of the section: 1
+the table is loaded at startup without the setting
+2
+an ATTACH query is checked like a CREATE query
+(ACCESS_DENIED)
+2
+the place of include
+include_first	ObjectStorage
+include_last	Local
+include_first: files in the path of the section: 1, of the definition: 0
+include_last: files in the path of the definition: 1
+the values of the section are checked like the values of the definition
+(BAD_ARGUMENTS)
+a section that does not exist
+(POCO_EXCEPTION)

@@ -279,8 +279,27 @@ For a dynamic cache disk, configure `filesystem_caches_path` or `custom_cached_d
 Each argument of `disk` can be specified only once, except the ones that a disk reads as a list:
 `header` and `access_header` of an `s3` disk, and `key` and `key_hex` of an `encrypted` disk.
 
-The values of the arguments are taken as they are written. The substitutions of the server configuration files
-(`include`, `from_env` and `from_zk`) are not supported in the arguments of `disk`: a definition that uses them is rejected.
+The values of the arguments are taken as they are written. The substitutions `from_env` and `from_zk` of the server
+configuration files are not supported in the arguments of `disk`: a definition that uses them is rejected.
+
+The argument `include = 'name'` adds the elements of the section `name` of the substitutions file of the server
+(the file specified in [`include_from`](/reference/settings/server-settings/settings/other#include_from)) to the
+configuration of the disk, for example to keep the keys of an `encrypted` disk out of the query:
+
+```sql
+SETTINGS disk = disk(
+    type = encrypted,
+    disk = 'disk_s3',
+    path = 'encrypted/',
+    include = 'disk_encryption_keys');
+```
+
+It is disabled by default and allowed by the setting `dynamic_disk_allow_include`.
+The elements of the section are added in the place of `include`, and if a key is specified more than once,
+the first one is used. A disk with an `include` that has an S3 or a native GCS backend takes a part of its configuration,
+possibly the credentials, from the server, so it additionally requires
+[`s3_allow_server_credentials_in_user_queries`](/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries),
+unless a native GCS disk specifies its credentials in the query.
 
 A combination of config-based configuration and sql-defined configuration is 
 also possible:
@@ -700,7 +719,7 @@ SETTINGS disk = disk(
 
 #### Parameters {#native-gcs-storage-parameters}
 
-These are the parameters of a disk defined in the server configuration. A dynamic `disk(...)` definition created from user SQL understands the same ones except the credential parameters that would make the server read a local file or act as itself: `service_account_key_file` is rejected outright (use `service_account_key` to pass the key inline). A `service_account_key`, a `google_adc_client_id`, `google_adc_client_secret` and `google_adc_refresh_token` triple, `no_sign_request` and `use_environment_credentials = 0` are accepted. A definition without any of them falls back to Application Default Credentials, which can resolve the server's identity, so it is subject to [`s3_allow_server_credentials_in_user_queries`](/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
+These are the parameters of a disk defined in the server configuration. A dynamic `disk(...)` definition created from user SQL understands the same ones except the credential parameters that would make the server read a local file or act as itself: `service_account_key_file` is rejected outright (use `service_account_key` to pass the key inline), and so is a credential parameter or a header supplied through `include`. A `service_account_key`, a `google_adc_client_id`, `google_adc_client_secret` and `google_adc_refresh_token` triple, `no_sign_request` and `use_environment_credentials = 0` are accepted. A definition without any of them falls back to Application Default Credentials, which can resolve the server's identity, so it is subject to [`s3_allow_server_credentials_in_user_queries`](/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries).
 
 | Parameter                   | Description                                                                                                                                        | Default Value |
 |-----------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------|---------------|

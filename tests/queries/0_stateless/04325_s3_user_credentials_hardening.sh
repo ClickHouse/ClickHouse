@@ -170,6 +170,16 @@ $CLICKHOUSE_CLIENT -m -q "
         access_key_id = 'k', secret_access_key = 's'); -- { serverError ACCESS_DENIED }
 "
 
+# `include` could pull S3 credentials from server config into a user-created disk, also next to
+# the credentials of the definition: the included keys can stand before them.
+$CLICKHOUSE_CLIENT --dynamic_disk_allow_include=1 -q "
+    CREATE TABLE ${TABLE} (x UInt8) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS disk = disk(name = '${DISK}_include', type = s3,
+        endpoint = 'http://localhost:11111/test/${DB}_include/', include = '${DB}_some_disk',
+        access_key_id = 'k', secret_access_key = 's')
+    -- { serverError ACCESS_DENIED }
+"
+
 # Create a dummy table so the `BACKUP` statements reach credential resolution and
 # not an earlier "unknown table" error, then batch the negative backups:
 #  * named collection with use_environment_credentials = 1 -> server-credential rejection
