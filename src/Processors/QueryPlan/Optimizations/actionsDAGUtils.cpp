@@ -781,6 +781,19 @@ std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const Act
     return new_inputs;
 }
 
+std::optional<UInt64> getUnsignedModuloDivisor(const ActionsDAG::Node & node)
+{
+    if (node.children.size() != 2 || !node.function_base || node.function_base->getName() != "modulo")
+        return {};
+
+    const auto & divisor = *node.children[1];
+    /// For signed `x`, `x % 10` can produce 19 distinct remainders from `-9` to `9`, so a bound of 10 would be too small.
+    if (!isNativeUInt(node.children[0]->result_type) || !isNativeUInt(divisor.result_type) || !divisor.column)
+        return {};
+    const UInt64 modulus = divisor.column->getUInt(0);
+    return modulus ? std::optional{modulus} : std::nullopt;
+}
+
 std::optional<ActionsDAGLineageHop> describeActionsDAGLineageHop(const ActionsDAG::Node & node)
 {
     if (node.type == ActionsDAG::ActionType::ALIAS && node.children.size() == 1)
@@ -795,7 +808,7 @@ std::optional<ActionsDAGLineageHop> describeActionsDAGLineageHop(const ActionsDA
         kind = ActionsDAGLineageKind::ValuePreserving;
     else if (function_name == "_CAST" || function_name == "CAST")
         kind = ActionsDAGLineageKind::DistinctValuesBound;
-    else if (node.children.size() == 1 && node.function_base->isDeterministic())
+    else if ((node.children.size() == 1 && node.function_base->isDeterministic()) || getUnsignedModuloDivisor(node))
         kind = ActionsDAGLineageKind::DistinctValuesBound;
     else
         return {};
