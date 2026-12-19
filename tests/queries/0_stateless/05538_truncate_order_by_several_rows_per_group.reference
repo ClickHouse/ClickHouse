@@ -1,0 +1,122 @@
+arrayJoin
+0	2	2
+0	1	2
+1	2	2
+1	1	2
+2	2	2
+2	1	2
+-
+1
+-
+0	2
+0	1
+1	2
+1	1
+-
+1970	2
+1970	1
+1971	2
+1971	1
+equal values of different keys
+nan	2
+nan	3
+-
+nan	3
+nan	2
+-
+nan	9221120237041090560
+nan	9221120237041090561
+nan	9221120237041090561
+nan	9221120237041090560
+-
+nan	2
+nan	4
+-
+nan	4
+nan	2
+-
+0	0	0	3
+0	0	1	2
+0	1	0	1
+1	0	0	0
+-
+9007199254740992	1
+9007199254740993	2
+9007199254740992	1
+9007199254740993	2
+stateful functions
+1
+0
+distributed_group_by_no_merge
+0	1
+0	2
+1	1
+1	2
+2	1
+2	2
+-
+0	2
+0	1
+1	2
+1	1
+2	2
+2	1
+-
+0	1
+0	2
+1	1
+1	2
+-
+0	2
+0	1
+1	2
+1	1
+-
+nan	2
+nan	1
+nan	2
+positional arguments with aliases
+[1,15]
+[-2,-2]
+[4,6]
+self join
+nan	0	2
+nan	1	0
+time zones
+nan	18	3
+nan	0	9
+correlated subqueries
+1	2
+2	4
+names of arguments
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+0
+1
+nan	2
+nan	3
+nan	3
+nan	2
+nan	2
+nan	3
+nan	3
+nan	2
+parallel replicas with a custom key
+0	4
+0	2
+0	0
+1	5
+1	3
+1	1
+nan	5
+nan	1

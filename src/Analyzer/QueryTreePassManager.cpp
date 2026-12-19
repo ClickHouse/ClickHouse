@@ -373,6 +373,9 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<LikePerfectAffixRewritePass>());
     manager.addPass(std::make_unique<LogicalExpressionOptimizerPass>());
 
+    /// Once more, to remove the elements after the keys that cannot be calculated from the keys after the passes above.
+    manager.addPass(std::make_unique<TruncateOrderByAfterGroupByKeysPass>());
+
     /// After the passes that match the plain aggregate functions by name: they keep seeing the `-OrNull` forms,
     /// and the plain functions that this pass makes are for the projections and statistics in the query plan.
     manager.addPass(std::make_unique<RewriteAggregateFunctionOrNullPass>());

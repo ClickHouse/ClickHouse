@@ -50,4 +50,11 @@ bool isGroupByKeyAfterAggregation(const QueryTreeNodePtr & node, const QueryTree
 /// where and prewhere get their own copy of the nodes they share with other clauses
 std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_node);
 
+/// Equal expressions can have different names in the planner, for example because it adds a cast to the name of a constant that is folded
+/// from an expression: `intDiv(x, 86400)` and `intDiv(x, 24 * 3600)`. Returns true if the names of equal expressions are the same.
+bool areConstantsWrittenAlike(const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs);
+
+/// Returns true if `node` can be calculated after the aggregation from the keys as they are written.
+bool canBeCalculatedFromKeys(const QueryTreeNodePtr & node, const QueryTreeNodes & group_by_keys);
+
 }
