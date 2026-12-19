@@ -132,7 +132,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 const API = '/orders/api/';
 const $ = (id) => document.getElementById(id);
 const number = (value) => Number(value).toLocaleString('en-US', { maximumFractionDigits: 2 });
-const compact = (value) => Number(value).toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+const compact = (value) => Number(value).toLocaleString('en-US', { notation: 'compact', maximumSignificantDigits: 3 });
 
 // Every failure is shown on the page: the text of a server error, or of an exception of this script.
 function showError(error) {
@@ -168,16 +168,26 @@ const html = (tag, attributes = {}, ...children) => create('http://www.w3.org/19
 const svg = (tag, attributes = {}, ...children) => create('http://www.w3.org/2000/svg', tag, attributes, children);
 
 // Draws `rows` as bars or as a line: `x` names the column of the labels, `y` the column of the values.
-// The bars start at zero. A line whose values are all far from zero starts near the lowest of them.
+// The bars start at zero, and the values below zero go down from it. A line whose values are all
+// far from zero starts near the lowest of them.
 function chart(container, rows, { x, y, type = 'bar' }) {
   container.replaceChildren();
   if (!rows.length) return container.append(html('div', { class: 'empty' }, 'No data'));
   const W = Math.max(container.clientWidth, 280), H = 240, left = 48, right = 12, top = 10, bottom = 28;
-  const values = rows.map((row) => Number(row[y]));
-  const highest = Math.max(...values, 0) || 1, lowest = Math.min(...values);
-  const magnitude = 10 ** Math.floor(Math.log10(highest));
-  const max = [1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10].find((m) => m * magnitude >= highest) * magnitude;
-  const min = type === 'line' && lowest > max * 0.6 ? Math.floor(lowest / (magnitude / 2)) * (magnitude / 2) : 0;
+  const values = rows.map((row) => Number(row[y]) || 0);
+  const highest = Math.max(...values), lowest = Math.min(...values);
+  // The round number that an axis ends at: 6 for 5.3, 400 for 371.
+  const round = (value) => {
+    const magnitude = 10 ** Math.floor(Math.log10(value));
+    return ([1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10].find((m) => m * magnitude >= value) || 10) * magnitude;
+  };
+  let max = highest > 0 ? round(highest) : 0;
+  let min = lowest < 0 ? -round(-lowest) : 0;
+  if (type === 'line' && lowest > max * 0.6 && highest > lowest) {
+    const unit = 10 ** Math.floor(Math.log10(highest)) / 2;
+    min = Math.floor(lowest / unit) * unit;
+  }
+  if (max === min) max = min + 1;
   const step = (W - left - right) / rows.length;
   const px = (i) => left + step * (i + 0.5);
   const py = (value) => top + (H - top - bottom) * (1 - (value - min) / (max - min));
@@ -198,7 +208,8 @@ function chart(container, rows, { x, y, type = 'bar' }) {
     const tip = svg('title', {}, row[x] + ': ' + number(values[i]));
     root.append(type === 'line'
       ? svg('circle', { class: 'mark', cx: px(i), cy: py(values[i]), r: 3 }, tip)
-      : svg('rect', { class: 'mark', x: px(i) - step * 0.35, y: py(values[i]), width: step * 0.7, height: py(min) - py(values[i]) }, tip));
+      : svg('rect', { class: 'mark', x: px(i) - step * 0.35, y: Math.min(py(0), py(values[i])), width: step * 0.7,
+        height: Math.abs(py(0) - py(values[i])) }, tip));
   });
   container.append(root);
 }
@@ -244,7 +255,7 @@ Rules for the script, which the reference follows:
 
 - Every request goes through `api`, which reports a response that is not a success, and the text that came instead of JSON. Every failure ends up in `showError`, on the page, where the user can read it and tell you. Never leave an error only in the console, and never swallow one.
 - The page is built with `html` and `svg`, which make elements, and with `textContent`. Do not assign `innerHTML` and do not build markup out of strings: a value with `<` or `&` in it breaks the page.
-- Charts are SVG drawn by the script, with a `viewBox`, so that they scale with the page. A `<title>` inside a mark is its tooltip. A result without rows is drawn as "No data": check for it before `Math.max` and before a division.
+- Charts are SVG drawn by the script, with a `viewBox`, so that they scale with the page. A `<title>` inside a mark is its tooltip. A chart has to draw whatever a query returns: no rows ("No data"), one row, equal values, zeros, values below zero, and a value that is not a number. `chart` does, and a chart function that you write must too: check for these before `Math.max` and before a division, because a `NaN` in a coordinate leaves the chart empty without an error.
 - The addresses of the endpoints are paths from the root (`/orders/api/daily`), never with a host or a port.
 - Use what every current browser has: `fetch`, `async`/`await`, `URLSearchParams`, template literals. No modules, no TypeScript, no JSX.
 - The colors are CSS variables with a set for the dark scheme. Keep both, and use the variables in what you add.
