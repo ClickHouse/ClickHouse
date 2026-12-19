@@ -5,16 +5,8 @@
 #include <IO/ReadBufferFromString.h>
 #include <Server/HTTP/ReadHeaders.h>
 
-#include <Poco/CountingStream.h>
-#include <Poco/Net/MultipartReader.h>
-#include <Poco/Net/MultipartWriter.h>
 #include <Poco/Net/NetException.h>
-#include <Poco/Net/NullPartHandler.h>
-#include <Poco/NullStream.h>
-#include <Poco/StreamCopier.h>
 #include <Poco/UTF8String.h>
-
-#include <sstream>
 
 
 namespace DB
@@ -24,10 +16,12 @@ namespace Setting
     extern const SettingsUInt64 http_max_fields;
     extern const SettingsUInt64 http_max_field_name_size;
     extern const SettingsUInt64 http_max_field_value_size;
+    extern const SettingsUInt64 http_max_request_header_size;
 }
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int CANNOT_READ_ALL_DATA;
 }
 
@@ -42,7 +36,7 @@ public:
 
 }
 
-const std::string HTMLForm::ENCODING_URL = "application/x-www-form-urlencoded";
+[[clang::no_destroy]] const std::string HTMLForm::ENCODING_URL = "application/x-www-form-urlencoded";
 const std::string HTMLForm::ENCODING_MULTIPART = "multipart/form-data";
 const int HTMLForm::UNKNOWN_CONTENT_LENGTH = -1;
 
@@ -51,6 +45,7 @@ HTMLForm::HTMLForm(const Settings & settings)
     : max_fields_number(settings[Setting::http_max_fields])
     , max_field_name_size(settings[Setting::http_max_field_name_size])
     , max_field_value_size(settings[Setting::http_max_field_value_size])
+    , max_request_header_size(settings[Setting::http_max_request_header_size])
     , encoding(ENCODING_URL)
 {
 }
@@ -91,14 +86,17 @@ void HTMLForm::load(const Poco::Net::HTTPRequest & request, ReadBuffer & request
     clear();
 
     Poco::URI uri(request.getURI());
-    const std::string & query = uri.getRawQuery();
+    std::string_view query = uri.getRawQuery();
     if (!query.empty())
     {
         ReadBufferFromString istr(query);
         readQuery(istr);
     }
 
-    if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_POST || request.getMethod() == Poco::Net::HTTPRequest::HTTP_PUT)
+    /// The body-carrying methods. SQL-defined HTTP handlers (CREATE HANDLER) accept form bodies over DELETE as
+    /// well, matching the set of methods the HTTP layer treats as carrying a body (see `HTTPHandler`).
+    if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_POST || request.getMethod() == Poco::Net::HTTPRequest::HTTP_PUT
+        || request.getMethod() == Poco::Net::HTTPRequest::HTTP_DELETE)
     {
         std::string media_type;
         NameValueCollection params;
@@ -106,7 +104,10 @@ void HTMLForm::load(const Poco::Net::HTTPRequest & request, ReadBuffer & request
         encoding = media_type;
         if (encoding == ENCODING_MULTIPART)
         {
-            boundary = params["boundary"];
+            /// The boundary comes from the client. Without it, every line starting with `--` would be taken for a boundary line.
+            boundary = params.get("boundary", "");
+            if (boundary.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `boundary` parameter of the `multipart/form-data` content type is missing or empty");
             readMultipart(requestBody, handler);
         }
         else
@@ -133,7 +134,7 @@ void HTMLForm::read(ReadBuffer & in)
 void HTMLForm::readQuery(ReadBuffer & in)
 {
     size_t fields = 0;
-    char ch = 0;  // silence "uninitialized" warning from gcc-*
+    char ch = 0;
     bool is_first = true;
 
     while (true)
@@ -188,8 +189,8 @@ void HTMLForm::readQuery(ReadBuffer & in)
 
 void HTMLForm::readMultipart(ReadBuffer & in_, PartHandler & handler)
 {
-    /// Assume there is always a boundary provided.
-    assert(!boundary.empty());
+    /// `load` rejects a request without a boundary.
+    chassert(!boundary.empty());
 
     size_t fields = 0;
     MultipartReadBuffer in(in_, boundary);
@@ -204,7 +205,7 @@ void HTMLForm::readMultipart(ReadBuffer & in_, PartHandler & handler)
             throw Poco::Net::HTMLFormException("Too many form fields");
 
         Poco::Net::MessageHeader header;
-        readHeaders(header, in, max_fields_number, max_field_name_size, max_field_value_size);
+        readHeaders(header, in, max_fields_number, max_field_name_size, max_field_value_size, max_request_header_size);
         skipToNextLineOrEOF(in);
 
         NameValueCollection params;
@@ -215,12 +216,17 @@ void HTMLForm::readMultipart(ReadBuffer & in_, PartHandler & handler)
         }
 
         if (params.has("filename"))
+        {
             handler.handlePart(header, in);
+            /// A handler is not obliged to read the whole part: `NullPartHandler` reads nothing, and an input format
+            /// such as `One` stops before the end of its data. Skip the rest, so that the next part starts after a boundary.
+            in.ignoreAll();
+        }
         else
         {
             std::string name = params["name"];
             std::string value;
-            char ch;
+            char ch = 0;
 
             while (in.read(ch))
             {
@@ -283,7 +289,7 @@ bool HTMLForm::MultipartReadBuffer::skipToNextBoundary()
 std::string HTMLForm::MultipartReadBuffer::readLine(bool append_crlf)
 {
     std::string line;
-    char ch = 0;  // silence "uninitialized" warning from gcc-*
+    char ch = 0;
 
     /// If we don't append CRLF, it means that we may have to prepend CRLF from previous content line, which wasn't the boundary.
     if (in.read(ch))
@@ -300,7 +306,7 @@ std::string HTMLForm::MultipartReadBuffer::readLine(bool append_crlf)
 
         if (in.eof()) break;
 
-        assert(ch == '\r');
+        chassert(ch == '\r');
 
         if (in.peek(ch) && ch == '\n')
         {
@@ -320,7 +326,7 @@ bool HTMLForm::MultipartReadBuffer::nextImpl()
     if (boundary_hit)
         return false;
 
-    assert(position() >= in.position());
+    chassert(position() >= in.position());
 
     in.position() = position();
 

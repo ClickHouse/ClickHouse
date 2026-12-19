@@ -2,12 +2,12 @@
 
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/DictionaryHelpers.h>
-#include <Common/CurrentThread.h>
+#include <Common/ThreadGroupSwitcher.h>
 #include <Common/iota.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/ThreadPool.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/setThreadName.h>
 #include <Core/Block.h>
@@ -15,7 +15,7 @@
 #include <boost/noncopyable.hpp>
 #include <numeric>
 #include <optional>
-#include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace CurrentMetrics
 {
@@ -27,7 +27,7 @@ namespace CurrentMetrics
 namespace DB
 {
 
-template <DictionaryKeyType dictionary_key_type, bool sparse, bool sharded> class HashedDictionary;
+template <DictionaryKeyType dictionary_key_type, bool sparse> class HashedDictionary;
 
 namespace ErrorCodes
 {
@@ -66,10 +66,8 @@ public:
 
             try
             {
-                pool.scheduleOrThrowOnError([this, shard, thread_group = CurrentThread::getGroup()]
+                pool.scheduleOrThrowOnError(attachedJob(ThreadName::HASHED_DICT_LOAD, [this, shard]
                 {
-                    ThreadGroupSwitcher switcher(thread_group, ThreadName::HASHED_DICT_LOAD);
-
                     WorkerStatistic statistic;
                     SCOPE_EXIT_SAFE(
                         LOG_TRACE(dictionary.log, "Finished worker for dictionary {} shard {}, processed {} blocks, {} rows, total time {}ms",
@@ -77,12 +75,12 @@ public:
                     );
 
                     /// Do not account memory that was occupied by the dictionaries for the query/user context.
-                    MemoryTrackerBlockerInThread memory_blocker;
+                    ServerOwnedMemoryScope memory_blocker;
 
                     LOG_TRACE(dictionary.log, "Starting worker for dictionary {}, shard {}", dictionary_name, shard);
 
                     threadWorker(shard, statistic);
-                });
+                }));
             }
             catch (...)
             {
@@ -161,11 +159,11 @@ private:
     const size_t shards;
     ThreadPool pool;
     std::atomic_bool stop_all_workers{false};
-    std::vector<std::optional<ConcurrentBoundedQueue<Block>>> shards_queues;
+    VectorWithMemoryTracking<std::optional<ConcurrentBoundedQueue<Block>>> shards_queues;
     std::chrono::seconds loading_timeout;
     Stopwatch total_loading_time;
 
-    std::vector<UInt64> shards_slots;
+    VectorWithMemoryTracking<UInt64> shards_slots;
     DictionaryKeysArenaHolder<dictionary_key_type> arena_holder;
 
     struct WorkerStatistic
@@ -186,8 +184,16 @@ private:
             if (!shard_queue.tryPop(block, /* milliseconds= */ 100))
             {
                 /// Check if we need to stop
-                if (stop_all_workers || shard_queue.isFinished())
+                if (stop_all_workers)
                     break;
+
+                /// Note: we use isFinishedAndEmpty() instead of isFinished() to avoid
+                /// a race condition where items could be pushed to the queue between
+                /// tryPop timing out and this check. With isFinished(), the worker
+                /// could exit while the queue still had unprocessed blocks.
+                if (shard_queue.isFinishedAndEmpty())
+                    break;
+
                 /// Timeout expired, but the queue is not finished yet, try again
                 continue;
             }
@@ -206,7 +212,7 @@ private:
     }
 
     /// Split block to shards smaller block, using 'selector'.
-    Blocks splitBlock(const IColumn::Selector & selector, const Block & block)
+    Blocks splitBlock(IColumn::SelectorView selector, const Block & block)
     {
         Blocks out_blocks(shards);
         for (size_t shard = 0; shard < shards; ++shard)
@@ -215,7 +221,7 @@ private:
         size_t columns = block.columns();
         for (size_t col = 0; col < columns; ++col)
         {
-            MutableColumns split_columns = block.getByPosition(col).column->scatter(shards, selector);
+            auto split_columns = block.getByPosition(col).column->scatter(shards, selector);
             for (size_t shard = 0; shard < shards; ++shard)
                 out_blocks[shard].getByPosition(col).column = std::move(split_columns[shard]);
         }
@@ -223,7 +229,7 @@ private:
         return out_blocks;
     }
 
-    IColumn::Selector createShardSelector(const Block & block, const std::vector<UInt64> & slots)
+    IColumn::Selector createShardSelector(const Block & block, const VectorWithMemoryTracking<UInt64> & slots)
     {
         size_t num_rows = block.rows();
         IColumn::Selector selector(num_rows);

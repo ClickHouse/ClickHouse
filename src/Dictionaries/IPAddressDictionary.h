@@ -3,16 +3,14 @@
 #include <atomic>
 #include <memory>
 #include <variant>
-#include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnString.h>
-#include <Common/HashTable/HashMap.h>
-#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnVector.h>
-#include <Poco/Net/IPAddress.h>
+#include <Dictionaries/DictionaryHelpers.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/IDictionarySource.h>
-#include <Dictionaries/DictionaryHelpers.h>
+#include <Poco/Net/IPAddress.h>
+#include <Common/HashTable/HashMap.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -47,14 +45,14 @@ public:
         size_t queries = query_count.load();
         if (!queries)
             return 0;
-        return std::min(1.0, static_cast<double>(found_count.load()) / queries);
+        return std::min(1.0, static_cast<double>(found_count.load()) / static_cast<double>(queries));
     }
 
     double getHitRate() const override { return 1.0; }
 
     size_t getElementCount() const override { return element_count; }
 
-    double getLoadFactor() const override { return static_cast<double>(element_count) / bucket_count; }
+    double getLoadFactor() const override { return static_cast<double>(element_count) / static_cast<double>(bucket_count); }
 
     std::shared_ptr<IExternalLoadable> clone() const override
     {
@@ -90,7 +88,7 @@ public:
 private:
 
     template <typename Value>
-    using ContainerType = std::vector<Value>;
+    using ContainerType = std::conditional_t<is_column_attribute_value<Value>, ColumnAttributeContainer<Value>, VectorWithMemoryTracking<Value>>;
 
     using IPAddress = Poco::Net::IPAddress;
 
@@ -101,7 +99,6 @@ private:
 
     struct Attribute final
     {
-        AttributeUnderlyingType type;
         std::variant<
             UInt8,
             UInt16,
@@ -109,16 +106,19 @@ private:
             UInt64,
             UInt128,
             UInt256,
+            UInt512,
             Int8,
             Int16,
             Int32,
             Int64,
             Int128,
             Int256,
+            Int512,
             Decimal32,
             Decimal64,
             Decimal128,
             Decimal256,
+            Decimal512,
             DateTime64,
             Float32,
             Float64,
@@ -126,7 +126,9 @@ private:
             IPv4,
             IPv6,
             String,
-            Array>
+            Array,
+            Map,
+            Object>
             null_values;
         std::variant<
             ContainerType<UInt8>,
@@ -135,16 +137,19 @@ private:
             ContainerType<UInt64>,
             ContainerType<UInt128>,
             ContainerType<UInt256>,
+            ContainerType<UInt512>,
             ContainerType<Int8>,
             ContainerType<Int16>,
             ContainerType<Int32>,
             ContainerType<Int64>,
             ContainerType<Int128>,
             ContainerType<Int256>,
+            ContainerType<Int512>,
             ContainerType<Decimal32>,
             ContainerType<Decimal64>,
             ContainerType<Decimal128>,
             ContainerType<Decimal256>,
+            ContainerType<Decimal512>,
             ContainerType<DateTime64>,
             ContainerType<Float32>,
             ContainerType<Float64>,
@@ -152,9 +157,12 @@ private:
             ContainerType<IPv4>,
             ContainerType<IPv6>,
             ContainerType<std::string_view>,
-            ContainerType<Array>>
+            ContainerType<Array>,
+            ContainerType<Map>,
+            ContainerType<Object>>
             maps;
         std::unique_ptr<Arena> string_arena;
+        AttributeUnderlyingType type;
     };
 
     void createAttributes();
@@ -167,9 +175,9 @@ private:
     void calculateBytesAllocated();
 
     template <typename T>
-    static void createAttributeImpl(Attribute & attribute, const Field & null_value);
+    static void createAttributeImpl(Attribute & attribute, const DictionaryAttribute & dictionary_attribute);
 
-    static Attribute createAttributeWithType(const AttributeUnderlyingType type, const Field & null_value); /// NOLINT
+    static Attribute createAttributeWithType(const DictionaryAttribute & dictionary_attribute);
 
     template <typename AttributeType, typename ValueSetter, typename DefaultValueExtractor>
     void getItemsByTwoKeyColumnsImpl(
@@ -235,8 +243,8 @@ private:
     /// Contains corresponding indices in attributes array.
     ContainerType<size_t> row_idx;
 
-    std::map<std::string, size_t> attribute_index_by_name;
-    std::vector<Attribute> attributes;
+    MapWithMemoryTracking<std::string, size_t> attribute_index_by_name;
+    VectorWithMemoryTracking<Attribute> attributes;
 
     size_t bytes_allocated = 0;
     size_t element_count = 0;

@@ -21,12 +21,12 @@ void DataTypeTime::updateHashImpl(SipHash & /*hash*/) const
 
 bool DataTypeTime::equals(const IDataType & rhs) const
 {
-    return typeid(rhs) == typeid(*this);
+    return typeidEquals(typeid(rhs), typeid(*this));
 }
 
-SerializationPtr DataTypeTime::doGetDefaultSerialization() const
+SerializationPtr DataTypeTime::doGetSerialization(const SerializationInfoSettings &) const
 {
-    return std::make_shared<SerializationTime>(*this);
+    return SerializationTime::create(*this);
 }
 
 const DateLUTImpl & DataTypeTime::getTimeZone() const

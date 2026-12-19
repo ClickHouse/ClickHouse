@@ -5,6 +5,9 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Core/ProtocolDefines.h>
+#include <base/arithmeticOverflow.h>
+
+#include <limits>
 
 
 namespace DB
@@ -12,12 +15,25 @@ namespace DB
 
 namespace
 {
+    /// Saturates: the read progress reported by a remote server can be arbitrarily large.
+    void addSaturating(std::atomic<UInt64> & counter, UInt64 value)
+    {
+        UInt64 old_value = counter.load();
+        UInt64 new_value = 0;
+        do
+        {
+            if (common::addOverflow(old_value, value, new_value))
+                new_value = std::numeric_limits<UInt64>::max();
+        }
+        while (!counter.compare_exchange_weak(old_value, new_value));
+    }
+
     UInt64 getApproxTotalRowsToRead(UInt64 read_rows, UInt64 read_bytes, UInt64 total_bytes_to_read)
     {
         if (!read_rows || !read_bytes)
             return 0;
 
-        auto bytes_per_row = std::ceil(static_cast<double>(read_bytes) / read_rows);
+        auto bytes_per_row = std::ceil(static_cast<double>(read_bytes) / static_cast<double>(read_rows));
         return static_cast<UInt64>(std::ceil(static_cast<double>(total_bytes_to_read) / bytes_per_row));
     }
 }
@@ -118,8 +134,8 @@ void ProgressValues::writeJSON(WriteBuffer & out, bool write_zero_values) const
 
 bool Progress::incrementPiecewiseAtomically(const Progress & rhs)
 {
-    read_rows += rhs.read_rows;
-    read_bytes += rhs.read_bytes;
+    addSaturating(read_rows, rhs.read_rows);
+    addSaturating(read_bytes, rhs.read_bytes);
 
     total_rows_to_read += rhs.total_rows_to_read;
     total_bytes_to_read += rhs.total_bytes_to_read;

@@ -1,7 +1,10 @@
 #pragma once
 
+#include <string>
 #include <unordered_set>
 #include <vector>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -19,8 +22,9 @@ enum class SelectUnionMode : uint8_t
 };
 
 const char * toString(SelectUnionMode mode);
+SelectUnionMode parseSelectUnionMode(const std::string & str);
 
-using SelectUnionModes = std::vector<SelectUnionMode>;
-using SelectUnionModesSet = std::unordered_set<SelectUnionMode>;
+using SelectUnionModes = VectorWithMemoryTracking<SelectUnionMode>;
+using SelectUnionModesSet = UnorderedSetWithMemoryTracking<SelectUnionMode>;
 
 }

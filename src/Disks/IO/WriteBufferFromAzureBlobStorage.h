@@ -13,6 +13,7 @@
 #include <azure/core/io/body_stream.hpp>
 #include <Common/ThreadPoolTaskTracker.h>
 #include <Common/BufferAllocationPolicy.h>
+#include <Common/BlobStorageLogWriter.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
 
 namespace Poco
@@ -36,7 +37,10 @@ public:
         size_t buf_size_,
         const WriteSettings & write_settings_,
         std::shared_ptr<const AzureBlobStorage::RequestSettings> settings_,
-        ThreadPoolCallbackRunnerUnsafe<void> schedule_ = {});
+        const String & container_for_logging_ = {},
+        BlobStorageLogWriterPtr blob_log_ = {},
+        ThreadPoolCallbackRunnerUnsafe<void> schedule_ = {},
+        Azure::Storage::Metadata metadata_ = {});
 
     ~WriteBufferFromAzureBlobStorage() override;
 
@@ -70,6 +74,7 @@ private:
 
     BufferAllocationPolicyPtr buffer_allocation_policy;
 
+    const std::shared_ptr<const AzureBlobStorage::RequestSettings> settings;
     const size_t max_single_part_upload_size;
     const size_t max_unexpected_write_error_retries;
     const std::string blob_path;
@@ -98,6 +103,11 @@ private:
     bool check_objects_after_upload = false;
 
     std::deque<PartData> detached_part_data;
+
+    String container_for_logging;
+    BlobStorageLogWriterPtr blob_log;
+
+    const Azure::Storage::Metadata metadata;
 };
 
 }

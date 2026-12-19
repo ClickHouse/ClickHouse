@@ -8,7 +8,7 @@ namespace Coordination
 
 DB::DataTypePtr SystemTablesDataTypes::errorCodeEnum()
 {
-    static DB::DataTypePtr result = std::make_shared<DB::DataTypeEnum8>(
+    static DB::DataTypePtr result = DB::make_intrusive<DB::DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"ZOK",                         static_cast<Int8>(Error::ZOK)},
@@ -21,6 +21,7 @@ DB::DataTypePtr SystemTablesDataTypes::errorCodeEnum()
             {"ZOPERATIONTIMEOUT",           static_cast<Int8>(Error::ZOPERATIONTIMEOUT)},
             {"ZBADARGUMENTS",               static_cast<Int8>(Error::ZBADARGUMENTS)},
             {"ZINVALIDSTATE",               static_cast<Int8>(Error::ZINVALIDSTATE)},
+            {"ZOUTOFMEMORY",                static_cast<Int8>(Error::ZOUTOFMEMORY)},
             {"ZAPIERROR",                   static_cast<Int8>(Error::ZAPIERROR)},
             {"ZNONODE",                     static_cast<Int8>(Error::ZNONODE)},
             {"ZNOAUTH",                     static_cast<Int8>(Error::ZNOAUTH)},
@@ -36,13 +37,14 @@ DB::DataTypePtr SystemTablesDataTypes::errorCodeEnum()
             {"ZNOTHING",                    static_cast<Int8>(Error::ZNOTHING)},
             {"ZSESSIONMOVED",               static_cast<Int8>(Error::ZSESSIONMOVED)},
             {"ZNOTREADONLY",                static_cast<Int8>(Error::ZNOTREADONLY)},
+            {"ZNOWATCHER",                  static_cast<Int8>(Error::ZNOWATCHER)},
         });
     return result;
 }
 
 DB::DataTypePtr SystemTablesDataTypes::operationEnum()
 {
-    static DB::DataTypePtr result = std::make_shared<DataTypeEnum16>(
+    static DB::DataTypePtr result = DB::make_intrusive<DataTypeEnum16>(
         DataTypeEnum16::Values
         {
             {"Watch",               0},
@@ -50,6 +52,7 @@ DB::DataTypePtr SystemTablesDataTypes::operationEnum()
             {"Error",               static_cast<Int16>(OpNum::Error)},
             {"Create",              static_cast<Int16>(OpNum::Create)},
             {"Remove",              static_cast<Int16>(OpNum::Remove)},
+            {"TryRemove",           static_cast<Int16>(OpNum::TryRemove)},
             {"Exists",              static_cast<Int16>(OpNum::Exists)},
             {"Reconfig",            static_cast<Int16>(OpNum::Reconfig)},
             {"Get",                 static_cast<Int16>(OpNum::Get)},
@@ -62,22 +65,33 @@ DB::DataTypePtr SystemTablesDataTypes::operationEnum()
             {"List",                static_cast<Int16>(OpNum::List)},
             {"Check",               static_cast<Int16>(OpNum::Check)},
             {"Multi",               static_cast<Int16>(OpNum::Multi)},
+            {"Create2",             static_cast<Int16>(OpNum::Create2)},
+            {"CreateContainer",     static_cast<Int16>(OpNum::CreateContainer)},
+            {"CreateTTL",           static_cast<Int16>(OpNum::CreateTTL)},
+            {"CheckWatch",          static_cast<Int16>(OpNum::CheckWatch)},
+            {"RemoveWatch",         static_cast<Int16>(OpNum::RemoveWatch)},
             {"MultiRead",           static_cast<Int16>(OpNum::MultiRead)},
             {"Auth",                static_cast<Int16>(OpNum::Auth)},
+            {"SetWatch",            static_cast<Int16>(OpNum::SetWatch)},
+            {"SetWatch2",           static_cast<Int16>(OpNum::SetWatch2)},
+            {"AddWatch",            static_cast<Int16>(OpNum::AddWatch)},
             {"SessionID",           static_cast<Int16>(OpNum::SessionID)},
             {"FilteredList",        static_cast<Int16>(OpNum::FilteredList)},
             {"CheckNotExists",      static_cast<Int16>(OpNum::CheckNotExists)},
             {"CreateIfNotExists",   static_cast<Int16>(OpNum::CreateIfNotExists)},
             {"RemoveRecursive",     static_cast<Int16>(OpNum::RemoveRecursive)},
             {"CheckStat",           static_cast<Int16>(OpNum::CheckStat)},
-            {"Create2",             static_cast<Int16>(OpNum::Create2)},
+            {"FilteredListWithStatsAndData", static_cast<Int16>(OpNum::FilteredListWithStatsAndData)},
+            {"ListRecursive",               static_cast<Int16>(OpNum::ListRecursive)},
+            {"ListWithOptions",             static_cast<Int16>(OpNum::ListWithOptions)},
+            {"EnablePipelinedRequests",     static_cast<Int16>(OpNum::EnablePipelinedRequests)},
         });
     return result;
 }
 
 DB::DataTypePtr SystemTablesDataTypes::watchEventTypeEnum()
 {
-    static DB::DataTypePtr result = std::make_shared<DataTypeEnum8>(
+    static DB::DataTypePtr result = DB::make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
             {
                 {"CREATED",                 static_cast<Int8>(Event::CREATED)},
@@ -92,7 +106,7 @@ DB::DataTypePtr SystemTablesDataTypes::watchEventTypeEnum()
 
 DB::DataTypePtr SystemTablesDataTypes::watchStateEnum()
 {
-    static DB::DataTypePtr result = std::make_shared<DataTypeEnum16>(
+    static DB::DataTypePtr result = DB::make_intrusive<DataTypeEnum16>(
         DataTypeEnum16::Values
             {
                 {"EXPIRED_SESSION",         static_cast<Int16>(State::EXPIRED_SESSION)},

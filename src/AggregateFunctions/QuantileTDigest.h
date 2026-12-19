@@ -101,11 +101,13 @@ class QuantileTDigest
     size_t unmerged = 0;
 
     /// Linear interpolation at the point x on the line (x1, y1)..(x2, y2)
-    static Value interpolate(Value x, Value x1, Value y1, Value x2, Value y2)
+    /// `X` is `Float64` for ranks, which `Float32` cannot tell apart past 2^24.
+    template <typename X>
+    static Value interpolate(X x, X x1, Value y1, X x2, Value y2)
     {
         /// Symmetric interpolation for better results with infinities.
-        double k = (x - x1) / (x2 - x1);
-        return static_cast<Value>((1 - k) * y1 + k * y2);
+        double k = static_cast<double>(x - x1) / static_cast<double>(x2 - x1);
+        return static_cast<Value>((1 - k) * static_cast<double>(y1) + k * static_cast<double>(y2));
     }
 
     struct RadixSortTraits
@@ -131,7 +133,7 @@ class QuantileTDigest
     void addCentroid(const Centroid & c)
     {
         centroids.push_back(c);
-        count += c.count;
+        count += static_cast<BetterFloat>(c.count);
         ++unmerged;
         if (unmerged > params.max_unmerged)
             compress();
@@ -139,7 +141,7 @@ class QuantileTDigest
 
     bool canBeMerged(const BetterFloat & l_mean, const Value & r_mean)
     {
-        return l_mean == r_mean || (!std::isinf(l_mean) && !std::isinf(r_mean));
+        return l_mean == static_cast<BetterFloat>(r_mean) || (!std::isinf(l_mean) && !std::isinf(static_cast<BetterFloat>(r_mean)));
     }
 
     void compressBrute()
@@ -151,8 +153,8 @@ class QuantileTDigest
         auto l = centroids.begin();
         auto r = std::next(l);
         BetterFloat sum = 0;
-        BetterFloat l_mean = l->mean; // We have high-precision temporaries for numeric stability
-        BetterFloat l_count = l->count;
+        BetterFloat l_mean = static_cast<BetterFloat>(l->mean); // We have high-precision temporaries for numeric stability
+        BetterFloat l_count = static_cast<BetterFloat>(l->count);
         size_t batch_pos = 0;
 
         for (; r != centroids.end(); ++r)
@@ -160,10 +162,10 @@ class QuantileTDigest
             if (batch_pos < batch_size - 1)
             {
                 /// The left column "eats" the right. Middle of the batch
-                l_count += r->count;
-                if (r->mean != l_mean) /// Handling infinities of the same sign well.
+                l_count += static_cast<BetterFloat>(r->count);
+                if (static_cast<BetterFloat>(r->mean) != l_mean) /// Handling infinities of the same sign well.
                 {
-                    l_mean += r->count * (r->mean - l_mean) / l_count; // Symmetric algo (M1*C1 + M2*C2)/(C1+C2) is numerically better, but slower
+                    l_mean += static_cast<BetterFloat>(r->count) * (static_cast<BetterFloat>(r->mean) - l_mean) / l_count; // Symmetric algo (M1*C1 + M2*C2)/(C1+C2) is numerically better, but slower
                 }
                 l->mean = static_cast<Value>(l_mean);
                 l->count = static_cast<Value>(l_count);
@@ -174,14 +176,14 @@ class QuantileTDigest
                 // End of the batch, start the next one
                 if (!std::isnan(l->mean)) /// Skip writing batch result if we compressed something to nan.
                 {
-                    sum += l->count; // Not l_count, otherwise actual sum of elements will be different
+                    sum += static_cast<BetterFloat>(l->count); // Not l_count, otherwise actual sum of elements will be different
                     ++l;
                 }
 
                 /// We skip all the values "eaten" earlier.
                 *l = *r;
-                l_mean = l->mean;
-                l_count = l->count;
+                l_mean = static_cast<BetterFloat>(l->mean);
+                l_count = static_cast<BetterFloat>(l->count);
                 batch_pos = 0;
             }
         }
@@ -200,6 +202,9 @@ class QuantileTDigest
     }
 
 public:
+    /// The memory allocated for the centroids. It counts the memory inside the object when there are few centroids.
+    [[nodiscard]] size_t allocatedBytes() const { return centroids.allocated_bytes(); }
+
     /** Performs compression of accumulated centroids
       * When merging, the invariant is retained to the maximum size of each
       * centroid that does not exceed `4 q (1 - q) \ delta N`.
@@ -215,10 +220,10 @@ public:
             auto l = centroids.begin();
             auto r = std::next(l);
 
-            const BetterFloat count_epsilon_4 = count * params.epsilon * 4; // Compiler is unable to do this optimization
+            const BetterFloat count_epsilon_4 = count * static_cast<BetterFloat>(params.epsilon) * 4; // Compiler is unable to do this optimization
             BetterFloat sum = 0;
-            BetterFloat l_mean = l->mean; // We have high-precision temporaries for numeric stability
-            BetterFloat l_count = l->count;
+            BetterFloat l_mean = static_cast<BetterFloat>(l->mean); // We have high-precision temporaries for numeric stability
+            BetterFloat l_count = static_cast<BetterFloat>(l->count);
             while (r != centroids.end())
             {
                 /// N.B. We cannot merge all the same values into single centroids because this will lead to
@@ -230,7 +235,7 @@ public:
                 BetterFloat err = ql * (1 - ql);
 
                 /// The ratio of the portion of the histogram to l, including l and half r to the entire histogram. That is, what level is the quantile in position r.
-                BetterFloat qr = (sum + l_count + r->count * 0.5) / count;
+                BetterFloat qr = (sum + l_count + static_cast<BetterFloat>(r->count) * 0.5) / count;
                 BetterFloat err2 = qr * (1 - qr);
 
                 err = std::min(err, err2);
@@ -242,14 +247,14 @@ public:
                   *  and at the edges decreases and is approximately equal to the distance to the edge * 4.
                   */
 
-                if (l_count + r->count <= k && canBeMerged(l_mean, r->mean))
+                if (l_count + static_cast<BetterFloat>(r->count) <= k && canBeMerged(l_mean, r->mean))
                 {
                     // it is possible to merge left and right
                     /// The left column "eats" the right.
-                    l_count += r->count;
-                    if (r->mean != l_mean) /// Handling infinities of the same sign well.
+                    l_count += static_cast<BetterFloat>(r->count);
+                    if (static_cast<BetterFloat>(r->mean) != l_mean) /// Handling infinities of the same sign well.
                     {
-                        l_mean += r->count * (r->mean - l_mean) / l_count; // Symmetric algo (M1*C1 + M2*C2)/(C1+C2) is numerically better, but slower
+                        l_mean += static_cast<BetterFloat>(r->count) * (static_cast<BetterFloat>(r->mean) - l_mean) / l_count; // Symmetric algo (M1*C1 + M2*C2)/(C1+C2) is numerically better, but slower
                     }
                     l->mean = static_cast<Value>(l_mean);
                     l->count = static_cast<Value>(l_count);
@@ -257,14 +262,14 @@ public:
                 else
                 {
                     // not enough capacity, check the next pair
-                    sum += l->count; // Not l_count, otherwise actual sum of elements will be different
+                    sum += static_cast<BetterFloat>(l->count); // Not l_count, otherwise actual sum of elements will be different
                     ++l;
 
                     /// We skip all the values "eaten" earlier.
                     if (l != r)
                         *l = *r;
-                    l_mean = l->mean;
-                    l_count = l->count;
+                    l_mean = static_cast<BetterFloat>(l->mean);
+                    l_count = static_cast<BetterFloat>(l->count);
                 }
                 ++r;
             }
@@ -295,11 +300,28 @@ public:
             addCentroid(c);
     }
 
-    void serialize(WriteBuffer & buf)
+    void serialize(WriteBuffer & buf) const
     {
-        compress();
-        writeVarUInt(centroids.size(), buf);
-        buf.write(reinterpret_cast<const char *>(centroids.data()), centroids.size() * sizeof(centroids[0]));
+        /// serialize() must not mutate the state: IAggregateFunction::serialize takes a
+        /// ConstAggregateDataPtr, and the same state can be shared between rows (e.g. a
+        /// replicated/const aggregate-state column used as a GROUP BY key) and serialized
+        /// concurrently by several pipeline threads. compress() sorts centroids in place,
+        /// so compressing the shared buffer directly is a data race (heap-buffer-overflow
+        /// in RadixSort). If already compacted, write as is; otherwise compress a local copy.
+        if (unmerged == 0 && centroids.size() <= params.max_centroids)
+        {
+            writeVarUInt(centroids.size(), buf);
+            buf.write(reinterpret_cast<const char *>(centroids.data()), centroids.size() * sizeof(centroids[0]));
+            return;
+        }
+
+        QuantileTDigest tmp;
+        tmp.centroids.assign(centroids);
+        tmp.count = count;
+        tmp.unmerged = unmerged;
+        tmp.compress();
+        writeVarUInt(tmp.centroids.size(), buf);
+        buf.write(reinterpret_cast<const char *>(tmp.centroids.data()), tmp.centroids.size() * sizeof(tmp.centroids[0]));
     }
 
     void deserialize(ReadBuffer & buf)
@@ -323,7 +345,7 @@ public:
                 throw Exception(ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED, "Invalid centroid {}:{}", c.count, std::to_string(c.mean));
             if (!std::isnan(c.mean))
             {
-                count += c.count;
+                count += static_cast<BetterFloat>(c.count);
             }
         }
 
@@ -333,19 +355,19 @@ public:
         compress(); // Allows reading/writing TDigests with different epsilon/max_centroids params
     }
 
-    Float64 getCountEqual(Float64 value) const
+    [[nodiscard]] Float64 getCountEqual(Float64 value) const
     {
         Float64 result = 0;
         for (const auto & c : centroids)
         {
             /// std::cerr << "c "<< c.mean << " "<< c.count << std::endl;
-            if (value == c.mean)
-                result += c.count;
+            if (value == static_cast<Float64>(c.mean))
+                result += static_cast<Float64>(c.count);
         }
         return result;
     }
 
-    Float64 getCountLessThan(Float64 value) const
+    [[nodiscard]] Float64 getCountLessThan(Float64 value) const
     {
         bool first = true;
         Count sum = 0;
@@ -356,8 +378,8 @@ public:
         for (const auto & c : centroids)
         {
             /// std::cerr << "c "<< c.mean << " "<< c.count << std::endl;
-            Float64 current_x = sum + c.count * 0.5;
-            if (c.mean >= value)
+            Float64 current_x = static_cast<Float64>(sum) + static_cast<Float64>(c.count) * 0.5;
+            if (static_cast<Float64>(c.mean) >= value)
             {
                 /// value is smaller than any value.
                 if (first)
@@ -399,16 +421,20 @@ public:
 
         Float64 x = level * count;
         Float64 prev_x = 0;
-        Count sum = 0;
+        BetterFloat sum = 0;
         Value prev_mean = centroids.front().mean;
         Count prev_count = centroids.front().count;
 
         for (const auto & c : centroids)
         {
-            Float64 current_x = sum + c.count * 0.5;
+            Float64 current_x = sum + static_cast<Float64>(c.count) * 0.5;
 
             if (current_x >= x)
             {
+                /// Level 1 is the last centroid: past 2^53 the rank of an earlier one can round up to `count`.
+                if (x >= count)
+                    return checkOverflow<ResultType>(centroids.back().mean);
+
                 /// Special handling of singletons.
                 Float64 left = prev_x + 0.5 * (prev_count == 1);
                 Float64 right = current_x - 0.5 * (c.count == 1);
@@ -417,11 +443,10 @@ public:
                     return checkOverflow<ResultType>(prev_mean);
                 if (x >= right)
                     return checkOverflow<ResultType>(c.mean);
-                return checkOverflow<ResultType>(
-                    interpolate(static_cast<Value>(x), static_cast<Value>(left), prev_mean, static_cast<Value>(right), c.mean));
+                return checkOverflow<ResultType>(interpolate(x, left, prev_mean, right, c.mean));
             }
 
-            sum += c.count;
+            sum += static_cast<BetterFloat>(c.count);
             prev_mean = c.mean;
             prev_count = c.count;
             prev_x = current_x;
@@ -441,7 +466,12 @@ public:
         if (centroids.empty())
         {
             for (size_t result_num = 0; result_num < size; ++result_num)
-                result[result_num] = std::is_floating_point_v<ResultType> ? NAN : 0;
+            {
+                if constexpr (std::is_floating_point_v<ResultType>)
+                    result[result_num] = NAN;
+                else
+                    result[result_num] = 0;
+            }
             return;
         }
 
@@ -450,20 +480,20 @@ public:
         if (centroids.size() == 1)
         {
             for (size_t result_num = 0; result_num < size; ++result_num)
-                result[result_num] = static_cast<ResultType>(centroids.front().mean);
+                result[result_num] = checkOverflow<ResultType>(centroids.front().mean);
             return;
         }
 
         Float64 x = levels[levels_permutation[0]] * count;
         Float64 prev_x = 0;
-        Count sum = 0;
+        BetterFloat sum = 0;
         Value prev_mean = centroids.front().mean;
         Count prev_count = centroids.front().count;
 
         size_t result_num = 0;
         for (const auto & c : centroids)
         {
-            Float64 current_x = sum + c.count * 0.5;
+            Float64 current_x = sum + static_cast<Float64>(c.count) * 0.5;
 
             if (current_x >= x)
             {
@@ -473,13 +503,14 @@ public:
 
                 while (current_x >= x)
                 {
-                    if (x <= left)
-                        result[levels_permutation[result_num]] = static_cast<ResultType>(prev_mean);
+                    if (x >= count)
+                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(centroids.back().mean);
+                    else if (x <= left)
+                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(prev_mean);
                     else if (x >= right)
-                        result[levels_permutation[result_num]] = static_cast<ResultType>(c.mean);
+                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(c.mean);
                     else
-                        result[levels_permutation[result_num]] = static_cast<ResultType>(interpolate(
-                            static_cast<Value>(x), static_cast<Value>(left), prev_mean, static_cast<Value>(right), c.mean));
+                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(interpolate(x, left, prev_mean, right, c.mean));
 
                     ++result_num;
                     if (result_num >= size)
@@ -489,7 +520,7 @@ public:
                 }
             }
 
-            sum += c.count;
+            sum += static_cast<BetterFloat>(c.count);
             prev_mean = c.mean;
             prev_count = c.count;
             prev_x = current_x;
@@ -497,7 +528,7 @@ public:
 
         auto rest_of_results = centroids.back().mean;
         for (; result_num < size; ++result_num)
-            result[levels_permutation[result_num]] = static_cast<ResultType>(rest_of_results);
+            result[levels_permutation[result_num]] = checkOverflow<ResultType>(rest_of_results);
     }
 
     T get(Float64 level)
@@ -524,8 +555,16 @@ private:
     template <typename ResultType>
     static ResultType checkOverflow(Value val)
     {
+        if constexpr (!is_floating_point<ResultType>)
+        {
+            /// `Float32` rounds the maximum of `DateTime` (4294967295) up to 2^32, which is out of range.
+            if (val == static_cast<Value>(std::numeric_limits<ResultType>::max()))
+                return std::numeric_limits<ResultType>::max();
+        }
         ResultType result;
-        if (accurate::convertNumeric(val, result))
+        /// strict=false: range check only. A fractional quantile is truncated to an
+        /// integer ResultType, not rejected for being non-integer.
+        if (accurate::convertNumeric<Value, ResultType, false>(val, result))
             return result;
         throw DB::Exception(ErrorCodes::DECIMAL_OVERFLOW, "Numeric overflow");
     }

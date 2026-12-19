@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueUnorderedFileMetadata.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMetadata.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
@@ -9,27 +10,36 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int UNEXPECTED_ZOOKEEPER_ERROR;
 }
 
 ObjectStorageQueueUnorderedFileMetadata::ObjectStorageQueueUnorderedFileMetadata(
-    const std::filesystem::path & zk_path,
+    const std::string & zk_path,
     const std::string & path_,
     FileStatusPtr file_status_,
     size_t max_loading_retries_,
     std::atomic<size_t> & metadata_ref_count_,
     bool use_persistent_processing_nodes_,
+    const std::atomic<size_t> & processing_state_cache_ttl_seconds_,
+    const std::string & zookeeper_name_,
     LoggerPtr log_)
     : ObjectStorageQueueIFileMetadata(
         path_,
-        /* processing_node_path */zk_path / "processing" / getNodeName(path_),
-        /* processed_node_path */zk_path / "processed" / getNodeName(path_),
-        /* failed_node_path */zk_path / "failed" / getNodeName(path_),
+        zookeeper_name_,
+        /* processing_node_path */zkutil::joinZooKeeperPath(zk_path, "processing", getNodeName(path_)),
+        /* processed_node_path */zkutil::joinZooKeeperPath(zk_path, "processed", getNodeName(path_)),
+        /* failed_node_path */zkutil::joinZooKeeperPath(zk_path, "failed", getNodeName(path_)),
         file_status_,
         max_loading_retries_,
         metadata_ref_count_,
         use_persistent_processing_nodes_,
+        processing_state_cache_ttl_seconds_,
         log_)
 {
+    LOG_TEST(log, "Path: {}, node_name: {}, max_loading_retries: {}, "
+             "processed_path: {}, processing_path: {}, failed_path: {}",
+             path, node_name, max_loading_retries,
+             processed_node_path, processing_node_path, failed_node_path);
 }
 
 ObjectStorageQueueUnorderedFileMetadata::SetProcessingResponseIndexes
@@ -37,7 +47,7 @@ ObjectStorageQueueUnorderedFileMetadata::prepareProcessingRequestsImpl(
     Coordination::Requests & requests,
     const std::string & processing_id)
 {
-    auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log);
+    auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
     processor_info = getProcessorInfo(processing_id);
 
     SetProcessingResponseIndexes result;
@@ -67,12 +77,12 @@ std::pair<bool, ObjectStorageQueueIFileMetadata::FileStatus::State> ObjectStorag
     auto result = prepareProcessingRequestsImpl(requests, generateProcessingID());
 
     Coordination::Responses responses;
-    Coordination::Error code;
+    Coordination::Error code = {};
 
     auto zk_retry = ObjectStorageQueueMetadata::getKeeperRetriesControl(log);
     zk_retry.retryLoop([&]
     {
-        auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log);
+        auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
         std::string data;
         /// If it is a retry, we could have failed after actually successfully executing the requests.
         /// So here we check if we succeeded by checking `processor_info` of the processing node.
@@ -113,14 +123,9 @@ std::pair<bool, ObjectStorageQueueIFileMetadata::FileStatus::State> ObjectStorag
         "Failed to set file processing, last error: {}", code);
 }
 
-void ObjectStorageQueueUnorderedFileMetadata::prepareProcessedAtStartRequests(Coordination::Requests & requests)
-{
-    requests.push_back(
-        zkutil::makeCreateRequest(
-            processed_node_path, node_metadata.toString(), zkutil::CreateMode::Persistent));
-}
-
-void ObjectStorageQueueUnorderedFileMetadata::prepareProcessedRequestsImpl(Coordination::Requests & requests)
+void ObjectStorageQueueUnorderedFileMetadata::prepareProcessedRequestsImpl(
+    Coordination::Requests & requests,
+    LastProcessedFileInfoMapPtr /* created_nodes */)
 {
     requests.push_back(zkutil::makeRemoveRequest(processing_node_path, -1));
     requests.push_back(
@@ -129,20 +134,23 @@ void ObjectStorageQueueUnorderedFileMetadata::prepareProcessedRequestsImpl(Coord
 }
 
 void ObjectStorageQueueUnorderedFileMetadata::filterOutProcessedAndFailed(
-    std::vector<std::string> & paths, const std::filesystem::path & zk_path_, LoggerPtr log_)
+    std::vector<std::string> & paths,
+    const std::string & zk_path_,
+    const std::string & zookeeper_name_,
+    LoggerPtr log_)
 {
     std::vector<std::string> check_paths;
     for (const auto & path : paths)
     {
         const auto node_name = getNodeName(path);
-        check_paths.push_back(zk_path_ / "processed" / node_name);
-        check_paths.push_back(zk_path_ / "failed" / node_name);
+        check_paths.push_back(zkutil::joinZooKeeperPath(zk_path_, "processed", node_name));
+        check_paths.push_back(zkutil::joinZooKeeperPath(zk_path_, "failed", node_name));
     }
 
     zkutil::ZooKeeper::MultiTryGetResponse responses;
     ObjectStorageQueueMetadata::getKeeperRetriesControl(log_).retryLoop([&]
     {
-        responses = ObjectStorageQueueMetadata::getZooKeeper(log_)->tryGet(check_paths);
+        responses = ObjectStorageQueueMetadata::getZooKeeper(log_, zookeeper_name_)->tryGet(check_paths);
     });
 
     auto check_code = [&](auto code, const std::string & path)
@@ -171,6 +179,42 @@ void ObjectStorageQueueUnorderedFileMetadata::filterOutProcessedAndFailed(
         i += 2;
     }
     paths = std::move(result);
+}
+
+ObjectStorageQueueIFileMetadata::PathState ObjectStorageQueueUnorderedFileMetadata::getPathState(
+    std::string & failure_message) const
+{
+    const std::vector<std::string> paths = {processed_node_path, failed_node_path};
+
+    zkutil::ZooKeeper::MultiTryGetResponse responses;
+    ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
+    {
+        responses = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name)->tryGet(paths);
+    });
+
+    if (responses.size() != paths.size())
+        throw Exception(ErrorCodes::UNEXPECTED_ZOOKEEPER_ERROR,
+            "Unexpected size of Keeper response: expected {}, got {}",
+            paths.size(), responses.size());
+
+    for (size_t i = 0; i < responses.size(); ++i)
+    {
+        const auto err = responses[i].error;
+        if (err != Coordination::Error::ZOK && err != Coordination::Error::ZNONODE)
+            throw zkutil::KeeperException::fromPath(err, paths[i]);
+    }
+
+    if (responses[0].error == Coordination::Error::ZOK)
+        return PathState::Processed;
+
+    if (responses[1].error == Coordination::Error::ZOK)
+    {
+        if (!responses[1].data.empty())
+            failure_message = NodeMetadata::fromString(responses[1].data).last_exception;
+        return PathState::Failed;
+    }
+
+    return PathState::Unknown;
 }
 
 }

@@ -1,4 +1,5 @@
 #include <Columns/ColumnArray.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
@@ -35,6 +36,13 @@
 #include <Common/assert_cast.h>
 
 #include <vector>
+
+/// ICU wraps every entry point in a `U_ICU_ENTRY_POINT_RENAME(name)` macro that
+/// re-uses the original name during expansion (`#define u_charType
+/// U_ICU_ENTRY_POINT_RENAME(u_charType)`), so every ICU call below triggers
+/// `-Wdisabled-macro-expansion`. Keep the suppression at file scope.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
 
 namespace DB
 {
@@ -176,7 +184,7 @@ constexpr UProperty string_properties[]
 // Other properties
 constexpr UProperty other_properties[] = {UCHAR_SCRIPT_EXTENSIONS, UCHAR_IDENTIFIER_TYPE};
 
-std::vector<std::pair<String, UProperty>> getPropNames()
+static std::vector<std::pair<String, UProperty>> getPropNames()
 {
     std::vector<std::pair<String, UProperty>> properties;
 
@@ -229,14 +237,14 @@ static DataTypePtr getEnumTypeForProperty(UProperty prop)
     if (use_enum16)
     {
         if (enum16_values.empty())
-            return std::make_shared<DataTypeInt32>();
-        return std::make_shared<DataTypeEnum16>(enum16_values);
+            return make_intrusive<DataTypeInt32>();
+        return make_intrusive<DataTypeEnum16>(enum16_values);
     }
     else
     {
         if (enum8_values.empty())
-            return std::make_shared<DataTypeInt32>();
-        return std::make_shared<DataTypeEnum8>(enum8_values);
+            return make_intrusive<DataTypeInt32>();
+        return make_intrusive<DataTypeEnum8>(enum8_values);
     }
 }
 
@@ -244,9 +252,9 @@ ColumnsDescription StorageSystemUnicode::getColumnsDescription()
 {
     NamesAndTypes names_and_types;
     auto prop_names = getPropNames();
-    names_and_types.emplace_back("code_point", std::make_shared<DataTypeString>());
-    names_and_types.emplace_back("code_point_value", std::make_shared<DataTypeInt32>());
-    names_and_types.emplace_back("notation", std::make_shared<DataTypeString>());
+    names_and_types.emplace_back("code_point", make_intrusive<DataTypeString>());
+    names_and_types.emplace_back("code_point_value", make_intrusive<DataTypeInt32>());
+    names_and_types.emplace_back("notation", make_intrusive<DataTypeString>());
     size_t prop_index = 0;
     // Process binary properties
     for (size_t i = 0; i < sizeof(binary_properties) / sizeof(binary_properties[0]); ++i)
@@ -266,21 +274,21 @@ ColumnsDescription StorageSystemUnicode::getColumnsDescription()
     for (size_t i = 0; i < sizeof(mask_properties) / sizeof(mask_properties[0]); ++i)
     {
         const auto & [prop_name, prop] = prop_names[prop_index++];
-        names_and_types.emplace_back(Poco::toLower(prop_name), std::make_shared<DataTypeInt32>());
+        names_and_types.emplace_back(Poco::toLower(prop_name), make_intrusive<DataTypeInt32>());
     }
 
     // Process double properties
     for (size_t i = 0; i < sizeof(double_properties) / sizeof(double_properties[0]); ++i)
     {
         const auto & [prop_name, prop] = prop_names[prop_index++];
-        names_and_types.emplace_back(Poco::toLower(prop_name), std::make_shared<DataTypeFloat64>());
+        names_and_types.emplace_back(Poco::toLower(prop_name), make_intrusive<DataTypeFloat64>());
     }
 
     // Process string properties
     for (size_t i = 0; i < sizeof(string_properties) / sizeof(string_properties[0]); ++i)
     {
         const auto & [prop_name, prop] = prop_names[prop_index++];
-        names_and_types.emplace_back(Poco::toLower(prop_name), std::make_shared<DataTypeString>());
+        names_and_types.emplace_back(Poco::toLower(prop_name), make_intrusive<DataTypeString>());
     }
 
     // Process other properties
@@ -290,17 +298,23 @@ ColumnsDescription StorageSystemUnicode::getColumnsDescription()
         // UCHAR_SCRIPT_EXTENSIONS and UCHAR_IDENTIFIER_TYPE are arrays of LowCardinality(String)
         names_and_types.emplace_back(
             Poco::toLower(prop_name),
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())));
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())));
     }
 
-    return ColumnsDescription::fromNamesAndTypes(names_and_types);
+    auto result = ColumnsDescription::fromNamesAndTypes(names_and_types);
+
+    result.modify("code_point", [](ColumnDescription & col) { col.comment = "The Unicode code point represented as U+XXXX."; });
+    result.modify("code_point_value", [](ColumnDescription & col) { col.comment = "The integer value of the Unicode code point."; });
+    result.modify("notation", [](ColumnDescription & col) { col.comment = "The code point in `U+XXXX` notation, e.g. `U+0041`."; });
+
+    return result;
 }
 
 Block StorageSystemUnicode::getFilterSampleBlock() const
 {
     return {
-        {{}, std::make_shared<DataTypeString>(), "code_point"},
-        {{}, std::make_shared<DataTypeInt32>(), "code_point_value"},
+        {{}, make_intrusive<DataTypeString>(), "code_point"},
+        {{}, make_intrusive<DataTypeInt32>(), "code_point_value"},
     };
 }
 
@@ -333,8 +347,8 @@ static Block getFilteredCodePoints(const ActionsDAG::Node * predicate, ContextPt
     }
 
     Block filter_block{
-        ColumnWithTypeAndName(std::move(code_point_column), std::make_shared<DataTypeString>(), "code_point"),
-        ColumnWithTypeAndName(std::move(code_point_value_column), std::make_shared<DataTypeInt32>(), "code_point_value")};
+        ColumnWithTypeAndName(std::move(code_point_column), make_intrusive<DataTypeString>(), "code_point"),
+        ColumnWithTypeAndName(std::move(code_point_value_column), make_intrusive<DataTypeInt32>(), "code_point_value")};
 
     VirtualColumnUtils::filterBlockWithPredicate(predicate, filter_block, context);
     return filter_block;
@@ -348,7 +362,7 @@ void StorageSystemUnicode::fillData(
     /// Common buffers/err_code used for ICU API calls
     UChar buffer[32];
     char char_name_buffer[100];
-    UErrorCode err_code;
+    UErrorCode err_code = {};
 
     auto prop_names = getPropNames();
 
@@ -361,15 +375,14 @@ void StorageSystemUnicode::fillData(
         res_columns[column_index++] = IColumn::mutate(std::move(filtered_block.getByPosition(0).column));
     }
 
-    const ColumnInt32::Container * filtered_code_points_ptr
-        = &assert_cast<const ColumnInt32 &>(*filtered_block.getByPosition(1).column).getData();
+    ColumnInt32::ContainerView filtered_code_points
+        = assert_cast<const ColumnInt32 &>(*filtered_block.getByPosition(1).column).getData();
     if (columns_mask[mask_index++])
     {
         res_columns[column_index] = IColumn::mutate(std::move(filtered_block.getByPosition(1).column));
-        filtered_code_points_ptr = &assert_cast<const ColumnInt32 &>(*res_columns[column_index]).getData();
+        filtered_code_points = assert_cast<const ColumnInt32 &>(*res_columns[column_index]).getData();
         ++column_index;
     }
-    const ColumnInt32::Container & filtered_code_points = *filtered_code_points_ptr;
 
     // First, process U+XXXX notation for all code points
     if (columns_mask[mask_index++])
@@ -383,51 +396,45 @@ void StorageSystemUnicode::fillData(
             ColumnString::Offset offset = col_notation_offsets.back();
             if (code <= 0xFFFF)
             {
+                col_notation_chars.resize(offset + 6);
+                col_notation_chars[offset] = 'U';
+                ++offset;
+                col_notation_chars[offset] = '+';
+                ++offset;
+                writeHexByteUppercase(static_cast<UInt8>(code >> 8), &col_notation_chars[offset]);
+                offset += 2;
+                writeHexByteUppercase(code & 0xFF, &col_notation_chars[offset]);
+                offset += 2;
+                col_notation_offsets.push_back(offset);
+            }
+            else if (code <= 0xFFFFF)
+            {
                 col_notation_chars.resize(offset + 7);
                 col_notation_chars[offset] = 'U';
                 ++offset;
                 col_notation_chars[offset] = '+';
                 ++offset;
-                writeHexByteUppercase(code >> 8, &col_notation_chars[offset]);
+                col_notation_chars[offset] = hexDigitUppercase(static_cast<unsigned char>(code >> 16));
+                ++offset;
+                writeHexByteUppercase((code >> 8) & 0xFF, &col_notation_chars[offset]);
                 offset += 2;
                 writeHexByteUppercase(code & 0xFF, &col_notation_chars[offset]);
                 offset += 2;
-                col_notation_chars[offset] = 0;
-                ++offset;
                 col_notation_offsets.push_back(offset);
             }
-            else if (code <= 0xFFFFF)
+            else if (code <= 0x10FFFF)
             {
                 col_notation_chars.resize(offset + 8);
                 col_notation_chars[offset] = 'U';
                 ++offset;
                 col_notation_chars[offset] = '+';
                 ++offset;
-                col_notation_chars[offset] = hexDigitUppercase(code >> 16);
-                ++offset;
-                writeHexByteUppercase((code >> 8) & 0xFF, &col_notation_chars[offset]);
-                offset += 2;
-                writeHexByteUppercase(code & 0xFF, &col_notation_chars[offset]);
-                offset += 2;
-                col_notation_chars[offset] = 0;
-                ++offset;
-                col_notation_offsets.push_back(offset);
-            }
-            else if (code <= 0x10FFFF)
-            {
-                col_notation_chars.resize(offset + 9);
-                col_notation_chars[offset] = 'U';
-                ++offset;
-                col_notation_chars[offset] = '+';
-                ++offset;
-                writeHexByteUppercase(code >> 16, &col_notation_chars[offset]);
+                writeHexByteUppercase(static_cast<UInt8>(code >> 16), &col_notation_chars[offset]);
                 offset += 2;
                 writeHexByteUppercase((code >> 8) & 0xFF, &col_notation_chars[offset]);
                 offset += 2;
                 writeHexByteUppercase(code & 0xFF, &col_notation_chars[offset]);
                 offset += 2;
-                col_notation_chars[offset] = 0;
-                ++offset;
                 col_notation_offsets.push_back(offset);
             }
             else
@@ -740,3 +747,8 @@ void StorageSystemUnicode::fillData(
 }
 
 }
+
+#pragma clang diagnostic pop
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemUnicode) }

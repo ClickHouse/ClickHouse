@@ -25,17 +25,29 @@ public:
 
     virtual ~IMergedBlockOutputStream() = default;
 
-    using WrittenOffsetColumns = std::set<std::string>;
+
+    struct GatheredData
+    {
+        MergeTreeData::DataPart::Checksums checksums;
+        ColumnsSubstreams columns_substreams;
+        ColumnsStatistics statistics;
+    };
 
     virtual void write(const Block & block) = 0;
     virtual void cancel() noexcept = 0;
 
-    MergeTreeIndexGranularityPtr getIndexGranularity() const
+    [[nodiscard]] MergeTreeIndexGranularityPtr getIndexGranularity() const
     {
         return writer->getIndexGranularity();
     }
 
-    MergeTreeWriterSettings getWriterSettings() const
+    /// Fixes the last granule to the number of rows written. Call once, after the last block.
+    void finalizeIndexGranularity()
+    {
+        writer->finalizeIndexGranularity();
+    }
+
+    [[nodiscard]] MergeTreeWriterSettings getWriterSettings() const
     {
         return writer->getWriterSettings();
     }
@@ -45,17 +57,31 @@ public:
         return writer ? writer->releaseCachedMarks() : PlainMarksByName{};
     }
 
-    size_t getNumberOfOpenStreams() const
+    PlainMarksByName releaseCachedIndexMarks()
+    {
+        return writer ? writer->releaseCachedIndexMarks() : PlainMarksByName{};
+    }
+
+    [[nodiscard]] size_t getNumberOfOpenStreams() const
     {
         return writer->getNumberOfOpenStreams();
     }
 
+    /// See IMergeTreeDataPartWriter::getSkipIndicesPackedWriter.
+    class PackedFilesWriter * getSkipIndicesPackedWriter()
+    {
+        return writer ? writer->getSkipIndicesPackedWriter() : nullptr;
+    }
+
 protected:
-    /// Remove all columns in @empty_columns. Also, clears checksums
+    /// Remove all columns in @empty_columns, except that one column is always kept, because a
+    /// part with no columns cannot be loaded. Also, clears checksums
     /// and columns array. Return set of removed files names.
+    /// The streams of a column are taken from `columns_substreams` when they are recorded there.
     NameSet removeEmptyColumnsFromPart(
         const MergeTreeDataPartPtr & data_part,
         NamesAndTypesList & columns,
+        const ColumnsSubstreams & columns_substreams,
         const NameSet & empty_columns,
         SerializationInfoByName & serialization_infos,
         MergeTreeData::DataPart::Checksums & checksums);

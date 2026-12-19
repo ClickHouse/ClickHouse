@@ -1,0 +1,136 @@
+---
+title: 'Por que minha consulta retorna zero linhas sem erro quando max_execution_time está definido?'
+sidebarTitle: 'Zero linhas com max_execution_time e break'
+slug: /resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break
+description: 'Uma consulta interrompida por max_execution_time com timeout_overflow_mode = break termina sem erro e pode retornar um resultado vazio. Veja como confirmar isso em system.query_log e como corrigir o problema.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Settings', 'System Tables']
+keywords: ['max_execution_time', 'timeout_overflow_mode', 'break', 'zero rows', 'empty result', 'OverflowBreak', 'query_log']
+---
+
+Quando uma consulta é executada por mais tempo do que o permitido por [`max_execution_time`](/pt-BR/reference/settings/session-settings/max-execution#max_execution_time) e [`timeout_overflow_mode`](/pt-BR/reference/settings/session-settings/timeout-overflow-mode#timeout_overflow_mode) está definido como `break`, o ClickHouse interrompe a consulta sem erro e retorna o que já foi produzido até então. Uma consulta que agrega ou ordena dados ainda não produziu nada nesse momento, por isso o resultado fica vazio. A mesma consulta retorna linhas quando termina dentro do limite ou quando é executada em uma sessão com um limite maior ou com o modo padrão `throw`. É por isso que o comportamento parece inconsistente.
+
+## Como reproduzir o comportamento {#reproduce-the-behaviour}
+
+Na consulta a seguir, `sleepEachRow(0.3)` faz com que cada linha leve 0.3 segundos e `max_block_size = 1` coloca cada linha em um bloco próprio, de modo que a consulta leva cerca de três segundos:
+
+```sql
+SELECT count()
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1;
+```
+
+```text
+10
+```
+
+Com um limite de um segundo e o modo `break`, a consulta é interrompida após cerca de um segundo. Ela não retorna nenhuma linha nem reporta nenhum erro, embora `count` sem `GROUP BY` normalmente sempre retorne uma linha:
+
+```sql
+SELECT count()
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1, max_execution_time = 1, timeout_overflow_mode = 'break';
+```
+
+A agregação precisa receber toda a sua entrada antes de retornar a primeira linha, então não há nada a retornar quando a consulta é interrompida. Consultas com `ORDER BY` se comportam da mesma forma. Já uma consulta que transmite linhas ao cliente à medida que as lê retorna as linhas que já estavam prontas antes de o limite ser atingido:
+
+```sql
+SELECT number
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1, max_execution_time = 1, timeout_overflow_mode = 'break';
+```
+
+```text
+0
+1
+2
+```
+
+Nos dois casos, o resultado fica incompleto, e nada na resposta avisa o cliente disso.
+
+## Confirme no log de consultas {#confirm-it-in-the-query-log}
+
+[`system.query_log`](/pt-BR/reference/system-tables/query_log) registra as configurações alteradas em uma consulta e um contador de execuções interrompidas. As entradas são gravadas com alguns segundos de atraso; `SYSTEM FLUSH LOGS` as grava imediatamente.
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    query_duration_ms,
+    result_rows,
+    exception_code,
+    Settings['max_execution_time'] AS max_execution_time,
+    Settings['timeout_overflow_mode'] AS timeout_overflow_mode,
+    ProfileEvents['OverflowBreak'] AS overflow_break
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND Settings['timeout_overflow_mode'] = 'break'
+    AND ProfileEvents['OverflowBreak'] > 0
+ORDER BY event_time;
+```
+
+Para as duas consultas acima, o resultado é o seguinte (as durações e o valor exato do contador variam um pouco de uma execução para outra):
+
+```text
+   ┌─query_duration_ms─┬─result_rows─┬─exception_code─┬─max_execution_time─┬─timeout_overflow_mode─┬─overflow_break─┐
+1. │              1212 │           0 │              0 │ 1                  │ break                 │              8 │
+2. │              1204 │           3 │              0 │ 1                  │ break                 │              8 │
+   └───────────────────┴─────────────┴────────────────┴────────────────────┴───────────────────────┴────────────────┘
+```
+
+Uma consulta interrompida pelo limite de tempo no modo `break` tem esta assinatura:
+
+* `type` é `QueryFinish` e `exception_code` é `0`: a consulta é registrada como bem-sucedida.
+* `query_duration_ms` é igual a `max_execution_time` ou um pouco acima dele. O limite é verificado apenas em determinados pontos do processamento de dados, por isso a consulta o ultrapassa ligeiramente.
+* `Settings['timeout_overflow_mode']` é `break`. O map `Settings` contém apenas as configurações alteradas para a consulta, portanto um valor vazio significa o padrão, `throw`.
+* `ProfileEvents['OverflowBreak']` é `1` ou mais. Esse contador é incrementado sempre que o processamento de dados é interrompido por um limite cujo modo de overflow é `break`. Outros limites também o utilizam, como `max_rows_to_read` com `read_overflow_mode = 'break'`, e é por isso que a consulta também filtra por `timeout_overflow_mode`.
+
+Para encontrar as execuções de uma consulta específica, adicione `event_time`, `query_id`, `user` e `query` à lista do select e filtre por `normalized_query_hash` ou por um fragmento do texto da consulta.
+
+Cada réplica tem seu próprio log de consultas. No ClickHouse Cloud, ou em um cluster autogerenciado, leia os logs de todas as réplicas com `clusterAllReplicas`, conforme descrito em [Execução de consultas entre nós e versões](/pt-BR/products/cloud/features/monitoring/system-tables#querying-across-nodes).
+
+## Como corrigir {#how-to-fix-it}
+
+Primeiro, descubra de onde vêm as duas configurações. Execute o comando a seguir no mesmo tipo de conexão usado pela aplicação ou ferramenta afetada:
+
+```sql
+SELECT name, value, changed
+FROM system.settings
+WHERE name IN ('max_execution_time', 'timeout_overflow_mode');
+```
+
+Os valores padrão são: nenhum limite de tempo e o modo `throw`:
+
+```text
+   ┌─name──────────────────┬─value─┬─changed─┐
+1. │ max_execution_time    │ 0     │       0 │
+2. │ timeout_overflow_mode │ throw │       0 │
+   └───────────────────────┴───────┴─────────┘
+```
+
+Um valor alterado pode vir das configurações do usuário ou de um perfil de configurações, de uma instrução `SET` na sessão, da cláusula `SETTINGS` da consulta ou das opções de conexão de um cliente, de um driver ou de uma ferramenta de BI. Consulte [Configurações de sessão no nível da consulta](/pt-BR/concepts/features/configuration/settings/settings-query-level) para ver a ordem de prioridade.
+
+Em seguida, escolha uma das opções abaixo:
+
+* **Falhar em vez de retornar um resultado incompleto.** Defina `timeout_overflow_mode = 'throw'` para as consultas, os usuários ou as ferramentas em que um resultado vazio ou parcial possa induzir a erro. Assim, a consulta falha com `TIMEOUT_EXCEEDED` (código 159), e o cliente pode reportar o erro ou tentar novamente. Para um usuário:
+
+  ```sql
+  ALTER USER report_user SETTINGS timeout_overflow_mode = 'throw';
+  ```
+
+* **Dar mais tempo à consulta.** Aumente `max_execution_time` para essa carga de trabalho, no mesmo local em que o valor atual está definido.
+
+* **Fazer a consulta terminar dentro do limite.** Reduza o intervalo de tempo, filtre pelas colunas da chave primária ou leia de uma tabela pré-agregada.
+
+* **Manter `break` apenas onde um resultado incompleto for aceitável**, por exemplo, em consultas que transmitem linhas para uma ferramenta que exibe o que tiver chegado a tempo.
+
+## Configurações relacionadas {#related-settings}
+
+* [`max_execution_time_leaf`](/pt-BR/reference/settings/session-settings/max-execution#max_execution_time_leaf) e [`timeout_overflow_mode_leaf`](/pt-BR/reference/settings/session-settings/timeout-overflow-mode#timeout_overflow_mode_leaf) são o mesmo par de configurações, aplicado aos nós folha de consultas distribuídas.
+* [Restrições à complexidade das consultas](/pt-BR/concepts/features/configuration/settings/query-complexity) descreve os demais limites e seus modos de overflow.
+* [Como definir um limite para o tempo de execução de consultas](/pt-BR/resources/support-center/knowledge-base/performance-optimization/query-max-execution-time) mostra o comportamento padrão, em que a consulta falha com `TIMEOUT_EXCEEDED`.

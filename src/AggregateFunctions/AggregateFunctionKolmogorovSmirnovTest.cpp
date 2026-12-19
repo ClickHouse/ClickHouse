@@ -7,10 +7,11 @@
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Common/PODArray_fwd.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <IO/ReadHelpers.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
+
+#include <numeric>
 
 namespace DB
 {
@@ -42,64 +43,63 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         ::sort(x.begin(), x.end());
         ::sort(y.begin(), y.end());
 
-        Float64 max_s = std::numeric_limits<Float64>::min();
-        Float64 min_s = std::numeric_limits<Float64>::max();
-        Float64 now_s = 0;
+        /// F1 - F2 scaled by n1 * n2, so it is exact. It is 0 outside the samples, so both extrema start at 0.
+        Int128 max_s = 0;
+        Int128 min_s = 0;
         UInt64 pos_x = 0;
         UInt64 pos_y = 0;
-        UInt64 pos_tmp;
+        UInt64 pos_tmp = 0;
         UInt64 n1 = x.size();
         UInt64 n2 = y.size();
 
-        const Float64 n1_d = 1. / n1;
-        const Float64 n2_d = 1. / n2;
         const Float64 tol = 1e-7;
 
         // reference: https://en.wikipedia.org/wiki/Kolmogorov%E2%80%93Smirnov_test
         while (pos_x < x.size() && pos_y < y.size())
         {
-            if (likely(fabs(x[pos_x] - y[pos_y]) >= tol))
+            /// Compare with == first: equal infinities differ by NaN.
+            if (likely(x[pos_x] != y[pos_y] && fabs(x[pos_x] - y[pos_y]) >= tol))
             {
                 if (x[pos_x] < y[pos_y])
                 {
-                    now_s += n1_d;
                     ++pos_x;
                 }
                 else
                 {
-                    now_s -= n2_d;
                     ++pos_y;
                 }
             }
             else
             {
                 pos_tmp = pos_x + 1;
-                while (pos_tmp < x.size() && unlikely(fabs(x[pos_tmp] - x[pos_x]) <= tol))
+                while (pos_tmp < x.size() && unlikely(x[pos_tmp] == x[pos_x] || fabs(x[pos_tmp] - x[pos_x]) <= tol))
                     pos_tmp++;
-                now_s += n1_d * (pos_tmp - pos_x);
                 pos_x = pos_tmp;
                 pos_tmp = pos_y + 1;
-                while (pos_tmp < y.size() && unlikely(fabs(y[pos_tmp] - y[pos_y]) <= tol))
+                while (pos_tmp < y.size() && unlikely(y[pos_tmp] == y[pos_y] || fabs(y[pos_tmp] - y[pos_y]) <= tol))
                     pos_tmp++;
-                now_s -= n2_d * (pos_tmp - pos_y);
                 pos_y = pos_tmp;
             }
+            Int128 now_s = static_cast<Int128>(pos_x) * n2 - static_cast<Int128>(pos_y) * n1;
             max_s = std::max(max_s, now_s);
             min_s = std::min(min_s, now_s);
         }
-        now_s += n1_d * (x.size() - pos_x) - n2_d * (y.size() - pos_y);
-        min_s = std::min(min_s, now_s);
-        max_s = std::max(max_s, now_s);
 
-        Float64 d = 0;
+        Int128 d_scaled = 0;
         if (alternative == Alternative::TwoSided)
-            d = std::max(std::abs(max_s), std::abs(min_s));
+            d_scaled = std::max(max_s, -min_s);
         else if (alternative == Alternative::Less)
-            d = -min_s;
+            d_scaled = -min_s;
         else if (alternative == Alternative::Greater)
-            d = max_s;
+            d_scaled = max_s;
 
-        UInt64 g = std::__gcd(n1, n2);
+        /// The asymptotic series is undefined at 0, and P(D >= 0) = 1.
+        if (d_scaled == 0)
+            return {0, 1};
+
+        Float64 d = static_cast<Float64>(d_scaled) / (static_cast<Float64>(n1) * static_cast<Float64>(n2));
+
+        UInt64 g = std::gcd(n1, n2);
         UInt64 nx_g = n1 / g;
         UInt64 ny_g = n2 / g;
 
@@ -135,22 +135,22 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
 
             c[0] = 0;
             for (UInt64 j = 1; j <= n1; j++)
-                if (check(k_d, 0., j / f_n1))
+                if (check(k_d, 0., static_cast<Float64>(j) / f_n1))
                     c[j] = 1.;
                 else
                     c[j] = c[j - 1];
 
             for (UInt64 i = 1; i <= n2; i++)
             {
-                if (check(k_d, i / f_n2, 0.))
+                if (check(k_d, static_cast<Float64>(i) / f_n2, 0.))
                     c[0] = 1.;
                 for (UInt64 j = 1; j <= n1; j++)
-                    if (check(k_d, i / f_n2, j / f_n1))
+                    if (check(k_d, static_cast<Float64>(i) / f_n2, static_cast<Float64>(j) / f_n1))
                         c[j] = 1.;
                     else
                     {
-                        Float64 v = i / static_cast<Float64>(i + j);
-                        Float64 w = j / static_cast<Float64>(i + j);
+                        Float64 v = static_cast<Float64>(i) / static_cast<Float64>(i + j);
+                        Float64 w = static_cast<Float64>(j) / static_cast<Float64>(i + j);
                         c[j] = v * c[j] + w * c[j - 1];
                     }
             }
@@ -158,8 +158,8 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         }
         else if (method == "asymp" || method == "asymptotic")
         {
-            Float64 n = std::min(n1, n2);
-            Float64 m = std::max(n1, n2);
+            Float64 n = static_cast<Float64>(std::min(n1, n2));
+            Float64 m = static_cast<Float64>(std::max(n1, n2));
             Float64 p = sqrt((n * m) / (n + m)) * d;
 
             if (alternative == Alternative::TwoSided)
@@ -168,11 +168,11 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
                  * J.DURBIN
                  * Distribution theory for tests based on the sample distribution function
                  */
-                Float64 new_val;
-                Float64 old_val;
-                Float64 s;
-                Float64 w;
-                Float64 z;
+                Float64 new_val = 0;
+                Float64 old_val = 0;
+                Float64 s = 0;
+                Float64 w = 0;
+                Float64 z = 0;
                 UInt64 k_max = static_cast<UInt64>(sqrt(2 - log(tol)));
 
                 if (p < 1)
@@ -181,7 +181,7 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
                     w = log(p);
                     s = 0;
                     for (UInt64 k = 1; k < k_max; k += 2)
-                        s += exp(k * k * z - w);
+                        s += exp(static_cast<Float64>(k) * static_cast<Float64>(k) * z - w);
                     p = s / 0.398942280401432677939946059934;
                 }
                 else
@@ -194,7 +194,7 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
                     while (fabs(old_val - new_val) > tol)
                     {
                         old_val = new_val;
-                        new_val += 2 * s * exp(z * k * k);
+                        new_val += 2 * s * exp(z * static_cast<Float64>(k) * static_cast<Float64>(k));
                         s *= -1;
                         k++;
                     }
@@ -230,7 +230,7 @@ private:
 
 public:
     explicit AggregateFunctionKolmogorovSmirnov(const DataTypes & arguments, const Array & params)
-        : IAggregateFunctionDataHelper<KolmogorovSmirnov, AggregateFunctionKolmogorovSmirnov> ({arguments}, {}, createResultType())
+        : IAggregateFunctionDataHelper<KolmogorovSmirnov, AggregateFunctionKolmogorovSmirnov> ({arguments}, params, createResultType())
     {
         if (params.size() > 2)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Aggregate function {} require two parameter or less", getName());
@@ -269,14 +269,26 @@ public:
         return "kolmogorovSmirnovTest";
     }
 
+    /// The parameters (alternative, method) only affect finalization, not the serialized state.
+    /// Normalize to an empty parameter list so a new parameterized state and a legacy parameterless
+    /// state stay Merge-/CAST-compatible.
+    DataTypePtr getNormalizedStateType() const override
+    {
+        DataTypes normalized_argument_types;
+        normalized_argument_types.reserve(this->argument_types.size());
+        for (const auto & arg : this->argument_types)
+            normalized_argument_types.emplace_back(arg->getNormalizedType());
+        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+    }
+
     bool allocatesMemoryInArena() const override { return true; }
 
     static DataTypePtr createResultType()
     {
         DataTypes types
         {
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
         };
 
         Strings names
@@ -285,7 +297,7 @@ public:
             "p_value"
         };
 
-        return std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );
@@ -294,14 +306,14 @@ public:
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
         Float64 value = columns[0]->getFloat64(row_num);
-        UInt8 is_second = columns[1]->getUInt(row_num);
+        bool is_second = columns[1]->getUInt(row_num);
         if (is_second)
             data(place).addY(value, arena);
         else
             data(place).addX(value, arena);
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {
         data(place).merge(data(rhs), arena);
     }
@@ -351,6 +363,7 @@ AggregateFunctionPtr createAggregateFunctionKolmogorovSmirnovTest(
 
 }
 
+void registerAggregateFunctionKolmogorovSmirnovTest(AggregateFunctionFactory & factory);
 void registerAggregateFunctionKolmogorovSmirnovTest(AggregateFunctionFactory & factory)
 {
     FunctionDocumentation::Description description = R"(
@@ -423,7 +436,7 @@ FROM
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction("kolmogorovSmirnovTest", {createAggregateFunctionKolmogorovSmirnovTest, {}, documentation}, AggregateFunctionFactory::Case::Insensitive);
+    factory.registerFunction("kolmogorovSmirnovTest", {createAggregateFunctionKolmogorovSmirnovTest, documentation}, AggregateFunctionFactory::Case::Insensitive);
 }
 
 }

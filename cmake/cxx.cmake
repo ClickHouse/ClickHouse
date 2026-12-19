@@ -1,6 +1,15 @@
+# Enable libcxx hardening, see https://libcxx.llvm.org/Hardening.html
 if (CMAKE_BUILD_TYPE_UC STREQUAL "DEBUG")
-    # Enable libcxx hardening, see https://libcxx.llvm.org/Hardening.html
-    set (CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG} -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE")
+    set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE")
+else ()
+    set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST")
+endif ()
+
+# The ClickHouse libc++ can stop <vector>, <ostream>, <thread> and <chrono> from including the std::format machinery.
+# A file that uses std::format, std::print or operator<< of a std::chrono type then includes <format>.
+option (LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE "Do not include std::format machinery from <vector>, <ostream>, <thread> and <chrono>" ON)
+if (LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE)
+    set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_LIBCPP_NO_TRANSITIVE_FORMAT_INCLUDE")
 endif ()
 
 disable_dummy_launchers_if_needed()

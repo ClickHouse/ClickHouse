@@ -1,8 +1,12 @@
 -- Tags: no-parallel
+-- Disable force_primary_key_reverse_order: Tests data skipping index behavior sensitive to sort order
+SET force_primary_key_reverse_order = 0;
+
+SET parallel_replicas_local_plan = 1;
 
 DROP TABLE IF EXISTS t_primary_index_cache;
 
-SYSTEM DROP PRIMARY INDEX CACHE;
+SYSTEM CLEAR PRIMARY INDEX CACHE;
 
 CREATE TABLE t_primary_index_cache (a LowCardinality(String), b LowCardinality(String))
 ENGINE = MergeTree ORDER BY (a, b)
@@ -14,7 +18,7 @@ INSERT INTO t_primary_index_cache SELECT number%10, number%11 FROM numbers(10000
 -- Check cache size
 SELECT metric, value FROM system.metrics WHERE metric IN ('PrimaryIndexCacheFiles', 'PrimaryIndexCacheBytes') ORDER BY metric;
 
-SYSTEM DROP PRIMARY INDEX CACHE;
+SYSTEM CLEAR PRIMARY INDEX CACHE;
 
 -- Check that cache is empty
 SELECT metric, value FROM system.metrics WHERE metric IN ('PrimaryIndexCacheFiles', 'PrimaryIndexCacheBytes') ORDER BY metric;
@@ -32,7 +36,7 @@ SELECT
     ProfileEvents['LoadedPrimaryIndexRows'],
     ProfileEvents['LoadedPrimaryIndexBytes']
 FROM system.query_log
-WHERE log_comment = '03273_reload_query' AND current_database = currentDatabase() AND type = 'QueryFinish'
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND log_comment = '03273_reload_query' AND current_database = currentDatabase() AND type = 'QueryFinish'
 ORDER BY event_time_microseconds;
 
 DROP TABLE t_primary_index_cache;
