@@ -1,5 +1,6 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, zookeeper
 -- Tag no-fasttest: the Kafka engine is not built in fasttest
+-- Tag zookeeper: the table keeps its offsets in Keeper
 
 SET allow_kafka_offsets_storage_in_keeper = 1;
 

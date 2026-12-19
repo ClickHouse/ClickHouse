@@ -41,6 +41,7 @@
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/config_version.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
@@ -49,8 +50,6 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
-
-#include <unordered_set>
 
 #include <Databases/IDatabase.h>
 
@@ -1123,7 +1122,7 @@ Names parseTopics(String topic_list)
     boost::split(result, topic_list, [](char c) { return c == ','; });
     for (String & topic : result)
         boost::trim(topic);
-    std::unordered_set<String> seen;
+    UnorderedSetWithMemoryTracking<String> seen;
     std::erase_if(result, [&](const String & topic) { return !seen.insert(topic).second; });
     return result;
 }
