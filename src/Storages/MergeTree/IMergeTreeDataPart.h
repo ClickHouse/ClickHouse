@@ -170,7 +170,8 @@ public:
         const MutableDataPartStoragePtr & data_part_storage_,
         Type part_type_,
         const IMergeTreeDataPart * parent_part_,
-        PartDirIntent intent);
+        PartDirIntent intent,
+        bool persist_version_metadata = true);
 
     virtual bool isStoredOnReadonlyDisk() const = 0;
     virtual bool isStoredOnRemoteDisk() const = 0;
@@ -621,6 +622,10 @@ public:
     /// or the same broken part was already cloned to detached/.
     virtual DataPartStoragePtr makeCloneInDetached(const String & prefix, const StorageMetadataPtr & metadata_snapshot,
                                                    const DiskTransactionPtr & disk_transaction) const;
+
+    /// Throws `DIRECTORY_ALREADY_EXISTS` if `renameToDetached`, or `makeCloneInDetached` without a prefix, could
+    /// not pick a free directory name in `detached/` right now. Lets a caller fail before an irreversible step.
+    void checkCanPickNameInDetached(const String & prefix) const { (void)getRelativePathForDetachedPart(prefix, /* broken */ false); }
 
     /// Makes full clone of part in specified subdirectory (relative to storage data directory, e.g. "detached") on another disk
     MutableDataPartStoragePtr makeCloneOnDisk(
