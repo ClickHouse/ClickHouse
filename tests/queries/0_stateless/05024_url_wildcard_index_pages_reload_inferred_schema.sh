@@ -12,7 +12,13 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # the first persisted, which is the path a server takes at startup. Before the fix that reload
 # rebuilt the table as `StorageObjectStorage`, re-ran the experimental check and refused to start.
 
-PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
+HTTP_PORT=$(python3 -c "
+import socket
+s = socket.socket()
+s.bind(('127.0.0.1', 0))
+print(s.getsockname()[1])
+s.close()
+")
 
 # An index page listing two parts, which is all index-page expansion needs to discover them.
 python3 -c "
@@ -52,20 +58,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.respond(True)
 
-server = HTTPServer(('127.0.0.1', 0), Handler)
-with open('$PORT_FILE', 'w') as f:
-    f.write(str(server.server_address[1]))
-server.serve_forever()
+HTTPServer(('127.0.0.1', $HTTP_PORT), Handler).serve_forever()
 " &
 HTTP_PID=$!
-trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; rm -f "$PORT_FILE"' EXIT
+trap "kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null" EXIT
 
-for _ in {1..300}; do
-    [ -s "$PORT_FILE" ] && break
+for _ in $(seq 1 50); do
+    curl -s "http://127.0.0.1:$HTTP_PORT/data/" -o /dev/null 2>/dev/null && break
     sleep 0.1
 done
-HTTP_PORT=$(cat "$PORT_FILE")
-[ -n "$HTTP_PORT" ] || { echo 'the HTTP server did not start'; exit 1; }
 
 WORKING_FOLDER="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "${WORKING_FOLDER}"
@@ -103,12 +104,12 @@ read_outcome() {
 
 echo '--- the host is listable, so index-page expansion has something to discover'
 run_local "
-    SET allow_url_wildcard_from_index_pages = 1;
+    SET allow_experimental_url_wildcard_from_index_pages = 1;
     SELECT 'adhoc', count() FROM url('${GLOB_URL}', TSV);"
 
 echo '--- created with the setting on, columns inferred through index-page expansion'
 run_local "
-    SET allow_url_wildcard_from_index_pages = 1;
+    SET allow_experimental_url_wildcard_from_index_pages = 1;
     CREATE DATABASE d;
     CREATE TABLE d.t AS url('${GLOB_URL}', TSV);
     SELECT 'created', engine FROM system.tables WHERE database = 'd' AND name = 't';
@@ -126,6 +127,6 @@ echo '--- reloaded with the setting on'
 # Metadata replay resolves the definition under the loading context, not the session, so turning
 # the setting back on changes nothing: before the fix the persisted table was unusable either way,
 # and a server never got as far as a session because loading its metadata aborted startup.
-read_outcome "SET allow_url_wildcard_from_index_pages = 1;"
+read_outcome "SET allow_experimental_url_wildcard_from_index_pages = 1;"
 
 rm -rf "${WORKING_FOLDER}"

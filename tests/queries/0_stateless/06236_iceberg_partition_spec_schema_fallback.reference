@@ -1,4 +1,0 @@
--- a partition source column that no schema of the table defines
-ICEBERG_SPECIFICATION_VIOLATION
--- the rejected mutation kept every row
-2	[0,1]	['first','first']

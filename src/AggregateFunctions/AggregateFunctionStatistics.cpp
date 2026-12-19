@@ -8,7 +8,6 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
-#include <base/arithmeticOverflow.h>
 
 #include <cmath>
 
@@ -73,20 +72,11 @@ struct AggregateFunctionVarianceData
 
     void mergeWith(const AggregateFunctionVarianceData & source)
     {
-        if (source.count == 0)
+        UInt64 total_count = count + source.count;
+        if (total_count == 0)
             return;
 
-        /// With an empty side, `delta * delta * factor` is `x * 0`, which is NaN when `delta * delta` overflows.
-        if (count == 0)
-        {
-            *this = source;
-            return;
-        }
-
-        /// The count is a modular `UInt64` sum of the partial counts, as for `count`.
-        UInt64 total_count = common::addIgnoreOverflow(count, source.count);
-
-        Float64 factor = static_cast<Float64>(count) * static_cast<Float64>(source.count) / static_cast<Float64>(total_count);
+        Float64 factor = static_cast<Float64>(count * source.count) / static_cast<Float64>(total_count);
         Float64 delta = mean - source.mean;
 
         if (areComparable(count, source.count))
@@ -149,6 +139,8 @@ private:
     {
         if (count == 0)
             return std::numeric_limits<Float64>::infinity();
+        if (count == 1)
+            return 0.0;
         return m2 / static_cast<Float64>(count);
     }
 
@@ -171,7 +163,7 @@ private:
 
 public:
     explicit AggregateFunctionVariance(VarKind kind_, const DataTypePtr & arg)
-        : IAggregateFunctionDataHelper<AggregateFunctionVarianceData, AggregateFunctionVariance>({arg}, {}, make_intrusive<DataTypeFloat64>()),
+        : IAggregateFunctionDataHelper<AggregateFunctionVarianceData, AggregateFunctionVariance>({arg}, {}, std::make_shared<DataTypeFloat64>()),
         kind(kind_)
     {
     }
@@ -324,19 +316,11 @@ struct CovarianceData : public BaseCovarianceData<compute_marginal_moments>
 
     void mergeWith(const CovarianceData & source)
     {
-        if (source.count == 0)
+        UInt64 total_count = count + source.count;
+        if (total_count == 0)
             return;
 
-        /// With an empty side, `left_delta * right_delta * factor` is `x * 0`, which is NaN when `left_delta * right_delta` overflows.
-        if (count == 0)
-        {
-            *this = source;
-            return;
-        }
-
-        UInt64 total_count = common::addIgnoreOverflow(count, source.count);
-
-        Float64 factor = static_cast<Float64>(count) * static_cast<Float64>(source.count) / static_cast<Float64>(total_count);
+        Float64 factor = static_cast<Float64>(count * source.count) / static_cast<Float64>(total_count);
         Float64 left_delta = left_mean - source.left_mean;
         Float64 right_delta = right_mean - source.right_mean;
 
@@ -415,6 +399,8 @@ private:
     {
         if (count == 0)
             return std::numeric_limits<Float64>::infinity();
+        if (count == 1)
+            return 0.0;
         return co_moment / static_cast<Float64>(count);
     }
 
@@ -444,12 +430,12 @@ private:
 public:
     explicit AggregateFunctionCovariance(CovarKind kind_, const DataTypes & args) : IAggregateFunctionDataHelper<
         CovarianceData<compute_marginal_moments>,
-        AggregateFunctionCovariance<compute_marginal_moments>>(args, {}, make_intrusive<DataTypeFloat64>()),
+        AggregateFunctionCovariance<compute_marginal_moments>>(args, {}, std::make_shared<DataTypeFloat64>()),
         kind(kind_)
     {
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         switch (kind)
         {
@@ -459,7 +445,7 @@ public:
         }
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+    bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

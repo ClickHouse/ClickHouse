@@ -9,8 +9,22 @@ namespace
 {
     std::shared_ptr<OpenTelemetrySpanLog> getSpanLog()
     {
-        if (const auto global_context = Context::getGlobalContextInstance())
-            return global_context->getOpenTelemetrySpanLog();
+        static std::shared_ptr<OpenTelemetrySpanLog> span_log;
+
+        if (auto maybe_span_log = std::atomic_load_explicit(&span_log, std::memory_order_relaxed))
+        {
+            return maybe_span_log;
+        }
+
+        if (const auto maybe_global_context = Context::getGlobalContextInstance())
+        {
+            if (auto maybe_span_log = maybe_global_context->getOpenTelemetrySpanLog())
+            {
+                std::atomic_store_explicit(&span_log, maybe_span_log, std::memory_order_relaxed);
+                return maybe_span_log;
+            }
+        }
+
         return nullptr;
     }
 
@@ -85,8 +99,8 @@ void ZooKeeperOpentelemetrySpans::maybeFinalizeImpl(
     maybe_span.span->status_message = error_message;
 
 #if USE_NURAFT
-    const auto keeper_dispatcher = getKeeperDispatcher();
-    if (keeper_dispatcher && !keeper_dispatcher->getKeeperContext()->isShutdownCalled())
+    static const auto keeper_dispatcher = getKeeperDispatcher();
+    if (keeper_dispatcher)
         attributes.emplace_back("raft.role", keeper_dispatcher->getRoleString());
 #endif
 

@@ -11,7 +11,6 @@
 #include <fstream>
 #include <iterator>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -123,11 +122,9 @@ TEST(FileChannelRotation, NoFreeDescriptorsDuringRotation)
     expectNoFreeDescriptors(*channel, "rotation without free descriptors");
     EXPECT_TRUE(std::filesystem::exists(path + ".0"));
     EXPECT_EQ(0u, channel->size());
-    /// Opening is retried at most once per second, so the following message is dropped without an error.
-    EXPECT_NO_THROW(channel->log(makeMessage("dropped while the file cannot be opened")));
+    expectNoFreeDescriptors(*channel, "still no free descriptors");
 
     guard.release();
-    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
 
     const std::string marker = "logged after descriptors were released";
     ASSERT_NO_THROW(channel->log(makeMessage(marker)));
