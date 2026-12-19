@@ -689,8 +689,9 @@ class Backup:
         contents = xmlroot.find("contents")
         for file in contents:
             name = file.find("name").text
-            if not name.startswith("/"):
-                name = "/" + name
+            name = "/" + name.lstrip("/")
+            if ".." in name.split("/"):
+                raise Exception(f"Invalid file name {name} in backup {self}")
 
             fi = FileInfo(name)
             fi.size = int(file.find("size").text)
@@ -726,8 +727,11 @@ class Backup:
                     data_file = (
                         data_file_node.text if (data_file_node is not None) else fi.name
                     )
-                    if not data_file.startswith("/"):
-                        data_file = "/" + data_file
+                    data_file = "/" + data_file.lstrip("/")
+                    if ".." in data_file.split("/"):
+                        raise Exception(
+                            f"Invalid data file name {data_file} in backup {self}"
+                        )
                     fi.data_file = data_file
 
             self.__file_infos[fi.name] = fi
