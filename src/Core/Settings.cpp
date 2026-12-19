@@ -6727,6 +6727,15 @@ Possible values:
 
 - true, false
 )", 0)                                                                                                                                         \
+    DECLARE(Bool, optimize_map_alias_pushdown, false, R"(
+Push constant-key lookups and membership checks through table `ALIAS` columns of type `Map`.
+The optimization can simplify key-only `mapFilter` predicates, value-only `mapApply` transformations,
+`mapUpdate`, `map`, `if`, `multiIf` and nested aliases. For example, a lookup of `'service'` in
+`mapUpdate(attrs, map('service', service_name))` can read `service_name` directly.
+Column privileges are checked on the queried alias. Eliminating unused expressions can suppress
+exceptions they would otherwise raise.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "Push constant-key Map lookups into ALIAS column expressions."}) \
     DECLARE(Bool, optimize_append_index, false, R"(
 Use [constraints](/reference/statements/create/table#constraints) in order to append index condition. The default is `false`.
 
