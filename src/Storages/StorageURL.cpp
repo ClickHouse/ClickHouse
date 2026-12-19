@@ -462,6 +462,15 @@ public:
         }
     }
 
+    /// The exact number of addresses when the pattern fitted into the first batch, if the filter has pruned them.
+    std::optional<size_t> exactSize()
+    {
+        std::lock_guard lock(mutex);
+        if (filter_deferred)
+            return std::nullopt;
+        return exact_size;
+    }
+
     /// The exact number of addresses when the pattern fitted into the first batch, an upper bound
     /// otherwise. It is only used to detect an empty glob.
     size_t size()
@@ -680,6 +689,11 @@ size_t StorageURLSource::DisclosedGlobIterator::sizeForStreams(size_t requested)
     return pimpl->sizeForStreams(requested);
 }
 
+std::optional<size_t> StorageURLSource::DisclosedGlobIterator::exactSize()
+{
+    return pimpl->exactSize();
+}
+
 StorageURLSource::StorageURLSource(
     const ReadFromFormatInfo & info,
     std::shared_ptr<IteratorWrapper> uri_iterator_,
@@ -700,7 +714,8 @@ StorageURLSource::StorageURLSource(
     bool need_only_count_,
     bool count_in_one_chunk_,
     StorageID storage_id_,
-    ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_)
+    ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_,
+    RowsToReadTotalPtr rows_to_read_total_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , WithContext(context_)
     , name(std::move(name_))
@@ -723,6 +738,7 @@ StorageURLSource::StorageURLSource(
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , allow_query_condition_cache((http_method.empty() || http_method == Poco::Net::HTTPRequest::HTTP_GET) && !callback && params.empty())
+    , rows_to_read_total(std::move(rows_to_read_total_))
 {
     if (getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files] && canUseNumRowsFromSchemaCache(format_settings, getContext()))
         num_rows_cache_header_hash = getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext());
@@ -755,9 +771,12 @@ StorageURLSource::StorageURLSource(
         {
             do
             {
+                /// The previous URL, if it was skipped without being read, has no rows to read.
+                countRowsToReadOfCurrentFile(0);
                 current_uri_options = (*uri_iterator)();
                 if (current_uri_options.empty())
                     return false;
+                rows_to_read_of_current_file_pending = true;
 
                 auto first_option = current_uri_options.cbegin();
                 uri_and_buf = getFirstAvailableURIAndReadBuffer(
@@ -876,6 +895,8 @@ StorageURLSource::StorageURLSource(
 
         if (num_rows_from_cache)
         {
+            countRowsToReadOfCurrentFile(*num_rows_from_cache);
+
             /// We should not return single chunk with all number of rows,
             /// because there is a chance that this chunk will be materialized later
             /// (it can cause memory problems even with default values in columns or when virtual columns are requested).
@@ -947,6 +968,14 @@ StorageURLSource::StorageURLSource(
 
 StorageURLSource::~StorageURLSource() = default;
 
+void StorageURLSource::countRowsToReadOfCurrentFile(std::optional<size_t> rows)
+{
+    if (!rows_to_read_total || !std::exchange(rows_to_read_of_current_file_pending, false))
+        return;
+    if (auto increase = rows_to_read_total->addFile(rows))
+        addTotalRowsApprox(*increase);
+}
+
 /// Release the reader, the format and the HTTP buffer on every exit from the reading loop, not only
 /// at the end of a file: `ISource::work` merely marks the source finished, the processor itself is
 /// destroyed only when the whole query is, and a query cancelled softly - a `max_execution_time`
@@ -1016,6 +1045,9 @@ Chunk StorageURLSource::generate()
             }
 
             pulled = reader->pull(chunk);
+            /// The format knows the rows of the file once it has read the file's metadata, so after the first pull.
+            if (input_format)
+                countRowsToReadOfCurrentFile(input_format->getApproxTotalRowsToRead());
 
             /// `pull` may complete after the source was cancelled. Do not return this chunk:
             /// `ISource::prepare` pushes the result before it notices cancellation.
@@ -2193,6 +2225,8 @@ private:
     std::shared_ptr<StorageURLSource::IteratorWrapper> iterator_wrapper;
     bool is_url_with_globs = false;
     bool is_empty_glob = false;
+    /// The number of URLs to read, if it is known before reading, for `RowsToReadTotal`.
+    std::optional<size_t> num_uris;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
 
     void createIterator(const ActionsDAG::Node * predicate);
@@ -2326,6 +2360,7 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
             done = true;
             return *uri_options;
         });
+        num_uris = 1;
 
         return;
     }
@@ -2382,6 +2417,7 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
             });
 
         num_streams = std::min(num_streams, glob_iterator->sizeForStreams(num_streams));
+        num_uris = glob_iterator->exactSize();
     }
 }
 
@@ -2407,6 +2443,11 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
 
     const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
 
+    /// Only if the number of URLs is known before reading, see `RowsToReadTotal`.
+    RowsToReadTotalPtr rows_to_read_total;
+    if (num_uris && *num_uris)
+        rows_to_read_total = std::make_shared<RowsToReadTotal>(*num_uris, getQueryInfo().trivial_limit);
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         auto source = std::make_shared<StorageURLSource>(
@@ -2429,7 +2470,8 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
             need_only_count,
             count_in_one_chunk,
             storage->getStorageID(),
-            storage->check_redirect_access ? makeRedirectAccessCheck(context) : nullptr);
+            storage->check_redirect_access ? makeRedirectAccessCheck(context) : nullptr,
+            rows_to_read_total);
 
         pipes.emplace_back(std::move(source));
     }

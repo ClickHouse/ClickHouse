@@ -11,6 +11,7 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/Cache/SchemaCache.h>
 #include <Storages/IStorage.h>
+#include <Storages/RowsToReadTotal.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Common/FileRenamer.h>
 #include <Common/Logger.h>
@@ -396,7 +397,8 @@ private:
         LazyFileRegistryPtr lazy_row_index_registry_ = nullptr,
         TopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_ = nullptr,
         const UUID & query_condition_cache_table_id_ = UUIDHelpers::Nil,
-        SplitFilePtr split_file_ = nullptr);
+        SplitFilePtr split_file_ = nullptr,
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
 
     /**
       * If specified option --rename_files_after_processing and files created by TableFunctionFile
@@ -489,6 +491,13 @@ private:
     /// If set, this source reads the buckets of `split_file` it takes; `split_file_bucket` is the current one.
     SplitFilePtr split_file;
     size_t split_file_bucket = 0;
+
+    /// See `RowsToReadTotal`. Unset if the total is not counted, e.g. for an archive.
+    RowsToReadTotalPtr rows_to_read_total;
+    /// The current file, or bucket of a split file, has been taken but is not counted in `rows_to_read_total` yet.
+    bool rows_to_read_of_current_file_pending = false;
+    /// Counts the current file in `rows_to_read_total` if it is not counted yet, and reports by how much the total grows.
+    void countRowsToReadOfCurrentFile(std::optional<size_t> rows);
 
     std::shared_ptr<IArchiveReader> archive_reader;
     std::unique_ptr<IArchiveReader::FileEnumerator> file_enumerator;
