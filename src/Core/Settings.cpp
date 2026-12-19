@@ -5594,6 +5594,12 @@ If disabled, the result has the type of the widest argument with its maximum pre
 `Decimal(18, 9) * Decimal(18, 9)` is `Decimal(18, 18)`, where a product of ten or more does not fit and throws an exception.
 
 The setting does not change the type of the product of a `Decimal` and an integer: it is the type of the `Decimal` argument.
+
+The type of an expression that is stored in a table definition is calculated again when the table is loaded, so the setting changes it for the tables that already exist.
+A table created by a version before 27.1 that has a product of two `Decimal` values in the sorting key or in a data skipping index of a `MergeTree` table,
+in an aggregate projection, or in a materialized view that writes states of aggregate functions (such as `sumState(price * quantity)`), does not work with the new type:
+reading the table or inserting into it fails with `CANNOT_READ_ALL_DATA` or `CANNOT_CONVERT_TYPE`. The data is not changed.
+On a server that has such tables, disable this setting in the default profile (or set [compatibility](#compatibility) to the previous version) before the upgrade, or create the tables again.
 )", 0, \
         {"27.1", false, true, "The product of two `Decimal` values is exact: the precision of the result is the sum of the precisions of the arguments."}) \
     DECLARE(Bool, allow_custom_error_code_in_throwif, false, R"(
