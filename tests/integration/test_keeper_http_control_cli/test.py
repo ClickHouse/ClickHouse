@@ -5,6 +5,7 @@ import uuid
 
 import pytest
 import requests
+from kazoo.security import make_digest_acl
 
 import helpers.keeper_utils as keeper_utils
 from helpers.cluster import (
@@ -288,6 +289,40 @@ def test_http_commands_complete(started_cluster):
         finally:
             if client.exists(dirname):
                 client.rmr(dirname)
+
+
+def test_completion_with_restricted_child(started_cluster):
+    leader = keeper_utils.get_leader(cluster, [node1, node2, node3])
+    url = f"http://{leader.ip_address}:9182/api/v1/commands"
+    zk = keeper_utils.get_fake_zk(cluster, leader.name)
+    root = f"/{uuid.uuid4()}_acl"
+    try:
+        zk.add_auth("digest", "owner:password")
+        zk.ensure_path(f"{root}/visible/child")
+        zk.create(
+            f"{root}/restricted", acl=[make_digest_acl("owner", "password", all=True)]
+        )
+        zk.create(f"{root}/restricted/child")
+
+        # The parent lists both names. Only the accessible child's stat can
+        # contribute a directory suffix, with or without a display limit.
+        for prefix, limit, expected in (
+            ("ls ", None, ["restricted", "visible/"]),
+            ("ls ", 1000, ["restricted", "visible/"]),
+            ("ls '", 1000, ["'restricted'", "'visible/"]),
+        ):
+            response = requests.get(
+                url,
+                params={"complete": prefix, "cwd": root, "complete_limit": limit},
+                timeout=10,
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["completions"] == expected
+    finally:
+        if zk.exists(root):
+            zk.delete(root, recursive=True)
+        zk.stop()
+        zk.close()
 
 
 def test_dashboard_cli(started_cluster):

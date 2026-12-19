@@ -147,12 +147,52 @@ void addCompletion(KeeperCompletionResult & result, String value, size_t limit)
     shrinkCommonPrefix(result.common_prefix, value);
 }
 
-void appendCompletionSuffix(String & completion, char quote, bool has_children)
+void appendDirectorySlash(String & completion, const Coordination::Response & response)
 {
-    if (has_children)
+    using enum Coordination::Error;
+    if (response.error != ZOK && response.error != ZNONODE && response.error != ZNOAUTH)
+        throw Coordination::Exception(response.error);
+
+    if (response.error == ZOK && dynamic_cast<const Coordination::ExistsResponse &>(response).stat.numChildren > 0)
         completion += '/';
-    else if (quote)
-        completion += quote;
+}
+
+void appendDirectorySlashes(
+    zkutil::ZooKeeper & keeper,
+    const String & parent,
+    const VectorWithMemoryTracking<std::string_view> & children,
+    std::vector<String> & completions)
+{
+    const bool multi_read = keeper.isFeatureEnabled(KeeperFeatureFlag::MULTI_READ);
+    for (size_t begin = 0; begin < children.size(); begin += zkutil::MULTI_BATCH_SIZE)
+    {
+        const size_t end = std::min(begin + zkutil::MULTI_BATCH_SIZE, children.size());
+        if (multi_read)
+        {
+            Coordination::Requests requests;
+            requests.reserve(end - begin);
+            for (size_t i = begin; i < end; ++i)
+                requests.emplace_back(zkutil::makeExistsRequest(zkutil::joinZooKeeperPath(parent, children[i])));
+
+            /// The aggregate error can be the first child's error. Inspect each
+            /// response separately so one denied stat doesn't hide its siblings.
+            Coordination::Responses responses;
+            const auto code = keeper.tryMultiNoThrow(requests, responses);
+            if (responses.size() != requests.size())
+                throw Coordination::Exception(code == Coordination::Error::ZOK ? Coordination::Error::ZMARSHALLINGERROR : code);
+            for (size_t i = begin; i < end; ++i)
+                appendDirectorySlash(completions[i], *responses[i - begin]);
+        }
+        else
+        {
+            VectorWithMemoryTracking<zkutil::ZooKeeper::FutureExists> futures;
+            futures.reserve(end - begin);
+            for (size_t i = begin; i < end; ++i)
+                futures.emplace_back(keeper.asyncTryExistsNoThrow(zkutil::joinZooKeeperPath(parent, children[i])));
+            for (size_t i = begin; i < end; ++i)
+                appendDirectorySlash(completions[i], futures[i - begin].get());
+        }
+    }
 }
 
 KeeperClientBase::CommandsMap createCommandsMap()
@@ -289,27 +329,16 @@ KeeperCompletionResult KeeperClientBase::completeQueryPrefix(
 
     try
     {
-        /// Fetch stats in the listing only when requesting the whole directory.
-        /// Previews and selective prefixes need stats for at most the displayed matches.
-        const bool with_stats = !limit && path.child.empty() && keeper->isFeatureEnabled(KeeperFeatureFlag::LIST_WITH_OPTIONS);
-        Coordination::ListWithOptionsResponse listing;
-        if (with_stats)
-            listing = keeper->asyncListWithOptions(parent, {.with_stat = true}).get();
-        else
-            listing.names = keeper->getChildren(parent);
-
-        VectorWithMemoryTracking<size_t> matched_indices;
-        for (size_t i = 0; i < listing.names.size(); ++i)
+        const auto children = keeper->getChildren(parent);
+        VectorWithMemoryTracking<std::string_view> matches;
+        for (const auto & child : children)
         {
-            const auto & child = listing.names[i];
             auto extension = completeChild(path, child);
             if (!extension)
                 continue;
             addCompletion(result, std::move(*extension), limit);
-            if (with_stats)
-                appendCompletionSuffix(result.completions.back(), path.quote, listing.stats[i].numChildren > 0);
-            else if (!limit || result.count <= limit)
-                matched_indices.push_back(i);
+            if (!limit || result.count <= limit)
+                matches.emplace_back(child);
         }
 
         /// Distinct siblings cannot share a trailing slash or a closing quote.
@@ -320,28 +349,21 @@ KeeperCompletionResult KeeperClientBase::completeQueryPrefix(
             return result;
         }
 
-        if (!matched_indices.empty())
-        {
-            VectorWithMemoryTracking<String> paths;
-            paths.reserve(matched_indices.size());
-            for (size_t index : matched_indices)
-                paths.emplace_back(zkutil::joinZooKeeperPath(parent, listing.names[index]));
-
-            auto responses = keeper->exists(paths.begin(), paths.end());
-            for (size_t i = 0; i < paths.size(); ++i)
-            {
-                const auto & response = responses[i];
-                const bool has_children = response.error == Coordination::Error::ZOK && response.stat.numChildren > 0;
-                appendCompletionSuffix(result.completions[i], path.quote, has_children);
-            }
-        }
+        appendDirectorySlashes(*keeper, parent, matches, result.completions);
     }
     catch (const Coordination::Exception &)
     {
-        /// Completion is best-effort, for example when a parent disappeared while typing.
-        result.completions.clear();
-        result.count = 0;
-        return result;
+        /// Without `MULTI_READ`, a denied child stat can expire the TCP session.
+        /// Keep any names already returned by the readable parent.
+        if (result.completions.empty())
+            return result;
+    }
+
+    if (path.quote)
+    {
+        for (auto & completion : result.completions)
+            if (!completion.ends_with('/'))
+                completion += path.quote;
     }
 
     std::sort(result.completions.begin(), result.completions.end());
