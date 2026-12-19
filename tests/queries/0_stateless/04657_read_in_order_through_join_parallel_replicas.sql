@@ -1,5 +1,5 @@
--- Read-in-order state that lives outside `SelectQueryInfo` (`virtual_row_conversion`,
--- `prefer_multiple_streams`) must survive the rebuild of `ReadFromMergeTree` done by
+-- Read-in-order state that lives outside `SelectQueryInfo` (`virtual_row_conversion`)
+-- must survive the rebuild of `ReadFromMergeTree` done by
 -- `createLocalParallelReplicasReadingStep`: the local replica plan replaces every read step with a
 -- freshly constructed one, and the constructor only carries `SelectQueryInfo`.
 -- Pin that the read-in-order-through-join query returns the same rows with and without a local
@@ -18,7 +18,7 @@ INSERT INTO payloads_04657 SELECT concat('Payload ', toString(number)), toString
 
 SET enable_analyzer = 1;
 SET max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
-SET optimize_read_in_order = 1, query_plan_read_in_order = 1, query_plan_read_in_order_through_join = 1;
+SET optimize_read_in_order = 1, query_plan_read_in_order_through_join = 1;
 SET read_in_order_use_virtual_row = 1;
 SET min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
 SET query_plan_optimize_join_order_limit = 1, query_plan_join_swap_table = 0;
