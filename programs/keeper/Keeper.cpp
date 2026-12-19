@@ -644,7 +644,8 @@ try
     /// TLS certificates, keys and CA certificates are reloaded by CertificateReloader when these files change.
     std::vector<std::string> extra_paths = {include_from_path};
     for (const auto * key : {"openSSL.server.certificateFile", "openSSL.server.privateKeyFile", "openSSL.server.caConfig",
-                             "openSSL.client.certificateFile", "openSSL.client.privateKeyFile", "openSSL.client.caConfig"})
+                             "openSSL.server.crlFile", "openSSL.client.certificateFile", "openSSL.client.privateKeyFile",
+                             "openSSL.client.caConfig", "openSSL.client.crlFile"})
     {
         if (auto file_path = config().getString(key, ""); !file_path.empty())
             extra_paths.emplace_back(std::move(file_path));

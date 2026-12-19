@@ -288,6 +288,7 @@ to be specified as follows:
 </protocols>
 ```
 
-A TLS layer can also set `cipherList` and `cipherSuites`, but they only take effect when the layer
+A TLS layer can also set `cipherList`, `cipherSuites` and `crlFile` (since version 26.12), but they only take effect when the layer
 has its own `privateKeyFile` (and `certificateFile`, if the certificate is in a separate file). A
-non-empty `cipherSuites` in a layer without them is a startup error.
+non-empty `cipherSuites` or `crlFile` in a layer without them is a startup error.
+A layer with its own key pair but without `caConfig` uses the `caConfig` of `openSSL.server`, and its `crlFile` unless the layer sets one, and reloads them when they change.

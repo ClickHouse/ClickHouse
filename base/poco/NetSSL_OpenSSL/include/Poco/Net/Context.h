@@ -111,6 +111,7 @@ namespace Net
             std::string caDefaultDir;
             std::string caDefaultFile;
             std::string caLocation;
+            std::string crlFile;
             bool caEmbedded = false;
             /// Whether the CA certificates embedded into the binary were added to the store
             /// because none were found on the filesystem.
@@ -134,6 +135,9 @@ namespace Net
             /// Path to the file or directory containing the CA/root certificates.
             /// Can be empty if the OpenSSL builtin CA certificates
             /// are used (see loadDefaultCAs).
+
+            std::string crlFile;
+            /// Path to a PEM file with CRLs. If set, it must contain a CRL from every CA in the peer's chain.
 
             VerificationMode verificationMode;
             /// Specifies whether and how peer certificates are validated.
@@ -253,6 +257,7 @@ namespace Net
         /// on the server, as well as on the client side.
         ///
         /// The default is disabled session caching.
+        /// A context with a CRL file never caches sessions.
         ///
         /// To enable session caching on the server side, use the
         /// two-argument version of this method to specify

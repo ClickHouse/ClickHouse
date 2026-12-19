@@ -808,10 +808,13 @@ PostgreSQLHandler::PostgreSQLHandler(
     if (!params.privateKeyFile.empty() && !params.certificateFile.empty())
     {
         params.caLocation = config.getString(prefix + Poco::Net::SSLManager::CFG_CA_LOCATION, "");
+        params.crlFile = config.getString(prefix + Poco::Net::SSLManager::CFG_CRL_FILE, "");
         if (params.caLocation.empty())
         {
             auto ctx = Poco::Net::SSLManager::instance().defaultServerContext();
             params.caLocation = ctx->getCAPaths().caLocation;
+            if (params.crlFile.empty())
+                params.crlFile = ctx->getCAPaths().crlFile;
         }
 
         params.verificationMode = Poco::Net::SSLManager::VAL_VER_MODE;

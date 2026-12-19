@@ -559,9 +559,11 @@ namespace ServerSetting
     extern const ServerSettingsString openssl_server_certificate_file;
     extern const ServerSettingsString openssl_server_private_key_file;
     extern const ServerSettingsString openssl_server_ca_config;
+    extern const ServerSettingsString openssl_server_crl_file;
     extern const ServerSettingsString openssl_client_certificate_file;
     extern const ServerSettingsString openssl_client_private_key_file;
     extern const ServerSettingsString openssl_client_ca_config;
+    extern const ServerSettingsString openssl_client_crl_file;
     extern const ServerSettingsString distributed_ddl_path;
     extern const ServerSettingsString distributed_ddl_replicas_path;
     extern const ServerSettingsInt32 distributed_ddl_pool_size;
@@ -2735,14 +2737,16 @@ try
     watch_path(server_settings[ServerSetting::openssl_server_certificate_file]);
     watch_path(server_settings[ServerSetting::openssl_server_private_key_file]);
     watch_path(server_settings[ServerSetting::openssl_server_ca_config]);
+    watch_path(server_settings[ServerSetting::openssl_server_crl_file]);
     watch_path(server_settings[ServerSetting::openssl_client_certificate_file]);
     watch_path(server_settings[ServerSetting::openssl_client_private_key_file]);
     watch_path(server_settings[ServerSetting::openssl_client_ca_config]);
+    watch_path(server_settings[ServerSetting::openssl_client_crl_file]);
 
     Poco::Util::AbstractConfiguration::Keys protocols;
     config().keys("protocols", protocols);
     for (const auto & protocol : protocols)
-        for (const auto * key : {"certificateFile", "privateKeyFile", "caConfig"})
+        for (const auto * key : {"certificateFile", "privateKeyFile", "caConfig", "crlFile"})
             watch_path(config().getString("protocols." + protocol + "." + key, ""));
 
     DNSResolver::instance().setFilterSettings(server_settings[ServerSetting::dns_allow_resolve_names_to_ipv4], server_settings[ServerSetting::dns_allow_resolve_names_to_ipv6]);
@@ -4732,22 +4736,24 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
             if (type == "interserver")
                 has_interserver = true;
 
-            if ((type == "tls" || type == "postgres") && !Poco::trim(config.getString(prefix + "cipherSuites", "")).empty())
+            for (const auto * key : {"cipherSuites", "crlFile"})
             {
+                if ((type != "tls" && type != "postgres") || Poco::trim(config.getString(prefix + key, "")).empty())
+                    continue;
                 const auto private_key_file = config.getString(prefix + "privateKeyFile", "");
                 if (private_key_file.empty() || config.getString(prefix + "certificateFile", private_key_file).empty())
                 {
-                    ///  builds a context of its own for an ACME certificate too, but it reads the
+                    /// `TLSHandler` builds a context of its own for an ACME certificate too, but it reads the
                     /// layer-local TLS options only together with a key pair, so the value would be dropped.
                     if (type == "tls" && config.has("acme"))
                         throw Exception(
                             ErrorCodes::INVALID_CONFIG_PARAMETER,
-                            "Protocol '{}': 'cipherSuites' in '{}' is not applied to a layer served with an ACME certificate; "
-                            "set it in the 'openSSL.server' section or give the layer its own 'privateKeyFile'", protocol, conf_name);
+                            "Protocol '{}': '{}' in '{}' is not applied to a layer served with an ACME certificate; "
+                            "set it in the 'openSSL.server' section or give the layer its own 'privateKeyFile'", protocol, key, conf_name);
                     throw Exception(
                         ErrorCodes::INVALID_CONFIG_PARAMETER,
-                        "Protocol '{}': 'cipherSuites' in '{}' requires a 'privateKeyFile' (and 'certificateFile', if separate) "
-                        "in the same section, without them it cannot be applied", protocol, conf_name);
+                        "Protocol '{}': '{}' in '{}' requires a 'privateKeyFile' (and 'certificateFile', if separate) "
+                        "in the same section, without them it cannot be applied", protocol, key, conf_name);
                 }
             }
 
