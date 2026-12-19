@@ -1,0 +1,42 @@
+-- The top is inside a small plateau: the selection keeps the ties
+UInt64 key	10	1	1	1	1
+UInt64 key, the other direction of the key	10	1	1	1	-
+String key	10	1	1	1	1
+Two keys	10	1	1	1	-
+LowCardinality key	10	1	1	1	-
+Nullable key that ties and wins	10	1	1	1	-
+Nullable key that ties and loses	10	1	1	1	-
+Count of an argument	10	1	1	1	-
+Count among other aggregates	10	1	1	1	-
+States with destructors	10	1	1	1	-
+The next key is an aggregate	10	1	1	1	-
+Offset inside the ties	5	1	1	1	-
+A limit above the plateau	25000	1	1	1	-
+Without the adaptive aggregation	10	1	1	1	-
+Without the adaptive aggregation, count among other aggregates	10	1	1	1	-
+Spilled records	10	1	1	1	-
+Streams that never froze	10	1	1	1	-
+Throw-mode group limit	10	1	1	1	-
+-- The top is inside a plateau that is most of a bucket: the buckets convert as usual
+Descending order	10	1	1	0	-
+All the groups tie	10	1	1	0	-
+All the groups tie, Nullable key	10	1	1	0	-
+All the groups tie, without the adaptive aggregation	10	1	1	0	-
+All the groups tie, large buckets	10	1	1	0	-
+All the groups tie, large buckets, without the adaptive aggregation	10	1	1	0	-
+-- The selection is not used
+With ties	10	1	0	0	-
+Ascending order	10	1	0	0	-
+Ascending order, count among other aggregates	10	1	0	0	-
+Ascending order, all the groups tie	10	1	0	0	-
+uniqExact	10	1	0	0	-
+Selection by the result	10	1	0	0	-
+Threshold merge	10	1	0	0	-
+-- The plan
+One sort key	1
+Two sort keys	│  Bucket top-K: 10 descending, keeps ties
+Two sort keys, offset	│  Bucket top-K: 15 descending, keeps ties
+Two sort keys, ascending	0
+Two sort keys, JSON	1
+The count is not the first key	0
+uniqExact with two sort keys	0

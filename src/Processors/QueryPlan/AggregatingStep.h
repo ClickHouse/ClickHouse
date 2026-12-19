@@ -98,11 +98,12 @@ public:
     [[nodiscard]] bool canUseRadixUniqExact() const;
 
     /// See `Aggregator::Params::bucket_top_k`; called by the plan optimization.
-    void enableBucketTopK(size_t n, bool ascending, size_t rank_index)
+    void enableBucketTopK(size_t n, bool ascending, size_t rank_index, bool keeps_ties)
     {
         params.bucket_top_k = n;
         params.bucket_top_k_ascending = ascending;
         params.bucket_top_k_rank_index = rank_index;
+        params.bucket_top_k_keeps_ties = keeps_ties;
     }
 
     void enableResultBucketTopK(size_t n, int direction, int nulls_direction, size_t rank_index)
