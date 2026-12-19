@@ -9,6 +9,7 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Core/Names.h>
+#include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
@@ -16,6 +17,7 @@
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
+#include <Interpreters/replaceLegacyToTime.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
@@ -35,6 +37,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool use_legacy_to_time;
+}
 
 namespace ErrorCodes
 {
@@ -340,6 +347,12 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
     /// ContextAccess::getRowPolicyFilter rejects such policies when they are actually used.
     for (const auto & [filter_type, filter] : query.filters)
         checkRowPolicyFilterExpression(filter);
+
+    /// A filter is resolved again for every reader, so the spelling of `toTime` chosen by the settings of this query is written out.
+    if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
+        for (const auto & [filter_type, filter] : query.filters)
+            if (filter)
+                replaceLegacyToTime(*filter);
 
     /// Must be done before replication: a DDL worker resolves a bare table name in its own current database.
     query.replaceEmptyDatabase(getContext()->getCurrentDatabase());

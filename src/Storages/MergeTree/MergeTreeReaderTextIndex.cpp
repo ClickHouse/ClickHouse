@@ -526,19 +526,11 @@ size_t MergeTreeReaderTextIndex::readRows(
         }
     }
 
-    /// Evaluate the fallback expressions once for all rows read rather than for each mark:
-    /// a slice of the physical columns per mark would copy them, which costs as much as the evaluation itself.
-    std::vector<ColumnPtr> fallback_results(res_columns.size());
-    if (!fallback_block.empty())
+    auto is_filled_from_fallback = [&](size_t i)
     {
-        for (size_t i = 0; i < res_columns.size(); ++i)
-        {
-            if (use_fallback[i] && !is_always_true[i] && !getFoldedPostings(i))
-                fallback_results[i] = evaluateFallback(columns_to_read[i].name, fallback_block);
-        }
-    }
+        return !fallback_block.empty() && use_fallback[i] && !is_always_true[i] && !getFoldedPostings(i);
+    };
 
-    size_t fallback_offset = 0;
     std::optional<size_t> last_processed_mark;
 
     while (read_rows < max_rows_to_read && from_mark < total_marks)
@@ -567,7 +559,7 @@ size_t MergeTreeReaderTextIndex::readRows(
         for (size_t i = 0; i < res_columns.size(); ++i)
         {
             /// Filled once for all rows read, after the loop.
-            if (getFoldedPostings(i))
+            if (getFoldedPostings(i) || is_filled_from_fallback(i))
                 continue;
 
             auto & column_mutable = *res_columns[i];
@@ -576,17 +568,6 @@ size_t MergeTreeReaderTextIndex::readRows(
             {
                 auto & column_data = assert_cast<ColumnUInt8 &>(column_mutable).getData();
                 column_data.resize_fill(column_mutable.size() + rows_to_read, 1);
-            }
-            else if (fallback_results[i])
-            {
-                const auto & result_data = assert_cast<const ColumnUInt8 &>(*fallback_results[i]).getData();
-                if (fallback_offset + rows_to_read > result_data.size())
-                    throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "The fallback evaluation of the text index returned {} rows, but rows [{}, {}) are needed",
-                        result_data.size(), fallback_offset, fallback_offset + rows_to_read);
-
-                auto & column_data = assert_cast<ColumnUInt8 &>(column_mutable).getData();
-                column_data.insert(result_data.begin() + fallback_offset, result_data.begin() + fallback_offset + rows_to_read);
             }
             else if (const auto & search_query = search_queries[i];
                      search_query && search_query->getSearchMode() == TextSearchMode::Phrase)
@@ -606,7 +587,6 @@ size_t MergeTreeReaderTextIndex::readRows(
 
         from_row += rows_to_read;
         read_rows += rows_to_read;
-        fallback_offset += rows_to_read;
         last_processed_mark = from_mark;
 
         if (from_row == mark_end_row)
@@ -625,7 +605,23 @@ size_t MergeTreeReaderTextIndex::readRows(
         for (size_t i = 0; i < res_columns.size(); ++i)
         {
             if (const auto * folded_postings = getFoldedPostings(i))
+            {
                 fillColumnFromPostings(*res_columns[i], *folded_postings, from_row - read_rows, read_rows);
+            }
+            else if (is_filled_from_fallback(i))
+            {
+                /// Evaluated once for all rows read, as a slice of the physical columns per mark would copy them,
+                /// and one column at a time, so that only one result is alive.
+                auto result = evaluateFallback(columns_to_read[i].name, fallback_block);
+                const auto & result_data = assert_cast<const ColumnUInt8 &>(*result).getData();
+                if (read_rows > result_data.size())
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "The fallback evaluation of the text index returned {} rows, but rows [0, {}) are needed",
+                        result_data.size(), read_rows);
+
+                auto & column_data = assert_cast<ColumnUInt8 &>(*res_columns[i]).getData();
+                column_data.insert(result_data.begin(), result_data.begin() + read_rows);
+            }
         }
     }
 

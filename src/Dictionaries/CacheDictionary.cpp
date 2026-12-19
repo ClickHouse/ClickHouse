@@ -662,6 +662,13 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
 
             Columns fetched_columns_during_update = fetch_request.makeAttributesResultColumnsNonMutable();
 
+            /// `stopAndWait` finishes the queue when the dictionary is destroyed or shut down, then the update is not needed.
+            auto check_cancellation = [this]
+            {
+                if (update_queue.isFinished())
+                    throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
+            };
+
             io.executeWithCallbacks([&]()
             {
                 DictionaryPipelineExecutor executor(io.pipeline, configuration.use_async_executor);
@@ -670,6 +677,8 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
                 Block block;
                 while (executor.pull(block))
                 {
+                    check_cancellation();
+
                     Columns key_columns;
                     key_columns.reserve(skip_keys_size_offset);
 
@@ -719,7 +728,7 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
                 ProfiledExclusiveLock write_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs};
                 /// The cache storage is the dictionary's memory, not the source query's.
                 ServerOwnedMemoryScope server_owned;
-                cache_storage_ptr->insertColumnsForKeys(found_keys_in_source, fetched_columns_during_update);
+                cache_storage_ptr->insertColumnsForKeys(found_keys_in_source, fetched_columns_during_update, check_cancellation);
                 cache_storage_ptr->insertDefaultKeys(not_found_keys_in_source);
 
                 error_count = 0;
