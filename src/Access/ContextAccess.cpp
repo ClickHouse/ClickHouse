@@ -186,6 +186,11 @@ AccessRights ContextAccess::addImplicitAccessRights(const AccessRights & access,
         if ((res & alter_delete) && (res & select) && level <= 2)
             res |= move_partition;
 
+        /// READ, WRITE ON * => the deprecated source privileges, which a stored grant list does not keep.
+        static const AccessFlags read_write = AccessType::READ | AccessType::WRITE;
+        if ((level == 0) && res.contains(read_write))
+            res |= AccessFlags::allDeprecatedSourceFlags();
+
         max_flags |= res;
 
         return res;

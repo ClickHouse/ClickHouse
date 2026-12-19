@@ -506,6 +506,20 @@ AccessFlags AccessFlags::allUserNameFlags() { return Helper::instance().getUserN
 AccessFlags AccessFlags::allDefinerFlags() { return Helper::instance().getDefinerFlags(); }
 AccessFlags AccessFlags::allTableEngineFlags() { return Helper::instance().getTableEngineFlags(); }
 AccessFlags AccessFlags::allSourceFlags() { return Helper::instance().getSourceFlags(); }
+
+AccessFlags AccessFlags::allDeprecatedSourceFlags()
+{
+    static const AccessFlags res = []
+    {
+        AccessFlags flags = AccessType::SOURCES;
+#define ADD_DEPRECATED_SOURCE_FLAG(name, alias) flags |= AccessType::name;
+        APPLY_FOR_SOURCE(ADD_DEPRECATED_SOURCE_FLAG)
+#undef ADD_DEPRECATED_SOURCE_FLAG
+        return flags;
+    }();
+    return res;
+}
+
 AccessFlags AccessFlags::allFlagsGrantableOnGlobalLevel() { return Helper::instance().getAllFlagsGrantableOnGlobalLevel(); }
 AccessFlags AccessFlags::allFlagsGrantableOnGlobalWithParameterLevel() { return Helper::instance().getAllFlagsGrantableOnGlobalWithParameterLevel(); }
 AccessFlags AccessFlags::allFlagsGrantableOnDatabaseLevel() { return Helper::instance().getAllFlagsGrantableOnDatabaseLevel(); }
