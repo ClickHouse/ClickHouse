@@ -203,6 +203,7 @@ TEST(DistrustedCertificates, FromConfiguration)
              /// A `from_zk` substitution that did not happen, e.g. because the node does not exist.
              R"(<sha256 from_zk="/missing_node"/>)",
              R"(<include from_zk="/missing_node"/>)",
+             R"(<sha256 from_zk="/missing_node" replace="1">376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha256>)",
              "376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c"})
     {
         EXPECT_THROW(load(invalid), Poco::Net::SSLException) << invalid;
@@ -237,6 +238,28 @@ TEST(DistrustedCertificates, RejectedWithoutCallback)
 
     /// Like any other verification error, a callback can ignore it, and it stays the error of the verification.
     EXPECT_EQ(verifyWithOpenSSL(emsign_root_g1, [](int, X509_STORE_CTX *) { return 1; }), std::pair(1, X509_V_ERR_CERT_REVOKED));
+}
+
+TEST(DistrustedCertificates, NotFromZooKeeper)
+{
+    auto config = [](std::string_view open_ssl)
+    { return DB::ConfigHelper::createFromXMLString(fmt::format("<clickhouse><openSSL>{}</openSSL></clickhouse>", open_ssl)); };
+    const std::string list = "<distrustedPublicKeys><sha256>376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha256></distrustedPublicKeys>";
+
+    EXPECT_NO_THROW(Poco::Net::checkDistrustedPublicKeysNotFromZooKeeper(*config(""), *config("")));
+    EXPECT_NO_THROW(Poco::Net::checkDistrustedPublicKeysNotFromZooKeeper(*config(list), *config(list)));
+    EXPECT_THROW(
+        Poco::Net::checkDistrustedPublicKeysNotFromZooKeeper(*config(R"(<distrustedPublicKeys from_zk="/keys"/>)"), *config(list)),
+        Poco::Net::SSLException);
+    EXPECT_THROW(
+        Poco::Net::checkDistrustedPublicKeysNotFromZooKeeper(
+            *config(R"(<distrustedPublicKeys><sha256 from_zk="/key"/></distrustedPublicKeys>)"), *config(list)),
+        Poco::Net::SSLException);
+
+    /// A container that was not substituted is rejected like a child.
+    EXPECT_THROW(
+        Poco::Net::validateDistrustedPublicKeys(*config(R"(<distrustedPublicKeys from_zk="/missing_node"/>)")),
+        Poco::Net::SSLException);
 }
 
 #endif

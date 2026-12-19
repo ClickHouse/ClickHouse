@@ -22,6 +22,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <openssl/evp.h>
 #include <openssl/x509_vfy.h>
@@ -153,9 +154,20 @@ int checkDistrustedCertificate(const X509 * certificate) noexcept
 }
 
 
-static std::vector<SPKIHash> parseDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, bool only_if_not_loaded)
+static SSLException fromZooKeeperError(const std::string & path)
+{
+	return SSLException("Configuration error: " + path + " comes from ZooKeeper (from_zk), which is read over a connection "
+		"that the list has to check. Write the key into the configuration file");
+}
+
+
+static std::vector<SPKIHash> parseDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config)
 {
 	const std::string prefix = "openSSL.distrustedPublicKeys";
+	/// Only an element that was not substituted keeps `from_zk`: `checkDistrustedPublicKeysNotFromZooKeeper` covers the rest.
+	if (config.has(prefix + "[@from_zk]"))
+		throw fromZooKeeperError(prefix);
+
 	Poco::Util::AbstractConfiguration::Keys names;
 	config.keys(prefix, names);
 	if (names.empty() && !Poco::trim(config.getString(prefix, "")).empty())
@@ -164,17 +176,13 @@ static std::vector<SPKIHash> parseDistrustedPublicKeys(const Poco::Util::Abstrac
 	std::vector<SPKIHash> keys;
 	for (const std::string & name : names)
 	{
-		const std::string value = Poco::trim(config.getString(prefix + "." + name));
-
-		/// Not substituted yet, e.g. `<sha256 from_zk="..."/>` or `<include from_zk="..."/>`: ZooKeeper is read over a TLS
-		/// connection that this list has to check, so a key cannot come from there.
-		if (value.empty() && only_if_not_loaded && config.has(prefix + "." + name + "[@from_zk]"))
-			throw SSLException("Configuration error: " + prefix + "." + name + " comes from ZooKeeper (from_zk), which is read "
-				"after the first TLS connection that the list has to check. Write the key into the configuration file");
+		if (config.has(prefix + "." + name + "[@from_zk]"))
+			throw fromZooKeeperError(prefix + "." + name);
 
 		if (name != "sha256" && !name.starts_with("sha256["))
 			throw SSLException("Configuration error: unknown element " + prefix + "." + name + ", expected 'sha256'");
 
+		const std::string value = Poco::trim(config.getString(prefix + "." + name));
 		std::optional<SPKIHash> hash = parseSPKIHash(value);
 		if (!hash)
 			throw SSLException("Configuration error: " + prefix + "." + name + " must be the SHA-256 of a DER-encoded "
@@ -185,9 +193,31 @@ static std::vector<SPKIHash> parseDistrustedPublicKeys(const Poco::Util::Abstrac
 }
 
 
+/// The elements of `openSSL.distrustedPublicKeys` with their values, in order.
+static std::vector<std::pair<std::string, std::string>> distrustedPublicKeysElements(const Poco::Util::AbstractConfiguration & config)
+{
+	const std::string prefix = "openSSL.distrustedPublicKeys";
+	Poco::Util::AbstractConfiguration::Keys names;
+	config.keys(prefix, names);
+	std::vector<std::pair<std::string, std::string>> elements;
+	for (const std::string & name : names)
+		elements.emplace_back(name, Poco::trim(config.getString(prefix + "." + name)));
+	return elements;
+}
+
+
+void checkDistrustedPublicKeysNotFromZooKeeper(
+	const Poco::Util::AbstractConfiguration & without_zookeeper, const Poco::Util::AbstractConfiguration & with_zookeeper)
+{
+	if (distrustedPublicKeysElements(without_zookeeper) != distrustedPublicKeysElements(with_zookeeper))
+		throw SSLException("Configuration error: openSSL.distrustedPublicKeys cannot come from ZooKeeper (from_zk), which is "
+			"read over a connection that the list has to check. Write the keys into the configuration file");
+}
+
+
 void validateDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config)
 {
-	parseDistrustedPublicKeys(config, /* only_if_not_loaded = */ false);
+	parseDistrustedPublicKeys(config);
 }
 
 
@@ -200,7 +230,7 @@ void loadDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, 
 			return;
 	}
 
-	std::vector<SPKIHash> keys = parseDistrustedPublicKeys(config, only_if_not_loaded);
+	std::vector<SPKIHash> keys = parseDistrustedPublicKeys(config);
 
 	std::lock_guard lock(configured_keys_mutex);
 	if (only_if_not_loaded && configured_keys_loaded)
