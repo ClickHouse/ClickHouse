@@ -37,6 +37,8 @@ pip install "clickhouse-connect[rust,pandas,arrow]"
 
 Time/Time64 数组 (包括嵌套数组和 Nullable 叶子元素) 以及 LowCardinality(Time) (包括 Nullable 值) 同样使用直接缓冲区，其嵌套结构、时长单位和空值表示保持不变。Rust 核心仍不支持 LowCardinality(Time64)。
 
+数值和 Bool 类型的 LowCardinality 列 (包括 `LowCardinality(Nullable(T))` 及其 SimpleAggregateFunction 封装器) 同样使用直接缓冲区。对于这些列，`query_np`、`query_df` 及其流式变体返回的 dtype 和单元类型与 Python 编解码器一致。对于 Nullable 整数，扩展 Pandas 输出使用 Nullable 整数 dtype。
+
 对于使用直接缓冲区的 Nullable 日期和日期时间列及其单层 SimpleAggregateFunction 封装器，`query_df` 和 `query_df_stream` 的 dtype 与 Python 编解码器保持一致。扩展输出在全 NULL 块中也会保留声明的时区。使用扩展输出时，Date 和 Date32 以秒为单位，而 DateTime 和 DateTime64 保留其声明的精度，DateTime64(9) 会保留全部九位小数。非扩展输出遵循各 Pandas 版本的 dtype 推断，包括全 NULL 块使用 object dtype。如果命名时区会导致某个纳秒值超出 Pandas 的范围，该列将保留原有的对象转换和范围行为。嵌套的 SimpleAggregateFunction 封装器保留其现有的 dtype 行为。
 
 对于这些列，`query_np` 和 `query_np_stream` 的对象字段包含 `numpy.datetime64` 单元，而非 Python `date` 或 `datetime` 单元，SQL NULL 则表示为 `None`。Date 和 Date32 以天为单位。DateTime 和 DateTime64 保留其声明的精度。命名时区的值使用不带时区元数据的 UTC 刻度，与 Python 编解码器保持一致。这样无需依赖 Pandas 即可保留纳秒精度。如需带时区信息的时间戳，请使用 `query_df`。年份为 0000 的 Date32 值在 NumPy 和 Pandas 输出中同样可用。LowCardinality 列以及嵌套在容器中的 Nullable 日期或日期时间仍使用原有的转换路径。
@@ -103,7 +105,9 @@ pip install --upgrade clickhouse-connect-core
 
 编译后编解码器的修复和性能提升会随 `clickhouse-connect-core` 发行版一同发布，只需将 core wheel 升级到兼容版本即可获取。而对驱动程序的 Rust 集成所做的更改，则需要升级 `clickhouse-connect`。
 
-当由运行环境提供的时区不是 UTC 时，若要通过 Rust 支持 Python 行查询和列查询，需要 `clickhouse-connect>=1.11.0` 和 `clickhouse-connect-core>=0.2.3`。请同时升级这两个软件包以启用该功能。对于较旧的兼容 core 版本，`rust` 模式仍会沿用现有的 Python 回退行为，`rust_strict` 模式则仍会拒绝此类查询。
+当环境时区不是 UTC 时，若要通过 Rust 支持 Python 行查询和列查询，需要 `clickhouse-connect>=1.11.0` 和 `clickhouse-connect-core>=0.2.3`。请同时升级这两个软件包以启用该功能。对于较旧的兼容 core 版本，`rust` 模式仍会沿用现有的 Python 回退行为，`rust_strict` 模式则仍会拒绝此类查询。
+
+若要在 `DateTime` 和 `DateTime64` 行插入操作中通过 Rust 支持 NumPy `datetime64` 标量，需要 `clickhouse-connect>=1.14.0` 和 `clickhouse-connect-core>=0.2.4`。请同时升级这两个软件包以启用该功能。若使用较旧的 core 版本，这些插入操作在 `rust` 和 `rust_strict` 模式下都会引发错误。而 Python 编解码器在任何 core 版本下均可接受此类值。
 
 ## 已知行为差异 {#known-behavior-differences}
 
