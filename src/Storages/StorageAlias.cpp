@@ -26,6 +26,7 @@
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
+#include <Common/logger_useful.h>
 
 
 namespace DB
@@ -35,6 +36,7 @@ namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool use_strict_insert_block_limits;
+    extern const SettingsBool optimize_throw_if_noop;
 }
 
 namespace ErrorCodes
@@ -44,6 +46,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
     extern const int ACCESS_DENIED;
+    extern const int CANNOT_ASSIGN_OPTIMIZE;
 }
 
 namespace
@@ -556,7 +559,7 @@ void StorageAlias::truncate(
 
 bool StorageAlias::optimize(
     const ASTPtr & query,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & metadata_snapshot,
     const ASTPtr & partition,
     bool final,
     bool deduplicate,
@@ -578,6 +581,21 @@ bool StorageAlias::optimize(
                 local_context,
                 StorageID(target_database, target_table)));
     }
+
+    /// `deduplicate_by_columns` were resolved against `metadata_snapshot`, read before the target was resolved again here.
+    if (deduplicate && !deduplicate_by_columns.empty() && metadata_snapshot
+        && metadata_snapshot->getColumns().getNamesOfPhysical() != target_metadata->getColumns().getNamesOfPhysical())
+    {
+        constexpr auto message = "Cannot OPTIMIZE table: {}";
+        constexpr auto reason = "The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running";
+        LOG_INFO(getLogger("StorageAlias"), message, reason);
+
+        if (local_context->getSettingsRef()[Setting::optimize_throw_if_noop])
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_OPTIMIZE, message, reason);
+
+        return false;
+    }
+
     return target_storage->optimize(query, target_metadata, partition, final, deduplicate,
                                     deduplicate_by_columns, cleanup, local_context);
 }

@@ -2156,10 +2156,11 @@ void StorageMergeTree::loadMutations()
 }
 
 std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree::selectPartsToMerge(
-    const StorageMetadataPtr & metadata_snapshot,
+    StorageMetadataPtr & metadata_snapshot,
     bool aggressive,
     const String & partition_id,
     bool final,
+    const StorageMetadataPtr & deduplicate_metadata_snapshot,
     TableLockHolder & /* table_lock_holder */,
     std::unique_lock<std::mutex> & lock,
     const MergeTreeTransactionPtr & txn,
@@ -2264,6 +2265,19 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
         return entry;
     };
 
+    const auto check_structure_for_deduplicate = [&](FutureMergedMutatedPartPtr future_part) -> std::expected<FutureMergedMutatedPartPtr, SelectMergeFailure>
+    {
+        if (deduplicate_metadata_snapshot && metadata_snapshot != deduplicate_metadata_snapshot
+            && (metadata_snapshot->getColumns() != deduplicate_metadata_snapshot->getColumns()
+                || metadata_snapshot->getProjections() != deduplicate_metadata_snapshot->getProjections()))
+            return std::unexpected(SelectMergeFailure{
+                .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
+                .explanation = PreformattedMessage::create("The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running"),
+            });
+
+        return future_part;
+    };
+
     const auto select_without_hint = [&]() -> std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure>
     {
         if (auto check_memory_result = is_background_memory_usage_ok(); !check_memory_result.has_value())
@@ -2321,7 +2335,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
 
         try
         {
-            auto entry = construct_future_part(std::move(*select_result)).and_then(construct_merge_select_entry);
+            auto entry = construct_future_part(std::move(*select_result)).and_then(check_structure_for_deduplicate).and_then(construct_merge_select_entry);
             if (!entry.has_value())
                 rollback_ttl_merge_time();
             return entry;
@@ -2397,6 +2411,12 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                             .explanation = PreformattedMessage::create("Timeout ({} ms) while waiting for already running merges before running OPTIMIZE with FINAL.", timeout_ms),
                         });
 
+                    /// The wait released `lock`: select again from the metadata, mutations and parts as they are now.
+                    auto metadata_snapshot_handle = getInMemoryMetadataPtr(getContext(), false);
+                    metadata_snapshot = metadata_snapshot_handle;
+                    merge_predicate = std::make_shared<MergeTreeMergePredicate>(*this, txn, lock);
+                    parts_collector = std::make_shared<MergeTreePartsCollector>(*this, txn, merge_predicate);
+
                     continue;
                 }
                 else
@@ -2410,7 +2430,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
     if (partition_id.empty())
         return select_without_hint();
     else
-        return select_in_partition().and_then(construct_merge_select_entry);
+        return select_in_partition().and_then(check_structure_for_deduplicate).and_then(construct_merge_select_entry);
 }
 
 bool StorageMergeTree::merge(
@@ -2419,6 +2439,7 @@ bool StorageMergeTree::merge(
     bool final,
     bool deduplicate,
     const Names & deduplicate_by_columns,
+    const StorageMetadataPtr & deduplicate_metadata_snapshot,
     bool cleanup,
     const MergeTreeTransactionPtr & txn,
     const ThreadGroupPtr & query_thread_group,
@@ -2473,6 +2494,7 @@ bool StorageMergeTree::merge(
                 aggressive,
                 partition_id,
                 final,
+                deduplicate ? deduplicate_metadata_snapshot : StorageMetadataPtr{},
                 table_lock_holder,
                 lock,
                 txn,
@@ -2978,7 +3000,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
         }
         else
         {
-            if (auto merge_select_result = selectPartsToMerge(metadata_snapshot, false, {}, false, shared_lock, lock, txn))
+            if (auto merge_select_result = selectPartsToMerge(metadata_snapshot, false, {}, false, /*deduplicate_metadata_snapshot=*/ nullptr, shared_lock, lock, txn))
                 merge_entry = std::move(merge_select_result.value());
             else
                 LOG_TRACE(LogFrequencyLimiter(log.load(), 300), "Didn't start merge: {}", merge_select_result.error().explanation.text);
@@ -3395,7 +3417,7 @@ size_t StorageMergeTree::clearOldPartsFromFilesystem(bool force, bool with_pause
 
 bool StorageMergeTree::optimize(
     const ASTPtr & /*query*/,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & query_metadata_snapshot,
     const ASTPtr & partition,
     bool final,
     bool deduplicate,
@@ -3425,6 +3447,20 @@ bool StorageMergeTree::optimize(
             LOG_DEBUG(log, "DEDUPLICATE BY all columns");
         else
             LOG_DEBUG(log, "DEDUPLICATE BY ('{}')", fmt::join(deduplicate_by_columns, "', '"));
+    }
+
+    /// `deduplicate_by_columns` were resolved against `query_metadata_snapshot`, an earlier read without `enable_shared_storage_snapshot_in_query`.
+    if (deduplicate && !deduplicate_by_columns.empty() && query_metadata_snapshot
+        && query_metadata_snapshot->getColumns().getNamesOfPhysical() != metadata_snapshot->getColumns().getNamesOfPhysical())
+    {
+        constexpr auto message = "Cannot OPTIMIZE table: {}";
+        constexpr auto reason = "The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running";
+        LOG_INFO(log, message, reason);
+
+        if (local_context->getSettingsRef()[Setting::optimize_throw_if_noop])
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_OPTIMIZE, message, reason);
+
+        return false;
     }
 
     auto txn = local_context->getCurrentTransaction();
@@ -3499,7 +3535,7 @@ bool StorageMergeTree::optimize(
                 /// requires callbacks not to reference stack locals). `this` (the storage) and the
                 /// merge inputs outlive any such task.
                 runner.enqueueAndKeepTrack(
-                    [this, results, shared_partition_ids, next_partition_index, deduplicate, deduplicate_by_columns, cleanup, txn,
+                    [this, results, shared_partition_ids, next_partition_index, deduplicate, deduplicate_by_columns, metadata_snapshot, cleanup, txn,
                      query_thread_group, optimize_skip_merged_partitions]
                     {
                         while (true)
@@ -3515,6 +3551,7 @@ bool StorageMergeTree::optimize(
                                     true,
                                     deduplicate,
                                     deduplicate_by_columns,
+                                    metadata_snapshot,
                                     cleanup,
                                     txn,
                                     query_thread_group,
@@ -3540,7 +3577,7 @@ bool StorageMergeTree::optimize(
             for (const String & partition_id : partition_ids)
             {
                 PreformattedMessage partition_reason;
-                if (!merge(true, partition_id, true, deduplicate, deduplicate_by_columns, cleanup, txn, query_thread_group, partition_reason,
+                if (!merge(true, partition_id, true, deduplicate, deduplicate_by_columns, metadata_snapshot, cleanup, txn, query_thread_group, partition_reason,
                            optimize_skip_merged_partitions))
                 {
                     failure_reason = std::move(partition_reason);
@@ -3572,6 +3609,7 @@ bool StorageMergeTree::optimize(
                 final,
                 deduplicate,
                 deduplicate_by_columns,
+                metadata_snapshot,
                 cleanup,
                 txn,
                 query_thread_group,
