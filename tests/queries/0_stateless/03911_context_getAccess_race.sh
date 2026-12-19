@@ -26,7 +26,7 @@ function thread_ddl_setting()
 {
     local TIMELIMIT=$((SECONDS+TIMEOUT))
     while [ $SECONDS -lt "$TIMELIMIT" ]; do
-        $CLICKHOUSE_CLIENT -q "SELECT count() FROM t_race_access WHERE id IN (SELECT id FROM t_race_access) SETTINGS allow_ddl=1 FORMAT Null" 2>&1 | grep -v -e "^$" || true
+        $CLICKHOUSE_CLIENT -q "SELECT count() FROM t_race_access WHERE id IN (SELECT id FROM t_race_access) SETTINGS allow_ddl=1, optimize_redundant_in_subquery=0 FORMAT Null" 2>&1 | grep -v -e "^$" || true
     done
 }
 
@@ -34,7 +34,7 @@ function thread_introspection_setting()
 {
     local TIMELIMIT=$((SECONDS+TIMEOUT))
     while [ $SECONDS -lt "$TIMELIMIT" ]; do
-        $CLICKHOUSE_CLIENT -q "SELECT count() FROM t_race_access WHERE id IN (SELECT id FROM t_race_access) SETTINGS allow_introspection_functions=1 FORMAT Null" 2>&1 | grep -v -e "^$" || true
+        $CLICKHOUSE_CLIENT -q "SELECT count() FROM t_race_access WHERE id IN (SELECT id FROM t_race_access) SETTINGS allow_introspection_functions=1, optimize_redundant_in_subquery=0 FORMAT Null" 2>&1 | grep -v -e "^$" || true
     done
 }
 
