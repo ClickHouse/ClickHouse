@@ -537,6 +537,9 @@ public:
     /// Override and return true if function needs to depend on the state of the data.
     virtual bool isStateful() const { return false; }
 
+    /// See `IFunctionBase::hasObservableSideEffects`.
+    virtual bool hasObservableSideEffects() const { return false; }
+
     /// Override and return true if function could take different number of arguments.
     virtual bool isVariadic() const { return false; }
 
