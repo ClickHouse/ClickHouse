@@ -23,6 +23,15 @@ unsigned getArenaIndex();
 /// paths (e.g. system tables) that must not mutate allocator state or throw.
 std::optional<unsigned> tryGetCreatedArenaIndex();
 
+/// Returns the jemalloc arena index for the large column buffers the columns cache keeps.
+/// The arena backs new extents of at least one transparent huge page with huge pages
+/// (aligned to the huge page and `MADV_HUGEPAGE`), so filling the cache does not fault
+/// in every 4 KiB page of each cached granule. Allocations route here for a bounded scope
+/// via `ScopedJemallocThreadArena`. Creates the arena on first call. Returns 0 ("use default
+/// arena selection") if the cache arena is disabled, huge pages are not available or jemalloc
+/// is not available.
+unsigned getHugePageArenaIndex();
+
 /// Purge dirty pages only in the cache arena, returning memory to the OS.
 /// No-op if disabled or jemalloc is not available.
 void purge();
