@@ -359,6 +359,8 @@ There are two credential types. They differ in the role that the server uses:
 
    These keys never reach a client.
 
+   Since version 27.1, the server sends the STS calls to `AWS_ENDPOINT_URL_STS` when it is set, for example to the STS endpoint of an S3-compatible store.
+
 2. Create the IAM role of the warehouse.
 
    The role needs a trust policy that lets the server identity assume it:
