@@ -59,6 +59,14 @@ public:
         return nested_func->getBaseAggregateFunctionWithSameStateRepresentation();
     }
 
+    /// The state is the state of the nested function.
+    [[nodiscard]] bool canIntersect() const override { return nested_func->canIntersect(); }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        return nested_func->intersect(place, rhs, arena);
+    }
+
     DataTypePtr getNormalizedStateType() const override
     {
         return nested_func->getNormalizedStateType();
@@ -217,6 +225,11 @@ public:
     }
     bool canOptimizeEqualKeysRanges() const override { return nested_func->canOptimizeEqualKeysRanges(); }
 
+    AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return AggregateFunctionRowSelection::ofRowFilter(nested_func->getRowSelection());
+    }
+
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
     {
         nested_func->parallelizeMergePrepare(places, thread_pool, is_cancelled);
@@ -273,6 +286,28 @@ public:
     void insertMergeResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena * arena) const override
     {
         nested_func->insertMergeResultInto(place, to, arena);
+    }
+
+    void insertResultIntoBatch(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        IColumn & to,
+        Arena * arena) const override
+    {
+        nested_func->insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
+    }
+
+    void insertResultIntoBatchWithoutDestroying(
+        size_t row_begin,
+        size_t row_end,
+        const AggregateDataPtr * places,
+        size_t place_offset,
+        IColumn & to,
+        Arena * arena) const override
+    {
+        nested_func->insertResultIntoBatchWithoutDestroying(row_begin, row_end, places, place_offset, to, arena);
     }
 
     void rollbackInsertResult(ConstAggregateDataPtr __restrict place, IColumn & to) const noexcept override

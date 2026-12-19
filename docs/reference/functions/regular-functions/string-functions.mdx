@@ -839,7 +839,8 @@ SELECT
     concatWithSeparatorAssumeInjective('-', first_name, last_name) as full_name,
     sum(score) as total_score
 FROM user_data
-GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
+GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name)
+ORDER BY full_name;
 ```
 
 ```response title=Response
@@ -984,7 +985,7 @@ SELECT convertCharset('Café', 'UTF-8', 'ISO-8859-1');
 
 ```response title=Response
 ┌─convertCharset('Café', 'UTF-8', 'ISO-8859-1')─┐
-│ Caf�                                           │
+│ Caf�                                          │
 └───────────────────────────────────────────────┘
 ```
 
@@ -1646,13 +1647,13 @@ Returns the first line of the input string or the whole string if there are no l
 **Usage example**
 
 ```sql title=Query
-SELECT firstLine('foo\\nbar\\nbaz')
+SELECT firstLine('foo\nbar\nbaz')
 ```
 
 ```response title=Response
-┌─firstLine('foo\\nbar\\nbaz')─┐
-│ foo\nbar\nbaz                │
-└──────────────────────────────┘
+┌─firstLine('foo\nbar\nbaz')─┐
+│ foo                        │
+└────────────────────────────┘
 ```
 
 ## idnaDecode {#idnaDecode}
@@ -1882,12 +1883,12 @@ Returns `1`, if the set of bytes constitutes valid UTF-8-encoded text, otherwise
 **Usage example**
 
 ```sql title=Query
-SELECT isValidUTF8('\\xc3\\xb1') AS valid, isValidUTF8('\\xc3\\x28') AS invalid
+SELECT isValidUTF8('\xc3\xb1') AS valid, isValidUTF8('\xc3\x28') AS invalid
 ```
 
 ```response title=Response
 ┌─valid─┬─invalid─┐
-│     1 │       1 │
+│     1 │       0 │
 └───────┴─────────┘
 ```
 
@@ -3714,11 +3715,11 @@ Returns a valid UTF-8 string. [`String`](/reference/data-types/string)
 **Usage example**
 
 ```sql title=Query
-SELECT toValidUTF8('\\x61\\xF0\\x80\\x80\\x80b')
+SELECT toValidUTF8('\x61\xF0\x80\x80\x80b')
 ```
 
 ```response title=Response
-\\x61\\xF0\\x80\\x80\\x80b
+a�b
 ```
 
 ## trimBoth {#trimBoth}

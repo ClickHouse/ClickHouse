@@ -13,7 +13,6 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Common/CurrentMetrics.h>
@@ -89,9 +88,7 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     /// The transform applies these settings only when it builds the set itself.
     /// A set on disk is shared through the prepared sets cache like one in memory.
     SetSpillSettings spill_settings;
-    const auto & query_status = build_settings.process_list_element;
-    const bool scheduler_spilling = set_settings.allow_spilling && query_status && build_settings.temp_data_on_disk
-        && query_status->getMemoryReservation();
+    const bool scheduler_spilling = set_settings.allow_spilling && build_settings.isSchedulerSpillingEnabled();
     if (max_bytes_before_external_set || scheduler_spilling)
     {
         if (!build_settings.temp_data_on_disk)
@@ -362,7 +359,11 @@ void addDelayedCreatingSetsStep(QueryPlan & query_plan, PreparedSetsPtr prepared
     if (!prepared_sets)
         return;
 
-    auto subqueries = prepared_sets->getSubqueries();
+    addDelayedCreatingSetsStep(query_plan, prepared_sets->getSubqueries(), std::move(context));
+}
+
+void addDelayedCreatingSetsStep(QueryPlan & query_plan, PreparedSets::Subqueries subqueries, ContextPtr context)
+{
     if (subqueries.empty())
         return;
 
