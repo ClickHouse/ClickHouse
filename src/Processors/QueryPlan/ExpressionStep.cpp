@@ -83,14 +83,27 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
 {
     auto actions_settings = settings.getActionsSettings();
     actions_settings.can_compile_expressions = actions_settings.can_compile_expressions && can_compile_expressions;
-    auto expression = std::make_shared<ExpressionActions>(std::move(actions_dag), actions_settings);
+    auto expression = ExpressionActions::create(std::move(actions_dag), actions_settings);
+    /// An adaptive instance of ExpressionActions collects the execution statistics and is not thread safe,
+    /// so every stream needs its own one. A plain instance is shared between all the streams: it is decided by
+    /// the instance, not by the setting, because most expressions have nothing to adapt and get a plain one.
+    const bool expression_per_stream = expression->isAdaptive();
+
+    bool is_first_stream = true;
 
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every ExpressionTransform instance: the computation is linear in the size
-    /// of the DAG, and there is one transform per stream.
+    /// of the DAG, and there is one transform per stream. Every per-stream instance is a clone of
+    /// the same instance, so the transformed header is shared by all of them.
     auto transformed_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG()));
     pipeline.addSimpleTransform([&](const SharedHeader & header)
-                                { return std::make_shared<ExpressionTransform>(header, transformed_header, expression, dataflow_cache_updater); });
+    {
+        auto stream_expression = expression;
+        if (expression_per_stream && !std::exchange(is_first_stream, false))
+            stream_expression = expression->clone();
+
+        return std::make_shared<ExpressionTransform>(header, transformed_header, std::move(stream_expression), dataflow_cache_updater);
+    });
 
     if (!blocksHaveEqualStructure(pipeline.getHeader(), *output_header))
     {

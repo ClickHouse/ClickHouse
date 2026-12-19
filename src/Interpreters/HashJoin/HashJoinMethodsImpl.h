@@ -58,7 +58,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
         join.savedBlockSample(),
         join,
         join_features.is_asof_join ? disjuncts[0].columns.key_columns.back() : nullptr,
-        join.table_join->getMixedJoinExpression(),
+        join.mixed_join_expression_pool,
         join.additional_filter_required_rhs_pos,
         is_join_get,
         record_refs_for_stats);

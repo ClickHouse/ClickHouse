@@ -763,20 +763,31 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
                 actions_settings.short_circuit_function_evaluation, actions_settings.short_circuit_function_evaluation_reorder_arguments));
     }
 
+    const auto & actions_settings = settings.getActionsSettings();
+    /// An adaptive instance of ExpressionActions collects the execution statistics and is not thread safe,
+    /// so every stream needs its own one (a clone). A plain instance is shared between all the streams.
+
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every FilterTransform instance: the computation is linear in the size
-    /// of the DAG, and there is one transform per stream.
+    /// of the DAG, and there is one transform per stream. Every per-stream instance is a clone of
+    /// the same instance, so the transformed header is shared by all of them.
     for (auto & and_atom : and_atoms)
     {
-        auto expression = std::make_shared<ExpressionActions>(std::move(and_atom.dag), settings.getActionsSettings());
+        auto expression = ExpressionActions::create(std::move(and_atom.dag), actions_settings);
         auto transformed_header = std::make_shared<const Block>(expression->getActionsDAG().updateHeader(pipeline.getHeader()));
+
+        bool is_first_stream = true;
         pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type)
         {
             bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
 
+            auto stream_expression = expression;
+            if (expression->isAdaptive() && !std::exchange(is_first_stream, false))
+                stream_expression = expression->clone();
+
             /// Each split atom gets the same query condition cache key.
             auto transform = std::make_shared<FilterTransform>(
-                header, transformed_header, expression, and_atom.name, true, on_totals, nullptr, cache_condition,
+                header, transformed_header, std::move(stream_expression), and_atom.name, true, on_totals, nullptr, cache_condition,
                 /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
             if (settings.query_condition_cache_sink)
                 transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
@@ -784,14 +795,21 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
         });
     }
 
-    auto expression = std::make_shared<ExpressionActions>(std::move(actions_dag), settings.getActionsSettings());
+    auto expression = ExpressionActions::create(std::move(actions_dag), actions_settings);
 
     auto transformed_header = std::make_shared<const Block>(expression->getActionsDAG().updateHeader(pipeline.getHeader()));
+
+    bool is_first_stream = true;
     pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type)
     {
         bool on_totals = stream_type == QueryPipelineBuilder::StreamType::Totals;
+
+        auto stream_expression = expression;
+        if (expression->isAdaptive() && !std::exchange(is_first_stream, false))
+            stream_expression = expression->clone();
+
         auto transform = std::make_shared<FilterTransform>(
-            header, transformed_header, expression, filter_column_name, remove_filter_column, on_totals, nullptr, cache_condition,
+            header, transformed_header, std::move(stream_expression), filter_column_name, remove_filter_column, on_totals, nullptr, cache_condition,
             /*update_row_numbers_info_=*/ false, optimize_constant_columns_after_filter);
         if (settings.query_condition_cache_sink)
             transform->setQueryConditionCacheSink(settings.query_condition_cache_sink);
