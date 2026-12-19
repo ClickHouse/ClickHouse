@@ -283,14 +283,19 @@ class ElOraculoDeTablas:
         " AND NOT (startsWith(last_exception, 'Code: 999.') AND "
         "match(last_exception, 'Coordination error: (Connection loss|Session expired|Operation timeout)'))"
         f" AND NOT (type = 'MERGE_PARTS' AND startsWith(last_exception, 'Code: 234.') AND {ALWAYS_FETCH_MERGED_PART_TABLE})"
+        # Temporary data only in a filesystem cache fails the tasks while the cache has no space for the temporary file
+        " AND NOT (startsWith(last_exception, 'Code: 243.') AND last_exception LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %')"
     )
-    # Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart.
+    # Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart,
+    # and temporary data only in a filesystem cache (`temporary_data_in_cache` without `tmp_policy`) fails them while the cache
+    # has no space for the temporary file.
     # A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
     UNEXPECTED_PART_ERROR = (
         f"exception != '' AND error NOT IN (236, 710) AND error NOT IN {DATA_CONVERSION_ERRORS} "
         f"AND NOT (error IN {DATA_FUNCTION_ERRORS} AND exception LIKE '%while executing%FUNCTION%') "
         "AND NOT (error = 241 AND exception LIKE '%fault injected%') "
         "AND NOT (error = 900 AND exception LIKE '%no server is available%') "
+        "AND NOT (error = 243 AND exception LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %') "
         f"AND NOT (error = 234 AND event_type = 'MergeParts' AND {ALWAYS_FETCH_MERGED_PART_LOGGED_TABLE}) "
         "AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')"
     )
