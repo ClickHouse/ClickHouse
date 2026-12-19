@@ -129,11 +129,11 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
     /// string literal compared to a `DateTime` / `Enum` / `Decimal` column is parsed and whether an
     /// out-of-range or invalid literal compares or throws.
     hash.update(settings[Setting::decimal_check_overflow].value);
-    /// The type of the product of two decimals, and so whether a product overflows.
-    hash.update(settings[Setting::decimal_multiplication_extends_precision].value);
     hash.update(settings[Setting::validate_enum_literals_in_operators].value);
     hash.update(settings[Setting::use_variant_default_implementation_for_comparisons].value);
     hash.update(static_cast<UInt64>(settings[Setting::cast_string_to_date_time_mode].value));
+    /// The type of the product of two decimals, and so whether the product overflows and throws.
+    hash.update(settings[Setting::decimal_multiplication_extends_precision].value);
     /// The `Variant` / `Dynamic` function adaptors freeze this strictness when the function is built and then
     /// decide per alternative whether an incompatible type throws or evaluates to `NULL`. The result type is
     /// the same either way, so a lenient session must not prime a "no marks match" verdict for a strict one,
