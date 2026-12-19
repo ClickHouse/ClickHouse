@@ -54,8 +54,14 @@ struct FileFooter
     std::string serialized;
     /// For each row group: where each serialized ColumnChunk starts in `serialized`, then where the last one ends.
     ColumnChunkOffsets column_chunk_offsets;
+    /// For each row group: the number of rows in the row groups before it, then the number of rows in all the row groups.
+    /// With it, a reader of a few row groups of a file does not have to look at the other ones.
+    /// A row group with a negative number of rows, which a reader of it rejects, counts as empty.
+    VectorWithMemoryTracking<UInt64> row_group_start_rows;
 
     [[nodiscard]] size_t numColumnChunks(size_t row_group_idx) const;
+    /// Fills `row_group_start_rows` by `metadata`.
+    void calculateRowGroupStartRows();
 };
 
 /// One Parquet column's chunks in every row group of a file.

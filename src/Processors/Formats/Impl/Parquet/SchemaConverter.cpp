@@ -538,7 +538,8 @@ void SchemaConverter::processSubtree(TraversalNode & node)
         /// Neither must anything under it, whatever field id it has: a reader gets to a field through the fields it
         /// is in, so a subcolumn requested alone is the one that reading the whole column gives.
         /// Neither is a field in the place of an absent map key, map value or list element, even if its field id is of the table.
-        if (sample_block && !node.not_in_datalake_schema && !node.inside_absent_field)
+        if (sample_block && !node.not_in_datalake_schema && !node.inside_absent_field
+            && (!options.match_only_top_level_columns || recursion_depth == 1))
         {
             /// Doing this lookup on each schema element to support reading individual tuple elements.
             /// E.g.:

@@ -1,0 +1,9 @@
+Parquet	10000	2
+495000
+below the size of the column of strings	0	0
+495000
+above the size of the column of strings	1	10000	1
+49995000
+below the size of the column	0	0
+49995000
+above the size of the column	1	10000	1

@@ -202,6 +202,7 @@ std::shared_ptr<FileFooter> makeFooter(const parq::FileMetaData & metadata)
     footer->serialized = serialize(metadata);
     deserializeFileMetaDataWithoutColumnChunks(
         footer->metadata, footer->serialized.data(), footer->serialized.size(), footer->column_chunk_offsets);
+    footer->calculateRowGroupStartRows();
     return footer;
 }
 
@@ -251,6 +252,7 @@ size_t expectedCellWeight(const ParquetMetadataCacheCell & cell)
     size_t res = sizeof(FileFooter) + footer.serialized.capacity() + footer.column_chunk_offsets.capacity() * sizeof(VectorWithMemoryTracking<UInt32>);
     for (const auto & offsets : footer.column_chunk_offsets)
         res += offsets.capacity() * sizeof(UInt32);
+    res += footer.row_group_start_rows.capacity() * sizeof(UInt64);
     const auto & metadata = footer.metadata;
     res += metadata.schema.capacity() * sizeof(parq::SchemaElement);
     for (const auto & element : metadata.schema)
