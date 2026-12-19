@@ -19,6 +19,12 @@ class InsertDependenciesBuilder;
 class ParallelReplicasReadingCoordinator;
 using ParallelReplicasReadingCoordinatorPtr = std::shared_ptr<ParallelReplicasReadingCoordinator>;
 
+class IQuerySnapshotStore;
+using QuerySnapshotStorePtr = std::shared_ptr<IQuerySnapshotStore>;
+
+class IQuerySnapshotParticipant;
+using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
+
 /** Interprets the INSERT query.
   */
 class InterpreterInsertQuery : public IInterpreter, WithMutableContext
@@ -33,6 +39,8 @@ public:
         bool async_insert_,
         bool is_initial_insert_ = false,
         bool positional_arguments_already_resolved_ = false,
+        QuerySnapshotStorePtr query_snapshot_store_ = nullptr,
+        QuerySnapshotParticipantPtr query_snapshot_participant_ = nullptr,
         bool is_secondary_query_root_ = false);
 
     /** Prepare a request for execution. Return block streams
@@ -134,6 +142,8 @@ private:
     const bool is_initial_insert;
     /// See `SelectQueryOptions::positional_arguments_already_resolved`, applies to `query.select`.
     const bool positional_arguments_already_resolved;
+    const QuerySnapshotStorePtr query_snapshot_store;
+    const QuerySnapshotParticipantPtr query_snapshot_participant;
     /// See `SelectQueryOptions::is_secondary_query_root`, applies to `query.select`.
     const bool is_secondary_query_root;
     bool select_query_sorted = false;
@@ -144,8 +154,10 @@ private:
     size_t max_threads = 0;
     size_t max_insert_threads = 0;
 
-    /// For INSERT ... RETURNING: the processor with the copy of the data written into the table.
+    /// For INSERT ... RETURNING: the processor with the copy of the data written into the table,
+    /// and the metadata of the table it has the structure of.
     ProcessorPtr returning_output;
+    StorageMetadataPtr returning_metadata;
     /// The insert pushes to dependent materialized views sequentially (`parallel_view_processing = 0`),
     /// so the combined pipeline with the RETURNING query must not widen it.
     bool returning_insert_views_serial = false;
