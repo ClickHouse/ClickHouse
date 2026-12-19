@@ -11,7 +11,7 @@ namespace DB
 
 class StorageView final : public StorageWithCommonVirtualColumns
 {
-    static VirtualColumnsDescription createVirtuals();
+    static VirtualColumnsDescription createVirtuals(VirtualsMaterializationPlace place);
 
 public:
     StorageView(
@@ -19,7 +19,8 @@ public:
         const ASTCreateQuery & query,
         const ColumnsDescription & columns_,
         const String & comment,
-        bool is_parameterized_view_ = false);
+        bool is_parameterized_view_ = false,
+        bool converts_query_result_to_columns_ = false);
 
     std::string getName() const override { return "View"; }
     bool isView() const override { return true; }
@@ -45,7 +46,12 @@ public:
     /// or use an outer predicate to analyze the indexes of the tables behind it.
     /// A plain projection of a `MergeTree` table hides no rows unless the view's context has a row policy on it,
     /// or the invoker has a row policy on the view itself, so it stays transparent.
+    /// No view is sealed when `sql_security_view_isolation` is `transparent` in the view's own context.
     bool isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
+
+    /// The same for a caller that has already built the context the query of the view runs with
+    /// (see `StorageInMemoryMetadata::getSQLSecurityOverriddenContext`), which is not cheap to build.
+    bool isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const ContextPtr & view_context) const;
 
     /// A sealed view hides nothing from a query that runs with the identity of the view's own query (its definer,
     /// with the definer's default roles), so such a query reads it transparently.
@@ -82,6 +88,12 @@ public:
 
 protected:
     bool is_parameterized_view;
+    /** The columns are not the ones of the query but chosen for it, e.g. by a table created from the `view` table function,
+      * and the result of the query is converted to them. So a `Nullable` column of a join is converted rather than refused.
+      * The virtual columns `_table` and `_database` are then the columns of the query of these names if it has them, as for a
+      * view whose columns are the ones of the query, so `read` adds them.
+      */
+    const bool converts_query_result_to_columns;
 };
 
 }

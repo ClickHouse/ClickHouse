@@ -4,6 +4,8 @@
 check, the user can write a backup to (and read one from) any bucket the server can reach.
 """
 
+import re
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -150,10 +152,10 @@ def test_named_collection_destination_requires_the_whole_source_grant(started_cl
         node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
 
 
-def azure(path):
+def azure(path, container=None):
     return (
         f"AzureBlobStorage('{cluster.env_variables['AZURITE_CONNECTION_STRING']}', "
-        f"'{cluster.azurite_container}', '{path}')"
+        f"'{container or cluster.azurite_container}', '{path}')"
     )
 
 
@@ -188,17 +190,26 @@ def test_azure_destination_requires_the_matching_direction(started_cluster):
     node.query("DROP TABLE d67785.r9 SYNC")
 
 
-def test_azure_filtered_grant_matches_the_blob_path(started_cluster):
+def test_azure_filtered_grant_matches_the_blob_url(started_cluster):
     # The whole-source case above would still pass if the hook returned an empty URI, which is what
     # a filtered grant distinguishes: an empty URI can only be satisfied whole-source. It also pins
-    # WHICH string the filter is matched against - the blob path inside the container, the same one
-    # the `azureBlobStorage` table function authorizes, not a URL carrying account and container.
-    node.query(f"GRANT WRITE ON AZURE('backups/.*') TO {USER}")
+    # WHICH string the filter is matched against - the URL of the blob, the same one the
+    # `azureBlobStorage` table function authorizes, so the account and the container are part of it.
+    connection_string = cluster.env_variables["AZURITE_CONNECTION_STRING"]
+    blob_endpoint = re.search(r"BlobEndpoint=([^;]+)", connection_string).group(1).removesuffix("/")
+    container_url = re.escape(f"{blob_endpoint}/{cluster.azurite_container}").replace("\\", "\\\\")
+    node.query(f"GRANT WRITE ON AZURE('{container_url}/backups/.*') TO {USER}")
 
     node.query(f"BACKUP TABLE d67785.secrets TO {azure('backups/az_ok')} FORMAT Null", user=USER)
 
     error = node.query_and_get_error(
         f"BACKUP TABLE d67785.secrets TO {azure('other/az_denied')}", user=USER
+    )
+    assert "ACCESS_DENIED" in error, error
+    assert "WRITE ON AZURE" in error, error
+
+    error = node.query_and_get_error(
+        f"BACKUP TABLE d67785.secrets TO {azure('backups/az_other', 'other-container')}", user=USER
     )
     assert "ACCESS_DENIED" in error, error
     assert "WRITE ON AZURE" in error, error

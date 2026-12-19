@@ -242,8 +242,16 @@ String escapeGlobCharacters(const String & name)
 /// Filter subjects for `uri`: glob characters as written and escaped. Both empty: only the whole-source grant passes.
 std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source source, const String & uri)
 {
-    /// A blob path and a local path are names, used as written, but their dot and empty segments may be resolved on access.
-    if (source == AccessTypeObjects::Source::AZURE || source == AccessTypeObjects::Source::FILE)
+    /// Composed and checked by `getAzureURIForAccessCheck`.
+    if (source == AccessTypeObjects::Source::AZURE)
+    {
+        if (!uri.contains("://"))
+            return {};
+        return {uri, escapeGlobCharacters(uri)};
+    }
+
+    /// A local path is a name, used as written, but its dot and empty segments may be resolved on access.
+    if (source == AccessTypeObjects::Source::FILE)
     {
         if (hasDotSegment(uri) || uri.contains("//"))
             return {};
@@ -290,9 +298,7 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
     return {std::move(as_written), std::move(escaped)};
 }
 
-}
-
-void ITableFunction::checkSourceAccessForURI(
+bool isSourceAccessGrantedForURI(
     const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri)
 {
     const auto access = context->getAccess();
@@ -301,7 +307,46 @@ void ITableFunction::checkSourceAccessForURI(
     /// Globs expand after the check, so they must match as written and escaped: `.` in `report.csv` matches `*`, not its expansion.
     if (subject != escaped_subject && !access->isGrantedWithFilter(flags, source_name, escaped_subject))
         subject.clear();
-    access->checkAccessWithFilter(flags, source_name, subject);
+    return access->isGrantedWithFilter(flags, source_name, subject);
+}
+
+}
+
+String ITableFunction::getAzureURIForAccessCheck(const String & container_url, const String & blob_path)
+{
+    /// A container URL is requested as a URL: any other character, a dot or an empty segment can change where it points.
+    const String prefix = container_url + "/";
+    static constexpr std::string_view scheme_delimiter = "://";
+    const size_t scheme_end = prefix.find(scheme_delimiter);
+    if (scheme_end == String::npos)
+        return {};
+    const std::string_view path = std::string_view(prefix).substr(scheme_end + scheme_delimiter.size());
+    if (!std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/$").contains(c); })
+        || hasDotSegment(path) || path.contains("//"))
+        return {};
+    /// A blob path is a name, used as written, but its dot and empty segments, and `\` as a separator, may be resolved on access.
+    if (blob_path.starts_with('/') || hasDotSegment(blob_path) || blob_path.contains("//") || blob_path.contains('\\'))
+        return {};
+    /// The scheme and the host are case-insensitive, so they are matched in lower case.
+    String uri = prefix + blob_path;
+    const size_t authority_end = uri.find('/', scheme_end + scheme_delimiter.size());
+    std::transform(uri.begin(), uri.begin() + authority_end, uri.begin(), toLowerIfAlphaASCII);
+    return uri;
+}
+
+void ITableFunction::checkSourceAccessForURI(
+    const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri)
+{
+    if (!isSourceAccessGrantedForURI(context, flags, source, uri))
+        context->getAccess()->checkAccess(flags, toStringSource(source));
+}
+
+bool ITableFunction::isSourceAccessGranted(ContextPtr context, bool is_insert_query) const
+{
+    const auto access_object = getSourceAccessObject();
+    return !access_object
+        || isSourceAccessGrantedForURI(
+            context, is_insert_query ? AccessType::WRITE : AccessType::READ, *access_object, getFunctionURI());
 }
 
 }
