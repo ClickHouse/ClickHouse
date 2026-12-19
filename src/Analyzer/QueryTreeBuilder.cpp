@@ -4,6 +4,7 @@
 #include <unordered_set>
 
 #include <Common/FieldVisitorToString.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/SettingSource.h>
 #include <Common/quoteString.h>
 
@@ -48,6 +49,7 @@
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/UnionOfConstantsToValues.h>
 
 #include <Core/Settings.h>
 
@@ -67,7 +69,12 @@ namespace Setting
     extern const SettingsBool enable_order_by_all;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsString implicit_table_at_top_level;
+    extern const SettingsUInt64 max_bytes_in_distinct;
+    extern const SettingsUInt64 max_bytes_to_sort;
     extern const SettingsUInt64 max_query_size;
+    extern const SettingsUInt64 max_rows_in_distinct;
+    extern const SettingsUInt64 max_rows_to_group_by;
+    extern const SettingsUInt64 max_rows_to_sort;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsBool enable_keyed_recursive_cte;
@@ -127,12 +134,29 @@ public:
 
     [[nodiscard]] std::shared_ptr<TableFunctionNode> buildTableFunction(const ASTPtr & table_function, const ContextPtr & context) const;
 
+    /// Marks the replaced chains of `UNION` of constants that are read in a stream for every row.
+    /// It is called once everything is built, see `TableFunctionNode::isUnionOfConstantsReadRowPerStream`.
+    void finishUnionsOfConstants() const;
+
 private:
+
+    /// Whether the context the query tree is built in, or the context of any query in it (with its `SETTINGS`),
+    /// has a limit that is checked for every stream (see `hasLimitsPerStream`) or is the context of the query of a view,
+    /// see `TableFunctionNode::isUnionOfConstantsReadRowPerStream`.
+    mutable bool any_query_has_limits_per_stream = false;
+
+    /// The table functions that replaced chains of `UNION` of constants in the query tree that is built.
+    mutable VectorWithMemoryTracking<std::shared_ptr<TableFunctionNode>> union_of_constants_nodes;
+
+    /// Notes the limits that are checked for every stream in a context that a query is built in or with.
+    void noteLimitsPerStream(const ContextPtr & context) const;
 
     struct CommonTableExpressionData
     {
         std::string_view cte_name;
         bool is_materialized = false;
+        /// The common table expression is in the list of `WITH RECURSIVE`.
+        bool is_recursive = false;
         Names key_columns = {}; /// WITH RECURSIVE name USING KEY (a, b) AS (...)
     };
 
@@ -170,7 +194,10 @@ private:
 
     [[nodiscard]] QueryTreeNodePtr buildWindowList(const ASTPtr & window_definition_list, const ContextPtr & context) const;
 
-    [[nodiscard]] QueryTreeNodePtr buildExpressionList(const ASTPtr & expression_list, const ContextPtr & context) const;
+    /// `is_recursive_with` is for the list of `WITH RECURSIVE`: its common table expressions can be recursive.
+    [[nodiscard]] QueryTreeNodePtr buildExpressionList(const ASTPtr & expression_list, const ContextPtr & context, bool is_recursive_with = false) const;
+
+    [[nodiscard]] QueryTreeNodePtr buildWithElement(const ASTWithElement & with_element, const ContextPtr & context, bool is_recursive) const;
 
     [[nodiscard]] QueryTreeNodePtr buildExpression(const ASTPtr & expression, const ContextPtr & context) const;
 
@@ -195,7 +222,38 @@ QueryTreeNodePtr QueryTreeBuilder::buildQueryTreeNode(ASTPtr query_, ContextPtr 
     else
         query_tree_node = buildExpression(query, context_);
 
+    finishUnionsOfConstants();
     return query_tree_node;
+}
+
+/// The limits that are checked for every stream of data on its own: the limits on sorting, on the number of keys of
+/// `GROUP BY` (every stream is aggregated in a hash table of its own) and on the size of the set of `DISTINCT`.
+bool hasLimitsPerStream(const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    return settings[Setting::max_rows_to_sort] || settings[Setting::max_bytes_to_sort] || settings[Setting::max_rows_to_group_by]
+        || settings[Setting::max_rows_in_distinct] || settings[Setting::max_bytes_in_distinct];
+}
+
+void QueryTreeBuilder::noteLimitsPerStream(const ContextPtr & context) const
+{
+    /// The query of a view is built by a builder of its own, when the view is read (see `StorageView::read`), in the
+    /// context that reads it. The queries around the one that reads the view are not seen from there, and any of them
+    /// can have such a limit that the context does not (it can be reset by the `SETTINGS` of a query between them).
+    /// So the chains in the query of a view are read as if a limit was there.
+    any_query_has_limits_per_stream = any_query_has_limits_per_stream || hasLimitsPerStream(context) || context->isViewInnerQuery();
+}
+
+void QueryTreeBuilder::finishUnionsOfConstants() const
+{
+    /// A limit of a query that is checked for every stream applies to the rows of a chain if the query reads them,
+    /// directly or through other queries, and the chain may be read far from where it is written: a common table
+    /// expression is built where it is defined, and every query that refers to it reads a copy of it. A limit anywhere
+    /// in the query is enough for every chain of it to be read as its queries were.
+    if (any_query_has_limits_per_stream)
+        for (const auto & node : union_of_constants_nodes)
+            node->setUnionOfConstantsReadRowPerStream();
+    union_of_constants_nodes.clear();
 }
 
 QueryTreeNodePtr QueryTreeBuilder::buildSelectOrUnionExpression(
@@ -308,6 +366,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     auto & select_with_union_query_typed = select_with_union_query->as<ASTSelectWithUnionQuery &>();
     auto & select_lists = select_with_union_query_typed.list_of_selects->as<ASTExpressionList &>();
 
+    noteLimitsPerStream(context);
+
     if (select_lists.children.size() == 1)
         return buildSelectOrUnionExpression(select_lists.children[0], is_subquery, cte_data, aliases, context);
 
@@ -335,9 +395,28 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     apply_settings(select_with_union_query_typed.settings_ast);
     apply_settings(ASTSelectIntersectExceptQuery::getTrailingSettings(select_lists.children.back()));
 
+    /// A long chain of queries that select only constants is replaced by one query from the `values` table function
+    /// (see `tryBuildValuesFromUnionOfConstants`). It stays a `UNION` in the query tree, now of that one query,
+    /// so everything that is done for a `UNION` and not for a query is done as before. A `UNION` in the list of
+    /// `WITH RECURSIVE` is marked as a recursive common table expression by the caller, whether it refers to itself
+    /// or not, and such a `UNION` is of the non-recursive query and the recursive ones: it is left as it is.
+    /// So is a `UNION` of a common table expression with `USING KEY`.
+    const auto union_mode = select_with_union_query_typed.union_mode;
+    std::optional<ValuesFromUnionOfConstants> values;
+    if (!cte_data.is_recursive && cte_data.key_columns.empty() && (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT))
+        values = tryBuildValuesFromUnionOfConstants(select_with_union_query_typed.list_of_selects, updated_context);
+
+    /// A limit of any query that reads the rows of the chain applies to them, and some limits are checked for every stream
+    /// on its own: whether to read a row per stream is decided once the whole query is built, see `finishUnionsOfConstants`.
+    noteLimitsPerStream(updated_context);
+    if (values)
+        union_of_constants_nodes.push_back(std::static_pointer_cast<TableFunctionNode>(values->table_function));
+
+    /// `UNION DISTINCT` has no place in the text of a query if there is only one query,
+    /// so the one query is `SELECT DISTINCT`, and the mode is `UNION ALL`.
     auto union_node = std::make_shared<UnionNode>(
         std::move(updated_context),
-        select_with_union_query_typed.union_mode,
+        values ? SelectUnionMode::UNION_ALL : union_mode,
         std::move(settings_changes),
         std::move(default_settings),
         std::move(query_parameters));
@@ -349,6 +428,36 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     union_node->setOriginalAST(select_with_union_query);
 
     auto union_context = union_node->getContext();
+
+    if (values)
+    {
+        /// The trailing `SETTINGS` clause of the chain is the clause of its last query, and the one query
+        /// carries it as the last query does: it is where `UnionNode::toASTImpl` writes it from.
+        auto query_context = Context::createCopy(union_context);
+        SettingsChanges query_settings_changes;
+        std::vector<String> query_default_settings;
+        NameToNameVector query_parameters_of_query;
+
+        auto trailing_settings = ASTSelectIntersectExceptQuery::getTrailingSettings(select_lists.children.back());
+        if (auto * set_query = trailing_settings ? trailing_settings->as<ASTSetQuery>() : nullptr)
+            applyQueryLevelSettings(*set_query, query_context, query_settings_changes, query_default_settings, query_parameters_of_query);
+
+        auto query_node = std::make_shared<QueryNode>(
+            std::move(query_context), std::move(query_settings_changes), std::move(query_default_settings), std::move(query_parameters_of_query));
+
+        query_node->setIsDistinct(union_mode == SelectUnionMode::UNION_DISTINCT);
+        query_node->setOriginalAST(select_with_union_query);
+
+        query_node->getJoinTreeNode() = std::move(values->table_function);
+        query_node->getProjectionNode() = std::move(values->projection);
+
+        if (aliases)
+            query_node->setProjectionAliasesToOverride(getColumnAliasNames(aliases));
+
+        union_node->getQueries().getNodes().push_back(std::move(query_node));
+        return union_node;
+    }
+
     size_t select_lists_children_size = select_lists.children.size();
 
     for (size_t i = 0; i < select_lists_children_size; ++i)
@@ -392,6 +501,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
     /// context every operand is built from and persist it on the `UnionNode` so that it survives
     /// cloning and query-tree comparison (the last operand's `QueryNode` keeps the clause for the
     /// AST round-trip, so `UnionNode::toASTImpl` must not write it back).
+    noteLimitsPerStream(context);
+
     auto updated_context = Context::createCopy(context);
     SettingsChanges settings_changes;
     std::vector<String> default_settings;
@@ -402,6 +513,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
         if (auto * set_query = trailing_settings->as<ASTSetQuery>())
             applyQueryLevelSettings(*set_query, updated_context, settings_changes, default_settings, query_parameters);
     }
+    noteLimitsPerStream(updated_context);
 
     auto union_node = std::make_shared<UnionNode>(
         std::move(updated_context),
@@ -437,6 +549,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
     const ContextPtr & context) const
 {
     const auto & select_query_typed = select_query->as<ASTSelectQuery &>();
+    noteLimitsPerStream(context);
 
     auto updated_context = Context::createCopy(context);
     if (select_query_typed.is_view_inner_query)
@@ -449,6 +562,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
     if (select_settings)
         applyQueryLevelSettings(
             select_settings->as<ASTSetQuery &>(), updated_context, settings_changes, default_settings, query_parameters);
+    noteLimitsPerStream(updated_context);
 
     const auto enable_order_by_all = updated_context->getSettingsRef()[Setting::enable_order_by_all];
     const auto allow_experimental_shuffle_query = updated_context->getSettingsRef()[Setting::allow_experimental_shuffle_query];
@@ -489,7 +603,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
     auto select_with_list = select_query_typed.with();
     if (select_with_list)
     {
-        current_query_tree->getWithNode() = buildExpressionList(select_with_list, current_context);
+        current_query_tree->getWithNode() = buildExpressionList(select_with_list, current_context, select_query_typed.recursive_with);
 
         if (select_query_typed.recursive_with)
         {
@@ -719,7 +833,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildWindowList(const ASTPtr & window_definit
     return list_node;
 }
 
-QueryTreeNodePtr QueryTreeBuilder::buildExpressionList(const ASTPtr & expression_list, const ContextPtr & context) const
+QueryTreeNodePtr QueryTreeBuilder::buildExpressionList(const ASTPtr & expression_list, const ContextPtr & context, bool is_recursive_with) const
 {
     auto list_node = std::make_shared<ListNode>();
 
@@ -728,11 +842,42 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpressionList(const ASTPtr & expression
 
     for (auto & expression : expression_list_typed.children)
     {
-        auto expression_node = buildExpression(expression, context);
+        const auto * with_element = is_recursive_with ? expression->as<ASTWithElement>() : nullptr;
+        auto expression_node = with_element ? buildWithElement(*with_element, context, /*is_recursive=*/ true) : buildExpression(expression, context);
         list_node->getNodes().push_back(std::move(expression_node));
     }
 
     return list_node;
+}
+
+QueryTreeNodePtr QueryTreeBuilder::buildWithElement(const ASTWithElement & with_element, const ContextPtr & context, bool is_recursive) const
+{
+    auto with_element_subquery = with_element.subquery->as<ASTSubquery &>().children.at(0);
+    CommonTableExpressionData cte_data = {
+        .cte_name = with_element.name,
+        .is_materialized = with_element.is_materialized,
+        .is_recursive = is_recursive,
+        .key_columns = {},
+    };
+
+    if (with_element.key_columns)
+    {
+        if (!context->getSettingsRef()[Setting::enable_keyed_recursive_cte])
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Keyed recursive common table expressions (USING KEY) are experimental. "
+                "Set enable_keyed_recursive_cte = 1 to enable them");
+
+        for (const auto & key_column : with_element.key_columns->children)
+            cte_data.key_columns.push_back(key_column->as<ASTIdentifier &>().name());
+    }
+
+    auto query_node = buildSelectWithUnionExpression(with_element_subquery, true /*is_subquery*/, cte_data /*cte_data*/, with_element.aliases /*aliases*/, context);
+
+    if (!cte_data.key_columns.empty() && query_node->getNodeType() != QueryTreeNodeType::UNION)
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+            "USING KEY is supported only for recursive UNION common table expressions");
+
+    return query_node;
 }
 
 QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, const ContextPtr & context) const
@@ -765,10 +910,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     }
     else if (const auto * ast_literal = expression->as<ASTLiteral>())
     {
-        if (context->getSettingsRef()[Setting::use_variant_as_common_type])
-            result = std::make_shared<ConstantNode>(ast_literal->value, applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), ast_literal->value));
-        else
-            result = std::make_shared<ConstantNode>(ast_literal->value);
+        result = buildConstantNodeFromLiteral(ast_literal->value, context);
     }
     else if (const auto * function = expression->as<ASTFunction>())
     {
@@ -864,31 +1006,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     }
     else if (const auto * with_element = expression->as<ASTWithElement>())
     {
-        auto with_element_subquery = with_element->subquery->as<ASTSubquery &>().children.at(0);
-        CommonTableExpressionData cte_data = {
-            .cte_name = with_element->name,
-            .is_materialized = with_element->is_materialized,
-            .key_columns = {},
-        };
-
-        if (with_element->key_columns)
-        {
-            if (!context->getSettingsRef()[Setting::enable_keyed_recursive_cte])
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "Keyed recursive common table expressions (USING KEY) are experimental. "
-                    "Set enable_keyed_recursive_cte = 1 to enable them");
-
-            for (const auto & key_column : with_element->key_columns->children)
-                cte_data.key_columns.push_back(key_column->as<ASTIdentifier &>().name());
-        }
-
-        auto query_node = buildSelectWithUnionExpression(with_element_subquery, true /*is_subquery*/, cte_data /*cte_data*/, with_element->aliases /*aliases*/, context);
-
-        if (!cte_data.key_columns.empty() && query_node->getNodeType() != QueryTreeNodeType::UNION)
-            throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                "USING KEY is supported only for recursive UNION common table expressions");
-
-        result = std::move(query_node);
+        result = buildWithElement(*with_element, context, /*is_recursive=*/ false);
     }
     else if (const auto * columns_regexp_matcher = expression->as<ASTColumnsRegexpMatcher>())
     {
@@ -1409,7 +1527,17 @@ QueryTreeNodePtr buildQueryTree(ASTPtr query, ContextPtr context)
 std::shared_ptr<TableFunctionNode> buildTableFunctionQueryTree(ASTPtr query, ContextPtr context)
 {
     QueryTreeBuilder builder;
-    return builder.buildTableFunction(query, context);
+    auto table_function = builder.buildTableFunction(query, context);
+    builder.finishUnionsOfConstants();
+    return table_function;
+}
+
+std::shared_ptr<ConstantNode> buildConstantNodeFromLiteral(const Field & literal, const ContextPtr & context)
+{
+    if (context->getSettingsRef()[Setting::use_variant_as_common_type])
+        return std::make_shared<ConstantNode>(literal, applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal));
+
+    return std::make_shared<ConstantNode>(literal);
 }
 
 }

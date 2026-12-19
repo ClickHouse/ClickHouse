@@ -1,0 +1,16 @@
+optimize_min_union_of_constants_chain_length = 0
+UNION ALL	3	0
+UNION DISTINCT	2	0
+UNION of two chains	5	0
+in a scalar subquery	1	0
+in FROM	3	1
+in IN	1	1
+in WITH	3	1
+optimize_min_union_of_constants_chain_length = 3
+UNION ALL	3	0
+UNION DISTINCT	2	0
+UNION of two chains	5	0
+in a scalar subquery	1	0
+in FROM	3	1
+in IN	1	1
+in WITH	3	1
