@@ -1367,7 +1367,12 @@ ReturnType readJSONStringInto(Vector & s, ReadBuffer & buf, const FormatSettings
         }
 
         if (*buf.position() == '\\')
-            parseJSONEscapeSequence<Vector, ReturnType>(s, buf, !settings.throw_on_bad_escape_sequence);
+        {
+            if constexpr (throw_exception)
+                parseJSONEscapeSequence<Vector, ReturnType>(s, buf, !settings.throw_on_bad_escape_sequence);
+            else if (!parseJSONEscapeSequence<Vector, ReturnType>(s, buf, !settings.throw_on_bad_escape_sequence))
+                return ReturnType(false);
+        }
     }
 
     return error("Cannot parse JSON string: expected closing quote", ErrorCodes::CANNOT_PARSE_QUOTED_STRING);
