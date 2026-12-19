@@ -66,6 +66,22 @@ SELECT 'INNER s k', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_pro
 SELECT 'LEFT SEMI lcs k32', count(), sum(cityHash64(p.m)) FROM join_bloom_grace_probe AS p LEFT SEMI JOIN join_bloom_grace_build AS b ON p.lcs = b.lcs AND p.k32 = b.k32 SETTINGS log_comment = 'join_bloom_grace_left_semi_lcs_k32';
 SELECT 'INNER k k2 k32', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS log_comment = 'join_bloom_grace_inner_three_keys';
 
+-- The join builds the filter of `k`, the first key of the `ON` clause, and takes over only that column, so `k2` keeps a
+-- working stream Bloom filter: a disabled one would print `disabled`. Without `forced`, the planner keeps both stream filters,
+-- because 64 KiB hold the 20,100 build keys of either column.
+SELECT '-- the key column that the join does not build keeps its stream filter';
+SELECT extract(explain, 'Runtime filter \\(([^,:]+)') AS kind
+FROM
+(
+    EXPLAIN ANALYZE
+    SELECT count(), sum(cityHash64(p.m, b.v))
+    FROM join_bloom_grace_probe AS p
+    INNER JOIN join_bloom_grace_build AS b ON p.k = b.k AND p.k2 = b.k2
+    SETTINGS join_runtime_bloom_filter_built_by_join = 'forced', join_runtime_bloom_filter_bytes = 65536
+)
+WHERE explain LIKE '%Runtime filter (%'
+ORDER BY kind;
+
 -- Force a bucket split without creating many small temporary files.
 SELECT '-- grace hash repartitions during the build';
 SELECT 'INNER k, rehash', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.k = b.k SETTINGS max_bytes_before_external_join = 1000000, log_comment = 'join_bloom_grace_rehash';

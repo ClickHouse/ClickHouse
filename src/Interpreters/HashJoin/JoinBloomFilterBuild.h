@@ -32,19 +32,21 @@ struct JoinBloomFilterCandidate
 
 /// How a join takes over the Bloom filters of the runtime filters built from its build side, in order:
 /// 1. While `JoinStep::updatePipeline` builds the pipeline, `HashJoin::takeOverJoinBloomFilters` and
-///    `GraceHashJoin::takeOverJoinBloomFilters` call `leaveBloomFiltersToJoin`, which marks the eligible keys in the lookup and
-///    returns them as candidates.
+///    `GraceHashJoin::takeOverJoinBloomFilters` call `leaveBloomFiltersToJoin`, which marks the keys the join takes over in the
+///    lookup and returns them as candidates.
 /// 2. On its first chunk, `BuildRuntimeFilterTransform::transform` copies the lookup's mark of its key onto the filter it builds.
 /// 3. When a marked exact set overflows in its stream, `AdaptiveSetRuntimeFilter::switchToApproximateFilter` drops its keys instead
 ///    of building a Bloom filter, and a merge passes the drop on. The filter then passes every row until the join replaces it.
 /// 4. After the build, the join finds the merged filters of the one key column it builds that wait for it.
 /// 5. The join replaces them with one Bloom filter (`JoinBloomFilterOfKeyColumn::publish`). Whatever it does not replace keeps
-///    passing every row: the filters of other key columns, and the filters of a table made direct-addressed after the build, of a
-///    cost check or a sizing that fails, of a filter over its fill limit, of an empty build table, or of a probe that ends first.
+///    passing every row: the filters of other key columns of a hash join, also after it spills to a grace hash join, and the
+///    filters of a table made direct-addressed after the build, of a cost check or a sizing that fails, of a filter over its fill
+///    limit, of an empty build table, or of a probe that ends first.
 /// Every mark precedes the first build chunk, because no processor runs before the whole pipeline is built. The build streams
 /// register their filters before closing their output, so the join finds them unless it stopped reading its build side early.
 
-/// With `decides_from_probed_rows`, take over only the filters that check the join's probe rows.
+/// With `decides_from_probed_rows`, take over only the filters that check the join's probe rows. Without it, the join builds while
+/// it reads its build side, so take over only the filters of the key column it will build.
 VectorWithMemoryTracking<JoinBloomFilterCandidate>
 leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows);
 

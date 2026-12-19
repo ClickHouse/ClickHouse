@@ -17,6 +17,9 @@ INNER k k2	2000	16128444389862288873
 INNER s k	2000	16128444389862288873
 LEFT SEMI lcs k32	2000	15588767924352775697
 INNER k k2 k32	2000	16128444389862288873
+-- the key column that the join does not build keeps its stream filter
+bloom filter
+bloom filter built by join
 -- grace hash repartitions during the build
 INNER k, rehash	2100	15551110854603767891
 1

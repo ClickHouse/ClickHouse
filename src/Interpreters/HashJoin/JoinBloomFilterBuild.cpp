@@ -129,7 +129,8 @@ size_t keyPositionToBuild(std::span<const JoinBloomFilterCandidate> candidates)
         ->key_position;
 }
 
-/// `grace_hash` must choose a column before it knows which exact sets will overflow.
+/// `grace_hash` must choose a column before it knows which exact sets will overflow. A hash join that spills hands over the
+/// candidates of every key column.
 VectorWithMemoryTracking<JoinBloomFilterCandidate> keepKeyColumnToBuild(VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates)
 {
     std::erase_if(
@@ -225,9 +226,13 @@ leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, 
             continue;
         }
 
-        lookup->leaveBloomFilterToJoin(descriptor.filter_key);
         candidates.push_back({.descriptor = descriptor, .key_position = static_cast<size_t>(key_name - key_names.begin())});
     }
+
+    if (!decides_from_probed_rows && !candidates.empty())
+        candidates = keepKeyColumnToBuild(std::move(candidates));
+    for (const auto & filter : candidates)
+        lookup->leaveBloomFilterToJoin(filter.descriptor.filter_key);
     return candidates;
 }
 
