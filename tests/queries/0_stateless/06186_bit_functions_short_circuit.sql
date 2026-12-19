@@ -62,3 +62,28 @@ SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_i
 -- Disabling short-circuiting still evaluates the out-of-range position.
 SELECT if(p < 128, bitTest(toUInt128(1), p), 0) FROM (SELECT number * 128 AS p FROM numbers(2))
 SETTINGS short_circuit_function_evaluation = 'disable'; -- { serverError PARAMETER_OUT_OF_BOUND }
+
+-- IPv6 and both signed and unsigned 512-bit integer values must be short-circuited too.
+-- Check the default short-circuit setting as well as forced evaluation.
+SELECT
+    p,
+    if(p < 128, bitTest(toIPv6('::1'), p), 0),
+    if(p < 512, bitTest(toInt512(-1), p), 0),
+    if(p < 512, bitTest(toUInt512(1), p), 0)
+FROM (SELECT number * 512 AS p FROM numbers(2))
+ORDER BY p
+SETTINGS short_circuit_function_evaluation = 'enable';
+
+SELECT
+    p,
+    if(p < 128, bitTest(toIPv6('::1'), p), 0),
+    if(p < 512, bitTest(toInt512(-1), p), 0),
+    if(p < 512, bitTest(toUInt512(1), p), 0)
+FROM (SELECT number * 512 AS p FROM numbers(2))
+ORDER BY p
+SETTINGS short_circuit_function_evaluation = 'force_enable';
+
+-- A conditional aggregate rewrite must not evaluate excluded out-of-range positions.
+SELECT sum(if(p < 512, bitTest(toUInt512(1), p), 0))
+FROM (SELECT number * 512 AS p FROM numbers(2))
+SETTINGS optimize_rewrite_aggregate_function_with_if = 1, optimize_rewrite_sum_if_to_count_if = 0;
