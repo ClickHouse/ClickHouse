@@ -19,8 +19,7 @@ namespace ProfileEvents
 namespace DB
 {
 
-/// An estimate of an Iceberg read kept between queries. The whole cell is the server's memory, so it is made only by
-/// `makeServerOwned<IcebergReadEstimateCacheCell>`, which constructs and destroys it in a `ServerOwnedMemoryScope`.
+/// The whole cell is the server's memory, so it is made only by `makeServerOwned<IcebergReadEstimateCacheCell>`.
 /// Its estimator has no context and is never used to estimate: a query estimates with its own copy from `getEstimate`.
 struct IcebergReadEstimateCacheCell
 {
@@ -30,7 +29,6 @@ struct IcebergReadEstimateCacheCell
     DataLakeReadEstimate getEstimate(ContextPtr context) const;
 
     DataLakeReadEstimate estimate;
-    /// The memory retained by the estimator of `estimate`.
     size_t memory_bytes = 0;
 };
 
@@ -44,11 +42,8 @@ struct IcebergReadEstimateCacheWeightFunction
 
 extern template class CacheBase<UInt128, IcebergReadEstimateCacheCell, UInt128TrivialHash, IcebergReadEstimateCacheWeightFunction>;
 
-/** Cache of the estimates of Iceberg reads (see `IcebergMetadata::estimateRead`), keyed by the table, its metadata
-  * version and snapshot, the columns read, the filter and the settings that change the estimate.
-  *
-  * A snapshot never changes, so an entry never becomes stale.
-  */
+/// Cache of the estimates of `IcebergMetadata::estimateRead`. The key pins the snapshot, which never changes,
+/// so an entry never becomes stale.
 class IcebergReadEstimateCache : public CacheBase<UInt128, IcebergReadEstimateCacheCell, UInt128TrivialHash, IcebergReadEstimateCacheWeightFunction>
 {
 private:
@@ -57,7 +52,6 @@ private:
 public:
     explicit IcebergReadEstimateCache(size_t max_size_in_bytes);
 
-    /// Every miss is computed and stored by the caller.
     MappedPtr get(const Key & key)
     {
         auto result = Base::get(key);

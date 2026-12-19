@@ -37,7 +37,6 @@ DataLakeReadEstimate IcebergReadEstimateCacheCell::getEstimate(ContextPtr contex
 IcebergReadEstimateCache::IcebergReadEstimateCache(size_t max_size_in_bytes)
     : Base(CurrentMetrics::IcebergReadEstimateCacheBytes, CurrentMetrics::IcebergReadEstimateCacheEntries, max_size_in_bytes)
 {
-    /// Shared by all queries, see `CacheBase::markServerOwned`.
     markServerOwned();
 }
 

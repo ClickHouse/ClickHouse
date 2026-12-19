@@ -232,7 +232,6 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerSimpleCommand(Type::CLEAR_ICEBERG_METADATA_CACHE, AccessType::SYSTEM_DROP_ICEBERG_METADATA_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearIcebergMetadataFilesCache();
-        /// The estimates are computed from the metadata files.
         if (auto cache = context.system_context->getIcebergReadEstimateCache())
             cache->clear();
     });
