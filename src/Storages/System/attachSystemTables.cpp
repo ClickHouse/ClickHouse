@@ -1360,7 +1360,7 @@ SELECT name, case_insensitive, alias_to FROM system.data_type_families WHERE ali
     attach<StorageSystemUserDefinedTypes>(context, system_database, "user_defined_types", R"DOCS_MD(
 .description
 Lists the current server-wide column type definitions created with [CREATE TYPE](/reference/statements/create/type). Reading this table requires the global `SHOW TYPES` privilege.
-To inspect the base type and checks already applied to a table, use `SHOW CREATE TABLE` or query `system.columns` and `system.constraints`.
+Use `SHOW CREATE TABLE` to inspect table-local definitions. Query `system.columns` for the declared and base types and `system.constraints` for the checks.
 
 .examples
 ```sql

@@ -692,7 +692,8 @@ void DatabaseOrdinary::loadTableLazy(
     const ASTPtr & ast,
     LoadingStrictnessLevel mode)
 {
-    const auto & query = ast->as<const ASTCreateQuery &>();
+    auto & query = ast->as<ASTCreateQuery &>();
+    InterpreterCreateQuery::expandStoredLocalTypes(query, local_context);
 
     LOG_TRACE(log, "Lazy-loading table {}", name.getFullName());
 

@@ -19,6 +19,7 @@ class UserDefinedTypeCatalog
 {
 public:
     explicit UserDefinedTypeCatalog(const String & data_path);
+    static void validateLocalTypes(const ASTs & definitions, const ContextPtr & context);
 
     void create(const ASTCreateTypeQuery & query, const ContextPtr & context, bool fsync_metadata);
     void drop(const String & name, bool if_exists, bool fsync_metadata);

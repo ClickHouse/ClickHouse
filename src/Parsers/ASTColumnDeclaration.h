@@ -52,13 +52,25 @@ private:
         STATS = 16,
         TTL = 20,
         COLLATION = 24,
-        SETTINGS = 28
+        SETTINGS = 28,
+        DECLARED_TYPE = 32
     };
 
+    /// The ninth index fits alongside the existing flags.
+    UInt8 declared_index : 4 = kNotSet;
     UInt32 packed_indices = kAllNotSet;
 
-    UInt8 getIndex(IndexSlot slot) const { return (packed_indices >> slot) & 0xF; }
-    void setIndex(IndexSlot slot, UInt8 val) { packed_indices = (packed_indices & ~(0xFU << slot)) | (static_cast<UInt32>(val) << slot); }
+    UInt8 getIndex(IndexSlot slot) const
+    {
+        return slot == DECLARED_TYPE ? declared_index : (packed_indices >> slot) & 0xF;
+    }
+    void setIndex(IndexSlot slot, UInt8 val)
+    {
+        if (slot == DECLARED_TYPE)
+            declared_index = val;
+        else
+            packed_indices = (packed_indices & ~(0xFU << slot)) | (static_cast<UInt32>(val) << slot);
+    }
 
     ASTPtr getChildOrNull(IndexSlot slot) const
     {
@@ -87,6 +99,7 @@ public:
     bool hasChildren() const { return !children.empty(); }
     ASTPtr getType() const { return getChildOrNull(TYPE); }
     ASTPtr getDefaultExpression() const { return getChildOrNull(DEFAULT_EXPR); }
+    ASTPtr getDeclaredType() const { return getChildOrNull(DECLARED_TYPE); }
     ASTPtr getComment() const { return getChildOrNull(COMMENT); }
     ASTPtr getCodec() const { return getChildOrNull(CODEC); }
     ASTPtr getStatisticsDesc() const { return getChildOrNull(STATS); }
@@ -98,6 +111,8 @@ public:
     void resetType() { resetChild(TYPE); }
     void setDefaultExpression(ASTPtr && node) { setChild(DEFAULT_EXPR, std::move(node)); }
     void resetDefaultExpression() { resetChild(DEFAULT_EXPR); }
+    void setDeclaredType(ASTPtr && node) { setChild(DECLARED_TYPE, std::move(node)); }
+    void resetDeclaredType() { resetChild(DECLARED_TYPE); }
     void setComment(ASTPtr && node) { setChild(COMMENT, std::move(node)); }
     void setCodec(ASTPtr && node) { setChild(CODEC, std::move(node)); }
     void setStatisticsDesc(ASTPtr && node) { setChild(STATS, std::move(node)); }

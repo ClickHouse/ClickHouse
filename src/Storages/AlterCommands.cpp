@@ -1,5 +1,7 @@
 #include <Compression/CompressionCodecQuantized.h>
 #include <Compression/CompressionFactory.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
@@ -91,6 +93,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
     extern const int CANNOT_CONVERT_TYPE;
+    extern const int AMBIGUOUS_COLUMN_NAME;
     extern const int ILLEGAL_SYNTAX_FOR_DATA_TYPE;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -803,6 +806,44 @@ std::optional<AlterCommand> AlterCommand::extractSettingsResets()
 }
 
 
+/// Only inherited checks use the generated name format. Split at the final suffix so
+/// quoted names and column names containing "_check_" are unambiguous.
+static String localCheckColumn(const ASTConstraintDeclaration & check)
+{
+    const auto suffix = check.name.rfind("_check_");
+    if (!check.name.starts_with("udt_") || suffix == String::npos || suffix < 4)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid inherited constraint name {}", check.name);
+    return check.name.substr(4, suffix - 4);
+}
+
+/// Reproduce the names that loading the same table definition will generate, even
+/// if an explicit constraint used to occupy one of the generated names.
+static void refreshLocalCheckNames(ASTs & constraints, const String & old_name = {}, const String & new_name = {})
+{
+    if (constraints.empty() || !constraints.back()->as<ASTConstraintDeclaration &>().from_local_type)
+        return;
+
+    UnorderedSetWithMemoryTracking<String> names;
+    UnorderedMapWithMemoryTracking<String, size_t> ordinals;
+    for (auto & ast : constraints)
+    {
+        auto & check = ast->as<ASTConstraintDeclaration &>();
+        if (!check.from_local_type)
+        {
+            names.insert(check.name);
+            continue;
+        }
+        auto owner = localCheckColumn(check);
+        if (!new_name.empty() && owner == old_name)
+            owner = new_name;
+        auto & ordinal = ordinals[owner];
+        do
+        {
+            check.name = fmt::format("udt_{}_check_{}", owner, ++ordinal);
+        } while (!names.insert(check.name).second);
+    }
+}
+
 void AlterCommand::apply(
     StorageInMemoryMetadata & metadata,
     ContextPtr context,
@@ -889,6 +930,17 @@ void AlterCommand::apply(
         {
             if (should_skip_column_operation(column_name))
                 return;
+            if (const auto * dropped = metadata.columns.tryGet(column_name); dropped && dropped->declared_type)
+            {
+                auto checks = metadata.constraints.getConstraints();
+                auto removed = std::remove_if(checks.begin(), checks.end(), [&](const ASTPtr & item)
+                {
+                    const auto & check = item->as<ASTConstraintDeclaration &>();
+                    return check.from_local_type && localCheckColumn(check) == column_name;
+                });
+                checks.erase(removed, checks.end());
+                metadata.constraints = ConstraintsDescription(checks);
+            }
             metadata.columns.remove(column_name);
         }
     }
@@ -960,6 +1012,8 @@ void AlterCommand::apply(
 
                 if (data_type)
                 {
+                    if (column.declared_type && data_type->getName() != column.type->getName())
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot change the type of a LOCAL TYPE column");
                     if (!isSecondaryDDLReplay(context))
                     {
                         if (add_enum_values && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName()))
@@ -1220,7 +1274,11 @@ void AlterCommand::apply(
                         constraint_name);
         }
 
-        auto insert_it = constraints.end();
+        /// Expansion appends inherited checks after explicit constraints on every restart.
+        auto insert_it = std::ranges::find_if(constraints, [](const ASTPtr & item)
+        {
+            return item->as<ASTConstraintDeclaration &>().from_local_type;
+        });
         constraints.emplace(insert_it, constraint_decl);
         metadata.constraints = ConstraintsDescription(constraints);
     }
@@ -1239,7 +1297,10 @@ void AlterCommand::apply(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Wrong constraint name. Cannot find constraint `{}` to drop",
                     constraint_name);
         }
+        if ((*erase_it)->as<ASTConstraintDeclaration &>().from_local_type)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot drop a LOCAL TYPE check");
         constraints.erase(erase_it);
+        refreshLocalCheckNames(constraints);
         metadata.constraints = ConstraintsDescription(constraints);
     }
     else if (type == MODIFY_CONSTRAINT)
@@ -1259,6 +1320,8 @@ void AlterCommand::apply(
         }
 
         /// Replace the declaration in place so the constraint keeps its position.
+        if ((*modify_it)->as<ASTConstraintDeclaration &>().from_local_type)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot modify a LOCAL TYPE check");
         *modify_it = constraint_decl;
         metadata.constraints = ConstraintsDescription(constraints);
     }
@@ -1429,6 +1492,7 @@ void AlterCommand::apply(
         auto constraints_data = metadata.constraints.getConstraints();
         for (auto & constraint : constraints_data)
             rename_in(constraint, rename_data);
+        refreshLocalCheckNames(constraints_data, column_name, rename_to);
         metadata.constraints = ConstraintsDescription(constraints_data);
 
         if (metadata.isSortingKeyDefined())
@@ -1981,6 +2045,21 @@ void AlterCommands::apply(
     }
 
     const bool columns_changed = metadata_copy.columns != metadata.columns;
+    if (columns_changed)
+    {
+        /// Keep the same name invariant as CREATE, otherwise SHOW CREATE cannot be replayed.
+        for (const auto & ast : metadata_copy.constraints.getConstraints())
+        {
+            const auto & check = ast->as<ASTConstraintDeclaration &>();
+            if (!check.from_local_type)
+                continue;
+            const auto name = check.expr->getColumnName();
+            if (metadata_copy.columns.hasPhysical(name))
+                throw Exception(ErrorCodes::AMBIGUOUS_COLUMN_NAME,
+                    "Physical column {} has the same name as a user-defined type CHECK result", backQuote(name));
+        }
+    }
+
 
     /// Keys must be what CREATE and a reload resolve in the global context (parts persist their types),
     /// so a session setting must not decide them here either.

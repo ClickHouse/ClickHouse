@@ -113,6 +113,7 @@ ColumnDescription & ColumnDescription::operator=(const ColumnDescription & other
     type = other.type;
     default_desc = other.default_desc;
     comment = other.comment;
+    declared_type = other.declared_type ? std::make_unique<String>(*other.declared_type) : nullptr;
     codec = other.codec ? other.codec->clone() : nullptr;
     subcolumn_codecs = other.subcolumn_codecs;
     settings = other.settings;
@@ -131,6 +132,7 @@ ColumnDescription & ColumnDescription::operator=(ColumnDescription && other) ///
     type = std::move(other.type);
     default_desc = std::move(other.default_desc);
     comment = std::move(other.comment);
+    declared_type = std::move(other.declared_type);
 
     codec = other.codec ? other.codec->clone() : nullptr;
     other.codec.reset();
@@ -152,6 +154,7 @@ bool ColumnDescription::operator==(const ColumnDescription & other) const
     auto ast_to_str = [](const ASTPtr & ast) { return ast ? ast->formatWithSecretsOneLine() : String{}; };
 
     return name == other.name
+        && (declared_type == other.declared_type || (declared_type && other.declared_type && *declared_type == *other.declared_type))
         && type->equals(*other.type)
         && default_desc == other.default_desc
         && statistics == other.statistics
@@ -187,6 +190,13 @@ void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, 
         DB::writeText(DB::toString(default_desc.kind), buf);
         writeChar('\t', buf);
         writeEscapedString(formatASTStateAware(*default_desc.expression, state), buf);
+    }
+
+    if (declared_type)
+    {
+        writeChar('\t', buf);
+        DB::writeText("TYPE ", buf);
+        writeEscapedString(quoteString(*declared_type), buf);
     }
 
     if (!comment.empty() && include_comment)
@@ -246,6 +256,7 @@ void ColumnDescription::readText(ReadBuffer & buf)
         readEscapedStringUntilEOL(modifiers, buf);
 
         ParserColumnDeclaration column_parser(/* require type */ true);
+        column_parser.enableStoredTypeName();
         ASTPtr ast = parseQuery(column_parser, "x T " + modifiers, "column parser", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 
         if (auto * col_ast = ast->as<ASTColumnDeclaration>())
@@ -257,6 +268,8 @@ void ColumnDescription::readText(ReadBuffer & buf)
                 default_desc.ephemeral_default = col_ast->ephemeral_default;
             }
 
+            if (auto declared = col_ast->getDeclaredType())
+                declared_type = std::make_unique<String>(declared->as<ASTLiteral &>().value.safeGet<String>());
             if (auto col_comment = col_ast->getComment())
                 comment = col_comment->as<ASTLiteral &>().value.safeGet<String>();
 

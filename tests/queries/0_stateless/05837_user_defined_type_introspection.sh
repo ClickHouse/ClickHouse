@@ -47,14 +47,14 @@ ${CLICKHOUSE_LOCAL} --path "${local_dir}" --multiquery <<'SQL'
     CREATE OR REPLACE TYPE InspectCase AS UInt64 CHECK VALUE > 10;
     CREATE TABLE after_replace (x InspectCase) ENGINE = Memory;
     SELECT name, base_type, create_query FROM system.user_defined_types WHERE name = 'InspectCase';
-    SELECT table, type FROM system.columns
+    SELECT table, type, declared_type FROM system.columns
         WHERE database = currentDatabase() AND table IN ('before_replace', 'after_replace') ORDER BY table;
     SELECT table, name, type, expression FROM system.constraints
         WHERE database = currentDatabase() AND table IN ('before_replace', 'after_replace') ORDER BY table, name;
 SQL
 
 table_ddl=$(${CLICKHOUSE_LOCAL} --path "${local_dir}" --database inspect_catalog --query 'SHOW CREATE TABLE before_replace FORMAT TSVRaw')
-[[ "$table_ddl" == *'CHECK x > 0'* && "$table_ddl" == *'CHECK x < 100'* && "$table_ddl" != *'InspectCase'* ]]
+[[ "$table_ddl" == *'LOCAL TYPE InspectCase AS Int64 CHECK VALUE > 0 CHECK VALUE < 100'* && "$table_ddl" != *'udt_x_check_'* ]]
 type_ddl=$(${CLICKHOUSE_LOCAL} --path "${local_dir}" --query "
     SELECT create_query FROM system.user_defined_types WHERE name = 'InspectCase' FORMAT TSVRaw")
 

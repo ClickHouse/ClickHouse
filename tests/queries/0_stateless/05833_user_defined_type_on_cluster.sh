@@ -34,9 +34,9 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     CREATE TABLE ${CLICKHOUSE_DATABASE}.${table_name} ON CLUSTER test_shard_localhost
         (value ${type_name}, positive ${checked_type_name}) FORMAT Null;
 
-    SELECT count(), countIf(position(query, ' UInt64') > 0 AND position(query, ' Int64') > 0
-        AND position(query, ' CHECK positive > 0') > 0 AND position(query, 'ENGINE = Memory') > 0
-        AND position(query, '${type_name}') = 0 AND position(query, '${checked_type_name}') = 0)
+    SELECT count(), countIf(position(query, 'LOCAL TYPE ${type_name} AS UInt64') > 0
+        AND position(query, 'LOCAL TYPE ${checked_type_name} AS Int64 CHECK VALUE > 0') > 0
+        AND position(query, 'ENGINE = Memory') > 0 AND position(query, 'udt_positive_check_') = 0)
     FROM system.distributed_ddl_queue
     WHERE entry_version = 4 AND cluster = 'test_shard_localhost'
         AND startsWith(query, 'CREATE TABLE ') AND position(query, '${table_name}') > 0;

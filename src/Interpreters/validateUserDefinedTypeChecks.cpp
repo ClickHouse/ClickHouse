@@ -15,7 +15,6 @@
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Parsers/ASTCreateTypeQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -25,6 +24,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <string_view>
 
@@ -210,24 +210,46 @@ void validateStringSearchOptions(const IAST & check, const NamesAndTypesList & c
 
 }
 
-void validateUserDefinedTypeChecks(const ASTCreateTypeQuery & query, ContextPtr context)
+void validateUserDefinedTypeChecks(const String & base_type, const ASTs & predicates, const ContextPtr & context)
 {
-    if (query.checks().empty())
+    if (predicates.empty())
         return;
 
-    ASTs checks;
-    checks.reserve(query.checks().size());
-    for (const auto & check : query.checks())
-        checks.push_back(bindCheck(*check, "VALUE", context));
-
-    const NamesAndTypesList columns{{"VALUE", DataTypeFactory::instance().get(query.base_type)}};
-    for (const auto & check : checks)
+    /// A table can declare many domains on the same base type. Analyze their independent
+    /// expressions in bounded batches with a single input column and no cross-query cache.
+    const NamesAndTypesList columns{{"VALUE", DataTypeFactory::instance().get(base_type)}};
+    constexpr size_t batch_size = 64;
+    for (size_t begin = 0; begin < predicates.size(); begin += batch_size)
     {
-        validateStringSearchOptions(*check, columns, context);
-        auto actions = analyzeExpressionToActionsDAG(check, columns, context);
-        const auto & type = actions.findInOutputs(check->getColumnName()).result_type;
-        if (!isUInt8(removeNullable(removeLowCardinality(type))))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "User-defined type CHECK must return UInt8 or Bool, got {}", type->getName());
+        auto checks = make_intrusive<ASTExpressionList>();
+        const size_t end = std::min(begin + batch_size, predicates.size());
+        checks->children.reserve(end - begin);
+        std::map<IASTHash, const IAST *> seen;
+        for (size_t i = begin; i < end; ++i)
+        {
+            auto check = bindCheck(*predicates[i], "VALUE", context);
+            validateStringSearchOptions(*check, columns, context);
+
+            /// Different names may declare the same predicate over the same base type.
+            /// Only share result-type analysis, never the checks installed on the table.
+            if (end - begin > 1)
+            {
+                auto [it, inserted] = seen.try_emplace(check->getTreeHash(/* ignore_aliases */ false), check.get());
+                if (!inserted && it->second->getColumnName() == check->getColumnName())
+                    continue;
+            }
+            checks->children.push_back(std::move(check));
+        }
+
+        const auto actions = analyzeExpressionToActionsDAG(checks, columns, context, /* add_aliases */ true);
+        if (actions.getOutputs().size() != checks->children.size())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Each user-defined type CHECK must produce one value");
+        for (const auto * output : actions.getOutputs())
+        {
+            const auto & type = output->result_type;
+            if (!isUInt8(removeNullable(removeLowCardinality(type))))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "User-defined type CHECK must return UInt8 or Bool, got {}", type->getName());
+        }
     }
 }
 

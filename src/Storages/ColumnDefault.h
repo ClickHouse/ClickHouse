@@ -34,8 +34,8 @@ struct ColumnDefault
     ColumnDefault & operator=(ColumnDefault && other) noexcept;
 
     ColumnDefaultKind kind = ColumnDefaultKind::Default;
-    ASTPtr expression;
     bool ephemeral_default = false;
+    ASTPtr expression;
 };
 
 bool operator==(const ColumnDefault & lhs, const ColumnDefault & rhs);

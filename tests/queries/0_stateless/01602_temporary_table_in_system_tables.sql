@@ -6,7 +6,7 @@ CREATE TEMPORARY TABLE test_01602a(x UInt32);
 CREATE TEMPORARY TABLE test_01602b(y Float64, z String);
 
 SELECT database, name, create_table_query, engine, engine_full, is_temporary FROM system.tables WHERE name LIKE 'test_01602%' ORDER BY name;
-SELECT * FROM system.columns WHERE table LIKE 'test_01602%' ORDER BY table, name;
+SELECT * REPLACE (empty(declared_type) AS declared_type) FROM system.columns WHERE table LIKE 'test_01602%' ORDER BY table, name;
 
 SHOW CREATE TEMPORARY TABLE test_01602a;
 SHOW CREATE TEMPORARY TABLE test_01602b;

@@ -21,6 +21,7 @@
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTCreateIndexQuery.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTCreateTypeQuery.h>
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTDataType.h>
@@ -180,6 +181,7 @@ const UnorderedMapWithMemoryTracking<String, ASTCreator> & getASTFactory()
         {"Columns definition", [] { return make_intrusive<ASTColumns>(); }},
         {"Storage", [] { return make_intrusive<ASTStorage>(); }},
         {"CreateQuery", [] { return make_intrusive<ASTCreateQuery>(); }},
+        {"CreateTypeQuery", [] { return make_intrusive<ASTCreateTypeQuery>(); }},
         {"CreateIndexQuery", [] { return make_intrusive<ASTCreateIndexQuery>(); }},
         {"DropIndexQuery", [] { return make_intrusive<ASTDropIndexQuery>(); }},
         {"CreateSQLFunctionQuery", [] { return make_intrusive<ASTCreateSQLFunctionQuery>(); }},

@@ -6,9 +6,7 @@
 namespace DB
 {
 
-class ASTCreateTypeQuery;
-
-void validateUserDefinedTypeChecks(const ASTCreateTypeQuery & query, ContextPtr context);
+void validateUserDefinedTypeChecks(const String & base_type, const ASTs & predicates, const ContextPtr & context);
 ASTPtr bindUserDefinedTypeCheck(const IAST & check, const String & column_name);
 
 }

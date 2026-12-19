@@ -352,7 +352,7 @@ DROP FUNCTION linear_equation;
 ## DROP TYPE {#drop-type}
 
 Removes a definition created with [CREATE TYPE](/reference/statements/create/type) from the current server.
-Existing tables keep their base types and constraints. The operation requires the global `DROP TYPE` privilege.
+Existing tables keep their local type definitions and constraints. The operation requires the global `DROP TYPE` privilege.
 Use `IF EXISTS` to ignore a missing definition.
 
 ```sql

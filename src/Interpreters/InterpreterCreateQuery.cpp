@@ -285,15 +285,49 @@ size_t getNumberOfTablesToCreate(const ASTCreateQuery & create, LoadingStrictnes
     return result;
 }
 
-VectorWithMemoryTracking<String> expandUserDefinedColumnTypes(ASTCreateQuery & create, const ContextPtr & context)
+/// The name is a literal with no expression state. Share it within this column list only.
+class DeclaredTypeNames
 {
-    if (!create.columns_list->columns || create.isView() || create.is_dictionary)
+public:
+    ASTPtr get(const String & name)
+    {
+        auto [it, inserted] = names.try_emplace(name);
+        if (inserted)
+            it->second = make_intrusive<ASTLiteral>(name);
+        return it->second;
+    }
+
+private:
+    UnorderedMapWithMemoryTracking<String, ASTPtr> names;
+};
+
+VectorWithMemoryTracking<String> expandUserDefinedColumnTypes(ASTCreateQuery & create, const ContextPtr & context, bool use_catalog)
+{
+    auto & schema = *create.columns_list;
+    if (!schema.columns || create.isView() || create.is_dictionary)
+    {
+        if (schema.local_types)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "LOCAL TYPE requires an explicit table structure");
         return {};
+    }
 
     ExpandedASTBudget budget(context->getSettingsRef()[Setting::max_expanded_ast_elements], create, "user-defined type checks");
 
     /// Repeated uses of a name in this schema must agree even during a concurrent `CREATE OR REPLACE TYPE`.
     UnorderedMapWithMemoryTracking<String, ASTPtr> resolved_types;
+    UnorderedSetWithMemoryTracking<String> unused_types;
+    DeclaredTypeNames declared_names;
+    if (schema.local_types)
+    {
+        for (const auto & ast : schema.local_types->children)
+        {
+            const auto & definition = ast->as<const ASTCreateTypeQuery &>();
+            if (!resolved_types.emplace(definition.name, ast).second)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate LOCAL TYPE {}", backQuote(definition.name));
+            unused_types.insert(definition.name);
+        }
+        UserDefinedTypeCatalog::validateLocalTypes(schema.local_types->children, context);
+    }
     UnorderedSetWithMemoryTracking<String> constraint_names;
     VectorWithMemoryTracking<String> result_names;
     const auto & factory = DataTypeFactory::instance();
@@ -301,13 +335,36 @@ VectorWithMemoryTracking<String> expandUserDefinedColumnTypes(ASTCreateQuery & c
     {
         auto & column = ast->as<ASTColumnDeclaration &>();
         auto type_ast = column.getType();
+        if (auto declared = column.getDeclaredType())
+        {
+            const auto & name = declared->as<const ASTLiteral &>().value.safeGet<String>();
+            auto it = resolved_types.find(name);
+            const auto * physical = type_ast ? type_ast->as<ASTDataType>() : nullptr;
+            if (it == resolved_types.end() || !it->second || !physical || physical->name != it->second->as<ASTCreateTypeQuery &>().base_type)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid stored type for {}", backQuote(column.name));
+            unused_types.erase(name);
+            continue;
+        }
         const auto * type = type_ast ? type_ast->as<ASTDataType>() : nullptr;
         if (!type || type->getArguments() || factory.hasNameOrAlias(type->name) || factory.isCaseInsensitive(type->name))
             continue;
 
         auto [it, inserted] = resolved_types.try_emplace(type->name);
-        if (inserted)
+        if (inserted && use_catalog)
+        {
             it->second = context->getUserDefinedTypeCatalog().tryGetDefinition(type->name);
+            if (it->second)
+            {
+                if (!schema.local_types)
+                {
+                    budget.addNode();
+                    schema.set(schema.local_types, make_intrusive<ASTExpressionList>());
+                }
+                budget.add(*it->second);
+                it->second->as<ASTCreateTypeQuery &>().local = true;
+                schema.local_types->children.push_back(it->second);
+            }
+        }
         if (!it->second)
             continue;
 
@@ -315,6 +372,9 @@ VectorWithMemoryTracking<String> expandUserDefinedColumnTypes(ASTCreateQuery & c
             throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Cannot use NULL with user-defined type {}", type->name);
 
         const auto & definition = it->second->as<const ASTCreateTypeQuery &>();
+        unused_types.erase(definition.name);
+        budget.addNode();
+        column.setDeclaredType(declared_names.get(definition.name));
         column.setType(makeASTDataType(definition.base_type));
         column.null_modifier = false;
         /// The parser embeds the original type name in the implicit `EPHEMERAL` default.
@@ -350,14 +410,23 @@ VectorWithMemoryTracking<String> expandUserDefinedColumnTypes(ASTCreateQuery & c
                 constraint->name = fmt::format("udt_{}_check_{}", column.name, ++ordinal);
             } while (!constraint_names.insert(constraint->name).second);
             constraint->type = ASTConstraintDeclaration::Type::CHECK;
+            constraint->from_local_type = true;
             constraint->set(constraint->expr, bindUserDefinedTypeCheck(*check, column.name));
             result_names.push_back(constraint->expr->getColumnName());
             columns.constraints->children.push_back(std::move(constraint));
         }
     }
+    if (!unused_types.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unused LOCAL TYPE {}", backQuote(*unused_types.begin()));
     return result_names;
 }
 
+}
+
+void InterpreterCreateQuery::expandStoredLocalTypes(ASTCreateQuery & create, const ContextPtr & context_)
+{
+    if (create.columns_list && create.columns_list->local_types)
+        expandUserDefinedColumnTypes(create, context_, false);
 }
 
 InterpreterCreateQuery::InterpreterCreateQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_)
@@ -640,6 +709,7 @@ ASTPtr InterpreterCreateQuery::formatColumns(const NamesAndTypesList & columns, 
 
 ASTPtr InterpreterCreateQuery::formatColumns(const ColumnsDescription & columns)
 {
+    DeclaredTypeNames declared_names;
     auto columns_list = make_intrusive<ASTExpressionList>();
 
     for (const auto & column : columns)
@@ -685,6 +755,9 @@ ASTPtr InterpreterCreateQuery::formatColumns(const ColumnsDescription & columns)
             settings->changes = column.settings;
             column_declaration->setSettings(std::move(settings));
         }
+
+        if (column.declared_type)
+            column_declaration->setDeclaredType(declared_names.get(*column.declared_type));
 
         columns_list->children.push_back(column_declaration_ptr);
     }
@@ -992,6 +1065,9 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Neither default value expression nor type is provided for a column");
 
+        if (auto declared = col_decl.getDeclaredType())
+            column.declared_type = std::make_unique<String>(declared->as<ASTLiteral &>().value.safeGet<String>());
+
         if (auto comment = col_decl.getComment())
             column.comment = comment->as<ASTLiteral &>().value.safeGet<String>();
 
@@ -1047,20 +1123,48 @@ ConstraintsDescription InterpreterCreateQuery::getConstraintsDescription(
     ContextPtr local_context,
     bool validate_expressions)
 {
+    if (!constraints)
+        return {};
+
     ASTs constraints_data;
+    constraints_data.reserve(constraints->children.size());
     const auto column_names_and_types = columns.getAllPhysical();
-    if (constraints)
-        for (const auto & constraint : constraints->children)
+
+    /// Inherited predicates cannot declare aliases or subqueries. Check their column
+    /// bindings together to avoid rebuilding the full schema for each column.
+    constexpr size_t inherited_batch_size = 16;
+    ASTPtr inherited;
+    auto analyze_inherited = [&]
+    {
+        if (inherited)
         {
-            /// A grandfathered `CHECK` constraint with a subquery (fresh definitions reject it before this point)
-            /// is not analyzed: `TreeRewriter` would execute its scalar subqueries.
-            if (validate_expressions && !ConstraintsDescription::hasForbiddenSubquery(constraint, local_context))
+            TreeRewriter(local_context).analyze(inherited, column_names_and_types);
+            inherited.reset();
+        }
+    };
+    for (const auto & constraint : constraints->children)
+    {
+        /// Grandfathered constraints may contain scalar subqueries that analysis would execute.
+        if (validate_expressions && !ConstraintsDescription::hasForbiddenSubquery(constraint, local_context))
+        {
+            const auto & declaration = constraint->as<ASTConstraintDeclaration &>();
+            if (declaration.from_local_type)
+            {
+                if (!inherited)
+                    inherited = make_intrusive<ASTExpressionList>();
+                inherited->children.push_back(declaration.expr->clone());
+                if (inherited->children.size() == inherited_batch_size)
+                    analyze_inherited();
+            }
+            else
             {
                 auto clone = constraint->clone();
                 TreeRewriter(local_context).analyze(clone, column_names_and_types);
             }
-            constraints_data.push_back(constraint->clone());
         }
+        constraints_data.push_back(constraint->clone());
+    }
+    analyze_inherited();
     return ConstraintsDescription{constraints_data};
 }
 
@@ -1550,8 +1654,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     if (create.columns_list)
     {
         VectorWithMemoryTracking<String> type_check_results;
-        if (is_fresh_definition && !create.attach && !is_restore_from_backup && !internal && !getContext()->isDDLOrOnClusterInternal())
-            type_check_results = expandUserDefinedColumnTypes(create, getContext());
+        const bool use_catalog = is_fresh_definition && !create.attach && !is_restore_from_backup && !internal
+            && !getContext()->isDDLOrOnClusterInternal();
+        if (use_catalog || create.columns_list->local_types)
+            type_check_results = expandUserDefinedColumnTypes(create, getContext(), use_catalog);
 
         if (!type_check_results.empty())
         {
@@ -1647,6 +1753,16 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         auto as_storage_metadata = as_storage->getInMemoryMetadataPtr(getContext(), false);
         properties.columns = as_storage_metadata->getColumns();
         properties.columns_copied_from_as_table = true;
+        if (std::ranges::any_of(properties.columns, [](const auto & column) { return column.declared_type != nullptr; }))
+        {
+            auto source = DatabaseCatalog::instance().getDatabase(as_database_name)->getCreateTableQuery(create.as_table, getContext());
+            const auto * source_schema = source->as<ASTCreateQuery &>().columns_list;
+            if (!source_schema || !source_schema->local_types)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing local definitions in source table {}", create.as_table);
+            if (!create.columns_list)
+                create.set(create.columns_list, make_intrusive<ASTColumns>());
+            create.columns_list->set(create.columns_list->local_types, source_schema->local_types->clone());
+        }
 
         /// `SHOW COLUMNS` masks credentials, but the copy can evaluate them, so copying them needs the access `setEngine` needs.
         auto check_access_to_copied_definition = [&](const IAST & definition)

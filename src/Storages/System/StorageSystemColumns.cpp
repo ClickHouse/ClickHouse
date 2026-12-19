@@ -73,7 +73,8 @@ StorageSystemColumns::StorageSystemColumns(const StorageID & table_id_)
         { "datetime_precision",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Decimal precision of DateTime64 data type. For other data types, the NULL value is returned."},
         { "serialization_hint",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "A hint for column to choose serialization on inserts according to statistics."},
-        { "statistics",                 make_intrusive<DataTypeString>(), "The types of statistics created in this columns."}
+        { "statistics",                 make_intrusive<DataTypeString>(), "The types of statistics created in this columns."},
+        { "declared_type",              make_intrusive<DataTypeString>(), "Original user-defined type name, or an empty string."}
     });
 
     description.setAliases({
@@ -385,6 +386,9 @@ protected:
                     const ColumnStatisticsDescription & stats = column.statistics;
                     res_columns[res_index++]->insert(stats.getNameForLogs());
                 }
+
+                if (columns_mask[src_index++])
+                    res_columns[res_index++]->insert(column.declared_type ? *column.declared_type : String{});
 
                 ++rows_count;
             }

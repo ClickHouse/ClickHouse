@@ -94,7 +94,7 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     DROP TYPE IF EXISTS ${type_name};
     CREATE TABLE missing_type (value ${type_name}) ENGINE = Memory; -- { serverError UNKNOWN_TYPE }
 
-    SELECT position(create_table_query, 'Int64') > 0 AND position(create_table_query, '${type_name}') = 0
+    SELECT position(create_table_query, 'LOCAL TYPE ${type_name} AS Int64') > 0
     FROM system.tables WHERE database = currentDatabase() AND name = 'original';
     DETACH TABLE original;
     ATTACH TABLE original;

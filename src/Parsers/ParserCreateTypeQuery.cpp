@@ -11,10 +11,10 @@ namespace DB
 
 bool ParserCreateTypeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    if (!ParserKeyword(Keyword::CREATE).ignore(pos, expected))
+    if (!ParserKeyword(local ? Keyword::LOCAL : Keyword::CREATE).ignore(pos, expected))
         return false;
 
-    bool or_replace = ParserKeyword(Keyword::OR_REPLACE).ignore(pos, expected);
+    bool or_replace = !local && ParserKeyword(Keyword::OR_REPLACE).ignore(pos, expected);
 
     ParserIdentifier identifier_p;
     ASTPtr name;
@@ -29,6 +29,7 @@ bool ParserCreateTypeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     query->name = getIdentifierName(name);
     query->base_type = getIdentifierName(base_name);
     query->or_replace = or_replace;
+    query->local = local;
 
     ParserKeyword check_keyword(Keyword::CHECK);
     ParserExpression expression_parser;
@@ -77,8 +78,9 @@ WHERE name = 'CustomerId';
 SHOW CREATE TABLE orders;
 ```
 
-The table stores a `UInt64` column and a constraint that checks `customer > 0`.
-Replacing or dropping the definition leaves the table unchanged.
+The table stores a `UInt64` column with a check for `customer > 0`.
+`SHOW CREATE TABLE` includes the definition in the table schema as a `LOCAL TYPE`.
+Replacing or dropping the server-wide definition leaves existing tables unchanged.
 
 ```sql
 CREATE OR REPLACE TYPE CustomerId AS UInt64 CHECK VALUE > 10;
@@ -91,6 +93,31 @@ SELECT customer FROM orders;
 ```
 
 The last query returns `1`. Inserting `1` into `new_orders` would fail because that table checks `customer > 10`.
+
+**Table-local definitions**
+
+You can also declare a type directly in a table. For example, both columns below use the same local definition.
+
+```sql
+CREATE TABLE transfers
+(
+    LOCAL TYPE CustomerId AS UInt64 CHECK VALUE > 0,
+    sender CustomerId,
+    recipient CustomerId,
+    CONSTRAINT different_customers CHECK sender != recipient
+)
+ENGINE = MergeTree ORDER BY sender;
+```
+
+A local definition takes precedence over a server-wide definition with the same name.
+Declare each local name once and use it in at least one column of the table.
+The definition belongs to this table only. You can replay the output of `SHOW CREATE TABLE`
+on another server that supports `LOCAL TYPE` even if it has no server-wide definition for that name.
+When upgrading a cluster, upgrade every node that reads the table schema before using this syntax.
+
+In `system.columns`, `declared_type` gives the original type name and `type` gives the base type.
+`system.constraints` lists the checks applied to individual columns, including those from local types.
+You cannot drop or modify a check inherited from a type independently of the column.
 
 **Checks**
 
@@ -114,9 +141,9 @@ Use a table constraint for checks that refer to other columns.
 
 **Privileges**
 
-Creating a definition requires `CREATE TYPE ON *.*`. Replacing one requires both `CREATE TYPE` and `DROP TYPE`.
+Declaring a local type is part of creating a table. Creating a server-wide definition requires `CREATE TYPE ON *.*`. Replacing one requires both `CREATE TYPE` and `DROP TYPE`.
 Grant `SHOW TYPES ON *.*` to allow a user to read [system.user_defined_types](/reference/system-tables/user_defined_types).
-Use `SHOW CREATE TABLE` to inspect the constraints copied into an existing table.
+Use `SHOW CREATE TABLE` to inspect the local definitions of an existing table.
 )DOCS_MD",
         .syntax = R"(
 CREATE [OR REPLACE] TYPE name AS base_type [CHECK expression] [...]

@@ -1,0 +1,7 @@
+CREATE TABLE t (LOCAL TYPE T AS UInt64 CHECK VALUE > 0, `x` T, `y` T) ENGINE = Memory
+CREATE TYPE T AS UInt64 CHECK VALUE > 0
+CREATE OR REPLACE TYPE T AS String CHECK notEmpty(VALUE)
+udt_renamed_check_1
+udt_renamed_check_2
+udt_y_check_1
+udt_renamed_check_1

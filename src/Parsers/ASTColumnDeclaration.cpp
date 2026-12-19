@@ -91,6 +91,7 @@ ASTPtr ASTColumnDeclaration::clone() const
     const auto res = make_intrusive<ASTColumnDeclaration>(*this);
     res->children.clear();
     res->packed_indices = kAllNotSet;
+    res->declared_index = kNotSet;
 
     if (auto node = getType())
         res->setType(node->clone());
@@ -111,6 +112,8 @@ ASTPtr ASTColumnDeclaration::clone() const
         res->setTTL(node->clone());
     if (auto node = getCollation())
         res->setCollation(node->clone());
+    if (auto node = getDeclaredType())
+        res->setDeclaredType(node->clone());
 
     return res;
 }
@@ -132,6 +135,8 @@ void ASTColumnDeclaration::updateTreeHashImpl(SipHash & hash_state, bool ignore_
     /// only in `packed_indices`. Without it, `x UInt8 COMMENT 'a'` and `x UInt8 TTL 'a'` would
     /// hash equally: both have the same literal as the only child besides the type.
     hash_state.update(packed_indices);
+    if (declared_index != kNotSet)
+        hash_state.update(static_cast<UInt8>(declared_index));
     IAST::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
@@ -169,6 +174,12 @@ void ASTColumnDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings &
         /// printed, otherwise formatting silently drops it — and with it the rejection of the column under
         /// `compatibility_ignore_auto_increment_in_create_table = 0` when the formatted query is executed.
         ostr << ' ' << toString(default_specifier);
+    }
+
+    if (auto declared = getDeclaredType())
+    {
+        ostr << " TYPE ";
+        declared->format(ostr, format_settings, state, frame);
     }
 
     if (auto comment = getComment())
@@ -328,5 +339,6 @@ void ASTColumnDeclaration::forEachPointerToChild(std::function<void(IAST **, boo
     callIfSet(TTL);
     callIfSet(COLLATION);
     callIfSet(SETTINGS);
+    callIfSet(DECLARED_TYPE);
 }
 }

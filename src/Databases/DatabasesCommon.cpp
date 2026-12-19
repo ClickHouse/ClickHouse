@@ -13,6 +13,8 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTCreateTypeQuery.h>
+#include <Core/Names.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -95,7 +97,8 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
         0,
         context->getSettingsRef()[Setting::max_parser_depth],
         context->getSettingsRef()[Setting::max_parser_backtracks]);
-    const auto & new_query = new_query_raw->as<const ASTCreateQuery &>();
+    auto & new_query = new_query_raw->as<ASTCreateQuery &>();
+    InterpreterCreateQuery::expandStoredLocalTypes(new_query, context);
     /// If there are no columns, then there is nothing much we can do
     if (!new_query.columns_list || !new_query.columns_list->columns)
         return;
@@ -224,6 +227,25 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
         ASTPtr new_indices = InterpreterCreateQuery::formatIndices(metadata.secondary_indices);
         ASTPtr new_constraints = InterpreterCreateQuery::formatConstraints(metadata.constraints);
         ASTPtr new_projections = InterpreterCreateQuery::formatProjections(metadata.projections);
+
+        /// Dropping the last column of a type also removes its table-local definition.
+        auto & schema = *ast_create_query.columns_list;
+        if (schema.local_types)
+        {
+            NameSet used;
+            for (const auto & column : metadata.columns)
+                if (column.declared_type)
+                    used.insert(*column.declared_type);
+
+            auto kept = make_intrusive<ASTExpressionList>();
+            for (const auto & definition : schema.local_types->children)
+                if (used.contains(definition->as<ASTCreateTypeQuery &>().name))
+                    kept->children.push_back(definition);
+            if (kept->children.empty())
+                schema.reset(schema.local_types);
+            else
+                schema.replace(schema.local_types, kept);
+        }
 
         ast_create_query.columns_list->replace(ast_create_query.columns_list->columns, new_columns);
         ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->codec_declarations, new_codec_declarations);

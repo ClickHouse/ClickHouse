@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string_view>
@@ -79,12 +80,11 @@ bool canUseAsColumnType(const String & name)
     return data_type && data_type->name == name;
 }
 
-void validateName(const String & name)
+void validateName(const String & name, const auto & builtin_names)
 {
     if (!canUseAsColumnType(name))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid user-defined type name {}", backQuote(name));
 
-    const auto builtin_names = DataTypeFactory::instance().getAllRegisteredNames();
     if (std::ranges::any_of(builtin_names, [&](const auto & builtin) { return equalsCaseInsensitive(builtin, name); }))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "User-defined type {} conflicts with a built-in type or alias", backQuote(name));
 }
@@ -264,11 +264,31 @@ UserDefinedTypeCatalog::UserDefinedTypeCatalog(const String & data_path)
 {
 }
 
+void UserDefinedTypeCatalog::validateLocalTypes(const ASTs & definitions, const ContextPtr & context)
+{
+    const auto builtin_names = DataTypeFactory::instance().getAllRegisteredNames();
+    std::map<String, ASTs> checks_by_type;
+    for (const auto & ast : definitions)
+    {
+        const auto & definition = ast->as<const ASTCreateTypeQuery &>();
+        validateName(definition.name, builtin_names);
+        validateBaseType(definition);
+        const auto & checks = definition.checks();
+        auto & batch = checks_by_type[definition.base_type];
+        batch.insert(batch.end(), checks.begin(), checks.end());
+    }
+
+    for (const auto & [base_type, checks] : checks_by_type)
+        validateUserDefinedTypeChecks(base_type, checks, context);
+}
+
 void UserDefinedTypeCatalog::create(const ASTCreateTypeQuery & query, const ContextPtr & context, bool fsync_metadata)
 {
-    validateName(query.name);
+    if (query.local)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "LOCAL TYPE is only valid inside a table definition");
+    validateName(query.name, DataTypeFactory::instance().getAllRegisteredNames());
     validateBaseType(query);
-    validateUserDefinedTypeChecks(query, context);
+    validateUserDefinedTypeChecks(query.base_type, query.checks(), context);
 
     auto normalized = query;
     normalized.or_replace = false;

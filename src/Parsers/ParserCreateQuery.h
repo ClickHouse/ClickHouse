@@ -124,6 +124,7 @@ public:
     }
 
     void enableCheckTypeKeyword() { check_type_keyword = true; }
+    void enableStoredTypeName() { parse_stored_type = true; }
 
 protected:
     [[nodiscard]] const char * getName() const  override{ return "column declaration"; }
@@ -135,6 +136,7 @@ protected:
     const bool check_keywords_after_name = false;
     /// just for ALTER TABLE ALTER COLUMN use
     bool check_type_keyword = false;
+    bool parse_stored_type = false;
 };
 
 using ParserColumnDeclaration = IParserColumnDeclaration<ParserIdentifier>;
@@ -211,6 +213,7 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
     std::optional<bool> null_modifier;
     bool ephemeral_default = false;
     ASTPtr default_expression;
+    ASTPtr declared_type;
     ASTPtr comment_expression;
     ASTPtr codec_expression;
     ASTPtr statistics_desc_expression;
@@ -385,7 +388,12 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
       */
     while (true)
     {
-        if (!comment_expression && s_comment.ignore(pos, expected))
+        if (parse_stored_type && type && !declared_type && ParserKeyword(Keyword::TYPE).ignore(pos, expected))
+        {
+            if (!string_literal_parser.parse(pos, declared_type, expected) || declared_type->as<ASTLiteral &>().value.safeGet<String>().empty())
+                return false;
+        }
+        else if (!comment_expression && s_comment.ignore(pos, expected))
         {
             /// should be followed by a string literal
             if (!string_literal_parser.parse(pos, comment_expression, expected))
@@ -477,6 +485,7 @@ bool IParserColumnDeclaration<NameParser>::parseImpl(Pos & pos, ASTPtr & node, E
         column_declaration->setCollation(std::move(collation_expression));
 
     column_declaration->primary_key_specifier = primary_key_specifier;
+    column_declaration->setDeclaredType(std::move(declared_type));
 
     return true;
 }
