@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# A native client may report version 0.0.0, both in `Hello` and in the `ClientInfo` of its `Query`
+# packet. Such a query must still be able to start a distributed read: this server is then the
+# initiator of the queries it sends to the shards. This script speaks the raw native protocol to
+# report such versions.
+#
+# The revision is pinned to 54484, the newest one whose `ClientInfo` layout is fully written below
+# (`client_agent` is added at 54485), so the set of exchanged fields is fixed and does not drift.
+
+import os
+import socket
+import uuid
+
+CLICKHOUSE_HOST = os.environ.get("CLICKHOUSE_HOST", "127.0.0.1")
+CLICKHOUSE_PORT = int(os.environ.get("CLICKHOUSE_PORT_TCP", "9000"))
+CLICKHOUSE_DATABASE = os.environ.get("CLICKHOUSE_DATABASE", "default")
+CLIENT_NAME = "zero version client"
+
+REVISION = 54484
+
+INITIAL_QUERY = 1
+SECONDARY_QUERY = 2
+INTERFACE_TCP = 1
+
+QUERY = "INSERT INTO FUNCTION null('dummy UInt8') SELECT dummy FROM remote('127.0.0.2', system.one)"
+
+
+def writeVarUInt(x, ba):
+    for _ in range(0, 9):
+        byte = x & 0x7F
+        if x > 0x7F:
+            byte |= 0x80
+        ba.append(byte)
+        x >>= 7
+        if x == 0:
+            return
+
+
+def writeStringBinary(s, ba):
+    b = bytes(s, "utf-8") if isinstance(s, str) else s
+    writeVarUInt(len(b), ba)
+    ba.extend(b)
+
+
+def readStrict(s, size=1):
+    res = bytearray()
+    while size:
+        cur = s.recv(size)
+        if not cur:
+            raise EOFError("Connection closed by server")
+        size -= len(cur)
+        res.extend(cur)
+    return res
+
+
+def readUInt(s, size=1):
+    res = readStrict(s, size)
+    val = 0
+    for i in range(len(res)):
+        val += res[i] << (i * 8)
+    return val
+
+
+def readVarUInt(s):
+    x = 0
+    for i in range(9):
+        byte = readStrict(s)[0]
+        x |= (byte & 0x7F) << (7 * i)
+        if not byte & 0x80:
+            return x
+    return x
+
+
+def readStringBinary(s):
+    size = readVarUInt(s)
+    return readStrict(s, size).decode("utf-8")
+
+
+def sendHello(s, major, minor):
+    ba = bytearray()
+    writeVarUInt(0, ba)  # Hello
+    writeStringBinary(CLIENT_NAME, ba)
+    writeVarUInt(major, ba)
+    writeVarUInt(minor, ba)
+    writeVarUInt(REVISION, ba)
+    writeStringBinary(CLICKHOUSE_DATABASE, ba)
+    writeStringBinary("default", ba)  # user
+    writeStringBinary("", ba)  # password
+    s.sendall(ba)
+
+
+def receiveHello(s):
+    assert readVarUInt(s) == 0  # Hello
+    readStringBinary(s)  # server name
+    readVarUInt(s)  # major
+    readVarUInt(s)  # minor
+    readVarUInt(s)  # revision
+    readVarUInt(s)  # parallel replicas protocol version (>= 54471)
+    readStringBinary(s)  # timezone (>= 54058)
+    readStringBinary(s)  # display name (>= 54372)
+    readVarUInt(s)  # version patch (>= 54401)
+    readStringBinary(s)  # proto_send chunked (>= 54470)
+    readStringBinary(s)  # proto_recv chunked (>= 54470)
+    for _ in range(readVarUInt(s)):  # password complexity rules (>= 54461)
+        readStringBinary(s)
+        readStringBinary(s)
+    readStrict(s, 8)  # nonce, UInt64 (>= 54462)
+    while True:  # server settings in STRINGS_WITH_FLAGS format (>= 54474)
+        if readStringBinary(s) == "":
+            break
+        readVarUInt(s)  # flags
+        readStringBinary(s)  # value
+    readVarUInt(s)  # query plan serialization version (>= 54477)
+    readVarUInt(s)  # cluster function protocol version (>= 54479)
+
+
+def sendAddendum(s):
+    ba = bytearray()
+    writeStringBinary("", ba)  # quota key (>= 54458)
+    writeStringBinary("notchunked", ba)  # proto_send chunked (>= 54470)
+    writeStringBinary("notchunked", ba)  # proto_recv chunked (>= 54470)
+    writeVarUInt(0, ba)  # parallel replicas protocol version (>= 54471)
+    s.sendall(ba)
+
+
+def serializeClientInfo(ba, query_id, query_kind, version, revision):
+    ba.append(query_kind)
+    if query_kind == SECONDARY_QUERY:
+        writeStringBinary("default", ba)  # initial_user
+        writeStringBinary(query_id, ba)  # initial_query_id
+        writeStringBinary("127.0.0.1:9000", ba)  # initial_address
+    else:
+        writeStringBinary("", ba)  # initial_user
+        writeStringBinary("", ba)  # initial_query_id
+        writeStringBinary("0.0.0.0:0", ba)  # initial_address
+    ba.extend([0] * 8)  # initial_query_start_time_microseconds (>= 54449)
+    ba.append(INTERFACE_TCP)
+    writeStringBinary("os_user", ba)
+    writeStringBinary("client_hostname", ba)
+    writeStringBinary(CLIENT_NAME, ba)
+    writeVarUInt(version[0], ba)  # client major
+    writeVarUInt(version[1], ba)  # client minor
+    writeVarUInt(revision, ba)  # client tcp protocol version
+    writeStringBinary("", ba)  # quota key (>= 54060)
+    writeVarUInt(0, ba)  # distributed_depth (>= 54448)
+    writeVarUInt(version[2], ba)  # client version patch (>= 54401)
+    ba.append(0)  # opentelemetry: no trace id (>= 54442)
+    writeVarUInt(0, ba)  # parallel replicas: collaborate_with_initiator (>= 54453)
+    writeVarUInt(0, ba)  # parallel replicas: obsolete count
+    writeVarUInt(0, ba)  # parallel replicas: number_of_current_replica
+    writeVarUInt(0, ba)  # script query number (>= 54475)
+    writeVarUInt(0, ba)  # script line number (>= 54475)
+    ba.append(0)  # jwt: none (>= 54476)
+
+
+def sendQuery(s, query_id, query_kind, version, revision, settings):
+    ba = bytearray()
+    writeVarUInt(1, ba)  # Query
+    writeStringBinary(query_id, ba)
+    serializeClientInfo(ba, query_id, query_kind, version, revision)
+    for key, value in settings.items():
+        writeStringBinary(key, ba)
+        writeVarUInt(1, ba)  # is_important
+        writeStringBinary(str(value), ba)
+    writeStringBinary("", ba)  # end of per-query settings
+    writeStringBinary("", ba)  # interserver externally granted roles (>= 54472)
+    writeStringBinary("", ba)  # interserver secret (>= 54441)
+    writeVarUInt(2, ba)  # stage = Complete
+    ba.append(0)  # no compression
+    writeStringBinary(QUERY, ba)
+    writeStringBinary("", ba)  # query parameters terminator (>= 54459)
+    s.sendall(ba)
+
+
+def sendEmptyBlock(s):
+    ba = bytearray()
+    writeVarUInt(2, ba)  # Data
+    writeStringBinary("", ba)
+    writeVarUInt(1, ba)  # block info field 1
+    ba.append(0)  # is_overflows = false
+    writeVarUInt(2, ba)  # block info field 2
+    ba.extend((-1).to_bytes(4, "little", signed=True))  # bucket_num = -1
+    writeVarUInt(0, ba)  # end of block info
+    writeVarUInt(0, ba)  # columns
+    writeVarUInt(0, ba)  # rows
+    s.sendall(ba)
+
+
+def readBlockInfo(s):
+    while True:
+        field_num = readVarUInt(s)
+        if field_num == 0:
+            break
+        if field_num == 1:
+            readStrict(s, 1)  # is_overflows
+        elif field_num == 2:
+            readStrict(s, 4)  # bucket_num
+        elif field_num == 3:  # out_of_order_buckets (>= 54480)
+            for _ in range(readVarUInt(s)):
+                readStrict(s, 4)
+        else:
+            raise RuntimeError("Unknown BlockInfo field {}".format(field_num))
+
+
+def skipProfileEvents(s):
+    fixed_sizes = {"DateTime": 4, "UInt64": 8, "Int64": 8}
+    readStringBinary(s)  # external table name
+    readBlockInfo(s)
+    columns = readVarUInt(s)
+    rows = readVarUInt(s)
+    for _ in range(columns):
+        readStringBinary(s)  # column name
+        column_type = readStringBinary(s)
+        assert readStrict(s, 1)[0] == 0  # has custom serialization (>= 54454)
+        if column_type == "String":
+            for _ in range(rows):
+                readStringBinary(s)
+        elif column_type.startswith("Enum8("):
+            readStrict(s, rows)
+        else:
+            readStrict(s, rows * fixed_sizes[column_type])
+
+
+def expectQueryAccepted(s):
+    # Only `EndOfStream` proves that the query ran: a rejected query ends with an `Exception`, or with a
+    # closed connection where the rejection aborts the server.
+    while True:
+        packet_type = readVarUInt(s)
+        if packet_type == 5:  # EndOfStream
+            return
+        if packet_type == 2:  # Exception
+            readUInt(s, 4)  # code
+            readStringBinary(s)  # name
+            raise RuntimeError("Unexpected exception: {}".format(readStringBinary(s)))
+        if packet_type == 3:  # Progress
+            # read_rows, read_bytes, total_rows_to_read, total_bytes_to_read (>= 54463),
+            # written_rows, written_bytes (>= 54420), elapsed_ns (>= 54460)
+            for _ in range(7):
+                readVarUInt(s)
+        elif packet_type == 14:  # ProfileEvents, sent to a secondary query whatever its settings say
+            skipProfileEvents(s)
+        else:
+            raise RuntimeError("Unexpected packet: {}".format(packet_type))
+
+
+def runQuery(label, log_comment, hello_version, query_kind, version, revision):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(30)
+        s.connect((CLICKHOUSE_HOST, CLICKHOUSE_PORT))
+        sendHello(s, hello_version[0], hello_version[1])
+        receiveHello(s)
+        sendAddendum(s)
+        # No `Log` packets, which `expectQueryAccepted` cannot skip.
+        settings = {
+            "interactive_delay": 0,
+            "send_profile_events": 0,
+            "send_logs_level": "none",
+            "prefer_localhost_replica": 0,
+            "log_comment": log_comment,
+        }
+        sendQuery(s, uuid.uuid4().hex, query_kind, version, revision, settings)
+        sendEmptyBlock(s)
+        expectQueryAccepted(s)
+    print("{}: query accepted".format(label))
+
+
+CASES = [
+    ("version 24.9.1", "client_version_24_9_1", (24, 9), INITIAL_QUERY, (24, 9, 1), REVISION),
+    ("version 0.0.0", "client_version_zero_initial", (0, 0), INITIAL_QUERY, (0, 0, 0), REVISION),
+    ("version 0.0.0, secondary query", "client_version_zero_secondary", (0, 0), SECONDARY_QUERY, (0, 0, 0), REVISION),
+    ("version 0.0.0, revision 0", "client_version_zero_revision_zero", (0, 0), INITIAL_QUERY, (0, 0, 0), 0),
+]
+
+
+def main():
+    for case in CASES:
+        runQuery(*case)
+
+
+if __name__ == "__main__":
+    main()

@@ -2781,6 +2781,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         /// compatibility decisions below would wrongly downgrade, and a second distributed hop
         /// would trip the zero-version check in `RemoteQueryExecutor` during a rolling upgrade.
         client_info.setClientVersionFromConnectionIfUnknown();
+        /// A client that reports no version at all (0.0.0 in `Hello` and in `ClientInfo`) leaves nothing
+        /// to restore: this server is then the initiator.
+        client_info.setInitiatorVersionIfUnset();
 
         /// `http_host` and `tls_sni` tell under which host name the initial query addressed the cluster.
         if (client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
