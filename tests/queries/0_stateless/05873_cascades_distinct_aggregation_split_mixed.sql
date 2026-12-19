@@ -70,7 +70,8 @@ EXPLAIN SELECT count(DISTINCT x), uniq(y) FROM t_distinct_mixed;
 SELECT '-- any';
 EXPLAIN SELECT count(DISTINCT x), any(y) FROM t_distinct_mixed;
 SELECT '-- -OrNull';
-EXPLAIN SELECT count(DISTINCT x), sumOrNull(y) FROM t_distinct_mixed;
+-- by default the analyzer rewrites `sumOrNull(y)` into `if(count() = 0, NULL, sum(y))`, which the rule accepts
+EXPLAIN SELECT count(DISTINCT x), sumOrNull(y) FROM t_distinct_mixed SETTINGS optimize_rewrite_aggregate_function_or_null = 0;
 SELECT '-- -State';
 EXPLAIN SELECT count(DISTINCT x), sumState(y) FROM t_distinct_mixed;
 -- for an argument that is only NULL the function is `nothing`; with such a condition its `-State` form has no state
