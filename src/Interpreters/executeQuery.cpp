@@ -227,6 +227,7 @@ namespace Setting
     extern const SettingsUInt64 output_format_compression_level;
     extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsSnappyMode snappy_mode;
+    extern const SettingsBool parameterize_view_by_alias_parameter;
     extern const SettingsString polyglot_dialect;
     extern const SettingsBool enable_logsql_dialect;
     extern const SettingsString logsql_database;
@@ -3195,9 +3196,45 @@ static BlockIO executeQueryImpl(
         bool probably_has_params = find_first_symbols<'{'>(begin, end) != end;
         if (out_ast && probably_has_params)
         {
-            ReplaceQueryParameterVisitor visitor(context->getQueryParameters());
-            visitor.visit(out_ast);
-            if (visitor.getNumberOfReplacedParameters())
+            /// The query's own `SETTINGS` reach `context` only after the substitution, see `applySettingsFromQuery` below,
+            /// and those of a statement of `PARALLEL WITH` or `EXECUTE AS` only when that statement is executed.
+            auto alias_parameterizes_view = [&](const ASTPtr & statement) -> bool
+            {
+                const auto * execute_as = statement->as<ASTExecuteAsQuery>();
+                const ASTPtr & executed = execute_as && execute_as->subquery ? execute_as->subquery : statement;
+                const auto * create = executed->as<ASTCreateQuery>();
+                if (!create || !create->is_ordinary_view || !create->select)
+                    return settings[Setting::parameterize_view_by_alias_parameter];
+
+                /// Setting values can be placeholders bound by the statement's own `param_*` settings: substitute a copy first.
+                ASTPtr settings_ast = statement->clone();
+                ReplaceQueryParameterVisitor(context->getQueryParameters()).visit(settings_ast);
+                auto query_settings_context = Context::createCopy(context);
+                InterpreterSetQuery::applySettingsFromQuery(settings_ast, query_settings_context);
+                if (const auto * execute_as_copy = settings_ast->as<ASTExecuteAsQuery>())
+                    InterpreterSetQuery::applySettingsFromQuery(execute_as_copy->subquery, query_settings_context);
+                return query_settings_context->getSettingsRef()[Setting::parameterize_view_by_alias_parameter];
+            };
+
+            size_t num_replaced_parameters = 0;
+            std::function<void(ASTPtr &)> replace_query_parameters = [&](ASTPtr & statement)
+            {
+                const auto * execute_as = statement->as<ASTExecuteAsQuery>();
+                if (statement->as<ASTParallelWithQuery>()
+                    || (execute_as && execute_as->subquery && execute_as->subquery->as<ASTParallelWithQuery>()))
+                {
+                    for (auto & child : statement->children)
+                        replace_query_parameters(child);
+                    return;
+                }
+
+                ReplaceQueryParameterVisitor visitor(context->getQueryParameters(), alias_parameterizes_view(statement));
+                visitor.visit(statement);
+                num_replaced_parameters += visitor.getNumberOfReplacedParameters();
+            };
+            replace_query_parameters(out_ast);
+
+            if (num_replaced_parameters)
                 query = out_ast->formatWithSecretsOneLine();
             else
                 query.assign(begin, query_end);

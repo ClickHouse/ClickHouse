@@ -33,12 +33,16 @@ with query parameters
 with query parameters
 with query parameters
 with query parameters
+with query parameters
 0
 OK
 OK
 OK
 OK
 1	a
+OK
+x
+1
 --- 9. ALTER of the query
 OK
 (ACCESS_DENIED)

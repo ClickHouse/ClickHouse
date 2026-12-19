@@ -7181,6 +7181,14 @@ When disabled, the `MATERIALIZED` keyword is ignored: the CTE is inlined at each
 When enabled, the analyzer substitutes ordinary (non-materialized, non-parameterized) views with their defining subqueries, enabling cross-boundary optimizations such as predicate pushdown and column pruning.
 )", EXPERIMENTAL, \
         {"26.4", false, false, "New setting"}) \
+    DECLARE(Bool, parameterize_view_by_alias_parameter, true, R"(
+A query parameter used as an alias, `expr AS {name:Identifier}`, in the query of `CREATE VIEW` makes the view parameterized, like any other query parameter.
+
+When disabled, a view whose only query parameters are such aliases is an ordinary view: `CREATE VIEW` substitutes them with the values of the query parameters of the session, as in versions before 27.1. A server older than 27.1 cannot load a view parameterized only by such an alias.
+
+The setting does not apply to other uses of such aliases: in a view with other query parameters, the alias is a parameter of the view that a call must pass, and in `CREATE HANDLER` it is a query parameter of the handler.
+)", 0, \
+        {"27.1", false, true, "New setting"}) \
     DECLARE(Bool, enable_scopes_for_with_statement, true, R"(
 If disabled, declarations in parent WITH clauses will behave the same scope as they declared in the current scope.
 
