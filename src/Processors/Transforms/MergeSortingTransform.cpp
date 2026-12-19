@@ -32,6 +32,7 @@ MergeSortingTransform::MergeSortingTransform(
     double remerge_lowered_memory_bytes_ratio_,
     size_t max_bytes_in_block_before_external_sort_,
     size_t max_bytes_in_query_before_external_sort_,
+    size_t min_bytes_in_block_before_external_sort_,
     TemporaryDataOnDiskScopePtr tmp_data_,
     size_t min_free_disk_space_,
     size_t max_external_merge_fan_in_,
@@ -44,6 +45,7 @@ MergeSortingTransform::MergeSortingTransform(
     , remerge_lowered_memory_bytes_ratio(remerge_lowered_memory_bytes_ratio_)
     , max_bytes_in_block_before_external_sort(max_bytes_in_block_before_external_sort_)
     , max_bytes_in_query_before_external_sort(max_bytes_in_query_before_external_sort_)
+    , min_bytes_in_block_before_external_sort(min_bytes_in_block_before_external_sort_)
     , tmp_data(std::move(tmp_data_))
     , min_free_disk_space(min_free_disk_space_)
     , max_block_bytes(max_block_bytes_)
@@ -53,7 +55,7 @@ MergeSortingTransform::MergeSortingTransform(
     , merge_mode(merge_mode_)
     , external_merge_event(external_merge_event_)
 {
-    chassert(merge_mode == MergeSorter::Mode::PreserveRows || limit_ == 0);
+    chassert(merge_mode != MergeSorter::Mode::LimitGroupRows || limit_ == 0);
     if (query_result_previews)
     {
         preview_participant_index = query_result_previews->participants.size();
@@ -291,9 +293,13 @@ void MergeSortingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 nu
 
 bool MergeSortingTransform::isSpillDue() const
 {
+    if (min_bytes_in_block_before_external_sort)
+        return sum_bytes_in_blocks > min_bytes_in_block_before_external_sort
+            && ((max_bytes_in_block_before_external_sort && sum_bytes_in_blocks > max_bytes_in_block_before_external_sort)
+                || (max_bytes_in_query_before_external_sort && getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_in_query_before_external_sort)));
+
     return max_bytes_in_block_before_external_sort && sum_bytes_in_blocks > max_bytes_in_block_before_external_sort
-        && (!max_bytes_in_query_before_external_sort
-            || getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_in_query_before_external_sort));
+        && (!max_bytes_in_query_before_external_sort || getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_in_query_before_external_sort));
 }
 
 ProcessorMemoryStats MergeSortingTransform::getMemoryStats() const
@@ -467,8 +473,9 @@ ProcessorPtr MergeSortingTransform::createExternalMerge()
     if (!chunks.empty())
         tail = std::make_shared<MergeSorterSource>(
             header, std::move(chunks), description, max_merged_block_size, limit, merge_mode);
-    auto merge_sorted = [header, description = description, block_size = external_merge_block_size, limit = limit](
-                            const SharedHeaders & headers)
+    /// a merge of runs cannot keep the ties, so it takes no limit then
+    auto merge_sorted = [header, description = description, block_size = external_merge_block_size,
+                         limit = merge_mode == MergeSorter::Mode::WithTies ? 0 : limit](const SharedHeaders & headers)
     {
         return std::make_shared<MergingSortedTransform>(
             header,
@@ -524,7 +531,8 @@ void MergeSortingTransform::remerge()
     LOG_DEBUG(log, "Re-merging intermediate ORDER BY data ({} blocks with {} rows) to save memory consumption", chunks.size(), sum_rows_in_blocks);
 
     /// NOTE Maybe concat all blocks and partial sort will be faster than merge?
-    MergeSorter remerge_sorter(std::make_shared<const Block>(header_without_constants), std::move(chunks), description, max_merged_block_size, limit);
+    MergeSorter remerge_sorter(
+        std::make_shared<const Block>(header_without_constants), std::move(chunks), description, max_merged_block_size, limit, merge_mode);
 
     Chunks new_chunks;
     size_t new_sum_rows_in_blocks = 0;
