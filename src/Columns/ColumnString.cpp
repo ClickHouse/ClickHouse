@@ -995,7 +995,9 @@ ColumnPtr ColumnString::compress(bool force_compression) const
         offsets_compressed_size,
         [my_offsets_compressed = offsets_compressed, source_offsets_elements, offsets_were_compressed]
         {
-            auto res = ColumnUInt64::create(source_offsets_elements);
+            auto res = ColumnUInt64::create();
+            res->getData().reserve_exact(source_offsets_elements + ColumnCompressed::decompress_padding_bytes / sizeof(Offset));
+            res->getData().resize(source_offsets_elements);
             restoreOffsets(*my_offsets_compressed, offsets_were_compressed, res->getData());
             return res;
         });
@@ -1011,7 +1013,9 @@ ColumnPtr ColumnString::compress(bool force_compression) const
         {
             auto res = ColumnString::create();
 
+            res->getChars().reserve_exact(source_chars_size + ColumnCompressed::decompress_padding_bytes);
             res->getChars().resize(source_chars_size);
+            res->getOffsets().reserve_exact(source_offsets_elements + ColumnCompressed::decompress_padding_bytes / sizeof(Offset));
             res->getOffsets().resize(source_offsets_elements);
 
             ColumnCompressed::decompressBuffer(

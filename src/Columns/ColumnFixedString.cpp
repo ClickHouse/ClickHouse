@@ -654,6 +654,7 @@ ColumnPtr ColumnFixedString::compress(bool force_compression) const
         {
             size_t chars_size = my_n * column_size;
             auto res = ColumnFixedString::create(my_n);
+            res->getChars().reserve_exact(chars_size + ColumnCompressed::decompress_padding_bytes);
             res->getChars().resize(chars_size);
             ColumnCompressed::decompressBuffer(
                 my_compressed->data(), res->getChars().data(), my_compressed->size(), chars_size);
