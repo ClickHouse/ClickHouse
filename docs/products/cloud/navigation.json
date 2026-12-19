@@ -264,7 +264,14 @@
           "group": "AI tools and agents",
           "pages": [
             "products/cloud/features/ai-ml/index",
-            "products/cloud/features/ai-ml/schema-advisor",
+            {
+              "expanded": false,
+              "group": "Schema Advisor",
+              "pages": [
+                "products/cloud/features/ai-ml/schema-advisor",
+                "products/cloud/features/ai-ml/schema-advisor-api"
+              ]
+            },
             "products/cloud/features/ai-ml/langfuse",
             {
               "expanded": false,

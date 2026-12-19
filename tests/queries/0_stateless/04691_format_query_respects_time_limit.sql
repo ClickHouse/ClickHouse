@@ -93,19 +93,27 @@ SETTINGS max_block_size = 200000, max_threads = 1, timeout_overflow_mode = 'brea
 -- 7. The real assertion: every case above stopped near its limit rather than running its block out.
 --    The bound is on CPU time, not on `query_duration_ms`: wall clock also absorbs scheduling delay,
 --    and this test runs concurrently with copies of itself, so a wall-clock budget wide enough for a
---    starved host would have to exceed the pre-fix cost it exists to detect. Unpolled a single one of
---    these statements burns about 35 s of CPU; with the poll it stops within a stride of its limit.
---    `count() = 10` keeps the assertion from going vacuous: countIf(...) = 0 over an empty result set is
---    trivially true, so a marker that stopped matching would silently disarm the whole test.
+--    starved host would have to exceed the pre-fix cost it exists to detect.
+--    Unpolled, a statement parses its whole block, thousands of strides; with the poll it stops within one
+--    stride of its limit. A stride costs milliseconds on a release build and can exceed 15 s under MSan, so
+--    the bound is the larger of 15 s and the limit plus ten times the CPU time of the sample below, which is
+--    just over one stride.
+--    The counts keep the assertion from going vacuous: a bound over an empty set is trivially true, so a
+--    marker that stopped matching would silently disarm the whole test.
 --    `type != 'QueryStart'` rather than `= 'ExceptionWhileProcessing'` because the break case above
---    succeeds; `04648`'s duration check filters the same way. Both markers share the `04691_` prefix so
---    one pattern counts all ten, and each query carries exactly one marker.
+--    succeeds; `04648`'s duration check filters the same way. Each query carries exactly one marker.
 --    max_execution_time = 0: the session limit above applies to the flush and to this unindexed
 --    query_log scan as well, and on a loaded sanitizer host either can exceed one second and time the
 --    oracle itself out. SYSTEM FLUSH LOGS takes no SETTINGS clause, hence the session-level SET.
 --    enable_parallel_replicas = 0: the test runner can inject parallel replicas, which this local
 --    system-table read must not go through.
 SET max_execution_time = 0;
+
+--    The calibration sample for the bound: 30 rows of the cases above, a little more than the 26 after which
+--    `formatQuery` first checks for cancellation, formatted at this run's speed.
+SELECT sum(length(formatQuery('SELECT ' || toString(number) || ' WHERE x=0' || repeat(' OR (y = 1)', 40) || ' -- ' || repeat('c', 2000)))) /* 04691_sample */
+FROM numbers(30) FORMAT Null SETTINGS max_block_size = 200000, max_threads = 1;
+
 SYSTEM FLUSH LOGS query_log;
 
 --    `countIf(read_rows = 0) = 0` is what keeps the CPU bound from passing vacuously: a query that
@@ -113,14 +121,22 @@ SYSTEM FLUSH LOGS query_log;
 --    bound while asserting nothing about cancellation. Observed on a sanitizer build, where 16 of 19
 --    runs read no rows at all and the whole test still reported success.
 SELECT 'all bounded',
-       count() = 10
-   AND countIf(read_rows = 0) = 0
-   AND countIf(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'] > 15000000) = 0
-FROM system.query_log
-WHERE current_database = currentDatabase()
-  AND type != 'QueryStart'
-  AND event_time > now() - INTERVAL 10 MINUTE
-  AND (query LIKE '%04691\_timed%' OR query LIKE '%04691\_break%')
+       countIf(marker = 'case') = 10
+   AND countIf(marker = 'sample') = 1
+   AND countIf(marker = 'case' AND read_rows = 0) = 0
+   AND minIf(cpu, marker = 'case') > 0
+   AND maxIf(cpu, marker = 'case') < greatest(15000000, 3000000 + 10 * sumIf(cpu, marker = 'sample'))
+FROM
+(
+    SELECT if(query LIKE '%04691\_sample%', 'sample', 'case') AS marker,
+           read_rows,
+           ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'] AS cpu
+    FROM system.query_log
+    WHERE current_database = currentDatabase()
+      AND type != 'QueryStart'
+      AND event_time > now() - INTERVAL 10 MINUTE
+      AND (query LIKE '%04691\_timed%' OR query LIKE '%04691\_break%' OR query LIKE '%04691\_sample%')
+)
 SETTINGS max_execution_time = 0, enable_parallel_replicas = 0;
 
 -- 8. Results are unchanged when no limit is hit, including the OrNull NULL-on-parse-error contract.

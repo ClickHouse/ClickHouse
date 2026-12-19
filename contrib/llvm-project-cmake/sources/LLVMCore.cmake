@@ -15,7 +15,6 @@ set(LLVMCORE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/IR/ConstantRangeList.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Constants.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/ConvergenceVerifier.cpp
-    ${LLVM_SOURCE_DIR}/lib/IR/Core.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/CycleInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/DataLayout.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/DebugInfo.cpp
@@ -29,7 +28,6 @@ set(LLVMCORE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/IR/DIExpressionOptimizer.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Dominators.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/DroppedVariableStats.cpp
-    ${LLVM_SOURCE_DIR}/lib/IR/DroppedVariableStatsIR.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/EHPersonalities.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/FPEnv.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Function.cpp
@@ -73,7 +71,6 @@ set(LLVMCORE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/IR/Statepoint.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/StructuralHash.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Type.cpp
-    ${LLVM_SOURCE_DIR}/lib/IR/TypedPointerType.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/TypeFinder.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/Use.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/User.cpp
