@@ -255,8 +255,8 @@ BlockIO InterpreterCreateTokenQuery::execute()
 
     BlockIO res;
     res.pipeline = QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{
-        {std::move(token_column), std::make_shared<DataTypeString>(), "token"},
-        {std::move(valid_until_column), std::make_shared<DataTypeDateTime64>(0), "valid_until"}})));
+        {std::move(token_column), make_intrusive<DataTypeString>(), "token"},
+        {std::move(valid_until_column), make_intrusive<DataTypeDateTime64>(0), "valid_until"}})));
 
     return res;
 }

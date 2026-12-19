@@ -557,8 +557,8 @@ StorageFuzzJSON::StorageFuzzJSON(
 VirtualColumnsDescription StorageFuzzJSON::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -605,7 +605,7 @@ static constexpr std::array<std::string_view, 14> optional_configuration_keys
        "min_key_length",
        "max_key_length"};
 
-void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection)
+void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection, bool is_replayed_definition)
 {
     validateNamedCollection(
         collection,
@@ -619,10 +619,10 @@ void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration
         configuration.random_seed = collection.get<UInt64>("random_seed");
 
     if (collection.has("reuse_output"))
-        configuration.should_reuse_output = static_cast<bool>(collection.get<UInt64>("reuse_output"));
+        configuration.should_reuse_output = collection.get<bool>("reuse_output");
 
     if (collection.has("malform_output"))
-        configuration.should_malform_output = static_cast<bool>(collection.get<UInt64>("malform_output"));
+        configuration.should_malform_output = collection.get<bool>("malform_output");
 
     if (collection.has("probability"))
     {
@@ -682,6 +682,18 @@ void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration
         if (min_key_length == 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of the 'min_key_length' argument must be at least 1.");
 
+        if (min_key_length > StorageFuzzJSON::Configuration::output_length_limit)
+        {
+            if (!is_replayed_definition)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "The value of the 'min_key_length' argument must be less or equal than {}, got {}.",
+                    StorageFuzzJSON::Configuration::output_length_limit,
+                    min_key_length);
+            /// A stored definition must still load.
+            min_key_length = StorageFuzzJSON::Configuration::output_length_limit;
+        }
+
         if (collection.has("max_key_length") && collection.get<UInt64>("max_key_length") < min_key_length)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
@@ -693,17 +705,18 @@ void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration
     }
 }
 
-StorageFuzzJSON::Configuration StorageFuzzJSON::getConfiguration(ASTs & engine_args, ContextPtr local_context, const StorageID * table_id)
+StorageFuzzJSON::Configuration StorageFuzzJSON::getConfiguration(
+    ASTs & engine_args, ContextPtr local_context, const StorageID * table_id, bool is_replayed_definition)
 {
     StorageFuzzJSON::Configuration configuration{};
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, local_context, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, local_context, /* spec= */ {}, true, nullptr, table_id))
     {
         /// Perform strict validation of ASTs in addition to name collection extraction.
         for (auto args_it = std::next(engine_args.begin()); args_it != engine_args.end(); ++args_it)
             getKeyValueFromAST(*args_it, local_context);
 
-        StorageFuzzJSON::processNamedCollectionResult(configuration, *named_collection);
+        StorageFuzzJSON::processNamedCollectionResult(configuration, *named_collection, is_replayed_definition);
     }
     else
     {
@@ -744,7 +757,8 @@ void registerStorageFuzzJSON(StorageFactory & factory)
             if (engine_args.empty())
                 throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Storage FuzzJSON must have arguments.");
 
-            StorageFuzzJSON::Configuration configuration = StorageFuzzJSON::getConfiguration(engine_args, args.getLocalContext(), &args.table_id);
+            StorageFuzzJSON::Configuration configuration = StorageFuzzJSON::getConfiguration(
+                engine_args, args.getLocalContext(), &args.table_id, isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
 
             for (const auto& col : args.columns)
                 if (col.type->getTypeId() != TypeIndex::String)
@@ -753,7 +767,7 @@ void registerStorageFuzzJSON(StorageFactory & factory)
             return std::make_shared<StorageFuzzJSON>(args.table_id, args.columns, args.comment, configuration);
         },
         SecretArgumentsSpec{},
-        {},
+        {.named_collection_argument = true},
         Documentation{
             .description = "Generates random JSON strings by mutating a supplied JSON template. Useful for producing fuzzed JSON input for testing. The table must consist solely of columns of type `String`.",
             .syntax = "ENGINE = FuzzJSON(json_template[, random_seed])",

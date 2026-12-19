@@ -1,5 +1,5 @@
 ---
-description: 'Как BACKUP и RESTORE обрабатывают именованные коллекции, созданные через SQL, а также какие настройки и привилегии управляют этим процессом.'
+description: 'Как BACKUP и RESTORE обрабатывают именованные коллекции, созданные с помощью DDL, а также какие настройки и привилегии управляют этим процессом.'
 sidebarTitle: 'Именованные коллекции'
 slug: /operations/backup/named-collections
 title: 'Резервное копирование и восстановление именованных коллекций'
@@ -7,7 +7,7 @@ keywords: ['backup', 'restore', 'named collections', 'backup_named_collections',
 doc_type: 'reference'
 ---
 
-[Именованные коллекции](/ru/concepts/features/configuration/server-config/named-collections), созданные через SQL,
+[Именованные коллекции](/ru/concepts/features/configuration/server-config/named-collections), созданные с помощью DDL,
 можно экспортировать в резервную копию и восстанавливать из неё через таблицу `system.named_collections`.
 Экспортированная коллекция содержит свои значения, включая секретные, поэтому резервное копирование
 и восстановление коллекций регулируются отдельными привилегиями и настройками, которые описаны на этой странице.

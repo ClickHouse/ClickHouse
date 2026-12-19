@@ -1,11 +1,11 @@
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
+#include <IO/Operators.h>
 #include <Common/ZooKeeper/KeeperClientCLI/KeeperClient.h>
 #include <Common/ZooKeeper/KeeperClientCLI/Commands.h>
 #include <Common/ZooKeeper/KeeperClientCLI/Parser.h>
 #include <Parsers/TokenIterator.h>
 #include <algorithm>
-#include <ostream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,7 +25,7 @@ namespace
 /// Word breaks used by replxx / clickhouse-keeper-client line editing.
 constexpr std::string_view WORD_BREAK_CHARACTERS = " \t\v\f\a\b\r\n";
 
-void writeExpected(std::ostream & out, const Expected & expected)
+void writeExpected(WriteBuffer & out, const Expected & expected)
 {
     if (expected.variants.empty())
         return;
@@ -484,7 +484,7 @@ void KeeperClientBase::askConfirmation(const String & prompt, std::function<void
         return;
     }
 
-    cout << prompt << " Continue?\n";
+    cout << prompt << " Continue?\n" << flush;
     waiting_confirmation = true;
     confirmation_callback = callback;
 }
@@ -548,7 +548,7 @@ void KeeperClientBase::executeQueryText(const String & text)
             cerr << "Syntax error at position " << (error_pos - begin);
             if (error_pos > statement_begin)
                 writeExpected(cerr, expected);
-            cerr << "\n";
+            cerr << "\n" << flush;
             return;
         }
 
@@ -565,7 +565,7 @@ void KeeperClientBase::executeQueryText(const String & text)
             /// An optional argument which failed to parse, e.g. a misspelled mode of `create`.
             if (expected.max_parsed_pos == pos->begin)
                 writeExpected(cerr, expected);
-            cerr << "\n";
+            cerr << "\n" << flush;
             return;
         }
 
@@ -584,11 +584,11 @@ void KeeperClientBase::processQueryText(const String & text)
     }
     catch (Coordination::Exception & err)
     {
-        cerr << err.message() << "\n";
+        cerr << err.message() << "\n" << flush;
     }
 }
 
-KeeperClientBase::KeeperClientBase(std::ostream & cout_, std::ostream & cerr_)
+KeeperClientBase::KeeperClientBase(WriteBuffer & cout_, WriteBuffer & cerr_)
     : cout(cout_), cerr(cerr_)
 {
 }
