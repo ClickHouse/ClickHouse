@@ -36,11 +36,14 @@ WITH s AS (SELECT x, ts AS __time_attribute FROM t_streaming_time_attribute_name
 SELECT x, windowStart() FROM (SELECT DISTINCT x, ts AS __window_start FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts); -- { serverError ILLEGAL_STREAM }
 SELECT * FROM (SELECT x, ts AS __window_end FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts); -- { serverError ILLEGAL_STREAM }
 
--- A lambda argument cannot take the place of a stream column for a function inside the lambda that reads it.
+-- A lambda argument cannot have the name of a stream column either, even where no function reads that column.
 SELECT arrayMap(__time_attribute -> timeAttribute(), [ts + INTERVAL 100 SECOND]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
 WITH a -> arrayMap(__time_attribute -> a, [ts + INTERVAL 100 SECOND]) AS f SELECT f(timeAttribute()) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
+SELECT arrayMap(__time_attribute -> __time_attribute, [ts + INTERVAL 100 SECOND]), arrayMap(__time_attribute -> timeAttribute(), [ts + INTERVAL 100 SECOND]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
+SELECT e, f FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts ARRAY JOIN arrayMap(__time_attribute -> __time_attribute, [ts + INTERVAL 100 SECOND]) AS e, arrayMap(__time_attribute -> timeAttribute(), [ts + INTERVAL 100 SECOND]) AS f; -- { serverError ILLEGAL_STREAM }
+SELECT arrayMap(__time_attribute -> __time_attribute + INTERVAL 1 SECOND, [ts]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
 SELECT arrayMap(t -> timeAttribute(), [ts + INTERVAL 100 SECOND]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts;
-SELECT arrayMap(__time_attribute -> __time_attribute + INTERVAL 1 SECOND, [ts]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts;
+SELECT arrayMap(__time_attribute -> __time_attribute + INTERVAL 1 SECOND, [ts]) FROM t_streaming_time_attribute_name_free STREAM BOUNDED;
 
 -- The argument of a lambda that is inlined is replaced by its value, so it cannot take the place of a stream column.
-WITH __time_attribute -> timeAttribute() AS f SELECT f(ts + INTERVAL 100 SECOND) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts;
+WITH __time_attribute -> (__time_attribute, timeAttribute()) AS f SELECT f(ts + INTERVAL 100 SECOND) FROM t_streaming_time_attribute_name_free STREAM BOUNDED WATERMARK FOR ts AS ts;
