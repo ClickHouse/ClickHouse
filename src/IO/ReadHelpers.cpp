@@ -749,6 +749,8 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             return ReturnType(true);
         }
         default:
+            if (keep_bad_sequences)
+                s.push_back('\\');
             s.push_back(*buf.position());
             break;
     }
