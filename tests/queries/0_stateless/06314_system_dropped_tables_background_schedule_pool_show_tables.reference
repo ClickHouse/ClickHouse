@@ -1,0 +1,13 @@
+-- user_a
+{hid}	allowed_dropped
+{vis}	dropped
+{hid}	allowed
+{vis}	t
+0
+0
+-- user_b
+{vis}	dropped
+{vis}	t
+-- default
+1
+1
