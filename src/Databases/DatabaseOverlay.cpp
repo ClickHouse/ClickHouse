@@ -716,7 +716,18 @@ StoragePtr DatabaseOverlayReadOnly::tryGetTable(const String & table_name, Conte
     String source = findSourceDatabase(table_name, context_);
     if (source.empty())
         return nullptr;
-    return std::make_shared<StorageAlias>(StorageID(getDatabaseName(), table_name), getContext(), source, table_name);
+
+    /// The source table is resolved here, once and on behalf of the caller, and handed to the alias. A source that
+    /// creates its tables on demand (`URL`, `Filesystem`, `S3`, ...) checks the caller's grants on the data source
+    /// in this lookup, as it does when the table is addressed directly, and what it returns is the one table that
+    /// the query describes, analyzes and reads.
+    auto database = tryGetOverlaySource(source);
+    if (!database)
+        return nullptr;
+    auto source_table = database->tryGetTable(table_name, context_);
+    if (!source_table)
+        return nullptr;
+    return std::make_shared<StorageAlias>(StorageID(getDatabaseName(), table_name), getContext(), source, table_name, std::move(source_table));
 }
 
 DatabaseTablesIteratorPtr DatabaseOverlayReadOnly::getTablesIterator(
