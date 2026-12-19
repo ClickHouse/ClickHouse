@@ -8092,12 +8092,29 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 if (!uses_changed)
                     uses_changed = ast_uses_changed_subcolumn(projection.where_clause_ast);
 
-                if (!uses_changed)
+                /// A column of the projection computed from the changed (sub)column, as `sum(length(toJSONString(j)))` when a type
+                /// hint of `j` changes, keeps the old values. A full mutation rebuilds the projection.
+                const bool computes_from_changed = !uses_changed
+                    && names_use_changed_subcolumn(projection.required_columns)
+                    && MutationsInterpreter::projectionComputesFromColumn(
+                        projection, command.column_name, old_columns_desc, [](const String &) { return false; });
+
+                if (!uses_changed && !computes_from_changed)
                     continue;
 
                 /// Dropped in the same ALTER: nothing to corrupt.
                 if (!new_projections.has(projection.name))
                     continue;
+
+                if (computes_from_changed)
+                    throw Exception(
+                        ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "ALTER of column {} changes the on-disk type of a (sub)column that projection '{}' computes from; "
+                        "a metadata-only ALTER cannot rebuild the projection. Disable {} to run this change as a full mutation "
+                        "that rebuilds the projection, or drop the projection first",
+                        backQuoteIfNeed(command.column_name),
+                        projection.name,
+                        lazy_settings_description);
 
                 throw Exception(
                     ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
