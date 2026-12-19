@@ -51,4 +51,13 @@ RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const C
     return filter;
 }
 
+ContextMutablePtr makeContextForRowPolicyFilter(const ContextPtr & context, const String & database)
+{
+    auto policy_context = Context::createCopy(context);
+    policy_context->isolateExternalTables();
+    /// Unchecked: a policy on a table function is `ON _table_function.<name>`, which is not a database of the catalog.
+    policy_context->setCurrentDatabaseUnchecked(database);
+    return policy_context;
+}
+
 }

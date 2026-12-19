@@ -21,9 +21,14 @@ struct RowPolicyFilter
     ASTPtr expression;
     std::shared_ptr<const std::pair<String, String>> database_and_table_name;
     std::vector<RowPolicyPtr> policies;
+    /// Set by `combineRowPolicyFilters`: the filter of each database, where a table name without a database refers to that database.
+    std::vector<std::pair<String, ASTPtr>> expressions_by_database;
 
     [[nodiscard]] bool isAlwaysTrue() const;
     [[nodiscard]] bool isAlwaysFalse() const;
+
+    /// The parts of `expression` by database, `expression` itself for a filter that was not combined.
+    [[nodiscard]] std::vector<std::pair<String, ASTPtr>> getExpressionsByDatabase() const;
 };
 
 using RowPolicyFilterPtr = std::shared_ptr<const RowPolicyFilter>;

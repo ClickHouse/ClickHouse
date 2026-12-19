@@ -425,6 +425,10 @@ TO analyst_role;
 
 With this policy, `SELECT * FROM db.orders` returns the same rows as `SELECT * FROM db.orders WHERE region = 'EU'` would.
 
+Since version 26.12, a table name without a database in the condition refers to the database of the table the policy is for, not to the current database of the query. If there is no such table, reading fails. `currentDatabase()` in the condition returns that database too. To read a table of another database, qualify its name.
+
+For an `ON db.*` policy, the name refers to a table of `db`. Such a policy applies to that table too, so reading the table in the condition fails with `TOO_DEEP_SUBQUERIES`. For a permissive `ON db.*` policy, create a permissive policy `USING 1` on that table to read it unfiltered.
+
 ## TO Clause {#to-clause}
 
 In the `TO` section you can provide a list of users and roles this policy should work for. For example, `CREATE ROW POLICY ... TO accountant, john@localhost`.
@@ -482,7 +486,7 @@ any other table in mydb would have only `b=1` policy applied for the user.
 
 ## Tables that read from other tables {#tables-that-read-from-other-tables}
 
-A row policy filters rows where the data is actually read. An `Alias` table returns the rows of its target table as its own, so the row policies of the target apply to reads through the alias as well, combined with the policies of the alias itself using a logical `AND`. A `Merge` table applies the policies of the tables it reads from. A matched table that reads remotely, such as a `Distributed` table, processes the query before the `Merge` table sees its rows, so the `Merge` table cannot apply that table's policy: queries to the `Merge` table by users the policy applies to are rejected with an `ILLEGAL_PREWHERE` error, as queries to that table itself are. Define the policy on the underlying local tables of each remote server instead.
+A row policy filters rows where the data is actually read. An `Alias` table returns the rows of its target table as its own, so the row policies of the target apply to reads through the alias as well, combined with the policies of the alias itself using a logical `AND`. A table name without a database in each of these policies refers to the database of that policy's own table. A `Merge` table applies the policies of the tables it reads from. A matched table that reads remotely, such as a `Distributed` table, processes the query before the `Merge` table sees its rows, so the `Merge` table cannot apply that table's policy: queries to the `Merge` table by users the policy applies to are rejected with an `ILLEGAL_PREWHERE` error, as queries to that table itself are. Define the policy on the underlying local tables of each remote server instead.
 
 This does not extend to every table that reads from another table. A `Buffer` table and a materialized view read through their destination or target table do **not** inherit that table's row policies: the policy is written against the target's schema and, for a view with `SQL SECURITY DEFINER`, is evaluated for a different user than the one running the read. Define the policy on the table users actually query in those cases.
 

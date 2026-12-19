@@ -1877,6 +1877,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 current_streams);
 
             child.plan.addInterpreterContext(modified_context);
+            if (row_policy_data_opt)
+                for (const auto & policy_context : row_policy_data_opt->getContexts())
+                    child.plan.addInterpreterContext(policy_context);
 
             /// Bucket numbers depend on the aggregation key types, and the merging step merges the children's buckets as they are.
             if (child.plan.isInitialized() && common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.need_aggregate)
@@ -2761,46 +2764,70 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
     /// policy and a correctness bug: a scalar subquery such as `USING x <= (SELECT max(v) FROM limits)` gets
     /// replaced by its value in the cache and is then frozen for the rest of the server's lifetime.
     /// `generateFilterActions` in `InterpreterSelectQuery` clones for the same reason.
-    ASTPtr expr = row_policy_filter_ptr->expression->clone();
-
-    /// A read cannot produce `ALIAS` columns or their subcolumns: expand them, unless the expansion reads a virtual column
-    /// (an `ALIAS` such as `concat(_table, ':', tenant)`). Then the policy reads the `ALIAS` column and is applied above the read.
-    if (!storage_columns.getAliases().empty())
+    std::vector<FilterDAGInfo> parts;
+    for (const auto & [database, expression] : row_policy_filter_ptr->getExpressionsByDatabase())
     {
-        ColumnsDescription columns_with_virtuals = storage_columns;
-        for (const auto & virtual_column : storage_metadata_snapshot->virtuals)
-            if (!columns_with_virtuals.has(virtual_column.name))
-                columns_with_virtuals.add(ColumnDescription(virtual_column.name, virtual_column.type));
+        ASTPtr expr = expression->clone();
 
-        ASTPtr expanded_expr = expr->clone();
-        replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(expanded_expr, storage_columns, {});
-        replaceAliasColumnsInQuery(expanded_expr, columns_with_virtuals, {}, local_context);
-
-        RequiredSourceColumnsVisitor::Data required_columns_data;
-        RequiredSourceColumnsVisitor(required_columns_data).visit(expanded_expr);
-        const auto required_columns = required_columns_data.requiredColumns();
-        bool reads_only_storage_columns = std::ranges::all_of(required_columns, [&](const auto & column_name)
+        /// A read cannot produce `ALIAS` columns or their subcolumns: expand them, unless the expansion reads a virtual column
+        /// (an `ALIAS` such as `concat(_table, ':', tenant)`). Then the policy reads the `ALIAS` column and is applied above the read.
+        if (!storage_columns.getAliases().empty())
         {
-            return storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name)
-                || !occursOutsideLambdaArguments(expanded_expr, column_name, {});
-        });
+            ColumnsDescription columns_with_virtuals = storage_columns;
+            for (const auto & virtual_column : storage_metadata_snapshot->virtuals)
+                if (!columns_with_virtuals.has(virtual_column.name))
+                    columns_with_virtuals.add(ColumnDescription(virtual_column.name, virtual_column.type));
 
-        if (reads_only_storage_columns)
-            expr = std::move(expanded_expr);
+            ASTPtr expanded_expr = expr->clone();
+            replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(expanded_expr, storage_columns, {});
+            replaceAliasColumnsInQuery(expanded_expr, columns_with_virtuals, {}, local_context);
+
+            RequiredSourceColumnsVisitor::Data required_columns_data;
+            RequiredSourceColumnsVisitor(required_columns_data).visit(expanded_expr);
+            const auto required_columns = required_columns_data.requiredColumns();
+            bool reads_only_storage_columns = std::ranges::all_of(required_columns, [&](const auto & column_name)
+            {
+                return storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name)
+                    || !occursOutsideLambdaArguments(expanded_expr, column_name, {});
+            });
+
+            if (reads_only_storage_columns)
+                expr = std::move(expanded_expr);
+        }
+
+        const auto & policy_context = policy_contexts.emplace_back(makeContextForRowPolicyFilter(local_context, database));
+
+        /// Leave the predicate's `IN (subquery)` sets unbuilt and keep them: `addFilterTransform` plants
+        /// the step that builds them, and until then an unbuilt set is what lets the index analysis of
+        /// `addStorageFilter` build it as an ordered set and prune granules.
+        std::vector<FutureSetFromSubqueryPtr> part_subquery_sets;
+        auto part_dag = analyzeExpressionToActionsDAG(
+            expr, needed_columns, policy_context, /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &part_subquery_sets);
+        subquery_sets.insert(subquery_sets.end(), part_subquery_sets.begin(), part_subquery_sets.end());
+
+        parts.push_back(FilterDAGInfo{std::move(part_dag), expr->getColumnName()});
     }
 
-    /// Leave the predicate's `IN (subquery)` sets unbuilt and keep them: `addFilterTransform` plants
-    /// the step that builds them, and until then an unbuilt set is what lets the index analysis of
-    /// `addStorageFilter` build it as an ordered set and prune granules.
-    actions_dag = analyzeExpressionToActionsDAG(
-        expr, needed_columns, local_context, /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &subquery_sets);
+    /// All the source columns are kept after the filter, also a column that is the filter of a part.
+    if (parts.size() > 1)
+    {
+        for (auto & part : parts)
+        {
+            ActionsDAG::NodeRawConstPtrs part_outputs{&part.actions.findInOutputs(part.column_name)};
+            part_outputs.insert(part_outputs.end(), part.actions.getInputs().begin(), part.actions.getInputs().end());
+            part.actions.getOutputs() = std::move(part_outputs);
+        }
+    }
+
+    auto filter = andRowPolicyFilterParts(std::move(parts), needed_columns, local_context);
+    actions_dag = std::move(filter.actions);
 
     /// The filter column is dropped from the stream after filtering, so it must be a dedicated
     /// column that does not coincide with a data column. Wrap the policy predicate in a
     /// uniquely-named alias and make the post-filter outputs exactly the source columns plus that
     /// alias. Dropping the alias then leaves the data columns intact, and no synthetic predicate
     /// output (e.g. greater(a, 1) for "USING a > 1") leaks downstream. See commit message.
-    const auto & filter_node = actions_dag.findInOutputs(expr->getColumnName());
+    const auto & filter_node = actions_dag.findInOutputs(filter.column_name);
 
     filter_column_name = makeUniqueRowPolicyFilterColumnName(actions_dag, needed_columns);
     const auto & alias_node = actions_dag.addAlias(filter_node, filter_column_name);

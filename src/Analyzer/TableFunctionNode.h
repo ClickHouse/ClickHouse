@@ -181,6 +181,8 @@ private:
     std::optional<TableExpressionModifiers> table_expression_modifiers;
     SettingsChanges settings_changes;
     bool is_compound_name = false;
+    /// Resolved in a row policy context: it can read other tables than the same call in the reader's query.
+    bool external_tables_isolated = false;
 
     static constexpr size_t arguments_child_index = 0;
     static constexpr size_t children_size = arguments_child_index + 1;

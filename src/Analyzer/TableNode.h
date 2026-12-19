@@ -110,6 +110,9 @@ public:
         temporary_table_name = std::move(temporary_table_name_value);
     }
 
+    [[nodiscard]] const std::optional<String> & getRowPolicyDatabase() const { return row_policy_database; }
+    void setRowPolicyDatabase(String database) { row_policy_database = std::move(database); }
+
     /// Return true if table node has table expression modifiers, false otherwise
     [[nodiscard]] bool hasTableExpressionModifiers() const
     {
@@ -190,6 +193,8 @@ private:
     MaterializedCTEPtr materialized_cte;
     /// Hash of the substituted inner query if `storage` is a parameterized view, see `isEqualImpl`.
     std::optional<IASTHash> parameterized_view_query_hash;
+    /// Resolved in a row policy context: a view it names reads the tables of this database.
+    std::optional<String> row_policy_database;
 
     static constexpr size_t materialized_cte_subquery_index = 0;
     static constexpr size_t children_size = materialized_cte_subquery_index + 1;

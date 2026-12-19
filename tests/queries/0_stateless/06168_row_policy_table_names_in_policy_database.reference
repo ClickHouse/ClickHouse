@@ -1,0 +1,45 @@
+-- R1: every form of the policy reads the tables of the protected table's database (t1)
+R1 sub: t1
+R1 tbl: t1
+R1 cte: t1
+R1 udf: t1
+R1 jg: t1
+R1 dict: t1
+R1 pv: t1
+R1 mrgfn: t1
+R1 cd: t1
+R1 vb: t1
+R1 vbq: t1
+R1 pvj: t1
+R1 missing in the protected table's database (UNKNOWN_TABLE): Code: 60 UNKNOWN_TABLE
+R2 Native external table: t1
+R3 HTTP external table: t1
+R4 session temporary table: t1
+R5 readonly reader: t1
+R6 ON db.* policy reading a table of db (TOO_DEEP_SUBQUERIES): Code: 162 TOO_DEEP_SUBQUERIES
+R6 ON db.* policy, the table of db has a permissive policy of its own: t1
+R7 view, analyzer_inline_views = 1: t1
+R7 view, analyzer_inline_views = 0: t1
+R8 alias and target in two databases: t1
+R9 Merge over the alias: t1
+R10 remote: t1
+R11 parallel replicas, parallel_replicas_plan_based = 0: t1
+R11 parallel replicas, parallel_replicas_plan_based = 1: t1
+R12 mergeTreeProjection: t1
+R13 the reader calls the policy's table function: t1
+R14 the reader repeats the policy's IN subquery with a table function: t1
+R15 the reader repeats the policy's IN subquery with a dictionary: t1
+R15s the reader repeats the policy's scalar subquery with a dictionary: t1
+-- M: two policies with the same text in two databases
+M1 joinGet: t1
+M1 joinGet, through Merge: t1
+M1 scalar: t1
+M1 scalar, through Merge: t1
+M3 merge(): t1
+M3 view(): t1
+M3s view(), a scalar: t1
+M4 Merge over two tables of two databases, a scalar: RA: t1 t2 RD: t1 t3
+M5 IN one view whose query names a table without a database: t1
+-- N: what the reader's own query reads is unchanged
+N1 the reader's table (2): 2
+N2 a JOIN of two tables of two databases (t1 t1): t1 t1

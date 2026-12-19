@@ -1806,7 +1806,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     auto * union_node = cte_node->as<UnionNode>();
 
     bool is_materialized_cte = (query_node && query_node->isMaterialized()) || (union_node && union_node->isMaterialized());
-    if (is_materialized_cte)
+    if (is_materialized_cte && !scope.context->areExternalTablesIsolated())
     {
         if (scope.context->getSettingsRef()[Setting::enable_materialized_cte])
         {
@@ -6576,6 +6576,10 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         }
     }
 
+    if (scope_context->areExternalTablesIsolated()
+        && (!execution_context->areExternalTablesIsolated() || execution_context->getCurrentDatabase() != scope_context->getCurrentDatabase()))
+        execution_context = makeContextForRowPolicyFilter(execution_context, scope_context->getCurrentDatabase());
+
     TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().tryGet(table_function_name, scope_context);
     if (!table_function_ptr)
     {
@@ -7897,6 +7901,9 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     /// Check for row policies on the view itself.
     auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, scope.context);
     bool has_row_policy = row_policy_filter != nullptr;
+    /// The planner applies a filter of several databases, each part in its own database.
+    if (has_row_policy && row_policy_filter->getExpressionsByDatabase().size() != 1)
+        return;
 
     /// Build the query tree from the view's inner query AST.
     ASTPtr view_ast = storage_snapshot->metadata->getSelectQuery().inner_query->clone();
@@ -8000,16 +8007,19 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
                     return;
         }
 
+        const auto [policy_database, policy_expression] = row_policy_filter->getExpressionsByDatabase().front();
+        auto wrapper_context = makeContextForRowPolicyFilter(scope.context, policy_database);
+
         /// Resolve the row policy filter expression against result_node's columns.
         /// A row policy is a stored definition: read table names in it as written.
-        auto filter_node = buildQueryTree(row_policy_filter->expression->clone(), scope.context);
+        auto filter_node = buildQueryTree(policy_expression->clone(), wrapper_context);
         QueryAnalyzer filter_analyzer(
             this->only_analyze,
             /*positional_arguments_already_resolved_=*/ false,
             replaced_storage,
             view_source_in_subqueries,
             /*allow_compound_table_identifier_qualification_=*/ false);
-        filter_analyzer.resolve(filter_node, result_node, scope.context);
+        filter_analyzer.resolve(filter_node, result_node, wrapper_context);
 
         /// Build wrapper: SELECT <cols> FROM (result_node) WHERE <resolved_filter>
         auto result_columns = result_node->as<QueryNode>()
@@ -8027,7 +8037,6 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
             projection_columns.push_back(col);
         }
 
-        auto wrapper_context = Context::createCopy(scope.context);
         auto wrapper_query = std::make_shared<QueryNode>(std::move(wrapper_context));
         wrapper_query->getProjection().getNodes() = std::move(projection_nodes);
         wrapper_query->resolveProjectionColumns(std::move(projection_columns));
@@ -9229,6 +9238,8 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
             recursive_cte_table_node = std::make_shared<TableNode>(temporary_table_storage, non_recursive_query_mutable_context);
             recursive_cte_table_node->setTemporaryTableName(union_node_typed.getCTEName());
+            if (non_recursive_query_mutable_context->areExternalTablesIsolated())
+                recursive_cte_table_node->setRowPolicyDatabase(non_recursive_query_mutable_context->getCurrentDatabase());
 
             /// USING KEY: additionally expose the accumulated keyed state (one row per key)
             /// to the recursive members as the `<cte_name>_settled` table.

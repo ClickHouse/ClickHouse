@@ -59,6 +59,14 @@ ASTPtr groupByKeyToAST(const QueryTreeNodePtr & key, const ConvertToASTOptions &
     return key_ast;
 }
 
+/// A query node resolved in a row policy context reads the tables of that context's current database.
+std::optional<String> getRowPolicyDatabase(const ContextPtr & context)
+{
+    if (context && context->areExternalTablesIsolated())
+        return context->getCurrentDatabase();
+    return std::nullopt;
+}
+
 }
 
 QueryNode::QueryNode(
@@ -416,7 +424,8 @@ bool QueryNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) 
         projection_columns == rhs_typed.projection_columns &&
         settings_changes == rhs_typed.settings_changes &&
         default_settings == rhs_typed.default_settings &&
-        query_parameters == rhs_typed.query_parameters;
+        query_parameters == rhs_typed.query_parameters &&
+        getRowPolicyDatabase(context) == getRowPolicyDatabase(rhs_typed.context);
 }
 
 void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) const
@@ -492,6 +501,13 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
         state.update(name);
         state.update(value.size());
         state.update(value);
+    }
+
+    if (const auto database = getRowPolicyDatabase(context))
+    {
+        state.update(true);
+        state.update(database->size());
+        state.update(*database);
     }
 }
 

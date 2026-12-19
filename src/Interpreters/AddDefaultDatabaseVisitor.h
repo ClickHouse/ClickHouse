@@ -69,8 +69,8 @@ public:
     /// TODO: Add `parent` to the IAST
     void visitDDLWithParent(ASTPtr parent, ASTPtr & ast) const
     {
-        /// The expressions of a row policy or of a masking policy are stored, and are evaluated later
-        /// in the context of the query reading the table: `currentDatabase` is the database of that query.
+        /// The expressions of a row policy or of a masking policy are stored, and are evaluated later when the table is read:
+        /// `currentDatabase` is the database of the table for a row policy, of the query reading the table for a masking policy.
         if (ast->as<ASTCreateRowPolicyQuery>() || ast->as<ASTCreateMaskingPolicyQuery>())
             return;
 
