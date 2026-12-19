@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/BufferChunksTransform.h>
 
 #include <Columns/IColumn.h>
+#include <Common/Exception.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
@@ -8,6 +9,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 ReadInOrderReadAheadTracker::ReadInOrderReadAheadTracker(
     size_t num_inputs, const Block & header, const SortDescription & description_, size_t limit_, bool merge_has_limit_)
@@ -174,6 +180,8 @@ IProcessor::Status BufferChunksTransform::prepare()
 
             if (isVirtualRow(chunk))
             {
+                if (num_buffered_virtual_rows == 0)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "A buffered virtual row is not counted in BufferChunksTransform");
                 --num_buffered_virtual_rows;
                 output.push(std::move(chunk));
                 output_has_our_chunk = true;
