@@ -14,6 +14,7 @@
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Parsers/InsertQuerySettingsPushDownVisitor.h>
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -388,9 +389,9 @@ bool ParserInsertElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
         || ParserCompoundIdentifier().parse(pos, node, expected);
 }
 
-std::map<String, Documentation> ParserInsertQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserInsertQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["INSERT INTO"] =
     {
