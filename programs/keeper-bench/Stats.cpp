@@ -113,11 +113,11 @@ void Stats::report(const Stats & cumulative)
     std::cerr << "Total: read " << cumulative.read_collector.requests
               << ", write " << cumulative.write_collector.requests;
     if (cumulative.errors)
-        std::cerr << ", errors " << cumulative.errors;
+        std::cerr << ", errors " << cumulative.errors.load();
     if (cumulative.ignored_errors)
-        std::cerr << ", ignored errors " << cumulative.ignored_errors;
+        std::cerr << ", ignored errors " << cumulative.ignored_errors.load();
     if (cumulative.watches_fired)
-        std::cerr << ", watches fired " << cumulative.watches_fired;
+        std::cerr << ", watches fired " << cumulative.watches_fired.load();
     std::cerr << "\n";
 
     std::cerr << "Last " << seconds << "s:";
