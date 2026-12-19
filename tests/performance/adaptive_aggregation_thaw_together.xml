@@ -1,0 +1,14 @@
+<test>
+    <!-- First runs (no hash-table statistics) of aggregations in which some threads of the adaptive aggregator thaw
+         early and the others late. The number of threads, not the cores of the runner, decides how the scan is cut
+         between them. The free-memory cap of the thread count is off, as it would lower the thread count to the free
+         memory of the runner. The first query reads the smaller table: on hits_100m_single its hash tables push its
+         data out of the page cache of the runner. -->
+    <settings>
+        <max_threads>64</max_threads>
+        <max_threads_min_free_memory_per_thread>0</max_threads_min_free_memory_per_thread>
+        <collect_hash_table_stats_during_aggregation>0</collect_hash_table_stats_during_aggregation>
+    </settings>
+    <query>SELECT UserID, any(URL) FROM hits_10m_single GROUP BY UserID SETTINGS max_threads = 16 FORMAT Null</query>
+    <query>SELECT REGEXP_REPLACE(Referer, '^https?://(?:www\.)?([^/]+)/.*$', '\1') AS k, avg(length(Referer)) AS l, count() AS c, min(Referer) FROM hits_100m_single WHERE Referer != '' GROUP BY k HAVING count() > 100000 ORDER BY l DESC LIMIT 25 FORMAT Null</query>
+</test>
