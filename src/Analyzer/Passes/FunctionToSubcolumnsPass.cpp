@@ -958,6 +958,9 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         {TypeIndex::Variant, "variantElement"}, optimizeElementToSubcolumn<DataTypeVariant>,
     },
     {
+        {TypeIndex::Variant, "tupleElement"}, optimizeElementToSubcolumn<DataTypeVariant>,
+    },
+    {
         {TypeIndex::QBit, "tupleElement"}, optimizeElementToSubcolumn<DataTypeQBit>, /// QBit uses tupleElement for subcolumns
     },
     {
@@ -1012,6 +1015,7 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     {TypeIndex::Tuple, "tupleElement"},
     {TypeIndex::Nullable, "tupleElement"},
     {TypeIndex::Variant, "variantElement"},
+    {TypeIndex::Variant, "tupleElement"},
     {TypeIndex::QBit, "tupleElement"},
 };
 
