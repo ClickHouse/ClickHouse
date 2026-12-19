@@ -1,0 +1,23 @@
+partly_expired_disabled
+2	7	[3,4]
+merges	1	['TTLGroupByMerge']
+fully_expired_enabled
+1	7	[7]
+merges	1	['TTLGroupByMerge']
+fully_expired_enabled_drop_parts_delete
+1	7	[7]
+merges	1	['TTLGroupByMerge']
+partly_expired_enabled
+3	7	[1,2,4]
+merges	0	[]
+fully_expired_disabled_drop_parts
+3	7	[1,2,4]
+merges	0	[]
+other merges apply the rule too
+2	7	[3,4]
+expired before 1970
+1	7
+2
+deletion is not postponed
+1	2	7
+merges	2	['TTLDeleteMerge','TTLGroupByMerge']

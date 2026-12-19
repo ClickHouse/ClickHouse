@@ -1,9 +1,11 @@
 import argparse
+import datetime
 import json
 import os
 import random
 import re
 import subprocess
+import time
 import traceback
 import zlib
 from collections.abc import Mapping
@@ -110,7 +112,7 @@ def parse_args():
     )
     parser.add_argument(
         "--options",
-        help="Comma-separated options. Examples: parallel|sequential|BATCH_NUM/BATCH_TOT|s3 storage|DBReplicated|azure|AsyncInsert|BugfixValidation|coverage",
+        help="Comma-separated options. Examples: parallel|sequential|BATCH_NUM/BATCH_TOT|s3 storage|DBReplicated|azure|AsyncInsert|BugfixValidation|coverage|clock offset",
         default="",
     )
     parser.add_argument(
@@ -279,6 +281,21 @@ OPTIONS_TO_TEST_RUNNER_ARGUMENTS = {
 
 
 AUTOPR_ARGUMENT = "--autopr"
+
+# The bundled musl adds this many seconds to the realtime clocks of a process (and to the file times it sees).
+# Every process of the job inherits it: the server, Keeper, and the clients run by the tests.
+CLOCK_OFFSET_ENV = "MUSL_CLOCK_REALTIME_OFFSET"
+
+
+def choose_clock_offset():
+    """A random offset that moves the clocks to a time between 2038 and 2080.
+
+    After 2038-01-19 a signed 32-bit `time_t` overflows (Y2038). The end is well before 2106, where `DateTime`
+    overflows, so that tests adding years to `now()` stay in range.
+    """
+    begin = int(datetime.datetime(2038, 2, 1, tzinfo=datetime.timezone.utc).timestamp())
+    end = int(datetime.datetime(2080, 1, 1, tzinfo=datetime.timezone.utc).timestamp())
+    return random.randint(begin, end) - int(time.time())
 
 
 def parallel_replicas_job_runs_autopr(sha):
@@ -531,6 +548,7 @@ def main():
     is_llvm_coverage = False
     is_excluded_from_llvm = False
     is_per_test_coverage = False
+    is_clock_offset = False
     runner_options = ""
     # optimal value for most of the jobs
     nproc = int(Utils.cpu_count() * 0.6)
@@ -546,6 +564,8 @@ def main():
         elif to in OPTIONS_TO_TEST_RUNNER_ARGUMENTS:
             pass
         elif to == "per_test_coverage":
+            pass
+        elif to == "clock offset":
             pass
         else:
             assert False, f"Unknown option [{to}]"
@@ -578,6 +598,8 @@ def main():
             is_excluded_from_llvm = True
         if "per_test_coverage" in to:
             is_per_test_coverage = True
+        if to == "clock offset":
+            is_clock_offset = True
         if "s3 storage" in to:
             is_s3_storage = True
         if "azure" in to:
@@ -621,10 +643,11 @@ def main():
         and not args.test
     ):
         changed_files = info.get_changed_files()
-        # The `arm_binary` jobs replacing the LLVM coverage jobs in pull requests must run in full
+        # The `arm_release` jobs replacing the LLVM coverage jobs in pull requests must run in full
         # when a CI job script changes: `filter_job.py` lets them through for that very reason.
         # The plan-based parallel replicas jobs too: a change to the job script can break how they
-        # install and start the server with the plan-based profile.
+        # install and start the server with the plan-based profile. The clock offset jobs too: a change
+        # to the job script can break how they choose the offset and run with the shifted clocks.
         is_coverage_replacement_with_ci_script_changes = False
         if info.pr_number > 0 and any(
             Targeting.is_ci_job_script(f) for f in changed_files or []
@@ -634,8 +657,9 @@ def main():
 
             is_coverage_replacement_with_ci_script_changes = info.job_name in [
                 j.name
-                for j in JobConfigs.functional_tests_arm_binary_coverage_replacement_pr_jobs
-                + JobConfigs.functional_tests_arm_binary_plan_based_parallel_replicas_jobs
+                for j in JobConfigs.functional_tests_arm_release_coverage_replacement_pr_jobs
+                + JobConfigs.functional_tests_arm_release_plan_based_parallel_replicas_jobs
+                + JobConfigs.functional_tests_arm_release_clock_offset_jobs
             ]
         if changed_files:
             # A changed test data submodule is owned by the tests that read it:
@@ -724,8 +748,16 @@ def main():
     # whichever file `users.d` happens to load second.
     # The plan-based job keeps its own profile: it covers the plan-based implementation, and its blacklist would
     # only tolerate failures with `--autopr`.
+    # The flaky check keeps the plain profile for every commit. The tests that are unstable with parallel replicas
+    # fail with the plain profile: the automatic mode leaves most queries of a test on one replica. A check that
+    # took the automatic mode for every second commit would pass such a test or not depending on the commit hash.
     autopr_mode_note = ""
-    if is_parallel_replicas and not is_plan_based_parallel_replicas and parallel_replicas_job_runs_autopr(info.sha):
+    if (
+        is_parallel_replicas
+        and not is_plan_based_parallel_replicas
+        and not is_flaky_check
+        and parallel_replicas_job_runs_autopr(info.sha)
+    ):
         config_installs_args = config_installs_args.replace(OPTIONS_TO_INSTALL_ARGUMENTS["ParallelReplicas"], AUTOPR_ARGUMENT)
         runner_options += f" {AUTOPR_ARGUMENT}"
         # The loop above has already announced the plain option as enabled; say that it is gone.
@@ -734,6 +766,19 @@ def main():
         )
         autopr_mode_note = "Ran with automatic parallel replicas (automatic_parallel_replicas_mode = 1)."
         print(f"NOTE: {autopr_mode_note}")
+
+    clock_offset_note = ""
+    if is_clock_offset:
+        clock_offset = choose_clock_offset()
+        os.environ[CLOCK_OFFSET_ENV] = str(clock_offset)
+        # SeaweedFS uses the real clock and rejects the requests signed decades ahead with `RequestTimeTooSkewed`,
+        # so it runs without authentication here (see `setup_seaweedfs.sh`).
+        os.environ["SEAWEEDFS_DISABLE_AUTH"] = "1"
+        shifted_time = datetime.datetime.fromtimestamp(time.time() + clock_offset, tz=datetime.timezone.utc)
+        clock_offset_note = (
+            f"Ran with the clocks shifted to {shifted_time:%Y-%m-%d %H:%M:%S} UTC ({CLOCK_OFFSET_ENV}={clock_offset})."
+        )
+        print(f"NOTE: {clock_offset_note}")
 
     if is_shared_catalog or is_parallel_replicas:
         pass
@@ -986,19 +1031,13 @@ def main():
     if is_targeted_check:
         assert not args.test, "--test cannot override the test selection"
         try:
-            # Every targeted job selects on its own. The inputs are pinned to
-            # `Targeting.selection_cutoff`, so all jobs of an attempt agree.
-            if targeter.selection_code_changed():
-                Shell.check(
-                    "python3 -m ci.jobs.scripts.test_selection_smoke", strict=True
-                )
-            # Always rerun the PR's changed/new tests, including in the merge
-            # queue: run against the merge group state they catch a changed test
-            # that a `master` commit landing after the PR's last CI run broke.
-            # (The merge queue used to leave this to a separate flaky check.)
-            tests, selection_result = targeter.get_all_relevant_tests_with_info(
-                include_changed_tests=True
-            )
+            # The CIDB-backed selection runs host-side in the targeted-selection
+            # pre-hook (`job_hooks/select_tests_hook.py`), where the CIDB secret
+            # is reachable; this job only loads its result. The loader fails the
+            # job when the pre-hook left no manifest. The pre-hook also runs the
+            # selector self-test (`test_selection_smoke`) before its live queries,
+            # so there is no in-container smoke check here.
+            tests, selection_result = targeter.load_prehook_selection()
             SELECTION_MANIFEST.parent.mkdir(parents=True, exist_ok=True)
             SELECTION_MANIFEST.write_text(
                 json.dumps(
@@ -1030,9 +1069,33 @@ def main():
                 if changed_files is not None
                 else None
             )
+            if tests is not None and info.is_merge_queue_event:
+                master_tests = info.get_kv_data()["merge_queue_master_tests"]
+                if master_tests["lookback_bound"]:
+                    # The stored tests are only those changed inside the lookback
+                    # window; the ones changed between the PR CI and the window are
+                    # safe only if the coverage exports reach the window, which
+                    # cannot be checked without CIDB. Fail rather than pass without
+                    # them (a skip would pass too). Not cached, so a rerun selects again.
+                    Result.create_from(
+                        status=Result.Status.ERROR,
+                        info=(
+                            f"Coverage test selection unavailable ({cause}: {ex}), and "
+                            "the tests changed on master since the PR CI cannot be "
+                            "bounded without it (see "
+                            "`Targeting.get_master_uncovered_tests_with_info`)\n"
+                            f"{traceback.format_exc()}"
+                        ),
+                        results=results,
+                    ).complete_job(do_not_cache=True)
+                # Without CIDB the selection cannot tell which of the tests changed on
+                # `master` since the PR CI coverage already knows, so run all of them
+                # rather than none (see `Targeting.get_merge_queue_master_tests`).
+                tests = sorted(set(tests) | set(master_tests["tests"]))
             message = (
                 f"Coverage test selection unavailable ({cause}: {ex}); "
-                f"running only the {len(tests) if tests else 0} changed/new tests."
+                f"running only the {len(tests) if tests else 0} changed/new tests"
+                f"{' and tests changed on master' if info.is_merge_queue_event else ''}."
             )
             print(f"WARNING: {message}")
             info.add_workflow_warning(message)
@@ -1224,7 +1287,13 @@ def main():
             f"prof_prefix:{temp_dir}/jemalloc_profiles/clickhouse.jemalloc"
         )
 
-        if not is_llvm_coverage:
+        # With shifted clocks, the TLS certificate of the CI Logs cluster looks expired, and the exported times
+        # would be wrong anyway.
+        # Bugfix validation runs with downloaded master-side binaries and has no
+        # CI Logs credentials provisioned for it, so configuring the export would
+        # only emit a "Failed to configure log export" workflow warning. Its system
+        # logs are not exported, so skip the setup entirely.
+        if not is_llvm_coverage and not is_clock_offset and not is_bugfix_validation:
             commands.append(configure_log_export)
 
         results.append(
@@ -1298,7 +1367,9 @@ def main():
                 # triaging Kafka/Avro test failures caused by a broken setup.
                 return False
 
-            if not Info().is_local_run:
+            # Skipped for bugfix validation and clock offset runs, which never configured
+            # the export (see the INSTALL stage); there is nothing to start.
+            if not Info().is_local_run and not is_clock_offset and not is_bugfix_validation:
                 if not CH.start_log_exports(stop_watch.start_time):
                     info.add_workflow_warning("Failed to start log export")
                     print("Failed to start log export")
@@ -1663,7 +1734,7 @@ def main():
                 info.job_name, results + [test_result], info.is_local_run
             )
 
-        if not info.is_local_run:
+        if not info.is_local_run and not is_clock_offset:
             CH.stop_log_exports()
 
         results.append(test_result)
@@ -1902,7 +1973,7 @@ def main():
         results=results,
         stopwatch=stop_watch,
         files=CH.logs + debug_files,
-        info=" ".join(x for x in (autopr_mode_note, job_info) if x),
+        info=" ".join(x for x in (autopr_mode_note, clock_offset_note, job_info) if x),
     )
 
     if bugfix_validation_no_repro:

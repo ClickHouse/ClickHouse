@@ -1,0 +1,140 @@
+---
+title: '如何保持 ReplacingMergeTree 上 FINAL 查询的高性能'
+sidebarTitle: 'ReplacingMergeTree 上的快速 FINAL 查询'
+slug: /resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance
+description: '减少 ReplacingMergeTree 上 SELECT ... FINAL 读取的数据量：在 sorting key 的前导列上过滤，将分区键纳入 sorting key，并了解相关设置。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Best Practices', 'Core Data Concepts']
+keywords: ['FINAL', 'ReplacingMergeTree', 'deduplication', 'partition pruning', 'sorting key', 'do_not_merge_across_partitions_select_final', 'max_final_threads']
+---
+
+`ReplacingMergeTree` 表的后台合并最终会清除旧的行版本，因此在任一时刻，表中仍可能存在同一行的多个版本。`SELECT ... FINAL` 会在查询时返回已去重的结果。其开销取决于需要读取和合并的行数，因此要保持其高性能，关键在于让查询在去重开始之前就跳过无关数据：在 sorting key 的前导列上进行过滤，并将分区键作为 sorting key 的一部分。
+
+## 示例表 {#example-table}
+
+```sql
+CREATE TABLE orders
+(
+    customer_id UInt32,
+    created_at DateTime,
+    order_id UInt64,
+    status LowCardinality(String),
+    amount Decimal(18, 2),
+    updated_at DateTime
+)
+ENGINE = ReplacingMergeTree(updated_at)
+PARTITION BY toYYYYMM(created_at)
+ORDER BY (customer_id, created_at, order_id);
+
+-- Keep the parts as inserted, so that the numbers below are reproducible.
+SYSTEM STOP MERGES orders;
+
+-- 1,000,000 orders of 10,000 customers, spread over six months.
+INSERT INTO orders
+SELECT
+    number % 10000,
+    toDateTime('2026-01-01 00:00:00') + INTERVAL (number % 180) DAY,
+    number,
+    'new',
+    number % 500,
+    toDateTime('2026-07-01 00:00:00')
+FROM numbers(1000000);
+
+-- A newer version of every tenth order.
+INSERT INTO orders
+SELECT
+    number % 10000,
+    toDateTime('2026-01-01 00:00:00') + INTERVAL (number % 180) DAY,
+    number,
+    'shipped',
+    number % 500,
+    toDateTime('2026-07-02 00:00:00')
+FROM numbers(1000000)
+WHERE number % 10 = 0;
+```
+
+该表现在共有 1,100,000 行，分布在 12 个 parts 中 (每月两个) ，而 `SELECT count() FROM orders FINAL` 返回 1,000,000。
+
+## 按 sorting key 的前导列进行过滤 {#filter-on-the-leading-sorting-key-columns}
+
+`FINAL` 只需对主索引选中的范围进行去重。`EXPLAIN ESTIMATE` 可显示查询读取了多少数据。如果过滤条件作用于不在 sorting key 中的列，查询将读取整个表：
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE status = 'shipped';
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬────rows─┬─marks─┐
+1. │ default  │ orders │    12 │ 1100000 │   134 │
+   └──────────┴────────┴───────┴─────────┴───────┘
+```
+
+针对 sorting key 第一列的过滤器，在每个 parts 中读取一个粒度：
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE customer_id = 42;
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬───rows─┬─marks─┐
+1. │ default  │ orders │    12 │ 104142 │    12 │
+   └──────────┴────────┴───────┴────────┴───────┘
+```
+
+选择 sorting key 时，应让其以 `FINAL` 查询所过滤的列开头，后接用于标识行的列。
+
+## 将分区键限定在 sorting key 之内 {#keep-the-partition-key-inside-the-sorting-key}
+
+在该示例中，分区键 `toYYYYMM(created_at)` 只用到了 sorting key 中的一列。因此，sorting key 相同的行总会落在同一个分区中，ClickHouse 会从两个方面利用这一点。
+
+在执行 `FINAL` 之前，先对分区进行裁剪：
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE created_at >= '2026-06-01 00:00:00';
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬───rows─┬─marks─┐
+1. │ default  │ orders │     2 │ 172205 │    21 │
+   └──────────┴────────┴───────┴────────┴───────┘
+```
+
+每个分区会单独去重，而不是将表的所有 parts 合并在一起。仅由单个已合并的数据片段组成的分区在读取时无需任何去重操作，因此对于已经合并为一个 part 的月份，其开销与不使用 `FINAL` 时相同。当 [`enable_automatic_decision_for_merging_across_partitions_for_final`](/zh/reference/settings/session-settings/enable#enable_automatic_decision_for_merging_across_partitions_for_final) 处于开启状态 (默认值) 时，ClickHouse 会自动做出此决策。做出该决策时，ClickHouse 依据的是主键，而不是整个 sorting key：如果表显式定义了比 `ORDER BY` 更短的 `PRIMARY KEY`，则分区键中的列也必须包含在 `PRIMARY KEY` 中。若在示例表上使用 `PRIMARY KEY customer_id`，分区仍会被裁剪，但其余所有分区的 parts 会被合并在一起。
+
+如果分区键使用了不在 sorting key 中的列，则以上两种情况都不会发生。在该表的一个使用 `ORDER BY (customer_id, order_id)` 的副本上，上述查询会读取全部 12 个 parts 和 1,100,000 行：自 26.3 版本起，对于此类表，`FINAL` 不会进行分区裁剪，因为同一行的两个版本可能位于不同的分区中。如果您确定同一行的所有版本始终位于同一个分区中，可以手动更改此行为：
+
+* [`do_not_merge_across_partitions_select_final = 1`](/zh/reference/settings/session-settings/other#do_not_merge_across_partitions_select_final) 会进行分区裁剪，并对每个分区分别去重。在该表的副本上，查询将重新只读取 2 个 parts 和 172,205 行。
+* [`defer_partition_pruning_after_final = 0`](/zh/reference/settings/session-settings/other#defer_partition_pruning_after_final) 仅恢复分区裁剪。
+
+如果上述假设不成立，这两个设置都可能返回重复数据或过期版本。现有表的分区键无法更改；如需重新分区，请创建新表并复制数据。
+
+<Warning>
+  仅当分区列的值在同一行的各个版本之间始终不变时，才应将其添加到 sorting key 中。在 `ReplacingMergeTree` 中，行是由 sorting key 标识的：只要任一 sorting key 列的值不同，两行就是不同的行，永远不会被去重。使用 `PARTITION BY month ORDER BY (id, month)` 时，如果某个订单的新版本具有不同的 `month`，它会在 `FINAL` 的结果中出现两次，每个月各一次。而使用 `ORDER BY id` 时，查询只会返回较新的版本。
+</Warning>
+
+## ClickHouse 已为您完成的优化 {#what-clickhouse-already-does-for-you}
+
+升级往往是成本最低的优化手段。以下改进无需任何操作即可生效，除非 [`compatibility`](/zh/reference/settings/session-settings/compatibility#compatibility) 设置将版本锁定在较旧的版本：
+
+| 版本    | 变更                                                                                                                            |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------- |
+| 23.12 | 对于按 sorting key 与其他 parts 不重叠的 parts 范围，读取时不再执行 `FINAL` 的合并步骤。在重复数据较少时，`FINAL` 查询的开销与不带 `FINAL` 的查询几乎相同。                                |
+| 25.6  | 使用 `FINAL` 时也会利用数据跳过索引 (`use_skip_indexes_if_final`、`use_skip_indexes_if_final_exact_mode`) 。                                 |
+| 25.10 | 对于包含 `is_deleted` 列的表，单 parts 分区和不重叠的 parts 范围同样会跳过 `FINAL` 的合并步骤。                                                                      |
+| 26.9  | 按 sorting key 逆序排序的 `FINAL` 查询 (例如 `ORDER BY key DESC LIMIT n`) 会直接按该顺序读取数据，无需额外排序 (`optimize_read_in_reverse_order_final`) 。 |
+| 26.10 | 使用 `FINAL` 时，sorting key 列上的条件会被移至 `PREWHERE` (`optimize_move_to_prewhere_if_final`) 。                                        |
+
+另外还有两个值得了解的设置：
+
+* [`max_final_threads`](/zh/reference/settings/session-settings/max#max_final_threads) 用于限制 `FINAL` 查询读取数据的线程数。默认值为 CPU 核心数，因此请确认设置配置文件没有将其调低。
+* [`query_plan_optimize_lazy_final`](/zh/reference/settings/session-settings/query-plan#query_plan_optimize_lazy_final) (26.4 版本引入，默认关闭) 适用于 `WHERE` 条件仅匹配少量行的查询。ClickHouse 会先收集满足条件的行的主键，据此缩小 `FINAL` 需要处理的范围，再仅针对剩余的行读取其他列。当条件的选择性不够高时，会回退到常规的 `FINAL`。
+
+## 相关页面 {#related-pages}
+
+* [`ReplacingMergeTree` 指南](/zh/concepts/features/operations/update/replacing-merge-tree)
+* [`FINAL` 修饰符](/zh/reference/statements/select/from#final-modifier)
+* [`OPTIMIZE FINAL` 与 `FINAL` 有何区别？](/zh/resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final)
