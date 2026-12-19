@@ -69,8 +69,6 @@ The organization-level endpoint federates metrics from all services, while per-s
 - Filtered metrics option: The optional filtered_metrics=true parameter reduces payload from 1000+ available metrics to 125 'mission critical' metrics for cost optimization and easier monitoring focus
 - Cached metric delivery: Uses materialized views refreshed every minute to minimize query load on production systems
 
-The organization-level endpoint is deprecated in favor of [automatic service discovery](/products/cloud/features/monitoring/prometheus#automatic-service-discovery). It is already disabled for new organizations and is disabled on 2027-01-01 for existing ones. See the cloud [Prometheus documentation](/products/cloud/features/monitoring/prometheus) for the migration details.
-
 <Note>
 This approach respects service idling behavior, allowing for cost optimization when services aren't actively processing queries. This API endpoint relies on ClickHouse Cloud API credentials. For complete endpoint configuration details, see the cloud [Prometheus documentation](/products/cloud/features/monitoring/prometheus).
 </Note>

@@ -1,4 +1,0 @@
-all		disk
-batch jobs	all	disk
-disk_write	['default']	IOByte	disk
-0

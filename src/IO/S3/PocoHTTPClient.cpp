@@ -29,6 +29,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <IO/S3/ProviderType.h>
+#include <IO/SocketPeerClosed.h>
 #include <Interpreters/Context.h>
 
 #include <aws/core/http/HttpRequest.h>
@@ -133,28 +134,6 @@ String encodeRequestPath(const String & path)
 {
     String encoded;
     Poco::URI::encode(path, "?#:;+@&=%", encoded); /// Poco::URI::RESERVED_QUERY_PARAM without '/' plus percent sign.
-    return encoded;
-}
-
-String reencodeRequestPath(std::string_view encoded_path)
-{
-    String encoded;
-    String segment;
-    size_t pos = 0;
-    while (true)
-    {
-        const size_t end = std::min(encoded_path.find('/', pos), encoded_path.size());
-
-        /// Inside a segment a slash is one more character to encode.
-        segment.clear();
-        Poco::URI::decode(encoded_path.substr(pos, end - pos), segment);
-        Poco::URI::encode(segment, "?#:;+@&=%/", encoded);
-
-        if (end == encoded_path.size())
-            break;
-        encoded += '/';
-        pos = end + 1;
-    }
     return encoded;
 }
 
@@ -300,19 +279,7 @@ PocoHTTPClient::PocoHTTPClient(const Aws::Client::ClientConfiguration & client_c
        .withReceiveTimeout(Poco::Timespan(client_configuration.requestTimeoutMs * 1000))
        .withTCPKeepAliveTimeout(Poco::Timespan(
            client_configuration.enableTcpKeepAlive ? client_configuration.tcpKeepAliveIntervalMs * 1000 : 0))),
-    remote_host_filter(Context::getGlobalContextInstance()->getRemoteHostFilter()),
-    /// A client of the AWS SDK can ask not to follow redirects, as the clients of Amazon Bedrock do.
-    /// A request that is redirected is repeated at the new location with all of its headers, the
-    /// `Authorization` one included, and the new location can be a connection without TLS: an API key
-    /// that is sent as a bearer token only over TLS would get there. So for such a client a redirect
-    /// is an error, and nothing is sent to its location.
-    s3_max_redirects(client_configuration.followRedirects == Aws::Client::FollowRedirectsPolicy::NEVER ? 0 : DEFAULT_MAX_REDIRECTS),
-    /// The timeouts are the ones that this configuration asks for. The adaptive timeouts are a setting of the
-    /// clients that ClickHouse makes for S3: they cut the first attempt of a request short, at durations that
-    /// are chosen for the requests of S3 (half a second for the response to a `GET`, 30 seconds for the one to
-    /// a `POST`), and leave the rest to the retries. A model of Amazon Bedrock can take longer than that to
-    /// answer: its request would be given up and sent again while the model still works on the first one.
-    s3_use_adaptive_timeouts(false)
+    remote_host_filter(Context::getGlobalContextInstance()->getRemoteHostFilter())
 {
 }
 
@@ -700,13 +667,9 @@ void PocoHTTPClient::makeRequestInternalImpl(
               * In order to successfully execute a request, a path must be exact representation
               * of decoded path used by `AWSAuthSigner`.
               * Therefore we shall encode some symbols "manually" to fit the signatures.
-              *
-              * The path is taken as the SDK has encoded it, not from `target_uri`, which keeps it decoded:
-              * a slash that the SDK has encoded (`%2F`) belongs to a path segment, such as the ARN of a model
-              * of Amazon Bedrock, and the signature is made for the path where it is encoded.
               */
 
-            std::string path_and_query = reencodeRequestPath(Poco::URI(std::string(uri), /*enable_url_encoding=*/ false).getPath());
+            std::string path_and_query = encodeRequestPath(target_uri.getPath());
             std::string_view query = target_uri.getRawQuery();
 
             if (!query.empty())
@@ -748,7 +711,11 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 .name_length = static_cast<int>(http_max_field_name_size),
                 .value_length = static_cast<int>(http_max_field_value_size)};
 
+            /// The limits of the response are used only by `receiveEarlyHTTPResponse`.
             Poco::Net::HTTPResponse poco_response;
+            poco_response.setFieldLimit(response_header_limits.fields);
+            poco_response.setNameLengthLimit(response_header_limits.name_length);
+            poco_response.setValueLengthLimit(response_header_limits.value_length);
 
             Stopwatch watch;
 
@@ -759,6 +726,9 @@ void PocoHTTPClient::makeRequestInternalImpl(
             observeLatency(request, S3LatencyType::Connect, static_cast<HistogramMetrics::Value>(connect_time));
             observeLatency(request, first_byte_latency_type, static_cast<HistogramMetrics::Value>(first_byte_time));
             latency_recorded = true;
+
+            /// Set when the server has already answered while the request body was being sent.
+            std::unique_ptr<HTTPResponseReadBuffer> response_body;
 
             if (request.GetContentBody())
             {
@@ -772,27 +742,40 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 request.GetContentBody()->seekg(0);
 
                 setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
-                /// The body can be read from a disk, see `createS3UploadBody`: an early error stops that.
-                auto size = copyFromIStreamToWriteBuffer(
-                    *request.GetContentBody(), *request_body, [&] { return request_body->stoppedByResponse(); });
-                if (enable_s3_requests_logging)
-                    LOG_TEST(log, "Written {} bytes to request body", size);
+                try
+                {
+                    auto size = copyFromIStreamToWriteBuffer(*request.GetContentBody(), *request_body);
+                    request_body->finalize();
+                    if (enable_s3_requests_logging)
+                        LOG_TEST(log, "Written {} bytes to request body", size);
+                }
+                catch (const Poco::IOException &)
+                {
+                    /// A server may answer with an error and close the connection before reading the whole body.
+                    /// TLS allows no I/O after a failed write.
+                    if (session->secure()
+                        || DB::getSocketState(session->socket()) != DB::SocketState::DataPending
+                        || !(response_body = receiveEarlyHTTPResponse(session, poco_response, DBMS_DEFAULT_BUFFER_SIZE))
+                        || poco_response.getStatus() < Poco::Net::HTTPResponse::HTTP_MULTIPLE_CHOICES)
+                        throw;
+                    LOG_DEBUG(log, "Failed to send the request body to {}, using the response the server has already sent: {}",
+                        uri, getCurrentExceptionMessage(/* with_stacktrace */ false));
+                }
             }
 
-            /// An error that arrived while the body was sent is received here.
-            request_body->finalize();
+            if (!response_body)
+            {
+                request_body->finalize();
 
-            setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
+                setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
 
-            /// Test-only slow-S3 simulation: delay each request after sending and before receiving its response.
-            fiu_do_on(FailPoints::s3_slow_response, { sleepForMilliseconds(simulated_network_latency_ms); });
+                /// Test-only slow-S3 simulation: delay each request after sending and before receiving its response.
+                fiu_do_on(FailPoints::s3_slow_response, { sleepForMilliseconds(simulated_network_latency_ms); });
 
-            if (enable_s3_requests_logging)
-                LOG_TEST(log, "Receiving response...");
-            auto response_body = receiveHTTPResponse(session, poco_response, DBMS_DEFAULT_BUFFER_SIZE);
-            if (request_body->stoppedByResponse())
-                LOG_DEBUG(log, "The server answered {} before the whole request body was sent to {}",
-                    static_cast<int>(poco_response.getStatus()), uri);
+                if (enable_s3_requests_logging)
+                    LOG_TEST(log, "Receiving response...");
+                response_body = receiveHTTPResponse(session, poco_response, DBMS_DEFAULT_BUFFER_SIZE);
+            }
 
             watch.stop();
             addMetric(request, S3MetricType::Microseconds, watch.elapsedMicroseconds());

@@ -46,7 +46,7 @@ public:
                 arguments[0]->getName());
         }
 
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr

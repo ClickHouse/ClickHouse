@@ -10,7 +10,7 @@ doc_type: 'reference'
 
 ## リリースモデル {#release-model}
 
-ClickHouse のバージョンは `YY.M.patch.build-type` という形式に従います。ここで、`YY` は西暦の下 2 桁、`M` はリリース月 (先頭に 0 は付きません) 、`patch` はそのブランチ内のパッチ番号、`build` は前回のバージョン更新以降のコミット数 (パッチリリースごとに 0 から数え直されます) 、`type` は `stable` または `lts` のいずれかです。
+ClickHouse のバージョンは `YY.M.patch.build-type` という形式に従います。ここで、`YY` は西暦の下 2 桁、`M` はリリース月 (先頭に 0 は付きません) 、`patch` はそのブランチ内のパッチ番号、`build` は単調増加するビルド番号、`type` は `stable` または `lts` のいずれかです。
 
 例: `25.3.8.23-lts` — 2025 年 3 月の LTS、パッチ 8、ビルド 23。
 

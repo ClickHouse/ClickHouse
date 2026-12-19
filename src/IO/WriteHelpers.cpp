@@ -7,8 +7,6 @@
 
 #include <zmij.h>
 
-#include <bit>
-
 namespace DB
 {
 
@@ -260,11 +258,6 @@ ALWAYS_INLINE inline bool tryRoundToShortest(IntType v, IntType lo, IntType hi, 
     return false;
 }
 
-}
-
-namespace detail
-{
-
 /// Float32 variant: exp 25-30, shift = exp - 23 (2..7), half_ulp 2..64.
 ///   shift=2:    % 10 only
 ///   shift=3..6: % 100, fallback % 10
@@ -361,212 +354,90 @@ NO_INLINE size_t writeFloatTextFastPathFloat64Rounded(Float64 f64, int16_t exp, 
     return itoa(v, buffer) - start;
 }
 
-char * writeIntegerFloatText(Int64 x, char * buffer)
-{
-    return itoa(x, buffer);
-}
-
-char * writeIntegerFloatText(Int32 x, char * buffer)
-{
-    return itoa(x, buffer);
-}
-
-char * writeShortestFloatText(Float64 x, char * buffer)
-{
-    return zmij::detail::write(buffer, x);
-}
-
-char * writeShortestFloatText(Float32 x, char * buffer)
-{
-    return zmij::detail::write(buffer, x);
 }
 
 template <typename T>
 requires is_floating_point<T>
-void writeFloatTextThroughStackBuffer(T x, WriteBuffer & buf, bool force_decimal_point)
+size_t writeFloatTextFastPath(T x, char * buffer, bool force_decimal_point)
 {
-    DoubleConverter<false>::BufferType buffer;
-    size_t result = writeFloatTextFastPath(x, buffer, force_decimal_point);
-    buf.write(buffer, result);
-}
+    size_t result = 0;
 
-template void writeFloatTextThroughStackBuffer(Float64 x, WriteBuffer & buf, bool force_decimal_point);
-template void writeFloatTextThroughStackBuffer(Float32 x, WriteBuffer & buf, bool force_decimal_point);
-template void writeFloatTextThroughStackBuffer(BFloat16 x, WriteBuffer & buf, bool force_decimal_point);
-
-}
-
-namespace
-{
-
-/// The number of '0' at the end of the `size` digits at `digits`, eight at a time.
-size_t countTrailingZeroDigits(const char * digits, size_t size)
-{
-    size_t rest = size;
-    while (rest >= 8)
+    if constexpr (std::is_same_v<T, Float64>)
     {
-        UInt64 word = 0;
-        memcpy(&word, digits + rest - 8, 8);
-        word ^= 0x3030303030303030ULL;
-        if (word)
-        {
-            /// The last digit is the most significant byte of the word on little-endian, the least on big-endian.
-            if constexpr (std::endian::native == std::endian::little)
-                return size - rest + std::countl_zero(word) / 8;
-            else
-                return size - rest + std::countr_zero(word) / 8;
-        }
-        rest -= 8;
+        DecomposedFloat64 decomposed(x);
+        auto exp = decomposed.normalizedExponent();
+
+        /// Float64 integer fast path, same structure as Float32:
+        ///   exp 0..52:  exact integers (isIntegerInRepresentableRange).
+        ///   exp 53:     ULP=2, all values are even integers, itoa matches dragonbox.
+        ///   exp 54..62: ULP=4..1024, use rounding to find the "roundest" integer.
+        ///   exp < 0:    |value| < 1, not an integer.
+        ///   exp > 62:   |value| >= 2^63, overflows Int64.
+        if (decomposed.isIntegerInRepresentableRange() || exp == 53)
+            result = itoa(Int64(x), buffer) - buffer;
+        else if (exp > 53 && exp <= 62)
+            result = writeFloatTextFastPathFloat64Rounded(x, exp, buffer);
+        else
+            result = zmij::detail::write(buffer, x) - buffer;
     }
-    while (rest > 0 && digits[rest - 1] == '0')
-        --rest;
-    return size - rest;
-}
-
-UInt32 countTrailingZeroBits(const UInt128 & value)
-{
-    if (UInt64 low = value.items[UInt128::_impl::little(0)])
-        return std::countr_zero(low);
-    return 64 + std::countr_zero(value.items[UInt128::_impl::little(1)]);
-}
-
-/// The digits are copied this many bytes at a time, which takes a few vector moves rather than a call: the bytes after
-/// the digits are not part of the text, and the next write overwrites them.
-template <typename T>
-constexpr size_t wide_decimal_digits_chunk = (max_int_width<make_unsigned_t<T>> + 15) / 16 * 16;
-
-/// The longest fractional field: the longest fixed fractional length that `writeText` accepts.
-template <typename T>
-constexpr size_t max_wide_decimal_fractional_length
-    = sizeof(T) > sizeof(UInt256) ? std::numeric_limits<UInt512>::digits10 : std::numeric_limits<UInt256>::digits10;
-
-/// The sign, the whole digits, the point, and the longest fractional field or a whole chunk of digits.
-template <typename T>
-constexpr size_t max_wide_decimal_text_length
-    = 3 + max_int_width<make_unsigned_t<T>> + std::max(wide_decimal_digits_chunk<T>, max_wide_decimal_fractional_length<T>);
-
-/// Writes at most `max_wide_decimal_text_length<T>` bytes from `p`, and returns the end of the text.
-template <typename T>
-char * writeWideDecimalTextImpl(const T & value, UInt32 scale, bool negative, char * p, bool trailing_zeros,
-                                bool fixed_fractional_length, UInt32 fractional_length, bool force_decimal_point)
-{
-    using U = make_unsigned_t<T>;
-    constexpr size_t chunk = wide_decimal_digits_chunk<T>;
-
-    /// Not `-value`: the minimum has no positive counterpart, and only `U` holds its magnitude.
-    const U magnitude = value < 0 ? static_cast<U>(-(value + 1)) + 1 : static_cast<U>(value);
-
-    *p = '-';
-    p += negative;
-
-    if constexpr (std::is_same_v<T, Int128>)
+    else if constexpr (std::is_same_v<T, Float32> || std::is_same_v<T, BFloat16>)
     {
-        /// The fractional part can only be zero when the lowest `scale` bits are, as 10^scale is a multiple of 2^scale.
-        /// That is the case of whole numbers, which one division tells apart, and whose whole part is shorter to convert.
-        /// Only for `Decimal128`: for the wider types, converting all the digits is faster than that division.
-        if (scale && countTrailingZeroBits(magnitude) >= scale)
-        {
-            const U multiplier = static_cast<U>(DecimalUtils::scaleMultiplier<T>(scale));
-            /// The multiplier of a scale above 19 takes more than 64 bits, and the division by it is a loop over the bits
-            /// of the quotient. Two divisions by multipliers of 64 bits give the same quotient (see
-            /// `DecimalUtils::getWholePart`).
-            const U whole = DecimalUtils::hasWideMultiplier128(scale)
-                ? magnitude / static_cast<U>(DecimalUtils::scaleMultiplier<T>(DecimalUtils::max_scale_of_64_bit_multiplier))
-                    / static_cast<U>(DecimalUtils::scaleMultiplier<T>(scale - DecimalUtils::max_scale_of_64_bit_multiplier))
-                : magnitude / multiplier;
-            if (whole * multiplier == magnitude)
-            {
-                p = itoa(whole, p);
-                if (trailing_zeros)
-                {
-                    *p = '.';
-                    ++p;
-                    const size_t length = fixed_fractional_length ? fractional_length : scale;
-                    memset(p, '0', length);
-                    return p + length;
-                }
-                *p = '.';
-                return p + (force_decimal_point ? 1 : 0);
-            }
-        }
+        Float32 f32 = Float32(x);
+        DecomposedFloat32 decomposed(f32);
+        auto exp = decomposed.normalizedExponent();
+
+        /// Float32 integer fast path: covers exp 0..30 (values up to ~2^31).
+        ///
+        /// Three sub-ranges:
+        ///   exp 0..23:  ULP <= 1, every integer has a unique float. itoa gives the
+        ///               exact value, which is the only valid shortest representation.
+        ///               We just need to verify the float IS an integer (fractional
+        ///               mantissa bits are zero).
+        ///
+        ///   exp 24:     ULP = 2, but cast-to-int always lands on an even number.
+        ///               Exhaustive testing shows itoa matches dragonbox for all 8M values.
+        ///
+        ///   exp 25..30: ULP = 4..128. itoa gives the exact value, but dragonbox may
+        ///               prefer a "rounder" decimal (more trailing zeros). We use
+        ///               writeFloatTextFastPathFloat32Rounded to adjust, matching
+        ///               dragonbox exactly for all ~4.3 billion Float32 values
+        ///               (positive and negative, exhaustively verified).
+        ///               zmij was patched to produce identical output to dragonbox,
+        ///               so these results still hold.
+        ///
+        /// exp < 0:     |value| < 1, not an integer.
+        /// exp > 30:    |value| >= 2^31, overflows Int32.
+
+        /// Most common fast path first: exp 0..24, exact integers.
+        if (decomposed.isIntegerInRepresentableRange() || exp == 24)
+            result = itoa(Int32(f32), buffer) - buffer;
+        /// Extended fast path: exp 25..30, round to "roundest" decimal then itoa.
+        else if (exp > 24 && exp <= 30)
+            result = writeFloatTextFastPathFloat32Rounded(f32, exp, buffer);
+        /// Not an integer, or exp out of range: use zmij.
+        else
+            result = zmij::detail::write(buffer, f32) - buffer;
     }
 
-    /// The chunks below read past the digits: those bytes are copied, but never become part of the text.
-    char digits[max_int_width<U> + chunk];
-    const size_t length = static_cast<size_t>(itoa(magnitude, digits) - digits);
-
-    /// The fractional field is `fraction_digits` digits from `fraction`, after the leading zeros of a value that has
-    /// fewer digits than the scale: all its digits, and a whole part of zero.
-    const char * fraction = digits;
-    size_t fraction_digits = length;
-    if (length > scale)
+    /// Append a trailing decimal point for finite values whose representation is a bare integer
+    /// (no '.', exponent, or inf/nan). The byte-scan predicate covers both the itoa fast paths
+    /// and the zmij path, which can also emit a bare integer for large magnitudes
+    /// (e.g. `toFloat32(1.23e20)` -> `123000000000000000000`). The `isFinite` guard keeps
+    /// `inf`/`nan` untouched. The caller guarantees at least
+    /// `DoubleConverter<false>::MAX_REPRESENTATION_LENGTH` bytes, which leaves room for the extra '.'.
+    if (force_decimal_point && isFinite(x)
+        && find_first_symbols<'.', 'e', 'E'>(buffer, buffer + result) == buffer + result)
     {
-        memcpy(p, digits, chunk);
-        p += length - scale;
-        fraction = digits + length - scale;
-        fraction_digits = scale;
-    }
-    else
-    {
-        *p = '0';
-        ++p;
+        buffer[result] = '.';
+        ++result;
     }
 
-    const size_t trailing = countTrailingZeroDigits(fraction, fraction_digits);
-    if (trailing < fraction_digits || trailing_zeros)
-    {
-        *p = '.';
-        ++p;
-        memset(p, '0', chunk);
-        memcpy(p + scale - fraction_digits, fraction, chunk);
-        if (fixed_fractional_length)
-        {
-            /// Not shorter than the scale: `writeText` has rounded the value to it.
-            if (fractional_length > scale)
-                memset(p + scale, '0', fractional_length - scale);
-            return p + fractional_length;
-        }
-        return p + (trailing_zeros ? scale : scale - trailing);
-    }
-
-    *p = '.';
-    return p + (force_decimal_point ? 1 : 0);
+    return result;
 }
 
-}
-
-namespace detail
-{
-
-template <typename T>
-void writeWideDecimalText(const T & value, UInt32 scale, bool negative, WriteBuffer & ostr, bool trailing_zeros,
-                          bool fixed_fractional_length, UInt32 fractional_length, bool force_decimal_point)
-{
-    constexpr size_t max_length = max_wide_decimal_text_length<T>;
-    if (likely(ostr.available() >= max_length))
-    {
-        ostr.position() = writeWideDecimalTextImpl(
-            value, scale, negative, ostr.position(), trailing_zeros, fixed_fractional_length, fractional_length, force_decimal_point);
-        return;
-    }
-
-    char buf[max_length];
-    char * end = writeWideDecimalTextImpl(
-        value, scale, negative, buf, trailing_zeros, fixed_fractional_length, fractional_length, force_decimal_point);
-    ostr.write(buf, end - buf);
-}
-
-template void writeWideDecimalText(const Int128 & value, UInt32 scale, bool negative, WriteBuffer & ostr,
-                                   bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
-                                   bool force_decimal_point);
-template void writeWideDecimalText(const Int256 & value, UInt32 scale, bool negative, WriteBuffer & ostr,
-                                   bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
-                                   bool force_decimal_point);
-template void writeWideDecimalText(const Int512 & value, UInt32 scale, bool negative, WriteBuffer & ostr,
-                                   bool trailing_zeros, bool fixed_fractional_length, UInt32 fractional_length,
-                                   bool force_decimal_point);
-
-}
+template size_t writeFloatTextFastPath(Float64 x, char * buffer, bool force_decimal_point);
+template size_t writeFloatTextFastPath(Float32 x, char * buffer, bool force_decimal_point);
+template size_t writeFloatTextFastPath(BFloat16 x, char * buffer, bool force_decimal_point);
 
 template <typename T>
 requires is_floating_point<T>

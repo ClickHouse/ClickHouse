@@ -100,7 +100,7 @@ public:
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                                 "Second argument (shingle size) of function {} must be constant", getName());
 
-            shingle_size = clampUnsignedIntegerColumnToUInt64(arguments[1].column)->getUInt(0);
+            shingle_size = arguments[1].column->getUInt(0);
         }
 
         size_t num_hashes = default_num_hashes;
@@ -121,7 +121,7 @@ public:
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                                 "Third argument (num hashes) of function {} must be constant", getName());
 
-            num_hashes = clampUnsignedIntegerColumnToUInt64(arguments[2].column)->getUInt(0);
+            num_hashes = arguments[2].column->getUInt(0);
         }
 
         if (arguments.size() > 3)
@@ -145,19 +145,19 @@ public:
                             "Third argument (num hashes) of function {} cannot be greater then {}",
                             getName(), max_num_hashes);
 
-        auto type = make_intrusive<DataTypeUInt64>();
+        auto type = std::make_shared<DataTypeUInt64>();
         if constexpr (is_simhash)
             return type;
 
         if constexpr (is_arg)
         {
-            DataTypePtr string_type = make_intrusive<DataTypeString>();
+            DataTypePtr string_type = std::make_shared<DataTypeString>();
             DataTypes types(num_hashes, string_type);
-            auto tuple_type = make_intrusive<DataTypeTuple>(types);
-            return make_intrusive<DataTypeTuple>(DataTypes{tuple_type, tuple_type});
+            auto tuple_type = std::make_shared<DataTypeTuple>(types);
+            return std::make_shared<DataTypeTuple>(DataTypes{tuple_type, tuple_type});
         }
 
-        return make_intrusive<DataTypeTuple>(DataTypes{type, type});
+        return std::make_shared<DataTypeTuple>(DataTypes{type, type});
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -170,10 +170,10 @@ public:
         size_t num_hashes = default_num_hashes;
 
         if (arguments.size() > 1)
-            shingle_size = clampUnsignedIntegerColumnToUInt64(arguments[1].column)->getUInt(0);
+            shingle_size = arguments[1].column->getUInt(0);
 
         if (arguments.size() > 2)
-            num_hashes = clampUnsignedIntegerColumnToUInt64(arguments[2].column)->getUInt(0);
+            num_hashes = arguments[2].column->getUInt(0);
 
         if constexpr (is_simhash)
         {

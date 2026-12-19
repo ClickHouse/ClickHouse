@@ -76,7 +76,7 @@ SELECT projections = [currentDatabase() || '.t_04371.p'], ProfileEvents['Paralle
 FROM system.query_log
 WHERE log_comment = '04371_local_projection' AND type = 'QueryFinish'
   AND current_database = currentDatabase() AND is_initial_query
-  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+  AND event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE
 ORDER BY event_time_microseconds DESC LIMIT 1;
 
 DROP TABLE t_04371;
