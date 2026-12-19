@@ -5,6 +5,7 @@
 #include <QueryPipeline/UnavailableShardTracker.h>
 
 #include <Columns/ColumnConst.h>
+#include <Common/AsyncTaskExecutor.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/Logger.h>
@@ -53,6 +54,8 @@ namespace ProfileEvents
     extern const Event SelectedRows;
     extern const Event SelectedBytes;
     extern const Event ReadTaskRequestsReceived;
+    extern const Event DistributedConnectionMissingTable;
+    extern const Event ParallelReplicasExcludedReplicaWithChangedTableSchema;
     extern const Event MergeTreeReadTaskRequestsReceived;
     extern const Event ParallelReplicasAvailableCount;
     extern const Event DistributedShardsSkipped;
@@ -78,10 +81,13 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_PACKET_FROM_SERVER;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
     extern const int SYSTEM_ERROR;
     extern const int UNKNOWN_TABLE;
+    extern const int INCOMPATIBLE_COLUMNS;
     extern const int UNKNOWN_DATABASE;
     extern const int BAD_ARGUMENTS;
+    extern const int NOT_IMPLEMENTED;
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
     extern const int ACCESS_DENIED;
 }
@@ -188,7 +194,18 @@ RemoteQueryExecutor::RemoteQueryExecutor(
 
             const auto protocol_version = result.entry->getServerRevision(ConnectionTimeouts{});
             const auto parallel_replicas_version = result.entry->getParallelReplicasProtocolVersion();
-            const auto query_plan_serialization_version = result.entry->getQueryPlanSerializationVersion();
+            const auto & query_plan_serialization = result.entry->getQueryPlanSerializationCapabilities();
+            /// The remote plan of parallel replicas is serialized once, and the same data is sent to every replica.
+            bool can_read_query_plan = true;
+            if (query_plan && query_plan->isSerialized())
+            {
+                can_read_query_plan = query_plan_serialization.supports(query_plan->getSerializedChoice());
+            }
+            else if (query_plan)
+            {
+                const auto common = QueryPlanSerializationCapabilities().intersect(query_plan_serialization);
+                can_read_query_plan = common.choose().has_value();
+            }
 
             if (extension_ && extension_->parallel_reading_coordinator)
             {
@@ -196,7 +213,7 @@ RemoteQueryExecutor::RemoteQueryExecutor(
                 // replicas with older version considered as unavailable
                 if (protocol_version >= DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS
                     && parallel_replicas_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID
-                    && (!query_plan || query_plan_serialization_version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS))
+                    && can_read_query_plan)
                 {
                     ProfileEvents::increment(ProfileEvents::ParallelReplicasAvailableCount);
 
@@ -207,15 +224,14 @@ RemoteQueryExecutor::RemoteQueryExecutor(
                     LOG_DEBUG(
                         log,
                         "Disconnecting replica {} (protocol_version={}, parallel_replicas_version={}, "
-                        "query_plan_serialization_version={}): "
-                        "remote replica doesn't support stream id (requires parallel_replicas_version >= {}) or query plan serialization "
-                        "for parallel replicas (requires query_plan_serialization_version >= {})",
+                        "query plan serialization: {}): "
+                        "remote replica doesn't support stream id (requires parallel_replicas_version >= {}) or cannot read "
+                        "the query plan for parallel replicas",
                         result.entry->getDescription(),
                         protocol_version,
                         parallel_replicas_version,
-                        query_plan_serialization_version,
-                        DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID,
-                        DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS);
+                        query_plan_serialization.toString(),
+                        DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID);
                     result.entry->disconnect();
                 }
             }
@@ -313,7 +329,8 @@ RemoteQueryExecutor::RemoteQueryExecutor(
         auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(current_settings);
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-        if (current_settings[Setting::use_hedged_requests])
+        /// `HedgedConnections` reads in coroutines, which are resumed by whichever thread calls it.
+        if (can_resume_async_tasks_on_another_thread && current_settings[Setting::use_hedged_requests])
         {
             std::shared_ptr<QualifiedTableName> table_to_check = nullptr;
             if (main_table)
@@ -420,11 +437,8 @@ RemoteQueryExecutor::~RemoteQueryExecutor()
   */
 static Block adaptBlockStructure(Block block, const Block & header)
 {
-    /// Special case when reader doesn't care about result structure. Deprecated and used only in Benchmark, PerformanceTest.
-    if (header.empty())
-        return block;
-
     /// Columns may be moved out of `block` below, so compute the number of rows up front.
+    /// The block can have rows and no columns: the columns synthesized below are sized from that number.
     const size_t num_rows = block.rows();
 
     /// Both `block` and `header` may contain several columns with the same name. Match the same-named elements
@@ -513,7 +527,23 @@ static Block adaptBlockStructure(Block block, const Block & header)
 
         res.insert({column, elem.type, elem.name});
     }
+
+    /// The result can have no columns at all, while the remote server still sends the columns it computed
+    /// for it, e.g. a filter column of a constant view that is not needed after the filter. Only the number
+    /// of rows matters then.
+    if (res.columns() == 0)
+        res.setRowsWithoutColumns(num_rows);
+
     return res;
+}
+
+Block RemoteQueryExecutor::adaptBlock(Block block) const
+{
+    /// Without a header, the caller takes the blocks as the remote server sends them.
+    if (!header)
+        return block;
+
+    return adaptBlockStructure(std::move(block), *header);
 }
 
 OpenTelemetry::SpanAttributes RemoteQueryExecutor::getFragmentSpanAttributes() const
@@ -630,18 +660,14 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     connections = create_connections(async_callback);
     AsyncCallbackSetter<IConnections> async_callback_setter(connections.get(), async_callback);
 
-    /// Plan-level execution limits are serialized beginning with version 10. Before that version,
-    /// sending a plan would silently lose them. Use the original SQL request for old replicas: it
-    /// carries the query settings and lets the remote server build a plan with the same limits.
-    /// This keeps `serialize_query_plan` usable while a cluster is being upgraded.
-    if (query_plan
-        && (query_plan->getMaxThreads() || query_plan->getConcurrencyControl())
-        && !connections->supportsQueryPlanSerializationVersion(DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS))
+    /// A replica that cannot read the oldest query-plan serialization version that this server writes gets the original
+    /// SQL request. This keeps `serialize_query_plan` usable while a cluster is being upgraded.
+    if (query_plan && !connections->supportsQueryPlanSerializationVersion(QueryPlanSerializationVersion::min))
     {
         LOG_DEBUG(
             log,
-            "Sending query as SQL because a replica does not support query-plan serialization version {} required for execution limits",
-            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS);
+            "Sending query as SQL because a replica does not support query-plan serialization version {}",
+            QueryPlanSerializationVersion::min);
         query_plan.reset();
         stage = query_plan_fallback_stage;
     }
@@ -981,6 +1007,29 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::readAsync()
 #endif
 }
 
+void RemoteQueryExecutor::throwIfColumnLessResultFromOldServer() const
+{
+    /// The result of the remote query has no columns, so its rows can travel only as the row count of
+    /// a column-less block. An older server drops such blocks instead, and the rows of its part of the
+    /// result would be lost silently. Every replica that contributes to the result answers at least with
+    /// the end of its data and of the stream, so checking the sender of each block of rows, of the last
+    /// block of each replica and of each `EndOfStream` packet refuses such a query. Only the sender
+    /// matters: with hedged requests, a losing replica is cancelled and sends nothing more, so an old one
+    /// must not fail the query that a newer replica answers.
+    ///
+    /// Only an intermediate result can have rows and no columns: at `Complete` a result always has columns,
+    /// and a statement without a result, such as an `INSERT SELECT` sent to the shards, has no rows to lose.
+    if (header && header->columns() == 0 && stage != QueryProcessingStage::Complete
+        && connections->getServerRevisionOfLastPacket() < DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "The result of the query sent to {} has no columns, and its rows cannot be received from a server "
+            "that speaks protocol revision {}: that requires revision {}. Upgrade the remote server",
+            connections->dumpAddresses(),
+            connections->getServerRevisionOfLastPacket(),
+            DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT);
+}
+
 RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet)
 {
     switch (packet.type)
@@ -1009,15 +1058,38 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
             /// Note: `packet.block.rows() > 0` means it's a header block.
             /// We can actually return it, and the first call to RemoteQueryExecutor::read
             /// will return earlier. We should consider doing it.
+
+            /// The sender is not checked for a header - a block with columns and no rows: with hedged
+            /// requests a replica becomes the sender of the data only with its first block of rows, so the
+            /// header of an older replica must not fail the query that a newer replica can still answer.
+            /// It is checked for a block of rows, and for the block with neither columns nor rows that
+            /// ends the data of a replica: unlike at `EndOfStream`, its connection is still known then.
+            if (packet.block.rows() > 0 || packet.block.empty())
+                throwIfColumnLessResultFromOldServer();
+
             if (!packet.block.empty() && (packet.block.rows() > 0))
             {
+                /// A server of an older revision numbers the two-level buckets by another hash of the key (see
+                /// `DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD`). Two-level aggregation is
+                /// disabled for it, but it still sends numbered buckets when its aggregation spills to disk. Such
+                /// a block is taken as a single-level one, and this server splits it into buckets itself.
+                if (packet.block.info.bucket_num >= 0
+                    && connections->getServerRevisionOfLastPacket() < DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD)
+                {
+                    packet.block.info.bucket_num = -1;
+                    packet.block.info.out_of_order_buckets.clear();
+                }
+
                 got_data_from_replica = true;
-                return ReadResult(adaptBlockStructure(std::move(packet.block), *header));
+                return ReadResult(adaptBlock(std::move(packet.block)));
             }
             break;  /// If the block is empty - we will receive other packets before EndOfStream.
 
         case Protocol::Server::Exception:
             got_exception_from_replica = true;
+
+            if (skipParallelReplicaThatCannotReadTable(*packet.exception))
+                return ReadResult(Block{});
 
             if (shouldIgnoreShardException(packet.exception->code()))
             {
@@ -1040,6 +1112,10 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
             break;
 
         case Protocol::Server::EndOfStream:
+            /// An older server sends neither the header block nor the rows of a result with no columns,
+            /// so the end of the stream can be the first packet of the query.
+            throwIfColumnLessResultFromOldServer();
+
             if (!connections->hasActiveConnections())
             {
                 finished = true;
@@ -1069,13 +1145,23 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
         case Protocol::Server::Totals:
             totals = std::move(packet.block);
             if (!totals.empty())
-                totals = adaptBlockStructure(std::move(totals), *header);
+                totals = adaptBlock(std::move(totals));
             break;
 
         case Protocol::Server::Extremes:
+            /// Extremes are two rows: the minimums and the maximums. Everything that takes them further
+            /// (an output format, or a client of this server with its own output format) relies on it,
+            /// so a block with another number of rows must not get past this point.
+            if (!packet.block.empty() && packet.block.rows() != 2)
+                throw Exception(
+                    ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                    "Received extremes with {} rows instead of 2 from one of the following replicas: {}",
+                    packet.block.rows(),
+                    connections->dumpAddresses());
+
             extremes = std::move(packet.block);
             if (!extremes.empty())
-                extremes = adaptBlockStructure(std::move(extremes), *header);
+                extremes = adaptBlock(std::move(extremes));
             break;
 
         case Protocol::Server::Log:
@@ -1278,7 +1364,7 @@ void RemoteQueryExecutor::finishUnlocked()
       */
 
     /// Send the request to abort the execution of the request, if not already sent.
-    tryCancel("Cancelling query because enough data has been read");
+    tryCancel("Cancelling query because enough data has been read", /* wait_for_packet_in_flight= */ true);
 
     /// If connections weren't created yet, query wasn't sent or was already finished, nothing to do.
     if (!connections || !sent_query || finished)
@@ -1317,6 +1403,9 @@ void RemoteQueryExecutor::finishUnlocked()
 
             case Protocol::Server::Exception:
                 got_exception_from_replica = true;
+
+                if (skipParallelReplicaThatCannotReadTable(*packet.exception))
+                    break;
 
                 if (shouldIgnoreShardException(packet.exception->code()))
                 {
@@ -1398,7 +1487,7 @@ void RemoteQueryExecutor::cancelUnlocked()
     if (finished || hasThrownException())
         return;
 
-    tryCancel("Cancelling query");
+    tryCancel("Cancelling query", /* wait_for_packet_in_flight= */ false);
     finishFragmentSpanCancelled("initiator");
 }
 
@@ -1484,13 +1573,15 @@ void RemoteQueryExecutor::sendExternalTables()
     connections->sendExternalTablesData(external_tables_data);
 }
 
-void RemoteQueryExecutor::tryCancel(const char * reason)
+void RemoteQueryExecutor::tryCancel(const char * reason, bool wait_for_packet_in_flight)
 {
     if (was_cancelled)
         return;
 
     was_cancelled = true;
 
+    /// An explicit cancel disconnects the connections rather than reusing them, so it does not wait for the packet in flight.
+    ///
     /// A parallel-replicas follower that has not announced yet is still planning, and the only packet
     /// it owes us is the announcement itself - which is worthless once we are cancelling, because it
     /// exists to let the coordinator assign ranges we are no longer going to assign. Waiting for it
@@ -1499,9 +1590,9 @@ void RemoteQueryExecutor::tryCancel(const char * reason)
     ///
     /// Only for a query that reads with parallel replicas. `announcement_received` can only ever be set
     /// by `processMergeTreeInitialReadAnnouncement`, so without this guard every ordinary distributed
-    /// query - which never announces - would skip the drain too, including on the normal completion path
-    /// through `finish()`, and hand a connection back to the pool part-way through a packet.
-    const bool skip_drain = extension && extension->parallel_reading_coordinator && !announcement_received;
+    /// query - which never announces - would skip the drain on the normal completion path through
+    /// `finish()` too, and hand a connection back to the pool part-way through a packet.
+    const bool skip_drain = !wait_for_packet_in_flight || (extension && extension->parallel_reading_coordinator && !announcement_received);
 
     if (read_context)
     {
@@ -1516,7 +1607,8 @@ void RemoteQueryExecutor::tryCancel(const char * reason)
     /// and remote query is not finished.
     if (connections && sent_query && !finished)
     {
-        connections->sendCancel();
+        if (!read_context || !read_context->isCancelSent())
+            connections->sendCancel(/* no_wait= */ false);
         LOG_TRACE(log, "({}) {}", connections->dumpAddresses(), reason);
     }
 
@@ -1560,6 +1652,35 @@ bool RemoteQueryExecutor::shouldIgnoreShardException(int exception_code) const
             /// was returned, an exception means partial results and must not be silently accepted.
             return !got_data_from_replica;
     }
+}
+
+bool RemoteQueryExecutor::skipParallelReplicaThatCannotReadTable(const Exception & exception)
+{
+    if (!extension || !extension->parallel_reading_coordinator || !extension->skip_replica_that_cannot_read_table)
+        return false;
+
+    /// A table the replica does not have, or one whose structure differs from the one in the shipped plan, e.g. while an
+    /// `ALTER` is applied on one server but not yet on another.
+    const bool table_missing = exception.code() == ErrorCodes::UNKNOWN_TABLE || exception.code() == ErrorCodes::UNKNOWN_DATABASE;
+    if (!table_missing && exception.code() != ErrorCodes::INCOMPATIBLE_COLUMNS)
+        return false;
+
+    /// A replica builds the plan of the query (or deserializes the shipped one) before it reads anything, so a table it
+    /// cannot read fails the query there, before it is given ranges to read. It is excluded then like a replica that
+    /// cannot be connected to, and the others read its share.
+    chassert(extension->replica_info);
+    if (!extension->parallel_reading_coordinator->markReplicaAsUnavailableIfUnused(extension->replica_info->number_of_current_replica))
+        return false;
+
+    LOG_INFO(log, "Excluded parallel replica {} from the query: {}", connections->dumpAddresses(), exception.message());
+    ProfileEvents::increment(
+        table_missing ? ProfileEvents::DistributedConnectionMissingTable
+                      : ProfileEvents::ParallelReplicasExcludedReplicaWithChangedTableSchema);
+
+    /// The server terminated the query with this exception and will not send `EndOfStream`.
+    finished = true;
+    finishFragmentSpanForUnavailableReplica();
+    return true;
 }
 
 void RemoteQueryExecutor::setProgressCallback(ProgressCallback callback)

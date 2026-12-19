@@ -64,7 +64,9 @@ rows: 200
 With p_c (aggregate projection, hypothetical):
 marks: 3
 rows: 90
+read_ratio: 0.05x
 verdict: chosen
+reason: 3 marks would be read instead of 55 from the base table
 real: 3 marks, 90 rows
 -- a key expression
 Baseline (after PK + partition + existing indexes):
