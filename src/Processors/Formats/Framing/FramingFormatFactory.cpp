@@ -15,14 +15,23 @@ namespace ErrorCodes
     extern const int UNKNOWN_FORMAT;
 }
 
+void checkFramingFormatName(const String & name)
+{
+    if (boost::iequals(name, "None") || boost::iequals(name, "EventStream")
+        || boost::iequals(name, "JSONEachPacketBase64") || boost::iequals(name, "JSONEachPacketString"))
+        return;
+
+    throw Exception(ErrorCodes::UNKNOWN_FORMAT,
+        "Unknown framing format {}. Supported framing formats: None, EventStream, JSONEachPacketBase64, JSONEachPacketString", name);
+}
+
 FramingFormatPtr createFramingFormat(
     const String & name,
     WriteBuffer & out,
     const FormatSettings & format_settings,
     const FramingFormatParameters & parameters)
 {
-    if (boost::iequals(name, "None"))
-        return nullptr;
+    checkFramingFormatName(name);
 
     if (boost::iequals(name, "EventStream"))
     {
@@ -38,8 +47,7 @@ FramingFormatPtr createFramingFormat(
     if (boost::iequals(name, "JSONEachPacketString"))
         return std::make_shared<FramingFormatJSONEachPacket>(out, format_settings, /*base64_=*/ false);
 
-    throw Exception(ErrorCodes::UNKNOWN_FORMAT,
-        "Unknown framing format {}. Supported framing formats: None, EventStream, JSONEachPacketBase64, JSONEachPacketString", name);
+    return nullptr;
 }
 
 }

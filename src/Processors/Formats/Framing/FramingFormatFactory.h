@@ -18,6 +18,9 @@ struct FramingFormatParameters
     bool binary_payload = false;
 };
 
+/// Throws `UNKNOWN_FORMAT` for a name that is not a framing format.
+void checkFramingFormatName(const String & name);
+
 /// Creates a framing format by name (the value of the `framing_output_format` setting).
 /// Returns nullptr for the `None` framing format: everything applicable is transparently routed
 /// to the output format, so everything works as it is by default.
