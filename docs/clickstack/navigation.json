@@ -196,6 +196,7 @@
                     "clickstack/observability/integration-examples/postgres-metrics",
                     "clickstack/observability/integration-examples/systemd",
                     "clickstack/observability/integration-examples/temporal",
+                    "clickstack/observability/integration-examples/keycloak",
                     "clickstack/observability/integration-examples/cloudflare",
                     "clickstack/observability/integration-examples/kafka-logs",
                     "clickstack/observability/integration-examples/mongodb-logs"
