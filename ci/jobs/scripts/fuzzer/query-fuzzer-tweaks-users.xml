@@ -107,6 +107,8 @@
             <allow_suspicious_types_in_order_by>1</allow_suspicious_types_in_order_by>
             <allow_suspicious_variant_types>1</allow_suspicious_variant_types>
             <enable_alp_codec>1</enable_alp_codec>
+            <enable_database_cluster>1</enable_database_cluster>
+            <enable_database_overlay>1</enable_database_overlay>
             <enable_full_text_index>1</enable_full_text_index>
             <enable_gdeflate_codec>1</enable_gdeflate_codec>
             <enable_ipcrypt>1</enable_ipcrypt>
