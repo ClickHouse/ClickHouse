@@ -14,6 +14,7 @@
 #include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Databases/DataLake/StaticStorageCredentials.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <base/scope_guard.h>
@@ -1730,6 +1731,9 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         /// refreshes it via update() on each access, and can run a background-compaction assignee.
         /* is_table_function */!want_stateful,
         /* lazy_init */!want_stateful);
+
+    /// The initiator may read this table through the `StorageObjectStorageCluster` above.
+    result_storage->setHasClusterVariant();
 
     if (context_->hasQueryContext() && context_->getSettingsRef()[Setting::log_queries])
         context_->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Storage, result_storage->getName());

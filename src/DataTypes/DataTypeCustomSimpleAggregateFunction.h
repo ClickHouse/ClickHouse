@@ -75,4 +75,8 @@ ASTPtr getStoredDataTypeAST(const ASTPtr & ast);
 /// Whether `getStoredDataType` reads the stored type `name` as a type with another name.
 bool isRewrittenStoredDataType(const String & name);
 
+/// Stored `SimpleAggregateFunction` values are results of its function, and merges apply the current one, also to `Tuple` elements.
+/// False if `from` to `to` changes a function or its parameters, or moves the aggregation between a whole tuple and its elements.
+bool haveSameSimpleAggregateFunctions(const DataTypePtr & from, const DataTypePtr & to);
+
 }
