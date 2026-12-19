@@ -78,6 +78,11 @@ ${CLICKHOUSE_CLIENT} --user "${user_a}" --query "
     SELECT count() FROM system.dropped_tables WHERE throwIf(database = '${hid}' AND table = 'secret_dropped');
     SELECT count() FROM system.background_schedule_pool WHERE throwIf(database = '${hid}' AND table = 'secret');
 "
+# The rows keep their position in the drop queue, and the server tasks stay listed.
+${CLICKHOUSE_CLIENT} --user "${user_a}" --query "
+    SELECT max(index) - min(index) >= 2 FROM system.dropped_tables WHERE database IN ('${vis}', '${hid}');
+    SELECT count() > 0 FROM system.background_schedule_pool WHERE log_name = 'DatabaseCatalogDropTableTask';
+"
 
 echo "-- user_b"
 list_tables "${user_b}"

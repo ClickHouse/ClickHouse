@@ -842,8 +842,9 @@ void PaimonMetadata::scheduleBackgroundRefresh()
         return;
 
     auto schedule_pool = getContext()->getSchedulePool();
+    const auto & table_path = persistent_components.table_path;
     refresh_task = schedule_pool->createTask(
-        StorageID::createEmpty(), "PaimonMetadataRefresh/" + persistent_components.table_path,
+        table_path.empty() ? StorageID::createEmpty() : StorageID("", table_path), "PaimonMetadataRefresh/" + table_path,
         [this]()
         {
             runBackgroundRefresh();
