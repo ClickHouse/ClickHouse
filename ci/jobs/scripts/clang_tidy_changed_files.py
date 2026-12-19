@@ -297,6 +297,11 @@ TIDY_TIMEOUT = 1800
 # config file unless the option is given a non-empty one.
 NO_WARNINGS_AS_ERRORS = "--warnings-as-errors=-*"
 
+# The checks defined by AST matchers under `CustomChecks` in `.clang-tidy` run only
+# with this flag. The full check gets it from `cmake/clang_tidy.cmake`, which appends
+# it to the command and not to the cached `CLANG_TIDY_PATH` that this job reads.
+CUSTOM_CHECKS = "--experimental-custom-checks"
+
 # With `NO_WARNINGS_AS_ERRORS`, a diagnostic at these levels is not a clang-tidy
 # finding but a compiler error, so it is reported wherever it occurs: the
 # translation unit failed to compile, and the full check fails on it. That is
@@ -1212,7 +1217,7 @@ def run_one(
     stop_watch = Utils.Stopwatch()
     name = os.path.relpath(translation_unit, repo_dir)
     log_file = f"{log_dir}/{Utils.normalize_string(name)}.log"
-    command = [tidy, "-p", db_dir, "--quiet", NO_WARNINGS_AS_ERRORS]
+    command = [tidy, "-p", db_dir, "--quiet", NO_WARNINGS_AS_ERRORS, CUSTOM_CHECKS]
     if not is_canary:
         command.append(f"--header-filter={filter_regex}")
     command.append(translation_unit)
