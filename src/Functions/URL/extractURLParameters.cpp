@@ -60,7 +60,7 @@ public:
         {
             first = false;
             pos = find_first_symbols<'?', '#'>(pos, end);
-            if (pos + 1 >= end)
+            if (pos == end || pos + 1 >= end)
                 return false;
             ++pos;
         }
