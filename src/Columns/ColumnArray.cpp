@@ -57,13 +57,16 @@ namespace
         nested = std::move(temporary->getDataPtr());
     }
 
-    /// Elements of an empty tuple, of a tuple of them, or of a dummy column hold no data: they compare equal, have no size and add nothing to a hash.
-    bool elementsHoldNoData(const IColumn & data)
+    /// Elements of an empty tuple, of a dummy column, of a `Nullable` of them without a null map, or of a tuple of them
+    /// take no memory and all serialize to the same bytes.
+    bool elementsSerializeToSameBytes(const IColumn & data)
     {
         if (data.isDummy())
             return true;
+        if (const auto * nullable = typeid_cast<const ColumnNullable *>(&data))
+            return !nullable->hasNullMap() && elementsSerializeToSameBytes(nullable->getNestedColumn());
         const auto * tuple = typeid_cast<const ColumnTuple *>(&data);
-        return tuple && std::ranges::all_of(tuple->getColumns(), [](const auto & column) { return elementsHoldNoData(*column); });
+        return tuple && std::ranges::all_of(tuple->getColumns(), [](const auto & column) { return elementsSerializeToSameBytes(*column); });
     }
 }
 
@@ -513,8 +516,8 @@ ColumnArray::serializeValueIntoArena(size_t n, Arena & arena, char const *& begi
 
     std::string_view res(pos, sizeof(array_size));
 
-    /// Such elements serialize to the same bytes, and an array can hold up to 2^64 - 1 of them in no memory.
-    if (array_size > 1 && elementsHoldNoData(getData()))
+    /// An array can hold up to 2^64 - 1 such elements.
+    if (array_size > 1 && elementsSerializeToSameBytes(getData()))
     {
         auto element = getData().serializeValueIntoArena(offset, arena, begin, settings);
         size_t rest_size = 0;
@@ -565,7 +568,7 @@ std::optional<size_t> ColumnArray::getSerializedValueSize(size_t n, const IColum
     size_t end = offsets_data[n];
 
     /// Not summed: there can be up to 2^64 - 1 such elements, and `serializeValueIntoArena` writes them at once.
-    if (pos != end && elementsHoldNoData(getData()))
+    if (pos != end && elementsSerializeToSameBytes(getData()))
         return std::nullopt;
 
     size_t res = sizeof(offsets_data[0]);
