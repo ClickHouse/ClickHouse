@@ -595,7 +595,6 @@ def test_partition_key_cast_overflow(started_cluster):
 
     url = f"http://{started_cluster.minio_ip}:{started_cluster.minio_port}/root/{table_name}"
     write = {
-        "allow_experimental_delta_kernel_rs": 1,
         "allow_experimental_delta_lake_writes": 1,
         "allow_delta_lake_create_table": 1,
     }
@@ -1810,7 +1809,6 @@ def test_partition_columns_2(started_cluster, cluster):
     num_files = int(
         node.query(
             f"SELECT uniqExact(_path) FROM {delta_function}",
-            settings={"allow_experimental_delta_kernel_rs": 1},
         )
     )
     assert num_files == 5
@@ -1836,14 +1834,12 @@ def test_partition_columns_2(started_cluster, cluster):
         "e\tNullable(String)"
         == node.query(
             f"DESCRIBE TABLE {delta_function}",
-            settings={"allow_experimental_delta_kernel_rs": 1},
         ).strip()
     )
 
     num_files = int(
         node.query(
             f"SELECT uniqExact(_path) FROM {delta_function}",
-            settings={"allow_experimental_delta_kernel_rs": 1},
         )
     )
     assert num_files == 6
@@ -1855,7 +1851,6 @@ def test_partition_columns_2(started_cluster, cluster):
         == node.query(
             f" SELECT * FROM {delta_function} ORDER BY all",
             settings={
-                "allow_experimental_delta_kernel_rs": 1,
                 "use_hive_partitioning": 0,
             },
         ).strip()
@@ -1867,7 +1862,6 @@ def test_partition_columns_2(started_cluster, cluster):
             f" SELECT a FROM {delta_function} WHERE c = 7 and d = 'aa'",
             query_id=query_id,
             settings={
-                "allow_experimental_delta_kernel_rs": 1,
                 "delta_lake_enable_engine_predicate": 0,
             },
         ).strip()
@@ -1893,7 +1887,6 @@ def test_partition_columns_2(started_cluster, cluster):
             f"SELECT a FROM {delta_function} WHERE c = 7 and d = 'bb'",
             query_id=query_id,
             settings={
-                "allow_experimental_delta_kernel_rs": 1,
                 "delta_lake_enable_engine_predicate": 0,
             },
         ).strip()
@@ -1946,7 +1939,6 @@ def test_partition_by_nullable_bool(started_cluster):
         "flag\tNullable(Bool)"
         == node.query(
             f"DESCRIBE TABLE {delta_function}",
-            settings={"allow_experimental_delta_kernel_rs": 1},
         ).strip()
     )
 
@@ -1956,7 +1948,6 @@ def test_partition_by_nullable_bool(started_cluster):
         == node.query(
             f"SELECT id, flag FROM {delta_function} ORDER BY id",
             settings={
-                "allow_experimental_delta_kernel_rs": 1,
                 "use_hive_partitioning": 0,
             },
         ).strip()
@@ -2009,7 +2000,6 @@ def test_partition_by_binary(started_cluster):
         "data\tNullable(String)"
         == node.query(
             f"DESCRIBE TABLE {delta_function}",
-            settings={"allow_experimental_delta_kernel_rs": 1},
         ).strip()
     )
 
@@ -2023,7 +2013,6 @@ def test_partition_by_binary(started_cluster):
         == node.query(
             f"SELECT id, toTypeName(data), isNull(data) FROM {delta_function} ORDER BY id",
             settings={
-                "allow_experimental_delta_kernel_rs": 1,
                 "use_hive_partitioning": 0,
             },
         ).strip()
@@ -2129,7 +2118,6 @@ SET TBLPROPERTIES ('delta.minReaderVersion'='2', 'delta.minWriterVersion'='5', '
             f"SELECT naam FROM {delta_function} WHERE age = 12",
             query_id=query_id,
             settings={
-                "allow_experimental_delta_kernel_rs": 1,
                 "delta_lake_enable_engine_predicate": 0,
             },
         ).strip()
@@ -2143,7 +2131,6 @@ SET TBLPROPERTIES ('delta.minReaderVersion'='2', 'delta.minWriterVersion'='5', '
             f"SELECT naam FROM {delta_function} WHERE age = 51",
             query_id=query_id,
             settings={
-                "allow_experimental_delta_kernel_rs": 1,
                 "delta_lake_enable_engine_predicate": 0,
             },
         ).strip()
@@ -2472,7 +2459,6 @@ deltaLake(
 
     upload_directory(minio_client, bucket, path, "")
 
-    # spark.read.table(table_name).printSchema()
     check_schema(
         [
             ["a", "Nullable(String)"],
@@ -2531,12 +2517,13 @@ def test_cluster_function(started_cluster, storage_type):
                 f"SELECT count() FROM {table_function}"
             )
         )
-        assert "1\taa\n"
-        "2\tbb\n"
-        "3\tcc\n"
-        "4\taa\n"
-        "5\tbb\n" == instance.query(
-            f"SELECT * FROM {table_function} ORDER BY a"
+        assert (
+            "1\taa\n"
+            "2\tbb\n"
+            "3\tcc\n"
+            "4\taa\n"
+            "5\tbb\n"
+            == instance.query(f"SELECT * FROM {table_function} ORDER BY a")
         )
 
 
@@ -4465,15 +4452,14 @@ def test_write_external_cancel_does_not_crash_server(started_cluster, partitione
     insert_error = []
 
     def run_insert():
-        # sleepEachRow keeps the INSERT running long enough to KILL it mid-write,
-        # after >= 1 inner sink (both partitions when partitioned) has opened its
-        # write buffer. max_block_size = 1 delivers single-row chunks so a sink is
-        # created and its buffer opened well before the KILL arrives.
+        # The source never ends, so the INSERT runs until the KILL below cancels it.
+        # sleepEachRow paces single-row chunks (max_block_size = 1), so a sink opens
+        # its write buffer well before the KILL arrives.
         try:
             _, error = instance.query_and_get_answer_with_error(
                 f"INSERT INTO {table_name} "
                 f"SELECT number::Int32, ((number % 2) + sleepEachRow(0.02))::Int32 "
-                f"FROM numbers(1000) "
+                f"FROM system.numbers "
                 f"SETTINGS max_block_size = 1, function_sleep_max_microseconds_per_block = 100000000",
                 query_id=query_id,
             )
@@ -4496,10 +4482,15 @@ def test_write_external_cancel_does_not_crash_server(started_cluster, partitione
             time.sleep(0.1)
         else:
             raise AssertionError("no inner sink opened its data file in time")
-
-        instance.query(f"KILL QUERY WHERE query_id='{query_id}' SYNC")
     finally:
-        insert_thread.join()
+        # The INSERT never ends on its own, and a KILL can run before it is registered,
+        # so kill until the worker returns. Its own error, if any, is re-raised below.
+        while insert_thread.is_alive():
+            instance.query(
+                f"KILL QUERY WHERE query_id='{query_id}' SYNC "
+                "SETTINGS kill_throw_if_noop = false"
+            )
+            insert_thread.join(timeout=1)
 
     # Surface a worker-thread failure (e.g. the INSERT was not cancelled at all).
     if insert_error:
@@ -5239,7 +5230,7 @@ def test_partition_columns_jumbled(started_cluster, cluster):
 
     result_from_delta = node.query(
         f"SELECT * FROM {delta_function} ORDER BY id",
-        settings={"allow_experimental_delta_kernel_rs": 1, "use_hive_partitioning": 0},
+        settings={"use_hive_partitioning": 0},
     ).strip()
 
     result_from_table = node.query(f"SELECT * FROM {dst_table} ORDER BY id").strip()
@@ -5859,7 +5850,7 @@ def test_snapshot_consistency(started_cluster):
             result_holder["query_id"] = query_id
             result = instance.query(
                 f"SELECT sum(a) FROM {TABLE_NAME} WHERE sleepEachRow(0.01) = 0",
-                settings={"max_threads": 1, "allow_experimental_delta_kernel_rs": 1},
+                settings={"max_threads": 1},
                 query_id=query_id,
                 timeout=60
             )
@@ -5888,7 +5879,6 @@ def test_snapshot_consistency(started_cluster):
     second_query_result = instance.query(
         f"SELECT sum(a) FROM {TABLE_NAME}",
         query_id=query_id_v1,
-        settings={"allow_experimental_delta_kernel_rs": 1},
     ).strip()
     # sum(0..49) = 1225
     assert int(second_query_result) == 1225, f"Expected sum=1225 in updated table, got {second_query_result}"
@@ -5982,14 +5972,6 @@ def test_snapshot_initialized_once_per_query(started_cluster):
             f"Query '{query}': expected snapshot to be initialized exactly once, got {initializations}"
         )
 
-    # FIXME
-    # count() currently produces 2 update() calls which reload table snapshot
-    # because of updateExternalDynamicMetadata
-    #check_initializations_count(
-    #    f"SELECT count() FROM {TABLE_NAME}",
-    #    expected_result=100,
-    #    query_id=f"snapshot_init_count_{TABLE_NAME}",
-    #)
     check_initializations_count(
         f"SELECT sum(a) FROM {TABLE_NAME}",
         expected_result=4950,
@@ -6000,14 +5982,6 @@ def test_snapshot_initialized_once_per_query(started_cluster):
         f"deltaLakeCluster(cluster, 'http://{started_cluster.minio_ip}:{started_cluster.minio_port}/{bucket}/{TABLE_NAME}/', "
         f"'minio', '{minio_secret_key}')"
     )
-    # FIXME
-    # count() currently produces 2 update() calls which reload table snapshot
-    # because of updateExternalDynamicMetadata
-    #check_initializations_count(
-    #    f"SELECT count() FROM {cluster_table_function}",
-    #    expected_result=100,
-    #    query_id=f"snapshot_init_cluster_count_{TABLE_NAME}",
-    #)
     check_initializations_count(
         f"SELECT sum(a) FROM {cluster_table_function}",
         expected_result=4950,
@@ -6079,7 +6053,7 @@ def test_insert_select_from_cluster_with_partition_pruning(started_cluster):
         WHERE (event_time >= '2026-02-01') AND (event_time < '2026-02-02')
         """,
         query_id=query_id,
-        settings={"allow_experimental_delta_kernel_rs": 1, "delta_lake_enable_engine_predicate": 0},
+        settings={"delta_lake_enable_engine_predicate": 0},
     )
 
     # The cluster INSERT path runs the SELECT on a remote replica, which writes
@@ -6141,7 +6115,6 @@ def test_insert_select_from_cluster_with_partition_pruning(started_cluster):
         """,
         query_id=query_id,
         settings={
-            "allow_experimental_delta_kernel_rs": 1,
             "delta_lake_enable_engine_predicate": 0,
         },
     )
