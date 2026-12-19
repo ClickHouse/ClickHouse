@@ -23,21 +23,11 @@ public:
         bool cleanup_,
         MergeMutateSelectedEntryPtr merge_mutate_entry_,
         TableLockHolder table_lock_holder_,
-        IExecutableTask::TaskResultCallback & task_result_callback_)
-        : storage(storage_)
-        , metadata_snapshot(std::move(metadata_snapshot_))
-        , deduplicate(deduplicate_)
-        , deduplicate_by_columns(std::move(deduplicate_by_columns_))
-        , cleanup(cleanup_)
-        , merge_mutate_entry(std::move(merge_mutate_entry_))
-        , table_lock_holder(std::move(table_lock_holder_))
-        , task_result_callback(task_result_callback_)
-    {
-        for (auto & item : merge_mutate_entry->future_part->parts)
-            priority.value += item->getBytesOnDisk();
-    }
+        IExecutableTask::TaskResultCallback & task_result_callback_,
+        ThreadGroupPtr query_thread_group_);
 
     bool executeStep() override;
+    void setWaitingForPoolSlot(bool waiting) noexcept override;
     void onCompleted() override;
     StorageID getStorageID() const override;
     Priority getPriority() const override { return priority; }
@@ -78,19 +68,22 @@ private:
     MergeTreeData::MutableDataPartPtr new_part;
     std::unique_ptr<Stopwatch> stopwatch_ptr{nullptr};
     using MergeListEntryPtr = std::unique_ptr<MergeListEntry>;
+    /// Created together with the task: the merge is listed in `system.merges` from the moment it is assigned,
+    /// so that it is seen there also while it waits for a free thread of the background pool.
     MergeListEntryPtr merge_list_entry;
 
     Priority priority;
 
     std::function<void(const ExecutionStatus &)> write_part_log;
-    std::function<void()> transfer_profile_counters_to_initial_query;
     IExecutableTask::TaskResultCallback task_result_callback;
     MergeTaskPtr merge_task{nullptr};
 
     MergeTreeTransactionHolder txn_holder;
     MergeTreeTransactionPtr txn;
 
-    ProfileEvents::Counters profile_counters;
+    /// Collects the counters and the memory of all threads of the task.
+    /// Its parent is the group of the `OPTIMIZE` query that runs the merge, if it is not a background merge.
+    ThreadGroupPtr thread_group;
 
     ContextMutablePtr task_context;
 
@@ -103,7 +96,15 @@ using MergePlainMergeTreeTaskPtr = std::shared_ptr<MergePlainMergeTreeTask>;
 
 [[ maybe_unused ]] static void executeHere(MergePlainMergeTreeTaskPtr task)
 {
-    while (task->executeStep()) {}
+    try
+    {
+        while (task->executeStep()) {}
+    }
+    catch (...)
+    {
+        task->cancel();
+        throw;
+    }
 }
 
 
