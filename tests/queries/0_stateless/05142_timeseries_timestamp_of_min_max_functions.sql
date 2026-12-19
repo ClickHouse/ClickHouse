@@ -88,7 +88,7 @@ SELECT
     timeSeriesTimestampOfMinToGrid(100, 120, 10, 15)(timestamps, values),
     timeSeriesTimestampOfMaxToGrid(100, 120, 10, 15)(timestamps, values);
 
--- A window of 64 buckets forces the two-stacks strategy. The values equal the timestamps, so within
+-- A window of 64 buckets with a sample in every bucket is kept in two stacks. The values equal the timestamps, so within
 -- the window (t - 64, t] the minimum is t - 63 and the maximum is t.
 SELECT 'two_stacks';
 SELECT

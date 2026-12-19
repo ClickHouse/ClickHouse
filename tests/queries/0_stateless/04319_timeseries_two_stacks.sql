@@ -1,11 +1,11 @@
--- Drives the sliding two-stack aggregation path. The linear-regression functions (`timeSeriesDerivToGrid`,
--- `timeSeriesPredictLinearToGrid`), the sum functions (`timeSeriesSumToGrid`, `timeSeriesAvgToGrid`), the
--- extremum functions (`timeSeriesMaxToGrid`, `timeSeriesMinToGrid`) and the variance functions
--- (`timeSeriesStddevToGrid`, `timeSeriesStdvarToGrid`) use two-stacks; they switch to it once a window holds
--- enough populated buckets (`AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS`) or can hold at least `BPW_TO_FORCE_TWO_STACKS`.
--- The other timeSeries*ToGrid functions always recompute. Both scenarios below span 50 and 51 buckets per window
--- — above every `BPW_TO_FORCE_TWO_STACKS` — so the regression, extremum and variance functions queried below run
--- on two-stacks while the rest recompute, and the window slides across the data so buckets both enter and leave.
+-- Drives the two stacks of `AggregateFunctionTimeseriesSlidingSum`. The linear-regression functions
+-- (`timeSeriesDerivToGrid`, `timeSeriesPredictLinearToGrid`), the sum functions (`timeSeriesSumToGrid`,
+-- `timeSeriesAvgToGrid`), the extremum functions (`timeSeriesMaxToGrid`, `timeSeriesMinToGrid`) and the variance
+-- functions (`timeSeriesStddevToGrid`, `timeSeriesStdvarToGrid`) keep a window in two stacks once it holds more
+-- populated buckets than `MAX_SUMMARIES_TO_RECOMPUTE` of the function, which is at most 3. The other functions
+-- queried below keep a running value of the window. In both scenarios below a window holds 6 to 8 populated buckets,
+-- so the regression, extremum and variance functions run on two stacks, and the window slides across the data
+-- so buckets both enter and leave.
 -- Covers a whole-multiple window (`window % step == 0`) and a window that splits each step (`window % step != 0`).
 SET allow_experimental_time_series_aggregate_functions = 1;
 SET allow_experimental_ts_to_grid_aggregate_function = 1;
@@ -16,7 +16,7 @@ CREATE TABLE ts_two_stacks (timestamp DateTime, value Float64) ENGINE = MergeTre
 INSERT INTO ts_two_stacks VALUES
     (60, 1), (65, 3), (72, 6), (80, 10), (88, 9), (95, 14), (101, 20), (108, 5), (114, 8), (120, 13);
 
--- step=1 over [100,120] -> 21 grid points. window=50 -> 50 buckets/window (>= threshold -> two-stacks); window % step == 0.
+-- step=1 over [100,120] -> 21 grid points. window=50 -> 50 buckets/window, 6 to 8 of them populated (two stacks); window % step == 0.
 SELECT 'two-stacks, window multiple of step (window=50, step=1):';
 SELECT timeSeriesLastToGrid(100, 120, 1, 50)(timestamp, value) FROM ts_two_stacks;
 SELECT timeSeriesChangesToGrid(100, 120, 1, 50)(timestamp, value) FROM ts_two_stacks;
@@ -32,7 +32,7 @@ SELECT timeSeriesMinToGrid(100, 120, 1, 50)(timestamp, value) FROM ts_two_stacks
 SELECT timeSeriesStdvarToGrid(100, 120, 1, 50)(timestamp, value) FROM ts_two_stacks;
 SELECT timeSeriesStddevToGrid(100, 120, 1, 50)(timestamp, value) FROM ts_two_stacks;
 
--- step=2 over [100,120] -> 11 grid points. window=51 -> 51 buckets/window (>= threshold -> two-stacks); window % step == 1, so each step is split.
+-- step=2 over [100,120] -> 11 grid points. window=51 -> 51 buckets/window, 6 to 8 of them populated (two stacks); window % step == 1, so each step is split.
 SELECT 'two-stacks, window splits step (window=51, step=2):';
 SELECT timeSeriesLastToGrid(100, 120, 2, 51)(timestamp, value) FROM ts_two_stacks;
 SELECT timeSeriesChangesToGrid(100, 120, 2, 51)(timestamp, value) FROM ts_two_stacks;
@@ -94,19 +94,16 @@ SELECT timeSeriesMinToGrid(100, 120, 2, 51)(timestamp, value)
 
 DROP TABLE ts_two_stacks;
 
--- Two-stacks selected via the AVERAGE-density path, not the hard cap: step=1, window=10 -> buckets_per_window=10
--- (below the BPW_TO_FORCE_TWO_STACKS of the functions queried here: 12 for the regression functions, 18 for the
--- extremum functions), but a sample in every bucket makes the average populated buckets per window (10) reach
--- AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS (4 for both), so these functions pick two-stacks through the average
--- condition. The full density (populated / bucket_count = 1.0 >= BUCKET_DENSITY_TO_ENABLE_RANGE_SCAN=0.35)
--- also drives the range-scan bucket iteration. Quadratic values make the per-window slope vary, so a faulty moment
--- merge would diverge from the fresh recompute.
+-- Two stacks on dense data: step=1, window=10 -> 10 buckets per window with a sample in every bucket, which is more
+-- than `MAX_SUMMARIES_TO_RECOMPUTE` of the functions queried here. The full density (populated / bucket_count = 1.0 >=
+-- BUCKET_DENSITY_TO_ENABLE_RANGE_SCAN=0.35) also drives the range-scan bucket iteration. Quadratic values make the
+-- per-window slope vary, so a faulty moment merge would diverge from the fresh single-grid-point aggregate.
 DROP TABLE IF EXISTS ts_dense;
 CREATE TABLE ts_dense (timestamp DateTime, value Float64) ENGINE = MergeTree ORDER BY timestamp;
 INSERT INTO ts_dense SELECT 186 + number, number * number FROM numbers(35);  -- one sample per bucket of [186, 220]
 
--- Eviction on the average-path two-stacks must still match a fresh single-grid-point aggregate over the same window.
-SELECT 'dense average-path two-stack values match a fresh single-grid-point aggregate (all 1):';
+-- Eviction on the two stacks of dense data must still match a fresh single-grid-point aggregate over the same window.
+SELECT 'dense two-stack values match a fresh single-grid-point aggregate (all 1):';
 SELECT abs(timeSeriesDerivToGrid(200, 220, 1, 10)(timestamp, value)[21]
          - timeSeriesDerivToGrid(220, 220, 1, 10)(timestamp, value)[1]) < 1e-9 FROM ts_dense;
 SELECT abs(timeSeriesPredictLinearToGrid(200, 220, 1, 10, 10)(timestamp, value)[21]

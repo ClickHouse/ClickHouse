@@ -71,6 +71,9 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
     /// window sits from `base`. The merge is order-independent, so buckets can be combined in any order.
     struct Summary
     {
+        /// The sliding sum adds up a window of at most this many summaries again when it changes, and keeps a larger one in two stacks.
+        static constexpr size_t MAX_SUMMARIES_TO_RECOMPUTE = 3;
+
         Float64 mean_x = 0;     /// running mean of x
         Float64 mean_y = 0;     /// running mean of y
         Float64 m2_x = 0;       /// sum of (x - mean_x)^2
@@ -129,7 +132,7 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
     };
 
     /// Sliding aggregator for linear regression: preaggregates each bucket into centered moments, then keeps the
-    /// running combine over the window in a `SlidingSum` (two-stacks or recompute, chosen by `createAggregator`).
+    /// running combine over the window in a `SlidingSum`.
     struct Aggregator
     {
         AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
@@ -142,8 +145,8 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
         Int64 column_ticks_per_second;  /// Converts the slope per tick of the input columns to the slope per second.
         GridScaleTimestampType base_in_grid_scale;  /// `base` at the scale of the grid (`base * column_to_grid_multiplier`); fits in Int64 because `base` is `grid_start` divided by the multiplier.
 
-        Aggregator(size_t stack_size, GridScaleTimestampType grid_start_, Float64 predict_offset_, Int64 column_to_grid_multiplier_, Int64 column_ticks_per_second_)
-            : sliding_sum(stack_size), base(getBase(grid_start_, column_to_grid_multiplier_))
+        Aggregator(GridScaleTimestampType grid_start_, Float64 predict_offset_, Int64 column_to_grid_multiplier_, Int64 column_ticks_per_second_)
+            : base(getBase(grid_start_, column_to_grid_multiplier_))
             , predict_offset(predict_offset_)
             , column_to_grid_multiplier(column_to_grid_multiplier_), column_ticks_per_second(column_ticks_per_second_)
             , base_in_grid_scale(static_cast<GridScaleTimestampType>(static_cast<Int64>(base) * column_to_grid_multiplier_))
@@ -229,21 +232,6 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
     };
 
     static constexpr UInt16 FORMAT_VERSION = 5;
-
-    /// `getStackSizeForTwoStacksImpl` switches to the two-stack queue once the average number of populated buckets
-    /// in a window reaches this value; below it, recomputing the window each grid point is cheaper. The
-    /// `timeseries_to_grid_two_stack_vs_recompute` example measures the crossover by driving the real finalize over
-    /// a larger-than-cache dataset (so recompute pays the same per-point cache misses as the real query) and puts
-    /// it at 4 populated buckets per window. Sparse data needs no margin here: the density factor in
-    /// `getStackSizeForTwoStacksImpl` already converts `buckets_per_window` to the populated average.
-    static constexpr size_t AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS = 4;
-
-    /// Hard cap: regardless of average density, use two-stacks once a window can hold this many buckets. The
-    /// density estimate in `getStackSizeForTwoStacksImpl` is an average, but density is not uniform - a low average
-    /// can still hide a locally dense window whose recompute folds far more buckets than the average. Beyond this
-    /// capacity we stop trusting the average and bound the worst case: at this size a fully dense window already
-    /// makes recompute ~2x slower than two-stacks (measured by the `timeseries_to_grid_two_stack_vs_recompute` example).
-    static constexpr size_t BPW_TO_FORCE_TWO_STACKS = 12;
 };
 
 
@@ -276,9 +264,9 @@ public:
     {
     }
 
-    Aggregator createAggregator(size_t stack_size_for_two_stacks) const
+    Aggregator createAggregator() const
     {
-        return Aggregator{stack_size_for_two_stacks, Base::grid_start, predict_offset, Base::column_to_grid_multiplier, Base::column_ticks_per_second};
+        return Aggregator{Base::grid_start, predict_offset, Base::column_to_grid_multiplier, Base::column_ticks_per_second};
     }
 
 protected:

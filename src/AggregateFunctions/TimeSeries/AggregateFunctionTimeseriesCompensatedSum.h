@@ -38,10 +38,13 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
     }
 
     /// Float64 sum with Kahan-Babuska-Neumaier compensation and a sample count. Without compensation a plain sum
-    /// would swallow small samples next to a large one, and its rounding would depend on how the two-stacks queue
+    /// would swallow small samples next to a large one, and its rounding would depend on how the sliding sum
     /// groups the buckets. No `unmerge`: Float64 subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
     struct Summary
     {
+        /// The sliding sum adds up a window of at most this many summaries again when it changes, and keeps a larger one in two stacks.
+        static constexpr size_t MAX_SUMMARIES_TO_RECOMPUTE = 2;
+
         KahanBabuskaNeumaierSum sum;
         UInt64 count = 0;
 
@@ -66,11 +69,6 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
 
         static_assert(!decltype(sliding_sum)::is_invertible);
 
-        explicit Aggregator(size_t stack_size)
-            : sliding_sum(stack_size)
-        {
-        }
-
         void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
@@ -92,7 +90,7 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
 
         [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
-            const Summary combined = sliding_sum.getCurrentSum();
+            const Summary & combined = sliding_sum.getCurrentSum();
 
             /// No samples in the window: Prometheus produces no output point for this grid timestamp.
             if (combined.count == 0)
@@ -106,11 +104,6 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
     };
 
     static constexpr UInt16 FORMAT_VERSION = 3;
-
-    /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
-    /// two-stacks first wins at 6 buckets per window and is 2x faster from 18.
-    static constexpr size_t AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS = 6;
-    static constexpr size_t BPW_TO_FORCE_TWO_STACKS = 18;
 };
 
 
@@ -129,9 +122,9 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesCompensatedSum, Traits>;
     using Base::Base;
 
-    Aggregator createAggregator(size_t stack_size_for_two_stacks) const
+    Aggregator createAggregator() const
     {
-        return Aggregator{stack_size_for_two_stacks};
+        return Aggregator{};
     }
 };
 
