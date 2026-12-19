@@ -90,9 +90,13 @@ CREATE TABLE tbulk_or_g (k UInt64, _granule_num UInt32, b UInt64,
     INDEX ig _granule_num TYPE set(0) GRANULARITY 1, INDEX ib b TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 8, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0;
-INSERT INTO tbulk_or_g SETTINGS max_insert_threads = 1 SELECT number, 1000000 + intDiv(number, 8) % 7, number % 5 FROM numbers(800);
-SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0;
-SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1;
+-- Every granule also holds 1000006, so the min/max check keeps the granules of 1000000 to 1000003.
+INSERT INTO tbulk_or_g SETTINGS max_insert_threads = 1 SELECT number, if(number % 8 = 7, 1000006, 1000000 + intDiv(number, 8) % 7), number % 5 FROM numbers(800);
+SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 AND (b = 1 OR b = 3) SETTINGS use_skip_indexes = 0;
+SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 0, log_comment = '05979_g1_dr0_b0';
+SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0, log_comment = '05979_g1_dr0_b1';
+SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 0, use_skip_indexes_on_data_read = 1, log_comment = '05979_g1_dr1_b0';
+SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 AND (b = 1 OR b = 3) SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 1, log_comment = '05979_g1_dr1_b1';
 SELECT count() FROM tbulk_or_g WHERE _granule_num = 1000003 SETTINGS secondary_indices_enable_bulk_filtering = 1, use_skip_indexes_on_data_read = 0;
 
 SYSTEM FLUSH LOGS query_log;
@@ -102,12 +106,12 @@ SELECT q, dr, maxIf(sm, bulk = 0) = maxIf(sm, bulk = 1) AS same_marks
 FROM
 (
     SELECT
-        extract(log_comment, '^05979_([cl][0-9])_') AS q,
+        extract(log_comment, '^05979_([clg][0-9])_') AS q,
         toUInt8(extract(log_comment, '_dr([01])_')) AS dr,
         toUInt8(extract(log_comment, '_b([01])$')) AS bulk,
         ProfileEvents['SelectedMarks'] AS sm
     FROM system.query_log
-    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday() AND match(log_comment, '^05979_[cl][0-9]_dr[01]_b[01]$')
+    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday() AND match(log_comment, '^05979_[clg][0-9]_dr[01]_b[01]$')
 )
 GROUP BY q, dr
 ORDER BY q, dr;
@@ -118,12 +122,12 @@ SELECT q, dr,
 FROM
 (
     SELECT
-        extract(log_comment, '^05979_([cl][0-9])_') AS q,
+        extract(log_comment, '^05979_([clg][0-9])_') AS q,
         toUInt8(extract(log_comment, '_dr([01])_')) AS dr,
         toUInt8(extract(log_comment, '_b([01])$')) AS bulk,
         ProfileEvents['FunctionExecute'] AS fe
     FROM system.query_log
-    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday() AND match(log_comment, '^05979_[cl][0-9]_dr[01]_b[01]$')
+    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday() AND match(log_comment, '^05979_[clg][0-9]_dr[01]_b[01]$')
 )
 GROUP BY q, dr
 ORDER BY q, dr;

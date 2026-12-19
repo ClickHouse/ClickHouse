@@ -3789,10 +3789,10 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
 
             for (size_t index_mark = index_range.begin; index_mark < index_range.end; ++index_mark)
             {
+                if (query_status)
+                    query_status->throwIfKilled();
                 if (!is_read_for_previous_range(i, index_mark))
                 {
-                    if (query_status)
-                        query_status->throwIfKilled();
                     /// Evaluate the condition once at least DEFAULT_BLOCK_SIZE values are read, so a killed query stops between batches.
                     if (granules && granules->numValues() >= DEFAULT_BLOCK_SIZE)
                         filter_granules();
