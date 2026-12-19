@@ -25,7 +25,7 @@ void ExpandedASTBudget::charge(size_t added_elements, size_t refunded_elements)
     used_elements -= std::min(refunded_elements, used_elements);
     if (used_elements > max_elements)
         throw Exception(ErrorCodes::TOO_BIG_AST,
-            "AST is too big after the expansion of WITH elements. Maximum: {}", max_elements);
+            "AST is too big after the expansion of {}. Maximum: {}", expanded, max_elements);
 }
 
 ASTPtr ExpandedASTBudget::clone(const ASTPtr & ast)
@@ -52,6 +52,12 @@ void ExpandedASTBudget::addNode()
 {
     if (max_elements)
         charge(1, 0);
+}
+
+void ExpandedASTBudget::add(const IAST & ast)
+{
+    if (max_elements)
+        charge(ast.checkSize(max_elements), 0);
 }
 
 }
