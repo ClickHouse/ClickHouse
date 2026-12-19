@@ -4,10 +4,16 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
 #include <Common/ProfileEvents.h>
-#include <Common/ThreadGroupSwitcher.h>
-#include <Common/ThreadStatus.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/QueryOracles/OracleSettings.h>
+#include <Interpreters/QueryOracles/OracleRegistry.h>
+#include <Interpreters/QueryOracles/OracleExec.h>
+#include <Interpreters/QueryOracles/OracleCompare.h>
+#include <Interpreters/QueryOracles/OracleGate.h>
+#include <Interpreters/QueryOracles/OracleFixture.h>
+#include <Interpreters/QueryOracles/OracleRunner.h>
+#include <fmt/format.h>
 #include <Interpreters/GetAggregatesVisitor.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/misc.h>
@@ -24,6 +30,10 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpandedASTBudget.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/IndicesDescription.h>
+#include <Interpreters/ExpressionActions.h>
+#include <functional>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageLog.h>
 #include <Storages/StorageMemory.h>
@@ -33,6 +43,7 @@
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTQueryWithOutput.h>
@@ -54,13 +65,13 @@
 #include <Poco/String.h>
 
 #include <algorithm>
+#include <array>
 #include <unordered_set>
 
 
 namespace ProfileEvents
 {
 extern const Event ASTFuzzerOracleChecks;
-extern const Event ASTFuzzerOracleTLPAggregateChecks;
 extern const Event ASTFuzzerOracleMismatches;
 }
 
@@ -71,8 +82,10 @@ namespace Setting
 {
 extern const SettingsBool ast_fuzzer_oracle;
 extern const SettingsBool enable_global_with_statement;
+extern const SettingsBool final;
 extern const SettingsJoinStrictness join_default_strictness;
 extern const SettingsBool make_distributed_plan;
+extern const SettingsBool query_plan_enable_optimizations;
 extern const SettingsUInt64 max_expanded_ast_elements;
 extern const SettingsUInt64 max_parser_backtracks;
 extern const SettingsUInt64 max_parser_depth;
@@ -82,9 +95,14 @@ extern const SettingsUInt64 max_query_size;
 namespace ErrorCodes
 {
 extern const int AST_FUZZER_ORACLE_MISMATCH;
+extern const int ATTEMPT_TO_READ_AFTER_EOF;
+extern const int CANNOT_COMPRESS;
+extern const int CANNOT_DECOMPRESS;
+extern const int CANNOT_READ_ALL_DATA;
+extern const int CHECKSUM_DOESNT_MATCH;
+extern const int CORRUPTED_DATA;
+extern const int LOGICAL_ERROR;
 extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
-extern const int TOO_MANY_ROWS;
-extern const int TOO_MANY_BYTES;
 }
 
 
@@ -228,12 +246,8 @@ const std::unordered_set<String> & nonDeterministicFunctions()
 /// Maximum formatted query length for oracle sub-queries.
 constexpr size_t MAX_ORACLE_QUERY_LENGTH = 10000;
 
-/// Maximum total output size from an oracle sub-query (bytes).
-constexpr size_t MAX_ORACLE_OUTPUT_SIZE = 10 * 1024 * 1024;
-
-/// Maximum row count for an oracle sub-query result. Caps memory before the
-/// post-execution size check in `executeAndCollect*` triggers.
-constexpr size_t MAX_ORACLE_RESULT_ROWS = 10'000'000;
+/// `MAX_ORACLE_OUTPUT_SIZE` and `MAX_ORACLE_RESULT_ROWS` live in QueryOracles/OracleSettings.h
+/// (shared with `oraclePinnedSettings`, which pins the matching result caps).
 
 /// Case-insensitive view of `nonDeterministicFunctions`. ClickHouse resolves
 /// aggregate (and scalar) function names case-insensitively and the parser
@@ -425,9 +439,30 @@ bool hasNonDeterministicFunctionsImpl(const ASTPtr & ast, const ContextPtr & con
     if (!ast)
         return false;
 
+    /// A query parameter (`{p:Identifier}`, `{v:UInt64}`) is substituted only at analysis time, so the
+    /// AST the oracles rewrite is not self-describing: an Identifier parameter can resolve to a
+    /// SELECT-list alias (e.g. one introduced by `* REPLACE (expr AS b)`), which the structural gates
+    /// cannot see and which a rewrite that drops the projection silently redefines. Skip such queries.
+    if (ast->as<ASTQueryParameter>())
+        return true;
+
     /// `SHUFFLE` returns the rows in random order, and with `LIMIT` a random subset of them.
     if (const auto * select = ast->as<ASTSelectQuery>(); select && select->shuffle)
         return true;
+
+    /// Virtual columns that expose the physical part layout (`_part`, `_part_offset`,
+    /// `_part_starting_offset`, `_part_granule_offset`, `_part_index`, `_part_uuid`,
+    /// `_part_data_version`, `_block_number`, `_block_offset`) change their values whenever a
+    /// background merge rewrites the parts between two reads, so two executions of the same query
+    /// legitimately differ. (`_partition_id` / `_partition_value` are per-row stable and stay allowed.)
+    if (const auto * ident = ast->as<ASTIdentifier>())
+    {
+        static const std::unordered_set<String> layout_virtual_columns = {
+            "_part", "_part_index", "_part_uuid", "_part_offset", "_part_starting_offset",
+            "_part_granule_offset", "_part_data_version", "_block_number", "_block_offset"};
+        if (layout_virtual_columns.contains(ident->shortName()))
+            return true;
+    }
 
     if (const auto * table_expr = ast->as<ASTTableExpression>())
     {
@@ -515,38 +550,7 @@ bool hasNonDeterministicFunctionsImpl(const ASTPtr & ast, const ContextPtr & con
     return anyChild(ast, [&](const ASTPtr & child) { return hasNonDeterministicFunctionsImpl(child, context); });
 }
 
-/// Split a string by newline into individual rows, ignoring trailing empty line.
-std::vector<String> splitIntoRows(const String & output)
-{
-    /// Split TabSeparated output into rows. ClickHouse always terminates a TSV
-    /// row with `\n`, so the canonical form is `<row1>\n<row2>\n...\n<rowN>\n`.
-    /// Strip exactly one trailing `\n` if present (it terminates the last row,
-    /// not a separator), then split the rest on `\n`. This produces the right
-    /// number of rows even when many of them are empty strings (e.g. unmatched
-    /// LEFT JOIN rows for a `String` right-side column come out as empty).
-    std::vector<String> rows;
-    if (output.empty())
-        return rows;
-
-    std::string_view sv{output};
-    if (sv.back() == '\n')
-        sv.remove_suffix(1);
-
-    size_t start = 0;
-    while (true)
-    {
-        size_t end = sv.find('\n', start);
-        if (end == std::string_view::npos)
-        {
-            rows.emplace_back(sv.substr(start));
-            break;
-        }
-        rows.emplace_back(sv.substr(start, end - start));
-        start = end + 1;
-    }
-
-    return rows;
-}
+/// (`splitIntoRows` moved to QueryOracles/OracleExec.cpp along with the execution helpers.)
 
 /// ARRAY JOIN multiplies rows (one input → many output), breaking partition identity.
 bool hasArrayJoin(const ASTSelectQuery & select)
@@ -574,9 +578,13 @@ bool hasArrayJoin(const ASTSelectQuery & select)
 /// correctly detects this divergence but the divergence is allowed, so we
 /// must skip these queries (issue #105743).
 /// Scan every slot of an ASTSelectQuery that can host a window function:
-/// SELECT list, QUALIFY clause, and named WINDOW definitions. The bare
-/// `hasWindowFunctionWithoutOrderBy(select.select())` we used previously
-/// missed `QUALIFY row_number() OVER () = 1` and `WINDOW w AS (...)` cases.
+/// SELECT list, QUALIFY clause, named WINDOW definitions, and the FROM clause.
+/// The bare `hasWindowFunctionWithoutOrderBy(select.select())` we used previously
+/// missed `QUALIFY row_number() OVER () = 1` and `WINDOW w AS (...)` cases, and
+/// scanning only the top-level SELECT list missed a window hidden in a FROM
+/// subquery or CTE such as `SELECT rn FROM (SELECT row_number() OVER () AS rn FROM t)`,
+/// which re-executes to a different row numbering just the same (`hasWindowFunctionWithoutOrderBy`
+/// recurses into children, so passing the FROM AST reaches nested SELECTs).
 bool hasWindowFunctionWithoutOrderBy(const ASTPtr & ast);
 bool hasWindowFunctionWithoutOrderByAnywhere(const ASTSelectQuery & select)
 {
@@ -585,6 +593,11 @@ bool hasWindowFunctionWithoutOrderByAnywhere(const ASTSelectQuery & select)
     if (select.qualify() && hasWindowFunctionWithoutOrderBy(select.qualify()))
         return true;
     if (select.window() && hasWindowFunctionWithoutOrderBy(select.window()))
+        return true;
+    if (select.tables() && hasWindowFunctionWithoutOrderBy(select.tables()))
+        return true;
+    /// A CTE body runs wherever its name is read, so a window in it renumbers rows the same way.
+    if (select.with() && hasWindowFunctionWithoutOrderBy(select.with()))
         return true;
     return false;
 }
@@ -899,16 +912,23 @@ bool hasWithFillAnywhere(const ASTPtr & ast)
     return anyChild(ast, [](const ASTPtr & child) { return hasWithFillAnywhere(child); });
 }
 
-/// True if any SELECT has `WITH TOTALS`, which is not distributive over a WHERE: a filter pushed below the
-/// totals step recomputes the totals over the filtered rows, and `UNION ALL` keeps one branch's totals only.
-bool hasWithTotalsAnywhere(const ASTPtr & ast)
+/// True if any SELECT anywhere in the query uses `GROUP BY ... WITH TOTALS`
+/// (also `ROLLUP` / `CUBE` / `GROUPING SETS`). `WITH TOTALS` is not distributive over a WHERE:
+/// a filter pushed below the totals step recomputes the totals over the filtered rows, and
+/// `UNION ALL` keeps one branch's totals only. `ROLLUP` / `CUBE` / `GROUPING SETS` synthesise
+/// subtotal rows that are global aggregates, not per-input-row values, so re-scanning the source
+/// in each partition recomputes them over a subset. The per-oracle guards already reject a
+/// TOP-LEVEL modifier, but one hidden in a CTE or subquery (whose outer query the oracle
+/// rewrites) slips past them, so gate it recursively at the top of `check`.
+bool hasGroupByTotalsModifierAnywhere(const ASTPtr & ast)
 {
     if (!ast)
         return false;
     if (const auto * select = ast->as<ASTSelectQuery>())
-        if (select->group_by_with_totals)
+        if (select->group_by_with_totals || select->group_by_with_rollup
+            || select->group_by_with_cube || select->group_by_with_grouping_sets)
             return true;
-    return anyChild(ast, [](const ASTPtr & child) { return hasWithTotalsAnywhere(child); });
+    return anyChild(ast, [](const ASTPtr & child) { return hasGroupByTotalsModifierAnywhere(child); });
 }
 
 /// True if any SELECT keeps a subset of its rows chosen by position.
@@ -1093,7 +1113,15 @@ bool referencesNonDeterministicDatabase(const ASTSelectQuery & select, const Str
 /// throws is treated conservatively as "distributed" (fail closed): we cannot
 /// prove the table is safe, so we skip the query rather than risk a false
 /// `AST_FUZZER_ORACLE_MISMATCH`.
-bool referencesDistributedTableAnywhere(const ASTPtr & ast, const ContextPtr & context)
+/// Engines whose read is not stable across the oracle's repeated reads or plan
+/// rewrites: `Distributed` routes to remote shards (on the test clusters that
+/// all point at localhost a row is read once per shard, so reference vs rewrite
+/// can route/dedup differently), and `Buffer` splits rows between an in-memory
+/// buffer and the backing table with a background flush thread, so two reads
+/// can legitimately return different rows.
+const std::unordered_set<String> non_deterministic_table_engines = {"Distributed", "Buffer"};
+
+bool referencesNonDeterministicEngineAnywhere(const ASTPtr & ast, const ContextPtr & context)
 {
     if (!ast)
         return false;
@@ -1105,19 +1133,19 @@ bool referencesDistributedTableAnywhere(const ASTPtr & ast, const ContextPtr & c
         try
         {
             auto storage = DatabaseCatalog::instance().tryGetTable({database, table_id->getTableName()}, context);
-            if (storage && storage->getName() == "Distributed")
+            if (storage && non_deterministic_table_engines.contains(storage->getName()))
                 return true;
         }
         catch (...)
         {
             /// Ok: fail closed. If the table cannot be resolved we cannot prove it
-            /// is not `Distributed`, so treat it as distributed (unsafe) and skip
-            /// the query rather than risk a false oracle mismatch. Deliberately not
+            /// is not one of these engines, so treat it as unsafe and skip the
+            /// query rather than risk a false oracle mismatch. Deliberately not
             /// logged: this runs per-AST-node on a hot path.
             return true;
         }
     }
-    return anyChild(ast, [&](const ASTPtr & child) { return referencesDistributedTableAnywhere(child, context); });
+    return anyChild(ast, [&](const ASTPtr & child) { return referencesNonDeterministicEngineAnywhere(child, context); });
 }
 
 constexpr size_t MAX_DEFINITION_SCREEN_DEPTH = 8;
@@ -1194,14 +1222,20 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
                 if (row_policy && row_policy->expression)
                     definitions.push_back(row_policy->expression);
 
+                /// A stored definition (view body, column default, row policy) is expanded into the
+                /// query the oracle rewrites, so it must pass the same screens as the outer AST — the
+                /// outer AST only names the view/column, so checking it alone cannot compensate. A
+                /// view `SELECT x FROM t SETTINGS max_threads = 4`, an arbitrary-match join, a nested
+                /// thread setting, or a WITH TOTALS modifier hidden in a definition would otherwise
+                /// survive expansion and defeat the corresponding guard.
                 for (const auto & definition : definitions)
                     if (hasNonDeterministicFunctionsImpl(definition, context)
                         || hasNonDeterministicJoinAnywhere(definition, context->getSettingsRef()[Setting::join_default_strictness])
                         || hasNonStrippableInlineSettings(definition)
                         || hasNestedThreadSettings(definition, nullptr)
-                        || hasWithTotalsAnywhere(definition)
+                        || hasGroupByTotalsModifierAnywhere(definition)
                         || referencesSystemDatabaseAnywhere(definition, context->getCurrentDatabase())
-                        || referencesDistributedTableAnywhere(definition, context)
+                        || referencesNonDeterministicEngineAnywhere(definition, context)
                         || hasRowLimitInDistributedPlan(definition, context)
                         || referencesUnscreenedDefinitionAnywhere(definition, context, depth + 1))
                         return true;
@@ -1346,6 +1380,16 @@ void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & 
         collectReadParts(child, context, parts, depth, from_aliases);
 }
 
+/// Errors with which a broken codec fails a write or a read of its data. Any other error (a missing
+/// grant, a limit, a setting, a cancelled query, an exhausted resource) says nothing about the codec.
+bool isPossibleCodecFailure(int code)
+{
+    return code == ErrorCodes::CANNOT_COMPRESS || code == ErrorCodes::CANNOT_DECOMPRESS
+        || code == ErrorCodes::CORRUPTED_DATA || code == ErrorCodes::CHECKSUM_DOESNT_MATCH
+        || code == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF || code == ErrorCodes::CANNOT_READ_ALL_DATA
+        || code == ErrorCodes::LOGICAL_ERROR;
+}
+
 /// Safer replacement for `GetAggregatesVisitor` when scanning fuzzer-mutated
 /// ASTs. The default visitor calls `node.getColumnName()` for deduplication,
 /// which recursively invokes `appendColumnName` on every child. Some AST node
@@ -1410,13 +1454,6 @@ void scanAggregatesSafe(const ASTPtr & ast, SafeAggregateScan & out)
     forEachChild(ast, [&](const ASTPtr & child) { scanAggregatesSafe(child, out); });
 }
 
-/// A sub-query runs on a thread group of its own context: code that takes the query context from the thread
-/// (e.g. distributed plan stage tasks) must see the oracle's settings, not the fuzzed query's.
-ThreadGroupSwitcher switchToThreadGroupOf(const ContextPtr & oracle_context)
-{
-    return ThreadGroupSwitcher(ThreadGroup::createForQuery(oracle_context), ThreadName::AST_FUZZER, /*allow_existing_group=*/ true);
-}
-
 }
 
 
@@ -1435,63 +1472,60 @@ const ASTSelectQuery * QueryOracleChecker::extractSimpleSelect(const ASTPtr & as
 }
 
 
-bool QueryOracleChecker::isSafeForOracle(const ASTSelectQuery & select)
+bool QueryOracleChecker::isSafeForOracle(const ASTSelectQuery & select, GateRelax relax)
 {
-    /// Regular JOINs (INNER, LEFT, RIGHT, FULL, CROSS) are safe — the FROM clause
-    /// stays identical across all TLP partitions, only WHERE changes.
-    /// ARRAY JOIN clause and PASTE JOIN are NOT safe. Neither is the `arrayJoin()`
-    /// *function* in this query's own scope: it multiplies rows, breaking
-    /// `count(Q) == countIf(WHERE)` (NoREC) and the partitioned-vs-whole-table
-    /// row-count equality the TLP oracles depend on. A nested query keeps its
-    /// `arrayJoin` to itself, so it does not disturb these invariants.
-    if (hasArrayJoin(select) || hasPasteJoin(select) || expressionContainsArrayJoin(select))
+    /// The standard structural gate. Each rejection clause below can be individually relaxed by a
+    /// GateRelax bit; an oracle that sets a bit takes ownership of the soundness obligation that
+    /// clause was protecting. The default (GateRelax::None) enables every clause — identical to the
+    /// historical single-argument gate, so all existing callers are unchanged.
+
+    /// Regular JOINs (INNER, LEFT, RIGHT, FULL, CROSS) are safe — the FROM clause stays identical
+    /// across all TLP partitions, only WHERE changes. The ARRAY JOIN clause multiplies rows
+    /// (relaxable, task 04); PASTE JOIN and the `arrayJoin()` *function* in this query's own scope
+    /// are always unsafe: they multiply/zip rows, breaking `count(Q) == countIf(WHERE)` (NoREC) and
+    /// the partitioned-vs-whole-table row-count equality the TLP oracles depend on. A nested query
+    /// keeps its `arrayJoin` to itself, so it does not disturb these invariants.
+    if (!hasRelax(relax, GateRelax::AllowArrayJoinClause) && hasArrayJoin(select))
+        return false;
+    if (hasPasteJoin(select) || expressionContainsArrayJoin(select))
         return false;
     /// `system.*` / `INFORMATION_SCHEMA.*` views are non-deterministic.
     if (referencesNonDeterministicDatabase(select))
         return false;
-    if (select.distinct)
+    if (!hasRelax(relax, GateRelax::AllowDistinct) && select.distinct)
         return false;
-    if (select.limitLength())
-        return false;
-    if (select.limitBy())
+    /// LIMIT / LIMIT BY / bare OFFSET are order-sensitive: `stripOrderAndLimit` deletes them for the
+    /// reference/rewrite runs, so a rewrite that changes rows only inside the skipped prefix would
+    /// raise a false mismatch. Reject at the gate rather than silently deleting them (relaxable for
+    /// identical-text-both-sides oracles that keep the LIMIT on both runs).
+    if (!hasRelax(relax, GateRelax::AllowLimit) && (select.limitLength() || select.limitBy() || select.limitOffset()))
         return false;
     /// A `LIMIT AFTER`/`UNTIL` range selects rows by their position in the ordered result, so it is
-    /// order-sensitive in the same way as `LIMIT`.
-    if (select.limitAfter() || select.limitUntil())
+    /// order-sensitive in the same way as `LIMIT` (relaxable together with it).
+    if (!hasRelax(relax, GateRelax::AllowLimit) && (select.limitAfter() || select.limitUntil()))
         return false;
-    /// Bare `OFFSET` (without `LIMIT`) is order-sensitive: `stripOrderAndLimit`
-    /// deletes it for the reference/rewrite runs, so if a rewrite changes rows
-    /// only inside the skipped prefix the stripped bags differ and we raise a
-    /// false mismatch even though the observable post-`OFFSET` result matches.
-    /// Reject at the gate instead of silently deleting it.
-    if (select.limitOffset())
-        return false;
-    /// PREWHERE can interact unpredictably with WHERE partitioning — the fuzzer
-    /// may produce PREWHERE expressions with suspicious type coercions that
-    /// silently succeed in some contexts but fail in others, causing false
-    /// positive mismatches. Skip queries with PREWHERE.
-    if (select.prewhere())
+    /// PREWHERE can interact unpredictably with WHERE partitioning (suspicious type coercions that
+    /// succeed in some contexts but fail in others) — relaxable.
+    if (!hasRelax(relax, GateRelax::AllowPrewhere) && select.prewhere())
         return false;
     if (select.qualify())
         return false;
     if (!select.tables())
         return false;
-    if (select.group_by_with_rollup || select.group_by_with_cube
-        || select.group_by_with_totals || select.group_by_with_grouping_sets)
+    if (!hasRelax(relax, GateRelax::AllowGroupingModifiers)
+        && (select.group_by_with_rollup || select.group_by_with_cube
+            || select.group_by_with_totals || select.group_by_with_grouping_sets))
         return false;
-    /// `GROUP BY ALL` sets `select.group_by_all` but leaves `select.groupBy()`
-    /// empty, so the per-oracle grouping guards (which test `select.groupBy()`)
-    /// do not recognise it and a grouping query slips into the non-grouping
-    /// TLP / NoREC / DISTINCT paths. There the reference side drops `WHERE` and
-    /// keeps one row per group, while the partitioned side runs three
-    /// `GROUP BY ALL` branches and `UNION ALL`s them, duplicating groups that
-    /// span more than one partition — a false `AST_FUZZER_ORACLE_MISMATCH`.
-    /// Skip the whole query rather than special-case every oracle.
-    if (select.group_by_all)
+    /// `GROUP BY ALL` sets `select.group_by_all` but leaves `select.groupBy()` empty, so the
+    /// per-oracle grouping guards (which test `select.groupBy()`) do not recognise it and a grouping
+    /// query slips into the non-grouping paths, duplicating groups across the UNION ALL partitions —
+    /// a false mismatch. Gated with the same bit as the other grouping modifiers.
+    if (!hasRelax(relax, GateRelax::AllowGroupingModifiers) && select.group_by_all)
         return false;
 
-    /// Window functions are never safe for oracle testing.
-    if (select.select())
+    /// Window functions are never safe for oracle testing (relaxable for task 03's ordered-window
+    /// oracle, which applies its own allowlist on top).
+    if (!hasRelax(relax, GateRelax::AllowWindow) && select.select())
     {
         SafeAggregateScan data;
         scanAggregatesSafe(select.select(), data);
@@ -1586,175 +1620,27 @@ String QueryOracleChecker::formatAST(const ASTPtr & ast)
 }
 
 
-ContextMutablePtr QueryOracleChecker::makeOracleContext(const ContextMutablePtr & base_context)
-{
-    auto session_context = Context::createCopy(base_context);
-    session_context->makeSessionContext();
-
-    auto oracle_context = Context::createCopy(session_context);
-    oracle_context->makeQueryContext();
-    oracle_context->setSetting("ast_fuzzer_runs", Field(Float64(0)));
-    oracle_context->setSetting("ast_fuzzer_oracle", Field(false));
-    oracle_context->setSetting("max_execution_time", Field(UInt64(10)));
-    /// A seed query's `SET aggregate_functions_null_for_empty = 1` would leak
-    /// into oracle sub-queries and break NoREC: `count()` over zero input rows
-    /// becomes NULL while `countIf` still aggregates every row and returns 0.
-    /// Pin it off so both sides of every comparison use standard semantics.
-    oracle_context->setSetting("aggregate_functions_null_for_empty", Field(false));
-    /// See `truncatingSettings`: with this on, `count()` over an empty input
-    /// returns zero rows while the NoREC `countIf` form returns one `0` row.
-    oracle_context->setSetting("empty_result_for_aggregation_by_empty_set", Field(false));
-    /// Constraint-based optimization trusts `CONSTRAINT ... ASSUME ...`
-    /// without checking. When a table's data violates its ASSUME constraint
-    /// (the fuzz corpus has such tables, e.g. `constraint_test_*`), the
-    /// optimizer may simplify a predicate using the (false) assumption in one
-    /// rewrite form but evaluate the real data in another, so the reference
-    /// and rewrite legitimately disagree — optimizer-dependent by design, not
-    /// a bug. Evaluate real data consistently by pinning the constraint
-    /// optimizer (and the CNF conversion that feeds it) off.
-    oracle_context->setSetting("optimize_using_constraints", Field(false));
-    oracle_context->setSetting("convert_query_to_cnf", Field(false));
-    /// A hash join compares a `Dynamic` key with a non-`Dynamic` one by type, unlike `equals`,
-    /// so moving an equality between WHERE and the JOIN keys would change the result.
-    oracle_context->setSetting("allow_dynamic_type_in_join_keys", Field(false));
-    /// Neutralize session-leaked read/result caps (a seed's `SET
-    /// max_rows_to_read = N, read_overflow_mode = 'break'` would truncate
-    /// oracle sub-queries asymmetrically — see `truncatingSettings`).
-    /// `max_result_rows`/`max_result_bytes`/`result_overflow_mode` and
-    /// `max_execution_time` are pinned above/below to the oracle's own caps,
-    /// which throw rather than truncate.
-    for (const auto * cap : {"max_rows_to_read", "max_bytes_to_read",
-                             "max_rows_to_read_leaf", "max_bytes_to_read_leaf",
-                             "max_rows_to_group_by", "max_rows_to_sort", "max_bytes_to_sort",
-                             "max_rows_in_distinct", "max_bytes_in_distinct",
-                             "max_rows_to_transfer", "max_bytes_to_transfer",
-                             "max_rows_in_join", "max_bytes_in_join",
-                             "max_rows_in_set", "max_bytes_in_set",
-                             "max_estimated_execution_time",
-                             /// `limit`/`offset` settings: a final LIMIT/OFFSET
-                             /// on every result, non-distributive over rewrites.
-                             "limit", "offset"})
-        oracle_context->setSetting(cap, Field(UInt64(0)));
-    for (const auto * mode : {"read_overflow_mode", "read_overflow_mode_leaf",
-                              "group_by_overflow_mode", "sort_overflow_mode",
-                              "distinct_overflow_mode", "transfer_overflow_mode",
-                              "join_overflow_mode", "set_overflow_mode",
-                              "timeout_overflow_mode"})
-        oracle_context->setSetting(mode, String("throw"));
-    /// Session-leaked `SET use_skip_indexes_if_final = 1,
-    /// use_skip_indexes_if_final_exact_mode = 0` would make oracle
-    /// sub-queries keep stale FINAL row versions (see `truncatingSettings`).
-    oracle_context->setSetting("use_skip_indexes_if_final_exact_mode", Field(true));
-    /// A session-leaked `SET extremes = 1` would append extremes blocks to
-    /// every oracle sub-query result (counted as data rows).
-    oracle_context->setSetting("extremes", Field(false));
-    /// Cap result size so oracle sub-queries (especially TLP's UNION ALL of three
-    /// partitions) cannot allocate unbounded memory. We use `result_overflow_mode=throw`
-    /// — `break` would silently truncate the result before the cap fires, and the
-    /// caller's post-check on `output.size() > MAX_ORACLE_OUTPUT_SIZE` would then never
-    /// trip (the output sits at exactly the cap). The caller catches the resulting
-    /// `TOO_MANY_ROWS` / `TOO_MANY_BYTES` exception and treats the query as skipped.
-    oracle_context->setSetting("max_result_rows", Field(UInt64(MAX_ORACLE_RESULT_ROWS)));
-    oracle_context->setSetting("max_result_bytes", Field(UInt64(MAX_ORACLE_OUTPUT_SIZE)));
-    oracle_context->setSetting("result_overflow_mode", String("throw"));
-
-    /// Run oracle sub-queries single-threaded so the nested pipeline cannot have
-    /// background-pool workers running while the outer call site (this thread)
-    /// is tearing the pipeline down. TSan caught a heap-use-after-free on
-    /// `shared_ptr<FunctionToExecutableFunctionAdaptor>::__on_zero_shared` that
-    /// fired exactly when a global-pool worker was still in
-    /// `FilterTransform::doTransform → castColumn` for the nested oracle query
-    /// at the moment `executeQuery(...)` returned and started destroying the
-    /// pipeline. Constraining the nested execution to the caller thread closes
-    /// that race (worker tasks run inline, finish before the executor returns).
-    oracle_context->setSetting("max_threads", Field(UInt64(1)));
-    oracle_context->setSetting("max_insert_threads", Field(UInt64(1)));
-    oracle_context->setSetting("max_final_threads", Field(UInt64(1)));
-    oracle_context->setSetting("output_format_parallel_formatting", Field(false));
-
-    oracle_context->setCurrentQueryId("");
-    return oracle_context;
-}
-
+/// The execution + shaping implementations now live in QueryOracles/OracleExec. These remain as
+/// thin forwarders so the existing check* methods keep their current call sites; new oracles use
+/// OracleExec directly.
 
 std::optional<std::vector<String>>
 QueryOracleChecker::executeAndCollectSortedRows(const String & query, const ContextMutablePtr & context)
 {
-    auto oracle_context = makeOracleContext(context);
-    oracle_context->setDefaultFormat("TabSeparated");
-    recordReadParts(query, oracle_context);
-    auto thread_group_switcher = switchToThreadGroupOf(oracle_context);
-
-    /// Use the ReadBuffer/WriteBuffer executeQuery API — this is crash-safe because
-    /// ClickHouse handles all column serialization within the pipeline internally,
-    /// writing formatted text directly to the output buffer.
-    ReadBufferFromString istr(query);
-    WriteBufferFromOwnString ostr;
-
-    try
-    {
-        executeQuery(istr, ostr, oracle_context, {}, QueryFlags{.internal = true});
-    }
-    catch (const Exception & e)
-    {
-        /// `result_overflow_mode=throw` makes oracle sub-queries that exceed
-        /// `max_result_rows` / `max_result_bytes` throw rather than silently
-        /// truncate. Catch the size-cap exceptions here and signal "skipped"
-        /// so the oracle never compares partial results.
-        if (e.code() == ErrorCodes::TOO_MANY_ROWS || e.code() == ErrorCodes::TOO_MANY_BYTES)
-            return std::nullopt;
-        throw;
-    }
-
-    String output = ostr.str();
-    if (output.size() > MAX_ORACLE_OUTPUT_SIZE)
-        return std::nullopt; /// Belt-and-braces: still cap the formatted output.
-
-    auto rows = splitIntoRows(output);
-    std::sort(rows.begin(), rows.end());
-    return rows;
+    return OracleExec::executeRows(query, context, ResultShape::SortedBag);
 }
 
 
 Field QueryOracleChecker::executeScalar(const String & query, const ContextMutablePtr & context)
 {
-    auto oracle_context = makeOracleContext(context);
-    recordReadParts(query, oracle_context);
-    auto thread_group_switcher = switchToThreadGroupOf(oracle_context);
-
-    auto result = executeQuery(query, oracle_context, QueryFlags{.internal = true});
-
-    if (!result.second.pipeline.initialized() || !result.second.pipeline.pulling())
-        return Field();
-
-    PullingPipelineExecutor executor(result.second.pipeline);
-    Block block;
-
-    Field scalar;
-    bool found = false;
-
-    while (executor.pull(block))
-    {
-        if (block.rows() > 0 && block.columns() > 0 && !found)
-        {
-            block.getByPosition(0).column->get(0, scalar);
-            found = true;
-        }
-    }
-
-    return scalar;
+    return OracleExec::executeScalar(query, context).value_or(Field());
 }
 
 
 std::optional<std::vector<String>>
 QueryOracleChecker::executeAndCollectSortedUniqueRows(const String & query, const ContextMutablePtr & context)
 {
-    auto rows_opt = executeAndCollectSortedRows(query, context);
-    if (!rows_opt)
-        return std::nullopt;
-    auto & rows = *rows_opt;
-    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
-    return rows_opt;
+    return OracleExec::executeRows(query, context, ResultShape::SortedSet);
 }
 
 
@@ -1763,33 +1649,7 @@ QueryOracleChecker::executeWithSettings(
     const String & query, const ContextMutablePtr & context,
     const std::vector<std::pair<String, Field>> & settings)
 {
-    auto oracle_context = makeOracleContext(context);
-    oracle_context->setDefaultFormat("TabSeparated");
-    for (const auto & [name, value] : settings)
-        oracle_context->setSetting(name, value);
-    recordReadParts(query, oracle_context);
-    auto thread_group_switcher = switchToThreadGroupOf(oracle_context);
-
-    ReadBufferFromString istr(query);
-    WriteBufferFromOwnString ostr;
-    try
-    {
-        executeQuery(istr, ostr, oracle_context, {}, QueryFlags{.internal = true});
-    }
-    catch (const Exception & e)
-    {
-        if (e.code() == ErrorCodes::TOO_MANY_ROWS || e.code() == ErrorCodes::TOO_MANY_BYTES)
-            return std::nullopt;
-        throw;
-    }
-
-    String output = ostr.str();
-    if (output.size() > MAX_ORACLE_OUTPUT_SIZE)
-        return std::nullopt;
-
-    auto rows = splitIntoRows(output);
-    std::sort(rows.begin(), rows.end());
-    return rows;
+    return OracleExec::executeRows(query, context, ResultShape::SortedBag, settings);
 }
 
 
@@ -1868,8 +1728,10 @@ bool QueryOracleChecker::checkTLPWhere(const ASTSelectQuery & select, const Cont
     auto & ref_rows = *ref_rows_opt;
     auto & part_rows = *part_rows_opt;
 
-    if (ref_rows != part_rows)
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, part_rows))
     {
+
         String message = fmt::format(
             "TLP WHERE oracle mismatch!\n"
             "Reference query ({} rows): {}\n"
@@ -1903,7 +1765,7 @@ bool QueryOracleChecker::checkTLPWhere(const ASTSelectQuery & select, const Cont
             }
         }
 
-        throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH, "{}", message);
+        raiseOracleMismatch(fmt::format("{}", message), context);
     }
 
     LOG_TRACE(logger, "TLP WHERE oracle passed ({} rows)", ref_rows.size());
@@ -1986,12 +1848,13 @@ bool QueryOracleChecker::checkNoREC(const ASTSelectQuery & select, const Context
 
     if (opt_count != unopt_count)
     {
-        throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
+
+        raiseOracleMismatch(fmt::format(
             "NoREC oracle mismatch!\n"
             "Optimized query (count={}): {}\n"
             "Unoptimized query (count={}): {}",
             opt_count, opt_sql,
-            unopt_count, unopt_sql);
+            unopt_count, unopt_sql), context);
     }
 
     LOG_TRACE(logger, "NoREC oracle passed (count={})", opt_count);
@@ -2068,14 +1931,15 @@ bool QueryOracleChecker::checkTLPDistinct(const ASTSelectQuery & select, const C
     auto & ref_rows = *ref_rows_opt;
     auto & part_rows = *part_rows_opt;
 
-    if (ref_rows != part_rows)
+    /// DISTINCT keeps the first of the rows of one value, and so may each partition: `-0` or `0`.
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, part_rows))
     {
-        throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
+        raiseOracleMismatch(fmt::format(
             "TLP DISTINCT oracle mismatch!\n"
             "Reference query ({} rows): {}\n"
             "Partitioned query ({} rows): {}",
             ref_rows.size(), ref_sql,
-            part_rows.size(), union_sql);
+            part_rows.size(), union_sql), context);
     }
 
     LOG_TRACE(logger, "TLP DISTINCT oracle passed ({} rows)", ref_rows.size());
@@ -2149,14 +2013,15 @@ bool QueryOracleChecker::checkTLPGroupBy(const ASTSelectQuery & select, const Co
     auto & ref_rows = *ref_rows_opt;
     auto & part_rows = *part_rows_opt;
 
-    if (ref_rows != part_rows)
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, part_rows, ResultShape::SortedSet))
     {
-        throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
+        raiseOracleMismatch(fmt::format(
             "TLP GROUP BY oracle mismatch!\n"
             "Reference query ({} unique rows): {}\n"
             "Partitioned query ({} unique rows): {}",
             ref_rows.size(), ref_sql,
-            part_rows.size(), union_sql);
+            part_rows.size(), union_sql), context);
     }
 
     LOG_TRACE(logger, "TLP GROUP BY oracle passed ({} unique rows)", ref_rows.size());
@@ -2216,14 +2081,15 @@ bool QueryOracleChecker::checkTLPHaving(const ASTSelectQuery & select, const Con
     auto & ref_rows = *ref_rows_opt;
     auto & part_rows = *part_rows_opt;
 
-    if (ref_rows != part_rows)
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, part_rows))
     {
-        throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
+        raiseOracleMismatch(fmt::format(
             "TLP HAVING oracle mismatch!\n"
             "Reference query ({} rows): {}\n"
             "Partitioned query ({} rows): {}",
             ref_rows.size(), ref_sql,
-            part_rows.size(), union_sql);
+            part_rows.size(), union_sql), context);
     }
 
     LOG_TRACE(logger, "TLP HAVING oracle passed ({} unique rows)", ref_rows.size());
@@ -2241,7 +2107,12 @@ bool QueryOracleChecker::checkDQP(const ASTSelectQuery & select, const ContextMu
     if (thread_local_rng() % 4 != 0)
         return false;
 
-    if (!isSafeForOracle(select))
+    /// DQP runs the IDENTICAL query text on both sides (`formatAST(clone)` under default vs one
+    /// flipped optimizer setting), so CUBE / ROLLUP / TOTALS / GROUPING SETS cannot change the
+    /// relation: the same modifier yields the same rows under any optimizer choice. Relaxing the
+    /// shared modifier gate here re-opens the aggregate-combinator x GROUP-BY-modifier space (the
+    /// historical real-bug recipe) to a differential oracle without a false-positive path.
+    if (!isSafeForOracle(select, GateRelax::AllowGroupingModifiers))
         return false;
 
     if (hasNonDeterministicFunctions(select.clone(), context))
@@ -2296,15 +2167,16 @@ bool QueryOracleChecker::checkDQP(const ASTSelectQuery & select, const ContextMu
             return false; /// Output exceeded MAX_ORACLE_OUTPUT_SIZE — skip this oracle run.
         auto & variant_rows = *variant_rows_opt;
 
-        if (default_rows != variant_rows)
+        /// Another plan can read the rows in another order, so `min`, `max` or DISTINCT keep another of `-0` and `0`.
+        if (!OracleCompare::equalUpToZeroSign(default_rows, variant_rows))
         {
-            throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
+            raiseOracleMismatch(fmt::format(
                 "DQP oracle mismatch! Setting: {}\n"
                 "Default ({} rows): {}\n"
                 "With {}=off ({} rows): {}",
                 setting_name,
                 default_rows.size(), query_sql,
-                setting_name, variant_rows.size(), query_sql);
+                setting_name, variant_rows.size(), query_sql), context);
         }
     }
     catch (const Exception & e)
@@ -2597,10 +2469,11 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
         return false;
 
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
-    /// Dedicated counter so a test can prove this specific oracle path ran —
-    /// with `ast_fuzzer_runs > 0` the mutated query may lose the aggregate
-    /// shape, so a plain "query succeeded" assertion proves nothing.
-    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleTLPAggregateChecks);
+    /// The dedicated per-oracle counter (`ASTFuzzerOracleTLPAggregateChecks`, and one
+    /// per oracle) is incremented uniformly by the OracleRegistry adapter when this
+    /// method returns true — see OracleRegistry.cpp. A test can prove this specific
+    /// oracle path ran because with `ast_fuzzer_runs > 0` a mutation may lose the
+    /// aggregate shape, so a plain "query succeeded" assertion proves nothing.
 
     LOG_TRACE(logger, "TLP Aggregate oracle: reference query: {}", ref_sql);
     LOG_TRACE(logger, "TLP Aggregate oracle: metamorphic query: {}", metamorphic_sql);
@@ -2614,14 +2487,16 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
     auto & ref_rows = *ref_rows_opt;
     auto & meta_rows = *meta_rows_opt;
 
-    if (ref_rows != meta_rows)
+    /// `min` and `max` keep the first of `-0` and `0`, which differs between the partitions and the whole.
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, meta_rows))
     {
-        throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
+
+        raiseOracleMismatch(fmt::format(
             "TLP Aggregate oracle mismatch!\n"
             "Reference query ({} rows): {}\n"
             "Metamorphic query ({} rows): {}",
             ref_rows.size(), ref_sql,
-            meta_rows.size(), metamorphic_sql);
+            meta_rows.size(), metamorphic_sql), context);
     }
 
     LOG_TRACE(logger, "TLP Aggregate oracle passed ({} rows, {} aggregates)", ref_rows.size(), state_idx);
@@ -2756,13 +2631,14 @@ bool QueryOracleChecker::checkIdentityWhere(const ASTSelectQuery & select, const
 
     auto check_variant = [&](const String & name, const String & sql, const std::vector<String> & rows)
     {
-        if (ref_rows != rows)
+        /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+        if (!OracleCompare::equalUpToZeroSign(ref_rows, rows))
         {
-            throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
+            raiseOracleMismatch(fmt::format(
                 "Identity WHERE ({}) oracle mismatch!\n"
                 "Reference query ({} rows): {}\n"
                 "Variant query ({} rows): {}",
-                name, ref_rows.size(), ref_sql, rows.size(), sql);
+                name, ref_rows.size(), ref_sql, rows.size(), sql), context);
         }
     };
 
@@ -2846,7 +2722,8 @@ bool QueryOracleChecker::checkSubqueryWrap(const ASTSelectQuery & select, const 
     auto & ref_rows = *ref_rows_opt;
     auto & wrapped_rows = *wrapped_rows_opt;
 
-    if (ref_rows != wrapped_rows)
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(ref_rows, wrapped_rows))
     {
         /// Both sides read the very same relation (`T` vs `SELECT * FROM (T)`) and
         /// the comparison is over sorted row-sets, so ordering is already
@@ -2863,12 +2740,12 @@ bool QueryOracleChecker::checkSubqueryWrap(const ASTSelectQuery & select, const 
         if (!ref_rows_again_opt || *ref_rows_again_opt != ref_rows)
             return false;
 
-        throw Exception(ErrorCodes::AST_FUZZER_ORACLE_MISMATCH,
+        raiseOracleMismatch(fmt::format(
             "Subquery wrap oracle mismatch!\n"
             "Reference query ({} rows): {}\n"
             "Wrapped query ({} rows): {}",
             ref_rows.size(), ref_sql,
-            wrapped_rows.size(), wrapped_sql);
+            wrapped_rows.size(), wrapped_sql), context);
     }
 
     LOG_TRACE(logger, "Subquery wrap oracle passed ({} rows)", ref_rows.size());
@@ -2883,19 +2760,2524 @@ namespace
 /// earlier `SET`/`SETTINGS` mutations have drifted the session) is
 /// reproducible standalone — without this, many real-looking mismatches
 /// could not be reproduced because the active settings were unknown.
-String formatChangedSettings(const ContextPtr & context)
-{
-    WriteBufferFromOwnString buf;
-    bool first = true;
-    for (const auto & change : context->getSettingsRef().changes())
-    {
-        if (!first)
-            buf << ", ";
-        first = false;
-        buf << change.name << "=" << applyVisitor(FieldVisitorToString(), change.value);
-    }
-    return buf.str();
 }
+
+bool QueryOracleChecker::checkGroupByKeyPermutation(const ASTSelectQuery & select, const ContextMutablePtr & context)
+{
+    /// GROUP BY keys form a set, so permuting them cannot change the grouping and must yield the
+    /// identical result multiset. A divergence is a real multi-key grouping / aggregation bug
+    /// (e.g. two-level aggregation or aggregator key ordering that is sensitive to key order).
+    if (!select.groupBy())
+        return false;
+    /// `GROUP BY ALL` has no explicit key list to permute; the totals/subtotal modifiers are
+    /// order-sensitive (ROLLUP(a,b) != ROLLUP(b,a)). The global gate already rejects the
+    /// modifiers, but guard here too.
+    if (select.group_by_all || select.group_by_with_rollup || select.group_by_with_cube
+        || select.group_by_with_grouping_sets || select.group_by_with_totals)
+        return false;
+
+    auto & keys = select.groupBy()->children;
+    if (keys.size() < 2)
+        return false; /// nothing to permute
+
+    if (!isSafeForOracle(select))
+        return false;
+    if (hasNonDeterministicFunctions(select.clone(), context))
+        return false;
+
+    /// Reference: the query with ORDER BY / LIMIT / SETTINGS stripped (multiset comparison).
+    auto ref_ast = select.clone();
+    stripOrderAndLimit(ref_ast->as<ASTSelectQuery &>());
+
+    /// Metamorphic: identical, but with the GROUP BY keys reversed.
+    auto perm_ast = ref_ast->clone();
+    {
+        auto & sel = perm_ast->as<ASTSelectQuery &>();
+        auto & perm_keys = sel.groupBy()->children;
+        std::reverse(perm_keys.begin(), perm_keys.end());
+    }
+
+    const String ref_sql = formatAST(ref_ast);
+    const String perm_sql = formatAST(perm_ast);
+    if (ref_sql.size() > MAX_ORACLE_QUERY_LENGTH || perm_sql.size() > MAX_ORACLE_QUERY_LENGTH)
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "GROUP BY key permutation oracle: reference: {}", ref_sql);
+    LOG_TRACE(logger, "GROUP BY key permutation oracle: permuted: {}", perm_sql);
+
+    auto ref_rows_opt = OracleExec::executeRows(ref_sql, context, ResultShape::SortedBag);
+    auto perm_rows_opt = OracleExec::executeRows(perm_sql, context, ResultShape::SortedBag);
+    if (!ref_rows_opt || !perm_rows_opt)
+        return false; /// output exceeded the result cap — skip rather than compare partial results
+
+    /// Both sides read the corpus table in separate executions; require the reference to
+    /// reproduce before trusting a mismatch (see the OracleExec::isStable stability rule).
+    if (!OracleExec::isStable(ref_sql, *ref_rows_opt, context, ResultShape::SortedBag))
+        return false;
+
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(*ref_rows_opt, *perm_rows_opt))
+    {
+        raiseOracleMismatch(fmt::format(
+            "GROUP BY key permutation oracle mismatch!\n"
+            "Reference query ({} rows): {}\n"
+            "Permuted-keys query ({} rows): {}\n{}",
+            ref_rows_opt->size(), ref_sql,
+            perm_rows_opt->size(), perm_sql,
+            OracleCompare::diffSummary(*ref_rows_opt, *perm_rows_opt)), context);
+    }
+
+    LOG_TRACE(logger, "GROUP BY key permutation oracle passed ({} rows)", ref_rows_opt->size());
+    return true;
+}
+
+bool QueryOracleChecker::checkDistinctViaGroupBy(const ASTSelectQuery & select, const ContextMutablePtr & context)
+{
+    /// `SELECT DISTINCT <exprs> FROM ...` deduplicates the projected tuples; `SELECT <exprs>
+    /// FROM ... GROUP BY <exprs>` produces one row per distinct projected tuple — the same set.
+    /// The two run through different execution paths (DistinctStep vs the aggregator), so a
+    /// divergence is a real bug. Bespoke gate (isSafeForOracle rejects DISTINCT by design).
+    if (!select.distinct)
+        return false;
+    if (!select.select() || !select.tables())
+        return false;
+    /// DISTINCT combined with grouping/aggregation, or with row-limiting clauses that pick an
+    /// arbitrary subset, is out of scope.
+    if (select.groupBy() || select.having() || select.group_by_all || hasAggregates(select))
+        return false;
+    if (select.limitLength() || select.limitBy() || select.limitOffset()
+        || select.limitAfter() || select.limitUntil())
+        return false;
+    if (select.prewhere() || select.qualify())
+        return false;
+
+    /// A bare/qualified `*` becomes a context-sensitive GROUP BY `*` after the rewrite (the
+    /// global gate rejects asterisks in GROUP BY); keep them out. So are the `COLUMNS(...)`
+    /// matchers, which derive directly from `IAST`: `setAlias` below throws `LOGICAL_ERROR` on them.
+    /// `dynamic_cast`, not `as<...>`: `IAST::as` is an exact-typeid cast.
+    for (const auto & expr : select.select()->children)
+        if (!dynamic_cast<const ASTWithAlias *>(expr.get()))
+            return false;
+
+    if (hasArrayJoin(select) || hasPasteJoin(select) || expressionContainsArrayJoin(select))
+        return false;
+    if (referencesNonDeterministicDatabase(select))
+        return false;
+    {
+        SafeAggregateScan data;
+        scanAggregatesSafe(select.select(), data);
+        if (!data.window_functions.empty())
+            return false;
+    }
+    if (hasNonDeterministicFunctions(select.clone(), context))
+        return false;
+
+    /// Reference: the DISTINCT query with ORDER BY / LIMIT / SETTINGS stripped.
+    auto ref_ast = select.clone();
+    stripOrderAndLimit(ref_ast->as<ASTSelectQuery &>());
+
+    /// Metamorphic: drop DISTINCT, GROUP BY the (alias-stripped) SELECT expressions.
+    auto gb_ast = ref_ast->clone();
+    {
+        auto & sel = gb_ast->as<ASTSelectQuery &>();
+        sel.distinct = false;
+        auto group_by = make_intrusive<ASTExpressionList>();
+        for (const auto & expr : sel.select()->children)
+        {
+            /// A constant does not split groups, and a bare integer literal as a GROUP BY key would
+            /// be read as a projection position under `enable_positional_arguments`.
+            if (expr->as<ASTLiteral>())
+                continue;
+            auto key = expr->clone();
+            key->setAlias(""); /// GROUP BY keys are the raw expressions, not `expr AS x`
+            group_by->children.push_back(std::move(key));
+        }
+        if (group_by->children.empty())
+            return false;
+        sel.setExpression(ASTSelectQuery::Expression::GROUP_BY, std::move(group_by));
+    }
+
+    const String ref_sql = formatAST(ref_ast);
+    const String gb_sql = formatAST(gb_ast);
+    if (ref_sql.size() > MAX_ORACLE_QUERY_LENGTH || gb_sql.size() > MAX_ORACLE_QUERY_LENGTH)
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "DISTINCT-via-GROUP-BY oracle: reference: {}", ref_sql);
+    LOG_TRACE(logger, "DISTINCT-via-GROUP-BY oracle: grouped: {}", gb_sql);
+
+    auto ref_rows_opt = OracleExec::executeRows(ref_sql, context, ResultShape::SortedBag);
+    auto gb_rows_opt = OracleExec::executeRows(gb_sql, context, ResultShape::SortedBag);
+    if (!ref_rows_opt || !gb_rows_opt)
+        return false;
+
+    if (!OracleExec::isStable(ref_sql, *ref_rows_opt, context, ResultShape::SortedBag))
+        return false;
+
+    /// DISTINCT keeps the first of `-0` and `0`, GROUP BY makes the key `0`: the same group.
+    if (!OracleCompare::equalUpToZeroSign(*ref_rows_opt, *gb_rows_opt))
+    {
+        raiseOracleMismatch(fmt::format(
+            "DISTINCT-via-GROUP-BY oracle mismatch!\n"
+            "Reference query ({} rows): {}\n"
+            "Grouped query ({} rows): {}\n{}",
+            ref_rows_opt->size(), ref_sql,
+            gb_rows_opt->size(), gb_sql,
+            OracleCompare::diffSummary(*ref_rows_opt, *gb_rows_opt)), context);
+    }
+
+    LOG_TRACE(logger, "DISTINCT-via-GROUP-BY oracle passed ({} rows)", ref_rows_opt->size());
+    return true;
+}
+
+bool QueryOracleChecker::checkPrewhereEquivalence(const ASTSelectQuery & select, const ContextMutablePtr & context)
+{
+    /// On a single MergeTree-family table, PREWHERE is a transparent read-time optimization of
+    /// WHERE: `SELECT ... WHERE p` and `SELECT ... PREWHERE p` must return the identical multiset.
+    /// A divergence is a real PREWHERE bug. Bespoke gate (isSafeForOracle rejects PREWHERE and is
+    /// too strict here — we need a single physical table, which resolveSingleTableStorage gives us).
+    if (!select.where() || select.prewhere())
+        return false;
+
+    /// PREWHERE is only meaningful on a single MergeTree-family table (no JOIN / subquery / TF).
+    auto storage = resolveSingleTableStorage(select, context);
+    if (!storage || !storage->getName().ends_with("MergeTree"))
+        return false;
+
+    if (hasArrayJoin(select) || hasPasteJoin(select) || expressionContainsArrayJoin(select))
+        return false;
+    if (hasNonDeterministicFunctions(select.clone(), context))
+        return false;
+    /// A WHERE that defines an alias used elsewhere would move that alias definition into PREWHERE,
+    /// changing scoping; skip such queries.
+    if (clauseDefinesAliasUsedElsewhere(select, select.where(), context->getQueryParameters()))
+        return false;
+    /// `stripOrderAndLimit` below deletes the range-limit clauses from both sides, so a limited
+    /// query would be validated as a different (unbounded) query than the one that ran; skip those.
+    /// An unordered window function is also permitted to renumber rows across the two executions.
+    if (select.limitLength() || select.limitBy() || select.limitOffset()
+        || select.limitAfter() || select.limitUntil())
+        return false;
+    if (hasWindowFunctionWithoutOrderByAnywhere(select))
+        return false;
+
+    /// Reference: the query as-is (WHERE p), ORDER BY / LIMIT / SETTINGS stripped.
+    auto ref_ast = select.clone();
+    stripOrderAndLimit(ref_ast->as<ASTSelectQuery &>());
+
+    /// Variant: move WHERE into PREWHERE.
+    auto pw_ast = ref_ast->clone();
+    {
+        auto & sel = pw_ast->as<ASTSelectQuery &>();
+        auto predicate = sel.where()->clone();
+        sel.setExpression(ASTSelectQuery::Expression::WHERE, {});
+        sel.setExpression(ASTSelectQuery::Expression::PREWHERE, std::move(predicate));
+    }
+
+    const String ref_sql = formatAST(ref_ast);
+    const String pw_sql = formatAST(pw_ast);
+    if (ref_sql.size() > MAX_ORACLE_QUERY_LENGTH || pw_sql.size() > MAX_ORACLE_QUERY_LENGTH)
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "PREWHERE-equivalence oracle: reference: {}", ref_sql);
+    LOG_TRACE(logger, "PREWHERE-equivalence oracle: prewhere: {}", pw_sql);
+
+    /// Keep the optimizer from moving the reference WHERE into PREWHERE itself: then both sides
+    /// would filter through PREWHERE and a PREWHERE bug would show on both.
+    const SettingsOverlay ref_overlay = {{"optimize_move_to_prewhere", Field(false)}};
+    auto ref_rows_opt = OracleExec::executeRows(ref_sql, context, ResultShape::SortedBag, ref_overlay);
+    auto pw_rows_opt = OracleExec::executeRows(pw_sql, context, ResultShape::SortedBag);
+    if (!ref_rows_opt || !pw_rows_opt)
+        return false;
+
+    if (!OracleExec::isStable(ref_sql, *ref_rows_opt, context, ResultShape::SortedBag, ref_overlay))
+        return false;
+
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(*ref_rows_opt, *pw_rows_opt))
+    {
+        raiseOracleMismatch(fmt::format(
+            "PREWHERE-equivalence oracle mismatch!\n"
+            "Reference (WHERE) query ({} rows): {}\n"
+            "PREWHERE query ({} rows): {}\n{}",
+            ref_rows_opt->size(), ref_sql,
+            pw_rows_opt->size(), pw_sql,
+            OracleCompare::diffSummary(*ref_rows_opt, *pw_rows_opt)), context);
+    }
+
+    LOG_TRACE(logger, "PREWHERE-equivalence oracle passed ({} rows)", ref_rows_opt->size());
+    return true;
+}
+
+namespace
+{
+
+/// True if `where` references a column that some secondary (skip) index of the table is built on;
+/// only then can `use_skip_indexes` change the read path.
+bool whereTouchesSkipIndexColumn(const ASTPtr & where, const IndicesDescription & indices)
+{
+    if (!where || indices.empty())
+        return false;
+    std::unordered_set<String> indexed;
+    for (const auto & index : indices)
+    {
+        for (const auto & column : index.column_names)
+            indexed.insert(column);
+        /// For an index on an expression, e.g. `INDEX i lower(s)`, `column_names` names the result
+        /// (`lower(s)`); the predicate names the source column `s`.
+        if (index.expression)
+            for (const auto & column : index.expression->getRequiredColumns())
+                indexed.insert(column);
+    }
+    std::function<bool(const ASTPtr &)> walk = [&](const ASTPtr & node) -> bool
+    {
+        if (!node)
+            return false;
+        if (const auto * ident = node->as<ASTIdentifier>())
+            if (indexed.contains(ident->shortName()))
+                return true;
+        for (const auto & child : node->children)
+            if (walk(child))
+                return true;
+        return false;
+    };
+    return walk(where);
+}
+
+/// True if the subtree contains at least one function call (anything the expression JIT could compile).
+bool containsFunctionCall(const ASTPtr & ast)
+{
+    if (!ast)
+        return false;
+    if (ast->as<ASTFunction>())
+        return true;
+    for (const auto & child : ast->children)
+        if (containsFunctionCall(child))
+            return true;
+    return false;
+}
+
+/// True if the FROM clause has a JOIN or a subquery — the shapes where unused columns can arise.
+bool hasJoinOrSubquerySource(const ASTSelectQuery & select)
+{
+    if (!select.tables())
+        return false;
+    for (const auto & child : select.tables()->children)
+    {
+        const auto * elem = child->as<ASTTablesInSelectQueryElement>();
+        if (!elem)
+            continue;
+        if (elem->table_join)
+            return true;
+        if (const auto * te = elem->table_expression ? elem->table_expression->as<ASTTableExpression>() : nullptr)
+            if (te->subquery)
+                return true;
+    }
+    return false;
+}
+
+}
+
+bool QueryOracleChecker::checkSkipIndexEquivalence(const ASTSelectQuery & select, const ContextMutablePtr & context)
+{
+    /// Skip (data-skipping) indexes only prune granules that cannot match; they must never change
+    /// the result. Running byte-identical SQL with `use_skip_indexes=0` vs `=1` must return the
+    /// identical multiset — a difference is a real granule-pruning bug. Both sides run the SAME
+    /// text (only the setting differs), so the usual structural gates that protect AST rewrites do
+    /// not apply; require a single MergeTree-family table and a WHERE (nothing to prune otherwise).
+    if (!select.where())
+        return false;
+
+    auto storage = resolveSingleTableStorage(select, context);
+    if (!storage || !storage->getName().ends_with("MergeTree"))
+        return false;
+
+    /// `use_skip_indexes` is only consulted when the table has a secondary index AND the predicate
+    /// touches an indexed column; otherwise both runs take the identical read path and the
+    /// comparison would be a no-op counted as a check.
+    const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
+    if (!whereTouchesSkipIndexColumn(select.where(), metadata_snapshot->getSecondaryIndices()))
+        return false;
+
+    if (hasNonDeterministicFunctions(select.clone(), context))
+        return false;
+    /// `stripOrderAndLimit` below deletes the range-limit clauses, so a limited query would be
+    /// validated as a different (unbounded) query than the one that ran; skip those. An unordered
+    /// window function is also permitted to renumber rows across the two executions.
+    if (select.limitLength() || select.limitBy() || select.limitOffset()
+        || select.limitAfter() || select.limitUntil())
+        return false;
+    if (hasWindowFunctionWithoutOrderByAnywhere(select))
+        return false;
+    /// `stripOrderAndLimit` also removes ORDER BY, and an `arrayJoin` there multiplies the rows.
+    if (expressionContainsArrayJoin(select.orderBy()))
+        return false;
+
+    /// Strip ORDER BY / LIMIT / SETTINGS (the last so the query cannot override our overlay) and
+    /// compare the row multiset.
+    auto q_ast = select.clone();
+    stripOrderAndLimit(q_ast->as<ASTSelectQuery &>());
+    const String sql = formatAST(q_ast);
+    if (sql.size() > MAX_ORACLE_QUERY_LENGTH)
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "skip-index-equivalence oracle: {}", sql);
+
+    const std::vector<std::pair<String, Field>> off{{"use_skip_indexes", Field(UInt64(0))}};
+    const std::vector<std::pair<String, Field>> on{{"use_skip_indexes", Field(UInt64(1))}};
+
+    auto off_rows_opt = OracleExec::executeRows(sql, context, ResultShape::SortedBag, off);
+    auto on_rows_opt = OracleExec::executeRows(sql, context, ResultShape::SortedBag, on);
+    if (!off_rows_opt || !on_rows_opt)
+        return false;
+
+    if (!OracleExec::isStable(sql, *off_rows_opt, context, ResultShape::SortedBag, off))
+        return false;
+
+    /// A join or a correlated subquery over a float key may keep another of `-0` and `0` in each form.
+    if (!OracleCompare::equalUpToZeroSign(*off_rows_opt, *on_rows_opt))
+    {
+        raiseOracleMismatch(fmt::format(
+            "skip-index-equivalence oracle mismatch!\n"
+            "use_skip_indexes=0 ({} rows) vs use_skip_indexes=1 ({} rows): {}\n{}",
+            off_rows_opt->size(), on_rows_opt->size(), sql,
+            OracleCompare::diffSummary(*off_rows_opt, *on_rows_opt)), context);
+    }
+
+    LOG_TRACE(logger, "skip-index-equivalence oracle passed ({} rows)", off_rows_opt->size());
+    return true;
+}
+
+bool QueryOracleChecker::checkSettingFlipSweep(const ASTSelectQuery & select, const ContextMutablePtr & context)
+{
+    /// Toggle one result-invariant optimizer/cache setting off vs on and require byte-identical SQL
+    /// to return the identical multiset. These settings are pure optimizations/caches that must
+    /// never change the result, so a divergence is a real bug. Both sides run the same text, so the
+    /// structural gates that protect AST rewrites do not apply — only determinism + read stability.
+    /// Settings already covered by checkDQP are intentionally NOT repeated here.
+    /// Each flip is only consulted on a specific query shape; comparing 0 vs 1 on a query that never
+    /// reaches the toggled code path is a no-op that must not be counted as a check. Settings whose
+    /// code path needs an ORDER BY or LIMIT (`read_in_order_use_virtual_row`,
+    /// `query_plan_optimize_lazy_materialization`, `compile_sort_description`,
+    /// `optimize_sorting_by_input_stream_properties`) are excluded outright: `stripOrderAndLimit`
+    /// removes exactly the clauses they act on, so they could never be exercised here.
+    /// `enable_memory_bound_merging_of_aggregation_results` is consulted only when merging the
+    /// aggregation states of remote or parallel replicas, which an oracle sub-query never does here,
+    /// so it is not swept either.
+    if (!select.tables())
+        return false;
+    if (hasNonDeterministicFunctions(select.clone(), context))
+        return false;
+    /// `stripOrderAndLimit` below deletes the range-limit clauses, so a limited query would be
+    /// validated as a different (unbounded) query than the one that ran; skip those. An unordered
+    /// window function is also permitted to renumber rows across the two executions.
+    if (select.limitLength() || select.limitBy() || select.limitOffset()
+        || select.limitAfter() || select.limitUntil())
+        return false;
+    if (hasWindowFunctionWithoutOrderByAnywhere(select))
+        return false;
+    /// `stripOrderAndLimit` also removes ORDER BY, and an `arrayJoin` there multiplies the rows.
+    if (expressionContainsArrayJoin(select.orderBy()))
+        return false;
+
+    const auto storage = resolveSingleTableStorage(select, context);
+    const bool merge_tree_scan = storage && storage->getName().ends_with("MergeTree");
+    const bool has_filter = select.where() || select.prewhere();
+    const bool has_functions = containsFunctionCall(select.select()) || containsFunctionCall(select.where())
+        || containsFunctionCall(select.prewhere()) || containsFunctionCall(select.having());
+
+    /// The plan optimizations below are applied only under `query_plan_enable_optimizations`; with it
+    /// off, flipping one compares the same plan twice.
+    const bool plan_optimizations = context->getSettingsRef()[Setting::query_plan_enable_optimizations];
+
+    std::vector<std::string_view> flips;
+    /// Caches / read-time optimizations: need a condition over a MergeTree read.
+    if (has_filter && merge_tree_scan)
+        flips.push_back("use_query_condition_cache");
+    /// PREWHERE optimization: needs a WHERE that could be moved, over a MergeTree read.
+    if (plan_optimizations && select.where() && merge_tree_scan)
+        flips.push_back("optimize_move_to_prewhere");
+    /// DISTINCT-in-order: needs a DistinctStep over an ordered MergeTree read.
+    if (plan_optimizations && select.distinct && merge_tree_scan)
+        flips.push_back("optimize_distinct_in_order");
+    /// Expression / aggregate JIT: need something to compile. `compile_aggregate_expressions`
+    /// only affects the compilation of aggregate *functions*, so a bare `GROUP BY` without an
+    /// aggregate (e.g. `SELECT a FROM t GROUP BY a`) must not arm it.
+    if (has_functions)
+        flips.push_back("compile_expressions");
+    if (hasAggregates(select))
+        flips.push_back("compile_aggregate_expressions");
+    /// Aggregation in order: reads in order only when the GROUP BY keys start with the sorting key
+    /// of the MergeTree table, so require the first key to be its first sorting-key column.
+    if (plan_optimizations && select.groupBy() && !select.groupBy()->children.empty() && merge_tree_scan)
+    {
+        const auto * first_key = select.groupBy()->children.front()->as<ASTIdentifier>();
+        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
+        const Names sorting_key = metadata_snapshot->getSortingKeyColumns();
+        if (first_key && !sorting_key.empty() && first_key->shortName() == sorting_key.front())
+            flips.push_back("optimize_aggregation_in_order");
+    }
+    /// Plan-shape optimizations: need filters / unused-column producers respectively.
+    if (plan_optimizations && has_filter)
+        flips.push_back("query_plan_merge_filters");
+    if (plan_optimizations && hasJoinOrSubquerySource(select))
+        flips.push_back("query_plan_remove_unused_columns");
+    /// The flip is applied as an overlay on top of the oracle context's pins, so flipping a pinned
+    /// setting would silently undo a neutralization on both sides; never sweep one.
+    std::erase_if(flips, [](std::string_view name) { return isPinnedByOracleContext(name); });
+    if (flips.empty())
+        return false;
+
+    const std::string_view flip = flips[thread_local_rng() % flips.size()];
+
+    /// Strip ORDER BY / LIMIT / SETTINGS (so the query cannot override our overlay) and compare
+    /// the row multiset.
+    auto q_ast = select.clone();
+    stripOrderAndLimit(q_ast->as<ASTSelectQuery &>());
+    const String sql = formatAST(q_ast);
+    if (sql.size() > MAX_ORACLE_QUERY_LENGTH)
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "setting-flip-sweep oracle ({}): {}", flip, sql);
+
+    std::vector<std::pair<String, Field>> off{{String(flip), Field(UInt64(0))}};
+    std::vector<std::pair<String, Field>> on{{String(flip), Field(UInt64(1))}};
+    /// The JIT compile thresholds default to 3, so the first execution of a unique fuzzed query
+    /// never reaches compiled code and the on-side flip would be a no-op. Lower the matching
+    /// threshold on both sides (it is inert when the compile flag is off) so flipping the flag
+    /// actually exercises the compiled path it is meant to validate.
+    if (flip == "compile_expressions")
+    {
+        off.emplace_back("min_count_to_compile_expression", Field(UInt64(0)));
+        on.emplace_back("min_count_to_compile_expression", Field(UInt64(0)));
+    }
+    else if (flip == "compile_aggregate_expressions")
+    {
+        off.emplace_back("min_count_to_compile_aggregate_expression", Field(UInt64(0)));
+        on.emplace_back("min_count_to_compile_aggregate_expression", Field(UInt64(0)));
+    }
+
+    auto off_rows_opt = OracleExec::executeRows(sql, context, ResultShape::SortedBag, off);
+    auto on_rows_opt = OracleExec::executeRows(sql, context, ResultShape::SortedBag, on);
+    if (!off_rows_opt || !on_rows_opt)
+        return false;
+
+    if (!OracleExec::isStable(sql, *off_rows_opt, context, ResultShape::SortedBag, off))
+        return false;
+
+    /// A flipped setting can change the order of the rows, so `min`, `max` or DISTINCT keep another of `-0` and `0`.
+    if (!OracleCompare::equalUpToZeroSign(*off_rows_opt, *on_rows_opt))
+    {
+        raiseOracleMismatch(fmt::format(
+            "setting-flip-sweep oracle mismatch!\n"
+            "{}=0 ({} rows) vs {}=1 ({} rows): {}\n{}",
+            flip, off_rows_opt->size(), flip, on_rows_opt->size(), sql,
+            OracleCompare::diffSummary(*off_rows_opt, *on_rows_opt)), context);
+    }
+
+    LOG_TRACE(logger, "setting-flip-sweep oracle passed ({}, {} rows)", flip, off_rows_opt->size());
+    return true;
+}
+
+bool QueryOracleChecker::checkCodecRoundtrip(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle: ignores the fuzzed query and instead checks that codecs are lossless.
+    /// Identical data stored under CODEC(NONE) vs compression codecs must read back identical; a
+    /// difference is a real codec (de)compression bug. Rate-limited to keep fixture churn low.
+    if (thread_local_rng() % 50 != 0)
+        return false;
+
+    OracleFixture fixture("codec", context);
+    if (!fixture.valid())
+        return false;
+
+    const String plain = fixture.allocName("plain");
+    const String coded = fixture.allocName("coded");
+
+    if (!fixture.execute(
+            "CREATE TABLE " + plain + " (k UInt64 CODEC(NONE), i Int64 CODEC(NONE), f Float64 CODEC(NONE),"
+            " s String CODEC(NONE)) ENGINE = MergeTree ORDER BY k"))
+        return false;
+    const String coded_create_prefix = "CREATE TABLE ";
+    const String coded_create_suffix = " (k UInt64, i Int64 CODEC(Delta, LZ4), f Float64 CODEC(Gorilla, ZSTD),"
+        " s String CODEC(ZSTD)) ENGINE = MergeTree ORDER BY k";
+    if (!fixture.execute(coded_create_prefix + coded + coded_create_suffix))
+        return false;
+
+    /// Deterministic identical seed for both (INSERT ... SELECT FROM numbers; never rand/now).
+    const String seed = " SELECT number, toInt64(number) * 7 - 100, number * 0.5, toString(number % 97) FROM numbers(500)";
+    if (!fixture.execute("INSERT INTO " + plain + seed))
+        return false;
+    /// The write of the coded table compresses the data, so its failure can itself be the codec bug.
+    /// Both INSERTs run in the same fixture context with the same data, so only an error a broken
+    /// codec can raise counts (see `isPossibleCodecFailure`); one that reproduces on a fresh table with
+    /// the same codecs (so a partly written first attempt cannot affect it) is reported.
+    if (const auto coded_insert = fixture.tryExecute("INSERT INTO " + coded + seed); coded_insert.error_code)
+    {
+        if (coded_insert.error_code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "{}", coded_insert.error_message);
+        if (!isPossibleCodecFailure(*coded_insert.error_code))
+            return false;
+        const String coded_again = fixture.allocName("coded");
+        if (!fixture.execute(coded_create_prefix + coded_again + coded_create_suffix))
+            return false;
+        const auto again = fixture.tryExecute("INSERT INTO " + coded_again + seed);
+        if (again.error_code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "{}", again.error_message);
+        if (again.error_code != coded_insert.error_code)
+            return false;
+
+        ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+        raiseOracleMismatch(fmt::format(
+            "codec round-trip oracle mismatch!\n"
+            "INSERT into CODEC(NONE) table {} succeeded, but INSERT into codec tables {} and {} failed: {}",
+            plain, coded, coded_again, coded_insert.error_message), context, &fixture);
+    }
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "codec round-trip oracle: {} (CODEC(NONE)) vs {} (codecs)", plain, coded);
+
+    /// Error-observing execution: a one-sided failure (the reference reads fine but the codec
+    /// table throws while compressing/decompressing) is itself the codec bug this oracle exists
+    /// to catch, so it must not be downgraded to a skip by the dispatch's catch-all.
+    const String coded_sql = "SELECT * FROM " + coded;
+    auto plain_out = OracleExec::tryExecuteRows("SELECT * FROM " + plain, fixture.context(), ResultShape::SortedBag);
+    auto coded_out = OracleExec::tryExecuteRows(coded_sql, fixture.context(), ResultShape::SortedBag);
+
+    /// A disconnected client ends the sweep; the fixture drops its tables while this unwinds.
+    for (const auto * out : {&plain_out, &coded_out})
+        if (out->error_code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "{}", out->error_message);
+
+    /// The CODEC(NONE) reference read must itself succeed for any comparison to be meaningful; if
+    /// even the control overflows or fails there is nothing trustworthy to compare against — skip.
+    if (plain_out.overflow || plain_out.error_code || !plain_out.rows)
+        return false;
+    /// A coded-side overflow is not a bug (the data merely formatted larger) — skip.
+    if (coded_out.overflow)
+        return false;
+
+    if (coded_out.error_code || !coded_out.rows)
+    {
+        /// Only an error a broken codec can raise counts (see `isPossibleCodecFailure`), and a codec
+        /// failure reproduces on the same parts.
+        if (!coded_out.error_code || !isPossibleCodecFailure(*coded_out.error_code))
+            return false;
+        auto coded_again = OracleExec::tryExecuteRows(coded_sql, fixture.context(), ResultShape::SortedBag);
+        if (coded_again.error_code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "{}", coded_again.error_message);
+        if (coded_again.error_code != coded_out.error_code)
+            return false;
+
+        raiseOracleMismatch(fmt::format(
+            "codec round-trip oracle mismatch!\n"
+            "CODEC(NONE) table {} read {} rows, but codec table {} failed to read: {}",
+            plain, plain_out.rows->size(), coded, coded_out.error_message), context, &fixture);
+    }
+
+    if (!OracleCompare::equal(*plain_out.rows, *coded_out.rows))
+    {
+        raiseOracleMismatch(fmt::format(
+            "codec round-trip oracle mismatch!\n"
+            "CODEC(NONE) table {} ({} rows) vs codec table {} ({} rows)\n{}",
+            plain, plain_out.rows->size(), coded, coded_out.rows->size(),
+            OracleCompare::diffSummary(*plain_out.rows, *coded_out.rows)), context, &fixture);
+    }
+
+    LOG_TRACE(logger, "codec round-trip oracle passed ({} rows)", plain_out.rows->size());
+    return true;
+}
+
+bool QueryOracleChecker::checkEngineEquivalence(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle: the storage engine must not change the logical data. Identical schema and
+    /// deterministic seed in a MergeTree vs a row-based engine must read back the identical multiset;
+    /// a difference is a real engine read/serialization bug. Rate-limited to keep fixture churn low.
+    if (thread_local_rng() % 50 != 0)
+        return false;
+
+    OracleFixture fixture("engine", context);
+    if (!fixture.valid())
+        return false;
+
+    static constexpr std::array<std::string_view, 4> row_engines = {"Memory", "TinyLog", "StripeLog", "Log"};
+    const std::string_view other_engine = row_engines[thread_local_rng() % row_engines.size()];
+
+    const String mt = fixture.allocName("mt");
+    const String other = fixture.allocName("row");
+
+    /// A schema with varied types to stress each engine's serialization.
+    const String columns = " (k UInt64, i Int64, f Float64, s String, n Nullable(Int64),"
+                           " a Array(Int32), fs FixedString(4), dt DateTime)";
+    if (!fixture.execute("CREATE TABLE " + mt + columns + " ENGINE = MergeTree ORDER BY k"))
+        return false;
+    if (!fixture.execute("CREATE TABLE " + other + columns + " ENGINE = " + String(other_engine)))
+        return false;
+
+    const String seed = " SELECT number, toInt64(number) * 3 - 200, number * 0.25,"
+                        " toString(number % 91), if(number % 6 = 0, NULL, toInt64(number)),"
+                        " range(number % 5), toFixedString(toString(number % 900), 4),"
+                        " toDateTime('2021-01-01 00:00:00') + number FROM numbers(400)";
+    if (!fixture.execute("INSERT INTO " + mt + seed) || !fixture.execute("INSERT INTO " + other + seed))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "engine-equivalence oracle: {} (MergeTree) vs {} ({})", mt, other, other_engine);
+
+    auto mt_rows_opt = OracleExec::executeRows("SELECT * FROM " + mt, context, ResultShape::SortedBag);
+    auto other_rows_opt = OracleExec::executeRows("SELECT * FROM " + other, context, ResultShape::SortedBag);
+    if (!mt_rows_opt || !other_rows_opt)
+        return false;
+
+    if (!OracleCompare::equal(*mt_rows_opt, *other_rows_opt))
+    {
+        raiseOracleMismatch(fmt::format(
+            "engine-equivalence oracle mismatch!\n"
+            "MergeTree table {} ({} rows) vs {} table {} ({} rows)\n{}",
+            mt, mt_rows_opt->size(), other_engine, other, other_rows_opt->size(),
+            OracleCompare::diffSummary(*mt_rows_opt, *other_rows_opt)), context, &fixture);
+    }
+
+    LOG_TRACE(logger, "engine-equivalence oracle passed ({} rows)", mt_rows_opt->size());
+    return true;
+}
+
+bool QueryOracleChecker::checkPartitionEquivalence(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle: PARTITION BY is transparent to query results. The same query over
+    /// identical data in a partitioned vs a non-partitioned MergeTree must return the identical
+    /// multiset; a difference is a real partition-pruning or cross-partition-merge bug. Only exact
+    /// (integer) aggregates are used, so cross-partition merging cannot differ by float rounding.
+    if (thread_local_rng() % 50 != 0)
+        return false;
+
+    OracleFixture fixture("partition", context);
+    if (!fixture.valid())
+        return false;
+
+    const String part = fixture.allocName("part");
+    const String nopart = fixture.allocName("nopart");
+    const String cols = " (k UInt64, g UInt8, v Int64, s String)";
+    if (!fixture.execute("CREATE TABLE " + part + cols + " ENGINE = MergeTree PARTITION BY g ORDER BY k"))
+        return false;
+    if (!fixture.execute("CREATE TABLE " + nopart + cols + " ENGINE = MergeTree ORDER BY k"))
+        return false;
+
+    const String seed = " SELECT number, number % 8, toInt64(number) * 3 - 500, toString(number % 53) FROM numbers(600)";
+    if (!fixture.execute("INSERT INTO " + part + seed) || !fixture.execute("INSERT INTO " + nopart + seed))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "partition-equivalence oracle: {} (partitioned) vs {}", part, nopart);
+
+    /// Representative queries; each must return the same multiset from both tables. {prefix, suffix}
+    /// with the table name spliced in between.
+    static const std::array<std::pair<std::string_view, std::string_view>, 3> query_shapes = {{
+        {"SELECT k, g, v, s FROM ", ""},
+        {"SELECT g, count(), sum(v), min(v), max(v) FROM ", " GROUP BY g"},
+        {"SELECT k, v FROM ", " WHERE v > 0 AND g < 4"},
+    }};
+
+    for (const auto & [prefix, suffix] : query_shapes)
+    {
+        const String qp = String(prefix) + part + String(suffix);
+        const String qn = String(prefix) + nopart + String(suffix);
+        auto part_rows_opt = OracleExec::executeRows(qp, context, ResultShape::SortedBag);
+        auto nopart_rows_opt = OracleExec::executeRows(qn, context, ResultShape::SortedBag);
+        if (!part_rows_opt || !nopart_rows_opt)
+            return false;
+
+        if (!OracleCompare::equal(*part_rows_opt, *nopart_rows_opt))
+        {
+            raiseOracleMismatch(fmt::format(
+                "partition-equivalence oracle mismatch!\n"
+                "partitioned ({} rows): {}\n"
+                "non-partitioned ({} rows): {}\n{}",
+                part_rows_opt->size(), qp,
+                nopart_rows_opt->size(), qn,
+                OracleCompare::diffSummary(*part_rows_opt, *nopart_rows_opt)), context, &fixture);
+        }
+    }
+
+    LOG_TRACE(logger, "partition-equivalence oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkLowCardinalityEquivalence(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle: LowCardinality(T) is a storage encoding of T with identical logical
+    /// values. The same query over identical data stored as LowCardinality(String) vs plain String
+    /// must read back and group identically; a difference is a real LowCardinality bug.
+    if (thread_local_rng() % 50 != 0)
+        return false;
+
+    OracleFixture fixture("lowcard", context);
+    if (!fixture.valid())
+        return false;
+
+    const String lc = fixture.allocName("lc");
+    const String plain = fixture.allocName("plain");
+    if (!fixture.execute("CREATE TABLE " + lc + " (k UInt64, s LowCardinality(String), n Int64) ENGINE = MergeTree ORDER BY k"))
+        return false;
+    if (!fixture.execute("CREATE TABLE " + plain + " (k UInt64, s String, n Int64) ENGINE = MergeTree ORDER BY k"))
+        return false;
+
+    const String seed = " SELECT number, toString(number % 37), toInt64(number) * 5 - 300 FROM numbers(500)";
+    if (!fixture.execute("INSERT INTO " + lc + seed) || !fixture.execute("INSERT INTO " + plain + seed))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "LowCardinality-equivalence oracle: {} (LC) vs {}", lc, plain);
+
+    static const std::array<std::pair<std::string_view, std::string_view>, 3> query_shapes = {{
+        {"SELECT k, s, n FROM ", ""},
+        {"SELECT s, count(), sum(n) FROM ", " GROUP BY s"},
+        {"SELECT k, s FROM ", " WHERE s > '2'"},
+    }};
+
+    for (const auto & [prefix, suffix] : query_shapes)
+    {
+        const String qlc = String(prefix) + lc + String(suffix);
+        const String qpl = String(prefix) + plain + String(suffix);
+        auto lc_rows_opt = OracleExec::executeRows(qlc, context, ResultShape::SortedBag);
+        auto plain_rows_opt = OracleExec::executeRows(qpl, context, ResultShape::SortedBag);
+        if (!lc_rows_opt || !plain_rows_opt)
+            return false;
+
+        if (!OracleCompare::equal(*lc_rows_opt, *plain_rows_opt))
+        {
+            raiseOracleMismatch(fmt::format(
+                "LowCardinality-equivalence oracle mismatch!\n"
+                "LowCardinality ({} rows): {}\n"
+                "plain ({} rows): {}\n{}",
+                lc_rows_opt->size(), qlc,
+                plain_rows_opt->size(), qpl,
+                OracleCompare::diffSummary(*lc_rows_opt, *plain_rows_opt)), context, &fixture);
+        }
+    }
+
+    LOG_TRACE(logger, "LowCardinality-equivalence oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkSampleEquivalence(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle: SAMPLE 1.0 reads the entire table (sample coefficient 1 = 100%), so on a
+    /// table with a SAMPLE BY key the same query with SAMPLE 1.0 must return the identical multiset
+    /// as without it; a difference is a real sampling bug. Rate-limited.
+    if (thread_local_rng() % 50 != 0)
+        return false;
+
+    OracleFixture fixture("sample", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    /// SAMPLE BY must be part of the primary key.
+    if (!fixture.execute(
+            "CREATE TABLE " + tbl + " (k UInt64, v Int64, s String) ENGINE = MergeTree"
+            " ORDER BY (intHash32(k)) SAMPLE BY intHash32(k)"))
+        return false;
+    if (!fixture.execute(
+            "INSERT INTO " + tbl + " SELECT number, toInt64(number) * 2 - 100, toString(number % 61) FROM numbers(1000)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "SAMPLE-equivalence oracle: {}", tbl);
+
+    static const std::array<std::pair<std::string_view, std::string_view>, 2> query_shapes = {{
+        {"SELECT k, v, s FROM ", ""},
+        {"SELECT count(), sum(v) FROM ", ""},
+    }};
+
+    for (const auto & [prefix, suffix] : query_shapes)
+    {
+        const String q_full = String(prefix) + tbl + String(suffix);
+        const String q_sample = String(prefix) + tbl + " SAMPLE 1.0" + String(suffix);
+        auto full_rows_opt = OracleExec::executeRows(q_full, context, ResultShape::SortedBag);
+        auto sample_rows_opt = OracleExec::executeRows(q_sample, context, ResultShape::SortedBag);
+        if (!full_rows_opt || !sample_rows_opt)
+            return false;
+
+        if (!OracleCompare::equal(*full_rows_opt, *sample_rows_opt))
+        {
+            raiseOracleMismatch(fmt::format(
+                "SAMPLE-equivalence oracle mismatch!\n"
+                "no SAMPLE ({} rows): {}\n"
+                "SAMPLE 1.0 ({} rows): {}\n{}",
+                full_rows_opt->size(), q_full,
+                sample_rows_opt->size(), q_sample,
+                OracleCompare::diffSummary(*full_rows_opt, *sample_rows_opt)), context, &fixture);
+        }
+    }
+
+    LOG_TRACE(logger, "SAMPLE-equivalence oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkProjectionEquivalence(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle: a projection is a redundant re-sorted/aggregated copy that must never
+    /// change results. The same query with optimize_use_projections=0 vs =1 must be identical; a
+    /// difference is a real projection bug. Only INTEGER aggregates are used: float sums are
+    /// non-associative, so the projection (pre-aggregated) vs base-table (aggregated at read) paths
+    /// could differ by rounding and produce a false positive.
+    if (thread_local_rng() % 50 != 0)
+        return false;
+
+    OracleFixture fixture("projection", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute(
+            "CREATE TABLE " + tbl + " (k UInt64, g UInt8, v Int64,"
+            " PROJECTION agg (SELECT g, sum(v), count() GROUP BY g)) ENGINE = MergeTree ORDER BY k"))
+        return false;
+    if (!fixture.execute(
+            "INSERT INTO " + tbl + " SELECT number, number % 10, toInt64(number) * 3 - 500 FROM numbers(2000)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "projection-equivalence oracle: {}", tbl);
+
+    const std::vector<std::pair<String, Field>> proj_off{{"optimize_use_projections", Field(UInt64(0))}};
+    const std::vector<std::pair<String, Field>> proj_on{
+        {"optimize_use_projections", Field(UInt64(1))}, {"optimize_use_implicit_projections", Field(UInt64(1))}};
+
+    static const std::array<std::string_view, 2> queries = {
+        "SELECT g, sum(v), count() FROM ",
+        "SELECT g, count() FROM ",
+    };
+    for (const std::string_view q_prefix : queries)
+    {
+        const String sql = String(q_prefix) + tbl + " GROUP BY g";
+        auto off_rows_opt = OracleExec::executeRows(sql, context, ResultShape::SortedBag, proj_off);
+        auto on_rows_opt = OracleExec::executeRows(sql, context, ResultShape::SortedBag, proj_on);
+        if (!off_rows_opt || !on_rows_opt)
+            return false;
+
+        if (!OracleCompare::equal(*off_rows_opt, *on_rows_opt))
+        {
+            raiseOracleMismatch(fmt::format(
+                "projection-equivalence oracle mismatch!\n"
+                "optimize_use_projections=0 ({} rows) vs =1 ({} rows): {}\n{}",
+                off_rows_opt->size(), on_rows_opt->size(), sql,
+                OracleCompare::diffSummary(*off_rows_opt, *on_rows_opt)), context, &fixture);
+        }
+    }
+
+    LOG_TRACE(logger, "projection-equivalence oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkAggregateIfIdentity(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle: the -If aggregate combinator must equal the same aggregate computed by a
+    /// DIFFERENT path (arithmetic/if masking), not via FILTER (which may just be rewritten to -If,
+    /// making the check vacuous). All identities below are provably exact for integer inputs:
+    ///   countIf(c)      == sum(toUInt64(c))
+    ///   sumIf(v, c)     == sum(v * toInt64(c))            (v*0=0, v*1=v; both sum the same values)
+    ///   maxIf(v, c)     == max(if(c, v, NULL))            (max ignores the NULL else)
+    ///   minIf(v, c)     == min(if(c, v, NULL))
+    ///   uniqExactIf(v,c)== uniqExact(if(c, v, NULL))      (uniqExact ignores NULL)
+    /// A divergence is a real -If / aggregation bug. Comparison is a single server-side boolean
+    /// (typed computation policy), read via executeScalar.
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("aggif", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (k UInt64, v Int64, c UInt8) ENGINE = MergeTree ORDER BY k"))
+        return false;
+    if (!fixture.execute(
+            "INSERT INTO " + tbl + " SELECT number, toInt64(number) * 7 - 300, toUInt8(number % 3) FROM numbers(800)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "aggregate-If identity oracle: {}", tbl);
+
+    const String probe =
+        "SELECT (countIf(c = 1) IS NOT DISTINCT FROM sum(toUInt64(c = 1)))"
+        " AND (sumIf(v, c = 1) IS NOT DISTINCT FROM sum(v * toInt64(c = 1)))"
+        " AND (maxIf(v, c = 1) IS NOT DISTINCT FROM max(if(c = 1, v, NULL)))"
+        " AND (minIf(v, c = 1) IS NOT DISTINCT FROM min(if(c = 1, v, NULL)))"
+        " AND (uniqExactIf(v, c = 1) IS NOT DISTINCT FROM uniqExact(if(c = 1, v, NULL)))"
+        " FROM " + tbl;
+
+    auto value = OracleExec::executeScalar(probe, context);
+    if (!value || value->isNull())
+        return false; /// could not evaluate the identity — skip rather than risk a false positive
+
+    UInt64 all_hold = 0;
+    try
+    {
+        all_hold = value->safeGet<UInt64>();
+    }
+    catch (...)
+    {
+        /// Ok: fail-close: an unusable probe result means the oracle cannot evaluate, so skip.
+        return false;
+    }
+
+    if (all_hold != 1)
+    {
+        raiseOracleMismatch(fmt::format(
+            "aggregate-If identity oracle mismatch!\n"
+            "One of countIf/sumIf/maxIf/minIf/uniqExactIf disagrees with its masking equivalent on table {}.\n"
+            "Probe: {}",
+            tbl, probe), context, &fixture);
+    }
+
+    LOG_TRACE(logger, "aggregate-If identity oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkNullIdentity(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle: sound NULL-handling equivalences that must hold for every row over
+    /// Nullable data (each verified with IS NOT DISTINCT FROM so NULL==NULL counts as equal):
+    ///   ifNull(a, b)   == if(isNull(a), b, a)
+    ///   coalesce(a, b) == ifNull(a, b)
+    ///   nullIf(a, b)   == if(a = b, NULL, a)
+    ///   isNull(a)      == (a IS NULL)
+    ///   isNotNull(a)   == (a IS NOT NULL)
+    /// The probe counts violating rows across all identities; a non-zero count is a real bug.
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("nullid", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (k UInt64, a Nullable(Int64), b Nullable(Int64)) ENGINE = MergeTree ORDER BY k"))
+        return false;
+    /// Mix of NULL/non-NULL, and rows where a=b, a!=b, either NULL.
+    if (!fixture.execute(
+            "INSERT INTO " + tbl + " SELECT number,"
+            " if(number % 4 = 0, NULL, toInt64(number % 20)),"
+            " if(number % 5 = 0, NULL, toInt64(number % 20)) FROM numbers(1000)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "NULL-identity oracle: {}", tbl);
+
+    const String probe =
+        "SELECT countIf(NOT (ifNull(a, b) IS NOT DISTINCT FROM if(isNull(a), b, a)))"
+        " + countIf(NOT (coalesce(a, b) IS NOT DISTINCT FROM ifNull(a, b)))"
+        " + countIf(NOT (nullIf(a, b) IS NOT DISTINCT FROM if(a = b, NULL, a)))"
+        " + countIf(isNull(a) != (a IS NULL))"
+        " + countIf(isNotNull(a) != (a IS NOT NULL))"
+        " FROM " + tbl;
+
+    auto value = OracleExec::executeScalar(probe, context);
+    if (!value || value->isNull())
+        return false;
+
+    UInt64 violations = 0;
+    try
+    {
+        violations = value->safeGet<UInt64>();
+    }
+    catch (...)
+    {
+        /// Ok: fail-close: an unusable probe result means the oracle cannot evaluate, so skip.
+        return false;
+    }
+
+    if (violations != 0)
+    {
+        raiseOracleMismatch(fmt::format(
+            "NULL-identity oracle mismatch!\n"
+            "{} rows violate a NULL-handling identity (ifNull/coalesce/nullIf/isNull) on table {}.\n"
+            "Probe: {}",
+            violations, tbl, probe), context, &fixture);
+    }
+
+    LOG_TRACE(logger, "NULL-identity oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkCastRoundtrip(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle: integers and Dates have an exact textual representation, so a round-trip
+    /// through String must return the original value: CAST(CAST(x AS String) AS T) == x. A violation
+    /// is a real CAST / number-or-date parsing bug. (Floats are deliberately excluded — text
+    /// round-trips are not guaranteed bit-exact.) The probe counts violating rows (expected 0).
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("cast", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (k UInt64, i Int64, u UInt64, d Date) ENGINE = MergeTree ORDER BY k"))
+        return false;
+    if (!fixture.execute(
+            "INSERT INTO " + tbl + " SELECT number, toInt64(number) * 7 - 500, toUInt64(number) * 3,"
+            " toDate('2000-01-01') + (number % 9000) FROM numbers(1000)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "CAST round-trip oracle: {}", tbl);
+
+    const String probe =
+        "SELECT countIf(CAST(CAST(i AS String) AS Int64) != i)"
+        " + countIf(CAST(CAST(u AS String) AS UInt64) != u)"
+        " + countIf(CAST(CAST(d AS String) AS Date) != d)"
+        " + countIf(CAST(i AS Int64) != i)"
+        " FROM " + tbl;
+
+    auto value = OracleExec::executeScalar(probe, context);
+    if (!value || value->isNull())
+        return false;
+
+    UInt64 violations = 0;
+    try
+    {
+        violations = value->safeGet<UInt64>();
+    }
+    catch (...)
+    {
+        /// Ok: fail-close: an unusable probe result means the oracle cannot evaluate, so skip.
+        return false;
+    }
+
+    if (violations != 0)
+    {
+        raiseOracleMismatch(fmt::format(
+            "CAST round-trip oracle mismatch!\n"
+            "{} rows fail an integer/Date String round-trip on table {}.\n"
+            "Probe: {}",
+            violations, tbl, probe), context, &fixture);
+    }
+
+    LOG_TRACE(logger, "CAST round-trip oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkAggregateStateColumn(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_39): an AggregateFunction column stores the intermediate -State. A
+    /// state written with -State into an AggregatingMergeTree, persisted across parts, and read back
+    /// with -Merge must equal the direct aggregate over the raw data. Exact aggregates only
+    /// (sum over Int64, count) so cross-part merge cannot differ by float rounding.
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("aggstate", context);
+    if (!fixture.valid())
+        return false;
+
+    const String raw = fixture.allocName("raw");
+    const String amt = fixture.allocName("amt");
+    if (!fixture.execute("CREATE TABLE " + raw + " (key UInt8, x Int64) ENGINE = MergeTree ORDER BY key"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + raw + " SELECT number % 8, toInt64(number) * 3 - 400 FROM numbers(1000)"))
+        return false;
+    if (!fixture.execute(
+            "CREATE TABLE " + amt + " (key UInt8, cs AggregateFunction(sum, Int64), cc AggregateFunction(count))"
+            " ENGINE = AggregatingMergeTree ORDER BY key"))
+        return false;
+    /// Two disjoint partitions of raw -> multiple state rows per key, combined at read time.
+    if (!fixture.execute("INSERT INTO " + amt + " SELECT key, sumState(x), countState() FROM " + raw + " WHERE key < 4 GROUP BY key"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + amt + " SELECT key, sumState(x), countState() FROM " + raw + " WHERE key >= 4 GROUP BY key"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "aggregate-state-column oracle: {} (states) vs {} (raw)", amt, raw);
+
+    auto merge_rows_opt = OracleExec::executeRows(
+        "SELECT key, sumMerge(cs), countMerge(cc) FROM " + amt + " GROUP BY key", context, ResultShape::SortedBag);
+    auto direct_rows_opt = OracleExec::executeRows(
+        "SELECT key, sum(x), count() FROM " + raw + " GROUP BY key", context, ResultShape::SortedBag);
+    if (!merge_rows_opt || !direct_rows_opt)
+        return false;
+
+    if (!OracleCompare::equal(*merge_rows_opt, *direct_rows_opt))
+    {
+        raiseOracleMismatch(fmt::format(
+            "aggregate-state-column oracle mismatch!\n"
+            "-Merge read of {} ({} rows) vs direct aggregate over {} ({} rows)\n{}",
+            amt, merge_rows_opt->size(), raw, direct_rows_opt->size(),
+            OracleCompare::diffSummary(*merge_rows_opt, *direct_rows_opt)), context, &fixture);
+    }
+
+    LOG_TRACE(logger, "aggregate-state-column oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkTupleSumming(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_38): a SummingMergeTree collapses rows sharing the ORDER BY key by
+    /// summing each non-key column, including per-element for a Tuple value column (under the table
+    /// setting allow_tuple_element_aggregation). A FINAL (query-time merged) read must equal an
+    /// element-wise sum over the same rows flattened into a plain MergeTree. Integer elements only
+    /// (exact). The FINAL here is in the oracle's OWN query, not the fuzzed query, so the global
+    /// FINAL gate does not apply.
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("tuplesum", context);
+    if (!fixture.valid())
+        return false;
+
+    const String smt = fixture.allocName("smt");
+    const String raw = fixture.allocName("raw");
+    if (!fixture.execute(
+            "CREATE TABLE " + smt + " (k UInt16, t Tuple(a Int64, b Int64), v Int64) ENGINE = SummingMergeTree"
+            " ORDER BY k SETTINGS allow_tuple_element_aggregation = 1"))
+        return false;
+    if (!fixture.execute("CREATE TABLE " + raw + " (k UInt16, t1 Int64, t2 Int64, v Int64) ENGINE = MergeTree ORDER BY k"))
+        return false;
+
+    /// Three INSERT blocks -> three parts each side, forcing SummingMergeTree to collapse on FINAL.
+    for (int block = 0; block < 3; ++block)
+    {
+        const String off = std::to_string(block * 300);
+        const String smt_seed =
+            "INSERT INTO " + smt + " SELECT number % 15, (toInt64(number % 7) - 3, toInt64(number % 5)), toInt64(number % 3)"
+            " FROM numbers(" + off + ", 300)";
+        const String raw_seed =
+            "INSERT INTO " + raw + " SELECT number % 15, toInt64(number % 7) - 3, toInt64(number % 5), toInt64(number % 3)"
+            " FROM numbers(" + off + ", 300)";
+        if (!fixture.execute(smt_seed) || !fixture.execute(raw_seed))
+            return false;
+    }
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "tuple-summing oracle: {} FINAL vs recomputed from {}", smt, raw);
+
+    auto smt_rows_opt = OracleExec::executeRows(
+        "SELECT k, t.a, t.b, v FROM " + smt + " FINAL", context, ResultShape::SortedBag);
+    auto raw_rows_opt = OracleExec::executeRows(
+        "SELECT k, sum(t1), sum(t2), sum(v) FROM " + raw + " GROUP BY k", context, ResultShape::SortedBag);
+    if (!smt_rows_opt || !raw_rows_opt)
+        return false;
+
+    if (!OracleCompare::equal(*smt_rows_opt, *raw_rows_opt))
+    {
+        raiseOracleMismatch(fmt::format(
+            "tuple-summing oracle mismatch!\n"
+            "SummingMergeTree {} FINAL ({} rows) vs recomputed sum over {} ({} rows)\n{}",
+            smt, smt_rows_opt->size(), raw, raw_rows_opt->size(),
+            OracleCompare::diffSummary(*smt_rows_opt, *raw_rows_opt)), context, &fixture);
+    }
+
+    LOG_TRACE(logger, "tuple-summing oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkSchemaRoundtrip(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_45): a table's DDL must be an idempotent fixed point. Take SHOW
+    /// CREATE of a feature-rich table, recreate a copy from that exact statement, and SHOW CREATE the
+    /// copy: normalized (table name erased) the two DDL strings must be byte-identical. If
+    /// re-parsing ClickHouse's own emitted DDL and re-serializing yields a different string, the
+    /// metadata round-trip is lossy/non-deterministic — a real serialization bug.
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("schemart", context);
+    if (!fixture.valid())
+        return false;
+
+    const String t1 = fixture.allocName("a");
+    const String t2 = fixture.allocName("b");
+
+    if (!fixture.execute(
+            "CREATE TABLE " + t1 + " (k UInt64, a Int64 CODEC(Delta, LZ4), s String CODEC(ZSTD), d Date,"
+            " m Map(String, UInt32), INDEX ix a TYPE minmax GRANULARITY 3)"
+            " ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY (k, a)"))
+        return false;
+
+    /// Read the DDL without the UUID so the recreate cannot collide and the compare is name-only.
+    const std::vector<std::pair<String, Field>> no_uuid{
+        {"show_table_uuid_in_table_create_query_if_not_nil", Field(UInt64(0))}};
+
+    auto ddl1_opt = OracleExec::executeScalar("SHOW CREATE TABLE " + t1, context, no_uuid);
+    if (!ddl1_opt || ddl1_opt->isNull())
+        return false;
+    String ddl1;
+    try { ddl1 = ddl1_opt->safeGet<String>(); } catch (...) { return false; /* Ok: fail-close: an unusable probe result means the oracle cannot evaluate, so skip. */ }
+
+    /// Recreate t2 from t1's own DDL (only the table name changes).
+    String create2 = ddl1;
+    for (size_t pos = 0; (pos = create2.find(t1, pos)) != String::npos; pos += t2.size())
+        create2.replace(pos, t1.size(), t2);
+    if (!fixture.execute(create2))
+        return false;
+
+    auto ddl2_opt = OracleExec::executeScalar("SHOW CREATE TABLE " + t2, context, no_uuid);
+    if (!ddl2_opt || ddl2_opt->isNull())
+        return false;
+    String ddl2;
+    try { ddl2 = ddl2_opt->safeGet<String>(); } catch (...) { return false; /* Ok: fail-close: an unusable probe result means the oracle cannot evaluate, so skip. */ }
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "schema round-trip oracle: {} vs recreated {}", t1, t2);
+
+    /// Normalize away the table identity (replace each table's own name with a placeholder).
+    auto normalize = [](String s, const String & name)
+    {
+        for (size_t pos = 0; (pos = s.find(name, pos)) != String::npos; pos += 1)
+            s.replace(pos, name.size(), "T");
+        return s;
+    };
+    const String norm1 = normalize(ddl1, t1);
+    const String norm2 = normalize(ddl2, t2);
+
+    if (norm1 != norm2)
+    {
+        raiseOracleMismatch(fmt::format(
+            "schema round-trip oracle mismatch!\n"
+            "original DDL (normalized): {}\n"
+            "recreated DDL (normalized): {}",
+            norm1, norm2), context, &fixture);
+    }
+
+    LOG_TRACE(logger, "schema round-trip oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkDeleteMutation(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded mutation oracle (task_40/41): DELETE removes exactly the rows where the predicate
+    /// is true. Against a never-mutated snapshot, the surviving rows of a mutated table must equal
+    /// the snapshot filtered by NOT p. The predicate is on a non-null Int64 column so 3-valued logic
+    /// cannot make "survivors" ambiguous. OracleMutationLifecycle: snapshot -> mutate (synchronously)
+    /// -> compare -> preserve-on-mismatch.
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("del", context);
+    if (!fixture.valid())
+        return false;
+
+    const String t = fixture.allocName("t");
+    const String snap = fixture.allocName("snap");
+    const String cols = " (k UInt64, g UInt8, v Int64) ENGINE = MergeTree ORDER BY k";
+    if (!fixture.execute("CREATE TABLE " + t + cols) || !fixture.execute("CREATE TABLE " + snap + cols))
+        return false;
+    const String seed = " SELECT number, number % 8, toInt64(number) - 500 FROM numbers(1000)";
+    if (!fixture.execute("INSERT INTO " + t + seed) || !fixture.execute("INSERT INTO " + snap + seed))
+        return false;
+
+    /// Apply the mutation synchronously so the read below sees the finished state.
+    const std::vector<std::pair<String, Field>> sync{
+        {"mutations_sync", Field(UInt64(2))}, {"alter_sync", Field(UInt64(2))}, {"lightweight_deletes_sync", Field(UInt64(2))}};
+    if (!fixture.execute("DELETE FROM " + t + " WHERE v > 100", sync))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "DELETE-mutation oracle: {} vs snapshot {}", t, snap);
+
+    auto actual_opt = OracleExec::executeRows("SELECT k, g, v FROM " + t, context, ResultShape::SortedBag);
+    auto expected_opt = OracleExec::executeRows("SELECT k, g, v FROM " + snap + " WHERE v <= 100", context, ResultShape::SortedBag);
+    if (!actual_opt || !expected_opt)
+        return false;
+
+    if (!OracleCompare::equal(*actual_opt, *expected_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "DELETE-mutation oracle mismatch!\n"
+                "after DELETE FROM {} WHERE v > 100 ({} rows) vs snapshot WHERE v <= 100 ({} rows)\n{}",
+                t, actual_opt->size(), expected_opt->size(),
+                OracleCompare::diffSummary(*actual_opt, *expected_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "DELETE-mutation oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkUpdateMutation(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded mutation oracle (task_41/42): ALTER UPDATE x = e WHERE p sets x to e on rows where
+    /// p is true and leaves x unchanged elsewhere. Against a never-mutated snapshot, the mutated table
+    /// must equal the snapshot with the same transform applied: if(p, e, x). Deterministic integer
+    /// expression (v + 10) so both the mutation and the expected side share identical arithmetic
+    /// (incl. any overflow). Non-null p (g = 1).
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("upd", context);
+    if (!fixture.valid())
+        return false;
+
+    const String t = fixture.allocName("t");
+    const String snap = fixture.allocName("snap");
+    const String cols = " (k UInt64, g UInt8, v Int64) ENGINE = MergeTree ORDER BY k";
+    if (!fixture.execute("CREATE TABLE " + t + cols) || !fixture.execute("CREATE TABLE " + snap + cols))
+        return false;
+    const String seed = " SELECT number, number % 8, toInt64(number) - 500 FROM numbers(1000)";
+    if (!fixture.execute("INSERT INTO " + t + seed) || !fixture.execute("INSERT INTO " + snap + seed))
+        return false;
+
+    const std::vector<std::pair<String, Field>> sync{
+        {"mutations_sync", Field(UInt64(2))}, {"alter_sync", Field(UInt64(2))}};
+    if (!fixture.execute("ALTER TABLE " + t + " UPDATE v = v + 10 WHERE g = 1", sync))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "UPDATE-mutation oracle: {} vs transformed snapshot {}", t, snap);
+
+    auto actual_opt = OracleExec::executeRows("SELECT k, g, v FROM " + t, context, ResultShape::SortedBag);
+    auto expected_opt = OracleExec::executeRows(
+        "SELECT k, g, if(g = 1, v + 10, v) FROM " + snap, context, ResultShape::SortedBag);
+    if (!actual_opt || !expected_opt)
+        return false;
+
+    if (!OracleCompare::equal(*actual_opt, *expected_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "UPDATE-mutation oracle mismatch!\n"
+                "after ALTER UPDATE v=v+10 WHERE g=1 on {} ({} rows) vs transformed snapshot ({} rows)\n{}",
+                t, actual_opt->size(), expected_opt->size(),
+                OracleCompare::diffSummary(*actual_opt, *expected_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "UPDATE-mutation oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkMaterializeIndexInvariance(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded mutation oracle (task_40): a data-skipping index only prunes granules; adding one
+    /// and materializing it must not change the data. After ADD INDEX + MATERIALIZE INDEX the table
+    /// must equal a never-mutated snapshot; a difference is a real index-materialization / mutation
+    /// bug.
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("matidx", context);
+    if (!fixture.valid())
+        return false;
+
+    const String t = fixture.allocName("t");
+    const String snap = fixture.allocName("snap");
+    const String cols = " (k UInt64, g UInt8, v Int64, s String) ENGINE = MergeTree ORDER BY k";
+    if (!fixture.execute("CREATE TABLE " + t + cols) || !fixture.execute("CREATE TABLE " + snap + cols))
+        return false;
+    const String seed = " SELECT number, number % 8, toInt64(number) - 500, toString(number % 43) FROM numbers(1000)";
+    if (!fixture.execute("INSERT INTO " + t + seed) || !fixture.execute("INSERT INTO " + snap + seed))
+        return false;
+
+    const std::vector<std::pair<String, Field>> sync{
+        {"mutations_sync", Field(UInt64(2))}, {"alter_sync", Field(UInt64(2))}};
+    if (!fixture.execute("ALTER TABLE " + t + " ADD INDEX ix v TYPE minmax GRANULARITY 1", sync))
+        return false;
+    if (!fixture.execute("ALTER TABLE " + t + " MATERIALIZE INDEX ix", sync))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "MATERIALIZE-INDEX invariance oracle: {} vs snapshot {}", t, snap);
+
+    auto actual_opt = OracleExec::executeRows("SELECT k, g, v, s FROM " + t, context, ResultShape::SortedBag);
+    auto expected_opt = OracleExec::executeRows("SELECT k, g, v, s FROM " + snap, context, ResultShape::SortedBag);
+    if (!actual_opt || !expected_opt)
+        return false;
+
+    if (!OracleCompare::equal(*actual_opt, *expected_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "MATERIALIZE-INDEX invariance oracle mismatch!\n"
+                "after ADD INDEX + MATERIALIZE INDEX on {} ({} rows) vs snapshot ({} rows)\n{}",
+                t, actual_opt->size(), expected_opt->size(),
+                OracleCompare::diffSummary(*actual_opt, *expected_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "MATERIALIZE-INDEX invariance oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkPredicateDeMorgan(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle: three-valued-logic identities that must hold for every row over Nullable
+    /// data (each checked with IS NOT DISTINCT FROM so NULL==NULL counts as equal):
+    ///   NOT(p AND q) == (NOT p) OR (NOT q)      (De Morgan, valid in Kleene 3VL)
+    ///   NOT(p OR q)  == (NOT p) AND (NOT q)
+    ///   (a < b) == (b > a), (a <= b) == (b >= a), (a = b) == (b = a)   (comparison symmetry)
+    /// The probe counts violating rows across all identities; a non-zero count is a real bug.
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("demorgan", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (k UInt64, a Nullable(Int64), b Nullable(Int64)) ENGINE = MergeTree ORDER BY k"))
+        return false;
+    if (!fixture.execute(
+            "INSERT INTO " + tbl + " SELECT number,"
+            " if(number % 4 = 0, NULL, toInt64(number % 11) - 5),"
+            " if(number % 5 = 0, NULL, toInt64(number % 11) - 5) FROM numbers(1000)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "De-Morgan predicate oracle: {}", tbl);
+
+    const String probe =
+        "SELECT countIf(NOT ((NOT((a > 0) AND (b > 0))) IS NOT DISTINCT FROM (NOT(a > 0) OR NOT(b > 0))))"
+        " + countIf(NOT ((NOT((a > 0) OR (b > 0))) IS NOT DISTINCT FROM (NOT(a > 0) AND NOT(b > 0))))"
+        " + countIf(NOT ((a < b) IS NOT DISTINCT FROM (b > a)))"
+        " + countIf(NOT ((a <= b) IS NOT DISTINCT FROM (b >= a)))"
+        " + countIf(NOT ((a = b) IS NOT DISTINCT FROM (b = a)))"
+        " FROM " + tbl;
+
+    auto value = OracleExec::executeScalar(probe, context);
+    if (!value || value->isNull())
+        return false;
+    UInt64 violations = 0;
+    try { violations = value->safeGet<UInt64>(); } catch (...) { return false; /* Ok: fail-close: an unusable probe result means the oracle cannot evaluate, so skip. */ }
+
+    if (violations != 0)
+        raiseOracleMismatch(
+            fmt::format(
+                "De-Morgan predicate oracle mismatch!\n"
+                "{} rows violate a De Morgan / comparison-symmetry identity on table {}.\nProbe: {}",
+                violations, tbl, probe),
+            context, &fixture);
+
+    LOG_TRACE(logger, "De-Morgan predicate oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkArrayJoinIdentity(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_04): INNER ARRAY JOIN emits exactly one output row per element of the
+    /// joined array (empty arrays contribute nothing), so over an array-joined table:
+    ///   count()               == sum(length(arr))
+    ///   sum(element)           == sum(arraySum(arr))
+    /// A difference is a real ARRAY JOIN bug. Compared as one server-side boolean via scalar
+    /// subqueries (typed-computation policy).
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("arrayjoin", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (k UInt64, arr Array(Int32)) ENGINE = MergeTree ORDER BY k"))
+        return false;
+    /// Varied array lengths including empty (number % 7 = 0).
+    if (!fixture.execute(
+            "INSERT INTO " + tbl + " SELECT number,"
+            " if(number % 7 = 0, emptyArrayInt32(), arrayMap(x -> toInt32(x) - 2, range(number % 5)))"
+            " FROM numbers(1000)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "ARRAY JOIN identity oracle: {}", tbl);
+
+    const String probe =
+        "SELECT ((SELECT count() FROM " + tbl + " ARRAY JOIN arr) IS NOT DISTINCT FROM (SELECT sum(length(arr)) FROM " + tbl + "))"
+        " AND ((SELECT sum(e) FROM " + tbl + " ARRAY JOIN arr AS e) IS NOT DISTINCT FROM (SELECT sum(arraySum(arr)) FROM " + tbl + "))";
+
+    auto value = OracleExec::executeScalar(probe, context);
+    if (!value || value->isNull())
+        return false;
+    UInt64 ok = 0;
+    try { ok = value->safeGet<UInt64>(); } catch (...) { return false; /* Ok: fail-close: an unusable probe result means the oracle cannot evaluate, so skip. */ }
+
+    if (ok != 1)
+        raiseOracleMismatch(
+            fmt::format(
+                "ARRAY JOIN identity oracle mismatch!\n"
+                "count()/sum over ARRAY JOIN disagrees with sum(length)/sum(arraySum) on table {}.\nProbe: {}",
+                tbl, probe),
+            context, &fixture);
+
+    LOG_TRACE(logger, "ARRAY JOIN identity oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkGroupingSetsEquivalence(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_05): CUBE and ROLLUP are defined as GROUPING SETS expansions, so their
+    /// result multisets must be identical to the explicit expansion:
+    ///   GROUP BY CUBE(a,b)   == GROUP BY GROUPING SETS ((a,b),(a),(b),())
+    ///   GROUP BY ROLLUP(a,b) == GROUP BY GROUPING SETS ((a,b),(a),())
+    /// Exact integer aggregates only. A difference is a real grouping-modifier lowering bug.
+    if (thread_local_rng() % 40 != 0)
+        return false;
+
+    OracleFixture fixture("groupmod", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (a UInt8, b UInt8, v Int64) ENGINE = MergeTree ORDER BY (a, b)"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + tbl + " SELECT number % 5, number % 3, toInt64(number) - 300 FROM numbers(1000)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "grouping-set equivalence oracle: {}", tbl);
+
+    const String proj = "SELECT a, b, sum(v), count() FROM " + tbl + " GROUP BY ";
+    struct Pair { std::string_view modifier; std::string_view sets; };
+    static constexpr std::array<Pair, 2> pairs = {{
+        {"CUBE(a, b)", "GROUPING SETS ((a, b), (a), (b), ())"},
+        {"ROLLUP(a, b)", "GROUPING SETS ((a, b), (a), ())"},
+    }};
+    for (const auto & p : pairs)
+    {
+        auto mod_opt = OracleExec::executeRows(proj + String(p.modifier), context, ResultShape::SortedBag);
+        auto sets_opt = OracleExec::executeRows(proj + String(p.sets), context, ResultShape::SortedBag);
+        if (!mod_opt || !sets_opt)
+            return false;
+        if (!OracleCompare::equal(*mod_opt, *sets_opt))
+            raiseOracleMismatch(
+                fmt::format(
+                    "grouping-set equivalence oracle mismatch!\n"
+                    "GROUP BY {} ({} rows) vs GROUP BY {} ({} rows) on {}\n{}",
+                    p.modifier, mod_opt->size(), p.sets, sets_opt->size(), tbl,
+                    OracleCompare::diffSummary(*mod_opt, *sets_opt)),
+                context, &fixture);
+    }
+
+    LOG_TRACE(logger, "grouping-set equivalence oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkRowPolicyEquivalence(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_44): a single PERMISSIVE row policy `USING p` on a table must make an
+    /// unqualified read return exactly the rows that `WHERE p` returns without the policy. We compute
+    /// the reference (WHERE p) and the full unfiltered read before creating the policy, create it, then
+    /// read the now-filtered table. If the read is not actually filtered (the oracle context is not
+    /// subject to the policy) we skip rather than raise — that keeps the oracle sound in any environment.
+    if (thread_local_rng() % 50 != 0)
+        return false;
+
+    OracleFixture fixture("rowpol", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (id UInt32, k UInt8, v Int64) ENGINE = MergeTree ORDER BY id"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + tbl + " SELECT number, number % 7, toInt64(number) FROM numbers(500)"))
+        return false;
+
+    const String predicate = "k < 3";
+    const String projection = "id, k, v";
+
+    /// Reference (no policy yet) and the full unfiltered read.
+    auto ref_opt = OracleExec::executeRows("SELECT " + projection + " FROM " + tbl + " WHERE " + predicate, context, ResultShape::SortedBag);
+    auto full_opt = OracleExec::executeRows("SELECT " + projection + " FROM " + tbl, context, ResultShape::SortedBag);
+    if (!ref_opt || !full_opt)
+        return false;
+
+    const String policy = "__oracle_rp_" + tbl.substr(std::string_view("__oracle_fx_").size());
+    if (!fixture.createAuxiliary(
+            "CREATE ROW POLICY " + policy + " ON " + tbl + " AS PERMISSIVE FOR SELECT USING " + predicate + " TO ALL",
+            "DROP ROW POLICY IF EXISTS " + policy + " ON " + tbl))
+        return false;
+
+    auto filtered_opt = OracleExec::executeRows("SELECT " + projection + " FROM " + tbl, context, ResultShape::SortedBag);
+    if (!filtered_opt)
+        return false;
+
+    /// Soundness self-check: if the policy did not filter (read still returns every row while the
+    /// reference is a strict subset), the oracle context is not subject to the policy — skip.
+    if (filtered_opt->size() == full_opt->size() && ref_opt->size() < full_opt->size())
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "row-policy equivalence oracle: {} policy {}", tbl, policy);
+
+    if (!OracleCompare::equal(*ref_opt, *filtered_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "row-policy equivalence oracle mismatch!\n"
+                "WHERE {} (no policy) returned {} rows, but SELECT under row policy USING {} returned {} rows on {}\n{}",
+                predicate, ref_opt->size(), predicate, filtered_opt->size(), tbl,
+                OracleCompare::diffSummary(*ref_opt, *filtered_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "row-policy equivalence oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkFinalMergeReplacing(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_01): a ReplacingMergeTree(ver) table read with FINAL keeps exactly the
+    /// maximum-version row per sorting-key tuple, which equals the hand-written dedup
+    /// argMax(v, ver) GROUP BY k. Versions are unique per row here, so argMax is deterministic and the
+    /// relation is exact. A difference is a real FINAL dedup-correctness bug.
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("finalmerge", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (k UInt32, v Int64, ver UInt64) ENGINE = ReplacingMergeTree(ver) ORDER BY k"))
+        return false;
+    /// Three separate parts with overlapping keys and disjoint, unique version ranges (0..199,
+    /// 10000..10199, 500..619) so the max version per key is unambiguous.
+    if (!fixture.execute("INSERT INTO " + tbl + " SELECT number % 50, toInt64(number), number FROM numbers(200)"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + tbl + " SELECT number % 50, toInt64(number) + 1000, number + 10000 FROM numbers(200)"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + tbl + " SELECT number % 30, toInt64(number) + 5, number + 500 FROM numbers(120)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "FINAL-merge dedup oracle: {}", tbl);
+
+    auto final_opt = OracleExec::executeRows("SELECT k, v FROM " + tbl + " FINAL", context, ResultShape::SortedBag);
+    auto ref_opt = OracleExec::executeRows("SELECT k, argMax(v, ver) FROM " + tbl + " GROUP BY k", context, ResultShape::SortedBag);
+    if (!final_opt || !ref_opt)
+        return false;
+
+    if (!OracleCompare::equal(*final_opt, *ref_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "FINAL-merge dedup oracle mismatch!\n"
+                "SELECT k, v FROM {} FINAL ({} rows) vs argMax(v, ver) GROUP BY k ({} rows)\n{}",
+                tbl, final_opt->size(), ref_opt->size(),
+                OracleCompare::diffSummary(*final_opt, *ref_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "FINAL-merge dedup oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkWithFillGrid(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_02): with every real value lying on the fill grid and strictly inside
+    /// [FROM, TO), ORDER BY x WITH FILL FROM f TO t STEP s must emit exactly the grid points
+    /// {f, f+s, ..., t-s} in ascending order (real rows coincide with grid points; gaps are
+    /// synthesised). Compared positionally (order-aware), unlike the sorted-multiset oracles.
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("withfill", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (x Int64) ENGINE = MergeTree ORDER BY x"))
+        return false;
+    /// Real values 0, 6, 12, ..., 54 — all multiples of the step (3) and inside [0, 60).
+    if (!fixture.execute("INSERT INTO " + tbl + " SELECT number * 6 FROM numbers(10)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "WITH FILL grid oracle: {}", tbl);
+
+    /// Grid {0, 3, ..., 57} = 20 points; TO (60) is exclusive.
+    auto actual_opt = OracleExec::executeRows(
+        "SELECT x FROM " + tbl + " ORDER BY x WITH FILL FROM 0 TO 60 STEP 3", context, ResultShape::Ordered);
+    auto grid_opt = OracleExec::executeRows(
+        "SELECT toInt64(number) * 3 FROM numbers(20) ORDER BY number", context, ResultShape::Ordered);
+    if (!actual_opt || !grid_opt)
+        return false;
+
+    if (!OracleCompare::equal(*actual_opt, *grid_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "WITH FILL grid oracle mismatch!\n"
+                "ORDER BY x WITH FILL FROM 0 TO 60 STEP 3 ({} rows) vs expected grid {{0,3,..,57}} ({} rows) on {}\n{}",
+                actual_opt->size(), grid_opt->size(), tbl,
+                OracleCompare::diffSummary(*actual_opt, *grid_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "WITH FILL grid oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkPipeEquivalence(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_16): pipe syntax is a pure syntactic re-rendering — the pipe form's AST
+    /// is meant to be identical to the equivalent nested-subquery query — so a classic SELECT and its
+    /// pipe rendering must return the same multiset. A divergence is a real pipe-parser/analyzer bug.
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("pipe", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (a Int64, b Int64) ENGINE = MergeTree ORDER BY a"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + tbl + " SELECT number % 13, toInt64(number) FROM numbers(300)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "pipe equivalence oracle: {}", tbl);
+
+    auto classic_opt = OracleExec::executeRows(
+        "SELECT a, b FROM " + tbl + " WHERE a < 5", context, ResultShape::SortedBag);
+    auto pipe_opt = OracleExec::executeRows(
+        "FROM " + tbl + " |> WHERE a < 5 |> SELECT a, b", context, ResultShape::SortedBag);
+    if (!classic_opt || !pipe_opt)
+        return false;
+
+    if (!OracleCompare::equal(*classic_opt, *pipe_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "pipe equivalence oracle mismatch!\n"
+                "classic SELECT ({} rows) vs pipe rendering ({} rows) on {}\n{}",
+                classic_opt->size(), pipe_opt->size(), tbl,
+                OracleCompare::diffSummary(*classic_opt, *pipe_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "pipe equivalence oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkDictGetVsJoin(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_34): dictGet/dictHas against a hashed dictionary must equal the
+    /// equivalent lookup against the dictionary's own source table. If the dictionary cannot be
+    /// created or loaded in this environment the oracle skips (fail-close).
+    if (thread_local_rng() % 50 != 0)
+        return false;
+
+    OracleFixture fixture("dict", context);
+    if (!fixture.valid())
+        return false;
+
+    const String src = fixture.allocName("src");
+    if (!fixture.execute("CREATE TABLE " + src + " (id UInt64, val Int64) ENGINE = MergeTree ORDER BY id"))
+        return false;
+    /// Sparse key set (even ids only) so probe keys 0..99 include present and absent keys.
+    if (!fixture.execute("INSERT INTO " + src + " SELECT number * 2, toInt64(number) + 7 FROM numbers(50)"))
+        return false;
+
+    const String dict = "__oracle_dict_" + src.substr(std::string_view("__oracle_fx_").size());
+    if (!fixture.createAuxiliary(
+            "CREATE DICTIONARY " + dict + " (id UInt64, val Int64 DEFAULT -1) PRIMARY KEY id "
+            "SOURCE(CLICKHOUSE(TABLE '" + src + "' DB currentDatabase())) LAYOUT(HASHED()) LIFETIME(0)",
+            "DROP DICTIONARY IF EXISTS " + dict))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "dictGet vs JOIN oracle: {} dict {}", src, dict);
+
+    /// dictGet(...,'val',key) with declared default -1 == ifNull of the source lookup, defaulting to -1.
+    auto dict_opt = OracleExec::executeRows(
+        "SELECT k, dictGet(" + dict + ", 'val', k), dictHas(" + dict + ", k) "
+        "FROM (SELECT number AS k FROM numbers(100))",
+        context, ResultShape::SortedBag);
+    /// join_use_nulls=1 makes unmatched LEFT JOIN rows yield NULL (not the type default), so ifNull
+    /// falls back to the declared dictionary default and IS NOT NULL reflects real presence.
+    auto join_opt = OracleExec::executeRows(
+        "SELECT k, ifNull(any(s.val), -1), toUInt8(any(s.id) IS NOT NULL) "
+        "FROM (SELECT number AS k FROM numbers(100)) AS n "
+        "LEFT JOIN " + src + " AS s ON n.k = s.id GROUP BY k",
+        context, ResultShape::SortedBag, {{"join_use_nulls", Field(UInt64(1))}});
+    if (!dict_opt || !join_opt)
+        return false;
+
+    if (!OracleCompare::equal(*dict_opt, *join_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "dictGet vs JOIN oracle mismatch!\n"
+                "dictGet/dictHas ({} rows) vs LEFT JOIN lookup ({} rows) on {} via {}\n{}",
+                dict_opt->size(), join_opt->size(), src, dict,
+                OracleCompare::diffSummary(*dict_opt, *join_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "dictGet vs JOIN oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkMaterializedColumn(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_33 arm a): a MATERIALIZED column (computed at insert time) and an ALIAS
+    /// column (computed at read time) must both equal recomputing their defining expression on every
+    /// row. A divergence is a real materialized-column / alias-recomputation bug.
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("matcol", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute(
+            "CREATE TABLE " + tbl + " (a Int64, b Int64, "
+            "m Int64 MATERIALIZED a * 2 + b, al Int64 ALIAS a + b) ENGINE = MergeTree ORDER BY a"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + tbl + " (a, b) SELECT number % 17, toInt64(number) - 100 FROM numbers(400)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "materialized column oracle: {}", tbl);
+
+    /// Count rows where the stored / aliased value disagrees with a fresh recomputation.
+    auto viol_opt = OracleExec::executeRows(
+        "SELECT countIf(m != a * 2 + b) + countIf(al != a + b) FROM " + tbl,
+        context, ResultShape::SortedBag);
+    if (!viol_opt)
+        return false;
+
+    if (viol_opt->size() != 1 || (*viol_opt)[0] != "0")
+        raiseOracleMismatch(
+            fmt::format(
+                "materialized column oracle mismatch!\n"
+                "{} rows on {} disagree with the recomputed MATERIALIZED/ALIAS expression",
+                viol_opt->empty() ? "?" : (*viol_opt)[0], tbl),
+            context, &fixture);
+
+    LOG_TRACE(logger, "materialized column oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkAlterModifyWiden(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_41): a value-preserving `ALTER TABLE t MODIFY COLUMN c NewType` must
+    /// equal an element-wise CAST of the pre-ALTER snapshot. We snapshot toInt64(c) BEFORE the ALTER,
+    /// widen Int32 -> Int64 (lossless), then read c back — the two must be identical. A divergence is a
+    /// real ALTER-MODIFY conversion bug.
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("altermod", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (id UInt32, c Int32) ENGINE = MergeTree ORDER BY id"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + tbl + " SELECT number, toInt32(number) - 500 FROM numbers(400)"))
+        return false;
+
+    /// Reference: the element-wise CAST to the widened type, computed on the pre-ALTER snapshot.
+    auto ref_opt = OracleExec::executeRows("SELECT id, toInt64(c) FROM " + tbl, context, ResultShape::SortedBag);
+    if (!ref_opt)
+        return false;
+
+    /// Value-preserving widening (Int32 -> Int64). Synchronous so the read below sees the converted data.
+    if (!fixture.execute(
+            "ALTER TABLE " + tbl + " MODIFY COLUMN c Int64",
+            {{"alter_sync", Field(UInt64(2))}, {"mutations_sync", Field(UInt64(2))}}))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "ALTER MODIFY widen oracle: {}", tbl);
+
+    auto after_opt = OracleExec::executeRows("SELECT id, c FROM " + tbl, context, ResultShape::SortedBag);
+    if (!after_opt)
+        return false;
+
+    if (!OracleCompare::equal(*ref_opt, *after_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "ALTER MODIFY widen oracle mismatch!\n"
+                "toInt64(c) before ALTER ({} rows) vs c after MODIFY COLUMN c Int64 ({} rows) on {}\n{}",
+                ref_opt->size(), after_opt->size(), tbl,
+                OracleCompare::diffSummary(*ref_opt, *after_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "ALTER MODIFY widen oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkLightweightUpdate(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_42): the lightweight (patch-part) UPDATE path must be semantically
+    /// identical to the long-standing heavy ALTER UPDATE mutation. Three sound relations on twin
+    /// tables seeded with identical data:
+    ///   (1) lightweight(apply_patch_parts=1) == heavy ALTER UPDATE
+    ///   (2) lightweight(apply_patch_parts=0) == the original pre-update seed
+    ///   (3) OPTIMIZE FINAL materialization is a no-op on the applied (apply=1) result
+    /// A divergence in any arm is a real patch-part correctness bug.
+    if (thread_local_rng() % 50 != 0)
+        return false;
+
+    OracleFixture fixture("lwupdate", context);
+    if (!fixture.valid())
+        return false;
+
+    const String a = fixture.allocName("a");
+    const String b = fixture.allocName("b");
+    /// Lightweight updates require the materialized _block_number / _block_offset columns.
+    if (!fixture.execute("CREATE TABLE " + a + " (id UInt32, v Int64) ENGINE = MergeTree ORDER BY id "
+                         "SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1"))
+        return false;
+    if (!fixture.execute("CREATE TABLE " + b + " (id UInt32, v Int64) ENGINE = MergeTree ORDER BY id"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + a + " SELECT number, toInt64(number) FROM numbers(500)"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + b + " SELECT number, toInt64(number) FROM numbers(500)"))
+        return false;
+
+    /// Snapshot the original seed before any update.
+    auto seed_opt = OracleExec::executeRows("SELECT id, v FROM " + a, context, ResultShape::SortedBag);
+    if (!seed_opt)
+        return false;
+
+    const String predicate = "id % 3 = 0";
+    const String assignment = "v = v * 10";
+    if (!fixture.execute("UPDATE " + a + " SET " + assignment + " WHERE " + predicate,
+                         {{"enable_lightweight_update", Field(UInt64(1))}}))
+        return false;
+    if (!fixture.execute("ALTER TABLE " + b + " UPDATE " + assignment + " WHERE " + predicate,
+                         {{"mutations_sync", Field(UInt64(2))}}))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "lightweight update oracle: {} vs {}", a, b);
+
+    const std::vector<std::pair<String, Field>> apply1{{"apply_patch_parts", Field(UInt64(1))}};
+    const std::vector<std::pair<String, Field>> apply0{{"apply_patch_parts", Field(UInt64(0))}};
+
+    /// Arm 1: lightweight (patch applied) == heavy mutation.
+    auto lw1_opt = OracleExec::executeRows("SELECT id, v FROM " + a, context, ResultShape::SortedBag, apply1);
+    auto heavy_opt = OracleExec::executeRows("SELECT id, v FROM " + b, context, ResultShape::SortedBag);
+    if (!lw1_opt || !heavy_opt)
+        return false;
+    if (!OracleCompare::equal(*lw1_opt, *heavy_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "lightweight update oracle mismatch (lightweight vs heavy)!\n"
+                "UPDATE with apply_patch_parts=1 ({} rows) vs ALTER UPDATE ({} rows) on {}/{}\n{}",
+                lw1_opt->size(), heavy_opt->size(), a, b,
+                OracleCompare::diffSummary(*lw1_opt, *heavy_opt)),
+            context, &fixture);
+
+    /// Arm 2: patch not applied == the original seed.
+    auto lw0_opt = OracleExec::executeRows("SELECT id, v FROM " + a, context, ResultShape::SortedBag, apply0);
+    if (!lw0_opt)
+        return false;
+    if (!OracleCompare::equal(*lw0_opt, *seed_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "lightweight update oracle mismatch (apply_patch_parts=0 not original)!\n"
+                "apply_patch_parts=0 ({} rows) vs original seed ({} rows) on {}\n{}",
+                lw0_opt->size(), seed_opt->size(), a,
+                OracleCompare::diffSummary(*lw0_opt, *seed_opt)),
+            context, &fixture);
+
+    /// Arm 3: materialization is a no-op on the applied result.
+    if (!fixture.execute("OPTIMIZE TABLE " + a + " FINAL"))
+        return false;
+    auto lw1_post_opt = OracleExec::executeRows("SELECT id, v FROM " + a, context, ResultShape::SortedBag, apply1);
+    if (!lw1_post_opt)
+        return false;
+    if (!OracleCompare::equal(*lw1_opt, *lw1_post_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "lightweight update oracle mismatch (materialization changed result)!\n"
+                "apply_patch_parts=1 before OPTIMIZE FINAL ({} rows) vs after ({} rows) on {}\n{}",
+                lw1_opt->size(), lw1_post_opt->size(), a,
+                OracleCompare::diffSummary(*lw1_opt, *lw1_post_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "lightweight update oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkWindowEquivalence(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_03): two provably-equivalent window-frame spellings must return the
+    /// identical per-row result.
+    ///   A. default-frame explicitness — with ORDER BY over a unique key, the implicit default frame
+    ///      equals the explicit RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW.
+    ///   B. whole-partition frame-mode equivalence — a BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED
+    ///      FOLLOWING frame covers the entire partition regardless of the ROWS/RANGE/GROUPS mode, so an
+    ///      order-insensitive aggregate (sum/count) is identical across all three.
+    /// A divergence is a real window-frame bug.
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("window", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + tbl + " (id UInt32, k UInt8, x Int64) ENGINE = MergeTree ORDER BY id"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + tbl + " SELECT number, number % 5, toInt64(number % 13) - 6 FROM numbers(500)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "window equivalence oracle: {}", tbl);
+
+    /// Relation A: default frame == explicit RANGE UNBOUNDED PRECEDING .. CURRENT ROW (id is unique).
+    auto def_opt = OracleExec::executeRows(
+        "SELECT id, sum(x) OVER (PARTITION BY k ORDER BY id) FROM " + tbl, context, ResultShape::SortedBag);
+    auto exp_opt = OracleExec::executeRows(
+        "SELECT id, sum(x) OVER (PARTITION BY k ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM " + tbl,
+        context, ResultShape::SortedBag);
+    if (!def_opt || !exp_opt)
+        return false;
+    if (!OracleCompare::equal(*def_opt, *exp_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "window equivalence oracle mismatch (default vs explicit default frame)!\n"
+                "implicit default ({} rows) vs RANGE UNBOUNDED PRECEDING..CURRENT ROW ({} rows) on {}\n{}",
+                def_opt->size(), exp_opt->size(), tbl,
+                OracleCompare::diffSummary(*def_opt, *exp_opt)),
+            context, &fixture);
+
+    /// Relation B: whole-partition frame is identical across ROWS / RANGE / GROUPS modes.
+    const String whole = " OVER (PARTITION BY k ORDER BY id %MODE% BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM " + tbl;
+    auto make = [&](std::string_view mode)
+    {
+        String q = "SELECT id, sum(x)" + whole;
+        const std::string tok = "%MODE%";
+        q.replace(q.find(tok), tok.size(), mode);
+        return OracleExec::executeRows(q, context, ResultShape::SortedBag);
+    };
+    auto rows_opt = make("ROWS");
+    auto range_opt = make("RANGE");
+    auto groups_opt = make("GROUPS");
+    if (!rows_opt || !range_opt || !groups_opt)
+        return false;
+    if (!OracleCompare::equal(*rows_opt, *range_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "window equivalence oracle mismatch (whole-partition ROWS vs RANGE)!\n"
+                "ROWS ({} rows) vs RANGE ({} rows) on {}\n{}",
+                rows_opt->size(), range_opt->size(), tbl,
+                OracleCompare::diffSummary(*rows_opt, *range_opt)),
+            context, &fixture);
+    if (!OracleCompare::equal(*rows_opt, *groups_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "window equivalence oracle mismatch (whole-partition ROWS vs GROUPS)!\n"
+                "ROWS ({} rows) vs GROUPS ({} rows) on {}\n{}",
+                rows_opt->size(), groups_opt->size(), tbl,
+                OracleCompare::diffSummary(*rows_opt, *groups_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "window equivalence oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkJoinOrderSweep(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_14): the join-order optimizer and every physical join algorithm are
+    /// result-preserving — they change which order tables are joined and how, never what rows come out.
+    /// A three-way INNER JOIN run under a randomly chosen (join_algorithm, join-order-limit) variant
+    /// must return the same row multiset as the default. A divergence is a real join-reordering or
+    /// join-algorithm wrong-result bug.
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("joinorder", context);
+    if (!fixture.valid())
+        return false;
+
+    const String j1 = fixture.allocName("a");
+    const String j2 = fixture.allocName("b");
+    const String j3 = fixture.allocName("c");
+    if (!fixture.execute("CREATE TABLE " + j1 + " (a UInt32, x Int64) ENGINE = MergeTree ORDER BY a")
+        || !fixture.execute("CREATE TABLE " + j2 + " (a UInt32, y Int64) ENGINE = MergeTree ORDER BY a")
+        || !fixture.execute("CREATE TABLE " + j3 + " (a UInt32, z Int64) ENGINE = MergeTree ORDER BY a"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + j1 + " SELECT number % 80, toInt64(number) FROM numbers(400)")
+        || !fixture.execute("INSERT INTO " + j2 + " SELECT number % 60, toInt64(number) + 1 FROM numbers(300)")
+        || !fixture.execute("INSERT INTO " + j3 + " SELECT number % 40, toInt64(number) + 2 FROM numbers(200)"))
+        return false;
+
+    const String sql =
+        "SELECT " + j1 + ".a, " + j1 + ".x, " + j2 + ".y, " + j3 + ".z FROM " + j1
+        + " INNER JOIN " + j2 + " ON " + j1 + ".a = " + j2 + ".a"
+        + " INNER JOIN " + j3 + " ON " + j2 + ".a = " + j3 + ".a";
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+
+    static constexpr std::array<std::string_view, 5> algos = {
+        "hash", "parallel_hash", "full_sorting_merge", "grace_hash", "partial_merge"};
+    const std::string_view algo = algos[thread_local_rng() % algos.size()];
+    const UInt64 jo_limit = (thread_local_rng() % 2) ? 0 : 100;
+    LOG_TRACE(logger, "join-order sweep oracle ({}, join_order_limit={}): {}", algo, jo_limit, sql);
+
+    auto ref_opt = OracleExec::executeRows(sql, context, ResultShape::SortedBag);
+    auto var_opt = OracleExec::executeRows(
+        sql, context, ResultShape::SortedBag,
+        {{"join_algorithm", Field(String(algo))}, {"query_plan_optimize_join_order_limit", Field(jo_limit)}});
+    if (!ref_opt || !var_opt)
+        return false;
+
+    if (!OracleCompare::equal(*ref_opt, *var_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "join-order sweep oracle mismatch!\n"
+                "default ({} rows) vs join_algorithm='{}', query_plan_optimize_join_order_limit={} ({} rows)\n{}\n{}",
+                ref_opt->size(), algo, jo_limit, var_opt->size(), sql,
+                OracleCompare::diffSummary(*ref_opt, *var_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "join-order sweep oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkSequenceFunnel(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_37): three data-independent invariants of the sequence aggregates over
+    /// a per-entity timestamped event list:
+    ///   (1) windowFunnel is monotonic non-decreasing in its window w — a wider window can only match a
+    ///       same-or-longer prefix (note: the empirically-correct direction; the SQLancer brief has it
+    ///       inverted).
+    ///   (2) windowFunnel's result lies in [0, k] for a k-condition chain.
+    ///   (3) sequenceMatch(p) == (sequenceCount(p) >= 1).
+    /// A violation of any is a real sequence-aggregate bug.
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("seqfunnel", context);
+    if (!fixture.valid())
+        return false;
+
+    const String ev = fixture.allocName();
+    if (!fixture.execute(
+            "CREATE TABLE " + ev + " (uid UInt32, ts DateTime, c1 UInt8, c2 UInt8, c3 UInt8) "
+            "ENGINE = MergeTree ORDER BY (uid, ts)"))
+        return false;
+    if (!fixture.execute(
+            "INSERT INTO " + ev + " SELECT number % 50, toDateTime('2020-01-01 00:00:00') + (number % 20), "
+            "toUInt8(number % 2), toUInt8(number % 3 = 0), toUInt8(number % 5 = 0) FROM numbers(1000)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "sequence funnel oracle: {}", ev);
+
+    /// Each probe returns a single scalar row: the number of per-entity violations, which must be 0.
+    struct Probe { const char * name; std::string sql; };
+    const std::vector<Probe> probes = {
+        {"windowFunnel window-monotonicity",
+         "SELECT countIf(big < small) FROM (SELECT uid, "
+         "windowFunnel(3)(ts, c1 = 1, c2 = 1, c3 = 1) AS small, "
+         "windowFunnel(100000)(ts, c1 = 1, c2 = 1, c3 = 1) AS big FROM " + ev + " GROUP BY uid)"},
+        {"windowFunnel range [0,k]",
+         "SELECT countIf(f < 0 OR f > 3) FROM (SELECT uid, "
+         "windowFunnel(100)(ts, c1 = 1, c2 = 1, c3 = 1) AS f FROM " + ev + " GROUP BY uid)"},
+        {"sequenceMatch == (sequenceCount >= 1)",
+         "SELECT countIf(m != (c >= 1)) FROM (SELECT uid, "
+         "sequenceMatch('(?1)(?2)')(ts, c1 = 1, c2 = 1) AS m, "
+         "sequenceCount('(?1)(?2)')(ts, c1 = 1, c2 = 1) AS c FROM " + ev + " GROUP BY uid)"},
+    };
+
+    for (const auto & probe : probes)
+    {
+        auto viol_opt = OracleExec::executeRows(probe.sql, context, ResultShape::SortedBag);
+        if (!viol_opt)
+            return false;
+        if (viol_opt->size() != 1 || (*viol_opt)[0] != "0")
+            raiseOracleMismatch(
+                fmt::format(
+                    "sequence funnel oracle mismatch ({})!\n"
+                    "{} per-entity violations on {}\nprobe: {}",
+                    probe.name, viol_opt->empty() ? "?" : (*viol_opt)[0], ev, probe.sql),
+                context, &fixture);
+    }
+
+    LOG_TRACE(logger, "sequence funnel oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkDynamicSubcolumn(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_36): reading a subcolumn of a composite value is, by definition,
+    /// identical to extracting that component with the corresponding function — a pure syntactic-sugar
+    /// identity in the type system. We use the stable composite types (Tuple/Array/Map/Nullable) and
+    /// the verified extraction forms (NOT the SQLancer CAST form, which is documented-wrong). A
+    /// divergence is a real subcolumn-resolution bug (cf. the Map-subcolumn getSubstreamPosition class).
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("subcol", context);
+    if (!fixture.valid())
+        return false;
+
+    const String tbl = fixture.allocName();
+    if (!fixture.execute(
+            "CREATE TABLE " + tbl + " (id UInt32, tup Tuple(a Int64, b String), arr Array(Int64), "
+            "m Map(String, Int64), n Nullable(Int64)) ENGINE = MergeTree ORDER BY id"))
+        return false;
+    if (!fixture.execute(
+            "INSERT INTO " + tbl + " SELECT number, (toInt64(number), toString(number * 2)), range(number % 5), "
+            "map('k', toInt64(number), 'j', toInt64(number * 3)), if(number % 4 = 0, NULL, toInt64(number)) "
+            "FROM numbers(300)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "composite subcolumn oracle: {}", tbl);
+
+    /// Sum of per-row disagreements across every subcolumn == extraction-function identity; must be 0.
+    auto viol_opt = OracleExec::executeRows(
+        "SELECT countIf(tup.a != tupleElement(tup, 'a')) + countIf(tup.b != tupleElement(tup, 'b')) "
+        "+ countIf(arr.size0 != length(arr)) + countIf(mapKeys(m) != m.keys) "
+        "+ countIf(mapValues(m) != m.values) + countIf(n.null != isNull(n)) FROM " + tbl,
+        context, ResultShape::SortedBag);
+    if (!viol_opt)
+        return false;
+
+    if (viol_opt->size() != 1 || (*viol_opt)[0] != "0")
+        raiseOracleMismatch(
+            fmt::format(
+                "composite subcolumn oracle mismatch!\n"
+                "{} rows on {} disagree between a subcolumn read and its extraction function",
+                viol_opt->empty() ? "?" : (*viol_opt)[0], tbl),
+            context, &fixture);
+
+    LOG_TRACE(logger, "composite subcolumn oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkViewTtlConsistency(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_33 arms b, c):
+    ///   (b) MATERIALIZED VIEW consistency — a SummingMergeTree MV target, incrementally maintained
+    ///       across inserts, must equal the ground truth recomputed by a full scan of the base.
+    ///   (c) recompression-TTL result-invariance — a `TTL ... RECOMPRESS` merge changes storage
+    ///       compression only, so OPTIMIZE FINAL must preserve every row. (Delete-TTL is NOT
+    ///       result-invariant and is intentionally excluded.)
+    /// A divergence in either arm is a real MV-maintenance or TTL-recompression bug.
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("viewttl", context);
+    if (!fixture.valid())
+        return false;
+
+    /// ---- Arm b: materialized-view consistency ----
+    const String base = fixture.allocName("base");
+    const String tgt = fixture.allocName("tgt");
+    if (!fixture.execute("CREATE TABLE " + base + " (k UInt8, v Int64) ENGINE = MergeTree ORDER BY k"))
+        return false;
+    if (!fixture.execute("CREATE TABLE " + tgt + " (k UInt8, s Int64, c UInt64) ENGINE = SummingMergeTree ORDER BY k"))
+        return false;
+    const String mv = "__oracle_mv_" + base.substr(std::string_view("__oracle_fx_").size());
+    if (!fixture.createAuxiliary(
+            "CREATE MATERIALIZED VIEW " + mv + " TO " + tgt + " AS SELECT k, sum(v) AS s, count() AS c FROM " + base + " GROUP BY k",
+            "DROP VIEW IF EXISTS " + mv))
+        return false;
+    /// Two inserts so the MV maintains state incrementally across parts.
+    if (!fixture.execute("INSERT INTO " + base + " SELECT number % 8, toInt64(number) - 100 FROM numbers(400)"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + base + " SELECT number % 8, toInt64(number) FROM numbers(250)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "view/TTL consistency oracle: {} / {} / {}", base, tgt, mv);
+
+    auto mv_opt = OracleExec::executeRows("SELECT k, sum(s), sum(c) FROM " + tgt + " GROUP BY k", context, ResultShape::SortedBag);
+    auto gt_opt = OracleExec::executeRows("SELECT k, sum(v), count() FROM " + base + " GROUP BY k", context, ResultShape::SortedBag);
+    if (!mv_opt || !gt_opt)
+        return false;
+    if (!OracleCompare::equal(*mv_opt, *gt_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "view/TTL consistency oracle mismatch (MV vs ground truth)!\n"
+                "MV target ({} rows) vs recomputed from base ({} rows) on {}/{}\n{}",
+                mv_opt->size(), gt_opt->size(), tgt, base,
+                OracleCompare::diffSummary(*mv_opt, *gt_opt)),
+            context, &fixture);
+
+    /// ---- Arm c: recompression-TTL result-invariance ----
+    const String rc = fixture.allocName("rc");
+    if (!fixture.execute(
+            "CREATE TABLE " + rc + " (id UInt32, d Date, v Int64) ENGINE = MergeTree ORDER BY id "
+            "TTL d + INTERVAL 1 DAY RECOMPRESS CODEC(ZSTD(3)) SETTINGS min_bytes_for_wide_part = 0"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + rc + " SELECT number, today() - 10, toInt64(number) FROM numbers(500)"))
+        return false;
+
+    auto pre_opt = OracleExec::executeRows("SELECT id, v FROM " + rc, context, ResultShape::SortedBag);
+    if (!pre_opt)
+        return false;
+    if (!fixture.execute("OPTIMIZE TABLE " + rc + " FINAL"))
+        return false;
+    auto post_opt = OracleExec::executeRows("SELECT id, v FROM " + rc, context, ResultShape::SortedBag);
+    if (!post_opt)
+        return false;
+    if (!OracleCompare::equal(*pre_opt, *post_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "view/TTL consistency oracle mismatch (recompression changed data)!\n"
+                "before RECOMPRESS TTL merge ({} rows) vs after OPTIMIZE FINAL ({} rows) on {}\n{}",
+                pre_opt->size(), post_opt->size(), rc,
+                OracleCompare::diffSummary(*pre_opt, *post_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "view/TTL consistency oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkCorrelatedSubquery(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_17): a correlated scalar subquery must equal its decorrelated JOIN form.
+    ///   correlated:   SELECT id, (SELECT count() FROM u WHERE u.k = t.k) FROM t
+    ///   decorrelated: SELECT t.id, cnt.c FROM t INNER JOIN (SELECT k, count() c FROM u GROUP BY k) cnt
+    ///                 ON cnt.k = t.k
+    /// The fixture seeds every t.k with matching u rows, so the INNER JOIN is total and the two forms
+    /// are exactly equal. The correlated side runs under allow_experimental_correlated_subqueries=1;
+    /// if the feature is unsupported the read returns nullopt and the oracle skips (fail-close). A
+    /// divergence is a real decorrelation bug.
+    if (thread_local_rng() % 50 != 0)
+        return false;
+
+    OracleFixture fixture("corrsub", context);
+    if (!fixture.valid())
+        return false;
+
+    const String t = fixture.allocName("t");
+    const String u = fixture.allocName("u");
+    if (!fixture.execute("CREATE TABLE " + t + " (id UInt32, k UInt8) ENGINE = MergeTree ORDER BY id"))
+        return false;
+    if (!fixture.execute("CREATE TABLE " + u + " (k UInt8, w Int64) ENGINE = MergeTree ORDER BY k"))
+        return false;
+    /// t.k and u.k both span [0, 7], so every t row has matching u rows (INNER JOIN is total).
+    if (!fixture.execute("INSERT INTO " + t + " SELECT number, number % 8 FROM numbers(200)"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + u + " SELECT number % 8, toInt64(number) FROM numbers(160)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "correlated subquery oracle: {} / {}", t, u);
+
+    auto corr_opt = OracleExec::executeRows(
+        "SELECT id, (SELECT count() FROM " + u + " WHERE " + u + ".k = " + t + ".k) AS c FROM " + t,
+        context, ResultShape::SortedBag,
+        {{"allow_experimental_correlated_subqueries", Field(UInt64(1))}});
+    auto deco_opt = OracleExec::executeRows(
+        "SELECT " + t + ".id, cnt.c FROM " + t
+        + " INNER JOIN (SELECT k, count() AS c FROM " + u + " GROUP BY k) AS cnt ON cnt.k = " + t + ".k",
+        context, ResultShape::SortedBag);
+    if (!corr_opt || !deco_opt)
+        return false;
+
+    if (!OracleCompare::equal(*corr_opt, *deco_opt))
+        raiseOracleMismatch(
+            fmt::format(
+                "correlated subquery oracle mismatch!\n"
+                "correlated ({} rows) vs decorrelated JOIN ({} rows) on {}/{}\n{}",
+                corr_opt->size(), deco_opt->size(), t, u,
+                OracleCompare::diffSummary(*corr_opt, *deco_opt)),
+            context, &fixture);
+
+    LOG_TRACE(logger, "correlated subquery oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkCardinalityMonotonicity(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_47, CERT technique): assert monotonic cardinality inequalities that must
+    /// hold for ANY data. Unlike the equality oracles this catches row-count / restriction-monotonicity
+    /// bugs (a filter dropping too many rows, a DISTINCT counting more than the total, etc.). Every probe
+    /// must evaluate to 1; a 0 is a real cardinality bug.
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("cert", context);
+    if (!fixture.valid())
+        return false;
+
+    const String t = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + t + " (a Int64, b UInt8) ENGINE = MergeTree ORDER BY a"))
+        return false;
+    if (!fixture.execute("INSERT INTO " + t + " SELECT toInt64(number % 37) - 18, toUInt8(number % 11) FROM numbers(600)"))
+        return false;
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "cardinality monotonicity oracle: {}", t);
+
+    struct Probe { const char * name; std::string sql; };
+    const std::vector<Probe> probes = {
+        {"count >= uniqExact(a)", "(SELECT count() FROM " + t + ") >= (SELECT uniqExact(a) FROM " + t + ")"},
+        {"restriction never increases count", "(SELECT count() FROM " + t + " WHERE a > 0) <= (SELECT count() FROM " + t + ")"},
+        {"AND restriction monotone", "(SELECT count() FROM " + t + " WHERE a > 0 AND b < 3) <= (SELECT count() FROM " + t + " WHERE a > 0)"},
+        {"count(DISTINCT) <= count", "(SELECT count(DISTINCT a, b) FROM " + t + ") <= (SELECT count() FROM " + t + ")"},
+        {"UNION ALL doubles count", "(SELECT count() FROM (SELECT * FROM " + t + " UNION ALL SELECT * FROM " + t + ")) = 2 * (SELECT count() FROM " + t + ")"},
+        {"finer DISTINCT >= coarser", "(SELECT uniqExact(a) FROM " + t + ") <= (SELECT uniqExact(a, b) FROM " + t + ")"},
+    };
+
+    for (const auto & probe : probes)
+    {
+        auto ok_opt = OracleExec::executeRows("SELECT " + probe.sql, context, ResultShape::SortedBag);
+        if (!ok_opt)
+            return false;
+        if (ok_opt->size() != 1 || (*ok_opt)[0] != "1")
+            raiseOracleMismatch(
+                fmt::format(
+                    "cardinality monotonicity oracle mismatch ({})!\n"
+                    "probe returned {} (expected 1) on {}\nprobe: {}",
+                    probe.name, ok_opt->empty() ? "?" : (*ok_opt)[0], t, probe.sql),
+                context, &fixture);
+    }
+
+    LOG_TRACE(logger, "cardinality monotonicity oracle passed");
+    return true;
+}
+
+bool QueryOracleChecker::checkPivotedContainment(const ASTSelectQuery &, const ContextMutablePtr & context)
+{
+    /// Self-seeded oracle (task_46, PQS technique): pick a real pivot row, build a conjunction of
+    /// predicates each rectified to be TRUE for that pivot (via scalar subqueries reading the pivot's
+    /// own values), and assert the pivot survives the filter. By construction every predicate holds for
+    /// the pivot, so a correct filter MUST return it; if the rectified query drops the pivot, a
+    /// predicate-construction / index-filtering bug dropped a row that had to be returned.
+    if (thread_local_rng() % 45 != 0)
+        return false;
+
+    OracleFixture fixture("pqs", context);
+    if (!fixture.valid())
+        return false;
+
+    const String t = fixture.allocName();
+    if (!fixture.execute("CREATE TABLE " + t + " (id UInt32, a Int64, b Int64, g UInt8) ENGINE = MergeTree ORDER BY (g, id)"))
+        return false;
+    if (!fixture.execute(
+            "INSERT INTO " + t + " SELECT number, toInt64(number % 50) - 25, toInt64(number * 7 % 40), toUInt8(number % 4) "
+            "FROM numbers(300)"))
+        return false;
+
+    /// Pivot id in [10, 259] (present in the 300-row fixture); varied per invocation for coverage.
+    const UInt64 pid = 10 + thread_local_rng() % 250;
+    const String p = std::to_string(pid);
+
+    ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+    LOG_TRACE(logger, "pivot containment oracle: {} pivot id={}", t, pid);
+
+    /// Every clause is rectified TRUE for the pivot via scalar subqueries over the pivot's own row.
+    const String sub = " FROM " + t + " WHERE id = " + p + ")";
+    const String where =
+        "a <= (SELECT a" + sub + " AND a >= (SELECT a" + sub
+        + " AND b != (SELECT b" + sub + " + 1"
+        + " AND g = (SELECT g" + sub
+        + " AND (a + b) <= (SELECT a + b" + sub
+        + " AND modulo(id, 7) = (SELECT id % 7" + sub;
+
+    auto hit_opt = OracleExec::executeRows(
+        "SELECT count() FROM (SELECT id FROM " + t + " WHERE " + where + ") WHERE id = " + p,
+        context, ResultShape::SortedBag);
+    if (!hit_opt)
+        return false;
+
+    if (hit_opt->size() != 1 || (*hit_opt)[0] != "1")
+        raiseOracleMismatch(
+            fmt::format(
+                "pivot containment oracle mismatch!\n"
+                "pivot id={} was dropped by a filter of predicates all rectified TRUE for it "
+                "(containment count={}, expected 1) on {}\nWHERE {}",
+                pid, hit_opt->empty() ? "?" : (*hit_opt)[0], t, where),
+            context, &fixture);
+
+    LOG_TRACE(logger, "pivot containment oracle passed");
+    return true;
 }
 
 bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr & context)
@@ -2967,15 +5349,16 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
         return false;
     }
 
-    if (usesFinalAnywhere(query_ast))
+    if (hasGroupByTotalsModifierAnywhere(query_ast))
     {
-        LOG_TRACE(logger, "Oracle skip: FINAL (dedup is not distributive over WHERE partitions)");
+        LOG_TRACE(logger, "Oracle skip: WITH TOTALS / ROLLUP / CUBE / GROUPING SETS (subtotal row is not distributive over partitions)");
         return false;
     }
 
-    if (hasWithTotalsAnywhere(query_ast))
+    /// The `final` setting makes `AutoFinalOnQueryPass` add `FINAL` to every table after the gates ran.
+    if (usesFinalAnywhere(query_ast) || context->getSettingsRef()[Setting::final])
     {
-        LOG_TRACE(logger, "Oracle skip: WITH TOTALS (the totals row is not distributive over WHERE partitions)");
+        LOG_TRACE(logger, "Oracle skip: FINAL (dedup is not distributive over WHERE partitions)");
         return false;
     }
 
@@ -2985,14 +5368,12 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
         return false;
     }
 
-    /// `Distributed` tables route to remote shards (here, test clusters whose
-    /// replicas all point at localhost), so a row is read once per shard and
-    /// the reference vs rewrite can route/dedup differently — the oracle can't
-    /// validate the result. Resolve each referenced table's engine (including
-    /// tables hidden inside subqueries / CTEs) and skip.
-    if (referencesDistributedTableAnywhere(query_ast, context))
+    /// Resolve each referenced table's engine (including tables hidden inside
+    /// subqueries / CTEs) and skip when any of them reads non-deterministically
+    /// across the oracle's repeated reads — see `non_deterministic_table_engines`.
+    if (referencesNonDeterministicEngineAnywhere(query_ast, context))
     {
-        LOG_TRACE(logger, "Oracle skip: query reads from a Distributed table");
+        LOG_TRACE(logger, "Oracle skip: query reads from a Distributed or Buffer table");
         return false;
     }
 
@@ -3062,19 +5443,22 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
 
     bool any_check_performed = false;
 
-    /// Run one oracle under a uniform guard: its own mismatch
-    /// (`AST_FUZZER_ORACLE_MISMATCH`) propagates and is annotated with the
-    /// reproduction settings by the outer handler below, and a disconnected
-    /// client (`QUERY_WAS_CANCELLED_BY_CLIENT`) stops the remaining oracles; any other execution
-    /// error means the rewrite was not comparable on this query (e.g. a
-    /// function the rewrite cannot analyse), so it is swallowed and the
-    /// remaining oracles still run. `name` reproduces the per-oracle log wording.
-    auto run_oracle = [&](std::string_view name, auto && check_fn)
+    /// Dispatch over the ordered registry instead of a hand-written try/catch ladder, so adding an
+    /// oracle is one registry line. A real mismatch is reported via `raiseOracleMismatch` (which
+    /// annotates the active settings and preserves any fixture) and propagates, unless the data of
+    /// a table the oracle read changed between its reads; a disconnected client
+    /// (`QUERY_WAS_CANCELLED_BY_CLIENT`) stops the remaining oracles; any other execution error
+    /// means the rewrite was not comparable on this query (e.g. a function the rewrite cannot
+    /// analyse) and is swallowed so the remaining oracles still run.
+    for (const auto & oracle : OracleRegistry::instance().oracles())
     {
+        const auto & name = oracle->traits().name;
         read_parts.clear();
+        ScopedOracleReadObserver read_observer(
+            [this](const std::string & sql, const ContextPtr & read_context) { recordReadParts(sql, read_context); });
         try
         {
-            if (check_fn())
+            if (oracle->run(*this, *select, context))
                 any_check_performed = true;
         }
         catch (const Exception & e)
@@ -3085,7 +5469,7 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
                 if (readPartsChanged(context))
                 {
                     LOG_TRACE(logger, "{} oracle mismatch skipped: the data of a table it reads changed", name);
-                    return;
+                    continue;
                 }
                 ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleMismatches);
                 throw;
@@ -3098,36 +5482,6 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
         {
             LOG_TRACE(logger, "{} oracle execution error (skipping): {}", name, getCurrentExceptionMessage(false));
         }
-    };
-
-    try
-    {
-        run_oracle("TLP WHERE", [&] { return checkTLPWhere(*select, context); });
-        run_oracle("NoREC", [&] { return checkNoREC(*select, context); });
-        /// TLP Aggregate oracle (uses State/Merge combinators for any aggregate).
-        run_oracle("TLP Aggregate", [&] { return checkTLPAggregate(*select, context); });
-        /// TLP DISTINCT oracle (uses UNION DISTINCT instead of UNION ALL).
-        run_oracle("TLP DISTINCT", [&] { return checkTLPDistinct(*select, context); });
-        /// TLP GROUP BY oracle (set comparison for non-aggregate GROUP BY).
-        run_oracle("TLP GROUP BY", [&] { return checkTLPGroupBy(*select, context); });
-        /// TLP HAVING oracle (partitions on HAVING instead of WHERE).
-        run_oracle("TLP HAVING", [&] { return checkTLPHaving(*select, context); });
-        /// DQP oracle (differential query plans — same query, different optimizer settings).
-        run_oracle("DQP", [&] { return checkDQP(*select, context); });
-        /// Identity WHERE oracle (rewrites WHERE into equivalent forms — NOT(NOT p), p AND 1, p OR 0).
-        run_oracle("Identity WHERE", [&] { return checkIdentityWhere(*select, context); });
-        /// Subquery wrap oracle (wraps original as subquery and verifies identical result).
-        run_oracle("Subquery wrap", [&] { return checkSubqueryWrap(*select, context); });
-    }
-    catch (Exception & e)
-    {
-        if (e.code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH)
-        {
-            const String changed = formatChangedSettings(context);
-            if (!changed.empty())
-                e.addMessage("Active non-default settings (for reproduction): {}", changed);
-        }
-        throw;
     }
 
     return any_check_performed;
