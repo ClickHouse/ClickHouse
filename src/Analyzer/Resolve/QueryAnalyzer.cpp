@@ -4320,6 +4320,30 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
             arguments_size,
             scope.scope_node->formatASTForErrorMessage());
 
+    /// A lambda can ignore its arguments or return one of them, so the result does not show how big the expansion is.
+    /// Count the nodes of every copy of a lambda against the limit of the whole query.
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_count{lambda_node_to_resolve.get()};
+    while (!nodes_to_count.empty())
+    {
+        const auto * node_to_count = nodes_to_count.back();
+        nodes_to_count.pop_back();
+        ++lambda_copies_tree_size;
+
+        for (const auto & child : node_to_count->getChildren())
+            if (child)
+                nodes_to_count.push_back(child.get());
+    }
+
+    const auto * root_scope = &scope;
+    while (root_scope->parent_scope)
+        root_scope = root_scope->parent_scope;
+
+    size_t max_size = root_scope->context->getSettingsRef()[Setting::max_expanded_ast_elements];
+    if (lambda_copies_tree_size > max_size)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Query tree is too big. Maximum: {}",
+            max_size);
+
     /// Initialize aliases in lambda scope
     QueryExpressionsAliasVisitor visitor(scope.aliases, scope.context);
     visitor.visit(lambda_to_resolve.getExpression());
@@ -7869,6 +7893,10 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     /// (see `StorageView::isSealed`).
     const auto & view_metadata = *storage_snapshot->metadata;
     if (view_metadata.sql_security_type == SQLSecurityType::DEFINER || view_metadata.sql_security_type == SQLSecurityType::NONE)
+        return;
+
+    /// Such a body is read without the invoker's filters and custom key, which then apply to the columns of the view.
+    if (StorageView::readsTableFunctionWithStoredCredentials(view_metadata))
         return;
 
     auto storage_id = storage->getStorageID();

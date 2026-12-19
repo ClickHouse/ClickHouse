@@ -148,6 +148,7 @@
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <Common/DateLUTImpl.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
@@ -3160,6 +3161,8 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         return;
     }
     create.setTable(new_name);
+    if (!register_fuzzed_tables)
+        return;
 
     SipHash sip_hash;
     sip_hash.update(original_name);

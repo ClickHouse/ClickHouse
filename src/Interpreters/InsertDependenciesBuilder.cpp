@@ -23,6 +23,7 @@
 #include <Storages/StorageValues.h>
 
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
@@ -73,6 +74,7 @@
 #include <Common/SensitiveDataMasker.h>
 #include <Common/logger_useful.h>
 #include <Core/DeduplicateInsert.h>
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotStore.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Names.h>
 #include <Core/Block.h>
@@ -145,6 +147,7 @@ namespace MergeTreeSetting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int UNKNOWN_TABLE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -1137,7 +1140,7 @@ bool InsertDependenciesBuilder::insertReachesSerialDestination(
 InsertDependenciesBuilder::InsertDependenciesBuilder(
     StoragePtr table, ASTPtr query, SharedHeader insert_header,
     bool async_insert_, bool skip_destination_table_, size_t max_insert_threads,
-    ContextPtr context, bool preserve_input_order)
+    ContextPtr context, bool preserve_input_order, QuerySnapshotStorePtr query_snapshot_store_)
     : init_table_id(getInsertTableID(table, query))
     , init_storage(table)
     , init_query(query)
@@ -1145,6 +1148,7 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
     , init_context(context)
     , async_insert(async_insert_)
     , skip_destination_table(skip_destination_table_)
+    , query_snapshot_store(std::move(query_snapshot_store_))
     , views_error_registry(std::make_shared<ViewErrorsRegistry>())
     , logger(getLogger("InsertDependenciesBuilder"))
 {
@@ -1263,9 +1267,10 @@ public:
         bool ignore_errors = false;
     };
 
-    InsertCommitSink(SharedHeader header, std::vector<Session> sessions_)
+    InsertCommitSink(SharedHeader header, std::vector<Session> sessions_, QuerySnapshotStorePtr query_snapshot_store_)
         : ISink(std::move(header))
         , sessions(std::move(sessions_))
+        , query_snapshot_store(std::move(query_snapshot_store_))
     {
     }
 
@@ -1279,17 +1284,25 @@ protected:
         if (isCancelled())
             return;
 
+        QuerySnapshotPtr snapshot;
+        if (query_snapshot_store)
+        {
+            snapshot = query_snapshot_store->getLastCommittedSnapshot();
+            if (!snapshot)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot commit the insert: Query Snapshot is not completed");
+        }
+
         for (const auto & [view_id, session, ignore_errors] : sessions)
         {
             if (!ignore_errors)
             {
-                session->commit();
+                session->commit(snapshot);
                 continue;
             }
 
             try
             {
-                session->commit();
+                session->commit(snapshot);
             }
             catch (...)
             {
@@ -1304,6 +1317,7 @@ protected:
 
 private:
     std::vector<Session> sessions;
+    QuerySnapshotStorePtr query_snapshot_store;
 };
 
 }
@@ -1343,7 +1357,7 @@ ProcessorPtr InsertDependenciesBuilder::createCommitSink(SharedHeader header) co
             sessions.emplace_back(view_id, it->second, materialized_views_ignore_errors && view_id != root_view);
 
     chassert(sessions.size() == write_sessions.size());
-    return std::make_shared<InsertCommitSink>(std::move(header), std::move(sessions));
+    return std::make_shared<InsertCommitSink>(std::move(header), std::move(sessions), query_snapshot_store);
 }
 
 namespace
@@ -2030,11 +2044,52 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
     /// are absent from the input, never retypes present ones.
     auto to_convert = mapWidenedEnumColumnsToTargetTypes(*input_headers.at(view_id), *output_header);
 
+    /// The input of an insert into a materialized view has the types of the view query. EPHEMERAL columns are not in
+    /// the output header, but the defaults read them, so convert them to their declared types, as a direct insert does.
+    /// A `Nullable` input stays `Nullable`: `insert_null_as_default` lets the defaults see the NULL.
+    /// A type that `equals` the input type, e.g. with another time zone, gets no cast from `makeConvertingActions`, so one is added.
+    /// A NULL added by `Nullable` must come only from the source, so a value that fails to convert is still an error.
+    const auto & inner_columns = inner_metadata->getColumns();
+    std::vector<bool> nulls_from_source_only(to_convert.size(), false);
+    NameSet ephemeral_columns;
+    for (size_t i = 0; i < to_convert.size(); ++i)
+    {
+        auto & column = to_convert[i];
+        const auto * description = inner_columns.tryGet(column.name);
+        if (!description || description->default_desc.kind != ColumnDefaultKind::Ephemeral)
+            continue;
+
+        auto type = description->type;
+        if (isNullableOrLowCardinalityNullable(column.type) && !isNullableOrLowCardinalityNullable(type))
+        {
+            type = makeNullableOrLowCardinalityNullableSafe(type);
+            nulls_from_source_only[i] = true;
+        }
+        column = ColumnWithTypeAndName(type, column.name);
+        ephemeral_columns.insert(column.name);
+    }
+
     auto converting_types_dag = ActionsDAG::makeConvertingActions(
         input_headers.at(view_id)->getColumnsWithTypeAndName(),
         to_convert,
         ActionsDAG::MatchColumnsMode::Name,
-        insert_context);
+        insert_context,
+        /*ignore_constant_values=*/ false,
+        /*add_cast_columns=*/ false,
+        /*new_names=*/ nullptr,
+        /*columns_contain_compiled_function=*/ nullptr,
+        /*materialize_constants=*/ true,
+        &nulls_from_source_only);
+
+    for (const auto & column : to_convert)
+    {
+        if (!ephemeral_columns.contains(column.name))
+            continue;
+
+        const auto & node = converting_types_dag.findInOutputs(column.name);
+        if (node.result_type->getName() != column.type->getName())
+            converting_types_dag.addOrReplaceInOutputs(converting_types_dag.addCast(node, column.type, column.name, insert_context));
+    }
 
     auto adding_missing_defaults_dag = addMissingDefaults(
         Block(to_convert),
@@ -2138,6 +2193,14 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
     }
     else
     {
+        if (inner_storage->locksTableUntilSinkFinishes() && !tables_with_locking_sink.emplace(inner_table_id).second)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Table {} with engine {} allows one writer at a time, so one INSERT cannot write into it from two places, "
+                "for example from two materialized views",
+                inner_table_id.getNameForLogs(),
+                inner_storage->getName());
+
         auto sink = getWriteSession(view_id)->createSink();
         sink->setRuntimeData(thread_groups.at(view_id));
         sink->setHasDependentMaterializedViews(has_dependent_materialized_views);
