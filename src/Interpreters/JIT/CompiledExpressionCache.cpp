@@ -1,6 +1,6 @@
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
 
 #include <Common/CurrentMetrics.h>
 

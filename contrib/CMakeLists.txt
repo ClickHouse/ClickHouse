@@ -113,6 +113,7 @@ add_contrib (compiler-rt-cmake llvm-project)
 add_contrib (libllvmlibc-cmake llvm-project)
 add_contrib (optimized-routines-cmake optimized-routines)
 add_contrib (llvm-project-cmake llvm-project)
+add_contrib (asmjit-cmake asmjit)
 
 enable_dummy_launchers_if_needed()
 enable_heavy_build_check_if_needed()

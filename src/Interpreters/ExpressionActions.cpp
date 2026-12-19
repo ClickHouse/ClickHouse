@@ -84,7 +84,7 @@ ExpressionActions::ExpressionActions(
         settings.short_circuit_function_evaluation_reorder_arguments,
         short_circuit_eager_arguments);
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
     if (settings.can_compile_expressions && settings.compile_expressions == CompileExpressions::yes)
         actions_dag.compileExpressions(settings.min_count_to_compile_expression, lazy_executed_nodes, uncompiled_actions_dag);
 #endif

@@ -409,7 +409,7 @@ public:
     /// A computed node reuses an input's name (`CAST(x, ...) AS x`). Names then can't identify carriers.
     [[nodiscard]] bool hasInputNameShadowedByComputedNode() const;
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
     void compileExpressions(
         size_t min_count_to_compile_expression,
         const UnorderedSetWithMemoryTracking<const Node *> & lazy_executed_nodes = {},
@@ -777,7 +777,7 @@ private:
         DataTypePtr result_type,
         bool all_const);
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
     void compileFunctions(
         size_t min_count_to_compile_expression,
         const UnorderedSetWithMemoryTracking<const Node *> & lazy_executed_nodes = {},

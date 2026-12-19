@@ -2635,7 +2635,7 @@ ActionsDAG ActionsDAG::clone(UnorderedMapWithMemoryTracking<const Node *, const 
     return actions;
 }
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
 void ActionsDAG::compileExpressions(
     size_t min_count_to_compile_expression,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,

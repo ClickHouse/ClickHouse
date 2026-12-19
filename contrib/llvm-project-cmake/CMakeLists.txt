@@ -6,7 +6,8 @@
 if (SANITIZE STREQUAL "memory")
     set (ENABLE_EMBEDDED_COMPILER_DEFAULT OFF)
 else()
-    set (ENABLE_EMBEDDED_COMPILER_DEFAULT ${ENABLE_LIBRARIES})
+    # Off by default: expressions are compiled with asmjit, see `contrib/asmjit-cmake`.
+    set (ENABLE_EMBEDDED_COMPILER_DEFAULT OFF)
 endif()
 
 option (ENABLE_EMBEDDED_COMPILER "Enable JIT compilation" ${ENABLE_EMBEDDED_COMPILER_DEFAULT})

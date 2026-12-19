@@ -382,3 +382,6 @@
 [submodule "contrib/misa77"]
 	path = contrib/misa77
 	url = https://github.com/welcome-to-the-sunny-side/misa77
+[submodule "contrib/asmjit"]
+	path = contrib/asmjit
+	url = https://github.com/asmjit/asmjit.git

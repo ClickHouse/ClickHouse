@@ -1435,7 +1435,7 @@ struct ContextSharedPart : boost::noncopyable
             /** Compiled expressions stored in cache need to be destroyed before destruction of static objects.
               * Because CHJIT instance can be static object.
               */
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
             if (auto * cache = CompiledExpressionCacheFactory::instance().tryGetCache())
                 cache->clear();
 #endif

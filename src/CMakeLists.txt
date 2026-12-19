@@ -691,6 +691,10 @@ endif()
 target_include_directories (dbms PUBLIC "${ClickHouse_SOURCE_DIR}/src" "${ClickHouse_BINARY_DIR}/src")
 target_include_directories (clickhouse_common_io PUBLIC "${ClickHouse_SOURCE_DIR}/src" "${ClickHouse_BINARY_DIR}/src")
 
+if (TARGET ch_contrib::asmjit)
+    target_link_libraries (dbms PRIVATE ch_contrib::asmjit)
+endif()
+
 if (TARGET ch_contrib::llvm)
     target_link_libraries (dbms PUBLIC ch_contrib::llvm)
     target_link_libraries (clickhouse_compression PUBLIC ch_contrib::llvm)

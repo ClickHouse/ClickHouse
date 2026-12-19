@@ -370,11 +370,12 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         context.getContext()->clearQueryResultCache(query.query_result_cache_tag);
     });
 
-#if USE_EMBEDDED_COMPILER
+#if USE_EXPRESSION_JIT
     factory.registerSimpleCommand(Type::CLEAR_COMPILED_EXPRESSION_CACHE, AccessType::SYSTEM_DROP_COMPILED_EXPRESSION_CACHE, [](ASTSystemQuery &, SystemCommandContext &)
     {
         if (auto * cache = CompiledExpressionCacheFactory::instance().tryGetCache())
             cache->clear();
+#if USE_EMBEDDED_COMPILER
         /// Drop the static CHJIT slots so persistent LLVM state (`TargetMachine`, `Subtarget`) is reclaimed too.
         /// Each in-flight compile and each cache holder retains its own `shared_ptr<CHJIT>`, so
         /// concurrent operations are not affected: the actual CHJIT survives until every user
@@ -391,6 +392,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         /// pages from that arena so the freed memory is returned to the OS without waiting for the
         /// arena's decay timer.
         JemallocJITArena::purge();
+#endif
     });
 #else
     factory.registerCommand(Type::CLEAR_COMPILED_EXPRESSION_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_COMPILED_EXPRESSION_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
