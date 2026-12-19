@@ -71,3 +71,9 @@ common table expression in the query of a table function on cluster: OK
 5
 common table expression outside a table function in the argument of a table function: is a temporary table of the session
 0
+query of eval: is a temporary table of the session
+0
+query of eval on cluster: is a temporary table of the session
+0
+query of eval in a database that is not replicated: OK
+1

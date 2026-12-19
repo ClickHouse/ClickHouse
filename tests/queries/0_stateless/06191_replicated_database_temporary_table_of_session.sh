@@ -151,3 +151,11 @@ run_in_session "common table expression in the query of a table function on clus
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db_atomic.t_function_cte_oc"
 refused "common table expression outside a table function in the argument of a table function" t_function_cte_view \
     "CREATE TABLE $db.t_function_cte_view AS values('x UInt8', (WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT x FROM view(SELECT x FROM shadowed)))"
+refused "query of eval" t_eval \
+    "SET enable_eval_table_function = 1; CREATE TABLE $db.t_eval ENGINE = Memory AS SELECT x FROM eval('SELECT x FROM shadowed')"
+run_in_session "query of eval on cluster" \
+    "SET enable_eval_table_function = 1; CREATE TABLE $db_atomic.t_eval_oc ON CLUSTER test_shard_localhost ENGINE = Memory AS SELECT x FROM eval('SELECT x FROM shadowed')"
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '$db_atomic' AND name = 't_eval_oc'"
+run_in_session "query of eval in a database that is not replicated" \
+    "SET enable_eval_table_function = 1; CREATE TABLE $db_atomic.t_eval ENGINE = Memory AS SELECT x FROM eval('SELECT x FROM shadowed')"
+${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db_atomic.t_eval"

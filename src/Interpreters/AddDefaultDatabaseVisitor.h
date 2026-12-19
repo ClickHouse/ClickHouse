@@ -141,6 +141,7 @@ public:
     {
         std::set<String> names;
         bool join_get_with_computed_table = false;
+        bool eval = false;
     };
 
     /// The temporary tables of the session that the select query, the column list and the table function of a `CREATE` read. Qualifies the other
@@ -156,7 +157,7 @@ public:
         with_names_hide_tables = false;
         if (columns)
             visit(columns);
-        return {std::move(temporary_tables), join_get_with_computed_table};
+        return {std::move(temporary_tables), join_get_with_computed_table, eval};
     }
 
 private:
@@ -196,6 +197,7 @@ private:
     bool with_names_hide_tables = false;
     mutable std::set<String> temporary_tables;
     mutable bool join_get_with_computed_table = false;
+    mutable bool eval = false;
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
@@ -440,6 +442,10 @@ private:
             return;
 
         auto & arguments = function->arguments->children;
+
+        /// The query of `eval` is known only when it runs, so it may read any temporary table.
+        if (collect_temporary_tables && function->name == "eval")
+            eval = true;
 
         if (function->name == "merge")
         {

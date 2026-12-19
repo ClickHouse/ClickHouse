@@ -3133,11 +3133,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         ASTPtr table_function = create.as_table_function ? create.as_table_function->clone() : nullptr;
         auto read = AddDefaultDatabaseVisitor(getContext(), database_name).collectTemporaryTables(select, columns, table_function);
         auto & temporary_tables = read.names;
-        if (read.join_get_with_computed_table)
+        if (read.join_get_with_computed_table || read.eval)
         {
             for (const auto & [name, storage] : getContext()->getExternalTables())
             {
-                if (storage && storage->getName() == "Join")
+                if (storage && (read.eval || storage->getName() == "Join"))
                     temporary_tables.insert(name);
             }
         }
