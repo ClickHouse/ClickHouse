@@ -340,6 +340,7 @@ const std::unordered_set<std::string_view> excluded_functions = {
     "timeSeriesFromGrid",
     "timeSeriesRange",
     "timeSeriesSliceSortedArray",
+    "timeSeriesDownsampleSortedArray",
     "getMacro",
     "currentProfiles",
     "defaultProfiles",
@@ -919,7 +920,7 @@ struct Operation
                 try
                 {
                     /// Wrap the column value in array.
-                    DataTypePtr array_type = std::make_shared<DataTypeArray>(arg.type);
+                    DataTypePtr array_type = make_intrusive<DataTypeArray>(arg.type);
                     array_type_name = array_type->getName();
                     ColumnPtr column = arg.column->convertToFullIfWrapped();
                     MutableColumnPtr mutable_column = IColumn::mutate(std::move(column));
@@ -1272,12 +1273,13 @@ struct FunctionsStressTestThread
             return;
 
         /// Boolean settings to randomize.
-        static constexpr std::array<std::string_view, 15> bool_settings = {{
+        static constexpr std::array<std::string_view, 16> bool_settings = {{
             "decimal_check_overflow",
             "enable_extended_results_for_datetime_functions",
             "allow_nonconst_timezone_arguments",
             "use_legacy_to_time",
             "function_locate_has_mysql_compatible_argument_order",
+            "function_concat_appends_elements_to_arrays_and_tuples",
             "allow_simdjson",
             "splitby_max_substrings_includes_remaining_string",
             "least_greatest_legacy_null_behavior",
@@ -1631,7 +1633,7 @@ struct FunctionsStressTestThread
 
                 /// mask = greater(abs(res), limit)
                 ColumnsWithTypeAndName args {comparand};
-                args.emplace_back(ColumnConst::create(ColumnUInt64::create(1, *constraints.integer_at_most), options.rows_per_batch), std::make_shared<DataTypeUInt64>(), "limit");
+                args.emplace_back(ColumnConst::create(ColumnUInt64::create(1, *constraints.integer_at_most), options.rows_per_batch), make_intrusive<DataTypeUInt64>(), "limit");
                 auto func = FunctionFactory::instance().get("greater", context)->build(args);
                 mask.type = func->getResultType();
                 mask.column = func->execute(args, mask.type, options.rows_per_batch, false);
@@ -1665,7 +1667,7 @@ struct FunctionsStressTestThread
                     {
                         if (lc->getDictionaryType()->equals(*new_type))
                         {
-                            new_type = std::make_shared<DataTypeLowCardinality>(new_type);
+                            new_type = make_intrusive<DataTypeLowCardinality>(new_type);
                             auto lc_col = new_type->createColumn();
                             assert_cast<ColumnLowCardinality &>(*lc_col).insertRangeFromFullColumn(*new_column, 0, new_column->size());
                             new_column = std::move(lc_col);
@@ -2411,7 +2413,7 @@ TEST(FunctionsStress, stress)
 
     /// Set up console logging so that LOG_ERROR output is visible in the test log.
     /// Without this, the root logger has a nullptr channel and all messages are silently discarded.
-    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
     Poco::Logger::root().setChannel(channel);
     Poco::Logger::root().setLevel("information");
 

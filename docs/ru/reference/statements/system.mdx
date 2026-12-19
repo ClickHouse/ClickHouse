@@ -300,6 +300,11 @@ SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] FROM ZKPAT
 
 Очищает кэш условий запроса.
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+Очищает [кэш результатов вызовов ИИ](/ru/reference/functions/regular-functions/ai-functions#ai-call-result-cache), в котором хранятся ответы поставщиков ИИ.
+Его размер задаётся настройкой сервера `ai_call_result_cache_size`.
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
 Очищает кэш заголовков шифрования. В этом кэше хранятся заголовки шифрования, считываемые из начала зашифрованных файлов, чтобы избежать их повторного чтения; его размер задаётся настройкой сервера `encryption_header_cache_size`.
@@ -1056,10 +1061,9 @@ SYSTEM RESTART REPLICA [ON CLUSTER cluster_name] [db.]replicated_merge_tree_fami
 * [кэш страниц](#drop-page-cache)
 * [кэш столбцов](#drop-columns-cache)
 * [кэш условий запросов](#drop-query-condition-cache)
-* [кэш заголовков шифрования](#drop-encryption-headers-cache)
 * кэши битмапов удалений `UNIQUE KEY`
 
-[Кеш запросов](#drop-query-cache) и [файловый кэш](#drop-filesystem-cache) при этом сохраняются.
+[Кеш запросов](#drop-query-cache), [файловый кэш](#drop-filesystem-cache) и [кэш заголовков шифрования](#drop-encryption-headers-cache) при этом сохраняются.
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 

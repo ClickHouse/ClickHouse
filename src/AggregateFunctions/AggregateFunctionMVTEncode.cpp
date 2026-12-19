@@ -440,7 +440,7 @@ public:
         const DataTypes & argument_types_, const Array & parameters_, String layer_name_, UInt32 extent_,
         const String & feature_id_name_, bool stringify_)
         : IAggregateFunctionDataHelper<AggregateFunctionMVTEncodeData, AggregateFunctionMVTEncode>(
-              argument_types_, parameters_, std::make_shared<DataTypeString>())
+              argument_types_, parameters_, make_intrusive<DataTypeString>())
         , layer_name(std::move(layer_name_))
         , extent(extent_)
         , has_properties(argument_types_.size() == 2)
@@ -894,7 +894,7 @@ SETTINGS allow_suspicious_types_in_group_by = 1;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
     factory.registerFunction("MVTEncode", {createAggregateFunctionMVTEncode, documentation, properties});
-    factory.registerAlias("ST_AsMVT", "MVTEncode");
+    factory.registerAlias("ST_AsMVT", "MVTEncode", AggregateFunctionFactory::Case::Insensitive);
 }
 
 }
