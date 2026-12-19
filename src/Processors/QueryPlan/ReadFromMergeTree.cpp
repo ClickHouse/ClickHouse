@@ -425,6 +425,9 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_asynchronous_read_from_io_pool_for_merge_tree;
+    extern const SettingsBool parallel_replicas_plan_based;
+    extern const SettingsUInt64 max_rows_to_transfer;
+    extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
     extern const SettingsBool allow_prefetched_read_pool_for_local_filesystem;
     extern const SettingsBool allow_prefetched_read_pool_for_remote_filesystem;
@@ -833,8 +836,9 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
     if (!settings[Setting::use_indexes_refiner_in_read_pools])
         return nullptr;
 
-    /// Refining at task-cut time could snapshot JOIN runtime filters before they are published.
-    /// Keep the build at reader initialization instead.
+    /// Refining at task-cut time could snapshot JOIN runtime filters before they are published and narrow the tasks by
+    /// that result. Keep the build at reader initialization instead, where a result built before the filters are ready
+    /// is built again once they are (see `MergeTreeSkipIndexReader::setRuntimeFiltersReadyCheck`).
     if (index_build_context->index_reader_pool->hasRuntimeFilters())
         return nullptr;
 
@@ -3961,6 +3965,18 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     indexes.skip_indexes = std::move(skip_indexes);
 }
 
+/// The filters of the read build their `IN (subquery)` sets in place, which consumes the plan of the subquery, so a
+/// plan-based parallel replicas fragment can ship such a set only as its values (see `FutureSetFromSubquery::markShippedAsValues`),
+/// and only within the transfer limits: a bigger set does not keep them. A set without its values, bigger than the transfer
+/// limits or than `use_index_for_in_with_subqueries_max_values`, keeps the read local.
+static std::optional<SizeLimits> keepSetElementsForParallelReplicas(const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::parallel_replicas_plan_based] || !context->canUseParallelReplicasOnInitiator())
+        return {};
+    return SizeLimits(settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
+}
+
 void ReadFromMergeTree::buildIndexes(
     std::optional<ReadFromMergeTree::Indexes> & indexes,
     const ActionsDAG * filter_actions_dag_,
@@ -3983,7 +3999,8 @@ void ReadFromMergeTree::buildIndexes(
     buildPartitionPruningIndexes(*indexes, filter.dag, data, query_context, metadata_snapshot, skip_partition_pruning_);
 
     indexes->part_values
-        = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(metadata_snapshot, data, parts, filter.dag->predicate, query_context);
+        = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(
+            metadata_snapshot, data, parts, filter.dag->predicate, query_context, keepSetElementsForParallelReplicas(query_context));
 
     buildOffsetAndSkipIndexConditions(
         *indexes, filter, metadata_snapshot, *data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
@@ -4230,9 +4247,9 @@ void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
         /// the set-building pipeline before the set is ready.
         /// Building sets synchronously here eliminates this race condition entirely.
         if (query_info.prewhere_info)
-            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context);
+            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context, keepSetElementsForParallelReplicas(context));
         if (query_info.row_level_filter)
-            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context);
+            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context, keepSetElementsForParallelReplicas(context));
     }
 }
 
@@ -6777,6 +6794,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     const bool pending_mutations = mutations_snapshot->hasDataMutations() || mutations_snapshot->hasAlterMutations()
         || mutations_snapshot->hasPatchParts() || data.hasEnabledMaskingPolicies(context);
     MergeTreeIndices runtime_skip_indexes;
+    /// The JOIN runtime filters that the read prunes by: through the primary key, the global row index or a skip index.
+    VectorWithMemoryTracking<String> runtime_pruning_filter_ids;
     if (context->getSettingsRef()[Setting::use_skip_indexes_on_data_read]
         && runtime_filter_lookup
         && !runtime_filters_for_data_read.empty()
@@ -6818,15 +6837,19 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             if (descr.isGlobalRowIndex())
             {
                 runtime_prune_global_row_index = isRuntimeFilterGlobalRowIndexUsable(metadata);
+                if (runtime_prune_global_row_index)
+                    runtime_pruning_filter_ids.push_back(descr.filter_id);
                 continue;
             }
             if (descr.readsAnyOf(pk_columns))
             {
                 runtime_prune_primary_key = true;
+                runtime_pruning_filter_ids.push_back(descr.filter_id);
                 continue;
             }
             if (!collect_skip_indexes)
                 continue;
+            bool prunes_by_skip_index = false;
             for (const auto & index : metadata.getSecondaryIndices())
             {
                 if (ignored_index_names.contains(index.name))
@@ -6835,9 +6858,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                     continue;
                 if (!descr.readsAnyOf(index.column_names))
                     continue;
+                prunes_by_skip_index = true;
                 if (seen_index_names.insert(index.name).second)
                     runtime_skip_indexes.push_back(MergeTreeIndexFactory::instance().get(storage_snapshot->metadata, index, *data_settings));
             }
+            if (prunes_by_skip_index)
+                runtime_pruning_filter_ids.push_back(descr.filter_id);
         }
 
         /// A read that gets here with something to prune kept its descriptors through every rebuild of the
@@ -7012,6 +7038,23 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     if (skip_index_reader && top_k_primary_key_column_position)
         skip_index_reader->setTopKPrimaryKeyPruning(*top_k_primary_key_column_position, top_k_filter_info->threshold_tracker);
+
+    /// A part opened before the JOIN runtime filters arrived is pruned by its tasks that start after they do.
+    if (skip_index_reader && runtime_filter_lookup && !runtime_pruning_filter_ids.empty())
+    {
+        skip_index_reader->setRuntimeFiltersReadyCheck(
+            [lookup = runtime_filter_lookup, filter_ids = std::move(runtime_pruning_filter_ids)]
+            {
+                /// `find` also returns a filter that is still being built, which prunes nothing yet.
+                return std::ranges::all_of(
+                    filter_ids,
+                    [&](const String & filter_id)
+                    {
+                        const auto filter = lookup->find(filter_id);
+                        return filter && filter->isReady();
+                    });
+            });
+    }
 
     /// Account SelectedRanges / SelectedMarks here, once all reader-creation paths above have
     /// run. When a read-time skip-index reader is installed (the use_skip_indexes_on_data_read
