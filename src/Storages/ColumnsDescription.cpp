@@ -891,32 +891,110 @@ Names ColumnsDescription::getNamesOfPhysical() const
     return ret;
 }
 
-/// A subcolumn of the same column with `SELECT` revoked by its own name, whose substream path `subcolumn` extends or
-/// equals: ``REVOKE SELECT(`t.a`)`` covers `t.a.b` and every other spelling of either name.
-static std::optional<String> tryGetRevokedEnclosingSubcolumn(
-    const ColumnsDescription & columns,
-    const NameAndTypePair & subcolumn,
-    const AccessRights & access_rights,
-    const String & database,
-    const String & table)
+namespace
 {
-    const String & storage_name = subcolumn.getNameInStorage();
-    std::optional<IDataType::SubcolumnInfo> info;
-    for (auto & revoked_name : access_rights.getColumnsWithExplicitRevokeAndPrefix(AccessType::SELECT, database, table, storage_name + '.'))
+
+/// Whether reads of one column at the substream paths `lhs` and `rhs` (empty for the whole column) may return the same
+/// data. Only different elements of a `Tuple` and different paths of `JSON` share none: any other step (array sizes, null
+/// map, variant discriminators, ...) is shared by everything read through it.
+bool mayReadSameData(const ISerialization::SubstreamPath & lhs, const ISerialization::SubstreamPath & rhs)
+{
+    auto is_json_path = [](const ISerialization::Substream & substream)
     {
-        /// Grants are matched by name, so the revoke counts only on a subcolumn of the same column.
-        auto revoked = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, revoked_name);
-        if (!revoked || !revoked->isSubcolumn() || revoked->getNameInStorage() != storage_name)
-            continue;
-        auto revoked_info = revoked->getTypeInStorage()->tryGetSubcolumnInfo(revoked->getSubcolumnName());
-        if (!info)
-            info = subcolumn.getTypeInStorage()->tryGetSubcolumnInfo(subcolumn.getSubcolumnName());
-        if (revoked_info && info && info->substreams_path.size() >= revoked_info->substreams_path.size()
-            && std::equal(revoked_info->substreams_path.begin(), revoked_info->substreams_path.end(),
-                          info->substreams_path.begin(), ISerialization::isSameSubstream))
-            return std::move(revoked_name);
+        return substream.type == ISerialization::Substream::ObjectTypedPath
+            || substream.type == ISerialization::Substream::ObjectDynamicPath
+            || substream.type == ISerialization::Substream::ObjectTypedSharedDataPath;
+    };
+
+    for (size_t i = 0; i < lhs.size() && i < rhs.size(); ++i)
+    {
+        if (ISerialization::isSameSubstream(lhs[i], rhs[i]))
+        {
+            if (lhs[i].type == ISerialization::Substream::TupleElement || is_json_path(lhs[i]))
+                continue;
+            return true;
+        }
+        if (lhs[i].type == ISerialization::Substream::TupleElement && rhs[i].type == ISerialization::Substream::TupleElement)
+            return lhs[i].name_of_substream == rhs[i].name_of_substream;
+        if (is_json_path(lhs[i]) && is_json_path(rhs[i]))
+            return lhs[i].object_path_name == rhs[i].object_path_name;
+        return true;
     }
-    return {};
+    return true;
+}
+
+/// The subcolumns of the columns of a table that have `SELECT` revoked by their own name, collected once per column.
+class RevokedSubcolumns
+{
+public:
+    RevokedSubcolumns(const ColumnsDescription & columns_, const ContextPtr & context_, const StorageID & table_id_)
+        : columns(columns_), context(context_), table_id(table_id_)
+    {
+    }
+
+    /// Appends to `result` the revoked subcolumns of the column of `column` that a read of `column` may return data of.
+    void appendReadBy(const NameAndTypePair & column, Names & result, NameSet & seen)
+    {
+        const auto & revoked = get(column.getNameInStorage());
+        if (revoked.empty())
+            return;
+
+        std::optional<IDataType::SubcolumnInfo> info;
+        if (column.isSubcolumn())
+            info = column.getTypeInStorage()->tryGetSubcolumnInfo(column.getSubcolumnName());
+
+        for (const auto & [name, path] : revoked)
+        {
+            /// A path that cannot be computed may be any part of the column.
+            const bool may_read = !path || (column.isSubcolumn() && !info)
+                || mayReadSameData(info ? info->substreams_path : ISerialization::SubstreamPath{}, *path);
+            if (may_read && seen.insert(name).second)
+                result.push_back(name);
+        }
+    }
+
+private:
+    using Revoked = std::vector<std::pair<String, std::optional<ISerialization::SubstreamPath>>>;
+
+    const Revoked & get(const String & storage_name)
+    {
+        auto [it, inserted] = revoked_by_column.try_emplace(storage_name);
+        if (!inserted)
+            return it->second;
+
+        if (!access_rights)
+        {
+            access_rights = context->getAccess()->getAccessRightsWithImplicit();
+            database = table_id.hasDatabase() ? table_id.getDatabaseName() : context->getCurrentDatabase();
+        }
+
+        for (auto & name : access_rights->getColumnsWithExplicitRevokeAndPrefix(
+                 AccessType::SELECT, database, table_id.getTableName(), storage_name + '.'))
+        {
+            /// Grants are matched by name, so a revoked name counts for the column it resolves to, and one that resolves to
+            /// nothing (e.g. an element dropped by `ALTER`) for the whole column.
+            auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+            if (!subcolumn)
+            {
+                it->second.emplace_back(std::move(name), std::nullopt);
+            }
+            else if (subcolumn->isSubcolumn() && subcolumn->getNameInStorage() == storage_name)
+            {
+                auto info = subcolumn->getTypeInStorage()->tryGetSubcolumnInfo(subcolumn->getSubcolumnName());
+                it->second.emplace_back(std::move(name), info ? std::optional(std::move(info->substreams_path)) : std::nullopt);
+            }
+        }
+        return it->second;
+    }
+
+    const ColumnsDescription & columns;
+    const ContextPtr & context;
+    const StorageID & table_id;
+    std::shared_ptr<const AccessRights> access_rights;
+    String database;
+    std::unordered_map<String, Revoked> revoked_by_column;
+};
+
 }
 
 Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
@@ -925,6 +1003,7 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
     Names result;
     result.reserve(column_names.size());
     NameSet seen;
+    RevokedSubcolumns revoked_subcolumns(*this, context, table_id);
     std::shared_ptr<const AccessRights> access_rights;
     String database;
     for (const auto & name : column_names)
@@ -946,7 +1025,8 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
         /// `json`. Names that resolve to nothing (virtual or unknown columns) are left unchanged,
         /// which fails closed for the access check.
         String name_to_check = name;
-        if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name); column && column->isSubcolumn())
+        auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (column && column->isSubcolumn())
         {
             /// A subcolumn inherits the grants of its column, like a column inherits the grants of its table. A grant or
             /// revoke that names the subcolumn itself (e.g. ``GRANT SELECT(`json.a`)`` or ``REVOKE SELECT(`t.a`)``) takes
@@ -960,12 +1040,16 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
             const bool has_explicit_entry = access_rights->isGranted(AccessType::SELECT, database, table, name)
                 != access_rights->isGrantedInherited(AccessType::SELECT, database, table, name);
             if (!has_explicit_entry)
-                name_to_check = tryGetRevokedEnclosingSubcolumn(*this, *column, *access_rights, database, table)
-                                    .value_or(column->getNameInStorage());
+                name_to_check = column->getNameInStorage();
         }
 
         if (seen.insert(name_to_check).second)
             result.push_back(std::move(name_to_check));
+
+        /// A revoke on a subcolumn applies to every read of its column that may return its data, so the revoked name is
+        /// checked too: for the column itself, the subcolumns read through it and the other subcolumns sharing its data.
+        if (column)
+            revoked_subcolumns.appendReadBy(*column, result, seen);
     }
 
     return result;

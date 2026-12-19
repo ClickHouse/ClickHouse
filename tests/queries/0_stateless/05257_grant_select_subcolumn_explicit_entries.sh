@@ -57,8 +57,9 @@ check "GRANT table, REVOKE(p)"
 reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $t TO $user; REVOKE SELECT(\`p.s\`) ON $t FROM $user"
 check "GRANT table, REVOKE(p.s)"
 
-# The subcolumn inherits nothing that could be revoked, so this REVOKE has no effect.
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT(p) ON $t TO $user; REVOKE SELECT(\`p.s\`) ON $t FROM $user"
+# The subcolumn inherits nothing that could be revoked, so this REVOKE could not be stored and is refused.
+reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT(p) ON $t TO $user"
+$CLICKHOUSE_CLIENT -q "REVOKE SELECT(\`p.s\`) ON $t FROM $user" 2>&1 | grep -o -m1 'INVALID_GRANT'
 check "GRANT(p), REVOKE(p.s)"
 
 reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT(\`p.s\`) ON $t TO $user; REVOKE SELECT(p) ON $t FROM $user"

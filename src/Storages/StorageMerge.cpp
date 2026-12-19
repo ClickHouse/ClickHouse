@@ -3090,10 +3090,17 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                         if (!granted_select_on_all_tables)
                         {
                             const auto columns_to_check = VirtualColumnUtils::filterVirtualColumns(all_column_names, storage_snapshot->metadata, VirtualsKind::All, VirtualsMaterializationPlace::All);
-                            /// Only a dotted name can be a subcolumn. Without one there is nothing to resolve, and taking the
+                            /// Only a dotted name can be a subcolumn, and only a column with a subcolumn revoked by its own name
+                            /// is checked by the child's types. Without either there is nothing to resolve, and taking the
                             /// snapshot here would refresh every data lake child before the time limit is checked between
                             /// the children in `createChildrenPlans`.
-                            if (std::ranges::any_of(columns_to_check, [](const String & column_name) { return column_name.contains('.'); }))
+                            const auto access_rights = access->getAccessRightsWithImplicit();
+                            if (std::ranges::any_of(columns_to_check, [&](const String & column_name)
+                                {
+                                    return column_name.contains('.')
+                                        || !access_rights->getColumnsWithExplicitRevokeAndPrefix(
+                                               AccessType::SELECT, iterator->databaseName(), iterator->name(), column_name + '.').empty();
+                                }))
                             {
                                 /// A query referencing a subcolumn (e.g. `t.a` for a `Tuple` column `t`) keeps the
                                 /// subcolumn name here, but column-level grants are stored against top-level storage

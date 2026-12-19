@@ -8,11 +8,13 @@
 #include <Access/RolesOrUsersSet.h>
 #include <Access/User.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <boost/range/algorithm/copy.hpp>
 #include <boost/range/algorithm/set_algorithm.hpp>
+#include <Storages/IStorage.h>
 #include <Storages/StorageFactory.h>
 
 namespace DB
@@ -21,6 +23,7 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int INVALID_GRANT;
     extern const int LOGICAL_ERROR;
 }
 
@@ -395,6 +398,58 @@ namespace
             grantCurrentGrantsTemplate(*role, new_rights, elements_to_revoke);
     }
 
+    /// A revoke of `SELECT` on a subcolumn (e.g. `c.x`) is stored only if the subcolumn inherits `SELECT` from the table
+    /// or above. After `GRANT SELECT(c)` it does not, so the revoke would be dropped while `c` still reads `c.x`: such a
+    /// revoke is refused. `revoked_elements` are the elements as the query names them.
+    void checkRevokedSubcolumnsAreStored(const IAccessEntity & grantee, const AccessRightsElements & revoked_elements, const ContextPtr & context)
+    {
+        const AccessRights * access = nullptr;
+        if (const auto * user = typeid_cast<const User *>(&grantee))
+            access = &user->access;
+        else if (const auto * role = typeid_cast<const Role *>(&grantee))
+            access = &role->access;
+        if (!access)
+            return;
+
+        for (const auto & element : revoked_elements)
+        {
+            if (element.grant_option || element.wildcard || element.anyTable() || element.anyColumn()
+                || !element.access_flags.contains(AccessType::SELECT))
+                continue;
+
+            for (const auto & column : element.columns)
+            {
+                /// A stored revoke makes the name differ from what it inherits.
+                if (access->isGranted(AccessType::SELECT, element.database, element.table, column)
+                    != access->isGrantedInherited(AccessType::SELECT, element.database, element.table, column))
+                    continue;
+
+                for (size_t pos = column.find('.', 1); pos != String::npos; pos = column.find('.', pos + 1))
+                {
+                    std::string_view granted_column(column.data(), pos);
+                    if (!access->isGranted(AccessType::SELECT, element.database, element.table, granted_column))
+                        continue;
+
+                    /// A real column with a dot in its name is not a part of another column.
+                    if (auto table = DatabaseCatalog::instance().tryGetTable({element.database, element.table}, context))
+                    {
+                        auto metadata = table->getInMemoryMetadataPtr(context, false);
+                        if (metadata->getColumns().has(column))
+                            break;
+                    }
+
+                    throw Exception(ErrorCodes::INVALID_GRANT,
+                        "Cannot revoke {} from {}: it has {}, which also reads this subcolumn, and the revoke would not be "
+                        "stored. Grant SELECT on the table and revoke the subcolumn, or grant SELECT only on the subcolumns "
+                        "that stay readable",
+                        AccessRightsElement(AccessType::SELECT, element.database, element.table, column).toStringWithoutOptions(),
+                        grantee.formatTypeWithName(),
+                        AccessRightsElement(AccessType::SELECT, element.database, element.table, granted_column).toStringWithoutOptions());
+                }
+            }
+        }
+    }
+
     /// Calculates all available rights to grant with current user intersection.
     void calculateCurrentGrantRightsWithIntersection(
         AccessRights & rights,
@@ -545,6 +600,8 @@ BlockIO InterpreterGrantQuery::execute()
             grantCurrentGrants(*clone, new_rights, elements_to_revoke);
         else
             updateGrantedAccessRightsAndRoles(*clone, elements_to_grant, elements_to_revoke, roles_to_grant, roles_to_revoke, query.admin_option);
+        if (query.is_revoke)
+            checkRevokedSubcolumnsAreStored(*clone, query.access_rights_elements, getContext());
         return clone;
     };
 
