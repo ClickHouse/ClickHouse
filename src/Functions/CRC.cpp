@@ -1,5 +1,5 @@
-#include <zlib.h>
-#include <lzma.h>
+#include <IO/Deflate/Checksums.h>
+#include <IO/LZMA/Check.h>
 #include <base/unaligned.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
@@ -53,7 +53,7 @@ struct CRCImpl
             size -= sizeof(UInt64);
         }
 
-        while (size--)
+        for (; size > 0; --size)
             crc = base.tab[0][(crc ^ *(buf++)) & 0xff] ^ (crc >> 8);
 
         return crc;
@@ -67,28 +67,14 @@ struct CRC64ECMAImpl : public CRCImpl<UInt64, CRC64_ECMA>
 
     static UInt64 makeCRC(const unsigned char * buf, size_t size)
     {
-#if defined(__x86_64__)
-        /// xz uses PCLMUL on x86 and is faster at every length. Elsewhere it has only a slice-by-4 table, slower than ours.
-        /// xz starts from and finally inverts `~0`.
-        return ~lzma_crc64(buf, size, ~0ULL);
-#else
-        return CRCImpl::makeCRC(buf, size);
-#endif
+        /// The implementation for the `.xz` format uses carry-less multiplication on x86-64 and AArch64,
+        /// and the same slicing-by-8 table as here for short strings and on other platforms.
+        /// It starts from and finally inverts `~0`.
+        return ~DB::LZMA::crc64(reinterpret_cast<const UInt8 *>(buf), size, ~0ULL);
     }
 };
 
 constexpr UInt32 CRC32_IEEE = 0xedb88320;
-
-/// On x86, zlib-ng uses PCLMUL only from 64 bytes and a byte loop below, where our slicing-by-8 table is faster.
-/// On ARM it uses the CRC32 instructions at every length and is always faster.
-bool useZlibNG([[maybe_unused]] size_t size)
-{
-#if defined(__x86_64__)
-    return size >= 64;
-#else
-    return true;
-#endif
-}
 
 struct CRC32IEEEImpl : public CRCImpl<UInt32, CRC32_IEEE>
 {
@@ -96,9 +82,8 @@ struct CRC32IEEEImpl : public CRCImpl<UInt32, CRC32_IEEE>
 
     static UInt32 makeCRC(const unsigned char * buf, size_t size)
     {
-        if (!useZlibNG(size))
-            return CRCImpl::makeCRC(buf, size);
-        return ~static_cast<UInt32>(crc32_z(0xFFFFFFFFUL, buf, size));
+        /// `DB::Deflate::crc32` inverts the value at the beginning and at the end, and this function does not.
+        return ~DB::Deflate::crc32(0xFFFFFFFF, buf, size);
     }
 };
 
@@ -109,10 +94,7 @@ struct CRC32ZLibImpl
 
     static UInt32 makeCRC(const unsigned char *buf, size_t size)
     {
-        /// zlib starts from and finally inverts `0xFFFFFFFF`.
-        if (!useZlibNG(size))
-            return ~CRCImpl<UInt32, CRC32_IEEE>::makeCRC(buf, size, ~0U);
-        return static_cast<UInt32>(crc32_z(0L, buf, size));
+        return DB::Deflate::crc32(0, buf, size);
     }
 };
 
@@ -136,7 +118,7 @@ struct CRCFunctionWrapper
     static constexpr auto is_fixed_to_constant = false;
     using ReturnType = typename Impl::ReturnType;
 
-    static void vector(const ColumnString::Chars & data, const ColumnString::Offsets & offsets, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
+    static void vector(ColumnString::CharsView data, ColumnString::OffsetsView offsets, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
     {
         ColumnString::Offset prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -146,39 +128,39 @@ struct CRCFunctionWrapper
         }
     }
 
-    static void vectorFixedToConstant(const ColumnString::Chars & data, size_t n, ReturnType & res, size_t)
+    static void vectorFixedToConstant(ColumnString::CharsView data, size_t n, ReturnType & res, size_t)
     {
         res = doCRC(data, 0, n);
     }
 
-    static void vectorFixedToVector(const ColumnString::Chars & data, size_t n, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
+    static void vectorFixedToVector(ColumnString::CharsView data, size_t n, PaddedPODArray<ReturnType> & res, size_t input_rows_count)
     {
         for (size_t i = 0; i < input_rows_count; ++i)
             res[i] = doCRC(data, i * n, n);
     }
 
-    [[noreturn]] static void array(const ColumnString::Offsets &, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void array(ColumnString::OffsetsView, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to Array argument", std::string(Impl::name));
     }
 
-    [[noreturn]] static void uuid(const ColumnUUID::Container &, size_t, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void uuid(ColumnUUID::ContainerView, size_t, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to UUID argument", std::string(Impl::name));
     }
 
-    [[noreturn]] static void ipv6(const ColumnIPv6::Container &, size_t, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void ipv6(ColumnIPv6::ContainerView, size_t, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to IPv6 argument", std::string(Impl::name));
     }
 
-    [[noreturn]] static void ipv4(const ColumnIPv4::Container &, size_t, PaddedPODArray<ReturnType> &, size_t)
+    [[noreturn]] static void ipv4(ColumnIPv4::ContainerView, size_t, PaddedPODArray<ReturnType> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function {} to IPv4 argument", std::string(Impl::name));
     }
 
 private:
-    static ReturnType doCRC(const ColumnString::Chars & buf, size_t offset, size_t size)
+    static ReturnType doCRC(ColumnString::CharsView buf, size_t offset, size_t size)
     {
         const unsigned char * p = reinterpret_cast<const unsigned char *>(buf.data()) + offset;
         return Impl::makeCRC(p, size);

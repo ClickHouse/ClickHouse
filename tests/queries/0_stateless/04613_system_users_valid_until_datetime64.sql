@@ -24,4 +24,44 @@ SELECT toYear(valid_until[1]), toUnixTimestamp64Second(valid_until[1]) FROM syst
 ALTER USER user_04613_valid_until VALID UNTIL 'infinity';
 SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
 
+-- A deadline beyond the supported range resolves exactly to the range bound; huge terms that cancel out within it are rejected.
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 SECOND;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 MINUTE;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 HOUR;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 307445734561825861 MINUTE;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 4611686018427387904 WEEK;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 6148914691236517206 QUARTER;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 DAY;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 MINUTE + INTERVAL 1 DAY;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL -9223372036854775807 MINUTE;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL -307445734561825860 MINUTE;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 SECOND + INTERVAL -9223372036854775807 HOUR;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 9223372036854775807 SECOND + INTERVAL -2562047788015215 HOUR; -- { serverError BAD_ARGUMENTS }
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 316224000001 SECOND + INTERVAL -1 HOUR;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL -316224000001 SECOND + INTERVAL 1 HOUR;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 10001 YEAR;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 100000 MONTH;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 8100 YEAR + INTERVAL -1 DAY;
+SELECT toUnixTimestamp64Second(valid_until[1]) FROM system.users WHERE name = 'user_04613_valid_until';
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 10001 YEAR + INTERVAL -120012 MONTH; -- { serverError BAD_ARGUMENTS }
+ALTER USER user_04613_valid_until VALID FOR INTERVAL -3000 YEAR + INTERVAL 35988 MONTH; -- { serverError BAD_ARGUMENTS }
+ALTER USER user_04613_valid_until VALID FOR INTERVAL 8000 YEAR + INTERVAL -95988 MONTH; -- { serverError BAD_ARGUMENTS }
+ALTER USER user_04613_valid_until VALID FOR INTERVAL -1000 YEAR + INTERVAL 12000 MONTH;
+SELECT abs(toUnixTimestamp64Second(valid_until[1]) - toUnixTimestamp(now())) < 2 * 86400 FROM system.users WHERE name = 'user_04613_valid_until';
+
 DROP USER user_04613_valid_until;
