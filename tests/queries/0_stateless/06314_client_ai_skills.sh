@@ -185,7 +185,7 @@ def main():
         # The whole line of the error: the prompt of the AI mode comes after it.
         output = read_until(master, lambda o: re.search(r"Cannot load the skill[^\r\n]*[\r\n][\s\S]*:\?", o))
         error = re.search(r"Cannot load the skill[^\r\n]*", output).group(0)
-        print("a file that is not a skill:", re.sub(r" \(version [^)]*\)", "", error.replace(skills, "SKILLS")))
+        print("a file that is not a skill:", re.sub(r" \(version [^()]*(?:\([^()]*\))?[^()]*\)", "", error.replace(skills, "SKILLS")))
         print("the model was not called:", "yes" if not requests else "no")
 
         # Without it, the agent starts. A lone `?` at the prompt of the agent shows the help: it
