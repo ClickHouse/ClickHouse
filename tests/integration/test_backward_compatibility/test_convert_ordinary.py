@@ -10,6 +10,10 @@ node = cluster.add_instance(
     stay_alive=True,
     with_zookeeper=True,
     with_installed_binary=True,
+    # The test requires that the server log has no unexpected errors. The export of the system logs
+    # to the CI Logs cluster (see helpers/ci_logs_export.py) logs the errors that its senders receive
+    # from that cluster, so the node is not exported.
+    with_ci_logs_export=False,
 )
 
 
@@ -204,7 +208,7 @@ def check_convert_all_dbs_to_atomic():
     node.query("DETACH TABLE ordinary.detached PERMANENTLY")
 
     node.exec_in_container(
-        ["bash", "-c", f"touch /var/lib/clickhouse/flags/convert_ordinary_to_atomic"]
+        ["bash", "-c", "touch /var/lib/clickhouse/flags/convert_ordinary_to_atomic"]
     )
     node.stop_clickhouse()
     cannot_start = False
@@ -215,7 +219,7 @@ def check_convert_all_dbs_to_atomic():
     assert cannot_start
 
     node.exec_in_container(
-        ["bash", "-c", f"rm /var/lib/clickhouse/flags/convert_ordinary_to_atomic"]
+        ["bash", "-c", "rm /var/lib/clickhouse/flags/convert_ordinary_to_atomic"]
     )
     node.start_clickhouse()
 
@@ -225,7 +229,7 @@ def check_convert_all_dbs_to_atomic():
     node.query("ATTACH TABLE ordinary.detached")
 
     node.exec_in_container(
-        ["bash", "-c", f"touch /var/lib/clickhouse/flags/convert_ordinary_to_atomic"]
+        ["bash", "-c", "touch /var/lib/clickhouse/flags/convert_ordinary_to_atomic"]
     )
     node.restart_clickhouse()
 

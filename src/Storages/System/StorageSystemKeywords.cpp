@@ -1,4 +1,5 @@
 #include <Columns/IColumn.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeString.h>
 #include <Core/NamesAndTypes.h>
@@ -16,7 +17,7 @@ ColumnsDescription StorageSystemKeywords::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"keyword", std::make_shared<DataTypeString>(), "The keyword used in ClickHouse parser."},
+        {"keyword", make_intrusive<DataTypeString>(), "The keyword used in ClickHouse parser."},
     };
 }
 
@@ -31,3 +32,6 @@ void StorageSystemKeywords::fillData(MutableColumns & res_columns, ContextPtr co
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemKeywords) }

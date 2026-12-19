@@ -4,7 +4,9 @@
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeArray.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
 #include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Core/Block.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/ExpressionActions.h>
@@ -67,8 +69,8 @@ ActionsDAG addMissingDefaults(
         if (array_type && nested_groups.contains(offsets_name))
         {
             const auto & nested_type = array_type->getNestedType();
-            ColumnPtr nested_column = nested_type->createColumnConstWithDefaultValue(0);
-            const auto & constant = actions.addColumn({nested_column, nested_type, column.name});
+            auto nested_column = nested_type->createColumnConstWithDefaultValue(0);
+            const auto & constant = actions.addColumn(std::move(nested_column), nested_type, column.name);
 
             auto & group = nested_groups[offsets_name];
             group[0] = &constant;
@@ -81,13 +83,37 @@ ActionsDAG addMissingDefaults(
         *  it can be full (or the interpreter may decide that it is constant everywhere).
         */
         auto new_column = column.type->createColumnConstWithDefaultValue(0);
-        const auto * col = &actions.addColumn({new_column, column.type, column.name});
+        const auto * col = &actions.addColumn(std::move(new_column), column.type, column.name);
         index.push_back(&actions.materializeNode(*col));
     }
 
     /// Computes explicitly specified values by default and materialized columns.
     if (auto dag = evaluateMissingDefaults(actions.getResultColumns(), required_columns, columns, context, true, null_as_default))
+    {
+        /// An expression may read a subcolumn of a column that has just been filled with the default value of its type
+        /// (`d DEFAULT a.x.y` next to an omitted `a.x`). The subcolumn is taken from that column here: the caller has
+        /// only the columns of the header to extract it from, where it is absent.
+        Block added_columns;
+        for (const auto & column : actions.getResultColumns())
+            if (!header.has(column.name))
+                added_columns.insert(column);
+
+        if (!added_columns.empty())
+        {
+            /// A column that the `INSERT` supplies keeps its value: a column `a.size0` next to an omitted `Array`
+            /// column `a` is not replaced by the sizes of the empty arrays filled into `a`.
+            Names required_from_added;
+            for (const auto & name : dag->getRequiredColumnsNames())
+                if (!header.has(name))
+                    required_from_added.push_back(name);
+
+            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(added_columns, required_from_added, context, &columns);
+            if (!extracting_subcolumns_dag.getNodes().empty())
+                *dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag));
+        }
+
         actions = ActionsDAG::merge(std::move(actions), std::move(*dag));
+    }
 
     /// Removes unused columns and reorders result.
     actions.removeUnusedActions(required_columns.getNames(), false);

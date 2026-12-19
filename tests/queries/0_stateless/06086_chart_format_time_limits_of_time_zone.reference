@@ -1,0 +1,103 @@
+-- the last second of the year 9999 in Los Angeles, as an image: the description of the point
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<rect class="bg" width="100%" height="100%"/>
+<path class="grid" d="M25 100H288M25 40H288"/>
+<path class="axis" d="M25 100H288M25 100v4M156.5 100v4"/>
+<circle class="dot s0" cx="156.5" cy="40" r="5"><title>9999-12-31 23:59:59: 1</title></circle>
+<text x="12" y="23.6">y</text>
+<text x="19" y="103.6" text-anchor="end">0</text>
+<text x="19" y="43.6" text-anchor="end">1</text>
+<text x="12" y="117.6">23:59:58.0</text>
+<text x="12" y="133.6">9999-12-31</text>
+<text x="156.5" y="117.6" text-anchor="middle">23:59:59.0</text>
+</svg>
+-- the last hours of that year: they are after its end in UTC
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄
+ 0 ┤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+   └──────┬─────────────────┬─────────────────┬────────────
+        15:00             18:00             21:00
+     9999-12-31
+-- the same as bars
+y
+10 ┤                               ▂▂▂▂ ▃▃▃▃ ▅▅▅▅ ▆▆▆▆
+   │      ▂▂▂▂ ▃▃▃▃ ▅▅▅▅ ▆▆▆▆ ████ ████ ████ ████ ████
+ 0 └───────┬──────────────┬──────────────┬────────────
+         15:00          18:00          21:00
+       9999-12-31
+-- the same as a heatmap
+count 0 ░▒▓█ 1
+████████████████████████████████████████████████████████████
+████████████████████████████████████████████████████████████
+───┬───────────┬───────────┬───────────┬───────────┬────────
+ 14:00       16:00       18:00       20:00       22:00
+9999-12-31
+-- the last days
+y
+20 ┤
+   │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉
+ 0 ┤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └─────────────┬────────────────┬────────────────┬────────
+            9999-12-27       9999-12-29       9999-12-31
+-- the last two seconds, with fractions
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀
+ 0 ┤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁
+   └┬──────────────┬──────────────┬──────────────────────
+23:59:58.0    23:59:58.5     23:59:59.0
+9999-12-31
+-- the first hours of the year 0000 in Tokyo: they are before its beginning in UTC
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄
+ 0 ┤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+   └┬─────────────────┬─────────────────┬─────────────────┬
+  00:00             03:00             06:00            09:00
+0000-01-01
+-- three of them as an image: the descriptions of the points
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<rect class="bg" width="100%" height="100%"/>
+<path class="grid" d="M25 100H288M25 40H288"/>
+<path class="axis" d="M25 100H288M25 100v4M156.5 100v4M288 100v4"/>
+<circle class="dot s0" cx="25" cy="100" r="5"><title>0000-01-01 00:00:00: 0</title></circle>
+<circle class="dot s0" cx="156.5" cy="70" r="5"><title>0000-01-01 01:00:00: 1</title></circle>
+<circle class="dot s0" cx="288" cy="40" r="5"><title>0000-01-01 02:00:00: 2</title></circle>
+<text x="12" y="23.6">y</text>
+<text x="19" y="103.6" text-anchor="end">0</text>
+<text x="19" y="43.6" text-anchor="end">2</text>
+<text x="12" y="117.6">00:00</text>
+<text x="12" y="133.6">0000-01-01</text>
+<text x="156.5" y="117.6" text-anchor="middle">01:00</text>
+<text x="288" y="117.6" text-anchor="end">02:00</text>
+</svg>
+-- the first seconds
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄
+ 0 ┤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+   └┬─────────────────────────────┬────────────────────────
+00:00:00                      00:00:05
+0000-01-01
+-- the first days: the first Monday is January 3
+y
+10 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤
+   │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉
+ 0 ┤⠤⠤⠤⠒⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠁
+   └────────────┬──────────────────────────────────────────┬
+            0000-01-03                            0000-01-10
+-- the times after the last second of the year 9999 are shown as that second, the same as they are written as text
+9999-12-31 23:59:59.500
+9999-12-31 23:59:59.000
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<rect class="bg" width="100%" height="100%"/>
+<path class="grid" d="M25 100H288M25 40H288"/>
+<path class="axis" d="M25 100H288M25 100v4"/>
+<circle class="dot s0" cx="25" cy="100" r="5"><title>9999-12-31 23:59:59.500: 0</title></circle>
+<circle class="dot s0" cx="288" cy="40" r="5"><title>9999-12-31 23:59:59.000: 1</title></circle>
+<text x="12" y="23.6">y</text>
+<text x="19" y="103.6" text-anchor="end">0</text>
+<text x="19" y="43.6" text-anchor="end">1</text>
+<text x="12" y="117.6">23:59:59</text>
+<text x="12" y="133.6">9999-12-31</text>
+</svg>
