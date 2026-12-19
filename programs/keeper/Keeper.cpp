@@ -21,6 +21,7 @@
 #include <Server/waitServersToFinish.h>
 #include <Server/CloudPlacementInfo.h>
 #include <base/getMemoryAmount.h>
+#include <base/argsToConfig.h>
 #include <base/defines.h>
 #include <base/scope_guard.h>
 #include <base/safeExit.h>
@@ -28,6 +29,7 @@
 #include <Poco/Net/NetException.h>
 #include <Poco/Net/TCPServerParams.h>
 #include <Poco/Util/HelpFormatter.h>
+#include <Poco/Util/LayeredConfiguration.h>
 #include <Poco/Environment.h>
 #include <sys/stat.h>
 #include <pwd.h>
@@ -659,6 +661,15 @@ try
         unused_event,
         [&](ConfigurationPtr loaded_config, bool /* initial_loading */)
         {
+            /// Validate before `config().replace`, as in Server.cpp. Include command-line overrides
+            /// so a bad `--logger.log_line_regexp=` is rejected before the replace.
+            {
+                Poco::AutoPtr<Poco::Util::LayeredConfiguration> file_and_command_line(new Poco::Util::LayeredConfiguration);
+                file_and_command_line->add(loaded_config, PRIO_DEFAULT);
+                argsToConfig(argv(), *file_and_command_line, PRIO_APPLICATION - 100);
+                Loggers::buildFilterRules(*file_and_command_line);
+            }
+
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
             updateLevels(config(), logger());

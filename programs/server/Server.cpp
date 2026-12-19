@@ -2877,6 +2877,10 @@ try
             auto new_connection_config = Context::parseServerConnectionConfig(*reload_config);
             const UInt64 new_query_metric_log_collect_interval = QueryMetricLog::parseCollectIntervalMilliseconds(*reload_config);
 
+            /// Validate before `config().replace`: `updateLevels` installs the rules afterwards,
+            /// so a bad pattern would otherwise half-apply the config.
+            Loggers::buildFilterRules(*reload_config);
+
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
             /// Right after the replacement, so that they never disagree with the live config if a later step throws.

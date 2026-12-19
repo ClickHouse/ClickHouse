@@ -6,6 +6,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/DNSResolver.h>
 #include <Common/IO.h>
+#include <Common/SharedLockGuard.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SensitiveDataMasker.h>
@@ -168,6 +169,85 @@ static Poco::Message copyMaskedAndCutLogMessage(const Poco::Message & msg)
     return Poco::Message(msg, text ? std::move(*text) : String(msg.getText()), args ? std::move(*args) : Strings(msg.getFormatStringArgs()));
 }
 
+void OwnSplitChannelBase::setFilterFormatter(Poco::AutoPtr<OwnPatternFormatter> formatter)
+{
+    filter_formatter = formatter;
+}
+
+void OwnSplitChannelBase::setFilterRules(std::shared_ptr<const RegexpFilterRules> new_rules)
+{
+    std::lock_guard lock(filter_rules_mutex);
+    filter_rules = std::move(new_rules);
+    filtering_configured.store(filter_rules != nullptr, std::memory_order_release);
+}
+
+bool OwnSplitChannelBase::filteredOut(const Poco::Message & msg)
+{
+    if (!filtering_configured.load(std::memory_order_acquire))
+        return false;
+
+    std::shared_ptr<const RegexpFilterRules> snapshot;
+    {
+        DB::SharedLockGuard lock(filter_rules_mutex);
+        snapshot = filter_rules;
+    }
+    if (!snapshot)
+        return false;
+
+    const RegexpFilterRule * rule = &snapshot->global_rule;
+    if (!snapshot->by_logger.empty())
+    {
+        auto it = snapshot->by_logger.find(msg.getSource());
+        if (it != snapshot->by_logger.end())
+            rule = &it->second;
+    }
+
+    /// An empty rule drops nothing: this is how an empty per-logger override disables a global filter.
+    if (!rule->positive && !rule->negative)
+        return false;
+
+    if (rule->match_failed->load(std::memory_order_relaxed))
+        return false;
+
+    chassert(filter_formatter);
+    if (!filter_formatter)
+        return false;
+
+    std::string formatted;
+    filter_formatter->formatExtended(ExtendedLogMessage::getFrom(msg), formatted);
+
+    try
+    {
+        Poco::RegularExpression::Match mtch{};
+        if (rule->positive && rule->positive->match(formatted, 0, mtch, 0) == 0)
+            return true;
+        if (rule->negative && rule->negative->match(formatted, 0, mtch, 0) != 0)
+            return true;
+    }
+    catch (const Poco::Exception &)
+    {
+        /// Fail open. "too many captured substrings" means the match set more capture groups than
+        /// Poco's fixed ovector can hold, so disable the rule for the rest of this snapshot (until
+        /// the next reload); PCRE match/depth limits are message-dependent, so leave the rule enabled.
+        const std::string exception_message = getCurrentExceptionMessage(true);
+        const bool pattern_dependent = exception_message.contains("too many captured substrings");
+        if (pattern_dependent)
+            rule->match_failed->store(true, std::memory_order_relaxed);
+
+        if (!match_error_reported.exchange(true, std::memory_order_relaxed))
+        {
+            writeRetry(STDERR_FILENO, "Regexp log filter failed for logger '");
+            writeRetry(STDERR_FILENO, msg.getSource().data(), msg.getSource().size());
+            writeRetry(STDERR_FILENO, "': ");
+            writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
+            writeRetry(STDERR_FILENO, "\nThe message is logged unfiltered.\n");
+        }
+        return false;
+    }
+
+    return false;
+}
+
 void OwnSplitChannel::open()
 {
     stop_logging = false;
@@ -204,6 +284,9 @@ void OwnSplitChannel::logImpl(Poco::Message && msg, bool is_masked_and_cut)
     const auto & logs_queue = CurrentThread::getInternalTextLogsQueue();
     if (channels.empty() && !text_log_max_priority.load(std::memory_order_relaxed)
         && (logs_queue == nullptr || !logs_queue->isNeeded(msg.getPriority(), msg.getSource())))
+        return;
+
+    if (filteredOut(msg))
         return;
 
     if (!is_masked_and_cut)
@@ -597,17 +680,24 @@ void OwnAsyncSplitChannel::logImpl(Poco::Message && msg, bool is_masked_and_cut)
                 __msan_check_mem_is_initialized(fmt.data(), fmt.size());
         }
 #endif
+        const auto msg_priority = msg.getPriority();
+        const auto & logs_queue = CurrentThread::getInternalTextLogsQueue();
+        const bool logs_queue_needed = logs_queue && logs_queue->isNeeded(msg_priority, msg.getSource());
+        const auto text_log_max_priority_loaded = text_log_max_priority.load(std::memory_order_relaxed);
+        if (channels.empty() && !text_log_max_priority_loaded && !logs_queue_needed)
+            return;
+
+        if (filteredOut(msg))
+            return;
+
         /// logger_useful.h skips this when the message isn't needed, so creating the AsyncLogMessage here is free.
-        auto msg_priority = msg.getPriority();
         auto notification = std::make_shared<AsyncLogMessage>(std::move(msg), is_masked_and_cut);
-        if (const auto & logs_queue = CurrentThread::getInternalTextLogsQueue();
-            logs_queue && logs_queue->isNeeded(msg_priority, notification->msg.getSource()))
+        if (logs_queue_needed)
         {
             /// If we need to push to the TCP queue, do it now since it expects to receive all messages synchronously
             pushExtendedMessageToInternalTCPTextLogQueue(notification->msg_ext, logs_queue);
         }
 
-        auto text_log_max_priority_loaded = text_log_max_priority.load(std::memory_order_relaxed);
         if (channels.empty() && !text_log_max_priority_loaded)
             return;
 

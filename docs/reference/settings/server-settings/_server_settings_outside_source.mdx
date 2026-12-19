@@ -754,6 +754,8 @@ The location and format of log messages.
 | `formatting.type` | Log format for console output. Currently, only `json` is supported                                                                                                 |
 | `level` | Log level. Acceptable values: `none` (turn logging off), `fatal`, `critical`, `error`, `warning`, `notice`, `information`,`debug`, `trace`, `test`                 |
 | `log` | The path to the log file.                                                                                                                                          |
+| `log_line_regexp` | Only log messages that match this regular expression, applied to the formatted, un-colored log line. The pattern is searched for anywhere in the line (substring match); use `^...$` to require a whole-line match. Empty (default) means no positive filtering. |
+| `log_line_regexp_exclude` | Only log messages that do not match this regular expression, applied to the formatted, un-colored log line. The pattern is searched for anywhere in the line (substring match); use `^...$` to require a whole-line match. Empty (default) means no negative filtering. |
 | `rotation` | Rotation policy: Controls when log files are rotated. Rotation can be based on size, time, or a combination of both. Examples: 100M, daily, 100M,daily. Once the log file exceeds the specified size or when the specified time interval is reached, it is renamed and archived, and a new log file is created. |
 | `shutdown_level` | Shutdown level is used to set the root logger level at server Shutdown.                                                                                            |
 | `size` | Rotation policy: Maximum size of the log files in bytes. Once the log file size exceeds this threshold, it is renamed and archived, and a new log file is created. |
@@ -846,6 +848,47 @@ The log level of individual log names can be overridden. For example, to mute al
             <level>none</level>
         </logger>
     </levels>
+</logger>
+```
+
+**Regular Expression Filtering**
+
+Log messages can be filtered with regular expressions using `log_line_regexp`
+(positive: only matching messages are logged) and `log_line_regexp_exclude`
+(negative: matching messages are dropped), set globally and/or per logger. The
+pattern is matched against the formatted, un-colored whole log line (timestamp,
+thread, query id, level, logger name, and message). The pattern is searched for
+anywhere in the line; use `^...$` to require a whole-line match.
+
+Matching always uses the standard plain-text log format, independent of the
+configured output format: when `logger.formatting.type` is `json`, the
+JSON-formatted output is still filtered against the plain-text line.
+
+When a logger-specific pattern is not set, it defaults to the global pattern,
+and the positive and negative patterns are considered independently. An
+explicitly empty per-logger pattern disables that condition for that logger.
+Filtering happens before sensitive data is masked, so patterns see the pre-mask
+text. Patterns are PCRE and run on the logging thread, so avoid pathological
+backtracking. Patterns are read from the configuration after the usual `${...}`
+substitution, so escape a literal `$` that would be interpreted as a
+substitution. Note that configuring filtering adds a formatting and matching
+pass to every logged line and can slightly slow down logging. The filter
+applies to every log sink, including `system.text_log`.
+
+```xml
+<logger>
+    <level>trace</level>
+    <!-- Global: drop trace lines -->
+    <log_line_regexp_exclude>Trace</log_line_regexp_exclude>
+
+    <log_line_regexps>
+        <logger>
+            <!-- For the executeQuery logger, only log if the message has "Read" but not "from" -->
+            <name>executeQuery</name>
+            <log_line_regexp>Read</log_line_regexp>
+            <log_line_regexp_exclude>from</log_line_regexp_exclude>
+        </logger>
+    </log_line_regexps>
 </logger>
 ```
 
