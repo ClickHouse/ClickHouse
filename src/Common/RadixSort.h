@@ -272,62 +272,60 @@ ALWAYS_INLINE void vectorCas(V & a, V & b) noexcept
 }
 
 template <typename V>
-ALWAYS_INLINE V rev4(V v) noexcept
+ALWAYS_INLINE void rev4(V & v) noexcept
 {
-    return __builtin_shufflevector(v, v, 3, 2, 1, 0);
+    v = __builtin_shufflevector(v, v, 3, 2, 1, 0);
 }
 
 template <typename V>
-ALWAYS_INLINE V casPairs4(V v) noexcept
+ALWAYS_INLINE void casPairs4(V & v) noexcept
 {
     V s = __builtin_shufflevector(v, v, 1, 0, 3, 2);
     V lo = __builtin_elementwise_min(v, s);
     V hi = __builtin_elementwise_max(v, s);
-    return __builtin_shufflevector(lo, hi, 0, 5, 2, 7);
+    v = __builtin_shufflevector(lo, hi, 0, 5, 2, 7);
 }
 
 template <typename V>
-ALWAYS_INLINE V casHalf4(V v) noexcept
+ALWAYS_INLINE void casHalf4(V & v) noexcept
 {
     V s = __builtin_shufflevector(v, v, 2, 3, 0, 1);
     V lo = __builtin_elementwise_min(v, s);
     V hi = __builtin_elementwise_max(v, s);
-    return __builtin_shufflevector(lo, hi, 0, 1, 6, 7);
+    v = __builtin_shufflevector(lo, hi, 0, 1, 6, 7);
 }
 
 template <typename V>
-ALWAYS_INLINE V casMid4(V v) noexcept
+ALWAYS_INLINE void casMid4(V & v) noexcept
 {
     V s = __builtin_shufflevector(v, v, 0, 2, 1, 3);
     V lo = __builtin_elementwise_min(v, s);
     V hi = __builtin_elementwise_max(v, s);
-    return __builtin_shufflevector(lo, hi, 0, 1, 6, 3);
+    v = __builtin_shufflevector(lo, hi, 0, 1, 6, 3);
 }
 
 template <typename V>
-ALWAYS_INLINE V sortVec4(V v) noexcept
+ALWAYS_INLINE void sortVec4(V & v) noexcept
 {
-    v = casPairs4(v);
-    v = casHalf4(v);
-    v = casMid4(v);
-    return v;
+    casPairs4(v);
+    casHalf4(v);
+    casMid4(v);
 }
 
 template <typename V>
-ALWAYS_INLINE V bitonicClean4(V v) noexcept
+ALWAYS_INLINE void bitonicClean4(V & v) noexcept
 {
-    v = casHalf4(v);
-    v = casPairs4(v);
-    return v;
+    casHalf4(v);
+    casPairs4(v);
 }
 
 template <typename V>
 ALWAYS_INLINE void merge4x4(V & a, V & b) noexcept
 {
-    b = rev4(b);
+    rev4(b);
     vectorCas(a, b);
-    a = bitonicClean4(a);
-    b = bitonicClean4(b);
+    bitonicClean4(a);
+    bitonicClean4(b);
 }
 
 template <typename V>
@@ -346,8 +344,8 @@ ALWAYS_INLINE void transpose4x4(V & v0, V & v1, V & v2, V & v3) noexcept
 template <typename V>
 ALWAYS_INLINE void sort8Vec4(V & v0, V & v1) noexcept
 {
-    v0 = sortVec4(v0);
-    v1 = sortVec4(v1);
+    sortVec4(v0);
+    sortVec4(v1);
     merge4x4(v0, v1);
 }
 
@@ -355,15 +353,17 @@ template <typename V>
 ALWAYS_INLINE void bitonicClean8(V & a, V & b) noexcept
 {
     vectorCas(a, b);
-    a = bitonicClean4(a);
-    b = bitonicClean4(b);
+    bitonicClean4(a);
+    bitonicClean4(b);
 }
 
 template <typename V>
 ALWAYS_INLINE void merge8x8(V & a0, V & a1, V & b0, V & b1) noexcept
 {
-    V r0 = rev4(b1);
-    V r1 = rev4(b0);
+    V r0 = b1;
+    V r1 = b0;
+    rev4(r0);
+    rev4(r1);
     vectorCas(a0, r0);
     vectorCas(a1, r1);
     b0 = r0;
@@ -398,10 +398,14 @@ ALWAYS_INLINE void bitonicClean16(V & a0, V & a1, V & a2, V & a3) noexcept
 template <typename V>
 ALWAYS_INLINE void merge16x16(V a[4], V b[4]) noexcept
 {
-    V r0 = rev4(b[3]);
-    V r1 = rev4(b[2]);
-    V r2 = rev4(b[1]);
-    V r3 = rev4(b[0]);
+    V r0 = b[3];
+    V r1 = b[2];
+    V r2 = b[1];
+    V r3 = b[0];
+    rev4(r0);
+    rev4(r1);
+    rev4(r2);
+    rev4(r3);
     vectorCas(a[0], r0);
     vectorCas(a[1], r1);
     vectorCas(a[2], r2);
@@ -428,8 +432,10 @@ ALWAYS_INLINE void merge32x32(V a[8], V b[8]) noexcept
 {
     for (size_t i = 0; i < 4; ++i)
     {
-        V rb = rev4(b[7 - i]);
-        V rb2 = rev4(b[i]);
+        V rb = b[7 - i];
+        V rb2 = b[i];
+        rev4(rb);
+        rev4(rb2);
         vectorCas(a[i], rb);
         vectorCas(a[7 - i], rb2);
         b[i] = rb;
@@ -440,27 +446,28 @@ ALWAYS_INLINE void merge32x32(V a[8], V b[8]) noexcept
 }
 
 template <typename T>
-ALWAYS_INLINE VectorType<T, 4> loadPartial4(const T * p, size_t rem, VectorType<T, 4> vmax) noexcept
+ALWAYS_INLINE void loadPartial4(VectorType<T, 4> & out, const T * p, size_t rem, const VectorType<T, 4> & vmax) noexcept
 {
     if (rem == 0)
-        return vmax;
+    {
+        out = vmax;
+        return;
+    }
     if (rem >= 4)
     {
-        VectorType<T, 4> v;
-        SIMD::load(v, p);
-        return v;
+        SIMD::load(out, p);
+        return;
     }
-    VectorType<T, 4> v = vmax;
-    v[0] = p[0];
+    out = vmax;
+    out[0] = p[0];
     if (rem > 1)
-        v[1] = p[1];
+        out[1] = p[1];
     if (rem > 2)
-        v[2] = p[2];
-    return v;
+        out[2] = p[2];
 }
 
 template <typename T>
-ALWAYS_INLINE void storePartial4(T * p, VectorType<T, 4> v, size_t rem) noexcept
+ALWAYS_INLINE void storePartial4(T * p, const VectorType<T, 4> & v, size_t rem) noexcept
 {
     if (rem == 0)
         return;
@@ -477,7 +484,7 @@ ALWAYS_INLINE void storePartial4(T * p, VectorType<T, 4> v, size_t rem) noexcept
 }
 
 template <size_t NV, typename T>
-ALWAYS_INLINE void loadPadded4(VectorType<T, 4> vecs[NV], const T * p, size_t n, VectorType<T, 4> vmax) noexcept
+ALWAYS_INLINE void loadPadded4(VectorType<T, 4> vecs[NV], const T * p, size_t n, const VectorType<T, 4> & vmax) noexcept
 {
     for (size_t i = 0; i < NV; ++i)
     {
@@ -485,7 +492,7 @@ ALWAYS_INLINE void loadPadded4(VectorType<T, 4> vecs[NV], const T * p, size_t n,
         if (off + 4 <= n)
             SIMD::load(vecs[i], p + off);
         else if (off < n)
-            vecs[i] = loadPartial4(p + off, n - off, vmax);
+            loadPartial4(vecs[i], p + off, n - off, vmax);
         else
             vecs[i] = vmax;
     }
@@ -621,7 +628,7 @@ inline void sortSmallSimd(T * arr, size_t n) noexcept
     {
         V v;
         SIMD::load(v, arr);
-        v = sortVec4(v);
+        sortVec4(v);
         SIMD::store(arr, v);
         return;
     }
@@ -644,8 +651,9 @@ inline void sortSmallSimd(T * arr, size_t n) noexcept
     if (n <= 8)
     {
         V v0;
+        V v1;
         SIMD::load(v0, arr);
-        V v1 = loadPartial4(arr + 4, n - 4, vmax);
+        loadPartial4(v1, arr + 4, n - 4, vmax);
         sort8Vec4(v0, v1);
         SIMD::store(arr, v0);
         storePartial4(arr + 4, v1, n - 4);
@@ -654,10 +662,15 @@ inline void sortSmallSimd(T * arr, size_t n) noexcept
 
     V v0;
     V v1;
+    V v2;
+    V v3;
     SIMD::load(v0, arr);
     SIMD::load(v1, arr + 4);
-    V v2 = loadPartial4(arr + 8, n - 8, vmax);
-    V v3 = (n > 12) ? loadPartial4(arr + 12, n - 12, vmax) : vmax;
+    loadPartial4(v2, arr + 8, n - 8, vmax);
+    if (n > 12)
+        loadPartial4(v3, arr + 12, n - 12, vmax);
+    else
+        v3 = vmax;
     sort16Vec4(v0, v1, v2, v3);
     SIMD::store(arr, v0);
     SIMD::store(arr + 4, v1);
@@ -695,12 +708,10 @@ consteval bool canUseSimdInsertionSort()
     using Element = typename Traits::Element;
     if constexpr (!std::is_same_v<Element, Key> || !is_simd_sortable_int<Key>)
         return false;
-    else if constexpr (std::is_base_of_v<RadixSortUIntTraits<Key>, Traits>)
-        return hasUnchangedExtractKey<Traits, RadixSortUIntTraits<Key>>()
-            && hasUnchangedLess<Traits, RadixSortUIntTraits<Key>>();
-    else if constexpr (std::is_base_of_v<RadixSortIntTraits<Key>, Traits>)
-        return hasUnchangedExtractKey<Traits, RadixSortIntTraits<Key>>()
-            && hasUnchangedLess<Traits, RadixSortIntTraits<Key>>();
+    else if constexpr (std::is_unsigned_v<SimdLaneTypeT<Key>> && std::is_base_of_v<RadixSortUIntTraits<Key>, Traits>)
+        return hasUnchangedExtractKey<Traits, RadixSortUIntTraits<Key>>() && hasUnchangedLess<Traits, RadixSortUIntTraits<Key>>();
+    else if constexpr (std::is_signed_v<SimdLaneTypeT<Key>> && std::is_base_of_v<RadixSortIntTraits<Key>, Traits>)
+        return hasUnchangedExtractKey<Traits, RadixSortIntTraits<Key>>() && hasUnchangedLess<Traits, RadixSortIntTraits<Key>>();
     else
         return false;
 }
@@ -711,16 +722,18 @@ consteval bool canUseSimdSmallLSD()
     using Key = typename Traits::Key;
     using Element = typename Traits::Element;
     using KeyBits = typename Traits::KeyBits;
-    if constexpr (!std::is_same_v<Element, Key>)
+    if constexpr (!std::is_same_v<Element, Key> || !is_unsigned_v<KeyBits>)
         return false;
-    else if constexpr (is_simd_sortable_int<Key> && std::is_base_of_v<RadixSortUIntTraits<Key>, Traits>)
+    else if constexpr (
+        is_simd_sortable_int<Key> && std::is_unsigned_v<SimdLaneTypeT<Key>> && std::is_base_of_v<RadixSortUIntTraits<Key>, Traits>)
         return hasUnchangedExtractKey<Traits, RadixSortUIntTraits<Key>>()
             && std::is_same_v<typename Traits::Transform, RadixSortIdentityTransform<KeyBits>>;
-    else if constexpr (is_simd_sortable_int<Key> && std::is_base_of_v<RadixSortIntTraits<Key>, Traits>)
+    else if constexpr (
+        is_simd_sortable_int<Key> && std::is_signed_v<SimdLaneTypeT<Key>> && std::is_base_of_v<RadixSortIntTraits<Key>, Traits>)
         return hasUnchangedExtractKey<Traits, RadixSortIntTraits<Key>>()
             && std::is_same_v<typename Traits::Transform, RadixSortSignedTransform<KeyBits>>;
-    else if constexpr (is_simd_sortable_int<KeyBits> && sizeof(Key) == sizeof(KeyBits)
-        && std::is_base_of_v<RadixSortFloatTraits<Key>, Traits>)
+    else if constexpr (
+        is_simd_sortable_int<KeyBits> && sizeof(Key) == sizeof(KeyBits) && std::is_base_of_v<RadixSortFloatTraits<Key>, Traits>)
         return hasUnchangedExtractKey<Traits, RadixSortFloatTraits<Key>>()
             && std::is_same_v<typename Traits::Transform, RadixSortFloatTransform<KeyBits>>;
     else
@@ -842,12 +855,14 @@ private:
         }
     }
 
-    static constexpr size_t HIST_UNROLL = 4;
     static constexpr size_t TOTAL_HIST_ENTRIES = HISTOGRAM_SIZE * NUM_PASSES;
     /// Add one cache line of padding between unrolled histogram slices to prevent 4 KiB / 16 KiB aliasing stalls.
     static constexpr size_t HIST_WAY_STRIDE = TOTAL_HIST_ENTRIES + 16;
     static constexpr bool CAN_UNROLL_LSD_HIST = (HISTOGRAM_SIZE <= 256) && (TOTAL_HIST_ENTRIES * sizeof(CountType) <= 8192);
-    static constexpr size_t LSD_HIST_UNROLL_THRESHOLD = std::max(size_t(512), TOTAL_HIST_ENTRIES * 2);
+    /// Use 4-way stack histograms for 1..4-pass keys (<= 16.5 KiB) and 2-way stack histograms for 8-pass keys
+    /// (~16.1 KiB) to avoid heap allocations and keep the working set inside half of a 32 KiB L1d cache.
+    static constexpr size_t HIST_UNROLL = (4 * HIST_WAY_STRIDE * sizeof(CountType) <= 17408) ? 4 : 2;
+    static constexpr size_t LSD_HIST_UNROLL_THRESHOLD = (HIST_UNROLL == 2) ? 16384 : std::max(size_t(512), TOTAL_HIST_ENTRIES * 2);
 
     static ALWAYS_INLINE KeyBits loadAndTransformKeyBits(Element & elem)
     {
@@ -857,56 +872,80 @@ private:
         return bits;
     }
 
-    /// Build all NUM_PASSES histograms in a single pass with 4 independent accumulators per pass
-    /// to eliminate store-to-load forwarding stalls on repeated bytes (skewed, narrow-range, low-cardinality, or sorted keys).
+    /// Build all `NUM_PASSES` histograms in a single pass with `HIST_UNROLL` independent stack-allocated accumulators
+    /// per pass to eliminate store-to-load forwarding stalls on repeated bytes without exceeding L1d cache.
     static NO_INLINE void buildHistogramsUnrolledLSD(Element * arr, size_t size, CountType * __restrict out_histograms)
     {
-        constexpr size_t total_unrolled = HIST_UNROLL * HIST_WAY_STRIDE;
-        constexpr bool use_stack = total_unrolled * sizeof(CountType) <= 17408;
+        alignas(64) CountType h[HIST_UNROLL * HIST_WAY_STRIDE]{};
 
-        alignas(64) CountType stack_buf[use_stack ? total_unrolled : 1]{};
-        std::unique_ptr<CountType[]> heap_buf;
-        CountType * h = stack_buf;
-        if constexpr (!use_stack)
+        if constexpr (HIST_UNROLL == 4)
         {
-            heap_buf.reset(new CountType[total_unrolled]{});
-            h = heap_buf.get();
-        }
+            CountType * __restrict h0 = h;
+            CountType * __restrict h1 = h + HIST_WAY_STRIDE;
+            CountType * __restrict h2 = h + 2 * HIST_WAY_STRIDE;
+            CountType * __restrict h3 = h + 3 * HIST_WAY_STRIDE;
 
-        CountType * __restrict h0 = h;
-        CountType * __restrict h1 = h + HIST_WAY_STRIDE;
-        CountType * __restrict h2 = h + 2 * HIST_WAY_STRIDE;
-        CountType * __restrict h3 = h + 3 * HIST_WAY_STRIDE;
-
-        size_t i = 0;
-        const size_t unrolled_end = size & ~size_t(3);
-        for (; i < unrolled_end; i += 4)
-        {
-            const KeyBits b0 = loadAndTransformKeyBits(arr[i]);
-            const KeyBits b1 = loadAndTransformKeyBits(arr[i + 1]);
-            const KeyBits b2 = loadAndTransformKeyBits(arr[i + 2]);
-            const KeyBits b3 = loadAndTransformKeyBits(arr[i + 3]);
-
-            for (size_t pass = 0; pass < NUM_PASSES; ++pass)
+            size_t i = 0;
+            const size_t unrolled_end = size & ~size_t(3);
+            for (; i < unrolled_end; i += 4)
             {
-                const size_t shift = pass * Traits::PART_SIZE_BITS;
-                const size_t base = pass * HISTOGRAM_SIZE;
-                ++h0[base + static_cast<size_t>((b0 >> shift) & PART_BITMASK)];
-                ++h1[base + static_cast<size_t>((b1 >> shift) & PART_BITMASK)];
-                ++h2[base + static_cast<size_t>((b2 >> shift) & PART_BITMASK)];
-                ++h3[base + static_cast<size_t>((b3 >> shift) & PART_BITMASK)];
+                const KeyBits b0 = loadAndTransformKeyBits(arr[i]);
+                const KeyBits b1 = loadAndTransformKeyBits(arr[i + 1]);
+                const KeyBits b2 = loadAndTransformKeyBits(arr[i + 2]);
+                const KeyBits b3 = loadAndTransformKeyBits(arr[i + 3]);
+
+                for (size_t pass = 0; pass < NUM_PASSES; ++pass)
+                {
+                    const size_t shift = pass * Traits::PART_SIZE_BITS;
+                    const size_t base = pass * HISTOGRAM_SIZE;
+                    ++h0[base + static_cast<size_t>((b0 >> shift) & PART_BITMASK)];
+                    ++h1[base + static_cast<size_t>((b1 >> shift) & PART_BITMASK)];
+                    ++h2[base + static_cast<size_t>((b2 >> shift) & PART_BITMASK)];
+                    ++h3[base + static_cast<size_t>((b3 >> shift) & PART_BITMASK)];
+                }
             }
-        }
 
-        for (; i < size; ++i)
+            for (; i < size; ++i)
+            {
+                const KeyBits b0 = loadAndTransformKeyBits(arr[i]);
+                for (size_t pass = 0; pass < NUM_PASSES; ++pass)
+                    ++h0[pass * HISTOGRAM_SIZE + static_cast<size_t>((b0 >> (pass * Traits::PART_SIZE_BITS)) & PART_BITMASK)];
+            }
+
+            for (size_t idx = 0; idx < TOTAL_HIST_ENTRIES; ++idx)
+                out_histograms[idx] = h0[idx] + h1[idx] + h2[idx] + h3[idx];
+        }
+        else
         {
-            const KeyBits b0 = loadAndTransformKeyBits(arr[i]);
-            for (size_t pass = 0; pass < NUM_PASSES; ++pass)
-                ++h0[pass * HISTOGRAM_SIZE + static_cast<size_t>((b0 >> (pass * Traits::PART_SIZE_BITS)) & PART_BITMASK)];
-        }
+            CountType * __restrict h0 = h;
+            CountType * __restrict h1 = h + HIST_WAY_STRIDE;
 
-        for (size_t idx = 0; idx < TOTAL_HIST_ENTRIES; ++idx)
-            out_histograms[idx] = h0[idx] + h1[idx] + h2[idx] + h3[idx];
+            size_t i = 0;
+            const size_t unrolled_end = size & ~size_t(1);
+            for (; i < unrolled_end; i += 2)
+            {
+                const KeyBits b0 = loadAndTransformKeyBits(arr[i]);
+                const KeyBits b1 = loadAndTransformKeyBits(arr[i + 1]);
+
+                for (size_t pass = 0; pass < NUM_PASSES; ++pass)
+                {
+                    const size_t shift = pass * Traits::PART_SIZE_BITS;
+                    const size_t base = pass * HISTOGRAM_SIZE;
+                    ++h0[base + static_cast<size_t>((b0 >> shift) & PART_BITMASK)];
+                    ++h1[base + static_cast<size_t>((b1 >> shift) & PART_BITMASK)];
+                }
+            }
+
+            if (i < size)
+            {
+                const KeyBits b0 = loadAndTransformKeyBits(arr[i]);
+                for (size_t pass = 0; pass < NUM_PASSES; ++pass)
+                    ++h0[pass * HISTOGRAM_SIZE + static_cast<size_t>((b0 >> (pass * Traits::PART_SIZE_BITS)) & PART_BITMASK)];
+            }
+
+            for (size_t idx = 0; idx < TOTAL_HIST_ENTRIES; ++idx)
+                out_histograms[idx] = h0[idx] + h1[idx];
+        }
     }
 
     template <bool DIRECT_WRITE_TO_DESTINATION>
@@ -963,7 +1002,8 @@ private:
         }
 
         /// Fast zero-allocation small-array path for contiguous scalar keys (100% bit-for-bit identical to LSD).
-        if constexpr (RadixSortDetail::canUseSimdSmallLSD<Traits>()
+        if constexpr (
+            RadixSortDetail::canUseSimdSmallLSD<Traits>()
             && (!DIRECT_WRITE_TO_DESTINATION || Traits::Transform::transform_is_simple))
         {
             if (size <= INSERTION_SORT_THRESHOLD)
@@ -999,7 +1039,7 @@ private:
                 return;
             }
         }
-        else if constexpr (!DIRECT_WRITE_TO_DESTINATION || Traits::Transform::transform_is_simple)
+        else if constexpr (is_unsigned_v<KeyBits> && (!DIRECT_WRITE_TO_DESTINATION || Traits::Transform::transform_is_simple))
         {
             if (size <= SMALL_LSD_STABLE_THRESHOLD)
             {

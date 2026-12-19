@@ -539,7 +539,6 @@ struct RadixTestCentroidTraits
 struct RadixTestReverseLessTraits : RadixSortUIntTraits<UInt32>
 {
     static bool less(Key x, Key y) { return x > y; }
-    static bool greater(Key x, Key y) { return x < y; }
 };
 
 template <size_t BITS>
@@ -612,6 +611,22 @@ TEST(RadixSort, CustomTraitsAndPartSizes)
         std::sort(b.begin(), b.end(), std::greater<UInt32>{});
         RadixSort<RadixTestReverseLessTraits>::executeMSD(a.data(), a.size(), a.size());
         ASSERT_EQ(a, b) << "custom less size=" << n;
+    }
+
+    /// Mismatched signed/unsigned traits must preserve the traits' transform bit order.
+    for (size_t n : {0uz, 1uz, 4uz, 16uz, 32uz, 64uz})
+    {
+        std::vector<Int32> a = makeRadixKeys<Int32>(n, Pattern::Random, rng);
+        std::vector<Int32> b = a;
+        std::sort(b.begin(), b.end(), [](Int32 x, Int32 y) { return static_cast<UInt32>(x) < static_cast<UInt32>(y); });
+        RadixSort<RadixSortUIntTraits<Int32>>::executeLSD(a.data(), a.size());
+        ASSERT_EQ(a, b) << "mismatched UIntTraits<Int32> size=" << n;
+
+        std::vector<UInt32> c = makeRadixKeys<UInt32>(n, Pattern::Random, rng);
+        std::vector<UInt32> d = c;
+        std::sort(d.begin(), d.end(), [](UInt32 x, UInt32 y) { return static_cast<Int32>(x) < static_cast<Int32>(y); });
+        RadixSort<RadixSortIntTraits<UInt32>>::executeLSD(c.data(), c.size());
+        ASSERT_EQ(c, d) << "mismatched IntTraits<UInt32> size=" << n;
     }
 
     /// Custom `PART_SIZE_BITS = 11` (`HISTOGRAM_SIZE = 2048 > 256`) uses the heap-histogram fallback cleanly.
