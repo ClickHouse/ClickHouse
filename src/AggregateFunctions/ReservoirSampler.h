@@ -314,20 +314,33 @@ public:
             }
 
             UInt64 counter = genRandom64();
+            T * dst = samples.data();
+            const T * src = b.samples.data();
             if (share < 0.5)
             {
-                /// `b`'s sample goes to `draws` slots drawn with replacement, which leave a slot untouched with probability
-                /// `(1 - 1 / sample_count) ^ draws = 1 - share`.
-                const double log_untouched = std::log1p(-1.0 / static_cast<double>(sample_count));
-                const double exact = std::log1p(-share) / log_untouched;
-                size_t draws = static_cast<size_t>(exact);
-                /// One more draw with the probability that keeps the expected untouched share exact.
-                const double up = -static_cast<double>(sample_count) * std::expm1((exact - static_cast<double>(draws)) * log_untouched);
-                draws += static_cast<double>(rng()) < up * 0x1p32;
+                /// `b`'s sample goes to slots drawn with replacement.
+                forRandomSlots(genDraws(share, sample_count), sample_count, counter, [dst, src](size_t i) { dst[i] = src[i]; });
+                return;
+            }
 
-                T * dst = samples.data();
-                const T * src = b.samples.data();
-                forRandomSlots(draws, counter, [dst, src](size_t i) { dst[i] = src[i]; });
+            if (share < 0.75)
+            {
+                /// Every pair of slots takes `b`'s sample at one of them, chosen at random, then pairs drawn with replacement
+                /// take it at both, so that each slot takes it with probability `share`.
+                const size_t pairs = sample_count / 2;
+                for (size_t base = 0; base < pairs; base += 64)
+                {
+                    UInt64 lane = nextHash(counter);
+                    const size_t n = std::min<size_t>(64, pairs - base);
+                    T * pair_dst = dst + 2 * base;
+                    const T * pair_src = src + 2 * base;
+                    for (size_t t = 0; t < n; ++t, lane >>= 1)
+                        pair_dst[2 * t + (lane & 1)] = pair_src[2 * t + (lane & 1)];
+                }
+                forRandomSlots(genDraws(2 * share - 1, pairs), pairs, counter,
+                    [dst, src](size_t p) { std::memcpy(dst + 2 * p, src + 2 * p, 2 * sizeof(T)); });
+                if (sample_count % 2 && static_cast<double>(rng()) < share * 0x1p32)
+                    dst[sample_count - 1] = src[sample_count - 1];
                 return;
             }
 
@@ -337,7 +350,7 @@ public:
             const UInt64 low = static_cast<UInt64>(scaled_share);
             const UInt64 up = static_cast<UInt64>((scaled_share - static_cast<double>(low)) * 0x1p32);
             const int first = up ? 0 : std::countr_zero(low | 256);
-            takeSlots(b.samples.data(), [&](size_t)
+            takeSlots(src, [&](size_t)
             {
                 const UInt64 digits = low + (up && (nextHash(counter) >> 32) < up);
                 return bitsWithProbability(digits, first, counter);
@@ -425,14 +438,25 @@ private:
         return digits >= 256 ? ~0ULL : bits;
     }
 
-    /// Calls `visit` for `draws` slots drawn with replacement.
-    template <typename Visit>
-    void forRandomSlots(size_t draws, UInt64 counter, Visit visit) const
+    /// The number of draws with replacement out of `count` that leave each one untouched with probability `1 - p`:
+    /// `log(1 - p) / log(1 - 1 / count)` rounded down, plus one with the probability that keeps the expectation exact.
+    size_t genDraws(double p, size_t count)
     {
-        if (std::has_single_bit(sample_count) && sample_count <= 65536)
-            visitRandomSlots<16>(draws, counter, [shift = 16 - std::countr_zero(sample_count)](UInt64 r) { return r >> shift; }, visit);
+        const double log_untouched = std::log1p(-1.0 / static_cast<double>(count));
+        const double exact = std::log1p(-p) / log_untouched;
+        const size_t draws = static_cast<size_t>(exact);
+        const double up = -static_cast<double>(count) * std::expm1((exact - static_cast<double>(draws)) * log_untouched);
+        return draws + (static_cast<double>(rng()) < up * 0x1p32);
+    }
+
+    /// Calls `visit` for `draws` indexes below `count` drawn with replacement.
+    template <typename Visit>
+    static void forRandomSlots(size_t draws, size_t count, UInt64 counter, Visit visit)
+    {
+        if (std::has_single_bit(count) && count <= 65536)
+            visitRandomSlots<16>(draws, counter, [shift = 16 - std::countr_zero(count)](UInt64 r) { return r >> shift; }, visit);
         else
-            visitRandomSlots<32>(draws, counter, [count = sample_count](UInt64 r) { return (r * count) >> 32; }, visit);
+            visitRandomSlots<32>(draws, counter, [count](UInt64 r) { return (r * count) >> 32; }, visit);
     }
 
     /// `64 / bits` slots per hash.
