@@ -472,6 +472,7 @@ NameToDataType getSubcolumnsOfNested(const NamesAndTypesList & names_and_types)
     /// A subcolumn entry's `type_in_storage` is the type in metadata, while a plain entry carries the
     /// type its caller resolved, which for a part being read is the part's own (possibly older) type.
     std::unordered_map<String, NameSet> contributed_by_subcolumn;
+    std::unordered_map<String, NameSet> member_names;
     for (const auto & name_type : names_and_types)
     {
         /// Group by the column in storage so a subcolumn contributes its member and never itself:
@@ -490,7 +491,7 @@ NameToDataType getSubcolumnsOfNested(const NamesAndTypesList & names_and_types)
 
             auto & elems = nested[split.first];
             /// A member is contributed once even if both it and its subcolumns are requested.
-            if (!elems.contains(split.second))
+            if (member_names[split.first].insert(split.second).second)
             {
                 elems.emplace_back(split.second, type_arr->getNestedType());
                 if (name_type.isSubcolumn())
