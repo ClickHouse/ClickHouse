@@ -22,6 +22,7 @@ public:
     using ValueType = T;
     using NativeT = typename T::NativeType;
     using Container = PaddedPODArray<T>;
+    using ContainerView = PaddedSpan<const T>;
 
 private:
     ColumnDecimal(const size_t n, UInt32 scale_)
@@ -54,10 +55,15 @@ public:
     void shrinkToFit() final { data.shrink_to_fit(); }
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
-    void insertFrom(const IColumn & src, size_t n) final { data.push_back(static_cast<const Self &>(src).getData()[n]); }
+    void insertFrom(const IColumn & src, size_t n) final
 #else
-    void doInsertFrom(const IColumn & src, size_t n) final { data.push_back(static_cast<const Self &>(src).getData()[n]); }
+    void doInsertFrom(const IColumn & src, size_t n) final
 #endif
+    {
+        /// Snapshot before growing: the source may be this column.
+        const T value = static_cast<const Self &>(src).getData()[n];
+        data.push_back(value);
+    }
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     void insertManyFrom(const IColumn & src, size_t position, size_t length) final
@@ -85,7 +91,7 @@ public:
         bool src_true_is_const,
         const IColumn & src_false,
         bool src_false_is_const,
-        const IColumn::Filter & condition) final;
+        IColumn::FilterView condition) final;
 
     void popBack(size_t n) final
     {
@@ -129,7 +135,7 @@ public:
                         size_t limit, int nan_direction_hint, IColumn::Permutation & res) const final;
     void updatePermutation(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                         size_t limit, int, IColumn::Permutation & res, EqualRanges& equal_ranges) const final;
-    [[nodiscard]] size_t estimateCardinalityInPermutedRange(const IColumn::Permutation & permutation, const EqualRange & equal_range) const final;
+    [[nodiscard]] size_t estimateCardinalityInPermutedRange(IColumn::PermutationView permutation, const EqualRange & equal_range) const final;
 
 
     [[nodiscard]] MutableColumnPtr cloneResized(size_t size) const final;
@@ -143,19 +149,19 @@ public:
     [[nodiscard]] bool isDefaultAt(size_t n) const final { return data[n].value == 0; }
 
     [[nodiscard]] bool hasOnlyTypeDefaults() const override;
-    [[nodiscard]] ColumnPtr createWithOffsets(const IColumn::Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const final;
+    [[nodiscard]] ColumnPtr createWithOffsets(IColumn::OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const final;
 
-    [[nodiscard]] ColumnPtr filter(const IColumn::Filter & filt, ssize_t result_size_hint) const final;
-    void filter(const IColumn::Filter & filt) final;
-    void expand(const IColumn::Filter & mask, bool inverted) final;
+    [[nodiscard]] ColumnPtr filter(IColumn::FilterView filt, ssize_t result_size_hint) const final;
+    void filter(IColumn::FilterView filt) final;
+    void expand(IColumn::FilterView mask, bool inverted) final;
 
-    [[nodiscard]] ColumnPtr permute(const IColumn::Permutation & perm, size_t limit) const final;
+    [[nodiscard]] ColumnPtr permute(IColumn::PermutationView perm, size_t limit) const final;
     [[nodiscard]] ColumnPtr index(const IColumn & indexes, size_t limit) const final;
 
     template <typename Type>
-    ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
+    ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
 
-    [[nodiscard]] ColumnPtr replicate(const IColumn::Offsets & offsets) const final;
+    [[nodiscard]] ColumnPtr replicate(IColumn::OffsetsView offsets) const final;
     void getExtremes(Field & min, Field & max, size_t start, size_t end) const final;
 
     [[nodiscard]] bool structureEquals(const IColumn & rhs) const final
@@ -171,7 +177,7 @@ public:
 
     void insertValue(const T value) { data.push_back(value); }
     Container & getData() { return data; }
-    const Container & getData() const { return data; }
+    ContainerView getData() const { return data; }
     const T & getElement(size_t n) const { return data[n]; }
     T & getElement(size_t n) { return data[n]; }
 
@@ -201,7 +207,7 @@ template <class T> using ColumnVectorOrDecimal = typename ColumnVectorOrDecimalT
 
 template <is_decimal T>
 template <typename Type>
-ColumnPtr ColumnDecimal<T>::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnDecimal<T>::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
 
@@ -220,6 +226,7 @@ extern template class ColumnDecimal<Decimal32>;
 extern template class ColumnDecimal<Decimal64>;
 extern template class ColumnDecimal<Decimal128>;
 extern template class ColumnDecimal<Decimal256>;
+extern template class ColumnDecimal<Decimal512>;
 extern template class ColumnDecimal<DateTime64>;
 extern template class ColumnDecimal<Time64>;
 

@@ -1,0 +1,210 @@
+---
+title: 'バックアップサイズを削減する方法'
+sidebarTitle: 'バックアップサイズの削減'
+slug: /resources/support-center/knowledge-base/data-management/reduce-backup-size
+description: 'ClickHouse のバックアップが大きくなる要因とその縮小方法を、保持期間、未使用データ、ミューテーションやマージによって書き換えられたパーツ、カラムのコーデックの観点から、実測例とともに解説します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Best Practices', 'Performance and Optimizations']
+keywords: ['backup', 'incremental backup', 'retention', 'mutation', 'merge', 'compression', 'codec', 'Delta', 'T64']
+---
+
+バックアップが使用するストレージ量は、おおよそ「データのサイズ」「バックアップの保持期間」「2 つのバックアップ間で書き換えられるデータの量」の 3 つの積で決まります。対策は手間の少ない順に進めてください。保持期間は設定を変えるだけで済み、未使用データの削除は判断するだけで済みます。書き換えを減らすには削除や更新の方法を見直す必要があり、圧縮の改善には計測が欠かせません。
+
+## 保持するバックアップを減らす {#keep-fewer-backups}
+
+* ClickHouse Cloud では、Scale および Enterprise ティアでバックアップの保持期間と頻度を設定できます。設定可能な値については [設定可能なバックアップ](/ja/products/cloud/features/backups/overview#configurable-backups) を、あわせて [バックアップコストについて](/ja/products/cloud/guides/backups/review-and-restore-backups#understanding-backup-cost) も参照してください。バックアップは、1 つのフルバックアップとそれに続く増分バックアップで構成されるチェーンを形成します。チェーンは、いずれかの復元ポイントが保持期間内にある限り保持されます。
+* [ご自身のバケットにバックアップをエクスポート](/ja/products/cloud/features/backups/overview#byob) する場合でも、ClickHouse Cloud はデフォルトで独自のバックアップを引き続き取得します。Cloudコンソールで設定したご自身のバケットへのバックアップは、フルバックアップになります。増分バックアップを作成するには、`base_backup` 設定を指定した `BACKUP` ステートメントを使用する必要があります。
+* [`BACKUP`](/ja/concepts/features/backup-restore/overview) ステートメントを使用する場合は、チェーンをご自身で管理する必要があります。増分バックアップの作成時、ClickHouse はベースバックアップの `.backup` ファイルのみを読み取ります。一方、増分バックアップの復元時は、フルバックアップに至るまでチェーン全体のデータファイルを読み取ります。そのため、バックアップを削除する際は、それをベースとするバックアップも必ず併せて削除してください。
+
+## バックアップするデータを減らす {#back-up-less-data}
+
+誰も使用していないテーブルやパーティションも、他のデータと同じようにバックアップされます。次のクエリは、過去 30 日間にパーツが 1 つも書き込まれていないテーブルを一覧表示します。これにより、放置されたコピーや、移行後に残されたままのテーブルを見つけられます。
+
+```sql
+SELECT
+    database,
+    table,
+    formatReadableSize(sum(bytes_on_disk)) AS size,
+    max(modification_time) AS last_modified
+FROM system.parts
+WHERE active AND database NOT IN ('system', 'INFORMATION_SCHEMA', 'information_schema')
+GROUP BY database, table
+HAVING last_modified < now() - INTERVAL 30 DAY
+ORDER BY sum(bytes_on_disk) DESC;
+```
+
+特定のテーブルについて `partition` でグループ化すると、古いデータがどれだけ含まれているかを確認できます。不要なデータは削除するか、[有効期限 (TTL)](/ja/concepts/features/operations/delete/ttl) を設定して古い行を削除またはロールアップしてください。また、`BACKUP` ステートメントでは `EXCEPT TABLES` を使って特定のテーブルをバックアップ対象から除外することもできます。
+
+## バックアップ間でのデータの再書き込みを避ける {#avoid-rewriting-data-between-backups}
+
+増分バックアップは、ベースバックアップ内に同じサイズとチェックサムのファイルが存在しないファイルをすべて保存します。データパーツ自体が変更されることはありませんが、マージとミューテーションによって新しいパーツに置き換えられると、それらは改めて保存されます。以下のテストでは、変更の種類ごとにどれだけのコストがかかるかを示します。このテストは `backups` という名前のディスクに書き込みます。このディスクは [`BACKUP` / `RESTORE` to disk](/ja/concepts/features/backup-restore/local-disk#configure-a-backup-destination) の説明どおりに設定されています。2 つのテーブル設定により、この小さな例が大きなテーブルと同じように動作するようにしています。具体的には、カラムは個別のファイルに保存され、コーデックには 100 MiB 以上のパーツにデフォルトで適用される `ZSTD(3)` が使用されます。
+
+```sql
+CREATE TABLE readings
+(
+    ts DateTime,
+    sensor_id UInt32,
+    value Float32,
+    status LowCardinality(String)
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY (sensor_id, ts)
+SETTINGS min_bytes_for_wide_part = 0, default_compression_codec = 'ZSTD(3)';
+
+INSERT INTO readings
+SELECT
+    toDateTime('2026-01-01 00:00:00') + number * 2 + cityHash64(number) % 600,
+    number % 1000,
+    round(20 + 10 * sin(number / 1000) + (cityHash64(number, 2) % 100) / 100, 2),
+    ['ok', 'ok', 'ok', 'warn'][cityHash64(number, 1) % 4 + 1]
+FROM numbers(4000000);
+
+OPTIMIZE TABLE readings FINAL;
+
+BACKUP TABLE readings TO Disk('backups', 'full');
+```
+
+その後、以下の変更を加えるたびに、直前のバックアップをベースとする増分バックアップを取得しました (例: `BACKUP TABLE readings TO Disk('backups', 'inc_2_insert') SETTINGS base_backup = Disk('backups', 'inc_1_no_change')`) 。最初のバックアップである `inc_1_no_change` は、変更を加える前に取得したものです。
+
+```sql
+-- inc_2_insert: 1% more rows
+INSERT INTO readings
+SELECT toDateTime('2026-04-03 00:00:00') + number, number % 1000, 21.5, 'ok'
+FROM numbers(40000);
+-- inc_3_lightweight_delete
+DELETE FROM readings WHERE sensor_id = 8;
+-- inc_4_update_one_column: a mutation that changes one column in every row
+ALTER TABLE readings UPDATE value = value + 1 WHERE 1 SETTINGS mutations_sync = 1;
+-- inc_5_delete_in_one_month: a mutation that deletes one sensor in one partition
+ALTER TABLE readings DELETE WHERE sensor_id = 7 AND ts < '2026-02-01' SETTINGS mutations_sync = 1;
+-- inc_6_delete_in_all_months: a mutation that deletes one sensor everywhere
+ALTER TABLE readings DELETE WHERE sensor_id = 9 SETTINGS mutations_sync = 1;
+-- inc_7_insert_and_merge: 1% more rows in every month, then a merge
+INSERT INTO readings
+SELECT toDateTime('2026-01-01 00:00:00') + number * 200, number % 1000, 21.5, 'ok'
+FROM numbers(40000);
+OPTIMIZE TABLE readings FINAL;
+```
+
+`total_size` は復元時に戻されるデータ量、`compressed_size` はバックアップによって宛先に書き込まれたデータ量です。
+
+```sql
+SELECT
+    name,
+    formatReadableSize(total_size) AS restores,
+    formatReadableSize(compressed_size) AS written
+FROM system.backups
+ORDER BY start_time;
+```
+
+```text
+   ┌─name──────────────────────────────────────────┬─restores──┬─written────┐
+1. │ Disk('backups', 'full')                       │ 22.04 MiB │ 22.05 MiB  │
+2. │ Disk('backups', 'inc_1_no_change')            │ 22.04 MiB │ 14.39 KiB  │
+3. │ Disk('backups', 'inc_2_insert')               │ 22.15 MiB │ 128.88 KiB │
+4. │ Disk('backups', 'inc_3_lightweight_delete')   │ 22.15 MiB │ 30.36 KiB  │
+5. │ Disk('backups', 'inc_4_update_one_column')    │ 22.15 MiB │ 8.87 MiB   │
+6. │ Disk('backups', 'inc_5_delete_in_one_month')  │ 22.14 MiB │ 7.38 MiB   │
+7. │ Disk('backups', 'inc_6_delete_in_all_months') │ 22.10 MiB │ 22.12 MiB  │
+8. │ Disk('backups', 'inc_7_insert_and_merge')     │ 22.34 MiB │ 22.35 MiB  │
+   └───────────────────────────────────────────────┴───────────┴────────────┘
+```
+
+* `ALTER TABLE ... UPDATE` は、更新されたカラムを再度保存します (`inc_4`) 。`ALTER TABLE ... DELETE` は、一致する行を含むすべてのパーツを丸ごと再度保存します。`inc_5` では 1 つのパーティション、`inc_6` ではテーブル全体が対象となりました。この削除で除去された行は全体の 0.1% にすぎませんが、そのセンサーの行はすべてのパーツに含まれていました。
+* マージは新しいパーツを作成するため、マージされたパーツのすべての行が再度保存されます (`inc_7`) 。新たに挿入されたデータに対しても、バックグラウンドマージによって同じことが起こります。
+* 軽量`DELETE` は、各パーツに小さなマスクを追加しただけでした (`inc_3`) 。行の除去とパーツの書き換えは、後続のマージによって行われます。
+
+増分バックアップを小さく保つには、次の点に留意してください。可能な限り、行単位ではなくパーティション単位 (`DROP PARTITION`、有効期限 (TTL)) でデータを削除します。ミューテーションは、パーティションキーに対する条件または `IN PARTITION` を使用して、必要なパーティションのみに限定します。row-level の削除は、多数の小さなバッチに分けず、少数の大きなバッチで実行します。また、[`OPTIMIZE ... FINAL`](/ja/concepts/best-practices/avoid-optimize-final) をスケジュールで定期実行しないでください。異なるパーティションのパーツ同士がマージされることはないため、データを受け取らなくなったパーティションはそれ以降変化しません。
+
+## サイズの大きいカラムの圧縮効率を高める {#compress-the-largest-columns-better}
+
+まず、どこでバイト数を消費しているかを確認します：
+
+```sql
+SELECT
+    table,
+    column,
+    formatReadableSize(sum(column_data_compressed_bytes)) AS compressed,
+    formatReadableSize(sum(column_data_uncompressed_bytes)) AS uncompressed,
+    round(sum(column_data_uncompressed_bytes) / sum(column_data_compressed_bytes), 1) AS ratio
+FROM system.parts_columns
+WHERE active AND database = currentDatabase()
+GROUP BY table, column
+ORDER BY sum(column_data_compressed_bytes) DESC
+LIMIT 20;
+```
+
+上記の変更を加える前の `readings` テーブルの場合：
+
+```text
+   ┌─table────┬─column────┬─compressed─┬─uncompressed─┬─ratio─┐
+1. │ readings │ ts        │ 12.47 MiB  │ 15.26 MiB    │   1.2 │
+2. │ readings │ value     │ 8.82 MiB   │ 15.26 MiB    │   1.7 │
+3. │ readings │ status    │ 704.05 KiB │ 3.82 MiB     │   5.6 │
+4. │ readings │ sensor_id │ 26.01 KiB  │ 15.26 MiB    │ 600.7 │
+   └──────────┴───────────┴────────────┴──────────────┴───────┘
+```
+
+3つのカラムは非圧縮サイズが同じですが、圧縮サイズには500倍近くの差があります。この差を決めるのは sorting key 内での位置です。先頭のキー列である `sensor_id` は、同じ値の長い並びで構成されています。最後のキー列である `ts` は各センサー内で増加していきますが、汎用コーデックはこの性質をほとんど活用できません。手を加える価値があるのは `ts` と `value` だけです。
+
+テーブルを変更する前に、候補となるコーデックをサンプルで測定してください。`CREATE TABLE ... AS` を使うと sorting key、パーティション化、設定がすべて同一に保たれるため、コーデックだけが差分になります。
+
+```sql
+CREATE TABLE codec_test_default AS readings;
+CREATE TABLE codec_test_delta AS readings;
+CREATE TABLE codec_test_t64 AS readings;
+
+ALTER TABLE codec_test_delta
+    MODIFY COLUMN ts DateTime CODEC(Delta, ZSTD(3)),
+    MODIFY COLUMN value Float32 CODEC(Gorilla, ZSTD(3));
+ALTER TABLE codec_test_t64
+    MODIFY COLUMN ts DateTime CODEC(T64, ZSTD(3)),
+    MODIFY COLUMN value Float32 CODEC(FPC, ZSTD(3));
+
+INSERT INTO codec_test_default SELECT * FROM readings WHERE toYYYYMM(ts) = 202602;
+INSERT INTO codec_test_delta SELECT * FROM readings WHERE toYYYYMM(ts) = 202602;
+INSERT INTO codec_test_t64 SELECT * FROM readings WHERE toYYYYMM(ts) = 202602;
+
+OPTIMIZE TABLE codec_test_default FINAL;
+OPTIMIZE TABLE codec_test_delta FINAL;
+OPTIMIZE TABLE codec_test_t64 FINAL;
+
+SELECT
+    table,
+    column,
+    formatReadableSize(sum(column_data_compressed_bytes)) AS compressed
+FROM system.parts_columns
+WHERE active AND database = currentDatabase() AND table LIKE 'codec_test_%' AND column IN ('ts', 'value')
+GROUP BY table, column
+ORDER BY column, table;
+```
+
+```text
+   ┌─table──────────────┬─column─┬─compressed─┐
+1. │ codec_test_default │ ts     │ 3.82 MiB   │
+2. │ codec_test_delta   │ ts     │ 2.07 MiB   │
+3. │ codec_test_t64     │ ts     │ 2.30 MiB   │
+4. │ codec_test_default │ value  │ 2.68 MiB   │
+5. │ codec_test_delta   │ value  │ 3.69 MiB   │
+6. │ codec_test_t64     │ value  │ 3.52 MiB   │
+   └────────────────────┴────────┴────────────┘
+```
+
+[`Delta`](/ja/reference/statements/create/table/codec#delta) により、単調増加するキーカラムのサイズは 46% 小さくなります。行ごとに値が変化する `value` については、どちらの特殊用途のコーデックも単純な `ZSTD(3)` より圧縮効率が劣るため、このカラムはそのままにします。 これらの数値はこのデータに固有のものです。必ずご自身のデータで測定し、パーツで実際に使用されている汎用コーデック (`system.parts` の `default_compression_codec`) と比較してください。 100 MiB 未満のパーツはデフォルトで `LZ4` を使用して書き込まれるため、コーデックを明示的に指定していない小さなベンチマーク用テーブルでは、大きなパーツでの挙動を確認できません。
+
+カラムのコーデックを変更しても、変更されるのはテーブルのメタデータだけです：
+
+```sql
+ALTER TABLE readings MODIFY COLUMN ts DateTime CODEC(Delta, ZSTD(3));
+```
+
+既存のパーツは変更されず、サイズもそのまま維持されます。新しい挿入処理とマージでは新しいコーデックが使用されます。既存データを再圧縮するには、パーティションを1つずつ書き換えます。
+
+* ソートキーにもパーティションキーにも含まれないカラムの場合、`ALTER TABLE ... UPDATE value = value IN PARTITION 202602 WHERE 1` を実行すると、そのカラムのみが書き換えられます。
+* キー列は更新できない (`Cannot UPDATE key column`) ため、パーツ全体を書き換える必要があります: `OPTIMIZE TABLE readings PARTITION 202601 FINAL`。この例では、パーティションのサイズが 7.42 MiB から 5.50 MiB に減少しました。次の増分バックアップで書き込まれたのは 2.30 MiB で、再圧縮したカラムのサイズとほぼ同じでした。これは、パーティションが単一のパーツで構成されており、他のカラムのファイルは変更されなかったためです。
+
+カラムの型の変更は、コーデックの変更とは異なります。型を変更すると、すべてのパーツで[カラムが書き換えられます](/ja/reference/statements/alter/index#execution-cost-and-completion)。
+
+関連項目: [ClickHouse における圧縮](/ja/guides/clickhouse/data-modelling/compression/compression-in-clickhouse)、[カラム圧縮コーデック](/ja/reference/statements/create/table/codec)のリファレンス、[ミューテーションを避ける](/ja/concepts/best-practices/avoid-mutations)。

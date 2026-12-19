@@ -24,6 +24,7 @@
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -42,6 +43,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CANNOT_READ_ALL_DATA;
     extern const int INCORRECT_DATA;
     extern const int ILLEGAL_COLUMN;
     extern const int TOO_LARGE_STRING_SIZE;
@@ -92,16 +94,73 @@ inline size_t BSONEachRowRowInputFormat::columnIndex(std::string_view name, size
     return UNKNOWN_FIELD;
 }
 
+/// `ReadBuffer::ignore`, `readNullTerminated` and `skipNullTerminated` throw `ATTEMPT_TO_READ_AFTER_EOF` on truncated data,
+/// which is not a parse error, so a truncated document could not be skipped with `input_format_allow_errors_num`.
+/// The following helpers throw `CANNOT_READ_ALL_DATA` instead, like `ReadBuffer::readStrict`.
+
+static void ignoreBSONBytes(ReadBuffer & in, size_t n)
+{
+    size_t ignored = in.tryIgnore(n);
+    if (ignored != n)
+        throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot skip {} bytes in BSON data, only {} bytes are left", n, ignored);
+}
+
+/// Read a null-terminated string into `out`, or skip it if `out` is null.
+/// At most `max_size` bytes, including the terminator, are consumed: a string that does not end within them
+/// would run past the end of the enclosing document, which is an error.
+static void readBSONNullTerminated(ReadBuffer & in, String * out, size_t max_size = std::numeric_limits<size_t>::max())
+{
+    while (true)
+    {
+        if (max_size == 0)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read a null-terminated string in BSON data: it runs past the end of the document");
+
+        if (in.eof())
+            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read a null-terminated string in BSON data: unexpected end of data");
+
+        char * end = in.buffer().end();
+        if (static_cast<size_t>(end - in.position()) > max_size)
+            end = in.position() + max_size;
+
+        char * next_pos = find_first_symbols<0>(in.position(), end);
+        if (out)
+            out->append(in.position(), next_pos);
+
+        if (next_pos != end)
+        {
+            in.position() = next_pos + 1;
+            return;
+        }
+
+        max_size -= next_pos - in.position();
+        in.position() = next_pos;
+    }
+}
+
+/// The number of bytes left before the terminating byte of a document that starts at `document_start`
+/// and has size `document_size`, or zero if the read position is already past it.
+static size_t remainingInBSONDocument(const ReadBuffer & in, size_t document_start, size_t document_size)
+{
+    size_t document_end = document_start + document_size - sizeof(BSON_DOCUMENT_END);
+    size_t position = in.count();
+    return position < document_end ? document_end - position : 0;
+}
+
 /// Read the field name. Resulting std::string_view is valid only before next read from buf.
-static std::string_view readBSONKeyName(ReadBuffer & in, String & key_holder)
+/// The name, including its terminator, must fit into `max_size` bytes, see `readBSONNullTerminated`.
+static std::string_view readBSONKeyName(ReadBuffer & in, String & key_holder, size_t max_size)
 {
     // This is just an optimization: try to avoid copying the name into key_holder
 
     if (!in.eof())
     {
-        char * next_pos = find_first_symbols<0>(in.position(), in.buffer().end());
+        char * end = in.buffer().end();
+        if (static_cast<size_t>(end - in.position()) > max_size)
+            end = in.position() + max_size;
 
-        if (next_pos != in.buffer().end())
+        char * next_pos = find_first_symbols<0>(in.position(), end);
+
+        if (next_pos != end)
         {
             std::string_view res(in.position(), next_pos - in.position());
             in.position() = next_pos + 1;
@@ -110,7 +169,7 @@ static std::string_view readBSONKeyName(ReadBuffer & in, String & key_holder)
     }
 
     key_holder.clear();
-    readNullTerminated(key_holder, in);
+    readBSONNullTerminated(in, &key_holder, max_size);
     return key_holder;
 }
 
@@ -148,7 +207,7 @@ static void readAndInsertInteger(ReadBuffer & in, IColumn & column, const DataTy
 
     if (bson_type == BSONType::INT32)
     {
-        UInt32 value = 0;
+        Int32 value = 0;
         readBinaryLittleEndian(value, in);
         insert(value);
     }
@@ -213,7 +272,18 @@ static void readAndInsertDateTime64(ReadBuffer & in, IColumn & column, BSONType 
 
     DateTime64 value;
     readBinaryLittleEndian(value, in);
-    assert_cast<DataTypeDateTime64::ColumnType &>(column).insertValue(value);
+    auto & datetime_column = assert_cast<DataTypeDateTime64::ColumnType &>(column);
+    if (bson_type == BSONType::DATETIME)
+    {
+        DateTime64 milliseconds = value;
+        if (!tryConvertDecimals<DataTypeDateTime64, DataTypeDateTime64>(milliseconds, BSON_DATETIME_SCALE, datetime_column.getScale(), value))
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "BSON datetime {} (milliseconds since the epoch) is out of range for DateTime64({})",
+                milliseconds.value,
+                datetime_column.getScale());
+    }
+    datetime_column.insertValue(value);
 }
 
 template <typename ColumnType>
@@ -310,13 +380,31 @@ static void readAndInsertString(ReadBuffer & in, IColumn & column, BSONType bson
     {
         auto size = readBSONSize(in);
         auto subtype = getBSONBinarySubtype(readBSONType(in));
-        if (subtype == BSONBinarySubtype::BINARY || subtype == BSONBinarySubtype::BINARY_OLD)
+        if (subtype == BSONBinarySubtype::BINARY)
+        {
             readAndInsertStringImpl<is_fixed_string>(in, column, size);
+        }
+        else if (subtype == BSONBinarySubtype::BINARY_OLD)
+        {
+            /// The data of the old binary subtype starts with its own size.
+            if (size < sizeof(BSONSizeT))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Incorrect size of BSON Binary data with the old binary subtype: {}", size);
+            auto inner_size = readBSONSize(in);
+            if (inner_size != size - sizeof(BSONSizeT))
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Incorrect inner size of BSON Binary data with the old binary subtype: {} != {}",
+                    inner_size,
+                    size - sizeof(BSONSizeT));
+            readAndInsertStringImpl<is_fixed_string>(in, column, inner_size);
+        }
         else
+        {
             throw Exception(
                 ErrorCodes::ILLEGAL_COLUMN,
                 "Cannot insert BSON Binary subtype {} into String column",
                 getBSONBinarySubtypeName(subtype));
+        }
     }
     else if (bson_type == BSONType::OBJECT_ID)
     {
@@ -376,6 +464,15 @@ static void readAndInsertUUID(ReadBuffer & in, IColumn & column, BSONType bson_t
     assert_cast<ColumnUUID &>(column).insertValue(value);
 }
 
+size_t BSONEachRowRowInputFormat::nestedNameMaxSize(size_t document_start, size_t document_size) const
+{
+    /// A name in a nested document must end both within that document and within the top-level one,
+    /// whose size is the only one `syncAfterError` relies on.
+    return std::min(
+        remainingInBSONDocument(*in, document_start, document_size),
+        remainingInBSONDocument(*in, current_document_start, current_document_size));
+}
+
 void BSONEachRowRowInputFormat::readArray(IColumn & column, const DataTypePtr & data_type, BSONType bson_type)
 {
     /// Nested Array/Tuple/Map recurse through readField; the depth is bounded by the declared column
@@ -402,7 +499,7 @@ void BSONEachRowRowInputFormat::readArray(IColumn & column, const DataTypePtr & 
         while (in->count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
         {
             auto nested_bson_type = getBSONType(readBSONType(*in));
-            readBSONKeyName(*in, current_key_name);
+            readBSONKeyName(*in, current_key_name, nestedNameMaxSize(document_start, document_size));
             readField(nested_column, nested_type, nested_bson_type);
         }
 
@@ -439,7 +536,7 @@ void BSONEachRowRowInputFormat::readTuple(IColumn & column, const DataTypePtr & 
         while (in->count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
         {
             auto nested_bson_type = getBSONType(readBSONType(*in));
-            auto name = readBSONKeyName(*in, current_key_name);
+            auto name = readBSONKeyName(*in, current_key_name, nestedNameMaxSize(document_start, document_size));
 
             size_t index = read_nested_columns;
             if (use_key_names)
@@ -508,7 +605,7 @@ void BSONEachRowRowInputFormat::readMap(IColumn & column, const DataTypePtr & da
         while (in->count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
         {
             auto nested_bson_type = getBSONType(readBSONType(*in));
-            auto name = readBSONKeyName(*in, current_key_name);
+            auto name = readBSONKeyName(*in, current_key_name, nestedNameMaxSize(document_start, document_size));
             ReadBufferFromMemory buf(name);
             key_data_type->getDefaultSerialization()->deserializeWholeText(key_column, buf, format_settings);
             readField(value_column, value_data_type, nested_bson_type);
@@ -646,6 +743,16 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
             readAndInsertBigInteger<ColumnUInt256>(*in, column, data_type, bson_type);
             return true;
         }
+        case TypeIndex::Int512:
+        {
+            readAndInsertBigInteger<ColumnInt512>(*in, column, data_type, bson_type);
+            return true;
+        }
+        case TypeIndex::UInt512:
+        {
+            readAndInsertBigInteger<ColumnUInt512>(*in, column, data_type, bson_type);
+            return true;
+        }
         case TypeIndex::Float32:
         {
             readAndInsertDouble<Float32>(*in, column, data_type, bson_type);
@@ -674,6 +781,11 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
         case TypeIndex::Decimal256:
         {
             readAndInsertBigInteger<ColumnDecimal<Decimal256>>(*in, column, data_type, bson_type);
+            return true;
+        }
+        case TypeIndex::Decimal512:
+        {
+            readAndInsertBigInteger<ColumnDecimal<Decimal512>>(*in, column, data_type, bson_type);
             return true;
         }
         case TypeIndex::DateTime64:
@@ -734,24 +846,24 @@ static void skipBSONField(ReadBuffer & in, BSONType type)
     {
         case BSONType::DOUBLE:
         {
-            in.ignore(sizeof(Float64));
+            ignoreBSONBytes(in, sizeof(Float64));
             break;
         }
         case BSONType::BOOL:
         {
-            in.ignore(sizeof(UInt8));
+            ignoreBSONBytes(in, sizeof(UInt8));
             break;
         }
         case BSONType::INT64: [[fallthrough]];
         case BSONType::DATETIME: [[fallthrough]];
         case BSONType::TIMESTAMP:
         {
-            in.ignore(sizeof(UInt64));
+            ignoreBSONBytes(in, sizeof(UInt64));
             break;
         }
         case BSONType::INT32:
         {
-            in.ignore(sizeof(Int32));
+            ignoreBSONBytes(in, sizeof(Int32));
             break;
         }
         case BSONType::JAVA_SCRIPT_CODE: [[fallthrough]];
@@ -760,7 +872,7 @@ static void skipBSONField(ReadBuffer & in, BSONType type)
         {
             BSONSizeT size = 0;
             readBinaryLittleEndian(size, in);
-            in.ignore(size);
+            ignoreBSONBytes(in, size);
             break;
         }
         case BSONType::DOCUMENT: [[fallthrough]];
@@ -770,14 +882,14 @@ static void skipBSONField(ReadBuffer & in, BSONType type)
             readBinaryLittleEndian(size, in);
             if (size < sizeof(BSONSizeT) + sizeof(BSON_DOCUMENT_END))
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid document size: {}", size);
-            in.ignore(size - sizeof(size));
+            ignoreBSONBytes(in, size - sizeof(size));
             break;
         }
         case BSONType::BINARY:
         {
             BSONSizeT size = 0;
             readBinaryLittleEndian(size, in);
-            in.ignore(size + 1);
+            ignoreBSONBytes(in, static_cast<size_t>(size) + 1);
             break;
         }
         case BSONType::MIN_KEY: [[fallthrough]];
@@ -789,20 +901,20 @@ static void skipBSONField(ReadBuffer & in, BSONType type)
         }
         case BSONType::OBJECT_ID:
         {
-            in.ignore(BSON_OBJECT_ID_SIZE);
+            ignoreBSONBytes(in, BSON_OBJECT_ID_SIZE);
             break;
         }
         case BSONType::REGEXP:
         {
-            skipNullTerminated(in);
-            skipNullTerminated(in);
+            readBSONNullTerminated(in, nullptr);
+            readBSONNullTerminated(in, nullptr);
             break;
         }
         case BSONType::DB_POINTER:
         {
             BSONSizeT size = 0;
             readBinaryLittleEndian(size, in);
-            in.ignore(size + BSON_DB_POINTER_SIZE);
+            ignoreBSONBytes(in, size + BSON_DB_POINTER_SIZE);
             break;
         }
         case BSONType::JAVA_SCRIPT_CODE_W_SCOPE:
@@ -811,12 +923,12 @@ static void skipBSONField(ReadBuffer & in, BSONType type)
             readBinaryLittleEndian(size, in);
             if (size < sizeof(BSONSizeT))
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid java code_w_scope size: {}", size);
-            in.ignore(size - sizeof(size));
+            ignoreBSONBytes(in, size - sizeof(size));
             break;
         }
         case BSONType::DECIMAL128:
         {
-            in.ignore(16);
+            ignoreBSONBytes(in, 16);
             break;
         }
     }
@@ -832,9 +944,17 @@ void BSONEachRowRowInputFormat::skipUnknownField(BSONType type, const String & k
 
 void BSONEachRowRowInputFormat::syncAfterError()
 {
-    /// Skip all remaining bytes in current document
+    /// Skip all remaining bytes in current document. If the document is truncated, they end at the end of the input.
     size_t already_read_bytes = in->count() - current_document_start;
-    in->ignore(current_document_size - already_read_bytes);
+    if (already_read_bytes <= current_document_size)
+    {
+        in->tryIgnore(current_document_size - already_read_bytes);
+        return;
+    }
+
+    /// The error happened before the size of the document was read (truncated data), or after more bytes than the
+    /// document declares were read (malformed data), so the start of the next document is unknown: skip the rest.
+    in->ignoreAll();
 }
 
 bool BSONEachRowRowInputFormat::readRow(MutableColumns & columns, RowReadExtension & ext)
@@ -850,14 +970,20 @@ bool BSONEachRowRowInputFormat::readRow(MutableColumns & columns, RowReadExtensi
     size_t key_index = 0;
 
     current_document_start = in->count();
-    readBinaryLittleEndian(current_document_size, *in);
+    /// Not the size of the previous document if this one is truncated before its size, see `syncAfterError`.
+    current_document_size = 0;
+    /// Read into a temporary: a partial read copies the available prefix into the destination before throwing,
+    /// which would leave a size that is larger than the number of bytes read.
+    BSONSizeT document_size = 0;
+    readBinaryLittleEndian(document_size, *in);
+    current_document_size = document_size;
     if (current_document_size < sizeof(BSONSizeT) + sizeof(BSON_DOCUMENT_END))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid document size: {}", current_document_size);
 
     while (in->count() - current_document_start + sizeof(BSON_DOCUMENT_END) != current_document_size)
     {
         auto type = getBSONType(readBSONType(*in));
-        auto name = readBSONKeyName(*in, current_key_name);
+        auto name = readBSONKeyName(*in, current_key_name, remainingInBSONDocument(*in, current_document_start, current_document_size));
         auto index = columnIndex(name, key_index);
 
         if (index == UNKNOWN_FIELD)
@@ -941,7 +1067,7 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
         case BSONType::DOUBLE:
         {
             in.ignore(sizeof(Float64));
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         }
         case BSONType::BOOL:
         {
@@ -951,17 +1077,17 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
         case BSONType::INT64:
         {
             in.ignore(sizeof(Int64));
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         }
         case BSONType::DATETIME:
         {
             in.ignore(sizeof(Int64));
-            return std::make_shared<DataTypeDateTime64>(6, "UTC");
+            return make_intrusive<DataTypeDateTime64>(BSON_DATETIME_SCALE, "UTC");
         }
         case BSONType::INT32:
         {
             in.ignore(sizeof(Int32));
-            return std::make_shared<DataTypeInt32>();
+            return make_intrusive<DataTypeInt32>();
         }
         case BSONType::SYMBOL: [[fallthrough]];
         case BSONType::JAVA_SCRIPT_CODE: [[fallthrough]];
@@ -970,12 +1096,12 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             BSONSizeT size = 0;
             readBinaryLittleEndian(size, in);
             in.ignore(size);
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         case BSONType::OBJECT_ID:
         {
             in.ignore(BSON_OBJECT_ID_SIZE);
-            return makeNullable(std::make_shared<DataTypeFixedString>(BSON_OBJECT_ID_SIZE));
+            return makeNullable(make_intrusive<DataTypeFixedString>(BSON_OBJECT_ID_SIZE));
         }
         case BSONType::DOCUMENT:
         {
@@ -994,9 +1120,9 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             }
 
             if (types_are_equal)
-                return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), nested_types[0]);
+                return make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), nested_types[0]);
 
-            return std::make_shared<DataTypeTuple>(std::move(nested_types), nested_names_and_types.getNames());
+            return make_intrusive<DataTypeTuple>(std::move(nested_types), nested_names_and_types.getNames());
 
         }
         case BSONType::ARRAY:
@@ -1015,9 +1141,9 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             }
 
             if (types_are_equal)
-                return std::make_shared<DataTypeArray>(nested_types[0]);
+                return make_intrusive<DataTypeArray>(nested_types[0]);
 
-            return std::make_shared<DataTypeTuple>(std::move(nested_types));
+            return make_intrusive<DataTypeTuple>(std::move(nested_types));
         }
         case BSONType::BINARY:
         {
@@ -1029,10 +1155,10 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             {
                 case BSONBinarySubtype::BINARY_OLD: [[fallthrough]];
                 case BSONBinarySubtype::BINARY:
-                    return std::make_shared<DataTypeString>();
+                    return make_intrusive<DataTypeString>();
                 case BSONBinarySubtype::UUID_OLD: [[fallthrough]];
                 case BSONBinarySubtype::UUID:
-                    return std::make_shared<DataTypeUUID>();
+                    return make_intrusive<DataTypeUUID>();
                 default:
                     throw Exception(ErrorCodes::UNKNOWN_TYPE, "BSON binary subtype {} is not supported", getBSONBinarySubtypeName(subtype));
             }
@@ -1185,13 +1311,15 @@ For output it uses the following correspondence between ClickHouse types and BSO
 | [Float32/Float64](/reference/data-types/float)                                                         | `\x01` double                                                                                                 |
 | [Date](/reference/data-types/date)/[Date32](/reference/data-types/date32)               | `\x10` int32                                                                                                  |
 | [DateTime](/reference/data-types/datetime)                                                             | `\x12` int64                                                                                                  |
-| [DateTime64](/reference/data-types/datetime64)                                                         | `\x09` datetime                                                                                               |
+| [DateTime64](/reference/data-types/datetime64)                                                         | `\x09` datetime, milliseconds since the epoch (a precision above 3 is truncated to milliseconds)              |
 | [Decimal32](/reference/data-types/decimal)                                                             | `\x10` int32                                                                                                  |
 | [Decimal64](/reference/data-types/decimal)                                                             | `\x12` int64                                                                                                  |
 | [Decimal128](/reference/data-types/decimal)                                                            | `\x05` binary, `\x00` binary subtype, size = 16                                                               |
 | [Decimal256](/reference/data-types/decimal)                                                            | `\x05` binary, `\x00` binary subtype, size = 32                                                               |
+| [Decimal512](/reference/data-types/decimal)                                                            | `\x05` binary, `\x00` binary subtype, size = 64                                                               |
 | [Int128/UInt128](/reference/data-types/int-uint)                                                       | `\x05` binary, `\x00` binary subtype, size = 16                                                               |
 | [Int256/UInt256](/reference/data-types/int-uint)                                                       | `\x05` binary, `\x00` binary subtype, size = 32                                                               |
+| [Int512/UInt512](/reference/data-types/int-uint)                                                       | `\x05` binary, `\x00` binary subtype, size = 64                                                               |
 | [String](/reference/data-types/string)/[FixedString](/reference/data-types/fixedstring) | `\x05` binary, `\x00` binary subtype or \x02 string if setting output_format_bson_string_as_string is enabled |
 | [UUID](/reference/data-types/uuid)                                                                     | `\x05` binary, `\x04` uuid subtype, size = 16                                                                 |
 | [Array](/reference/data-types/array)                                                                   | `\x04` array                                                                                                  |
@@ -1215,17 +1343,22 @@ For input it uses the following correspondence between BSON types and ClickHouse
 | `\x05` binary, `\x04` uuid subtype       | [UUID](/reference/data-types/uuid)                                                                                                                                                                                           |
 | `\x07` ObjectId                          | [String](/reference/data-types/string)/[FixedString](/reference/data-types/fixedstring)                                                                                                                       |
 | `\x08` boolean                           | [Bool](/reference/data-types/boolean)                                                                                                                                                                                        |
-| `\x09` datetime                          | [DateTime64](/reference/data-types/datetime64)                                                                                                                                                                               |
+| `\x09` datetime                          | [DateTime64](/reference/data-types/datetime64), converted from milliseconds to the precision of the column, inferred as `DateTime64(3, 'UTC')`                                                                              |
 | `\x0A` null value                        | [NULL](/reference/data-types/nullable)                                                                                                                                                                                       |
 | `\x0D` JavaScript code                   | [String](/reference/data-types/string)/[FixedString](/reference/data-types/fixedstring)                                                                                                                       |
 | `\x0E` symbol                            | [String](/reference/data-types/string)/[FixedString](/reference/data-types/fixedstring)                                                                                                                       |
 | `\x10` int32                             | [Int32/UInt32](/reference/data-types/int-uint)/[Decimal32](/reference/data-types/decimal)/[IPv4](/reference/data-types/ipv4)/[Enum8/Enum16](/reference/data-types/enum) |
 | `\x12` int64                             | [Int64/UInt64](/reference/data-types/int-uint)/[Decimal64](/reference/data-types/decimal)/[DateTime64](/reference/data-types/datetime64)                                                       |
 
+Since version 27.1, `DateTime64` values are converted to and from milliseconds.
+Earlier versions wrote the value in the precision of the column.
+For example, a file written from `DateTime64(6)` by an earlier version holds microseconds.
+To read it, use `DateTime64(3)` for that column and convert it with `fromUnixTimestamp64Micro(toUnixTimestamp64Milli(x))`.
+
 Other BSON types are not supported. Additionally, it performs conversion between different integer types. 
 For example, it is possible to insert a BSON `int32` value into ClickHouse as [`UInt8`](/reference/data-types/int-uint).
 
-Big integers and decimals such as `Int128`/`UInt128`/`Int256`/`UInt256`/`Decimal128`/`Decimal256` can be parsed from a BSON Binary value with the `\x00` binary subtype. 
+Big integers and decimals such as `Int128`/`UInt128`/`Int256`/`UInt256`/`Int512`/`UInt512`/`Decimal128`/`Decimal256`/`Decimal512` can be parsed from a BSON Binary value with the `\x00` binary subtype. 
 In this case, the format will validate that the size of the binary data equals the size of the expected value.
 
 <Note>
