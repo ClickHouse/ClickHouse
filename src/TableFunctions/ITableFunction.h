@@ -82,6 +82,11 @@ public:
 
     virtual bool canBeUsedToCreateTable() const { return true; }
 
+    /// Whether the function cannot appear anywhere in a persisted table definition, not even nested in an argument of
+    /// another table function such as `remote`: the persisted definition is later resolved with no user or under the
+    /// connection's credentials, and not with the access rights of the user who reads the table.
+    virtual bool dependsOnCurrentUserGrants() const { return false; }
+
     // INSERT INTO TABLE FUNCTION ... PARTITION BY
     // Set partition by expression so `ITableFunctionObjectStorage` can construct a proper representation
     virtual void setPartitionBy(const ASTPtr &) {}
