@@ -1239,6 +1239,20 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
             size_t bits_per_delta = miniblock_bit_widths[miniblock_idx];
             if (bits_per_delta > sizeof(T) * 8)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "DELTA_BINARY_PACKED bit width {} is too big for {}-byte values", bits_per_delta, sizeof(T));
+
+            if (bits_per_delta == 0)
+            {
+                /// No residuals: generate the arithmetic progression without unpacking zeros.
+                /// Keep calling `func` in order, as string-length decoding uses a stateful callback.
+                const UInt64 value = current_value;
+                const UInt64 delta_base = min_delta;
+                for (size_t i = 0; i < n; ++i)
+                    out_values[i] = func(T(value + UInt64(i + 1) * delta_base));
+                out_values += n;
+                current_value = value + UInt64(n) * delta_base;
+                continue;
+            }
+
             /// `nextMiniblock` made sure that all `miniblock_values_remaining` values fit in the miniblock.
             unpackBits(miniblock_data, miniblock_end, miniblock_bit_offset, bits_per_delta, out_values, n);
             miniblock_bit_offset += n * bits_per_delta;
