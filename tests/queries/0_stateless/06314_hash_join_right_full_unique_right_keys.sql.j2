@@ -57,12 +57,12 @@ SYSTEM FLUSH LOGS query_log;
 SELECT 'hash table scans', ProfileEvents['HashJoinBuiltWithParallelLayout'], ProfileEvents['JoinNonJoinedHashTableScans'], ProfileEvents['JoinNonJoinedHashTableScansSkipped']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06314_unique_right_keys_%'
-    AND event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE
+    AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
 ORDER BY log_comment DESC;
 SELECT 'amac lookups', substring(log_comment, 7), ProfileEvents['JoinProbeAmacRows'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06314_amac_%'
-    AND event_date >= yesterday() AND event_time >= now() - INTERVAL 30 MINUTE
+    AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
 ORDER BY log_comment;
 
 DROP TABLE l06314;
