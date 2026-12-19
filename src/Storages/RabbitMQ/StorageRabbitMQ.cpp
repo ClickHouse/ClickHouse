@@ -30,6 +30,7 @@
 #include <Storages/RabbitMQ/StorageRabbitMQ.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/StreamingStorageRegistry.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -39,6 +40,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
+#include <Common/quoteString.h>
 
 #include <base/range.h>
 
@@ -52,7 +54,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsNonZeroUInt64 max_insert_block_size;
-    extern const SettingsUInt64 output_format_avro_rows_in_file;
     extern const SettingsMilliseconds stream_flush_interval_ms;
     extern const SettingsBool stream_like_engine_allow_direct_select;
 }
@@ -110,6 +111,7 @@ namespace ErrorCodes
     extern const int CANNOT_DECLARE_RABBITMQ_EXCHANGE;
     extern const int CANNOT_CREATE_RABBITMQ_QUEUE_BINDING;
     extern const int QUERY_NOT_ALLOWED;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace ExchangeType
@@ -175,7 +177,7 @@ StorageRabbitMQ::StorageRabbitMQ(
         }
     }
 
-    const auto & config = getContext()->getConfigRef();
+    const auto & config = getContext()->getConfigRefSlow();
 
     std::pair<String, UInt16> parsed_address;
     auto setting_rabbitmq_username = (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_username].value;
@@ -198,23 +200,29 @@ StorageRabbitMQ::StorageRabbitMQ(
         }
         catch (const Exception & e)
         {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid `rabbitmq_address`: {}", e.message());
+            /// A stored definition still loads; every connection attempt re-parses the address and fails with this error.
+            if (isFreshDefinition(mode))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid `rabbitmq_address`: {}", e.message());
+            LOG_ERROR(log, "Invalid `rabbitmq_address`, the table cannot connect to RabbitMQ: {}", e.message());
         }
 
-        context_->getRemoteHostFilter().checkHostAndPort(address->host, toString(address->port));
+        if (address)
+        {
+            context_->getRemoteHostFilter().checkHostAndPort(address->host, toString(address->port));
 
-        /// connectImpl takes the transport (amqp/amqps) from the URI scheme and ignores the
-        /// `rabbitmq_secure` setting for the address form, so reject a contradictory
-        /// `rabbitmq_secure = 1` rather than silently connecting in plaintext. Only for a fresh
-        /// definition though: an existing table must still attach on restart (it stays plaintext, as
-        /// it did before), so this validation does not brick upgrades.
-        if (isFreshDefinition(mode) && secure_connection && !address->secure)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "`rabbitmq_secure = 1` conflicts with the plaintext `amqp://` scheme in "
-                "`rabbitmq_address`; use an `amqps://` address for a secure connection");
+            /// connectImpl takes the transport (amqp/amqps) from the URI scheme and ignores the
+            /// `rabbitmq_secure` setting for the address form, so reject a contradictory
+            /// `rabbitmq_secure = 1` rather than silently connecting in plaintext. Only for a fresh
+            /// definition though: an existing table must still attach on restart (it stays plaintext, as
+            /// it did before), so this validation does not brick upgrades.
+            if (isFreshDefinition(mode) && secure_connection && !address->secure)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "`rabbitmq_secure = 1` conflicts with the plaintext `amqp://` scheme in "
+                    "`rabbitmq_address`; use an `amqps://` address for a secure connection");
 
-        secure_connection = address->secure;
+            secure_connection = address->secure;
+        }
     }
     else if ((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_host_port].changed)
     {
@@ -235,6 +243,10 @@ StorageRabbitMQ::StorageRabbitMQ(
                 "Host or port is incorrect (host: {}, port: {})", parsed_address.first, parsed_address.second);
 
         context_->getRemoteHostFilter().checkHostAndPort(parsed_address.first, toString(parsed_address.second));
+
+        /// The brackets of an IPv6 address are not a part of the host, which the certificate of the broker is checked against.
+        if (parsed_address.first.starts_with('[') && parsed_address.first.ends_with(']'))
+            parsed_address.first = parsed_address.first.substr(1, parsed_address.first.size() - 2);
     }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "RabbitMQ requires either `rabbitmq_host_port` or `rabbitmq_address` setting");
@@ -317,6 +329,7 @@ StorageRabbitMQ::StorageRabbitMQ(
          * for the names of later declared queues
          */
         queue_base = getTableBasedName("", table_id_);
+        queue_names_source = table_id_.getQualifiedName();
     }
     else
     {
@@ -501,7 +514,7 @@ void StorageRabbitMQ::initRabbitMQ()
 
     if (use_user_setup)
     {
-        queues.emplace_back(queue_base);
+        queues = {queue_base};
     }
     else
     {
@@ -511,6 +524,7 @@ void StorageRabbitMQ::initRabbitMQ()
         /// Main exchange -> Bridge exchange -> ( Sharding exchange ) -> Queues -> Consumers
 
         bindExchange(setup_connection.get());
+
         for (const auto i : collections::range(0, num_queues))
             bindQueue(i + 1, setup_connection.get());
 
@@ -691,6 +705,11 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
     }
     catch (const Exception & e)
     {
+        /// The broker refuses to declare a queue that exists with other arguments: it is not the queue this table declared,
+        /// so `DROP TABLE` must not delete it. A queue refused for another reason (e.g. `403 ACCESS_REFUSED`) is still the table's.
+        if (rabbit_channel.getChannelCloseCode() == AMQP::PRECONDITION_FAILED)
+            std::erase(queues, queue_name);
+
         /* This error is most likely a result of an attempt to declare queue with different settings if it was declared before. So for a
          * given queue name either deadletter_exchange parameter changed or queue_size changed, i.e. table was declared with different
          * max_block_size parameter. Solution: client should specify a different queue_base parameter or manually delete previously
@@ -703,7 +722,10 @@ void StorageRabbitMQ::bindQueue(size_t queue_id, AMQP::Connection & rabbit_chann
             "which were declared with the same names. ERROR reason: {}", e.message());
     }
 
-    queues.emplace_back(queue.name);
+    /// A failed setup is retried and declares the queues again. The list keeps each queue once, including the ones that
+    /// an earlier attempt declared and the retry has not reached yet, which `DROP TABLE` deletes.
+    if (std::ranges::find(queues, queue.name) == queues.end())
+        queues.emplace_back(queue.name);
     LOG_DEBUG(log, "Queue {} is declared", queue.name);
 
     if (queue.message_count)
@@ -801,19 +823,16 @@ void StorageRabbitMQ::read(
 
 SinkToStoragePtr StorageRabbitMQ::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    auto modified_context = addSettings(local_context);
     auto producer = std::make_unique<RabbitMQProducer>(publisher_pool, shutdown_called, log);
-    size_t max_rows = max_rows_per_message;
-    /// Need for backward compatibility.
-    if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
-        max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     return std::make_shared<MessageQueueSink>(
         std::make_shared<const Block>(metadata_snapshot->getSampleBlock()),
         std::make_shared<const Block>(metadata_snapshot->getSampleBlockNonMaterialized()),
         getFormatName(),
-        max_rows,
+        max_rows_per_message,
         std::move(producer),
         getName(),
-        local_context);
+        modified_context);
 }
 
 
@@ -942,6 +961,43 @@ void StorageRabbitMQ::renameInMemory(const StorageID & new_table_id)
     const auto prev_storage_id = getStorageID();
     IStorage::renameInMemory(new_table_id);
     StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
+}
+
+void StorageRabbitMQ::checkTableCanBeRenamed(const StorageID & new_name) const
+{
+    if (!queue_names_source)
+        return;
+
+    if (new_name.database_name == queue_names_source->database && new_name.table_name == queue_names_source->table)
+        return;
+
+    /// Converting an `Ordinary` database to `Atomic` on server startup moves all tables to a temporary
+    /// database and renames it back, so the names stay the same in the end (like for `ReplicatedMergeTree`).
+    const bool is_server_startup = Context::getGlobalContextInstance()->getApplicationType() == Context::ApplicationType::SERVER
+        && !Context::getGlobalContextInstance()->isServerCompletelyStarted();
+    const bool move_to_atomic = getStorageID().uuid == UUIDHelpers::Nil && new_name.uuid != UUIDHelpers::Nil;
+    if (is_server_startup && move_to_atomic && new_name.table_name == queue_names_source->table)
+        return;
+
+    throw Exception(
+        ErrorCodes::NOT_IMPLEMENTED,
+        "Cannot rename RabbitMQ table {}, because the names of its RabbitMQ queues and exchanges are derived from the names "
+        "of the database and the table: after a restart the table would read other queues, while the current ones would keep "
+        "receiving messages. A table with the setting `rabbitmq_queue_base = {}` uses the same queues and can be renamed",
+        getStorageID().getNameForLogs(), quoteString(queue_base));
+}
+
+void StorageRabbitMQ::checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const
+{
+    auto new_name = getStorageID();
+    new_name.database_name = new_database_name;
+    checkTableCanBeRenamed(new_name);
+}
+
+void StorageRabbitMQ::rename(const String & /*new_path_to_table_data*/, const StorageID & new_table_id)
+{
+    checkTableCanBeRenamed(new_table_id);
+    renameInMemory(new_table_id);
 }
 
 
@@ -1142,13 +1198,19 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
     /// ensure no stale state is reused.
     new_context->makeQueryContext();
 
+    /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
+    auto parsing_context = makeParsingContext(new_context, *metadata_snapshot);
+    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
+    const auto parsing_format_settings = makeParsingFormatSettings(new_context, *metadata_snapshot);
+
     for (size_t i = 0; i < num_created_consumers; ++i)
     {
         auto source = std::make_shared<RabbitMQSource>(
-            *this, storage_snapshot, new_context, Names{}, block_size,
+            *this, storage_snapshot, parsing_context, Names{}, block_size,
             max_execution_time_ms, (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode],
             reject_unhandled_messages, /* ack_in_suffix */false, log, cycle_epoch,
             /* wait_on_worker */wait_on_worker);
+        source->setParsingFormatSettings(parsing_format_settings);
 
         sources.emplace_back(source);
         pipes.emplace_back(source);
@@ -1175,6 +1237,10 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
         /* no_destination */ true,
         /* async_isnert */ false);
     auto block_io = interpreter.execute();
+
+    /// The sources are created before the insert, which sets the insertion table that the input formats report errors for.
+    parsing_context->setInsertionTable(
+        new_context->getInsertionTable(), new_context->getInsertionTableColumnNames(), new_context->getInsertionTableColumnsDescription());
 
     block_io.pipeline.complete(Pipe::unitePipes(std::move(pipes)));
     /// Read all consumers in parallel, as Kafka does: with `parallel_view_processing = 0` the pipeline has one thread, and
@@ -1336,6 +1402,8 @@ void registerStorageRabbitMQ(StorageFactory & factory)
     auto creator_fn = [](const StorageFactory::Arguments & args)
     {
         auto rabbitmq_settings = std::make_unique<RabbitMQSettings>();
+        String named_collection_name;
+        String definer_key_from_named_collection;
 
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
@@ -1346,7 +1414,15 @@ void registerStorageRabbitMQ(StorageFactory & factory)
             &args.table_id,
             args.storage_def->settings);
         if (named_collection)
+        {
             rabbitmq_settings->loadFromNamedCollection(named_collection);
+            named_collection_name = named_collection->getName();
+            definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
+                *named_collection,
+                *args.storage_def,
+                {"rabbitmq_host_port", "rabbitmq_address", "rabbitmq_vhost", "rabbitmq_exchange_name", "rabbitmq_routing_key_list",
+                 "rabbitmq_queue_base", "rabbitmq_format"});
+        }
         else if (!args.storage_def->settings)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "RabbitMQ engine must have settings");
 
@@ -1374,7 +1450,17 @@ void registerStorageRabbitMQ(StorageFactory & factory)
                 std::numeric_limits<int>::max(),
                 num_consumers);
 
-        return std::make_shared<StorageRabbitMQ>(args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
+        /// A schema query of `format_schema_source = 'query'` runs as the definer; block it when it comes from the collection.
+        if (named_collection && definer_key_from_named_collection.empty())
+            definer_key_from_named_collection = StreamingSQLSecurity::findSchemaKeyFromNamedCollection(
+                *named_collection, *args.storage_def, "rabbitmq_schema");
+
+        StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
+            args.query, args.mode, named_collection_name, definer_key_from_named_collection);
+        auto storage = std::make_shared<StorageRabbitMQ>(
+            args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
+        storage->setDefinerKeyFromNamedCollection(named_collection_name, definer_key_from_named_collection);
+        return storage;
     };
 
     factory.registerStorage(
@@ -1383,6 +1469,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         rabbitMQSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,
             .named_collection_argument = true,
             .has_builtin_setting_fn = RabbitMQSettings::hasBuiltin,
@@ -1456,7 +1543,7 @@ Optional parameters:
 - `rabbitmq_max_block_size` - Number of row collected before flushing data from RabbitMQ. Default: [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size).
 - `rabbitmq_flush_interval_ms` - Timeout for flushing data from RabbitMQ. Default: [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms).
 - `rabbitmq_queue_settings_list` - allows to set RabbitMQ settings when creating a queue. Available settings: `x-max-length`, `x-max-length-bytes`, `x-message-ttl`, `x-expires`, `x-priority`, `x-max-priority`, `x-overflow`, `x-dead-letter-exchange`, `x-queue-type`. The `durable` setting is enabled automatically for the queue.
-- `rabbitmq_address` - Address for connection: `amqp(s)://user:password@host:port/vhost`. Use either this setting or `rabbitmq_host_port`; if both are set, `rabbitmq_address` is the one used. Its host and port are checked against [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
+- `rabbitmq_address` - Address for connection: `amqp(s)://user:password@host:port/vhost`. Use either this setting or `rabbitmq_host_port`; if both are set, `rabbitmq_address` is the one used. Its host and port are checked against [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts). The user, the password and the virtual host are used as written, without percent-decoding.
 - `rabbitmq_vhost` - RabbitMQ vhost. Default: `'/'`.
 - `rabbitmq_ca_file` - Path to a file with the trusted CA certificates. With it, the certificate of the server is verified. See [SSL connection](#ssl-connection). Available since version 27.1.
 - `rabbitmq_client_cert_file` - Path to the client certificate presented to the server. Requires `rabbitmq_client_key_file`. See [SSL connection](#ssl-connection). Available since version 27.1.
@@ -1589,6 +1676,7 @@ Setting `rabbitmq_queue_base` may be used for the following cases:
 - to let different tables share queues, so that multiple consumers could be registered for the same queues, which makes a better performance. If using `rabbitmq_num_consumers` and/or `rabbitmq_num_queues` settings, the exact match of queues is achieved in case these parameters are the same.
 - to be able to restore reading from certain durable queues when not all messages were successfully consumed. To resume consumption from one specific queue - set its name in `rabbitmq_queue_base` setting and do not specify `rabbitmq_num_consumers` and `rabbitmq_num_queues` (defaults to 1). To resume consumption from all queues, which were declared for a specific table - just specify the same settings: `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`. By default, queue names will be unique to tables.
 - to reuse queues as they are declared durable and not auto-deleted. (Can be deleted via any of RabbitMQ CLI tools.)
+- to be able to rename the table or its database. Since version 26.12, a table without `rabbitmq_queue_base` cannot be renamed, because the names of its queues and exchanges are derived from the names of the database and the table. This includes `EXCHANGE TABLES`, `RENAME DATABASE` and `CREATE OR REPLACE TABLE`.
 
 To improve performance, received messages are grouped into blocks the size of [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size). If the block wasn't formed within [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms) milliseconds, the data will be flushed to the table regardless of the completeness of the block. A block can also end early when the broker's prefetch window is exhausted.
 
@@ -1651,7 +1739,7 @@ The number of rows in one RabbitMQ message depends on whether the format is row-
 - For row-based formats the number of rows in one RabbitMQ message can be controlled by setting `rabbitmq_max_rows_per_message`.
 - For block-based formats we cannot divide block into smaller parts, but the number of rows in one block can be controlled by general setting [max_block_size](/reference/settings/session-settings/max#max_block_size).
 
-## Data durability on power loss {#data-durability}
+)DOCS_MD" + StreamingSQLSecurity::documentation("RabbitMQ(...)") + R"DOCS_MD(## Data durability on power loss {#data-durability}
 
 The `RabbitMQ` engine can silently lose already-consumed rows if the OS page cache is discarded before the inserted data is written to disk. After a batch is pushed to the dependent materialized views, the consumer sends `basic.ack` to the broker, which lets the broker delete those messages. The inserted rows, however, are only durable once the target part is fsynced, which does not happen synchronously by default (`fsync_after_insert = 0`). If the page cache is lost after the acknowledgement but before the target part is fsynced, the broker has already dropped the messages and the consumer resumes past them on reconnect, so the rows are lost with no error and `count()` is simply smaller. A plain process kill does not expose this, because the kernel keeps the page cache and eventually writes it back. A loss of the page cache does expose it; examples are a device-level power loss and an unclean host or kernel reset.
 
