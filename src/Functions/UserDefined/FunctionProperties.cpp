@@ -5,6 +5,7 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
+#include <Parsers/ASTFunction.h>
 
 
 namespace DB
@@ -14,7 +15,8 @@ namespace
 {
 
 /// If no function has this name, either returns `std::nullopt` or throws `UNKNOWN_FUNCTION`, depending on `throw_if_unknown`.
-std::optional<FunctionProperties> getFunctionPropertiesImpl(const String & function_name, const ContextPtr & context, bool throw_if_unknown)
+std::optional<FunctionProperties> getFunctionPropertiesImpl(
+    const String & function_name, const ContextPtr & context, bool throw_if_unknown, bool can_be_user_defined_sql_function_call)
 {
     /// An `EXECUTABLE` UDF is not stateful, so only its `deterministic` flag matters. Read it from the
     /// configuration instead of instantiating the function: `UserDefinedExecutableFunctionFactory::tryGet`
@@ -32,7 +34,8 @@ std::optional<FunctionProperties> getFunctionPropertiesImpl(const String & funct
 
     /// `WASM` functions are stored together with the SQL user-defined ones. A SQL one is skipped: it is replaced by its body
     /// before an expression gets here.
-    const auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
+    const auto user_defined_function
+        = can_be_user_defined_sql_function_call ? UserDefinedSQLFunctionFactory::instance().tryGet(function_name) : nullptr;
     if (user_defined_function && user_defined_function->as<ASTCreateWasmFunctionQuery>())
     {
         UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(context);
@@ -60,13 +63,18 @@ std::optional<FunctionProperties> getFunctionPropertiesImpl(const String & funct
 
 std::optional<FunctionProperties> tryGetFunctionProperties(const String & function_name, const ContextPtr & context)
 {
-    return getFunctionPropertiesImpl(function_name, context, /*throw_if_unknown=*/ false);
+    return getFunctionPropertiesImpl(function_name, context, /*throw_if_unknown=*/ false, /*can_be_user_defined_sql_function_call=*/ true);
+}
+
+std::optional<FunctionProperties> tryGetFunctionProperties(const ASTFunction & function, const ContextPtr & context)
+{
+    return getFunctionPropertiesImpl(function.name, context, /*throw_if_unknown=*/ false, canBeUserDefinedSQLFunctionCall(function));
 }
 
 FunctionProperties getFunctionProperties(const String & function_name, const ContextPtr & context)
 {
     /// The result is never empty here: an unknown name throws.
-    return *getFunctionPropertiesImpl(function_name, context, /*throw_if_unknown=*/ true);
+    return *getFunctionPropertiesImpl(function_name, context, /*throw_if_unknown=*/ true, /*can_be_user_defined_sql_function_call=*/ true);
 }
 
 }

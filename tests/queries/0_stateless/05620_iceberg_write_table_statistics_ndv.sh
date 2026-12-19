@@ -41,10 +41,10 @@ run t_off "INSERT INTO t_off $(values 0 1000);"
 run t_off "INSERT INTO t_off $(values 1000 1000) SETTINGS iceberg_write_table_statistics_ndv = 0;"
 stats t_off "${NAMES}"
 echo "an insert and an update on a parent with rows but no sketches sketch nothing"
-# A commit that sketched its rows logs that its parent has no sketches.
+# A commit that sketched its rows logs that its parent has no usable sketches.
 logs=$(run t_off "INSERT INTO t_off $(values 2000 1000); ALTER TABLE t_off UPDATE s = 'updated' WHERE id = 1;" --send_logs_level=debug 2>&1) \
     || echo "failed: ${logs}"
-echo "commits that sketched: $(grep -c "parent snapshot has rows but no sketches" <<< "${logs}")"
+echo "commits that sketched: $(grep -c "parent snapshot has rows but no usable sketches" <<< "${logs}")"
 stats t_off "${NAMES}"
 echo "after TRUNCATE, an insert writes the sketches of its rows"
 run t_off "TRUNCATE TABLE t_off; INSERT INTO t_off $(values 0 1000);"

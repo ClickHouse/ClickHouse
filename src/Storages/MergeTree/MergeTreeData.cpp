@@ -4431,10 +4431,6 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
         loading_tree.traverse(/*recursive=*/ false, [&](const auto & node) { seed(node); });
     }
 
-    bool have_non_adaptive_parts = false;
-    bool have_lightweight_in_parts = false;
-    bool have_parts_with_version_metadata = false;
-
     /// `seed` appends to `parts_to_add` inside the loop, so iterators and references into it do not stay valid.
     /// NOLINTNEXTLINE(modernize-loop-convert)
     for (size_t i = 0; i < parts_to_add.size(); ++i)
@@ -4543,24 +4539,28 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
                 });
                 transaction.commit(part_lock);
             }
-
-            bool is_adaptive = res.part->index_granularity_info.mark_type.adaptive;
-            have_non_adaptive_parts |= !is_adaptive;
-            have_lightweight_in_parts |= res.part->hasLightweightDelete();
-            have_parts_with_version_metadata |= res.part->wasInvolvedInTransaction();
         }
     }
 
-    /// Only the new parts were inspected, so the flags of the whole part set can only be set here.
-    if (have_non_adaptive_parts)
-        has_non_adaptive_index_granularity_parts = true;
-    if (have_lightweight_in_parts)
-        has_lightweight_delete_parts.store(true);
-    if (have_parts_with_version_metadata)
-        transactions_enabled.store(true);
-
     /// The rest are covered by a listed part. Forgotten only after it is committed, so their rows stay visible meanwhile.
     forget_unlisted_parts([](const IMergeTreeDataPart &) { return true; });
+
+    {
+        /// Over the whole active set, as on a full load: the writer may have merged away the last part with a property.
+        bool have_non_adaptive_parts = false;
+        bool have_lightweight_in_parts = false;
+        bool have_parts_with_version_metadata = false;
+        auto part_lock = lockParts();
+        for (const auto & part : getDataPartsStateRange(DataPartState::Active))
+        {
+            have_non_adaptive_parts |= !part->index_granularity_info.mark_type.adaptive;
+            have_lightweight_in_parts |= part->hasLightweightDelete();
+            have_parts_with_version_metadata |= part->wasInvolvedInTransaction();
+        }
+        has_non_adaptive_index_granularity_parts.store(have_non_adaptive_parts);
+        has_lightweight_delete_parts.store(have_lightweight_in_parts);
+        transactions_enabled.store(have_parts_with_version_metadata);
+    }
 
     auto old_parts = grabOldParts(true);
 
@@ -9746,6 +9746,9 @@ void MergeTreeData::forcefullyMovePartToDetachedAndRemoveFromMemory(const MergeT
     /// Important to own part pointer here (not const reference), because it will be removed from data_parts_indexes
     /// few lines below.
     DataPartPtr part = *it_part; // NOLINT
+
+    /// Below, a detach skipped for lack of a free name would still erase the part from memory.
+    part->checkCanPickNameInDetached(prefix);
 
     if (part->getState() == DataPartState::Active)
     {
@@ -15637,6 +15640,23 @@ DiskPtr MergeTreeData::getDiskForDetachedPart(const String & part_name) const
     throw DB::Exception(ErrorCodes::BAD_DATA_PART_NAME, "Detached part \"{}\" not found", part_name);
 }
 
+bool MergeTreeData::isDetachedNameTakenOnEnumerableDisk(const String & dir_name) const
+{
+    for (const auto & disk : getDisks())
+    {
+        /// Deliberately the same disks getDetachedParts() enumerates. A name occupied only on a disk
+        /// it skips is not a name that ATTACH PARTITION can ever offer, so treating it as taken would
+        /// push a live part to a '_tryN' directory that the very same enumeration then filters out.
+        if (disk->isBroken() || disk->isReadOnly() || disk->isWriteOnce())
+            continue;
+
+        if (disk->existsDirectory(pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME / dir_name)))
+            return true;
+    }
+
+    return false;
+}
+
 
 Strings MergeTreeData::getDataPaths() const
 {
@@ -17244,13 +17264,17 @@ StorageMetadataHandle MergeTreeData::getInMemoryMetadataPtr(ContextPtr query_con
     if (bypass_metadata_cache)
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    if (!query_context || !query_context->hasQueryContext() || !query_context->getQueryMetadataCache())
+    if (!query_context || !query_context->hasQueryContext())
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
     if (!query_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
         return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
 
-    auto [cache, lock] = query_context->getQueryMetadataCache()->getStorageMetadataCache();
+    auto query_metadata_cache = query_context->getQueryMetadataCache();
+    if (!query_metadata_cache)
+        return IStorage::getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
+
+    auto [cache, lock] = query_metadata_cache->getStorageMetadataCache();
     auto it = cache->find(this);
     if (it != cache->end())
         return it->second;
