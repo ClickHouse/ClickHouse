@@ -1,0 +1,66 @@
+--- the definitions
+t_file	File	CREATE TABLE db.t_file (`x` UInt32, `s` String) ENGINE = File(\'CSV\', \'db_06314/a.csv\')
+t_file_archive	File	CREATE TABLE db.t_file_archive (`x` UInt32) ENGINE = File(\'CSV\', \'db_06314/none.zip :: a.csv\')
+t_file_array	File	CREATE TABLE db.t_file_array (`x` UInt32, `s` String) AS file([\'db_06314/a.csv\', \'db_06314/b.csv\'], \'CSV\', \'x UInt32, s String\')
+t_file_auto	File	CREATE TABLE db.t_file_auto (`x` UInt32, `s` String) ENGINE = File(\'JSON\', \'db_06314/data\')
+t_file_compression	File	CREATE TABLE db.t_file_compression (`x` UInt32, `s` String) ENGINE = File(\'CSV\', \'db_06314/c.csv.gz\', \'gzip\')
+t_file_copy	Proxy	CREATE TABLE db.t_file_copy (`x` UInt32, `s` String) AS file(\'db_06314/a.csv\', \'CSV\')
+t_file_distributed	Proxy	CREATE TABLE db.t_file_distributed (`id` UInt32, `s` String, `key` Int64) AS file(\'db_06314/key=7/d.bin\', \'Distributed\')
+t_file_glob	File	CREATE TABLE db.t_file_glob (`x` UInt32, `s` String) ENGINE = File(\'CSV\', \'db_06314/{a,b}.csv\')
+t_file_hive	File	CREATE TABLE db.t_file_hive (`c1` Int64, `c2` String, `key` Int64) ENGINE = File(\'CSV\', \'db_06314/key=7/h.csv\')
+t_file_inferred	File	CREATE TABLE db.t_file_inferred (`c1` Int64, `c2` String) ENGINE = File(\'CSV\', \'db_06314/a.csv\')
+t_file_list	Proxy	CREATE TABLE db.t_file_list (`x` UInt32, `s` String) AS file(\'db_06314/a.csv\', \'CSV\')
+CREATE TABLE db.t_file
+(
+    `x` UInt32,
+    `s` String
+)
+ENGINE = File('CSV', 'db_06314/a.csv')
+--- t_file
+1	a
+2	b
+1	a
+2	b
+--- t_file_compression
+4	d
+4	d
+--- t_file_inferred
+1	a
+2	b
+1	a
+2	b
+--- t_file_auto
+5	e
+6	f
+5	e
+6	f
+--- t_file_glob
+1	a
+2	b
+3	c
+1	a
+2	b
+3	c
+--- t_file_hive
+8	h	7
+8	h	7
+--- t_file_distributed
+1	7
+2	7
+3	7
+--- the definitions after the tables are attached again
+t_file	File	CREATE TABLE db.t_file (`x` UInt32, `s` String) ENGINE = File(\'CSV\', \'db_06314/a.csv\')
+t_file_archive	File	CREATE TABLE db.t_file_archive (`x` UInt32) ENGINE = File(\'CSV\', \'db_06314/none.zip :: a.csv\')
+t_file_array	File	CREATE TABLE db.t_file_array (`x` UInt32, `s` String) AS file([\'db_06314/a.csv\', \'db_06314/b.csv\'], \'CSV\', \'x UInt32, s String\')
+t_file_auto	File	CREATE TABLE db.t_file_auto (`x` UInt32, `s` String) ENGINE = File(\'JSON\', \'db_06314/data\')
+t_file_compression	File	CREATE TABLE db.t_file_compression (`x` UInt32, `s` String) ENGINE = File(\'CSV\', \'db_06314/c.csv.gz\', \'gzip\')
+t_file_copy	Proxy	CREATE TABLE db.t_file_copy (`x` UInt32, `s` String) AS file(\'db_06314/a.csv\', \'CSV\')
+t_file_distributed	Proxy	CREATE TABLE db.t_file_distributed (`id` UInt32, `s` String, `key` Int64) AS file(\'db_06314/key=7/d.bin\', \'Distributed\')
+t_file_glob	File	CREATE TABLE db.t_file_glob (`x` UInt32, `s` String) ENGINE = File(\'CSV\', \'db_06314/{a,b}.csv\')
+t_file_hive	File	CREATE TABLE db.t_file_hive (`c1` Int64, `c2` String, `key` Int64) ENGINE = File(\'CSV\', \'db_06314/key=7/h.csv\')
+t_file_inferred	File	CREATE TABLE db.t_file_inferred (`c1` Int64, `c2` String) ENGINE = File(\'CSV\', \'db_06314/a.csv\')
+t_file_list	Proxy	CREATE TABLE db.t_file_list (`x` UInt32, `s` String) AS file(\'db_06314/a.csv\', \'CSV\')
+--- clickhouse-local
+t_path	CREATE TABLE default.t_path (`x` UInt32) ENGINE = File(\'CSV\', \'TMP.csv\')
+t_stdin	CREATE TABLE default.t_stdin (`x` UInt32) AS file(\'stdin\', \'CSV\', \'x UInt32\')
+1

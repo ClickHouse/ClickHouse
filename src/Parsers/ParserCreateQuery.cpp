@@ -2218,6 +2218,8 @@ Since version 27.1, a table created `AS merge(...)`, `AS null(...)`, `AS generat
 
 Since version 27.1, a table created `AS url(...)`, `AS s3(...)`, `AS gcs(...)`, `AS cosn(...)`, `AS oss(...)`, `AS azureBlobStorage(...)` or `AS hdfs(...)` is also stored as a table of the engine: `URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage` or `HDFS`. The engine takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or names another backend (`s3://`, `file://`, ...) is stored as written.
 
+Since version 27.1, a table created `AS file(...)` is also stored as a table of the `File` engine: `File(format, path[, compression])`. A query with a column list, an array of paths, a file of the `Distributed` format, and a file descriptor (`clickhouse-local`) is stored as written.
+
 The server setting `create_table_as_table_function_with_engine` keeps the old behavior.
 
 ### Create a table with a SELECT query {#from-select-query}

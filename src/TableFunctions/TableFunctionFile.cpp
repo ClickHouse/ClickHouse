@@ -6,6 +6,7 @@
 #include <TableFunctions/registerTableFunctions.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageFile.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -101,6 +102,7 @@ void TableFunctionFile::parseFirstArguments(const ASTPtr & arg, const ContextPtr
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The first argument of table function '{}' must be a path, not an array", getName());
 
         filename = arg->formatForErrorMessage();
+        is_array_source = true;
         file_source = mayListFiles(context) ? parseFileSourceFromStringArray(literal->value.safeGet<Array>(), context)
                                             : StorageFile::FileSource{};
         return;
@@ -174,6 +176,20 @@ StoragePtr TableFunctionFile::getStorage(
 
     chassert(file_source); /// TableFunctionFile::parseFirstArguments() initializes either `fd` or `file_source`.
     return std::make_shared<StorageFile>(*file_source, args);
+}
+
+ASTPtr TableFunctionFile::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    /// The engine takes one path as a string; a file descriptor is a number or an identifier there.
+    /// For `Distributed` the engine compares the stored columns with the file header before it adds the Hive partition columns.
+    if (!columns_inferred_from_this_call || is_array_source || fd >= 0 || format == "Distributed")
+        return nullptr;
+
+    /// File(format, path[, compression_method]): the values that `getStorage` gets.
+    ASTs arguments{make_intrusive<ASTLiteral>(format), make_intrusive<ASTLiteral>(filename)};
+    if (compression_method != "auto")
+        arguments.push_back(make_intrusive<ASTLiteral>(compression_method));
+    return makeTableEngineDefinition("File", std::move(arguments));
 }
 
 ColumnsDescription TableFunctionFile::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
