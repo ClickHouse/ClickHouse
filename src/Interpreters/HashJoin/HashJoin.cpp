@@ -1838,6 +1838,7 @@ private:
     HashJoinTable::Cursor position;
     std::optional<size_t> nulls_position;
     std::optional<HashJoin::StoredBlocksList::const_iterator> used_position;
+    size_t used_row = 0;
 
     std::vector<GatherColumn> emit_gather;
     std::optional<size_t> emit_row_store_row_length;
@@ -1872,21 +1873,29 @@ private:
 
             auto end = parent.data->build_streams.front().columns.end();
 
-            for (auto & it = *used_position; it != end && rows_added < max_block_size; ++it)
+            for (auto & it = *used_position; it != end && rows_added < max_block_size;)
             {
                 const auto & mapped_block = *it;
                 if (!isBlockInRange(mapped_block.block_no))
-                    continue;
-
-                size_t rows = mapped_block.blockRows();
-
-                for (size_t row = 0; row < rows; ++row)
                 {
-                    if (!parent.isUsed(mapped_block.block_no, row))
+                    ++it;
+                    continue;
+                }
+
+                const size_t rows = mapped_block.blockRows();
+                for (; used_row < rows && rows_added < max_block_size; ++used_row)
+                {
+                    if (!parent.isUsed(mapped_block.block_no, used_row))
                     {
                         ++rows_added;
-                        words.push_back(RowRef(mapped_block.block_no, row).encode());
+                        words.push_back(RowRef(mapped_block.block_no, used_row).encode());
                     }
+                }
+
+                if (used_row == rows)
+                {
+                    used_row = 0;
+                    ++it;
                 }
             }
         }
