@@ -9,9 +9,8 @@
 # must be gated on `CMAKE_CXX_COMPILER_VERSION` instead.
 #
 # This file installs fatal-error overrides for every CMake check macro / function we are
-# aware of, plus the `try_compile` / `try_run` primitives and the commands that search the
-# build machine for libraries and headers (`find_library`, `find_path`, `find_file`). Each
-# override mentions which command was attempted and points at the right alternative.
+# aware of, plus the `try_compile` / `try_run` primitives. Each override mentions which
+# command was attempted and points at the right alternative.
 #
 # Scope: project-wide. Included before `add_subdirectory(contrib)` so the block also
 # applies to third-party libraries we vendor. Contrib `*-cmake` configurations have been
@@ -67,26 +66,3 @@ _ch_block_check (test_big_endian)
 # `_try_compile` / `_try_run` should we ever need it.
 _ch_block_check (try_compile)
 _ch_block_check (try_run)
-
-# Searching the build machine for libraries and headers is blocked for the same reason:
-# every library ClickHouse links is built from `contrib/`, and the headers of the C library
-# and of the kernel come from the sysroot, so there is nothing to look for. A search can only
-# pick up something that happens to be installed on the machine. `find_program` stays: the
-# compiler, the linker and the other tools of the build are not vendored.
-#
-# The hint is a separate variable: the body of a blocked function reads it when the function
-# is called, not when it is defined.
-set (_CH_BLOCKED_SEARCH_HINT
-    "Searching the build machine for libraries and headers is disabled in ClickHouse: libraries \
-are built from contrib/ and system headers come from the sysroot, so refer to them by target or \
-by path. See cmake/block_build_time_checks.cmake for details.")
-
-macro (_ch_block_search name)
-    function (${name})
-        message (FATAL_ERROR "Forbidden CMake command '${name}' was called. ${_CH_BLOCKED_SEARCH_HINT}")
-    endfunction ()
-endmacro ()
-
-_ch_block_search (find_library)
-_ch_block_search (find_path)
-_ch_block_search (find_file)

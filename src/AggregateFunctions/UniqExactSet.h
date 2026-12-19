@@ -55,14 +55,6 @@ class UniqExactSet
 public:
     using value_type = typename SingleLevelSet::value_type;
 
-    /// Estimates buffer bytes per distinct value at the maximum load of a single-level set. This
-    /// excludes fixed state storage and the spare capacity immediately after a buffer grows.
-    static size_t getEstimatedBytesPerValue()
-    {
-        const typename SingleLevelSet::grower_type grower;
-        return sizeof(typename SingleLevelSet::cell_type) * grower.bufSize() / grower.maxFill();
-    }
-
     template <typename Arg, SetLevelHint hint>
     auto ALWAYS_INLINE insert(Arg && arg)
     {
@@ -249,21 +241,17 @@ public:
                 }
             };
 
-            /// The calling thread takes part in the work too, so one job less is enqueued (`i` starts from 1).
             const size_t max_threads_to_enqueue = std::min<size_t>(thread_pool.getMaxThreads(), NUM_BUCKETS);
-            runner.reserve(max_threads_to_enqueue);
-            for (size_t i = 1; i < max_threads_to_enqueue
+            for (size_t i = 0; i < max_threads_to_enqueue
                  && next_bucket_to_merge->load(std::memory_order_relaxed) < NUM_BUCKETS; ++i)
                 runner.enqueueAndKeepTrack(thread_func, Priority{});
-
-            thread_func();
         }
         catch (...)
         {
             is_cancelled.store(true);
             throw;
         }
-        runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
+        runner.waitForAllToFinishAndRethrowFirstError();
     }
 
     auto merge(const UniqExactSet & other, ThreadPool * thread_pool = nullptr, std::atomic<bool> * is_cancelled = nullptr)
@@ -322,7 +310,6 @@ public:
                     };
 
                     const size_t max_threads_to_enqueue = std::min<size_t>(thread_pool->getMaxThreads(), rhs.NUM_BUCKETS);
-                    runner.reserve(max_threads_to_enqueue);
                     for (size_t i = 0; i < max_threads_to_enqueue
                          && next_bucket_to_merge->load(std::memory_order_relaxed) < rhs.NUM_BUCKETS; ++i)
                         runner.enqueueAndKeepTrack(thread_func, Priority{});
@@ -335,46 +322,6 @@ public:
                 runner.waitForAllToFinishAndRethrowFirstError();
             }
         }
-    }
-
-    /// Leave only the keys that `other` has too. The smaller set is iterated and the larger one is probed.
-    /// The result is built anew rather than by erasing in place: the two-level pointee may be shared.
-    void intersect(const UniqExactSet & other)
-    {
-        const bool iterate_other = other.size() < size();
-        const UniqExactSet & iterated = iterate_other ? other : *this;
-        const UniqExactSet & probed = iterate_other ? *this : other;
-
-        if (iterated.isSingleLevel())
-        {
-            SingleLevelSet result;
-            for (const auto & cell : iterated.asSingleLevel())
-                if (probed.has(cell.getKey()))
-                    result.insert(cell.getKey());
-
-            two_level_set.reset();
-            /// Copy-assigned, because moving a set with stack memory is not possible.
-            single_level_set = result;
-        }
-        else
-        {
-            auto result = std::make_shared<SharedTwoLevelSet>();
-            const TwoLevelSet & src = iterated.asTwoLevel();
-            for (size_t bucket = 0; bucket < TwoLevelSet::NUM_BUCKETS; ++bucket)
-                for (const auto & cell : src.impls[bucket])
-                    if (probed.has(cell.getKey()))
-                        result->set.impls[bucket].insert(cell.getKey());
-
-            single_level_set.clear();
-            two_level_set = std::move(result);
-        }
-    }
-
-    [[nodiscard]] bool has(const value_type & key) const
-    {
-        if (isSingleLevel())
-            return asSingleLevel().has(key);
-        return asTwoLevel().find(key) != nullptr;
     }
 
     void read(ReadBuffer & in)
@@ -417,14 +364,14 @@ public:
             asTwoLevel().writeAsSingleLevel(out);
     }
 
-    [[nodiscard]] size_t size() const { return isSingleLevel() ? asSingleLevel().size() : asTwoLevel().size(); }
+    size_t size() const { return isSingleLevel() ? asSingleLevel().size() : asTwoLevel().size(); }
 
     /// Hand out the two-level pointee for reading or merging. It is `const` and may run concurrently for the same
     /// source (ROLLUP/CUBE/GROUPING SETS merge one state into several destinations at once), so it must not mutate the
     /// buckets. Marking the pointee shared before it escapes lets `doDeepCopyIfNeeded` fork before any later in-place
     /// mutation, keeping the shared instance read-only. A freshly built pointee is solely owned by the caller, so it
     /// stays unshared and mutable in place.
-    [[nodiscard]] std::shared_ptr<SharedTwoLevelSet> getTwoLevelSet() const
+    std::shared_ptr<SharedTwoLevelSet> getTwoLevelSet() const
     {
         if (two_level_set)
         {
@@ -436,23 +383,6 @@ public:
 
     static bool worthConvertingToTwoLevel(size_t size) { return size > 100'000; }
 
-    /// Whether merging `other` into this set is heavy enough to be worth handing over to a thread pool
-    /// (via `parallelizeMergeMulti`) instead of merging serially in place.
-    /// A two-level set is always past the threshold: it converted at `worthConvertingToTwoLevel` size.
-    /// Both `size()` calls are O(1) here since they are only reached when the set is single-level.
-    [[nodiscard]] bool worthMergingInParallel(const UniqExactSet & other) const
-    {
-        /// An empty destination adopts a two-level source by pointer in `merge` (or fills from a small
-        /// single-level one), which is cheaper than any parallel merge.
-        if (isSingleLevel() && size() == 0)
-            return false;
-        /// An empty source (e.g. `uniqExactIf` where the predicate never matched, or all-`NULL` input under the
-        /// `Nullable` adapter) makes `merge` a no-op; deferring it would only add the overhead of a parallel merge.
-        if (other.isSingleLevel() && other.size() == 0)
-            return false;
-        return isTwoLevel() || other.isTwoLevel() || worthConvertingToTwoLevel(size() + other.size());
-    }
-
     void convertToTwoLevel()
     {
         /// Already two-level: rebuilding from the cleared single-level set would drop the data.
@@ -462,8 +392,8 @@ public:
         single_level_set.clear();
     }
 
-    [[nodiscard]] bool isSingleLevel() const { return !two_level_set; }
-    [[nodiscard]] bool isTwoLevel() const { return !!two_level_set; }
+    bool isSingleLevel() const { return !two_level_set; }
+    bool isTwoLevel() const { return !!two_level_set; }
 
 private:
     static constexpr size_t insert_prefetch_look_ahead = 16;
@@ -572,8 +502,7 @@ private:
                     }
                 };
 
-                /// The calling thread takes part in the work too: when the pool is busy (e.g. with the merges
-                /// of other groups), it does not wait idle for the jobs to be picked up. So one job less is enqueued.
+                /// The calling thread takes part in the work too, so one job less is enqueued (`i` starts from 1).
                 const size_t num_jobs = std::min<size_t>(thread_pool.getMaxThreads(), single_level_sources.size());
                 runner.reserve(num_jobs);
                 for (size_t i = 1; i < num_jobs && next_source->load(std::memory_order_relaxed) < single_level_sources.size(); ++i)
@@ -586,7 +515,7 @@ private:
                 is_cancelled.store(true);
                 throw;
             }
-            runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
+            runner.waitForAllToFinishAndRethrowFirstError();
         }
 
         /// The former content of a single-level destination now lives in `scattered`.
@@ -633,7 +562,7 @@ private:
             is_cancelled.store(true);
             throw;
         }
-        runner.cancelScheduledAndWaitForStartedAndRethrowFirstError();
+        runner.waitForAllToFinishAndRethrowFirstError();
     }
 
     template <typename Set>
@@ -655,7 +584,7 @@ private:
     }
 
     SingleLevelSet & asSingleLevel() { return single_level_set; }
-    [[nodiscard]] const SingleLevelSet & asSingleLevel() const { return single_level_set; }
+    const SingleLevelSet & asSingleLevel() const { return single_level_set; }
 
     TwoLevelSet & asTwoLevelChecked()
     {
@@ -664,7 +593,7 @@ private:
     }
 
     TwoLevelSet & asTwoLevel() { return two_level_set->set; }
-    [[nodiscard]] const TwoLevelSet & asTwoLevel() const { return two_level_set->set; }
+    const TwoLevelSet & asTwoLevel() const { return two_level_set->set; }
 
     /// Fork a private copy before mutating a pointee that may be shared (adopted by another `UniqExactSet` via the fast
     /// path in `merge`, or handed out for reading). Forks on the pointee's `is_shared` flag, not `shared_ptr::use_count()`,
