@@ -3441,6 +3441,8 @@ try
             return global_context->getConfigRefSlow();
         };
 
+        auto keeper_http_client = createKeeperHTTPClient(*this, global_context->getKeeperDispatcher());
+
         /// `updateServers` does not recreate Keeper listeners, so a config reload must not stop them.
         for (const auto & listen_host : listen_hosts)
         {
@@ -3511,7 +3513,7 @@ try
             if (!config().getString(port_name, "").empty())
             {
                 auto handler_factory = createKeeperHTTPHandlerFactory(
-                    *this, config_getter(), global_context->getKeeperDispatcher(), "KeeperHTTPHandler-factory");
+                    config_getter(), global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPHandler-factory");
                 createServer(config(), listen_host, port_name, listen_try, /* start_server: */ false,
                 servers_to_start_before_tables,
                 [&](UInt16 port) -> ProtocolServerAdapter
@@ -3548,7 +3550,7 @@ try
             {
 #if USE_SSL
                 auto handler_factory = createKeeperHTTPHandlerFactory(
-                    *this, config_getter(), global_context->getKeeperDispatcher(), "KeeperHTTPSHandler-factory");
+                    config_getter(), global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPSHandler-factory");
 #endif
                 createServer(config(), listen_host, port_name, listen_try, /* start_server: */ false,
                 servers_to_start_before_tables,
