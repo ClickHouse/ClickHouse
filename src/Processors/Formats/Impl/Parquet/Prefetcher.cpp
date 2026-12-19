@@ -6,6 +6,7 @@
 #include <IO/SeekableReadBuffer.h>
 #include <IO/WithFileSize.h>
 #include <IO/WriteBufferFromVector.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 
@@ -28,6 +29,11 @@ namespace ProfileEvents
     extern const Event ParquetPrefetcherReadEntireFile;
     extern const Event ParquetPrefetcherReadBytes;
     extern const Event ParquetPrefetcherUsedBytes;
+    extern const Event ParquetPrefetcherAdaptiveGapReads;
+    extern const Event S3GetObject;
+    extern const Event ReadBufferFromS3InitMicroseconds;
+    extern const Event ReadBufferFromS3Microseconds;
+    extern const Event ReadBufferFromS3Bytes;
 }
 
 namespace DB::Parquet
@@ -39,11 +45,15 @@ static bool gapAtLeast(size_t from, size_t to, size_t gap)
     return to >= from && to - from >= gap;
 }
 
+static constexpr size_t min_adaptive_gap = 64 << 10;
+static constexpr size_t min_footer_read_size = 128 << 10;
+
 void Prefetcher::init(
     ReadBuffer * reader_,
     const ReadOptions & options,
     FormatParserSharedResourcesPtr parser_shared_resources_,
-    const std::atomic<int> * is_cancelled)
+    const std::atomic<int> * is_cancelled,
+    RemoteReadCostModel * remote_read_cost_model_)
 {
     min_bytes_for_seek = options.min_bytes_for_seek;
     min_bytes_for_page_read = min_bytes_for_seek;
@@ -52,6 +62,10 @@ void Prefetcher::init(
     bytes_per_read_task = options.bytes_per_read_task;
     parser_shared_resources = parser_shared_resources_;
     determineReadModeAndFileSize(reader_, options, is_cancelled);
+    /// A page cache miss fetches whole cells, so the time of a read does not describe the requested bytes.
+    const bool adapt_gap = options.is_remote_fs && options.format.parquet.adaptive_remote_min_bytes_for_seek && remote_read_cost_model_
+        && read_mode == ReadMode::RandomRead && !is_local_file && !readsThroughPageCache();
+    remote_read_cost_model = adapt_gap ? remote_read_cost_model_ : nullptr;
     range_sets.resize(1);
 }
 
@@ -144,6 +158,21 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
     if (offset > file_size || n > file_size - offset)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "File read out of bounds: offset {}, length {}, file size {}", offset, n, file_size);
 
+    /// A read that sent exactly one S3 request on this thread is a sample of that request's time to first byte, bytes and duration.
+    const bool measure = remote_read_cost_model && CurrentThread::isInitialized();
+    UInt64 requests_before = 0;
+    UInt64 first_byte_us_before = 0;
+    UInt64 s3_us_before = 0;
+    UInt64 s3_bytes_before = 0;
+    if (measure)
+    {
+        const auto & counters = CurrentThread::getProfileEvents();
+        requests_before = counters[ProfileEvents::S3GetObject];
+        first_byte_us_before = counters[ProfileEvents::ReadBufferFromS3InitMicroseconds];
+        s3_us_before = counters[ProfileEvents::ReadBufferFromS3Microseconds];
+        s3_bytes_before = counters[ProfileEvents::ReadBufferFromS3Bytes];
+    }
+
     size_t nread = 0;
     switch (read_mode)
     {
@@ -174,6 +203,16 @@ void Prefetcher::readImpl(char * to, size_t n, size_t offset)
     }
     if (nread != n)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected eof: offset {}, length {}, bytes read {}, expected file size {}", offset, n, nread, file_size);
+
+    if (measure)
+    {
+        const auto & counters = CurrentThread::getProfileEvents();
+        const UInt64 first_byte_us = counters[ProfileEvents::ReadBufferFromS3InitMicroseconds] - first_byte_us_before;
+        const UInt64 s3_us = counters[ProfileEvents::ReadBufferFromS3Microseconds] - s3_us_before;
+        const UInt64 s3_bytes = counters[ProfileEvents::ReadBufferFromS3Bytes] - s3_bytes_before;
+        if (counters[ProfileEvents::S3GetObject] - requests_before == 1 && first_byte_us > 0)
+            remote_read_cost_model->addRead(s3_bytes, static_cast<double>(s3_us) / 1e6, static_cast<double>(first_byte_us) / 1e6);
+    }
 }
 
 PrefetchHandle Prefetcher::registerRange(size_t offset, size_t length, bool likely_to_be_used)
@@ -533,10 +572,29 @@ void Prefetcher::pickRangesAndCreateTaskIfNotExists(RequestState * initial_req, 
         scheduleTask(task);
 }
 
+size_t Prefetcher::adaptiveGap() const
+{
+    size_t gap = remote_read_cost_model ? remote_read_cost_model->breakEvenGap() : 0;
+    if (gap == 0)
+        return 0;
+    gap = std::max(gap, min_adaptive_gap);
+    return gap < min_bytes_for_seek ? gap : 0;
+}
+
+size_t Prefetcher::remoteFooterReadSize(size_t default_size) const
+{
+    const size_t gap = adaptiveGap();
+    if (gap == 0)
+        return default_size;
+    return std::min(default_size, std::max(gap, min_footer_read_size));
+}
+
 Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     const RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset,
     const UnorderedSetWithMemoryTracking<const RequestState *> * coalesce_set, bool allow_incidental) const
 {
+    const size_t adaptive_gap = adaptiveGap();
+    const size_t max_gap = adaptive_gap ? adaptive_gap : min_bytes_for_seek;
     auto may_coalesce = [coalesce_set, allow_incidental](const RequestState * req)
     {
         return (coalesce_set && coalesce_set->contains(req)) || (allow_incidental && req->allow_incidental_read.load(std::memory_order_relaxed));
@@ -552,7 +610,7 @@ Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     }
 
     /// Try to extend the task's range in both directions to cover more request ranges, as long
-    /// as gaps between them are shorter than min_bytes_for_seek.
+    /// as gaps between them are shorter than max_gap.
 
     size_t start_idx = range_idx;
     size_t end_idx = range_idx + 1;
@@ -563,7 +621,7 @@ Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     for (size_t idx = range_idx; idx > 0; --idx)
     {
         const RangeState & r = ranges[idx - 1];
-        if (gapAtLeast(r.end, start_offset, min_bytes_for_seek) || // short gap
+        if (gapAtLeast(r.end, start_offset, max_gap) || // short gap
             gapAtLeast(r.start, initial_offset, bytes_per_read_task) || // task not too big
             !may_coalesce(r.request)) // range wants to be coalesced
             break;
@@ -599,7 +657,7 @@ Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     {
         /// `end_idx` only advances past accepted ranges, so it would stay on a cancelled one.
         const RangeState & r = ranges[idx];
-        if (gapAtLeast(end_offset, r.start, min_bytes_for_seek) ||
+        if (gapAtLeast(end_offset, r.start, max_gap) ||
             gapAtLeast(initial_offset, r.end, bytes_per_read_task) ||
             !may_coalesce(r.request))
             break;
@@ -621,7 +679,7 @@ Prefetcher::PickedRanges Prefetcher::pickRangesLocked(
     }
 
     return PickedRanges{.start_idx = start_idx, .end_idx = end_idx, .start_offset = start_offset, .end_offset = end_offset,
-        .total_length_of_covered_ranges = total_length_of_covered_ranges};
+        .total_length_of_covered_ranges = total_length_of_covered_ranges, .adaptive_gap = adaptive_gap};
 }
 
 Prefetcher::Task * Prefetcher::pickRangesAndCreateTaskLocked(RequestState * initial_req, bool splitting, size_t start_offset, size_t end_offset, const UnorderedSetWithMemoryTracking<const RequestState *> * coalesce_only)
@@ -679,6 +737,8 @@ Prefetcher::Task * Prefetcher::pickRangesAndCreateTaskLocked(RequestState * init
 
     chassert(actual_refcount > 0);
     decreaseTaskRefcount(&task, initial_refcount - actual_refcount);
+    if (picked.adaptive_gap)
+        ProfileEvents::increment(ProfileEvents::ParquetPrefetcherAdaptiveGapReads);
 
     return &task;
 }
