@@ -1,0 +1,8 @@
+plain	[5]
+unclosed	[{p:UInt64]
+late-colon	[{p} 7]
+empty-type	[{p:}]
+same-twice	[9 9]
+registered	5
+(TYPE_MISMATCH)
+(UNKNOWN_FUNCTION)

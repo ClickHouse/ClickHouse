@@ -1,0 +1,146 @@
+---
+title: 'Pourquoi un petit INSERT dans une table comportant de nombreuses colonnes consomme-t-il autant de mémoire ?'
+sidebarTitle: 'Utilisation élevée de la mémoire lors de petites insertions'
+slug: /resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table
+description: 'Un INSERT qui écrit des parties de données au format Wide réserve environ 2 Mio de tampons d’écriture par flux de colonne de chaque partie de données ouverte, quel que soit le nombre de lignes. Découvrez comment identifier ces insertions et réduire la mémoire utilisée.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Performance and Optimizations', 'Data Ingestion']
+keywords: ['utilisation de la mémoire INSERT', 'parties de données au format wide', 'tampons d’écriture', 'nombreuses colonnes', 'partitions', 'min_bytes_for_wide_part', 'tampon d’écriture adaptatif']
+---
+
+Lorsque ClickHouse écrit une partie de données au format `Wide`, il réserve, avant même d’écrire la première ligne, deux tampons d’écriture de 1 Mio pour chaque flux de colonne de la partie de données. Pour une table comportant des centaines de colonnes, cela représente des centaines de mégaoctets par partie de données, aussi peu de lignes que vous insériez. Un `INSERT` dont les lignes appartiennent à plusieurs partitions, ou qui s’exécute avec plusieurs threads d’insertion, conserve simultanément les tampons de plusieurs parties de données.
+
+## Reproduire le comportement {#reproduce-the-behaviour}
+
+Les commandes suivantes créent une table de 102 colonnes, partitionnée par jour, et y insèrent 5000 lignes réparties sur 10 partitions. Le paramètre `min_bytes_for_wide_part = 0` force chaque partie de données au format `Wide`, quelle que soit sa taille. L’interpréteur de commandes développe `$(seq ...)` pour générer la liste des 100 colonnes.
+
+```bash
+clickhouse-client --query "
+    CREATE TABLE metrics (day Date, id UInt64, $(seq -f 'm%g Float64' -s ', ' 1 100))
+    ENGINE = MergeTree
+    PARTITION BY day
+    ORDER BY id
+    SETTINGS min_bytes_for_wide_part = 0"
+
+clickhouse-client --query "
+    INSERT INTO metrics
+    SELECT toDate('2026-01-01') + number % 10, number, $(seq -f 'number + %g' -s ', ' 1 100)
+    FROM numbers(5000)"
+```
+
+[`system.query_log`](/fr/reference/system-tables/query_log) indique le coût de l&#39;insertion :
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    written_rows,
+    formatReadableSize(written_bytes) AS written,
+    formatReadableSize(memory_usage) AS memory,
+    ProfileEvents['InsertedWideParts'] AS wide_parts,
+    ProfileEvents['InsertedCompactParts'] AS compact_parts
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND has(tables, 'default.metrics')
+ORDER BY event_time_microseconds;
+```
+
+```text
+   ┌─written_rows─┬─written──┬─memory─────┬─wide_parts─┬─compact_parts─┐
+1. │         5000 │ 3.86 MiB │ 448.88 MiB │         10 │             0 │
+   └──────────────┴──────────┴────────────┴────────────┴───────────────┘
+```
+
+L&#39;insertion a écrit moins de 4 Mio de données et a utilisé environ 450 Mio de mémoire. Les valeurs de consommation mémoire indiquées dans cet article varient de plusieurs Mio d&#39;une exécution à l&#39;autre.
+
+## Où va la mémoire {#where-the-memory-goes}
+
+* **Deux tampons par flux.** Une partie de données `Wide` stocke chaque colonne dans ses propres fichiers. Pour chacun de ces fichiers, le rédacteur alloue un tampon de fichier et un tampon de compression de [`max_compress_block_size`](/fr/reference/settings/session-settings/max#max_compress_block_size) octets chacun (1 Mio par défaut). Une partie de données comportant 102 colonnes simples réserve donc un peu plus de 200 Mio.
+* **Plusieurs flux par colonne.** Une colonne de type `Nullable`, `Array`, `LowCardinality` ou `String` est écrite en deux flux, et une colonne `Map(String, Float64)` en quatre. Lors d&#39;un test écrivant une partie de données de 50 colonnes du même type, les colonnes `Float64` ont occupé 110 Mio, les colonnes `Nullable(Float64)` ou `String` 213 Mio, et les colonnes `Map(String, Float64)` 421 Mio.
+* **Une partie de données par partition.** ClickHouse découpe le bloc inséré selon la clé de partition et écrit une partie de données pour chaque partition. La partie de données précédente n&#39;est finalisée qu&#39;une fois la suivante écrite : deux parties de données sont donc ouvertes simultanément, d&#39;où les 449 Mio mentionnés ci-dessus. Sur les disques locaux, cette consommation n&#39;augmente pas davantage avec le nombre de partitions.
+* **Davantage de parties de données ouvertes sur le stockage d&#39;objet.** Sur les disques prenant en charge les écritures en parallèle (S3, Azure Blob Storage), ClickHouse retarde la finalisation des parties de données afin de téléverser leurs fichiers en parallèle. Il maintient les parties de données ouvertes jusqu&#39;à ce qu&#39;elles totalisent [`max_insert_delayed_streams_for_parallel_write`](/fr/reference/settings/session-settings/max-insert#max_insert_delayed_streams_for_parallel_write) flux (100 par défaut sur ces disques), ce qui compte pour les tables comportant moins de colonnes que cette valeur. Ce paramètre fonctionne également sur un disque local si vous le définissez explicitement : avec une valeur de `100000`, une insertion dans 6 partitions de cette table a maintenu les six parties de données ouvertes et consommé 1.26 Gio.
+* **Threads d&#39;insertion.** Chaque flux d&#39;insertion parallèle écrit ses propres parties de données. Un `INSERT ... SELECT` de 400000 lignes dans deux partitions de cette table a consommé 484 Mio avec `max_insert_threads = 1` et 958 Mio avec deux threads d&#39;insertion.
+
+Le nombre de lignes n&#39;a pas d&#39;incidence : une insertion de 10 lignes dans les mêmes 10 partitions a consommé 436 Mio.
+
+## Comment identifier ces insertions {#how-to-find-such-inserts}
+
+Recherchez les requêtes `INSERT` à forte utilisation de la mémoire qui ont créé des parties de données `Wide` :
+
+```sql
+SELECT
+    event_time,
+    query_id,
+    written_rows,
+    formatReadableSize(memory_usage) AS memory,
+    ProfileEvents['InsertedWideParts'] AS wide_parts,
+    ProfileEvents['InsertedCompactParts'] AS compact_parts
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND memory_usage > 100000000
+ORDER BY memory_usage DESC
+LIMIT 10;
+```
+
+Vérifiez ensuite le nombre de colonnes de la table, ainsi que le nombre de parties de données et de partitions créées par les insertions dans [`system.part_log`](/fr/reference/system-tables/part_log) :
+
+```sql
+SELECT count() AS columns
+FROM system.columns
+WHERE database = 'default' AND table = 'metrics';
+```
+
+```text
+   ┌─columns─┐
+1. │     102 │
+   └─────────┘
+```
+
+```sql
+SELECT
+    part_type,
+    count() AS parts,
+    uniqExact(partition_id) AS partitions,
+    sum(rows) AS rows
+FROM system.part_log
+WHERE event_date >= today() - 1
+    AND event_type = 'NewPart'
+    AND database = 'default'
+    AND table = 'metrics'
+GROUP BY part_type;
+```
+
+```text
+   ┌─part_type─┬─parts─┬─partitions─┬─rows─┐
+1. │ Wide      │    10 │         10 │ 5000 │
+   └───────────┴───────┴────────────┴──────┘
+```
+
+## Comment réduire la consommation de mémoire {#how-to-reduce-the-memory}
+
+**Utilisez des tampons d’écriture adaptatifs.** Avec les tampons adaptatifs, un flux démarre avec un tampon de [`adaptive_write_buffer_initial_size`](/fr/reference/settings/merge-tree-settings/other#adaptive_write_buffer_initial_size) octets (16 Kio par défaut), qui s’agrandit à mesure que les données arrivent. Ils sont utilisés lorsqu’une partie de données comporte au moins [`min_columns_to_activate_adaptive_write_buffer`](/fr/reference/settings/merge-tree-settings/min#min_columns_to_activate_adaptive_write_buffer) flux (500 par défaut ; ce paramètre est disponible depuis la version 26.1). Abaissez le seuil pour la table :
+
+```sql
+ALTER TABLE metrics MODIFY SETTING min_columns_to_activate_adaptive_write_buffer = 50;
+```
+
+La même insertion utilise désormais environ 38 Mio et écrit toujours 10 parties de données `Wide`. Depuis la version 26.11, les tampons adaptatifs sont également activés automatiquement lorsque les tampons d&#39;une partie de données occuperaient au moins 1/32 de la limite de mémoire du serveur ([`max_memory_ratio_to_activate_adaptive_write_buffer`](/fr/reference/settings/merge-tree-settings/max#max_memory_ratio_to_activate_adaptive_write_buffer)).
+
+**Laissez les petites parties de données au format `Compact`.** Une partie de données `Compact` stocke toutes les colonnes dans un seul fichier : son rédacteur n&#39;a donc pas à réserver de grands tampons pour chaque colonne. Avec la valeur par défaut de [`min_bytes_for_wide_part`](/fr/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part), soit 10 Mio, une nouvelle partie de données est `Compact` si sa taille non compressée est inférieure à ce seuil. Si la table surcharge ce paramètre, comme c&#39;est le cas de la table de l&#39;exemple, supprimez la surcharge :
+
+```sql
+ALTER TABLE metrics RESET SETTING min_bytes_for_wide_part;
+```
+
+La même insertion écrit alors 10 parties de données `Compact` et utilise environ 30 Mio. Le paramétrage par défaut n&#39;est d&#39;aucune aide pour les insertions plus volumineuses : 40000 lignes (31 Mio) réparties sur deux partitions d&#39;une table aux paramètres par défaut ont été écrites sous forme de deux parties de données `Wide` et ont consommé 512 Mio. Consultez [Comprendre les types de parties de données et les formats de stockage](/fr/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats) pour connaître les compromis entre les formats.
+
+**Insérez dans moins de partitions à la fois.** L&#39;insertion des mêmes lignes dans une seule partition de la table d&#39;exemple a consommé 225 Mio, soit deux fois moins. Regroupez les lignes par clé de partition côté client, ou choisissez une clé de partition moins fine. L&#39;écriture dans de nombreuses partitions crée également de nombreuses petites parties de données ; le paramètre [`max_partitions_per_insert_block`](/fr/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) (100 par défaut) rejette avec l&#39;erreur `TOO_MANY_PARTS` les insertions qui touchent un nombre de partitions supérieur à cette valeur.
+
+**Limitez le parallélisme de l&#39;écriture.** Définissez [`max_insert_threads`](/fr/reference/settings/session-settings/max-insert#max_insert_threads) à `1` pour les insertions dans des tables très larges. Sur le stockage d’objet, `max_insert_delayed_streams_for_parallel_write` limite le nombre de flux qui restent ouverts : une valeur plus faible réduit le parallélisme du téléversement au profit de la mémoire.
+
+Pour la mémoire utilisée par les lignes elles-mêmes dans un `INSERT ... SELECT`, consultez [Comment réduire l&#39;utilisation de la mémoire de `INSERT INTO ... SELECT`](/fr/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select).
