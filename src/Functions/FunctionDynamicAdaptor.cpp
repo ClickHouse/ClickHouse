@@ -285,9 +285,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
             return nested_result;
         }
 
-        /// If the result of nested function is Variant type, we cannot use it as single variant inside Dynamic.
-        /// In this case we cast the result to Dynamic result type.
-        if (isVariant(nested_result_type))
+        /// Cast types that cannot be stored directly as variants inside Dynamic.
+        if (isVariant(nested_result_type) || nested_result_type->isLowCardinalityNullable())
         {
             nested_result = castColumn(ColumnWithTypeAndName{nested_result, nested_result_type, ""}, result_type);
             nested_result_type = result_type;
