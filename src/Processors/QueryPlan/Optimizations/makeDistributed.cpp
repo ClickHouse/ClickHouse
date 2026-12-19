@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #if CLICKHOUSE_CLOUD
 #include <Processors/QueryPlan/ReadFromMergeTreeAtWorker.h>
@@ -48,6 +49,7 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <DataTypes/IDataType.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/DistributedPlanLocalObject.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/inplaceBlockConversions.h>
@@ -55,12 +57,18 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <fmt/ranges.h>
+#include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsString distributed_plan_worker_cluster;
+}
 
 namespace ErrorCodes
 {
@@ -444,8 +452,17 @@ std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// The distributed executor takes the query context from the current thread.
-    if (!CurrentThread::tryGetQueryContext())
+    const auto query_context = CurrentThread::tryGetQueryContext();
+    if (!query_context)
         return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
+
+    /// A process without an enabled stateless worker client (e.g. `clickhouse-client`) has no workers for the default cluster.
+    /// An explicitly named cluster is refused later, when its workers are resolved.
+    if (!optimization_settings.distributed_plan_execute_locally
+        && query_context->getSettingsRef()[Setting::distributed_plan_worker_cluster].value.empty()
+        && !query_context->getConfigRefSlow().getBool("stateless_worker_client.enabled", false))
+        return PreformattedMessage::create(
+            "make_distributed_plan requires stateless workers, and the stateless worker client is not enabled in the configuration");
 
     /// A distributed read is bucketed and pinned to the coordinator's part list, so it cannot be
     /// served from a projection (`ReadFromMergeTree::serialize` refuses it) and
@@ -454,6 +471,14 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
     if (optimization_settings.force_use_projection || !optimization_settings.force_projection_name.empty())
         return PreformattedMessage::create(
             "make_distributed_plan cannot use a forced projection: a distributed read is bucketed and cannot be served from a projection");
+
+    /// The tasks of a distributed plan wait for CPU slots in the workload of this query. On a lease that cannot be
+    /// parked, this thread would keep its slot while it waits for them.
+    if (const auto * lease = getCurrentCPUSlot(); lease && !lease->isParkingEnabled())
+        return PreformattedMessage::create(
+            "make_distributed_plan does not support a query planned on a thread that holds a CPU slot it cannot park "
+            "(`cpu_slot_parking` is disabled, or MASTER THREAD and WORKER THREAD are not one resource): "
+            "the tasks of the plan would wait for that slot");
 
     /// One walk over the main tree, stopping at the first reason. The order of the checks inside
     /// `getReasonNodeCannotBeDistributed` decides which reason a plan with several defects reports.
@@ -1065,6 +1090,10 @@ void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, Quer
     new_sorting_node.step = std::move(node.step);
     new_sorting_node.children = {&exchange_scatter_node};
 
+    /// The gather merges the sort's streams, so a split by the window's partitions would only stall that merge.
+    if (sorting_step->hasPartitions())
+        sorting_step->setPartitionByDescription({});
+
     QueryPlan::Node * gather_input = &new_sorting_node;
 
     if (const size_t local_limit = mustReadTillEnd(stack) ? 0 : sorting_step->getLimit())
@@ -1319,6 +1348,8 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
         window_step->getSortSettings(), window_step->getFunctionSettings());
     bucket_window->setStepDescription(*window_step);
     gather_step->updateInputHeader(bucket_window->getOutputHeader());
+
+    sorting_step->setPartitionByDescription(partition_by);
 
     /// Move the gather above the window; the children links already form the target chain.
     subtree_root.step = std::move(gather_source.step);
