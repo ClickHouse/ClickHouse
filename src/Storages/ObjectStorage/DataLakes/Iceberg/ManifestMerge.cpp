@@ -13,6 +13,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFileIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestMerge.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/logger_useful.h>
 #include <Poco/String.h>
@@ -158,7 +159,7 @@ IcebergPathFromMetadata getManifestListPath(const Poco::JSON::Object::Ptr & meta
     {
         const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
         if (snapshot->getValue<Int64>(f_metadata_snapshot_id) == snapshot_id)
-            return IcebergPathFromMetadata::deserialize(snapshot->getValue<String>(f_manifest_list));
+            return IcebergPathFromMetadata::deserialize(getManifestListPathForWrite(snapshot));
     }
     throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Iceberg metadata has no snapshot with the id {}", snapshot_id);
 }
@@ -219,6 +220,7 @@ std::optional<VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>> readManif
     const ManifestFileCacheKey & manifest,
     const Row & partition,
     Int32 schema_id,
+    Int32 table_format_version,
     const String & file_format,
     const PersistentTableComponents & persistent_table_components,
     ObjectStoragePtr object_storage,
@@ -228,7 +230,8 @@ std::optional<VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>> readManif
     auto manifest_file = getManifestFile(object_storage, persistent_table_components, context, log, manifest.manifest_file_path);
     if (manifestHasKeyMetadata(*manifest_file.getDeserializer()))
         return std::nullopt;
-    auto files_handle = getManifestFileEntriesHandle(manifest_file, persistent_table_components, context, manifest, schema_id);
+    auto files_handle
+        = getManifestFileEntriesHandle(manifest_file, persistent_table_components, context, manifest, schema_id, table_format_version);
     const auto & files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
     const bool mergeable = std::none_of(
         files.begin(),
