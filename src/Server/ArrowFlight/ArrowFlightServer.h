@@ -56,7 +56,7 @@ private:
         grpc::ServerWriter<arrow::flight::protocol::FlightData> & writer);
     Status doPut(const AuthMiddleware & auth,
         grpc::ServerReaderWriter<arrow::flight::protocol::PutResult, arrow::flight::protocol::FlightData> & stream);
-    Status doAction(const AuthMiddleware & auth, const arrow::flight::protocol::Action & action,
+    Status doAction(AuthMiddleware & auth, const arrow::flight::protocol::Action & action,
         grpc::ServerWriter<arrow::flight::protocol::Result> & writer);
 
     using DecodeResult = std::tuple<std::string, ArrowFlight::SchemaModifier, ArrowFlight::BlockModifier, ArrowFlight::TablePtr, bool>;
@@ -68,7 +68,7 @@ private:
 
     /// Authenticates a call, runs `func` and reports its outcome to the client.
     grpc::Status handleCall(
-        grpc::ServerContext & context, std::string_view method_name, const std::function<Status(const AuthMiddleware &)> & func);
+        grpc::ServerContext & context, std::string_view method_name, const std::function<Status(AuthMiddleware &)> & func);
 
     Status tryRunAndLogIfError(std::string_view method_name, const std::function<Status()> & func) const;
     Status evaluatePollDescriptor(const String & poll_descriptor);

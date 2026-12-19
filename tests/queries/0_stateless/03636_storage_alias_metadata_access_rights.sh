@@ -273,6 +273,7 @@ ${CLICKHOUSE_CLIENT} --user="${access_username}" --multiquery --query "DESCRIBE 
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --multiquery --query "SHOW COLUMNS FROM test_alias_access FORMAT Null; SELECT 'SHOW COLUMNS OK';"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SHOW CREATE TABLE test_alias_access FORMAT TSVRaw;" | grep -o "ENGINE = Alias" | uniq
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --multiquery --query "DESCRIBE merge(currentDatabase(), '^test_alias_access\$') FORMAT Null; SELECT 'merge() OK';"
+${CLICKHOUSE_CLIENT} --user="${access_username}" --query "SELECT countIf(notEmpty(expr)) FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 'test_alias_access';"
 
 echo "Test Merge inherited virtual columns with target permission"
 ${CLICKHOUSE_CLIENT} --user="${access_username}" --query "DESCRIBE TABLE test_merge_explicit SETTINGS describe_include_virtual_columns = 1;" | awk -F'\t' '$NF == 1 { own += ($1 == "_database" || $1 == "_table"); target += ($1 == "_partition_value") } END { print own+0, target+0 }'
