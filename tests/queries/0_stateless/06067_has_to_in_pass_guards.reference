@@ -1,0 +1,14 @@
+rewritten, present	1	0
+rewritten, present	1	0
+rewritten, absent	0	1
+rewritten, absent	0	1
+json element	1	0
+json element	1	0
+empty array	0	1
+empty array	0	1
+null in variant array	1	0
+null in variant array	1	0
+wide integer needle	1	0
+wide integer needle	1	0
+dynamic needle	1	0
+dynamic needle	1	0
