@@ -169,9 +169,8 @@ ActionsDAG ProjectionPlanner::buildActions(const QueryTreeNodes & expressions)
     PlannerActionsVisitor actions_visitor(planner_context, no_correlated_columns);
 
     NameSet output_names;
-    for (const auto & expression : expressions)
+    for (auto & [nodes, correlated_subtrees] : actions_visitor.visitEach(actions_dag, expressions))
     {
-        auto [nodes, correlated_subtrees] = actions_visitor.visit(actions_dag, expression);
         correlated_subtrees.assertEmpty("in a projection");
         for (const auto * node : nodes)
             if (output_names.emplace(node->result_name).second)
