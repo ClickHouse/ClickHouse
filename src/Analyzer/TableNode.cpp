@@ -249,6 +249,7 @@ QueryTreeNodePtr TableNode::cloneImpl() const
         new TableNode(CloneTag{}, storage, storage_id, storage_lock, storage_snapshot, parameterized_view_query_hash));
     result_table_node->table_expression_modifiers = table_expression_modifiers;
     result_table_node->temporary_table_name = temporary_table_name;
+    result_table_node->is_recursive_cte_table = is_recursive_cte_table;
 
     result_table_node->materialized_cte = materialized_cte;
 
