@@ -25,6 +25,7 @@
 #include <IO/SeekableReadBuffer.h>
 #include <IO/NetUtils.h>
 #include <Common/PODArray.h>
+#include <Common/checkStackSize.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wimplicit-int-conversion"
@@ -521,6 +522,8 @@ buildField(
     flatbuffers::FlatBufferBuilder & b, const std::string & name, const DataTypePtr & type, const FormatSettings & settings,
     const DictPlan & plan)
 {
+    checkStackSize();
+
     /// A `LowCardinality` node (top-level or nested) is written as an Arrow dictionary: the field carries
     /// the value type plus a `DictionaryEncoding`, and the record batch holds integer indices.
     flatbuffers::Offset<flatbuf::DictionaryEncoding> dictionary = 0;
@@ -816,6 +819,8 @@ namespace
 /// a `LowCardinality` inside it is written as plain values (matching the encoder), not a nested dictionary.
 DictPlan buildDictPlan(const DataTypePtr & type, const FormatSettings & settings, Int64 & next_id)
 {
+    checkStackSize();
+
     DictPlan plan;
     if (settings.arrow.low_cardinality_as_dictionary && type->lowCardinality())
         plan.here = OutputDictionary{
