@@ -166,7 +166,8 @@ public:
                 continue;
             }
 
-            // pvalue
+            // The standard normal distribution is symmetric around zero.
+            // Evaluate the lower tail directly to avoid cancellation in 1 - CDF.
             const Float64 pvalue = 2 * boost::math::cdf(nd, -std::abs(zstat));
 
             // Confidence intervals
