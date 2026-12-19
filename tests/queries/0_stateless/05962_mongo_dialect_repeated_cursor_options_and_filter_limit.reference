@@ -1,0 +1,21 @@
+-- repeated limit
+1
+2
+-- a later limit of zero is no limit
+1
+2
+3
+-- repeated skip
+3
+-- repeated sort
+3
+2
+1
+-- the limit of $filter
+[1,2]
+[1,2,3]
+[1]
+must be a positive whole number or null
+must be a positive whole number or null
+must be a positive whole number or null
+must be a positive whole number or null

@@ -1,0 +1,11 @@
+-- a field of a variable
+[10,20]
+['x','y']
+[(20,('y'))]
+-- an undefined variable and an empty part of the path
+undefined variable: 'y'
+is not a valid variable path
+-- a computed limit of $filter
+[1,2]
+[1,2,3]
+must be a positive whole number or null
