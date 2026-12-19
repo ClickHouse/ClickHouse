@@ -421,6 +421,12 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
             continue;
         }
 
+        /// Metadata version of a replicated table, it is not needed to attach the table.
+        if (file_name.ends_with(BackupUtils::METADATA_VERSION_FILE_SUFFIX))
+        {
+            continue;
+        }
+
         if (endsWith(file_name, ".sql.tmp_drop"))
         {
             /// There are files that we tried to delete previously
