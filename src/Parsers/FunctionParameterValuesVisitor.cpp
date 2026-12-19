@@ -70,7 +70,7 @@ NameToNameMap analyzeFunctionParamValues(const ASTPtr & ast, ContextPtr context)
         /// which likewise has no separate literal path.
         const auto constant = evaluateConstantExpressionAsColumn(value, context);
         WriteBufferFromOwnString buffer;
-        constant.getType()->getDefaultSerialization()->serializeTextEscaped(constant.getColumn()->getDataColumn(), 0, buffer, {});
+        constant.getType()->getDefaultSerialization()->serializeTextEscaped(constant.getColumn()->getDataColumn(), 0, buffer, getDefaultFormatSettings());
         parameter_values[identifier->name()] = buffer.str();
     }
 
