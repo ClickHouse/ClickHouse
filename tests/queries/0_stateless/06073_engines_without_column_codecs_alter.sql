@@ -1,0 +1,24 @@
+-- Tags: no-fasttest, no-replicated-database
+-- Tag no-fasttest: Iceberg needs Avro for its metadata
+-- Tag no-replicated-database: the replicated DDL worker evaluates the `IcebergLocal` arguments without the session, so it does not see the `TEMPORARY TABLE iceberg_path`
+
+-- An engine that doesn't apply column codecs refuses a codec in ALTER as well.
+SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, iceberg_delete_data_on_drop = 0;
+
+CREATE TEMPORARY TABLE iceberg_path AS
+WITH if(changed, trimBoth(value), 'user_files/') AS user_files_path
+SELECT concat(
+    if(startsWith(user_files_path, '/'), '', (SELECT path FROM system.disks WHERE name = 'default')),
+    user_files_path, '/', currentDatabase(), '/06073_engines_without_column_codecs_alter/') AS path
+FROM system.server_settings WHERE name = 'user_files_path';
+
+CREATE TABLE t (id Int64) ENGINE = IcebergLocal((SELECT path FROM iceberg_path), 'Parquet');
+ALTER TABLE t ADD COLUMN s Nullable(String) CODEC(AES_128_GCM_SIV); -- { serverError ILLEGAL_COLUMN }
+ALTER TABLE t ADD COLUMN s Nullable(String);
+ALTER TABLE t MODIFY COLUMN id Int64 CODEC(ZSTD); -- { serverError ILLEGAL_COLUMN }
+-- An `Alias` forwards the ALTER to its target.
+CREATE TABLE t_alias ENGINE = Alias('t');
+ALTER TABLE t_alias ADD COLUMN s2 Nullable(String) CODEC(AES_128_GCM_SIV); -- { serverError ILLEGAL_COLUMN }
+DESCRIBE TABLE t;
+DROP TABLE t_alias;
+DROP TABLE t;

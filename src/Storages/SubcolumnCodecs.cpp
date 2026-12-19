@@ -1,14 +1,21 @@
 #include <Storages/SubcolumnCodecs.h>
 
+#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Serializations/SerializationInfo.h>
 #include <DataTypes/Serializations/SerializationMap.h>
+#include <Parsers/ASTFunction.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
+
+#include <algorithm>
+#include <functional>
 
 
 namespace DB
@@ -232,6 +239,69 @@ ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substr
     /// No declared subcolumn covers this stream, and a column with subcolumn codecs has no column codec,
     /// so the stream uses the default codec of the part.
     return nullptr;
+}
+
+namespace
+{
+
+/// Whether the codec chain `codec` encrypts with some data type: any alternative of a `FirstApplicable` can be selected.
+bool canEncryptWithSomeType(const ASTPtr & codec, const CompressionCodecPtr & current_default)
+{
+    const auto & factory = CompressionCodecFactory::instance();
+    std::function<bool(const ASTPtr &)> element_can_encrypt = [&](const ASTPtr & element)
+    {
+        const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
+        if (equalsCaseInsensitive(name, DEFAULT_CODEC_NAME))
+            return canEncryptWithSomeType(current_default->getFullCodecDescription(), factory.getDefaultCodec());
+        if (CompressionCodecFirstApplicable::isFirstApplicable(element) || equalsCaseInsensitive(name, "Multiple"))
+            return std::ranges::any_of(arguments->children, element_can_encrypt);
+        return factory.get(makeASTFunction("CODEC", element), nullptr, current_default, /*only_generic=*/ true)->isEncryption();
+    };
+    return std::ranges::any_of(codec->as<const ASTFunction &>().arguments->children, element_can_encrypt);
+}
+
+}
+
+bool hasEncryptingCodec(const ColumnDescription & column, const CompressionCodecPtr & current_default, bool may_be_sparse)
+{
+    if (!column.codec && column.subcolumn_codecs.empty())
+        return false;
+
+    const auto & factory = CompressionCodecFactory::instance();
+    const CompressionCodecPtr default_codec = current_default ? current_default : factory.getDefaultCodec();
+    bool result = false;
+    ISerialization::StreamCallback callback = [&](const ISerialization::SubstreamPath & substream_path)
+    {
+        if (result)
+            return;
+        auto codec = getSubstreamCodecDescription(substream_path, column);
+        if (!codec)
+            return;
+        /// The streams below the structure of a `Dynamic` or `JSON` value are not enumerated without data.
+        const auto stream = substream_path.back().type;
+        if (stream == ISerialization::Substream::DynamicStructure || stream == ISerialization::Substream::ObjectStructure)
+        {
+            result = canEncryptWithSomeType(codec, default_codec);
+            return;
+        }
+        /// A structural stream keeps only the generic and encryption codecs, see `MergeTreeDataPartWriterOnDisk::getSubstreamCodec`.
+        const bool is_data_substream = ISerialization::isSpecialCompressionAllowed(substream_path);
+        result = factory.get(
+            codec, is_data_substream ? substream_path.back().data.type.get() : nullptr, default_codec,
+            /*only_generic=*/ !is_data_substream)->isEncryption();
+    };
+    column.type->getDefaultSerialization()->enumerateStreams(callback, column.type);
+    if (!result && may_be_sparse)
+    {
+        /// With only default values, every level of the type that can be sparse is, and has the structural `SparseOffsets` stream.
+        SerializationInfoSettings settings;
+        settings.ratio_of_defaults_for_sparse = 0;
+        settings.choose_kind = true;
+        const auto info = column.type->createSerializationInfo(settings);
+        info->addDefaults(1);
+        column.type->getSerialization(*info)->enumerateStreams(callback, column.type);
+    }
+    return result;
 }
 
 }

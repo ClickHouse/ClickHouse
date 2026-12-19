@@ -68,6 +68,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/SubcolumnCodecs.h>
@@ -192,6 +193,7 @@ namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool enable_block_number_column;
     extern const MergeTreeSettingsBool enable_block_offset_column;
+    extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
 }
 
 namespace ServerSetting
@@ -1641,6 +1643,58 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         {
             /// Only MergeTree support TTL
             properties.columns.resetColumnTTLs();
+        }
+
+        /// An engine that refuses column codecs gets the columns without the copied codecs. An encrypting one is kept, so it
+        /// is refused rather than the column stored in plaintext.
+        if (create.storage && create.storage->engine && StorageFactory::instance().refusesColumnCodecs(create.storage->engine->name))
+        {
+            /// `Default` in a copied codec stands for a default codec of the table that stores the data, which an `Alias` or
+            /// a materialized view forwards to. A source that does not compress the data itself, e.g. `Merge` or
+            /// `Distributed`, does not tell which codec that is, so it may be an encrypting one, nor whether the data is sparse.
+            StoragePtr source_storage = as_storage;
+            std::unordered_set<const IStorage *> visited_storages;
+            while (source_storage && visited_storages.insert(source_storage.get()).second)
+            {
+                if (const auto alias = castStorage<StorageAlias>(source_storage, DeferredTable::Load))
+                    source_storage = alias->tryGetTargetTable();
+                else if (const auto view = castStorage<StorageMaterializedView>(source_storage, DeferredTable::Load))
+                    source_storage = view->tryGetTargetTable();
+                else
+                    break;
+            }
+            std::vector<CompressionCodecPtr> source_default_codecs{nullptr};
+            bool source_may_be_sparse = false;
+            if (const auto * merge_tree_data = source_storage ? castStorage<MergeTreeData>(source_storage, DeferredTable::Load).get() : nullptr)
+            {
+                const auto source_metadata = merge_tree_data->getInMemoryMetadataPtr(getContext(), false);
+                source_default_codecs = merge_tree_data->getPossibleCompressionCodecsForParts(source_metadata);
+                source_may_be_sparse = (*merge_tree_data->getSettings())[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization] < 1.0f;
+            }
+#if USE_SSL
+            else if (!source_storage || !StorageFactory::instance().appliesColumnCodecs(source_storage->getName()))
+            {
+                source_default_codecs = {CompressionCodecFactory::instance().get("AES_128_GCM_SIV")};
+                source_may_be_sparse = true;
+            }
+#endif
+
+            for (const auto & column : as_storage_metadata->getColumns())
+            {
+                /// A `Quantized` codec also lives in the serialization of the type, see `attachQuantizeSerializationIfNeeded`,
+                /// and an `ALIAS` or `MATERIALIZED` column without a codec inherits it from its expression.
+                const bool has_quantized_serialization = hasQuantizedCodec(*column.type);
+                const bool encrypts = std::ranges::any_of(
+                    source_default_codecs, [&](const CompressionCodecPtr & codec) { return hasEncryptingCodec(column, codec, source_may_be_sparse); });
+                if ((column.codec || !column.subcolumn_codecs.empty() || has_quantized_serialization) && !encrypts)
+                    properties.columns.modify(column.name, [&](ColumnDescription & copied)
+                    {
+                        copied.codec.reset();
+                        copied.subcolumn_codecs.clear();
+                        if (has_quantized_serialization)
+                            copied.type = DataTypeFactory::instance().get(copied.type->getName());
+                    });
+            }
         }
 
         properties.constraints = as_storage_metadata->getConstraints();
@@ -3717,6 +3771,19 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         /// checked here.
         throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
 
+        if (const String engine = table_function->getEngineNameForAccessCheck(); !engine.empty())
+        {
+            const auto & storage_factory = StorageFactory::instance();
+            storage_factory.checkColumnCodecsAreApplied(engine, properties.columns, mode, create, getContext());
+            /// The structure given to the function is checked too, also when an explicit column list takes its place.
+            /// A static structure is parsed from the arguments, without reading the source.
+            if (table_function->hasStaticStructure() && storage_factory.refusesColumnCodecs(engine)
+                && !isReplayedTableDefinition(mode, create, getContext()))
+                storage_factory.checkColumnCodecsAreApplied(
+                    engine, table_function->getActualTableStructure(getContext(), /*is_insert_query=*/ true), mode, create,
+                    getContext());
+        }
+
         /// Classify the table function before executing it: with a static structure it returns the final storage
         /// directly, which may not have enough information to decide (e.g. `url` with a relative URL resolved
         /// against `url_base`), see `ITableFunction::hasUnreplicatedTableDataOnDisk`.
@@ -3915,6 +3982,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         txn->setIsCreateOrReplaceQuery();
     ContextMutablePtr create_context = Context::createCopy(current_context);
     create_context->setQueryContext(std::const_pointer_cast<Context>(current_context));
+    /// `createCopy` does not copy the parent table.
     if (auto parent_table = current_context->getParentTable())
         create_context->setParentTable(*parent_table);
 

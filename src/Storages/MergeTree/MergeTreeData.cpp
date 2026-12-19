@@ -14328,6 +14328,24 @@ MergeTreeData::PartCompressionCodec MergeTreeData::getCompressionCodecForPart(
     return {.codec = getContext()->chooseCompressionCodec(part_size_compressed, part_size_ratio)};
 }
 
+std::vector<CompressionCodecPtr> MergeTreeData::getPossibleCompressionCodecsForParts(const StorageMetadataPtr & metadata_snapshot) const
+{
+    const auto & factory = CompressionCodecFactory::instance();
+    std::vector<CompressionCodecPtr> codecs;
+    for (const auto & ttl_entry : metadata_snapshot->getRecompressionTTLs())
+        codecs.push_back(factory.get(ttl_entry.recompression_codec, {}));
+
+    const auto settings = getSettings();
+    if (const auto & codec_setting = (*settings)[MergeTreeSetting::default_compression_codec].value; !codec_setting.empty())
+    {
+        codecs.push_back(factory.get(codec_setting));
+        return codecs;
+    }
+
+    std::ranges::move(getContext()->getAllCompressionCodecs(), std::back_inserter(codecs));
+    return codecs;
+}
+
 MergeTreeData::DataParts MergeTreeData::getDataParts(const DataPartStates & affordable_states, const DataPartsKinds & affordable_kinds) const
 {
     DataParts res;

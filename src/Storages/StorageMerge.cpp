@@ -4044,6 +4044,7 @@ void registerStorageMerge(StorageFactory & factory)
     SecretArgumentsSpec{},
     {
         .supports_schema_inference = true,
+        .stores_no_table_data = true,
         .supports_quantized_codec = true,
     },
     Documentation{

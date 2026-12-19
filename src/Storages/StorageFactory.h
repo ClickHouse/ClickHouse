@@ -115,6 +115,11 @@ public:
 
         /// Static over-approximation of IStorage::storesDataOnDisk(): set if the engine can ever store data locally.
         bool stores_data_on_disk = false;
+        /// Whether the engine compresses the data it stores with the column codecs.
+        bool applies_column_codecs = false;
+        /// Whether the engine stores no table data of its own, e.g. it reads other tables or keeps data only in memory.
+        /// Other engines that don't apply column codecs refuse them.
+        bool stores_no_table_data = false;
         /// Whether the engine may back a temporary table (opt-in).
         bool supports_temporary = false;
         /// Whether a column may have the `Quantized` codec. Checked before construction, so a table function and
@@ -147,6 +152,19 @@ public:
     void checkEngineFeatures(
         const ASTCreateQuery & query, const ColumnsDescription & columns, LoadingStrictnessLevel mode, const ContextPtr & local_context) const;
 
+    /// Whether the engine stores table data without applying column codecs, so it refuses them.
+    [[nodiscard]] bool refusesColumnCodecs(const String & engine_name) const;
+
+    /// Whether `engine_name` is a registered engine that compresses the data it stores with the column codecs.
+    [[nodiscard]] bool appliesColumnCodecs(const String & engine_name) const;
+
+    /// Throw if a stored column has a codec and the engine refuses column codecs.
+    void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns) const;
+
+    /// The same for a fresh definition: a replayed one is not checked.
+    void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, LoadingStrictnessLevel mode,
+        const ASTCreateQuery & query, const ContextPtr & local_context) const;
+
     /// Register a table engine by its name.
     /// No locking, you must register all engines before usage of get.
     void registerStorage(const std::string & name, CreatorFn creator_fn, SecretArgumentsSpec secret_arguments, StorageFeatures features = StorageFeatures{
@@ -168,6 +186,8 @@ public:
         .get_export_access_fn = nullptr,
         .get_create_access_fn = nullptr,
         .stores_data_on_disk = false,
+        .applies_column_codecs = false,
+        .stores_no_table_data = false,
         .supports_temporary = false,
         .supports_quantized_codec = false,
     }, Documentation documentation = {});
