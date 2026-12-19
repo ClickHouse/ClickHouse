@@ -166,17 +166,17 @@ INSTANTIATE_TEST_SUITE_P(
 
 /// A `Date32` day number does not fit into `UInt16`, so the coercion must keep the exact timestamp
 /// instead of narrowing the day number and wrapping around. A timestamp outside the range of `DateTime`
-/// simply matches nothing, which is what the exact-bound users of `convertFieldToType` need.
+/// is kept as the exact `Int64` bound and simply matches nothing, which is what the exact-bound users of `convertFieldToType` need.
 INSTANTIATE_TEST_SUITE_P(
     Date32ToDateTime,
     ConvertFieldToTypeTest,
     ::testing::ValuesIn(std::initializer_list<ConvertFieldToTypeTestParams>{
-        // An ordinary day number.
+        // An ordinary day number. A timestamp representable as `DateTime` is the canonical `UInt64`.
         {
             "Date32",
             Field(19'723),
             "DateTime('UTC')",
-            Field(19'723 * Day)
+            Field(static_cast<UInt64>(19'723 * Day))
         },
         // min value of Date32: 1st Jan 0000 (see DATE_LUT_MIN_EXTEND_DAY_NUM).
         // It would wrap to day 1368 (30 Sep 1973) if the day number were narrowed to UInt16.
