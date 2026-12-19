@@ -141,6 +141,19 @@ struct MatchRules
         keeps_rows_without_match, Features::need_filter>;
 };
 
+/// Marks every right row of a key: what marking the key means for the pass after the probe.
+template <bool maps_all>
+ALWAYS_INLINE void setUsedRowsOf(JoinStuff::JoinUsedFlags & used_flags, MatchWord word)
+{
+    if constexpr (maps_all)
+    {
+        for (const UInt64 ref_word : refsOf(word))
+            used_flags.template setUsed<true>(refWordBlockNo(ref_word), refWordRowNo(ref_word));
+    }
+    else
+        used_flags.template setUsed<true>(refWordBlockNo(word), refWordRowNo(word));
+}
+
 /// Adds the output of a join with one disjunct, one row at a time and in row order, as the pass finds the keys.
 template <typename Handling>
 class MatchAdder
@@ -173,6 +186,8 @@ public:
         }
         if constexpr (Handling::used_flag_action != UsedFlagAction::None)
             offset_flags = data.used_flags.offsetFlags();
+        if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
+            marks_rows = data.used_flags.marks_rows_of_keys;
         if constexpr (Handling::on_match == OnMatch::AsofRow)
             asof_key = &added_columns.leftAsofKey();
     }
@@ -188,7 +203,12 @@ public:
                 return addMiss(i);
         }
         else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
-            JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, key_offset);
+        {
+            if (marks_rows)
+                setUsedRowsOf<maps_all>(data.used_flags, word_of_key());
+            else
+                JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, key_offset);
+        }
 
         if constexpr (Handling::on_match == OnMatch::AsofRow)
         {
@@ -302,6 +322,7 @@ private:
     const bool record_row_refs;
     const bool need_filter_at_run_time;
     UInt8 * offset_flags = nullptr;
+    bool marks_rows = false;
     UInt8 * filter = nullptr;
     UInt64 * matched = nullptr;
     IColumn::Offset * offsets = nullptr;
@@ -355,6 +376,8 @@ public:
         }
         if constexpr (Handling::used_flag_action != UsedFlagAction::None)
             offset_flags = data.used_flags.offsetFlags();
+        if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
+            marks_rows = data.used_flags.marks_rows_of_keys;
         if constexpr (Handling::on_match == OnMatch::AsofRow)
             asof_key = &added.leftAsofKey();
     }
@@ -368,7 +391,12 @@ public:
                 return addMiss(i);
         }
         else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
-            JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, result.getOffset());
+        {
+            if (marks_rows)
+                setUsedRowsOf<maps_all>(data.used_flags, matchWordOf<typename Handling::Maps>(result));
+            else
+                JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, result.getOffset());
+        }
 
         if constexpr (Handling::on_match == OnMatch::AsofRow)
         {
@@ -429,6 +457,8 @@ public:
     }
 
 private:
+    static constexpr bool maps_all = std::is_same_v<typename Handling::Maps, HashJoin::MapsAll>;
+
     template <bool hit>
     ALWAYS_INLINE void write(size_t i [[maybe_unused]], MatchWord word [[maybe_unused]])
     {
@@ -466,6 +496,7 @@ private:
     const bool record_row_refs;
     const bool need_filter;
     UInt8 * offset_flags = nullptr;
+    bool marks_rows = false;
     const IColumn * asof_key = nullptr;
     MatchWord * words = nullptr;
     UInt8 * filter = nullptr;
@@ -845,10 +876,10 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
     AmacMatchAdder<Handling, layout> adder(data);
     ProfileEvents::increment(ProfileEvents::JoinProbeAmacRows, data.batch_rows);
     /// The used flags take one byte per cell. Prefetching one costs the ring one more step for each match, and pays only
-    /// when the flags do not fit in the L2 cache.
+    /// when the flags do not fit in the L2 cache. A join that marks right rows has no flag per cell.
     const UInt8 * flags_to_prefetch = nullptr;
     if constexpr (prefetch_used_flags)
-        if (data.tables[0]->bufferSizeInCells() > getMinBytesForPrefetchInJoin())
+        if (data.tables[0]->bufferSizeInCells() > getMinBytesForPrefetchInJoin() && !data.used_flags.marks_rows_of_keys)
             flags_to_prefetch = data.used_flags.offsetFlags();
     for (size_t begin = 0; begin < data.batch_rows; begin += data.search_batch_rows)
     {
