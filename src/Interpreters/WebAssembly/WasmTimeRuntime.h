@@ -10,7 +10,8 @@ namespace DB::WebAssembly
 class WasmTimeRuntime final : public IWasmEngine
 {
 public:
-    explicit WasmTimeRuntime();
+    /// `signals_based_traps`: see the `webassembly_udf_signals_based_traps` server setting.
+    explicit WasmTimeRuntime(bool signals_based_traps = false);
 
     [[nodiscard]] std::unique_ptr<WasmModule> compileModule(std::string_view module_name, std::string_view wasm_code, FuelMode fuel_mode) const override;
     static void setLogLevel(LogsLevel level);

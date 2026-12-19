@@ -146,16 +146,17 @@ void WasmModuleManager::validateEngineName(std::string_view engine_name)
         engine_name);
 }
 
-static std::unique_ptr<WebAssembly::IWasmEngine> createEngine(std::string_view engine_name)
+static std::unique_ptr<WebAssembly::IWasmEngine> createEngine(std::string_view engine_name, bool signals_based_traps)
 {
     WasmModuleManager::validateEngineName(engine_name);
-    return std::make_unique<WasmTimeRuntime>();
+    return std::make_unique<WasmTimeRuntime>(signals_based_traps);
 }
 
-WasmModuleManager::WasmModuleManager(DiskPtr user_scripts_disk_, std::filesystem::path user_scripts_path_, std::string_view engine_name)
+WasmModuleManager::WasmModuleManager(
+    DiskPtr user_scripts_disk_, std::filesystem::path user_scripts_path_, std::string_view engine_name, bool signals_based_traps)
     : user_scripts_disk(std::move(user_scripts_disk_))
     , user_scripts_path(std::move(user_scripts_path_))
-    , engine(createEngine(engine_name))
+    , engine(createEngine(engine_name, signals_based_traps))
 {
     user_scripts_disk->createDirectories(pathToGenericString(user_scripts_path));
     registerExistingModules();
