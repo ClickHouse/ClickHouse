@@ -9,6 +9,7 @@
 #include <Disks/IStoragePolicy.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/FunctionNameNormalizer.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSQLSecurity.h>
@@ -225,6 +226,8 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     {
         auto new_query = boost::static_pointer_cast<ASTCreateQuery>(query.clone());
         adjustCreateQueryForBackup(new_query, global_context);
+        /// A backup of an older version can keep a function name that `RESTORE` now normalizes when it creates the table.
+        FunctionNameNormalizer::visit(new_query.get());
         new_query->resetUUIDs();
         new_query->if_not_exists = false;
         return new_query;
