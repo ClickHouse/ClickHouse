@@ -4,15 +4,39 @@
 
 #if USE_GPU
 
-#include <GPU/GPUFuture.h>
-#include <GPU/GPUResources.cuh>
+#include <GPU/GPUMemory.h>
+#include <cuda/stream_ref>
 
 #include <memory>
+#include <vector>
 
 namespace DB::GPU
 {
 
 class CompressedHostColumn;
+
+/// What nvcomp says of the blocks it expanded, in pinned memory of the host, which the device fills once it is done.
+class DecompressionStatuses
+{
+public:
+    /// Once the device is done with the stream they were expanded on: throws unless every block expanded as its header
+    /// says.
+    void check() const;
+
+private:
+    friend class DecompressionBatch;
+
+    /// The blocks of a codec: the bytes each expands to, by its header, and what nvcomp says of them.
+    struct Codec
+    {
+        std::vector<size_t> decompressed_bytes;
+        /// The arguments of the call of nvcomp, which the device reads, and the bytes and the status of each block.
+        PinnedBuffer arguments;
+        PinnedBuffer results;
+    };
+
+    std::vector<Codec> codecs;
+};
 
 /// Expands compressed columns on the device, on one stream: `add` sends the blocks of each column there, and `expand`
 /// expands all of them at once, with a call of nvcomp per codec.
@@ -23,12 +47,11 @@ public:
     ~DecompressionBatch();
 
     /// Sends the blocks of `column` to the device, to expand to `destination`: `column.expandedBytes()` bytes of device
-    /// memory of the stream. `column` is read until `expand` returns.
+    /// memory of the stream. `column` is read by the device until the stream is done with what is queued there now.
     void add(const CompressedHostColumn & column, char * destination);
 
-    /// Expands what was added, and waits for the device to check that every block expanded as its header says. The
-    /// future is of the expanded bytes in their destinations.
-    GPUFuture<void> expand();
+    /// Expands what was added, on the stream, and does not wait for it. The statuses are filled once the stream is done.
+    DecompressionStatuses expand();
 
 private:
     struct State;

@@ -26,10 +26,10 @@ ClickHouse の Go クライアントは、`Date`、`Date32`、`DateTime`、`Date
 タイムゾーン情報の扱いは、ClickHouse の型と、値を挿入する場合か読み取る場合かによって異なります。
 
 * **DateTime/DateTime64**
-  * **insert** 時には、値は UNIX timestamp フォーマットで ClickHouse に送信されます。タイムゾーンが指定されていない場合、クライアントはクライアントのローカルタイムゾーンを使用します。`time.Time{}` または `sql.NullTime` も、それに応じて epoch に変換されます。
-  * **select** 時には、`time.Time` 値を返す際、設定されていればカラムのタイムゾーンが使用されます。設定されていない場合は、server のタイムゾーンが使用されます。
+  * **挿入** 時には、値は UNIX timestamp フォーマットで ClickHouse に送信されます。タイムゾーンが指定されていない場合、クライアントはクライアントのローカルタイムゾーンを使用します。`time.Time{}` または `sql.NullTime` も、それに応じて epoch に変換されます。
+  * **select** 時には、`time.Time` 値を返す際、設定されていればカラムのタイムゾーンが使用されます。設定されていない場合は、サーバー のタイムゾーンが使用されます。
 * **Date/Date32**
-  * **insert** 時には、日付を unix timestamp に変換する際に、その日付のタイムゾーンが考慮されます。つまり、Date 型は ClickHouse ではロケールを持たないため、日付として保存される前にタイムゾーン分のオフセットが適用されます。文字列の値でこれが指定されていない場合は、ローカルタイムゾーンが使用されます。
+  * **挿入** 時には、日付を unix timestamp に変換する際に、その日付のタイムゾーンが考慮されます。つまり、Date 型は ClickHouse ではロケールを持たないため、日付として保存される前にタイムゾーン分のオフセットが適用されます。文字列の値でこれが指定されていない場合は、ローカルタイムゾーンが使用されます。
   * **select** 時には、`time.Time{}` または `sql.NullTime{}` のインスタンスにスキャンされた日付は、タイムゾーン情報なしで返されます。
 
 ### Time/Time64 型 {#timetime64-types}
@@ -785,6 +785,12 @@ fmt.Printf("Col1: %v, Col2: %v\n", col1, col2)
 ```
 
 [完全な例](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/bfloat16.go)
+
+### JSON と Dynamic {#json-dynamic}
+
+レガシーな V1 Native フォーマットでは、`JSON` のパスが `max_dynamic_paths` を超えて共有ストレージを使用する場合、または `Dynamic` 値が `SharedVariant` ストレージを使用する場合に、ドライバーがデコードエラーを返します。`JSON` カラム内の `Dynamic` 値もこれに該当します。このエラーは Native と HTTP のどちらのトランスポートでも発生する可能性があります。
+
+ClickHouse 25.6 以降でこれらの値を読み取るには、`Options.Settings` またはクエリで `output_format_native_use_flattened_dynamic_and_json_serialization=1` を設定してください。`readonly=1` のユーザーの場合は、管理者がそのユーザーの設定プロファイルでこの設定を有効化できます。それより前のバージョンのサーバーでは、`CAST(json_column AS String)` を使用して `JSON` を Go の `string` として読み取るか、クエリ内で `Dynamic` 値を具体的な型にキャストしてください。また、ClickHouse 24.10 以降では、`JSON` カラム向けに `output_format_native_write_json_as_string=1` も利用できます。
 
 ### QBit {#qbit}
 

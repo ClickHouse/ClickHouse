@@ -86,6 +86,7 @@ def test_nats_select_empty(nats_cluster):
         """
     )
 
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
     assert int(instance.query("SELECT count() FROM test.nats")) == 0
 
 
@@ -632,7 +633,7 @@ def test_fetching_messages_without_mv(nats_cluster):
                 msg = await sub.next_msg(120)
                 insert_messages.append(msg.data.decode())
         except asyncio.exceptions.TimeoutError as ex:
-            logging.debug("recieve message timeout: " + str(ex))
+            logging.debug("receive message timeout: " + str(ex))
 
         await sub.drain()
         await nc.drain()
@@ -987,6 +988,51 @@ def test_nats_virtual_column_with_materialized_view(nats_cluster):
     assert instance.query("SELECT table_name, count() FROM test.view GROUP BY table_name") == "nats_virtuals_mv\t10\n"
 
 
+@pytest.mark.parametrize(
+    "subject_type, subjects",
+    [
+        ("String", ["payload_0", "payload_1", "payload_2"]),
+        ("UInt64", [100, 101, 102]),
+    ],
+)
+def test_nats_physical_column_overrides_virtual_column(nats_cluster, subject_type, subjects):
+    nats_subject = f"override_{subject_type}"
+    instance.query(
+        f"""
+        CREATE TABLE test.nats (key UInt64, _subject {subject_type})
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_subjects = '{nats_subject}',
+                     nats_format = 'JSONEachRow';
+        CREATE TABLE test.view (key UInt64, subject {subject_type}) ENGINE = MergeTree()
+            ORDER BY key;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    instance.query(
+        """
+        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+        SELECT key, _subject AS subject
+        FROM test.nats;
+        """
+    )
+    nats_helpers.wait_for_mv_attached_to_table(instance, "test.nats")
+
+    messages = [json.dumps({"key": i, "_subject": subject}) for i, subject in enumerate(subjects)]
+    asyncio.run(publish_messages(nats_cluster, nats_subject, messages))
+
+    result = instance.query_with_retry(
+        "SELECT count() FROM test.view",
+        retry_count=60,
+        check_callback=lambda num_rows: int(num_rows) == len(subjects),
+    )
+    assert int(result) == len(subjects), instance.grep_in_log("Block structure mismatch\\|AMBIGUOUS_COLUMN_NAME")
+
+    expected = "".join(f"{i}\t{subject}\n" for i, subject in enumerate(subjects))
+    assert TSV(instance.query("SELECT key, subject FROM test.view ORDER BY key")) == TSV(expected)
+
+
 def test_nats_many_consumers_to_each_queue(nats_cluster):
     instance.query(
         """
@@ -1142,7 +1188,7 @@ def test_nats_restore_failed_connection_without_losses_on_write(nats_cluster):
 
 
 def test_nats_no_connection_at_startup_1(nats_cluster):
-    assert "Cannot connect to Nats" in instance.query_and_get_error(
+    assert "Cannot connect to NATS" in instance.query_and_get_error(
         """
             CREATE TABLE test.cs (key UInt64, value UInt64)
                 ENGINE = NATS
