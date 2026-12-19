@@ -260,6 +260,9 @@ private:
 
     UnorderedMapWithMemoryTracking<UInt128, std::shared_ptr<InsertToken::State>> pending_inserts TSA_GUARDED_BY(mutex);
 
+    /// A query can populate several entries, but must never wait while it owns a subquery insert.
+    UnorderedMapWithMemoryTracking<String, size_t> subquery_inserts_by_query TSA_GUARDED_BY(mutex);
+
     /// Cache configuration
     size_t max_entry_size_in_bytes TSA_GUARDED_BY(mutex) = 0;
     size_t max_entry_size_in_rows TSA_GUARDED_BY(mutex) = 0;
@@ -297,8 +300,14 @@ public:
     /// finalizeWrite() then does not insert anything.
     void markResultIncomplete();
 
+    void setInsertToken(std::shared_ptr<QueryResultCache::InsertToken> token)
+    {
+        insert_token = std::move(token);
+    }
+
     void finalizeWrite();
 private:
+    void finalizeWriteImpl();
     using Cache = QueryResultCache::Cache;
 
     std::mutex mutex;
@@ -317,6 +326,8 @@ private:
     bool skip_disk_insert = false; /// (set in the ctor, then accessed only in finalizeWrite)
     std::atomic<bool> skip_insert = false; /// both of the above: don't even buffer the result
     std::atomic<bool> result_is_incomplete = false; /// a consumer stopped reading before the end, see markResultIncomplete()
+    /// Cloned plans have separate buffers. Whichever writer finalizes first wakes the waiters.
+    std::shared_ptr<QueryResultCache::InsertToken> insert_token;
     std::atomic<bool> was_finalized = false;
     LoggerPtr logger = getLogger("QueryResultCache");
 
