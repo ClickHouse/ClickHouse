@@ -143,5 +143,10 @@
                 <ssl_ca_location>/etc/clickhouse-server/server.crt</ssl_ca_location>
             </kafka>
         </kafka_config_file_paths>
+        <!-- A `Replicated` database accepts `cluster_secret` only from a named collection in the server config. -->
+        <replicated_database_cluster_secret>
+            <cluster_username>default</cluster_username>
+            <cluster_secret>replicated_database_cluster_secret</cluster_secret>
+        </replicated_database_cluster_secret>
     </named_collections>
 </clickhouse>
