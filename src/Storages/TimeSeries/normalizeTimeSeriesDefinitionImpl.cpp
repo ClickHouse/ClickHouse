@@ -1693,6 +1693,12 @@ namespace
         {
             if (auto it = original.find(name); it != original.end())
             {
+                /// `TimeSeriesSink` inserts into each required column by name.
+                if (it->second->as<ASTColumnDeclaration &>().default_specifier == ColumnDefaultSpecifier::Alias)
+                    throw Exception(ErrorCodes::INCORRECT_QUERY,
+                        "{}: Column {} of the inner {} table cannot be an ALIAS because TimeSeries writes to it directly",
+                        table_id.getNameForLogs(), name, inner_table_kind);
+
                 new_list->children.push_back(it->second);
                 original.erase(it);
                 return nullptr;
