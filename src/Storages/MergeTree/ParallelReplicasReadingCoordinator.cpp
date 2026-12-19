@@ -204,25 +204,25 @@ public:
     virtual ~ImplInterface() = default;
     ImplInterface(const ImplInterface &) = delete;
 
-    CoordinationMode getCoordinationMode() const { return mode; }
+    [[nodiscard]] CoordinationMode getCoordinationMode() const { return mode; }
 
     virtual ParallelReadResponse handleRequest(ParallelReadRequest request) = 0;
     virtual void
     doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback) = 0;
     virtual void markReplicaAsUnavailable(size_t replica_number) = 0;
-    virtual bool isReadingCompleted() const = 0;
+    [[nodiscard]] virtual bool isReadingCompleted() const = 0;
 
     /// Cheap hint used to avoid calling `isReadingCompleted`, which is O(parts x ranges), on every
     /// response. `isReadingCompleted` stays the authority, so neither answer can be unsafe: a
     /// spurious `false` only costs one exact scan, and a spurious `true` only misses an early
     /// release and falls back to the previous behaviour. The default is deliberately the latter.
-    virtual bool mayHaveUnassignedRanges() const { return true; }
-    virtual bool initializedWithEmptyRanges() const = 0;
+    [[nodiscard]] virtual bool mayHaveUnassignedRanges() const { return true; }
+    [[nodiscard]] virtual bool initializedWithEmptyRanges() const = 0;
     /// The working set of parts for this stream — what the coordinator will actually serve in
     /// handleRequest. Captured from the first announcement (in the snapshot-pinned topology that
     /// is the initiator's own pre-split parts list, so this is exactly the per-split assignment)
     /// and echoed back to followers as the authoritative set they should construct sources for.
-    virtual RangesInDataPartsDescription getRegisteredParts() const = 0;
+    [[nodiscard]] virtual RangesInDataPartsDescription getRegisteredParts() const = 0;
 
     void handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback)
     {
@@ -1002,16 +1002,16 @@ public:
     void doHandleInitialAllRangesAnnouncement(
         [[maybe_unused]] InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback) override;
     void markReplicaAsUnavailable(size_t replica_number) override;
-    bool isReadingCompleted() const override;
+    [[nodiscard]] bool isReadingCompleted() const override;
 
     /// An in-order stream whose announcement carried no parts is as empty as a `Default` one. Saying
     /// otherwise - the base class answers `false` for anything that does not override this - makes a
     /// fragment whose streams were all pruned away look like it still had ranges to hand out, and the
     /// release of the replicas that got nothing then trips over its own "someone must have been used"
     /// check.
-    bool initializedWithEmptyRanges() const override { return state_initialized && all_parts_to_read.empty(); }
+    [[nodiscard]] bool initializedWithEmptyRanges() const override { return state_initialized && all_parts_to_read.empty(); }
 
-    RangesInDataPartsDescription getRegisteredParts() const override
+    [[nodiscard]] RangesInDataPartsDescription getRegisteredParts() const override
     {
         RangesInDataPartsDescription result;
         for (const auto & part : all_parts_to_read)
