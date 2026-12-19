@@ -231,7 +231,7 @@ namespace
     const String DEFAULT_TAGS_COLUMNS = "`id` " + DEFAULT_ID_TYPE + " DEFAULT " + DEFAULT_ID_GENERATOR
         + ", `metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String), `bucket` DateTime64(3)" + DEFAULT_TAGS_INDEX;
     const String DEFAULT_TAGS_ENGINE = "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) "
-        "ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192";
+        "ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 1024";
     const String DEFAULT_METRIC_FAMILIES_COLUMNS = "`metric_family` String, `type` LowCardinality(String), `unit` LowCardinality(String), `help` String";
     const String DEFAULT_METRIC_FAMILIES_ENGINE = "ReplacingMergeTree ORDER BY metric_family";
 
@@ -795,7 +795,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, DeclaredEnginesWithoutKeysGetGenerated
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS ENGINE = AggregatingMergeTree");
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
         "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
-        "SETTINGS index_granularity = 8192, allow_dimensions_outside_sorting_key = 1");
+        "SETTINGS index_granularity = 1024, allow_dimensions_outside_sorting_key = 1");
 }
 
 
@@ -1055,12 +1055,12 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, NormalizationIsIdempotent)
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 1", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, "
          "tags_partition_by = 'toStartOfWeek(bucket)', recent_samples_ttl_seconds = 0 "
-         "TAGS INNER COLUMNS (id UInt64) TAGS ENGINE = ReplacingMergeTree ORDER BY (bucket, id) SETTINGS index_granularity = 1024", {}},
+         "TAGS INNER COLUMNS (id UInt64) TAGS ENGINE = ReplacingMergeTree ORDER BY (bucket, id) SETTINGS index_granularity = 2048", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 7, tags_to_columns = {'job': 'job'}, store_min_time_and_max_time = 0, recent_samples_ttl_seconds = 0", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS recent_samples_partition_by = 'toStartOfHour(bucket)', samples_partition_by = 'toYYYYMM(bucket)', "
          "samples_bucket_step_seconds = 60, recent_samples_bucket_step_seconds = 30, samples_index_granularity_bytes = 1024 "
          "SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float64))) CODEC(ZSTD(1)), extra UInt8) "
-         "TAGS INNER COLUMNS (id UInt64) TAGS ENGINE = AggregatingMergeTree ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 1024", {}},
+         "TAGS INNER COLUMNS (id UInt64) TAGS ENGINE = AggregatingMergeTree ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 2048", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float64))), "
          "CODEC samples.timestamp (DoubleDelta, ZSTD(1)), CODEC samples.value (Gorilla, ZSTD(1)))", {}},
         {"CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 10, recent_samples_partition_by = 'toStartOfHour(timestamp)' "
@@ -1106,7 +1106,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsCopiesInnerDefinitions)
     const String src = normalizeNewTable(
         "CREATE TABLE db.src ENGINE = TimeSeries "
         "SAMPLES INNER COLUMNS (samples SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(6), value Float64))) CODEC(ZSTD(1)), extra UInt8) "
-        "TAGS INNER COLUMNS (id UInt64) TAGS ENGINE = ReplacingMergeTree ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0");
+        "TAGS INNER COLUMNS (id UInt64) TAGS ENGINE = ReplacingMergeTree ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 2048, min_bytes_for_wide_part = 0");
 
     /// The customized parts are copied, the generated parts follow the settings of the new table: a copy pinned to version 7
     /// stores `min_time`/`max_time` in the tags table without aggregation, so the tags engine is ReplacingMergeTree with them
@@ -1121,7 +1121,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsCopiesInnerDefinitions)
         "`min_time` Nullable(DateTime64(6)), `max_time` Nullable(DateTime64(6))" + DEFAULT_TAGS_INDEX);
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
         "ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id, min_time, max_time) "
-        "SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0, allow_nullable_key = 1");
+        "SETTINGS index_granularity = 2048, min_bytes_for_wide_part = 0, allow_nullable_key = 1");
     EXPECT_FALSE(definition.contains("TIME RANGES")) << definition;
 
     /// The types declared in the query win over the types of the other table, the other types are inherited: the samples are
@@ -1139,7 +1139,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsCopiesInnerDefinitions)
         "`bucket` DateTime64(6)" + DEFAULT_TAGS_INDEX);
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
         "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
-        "SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0");
+        "SETTINGS index_granularity = 2048, min_bytes_for_wide_part = 0");
 
     /// The inner columns of the other table are not copied for a target replaced with an external table, the types come
     /// from the external table: `timestamp` is DateTime64(3) in the source and DateTime64(6) in the external table.
@@ -1425,11 +1425,11 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedTags)
         "TAGS ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_TRUE(definition.contains("tags_partition_by = 'toStartOfWeek(bucket)'")) << definition;
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
-        "ReplacingMergeTree PARTITION BY toStartOfWeek(bucket) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192");
+        "ReplacingMergeTree PARTITION BY toStartOfWeek(bucket) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 1024");
 
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
-        "ReplacingMergeTree PARTITION BY toYYYYMM(bucket) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192");
+        "ReplacingMergeTree PARTITION BY toYYYYMM(bucket) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 1024");
 
     /// An engine of another family has no partition key, so the setting is rejected for it.
     EXPECT_TRUE(extractInnerEngine(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS ENGINE = Memory"), "TAGS").starts_with("Memory"));
@@ -1476,7 +1476,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedTags)
         "`metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String), `bucket` DateTime64(3)" + DEFAULT_TAGS_INDEX);
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
         "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
-        "SETTINGS min_bytes_for_wide_part = 0, index_granularity = 8192");
+        "SETTINGS min_bytes_for_wide_part = 0, index_granularity = 1024");
 
     /// A copy pinned to an earlier version drops the `bucket` column, the generated keys of the tags engine
     /// and the settings of the buckets of the tags table.

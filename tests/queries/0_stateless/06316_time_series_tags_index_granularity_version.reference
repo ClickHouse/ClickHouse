@@ -1,0 +1,21 @@
+--- created ---
+ts_16	16	8192
+ts_16_1024	16	1024
+ts_copy_of_16	17	1024
+ts_copy_of_16_8192	17	8192
+ts_latest	17	1024
+ts_latest_4096	17	4096
+--- after DETACH/ATTACH ---
+ts_16	16	8192
+ts_16_1024	16	1024
+ts_copy_of_16	17	1024
+ts_copy_of_16_8192	17	8192
+ts_latest	17	1024
+ts_latest_4096	17	4096
+--- the inner tags tables ---
+ts_16	8192
+ts_16_1024	1024
+ts_copy_of_16	1024
+ts_copy_of_16_8192	8192
+ts_latest	1024
+ts_latest_4096	4096

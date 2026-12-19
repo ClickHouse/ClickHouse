@@ -1,0 +1,33 @@
+<test>
+    <settings>
+        <allow_experimental_time_series_table>1</allow_experimental_time_series_table>
+        <max_insert_threads>8</max_insert_threads>
+    </settings>
+
+    <!--
+        PromQL selectors over a table with 7500 time series per day (100 metrics of 75 series): the rows of one day bucket
+        of the tags table fit in one granule of 8192 rows. A selector with a metric name matches a few series of each day,
+        the selector without a metric name matches a fifth of the series of each day.
+    -->
+
+    <create_query>CREATE TABLE promql_tags_granules_ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0, samples_bucket_step_seconds = 86400</create_query>
+
+    <!-- 7500 series with 24 samples per day for 360 days: 64.8M samples, 2.7M rows of the samples table and of the tags table, merged. -->
+    <fill_query>
+        INSERT INTO promql_tags_granules_ts (metric_name, tags, samples)
+        SELECT
+            'm_' || toString(intDiv(number, 75)),
+            map('job', 'job_' || toString(number % 5), 'instance', 'inst_' || toString(number % 75), 'cluster', 'c_' || toString(number % 3),
+                'namespace', 'ns_' || toString(number % 10), 'pod', 'pod_' || toString(number % 75), 'container', 'container_' || toString(number % 4)),
+            arrayMap(h -> (toDateTime64(1036800 + (h + 1) * 3600, 3), toFloat64(h % 977)), range(8640))
+        FROM numbers_mt(7500)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE promql_tags_granules_ts FINAL</fill_query>
+
+    <query>SELECT * FROM prometheusQueryRange('promql_tags_granules_ts', 'count({{job="job_0"}})', 29548800, 32140800, 900) SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_tags_granules_ts', 'm_5{{job="job_0"}}', 1036800, 32140800, 3600) SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_tags_granules_ts', 'm_7{{pod=~"pod_1.*"}}', 1036800, 32140800, 3600) SETTINGS max_threads = 4 FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_tags_granules_ts', 'sum(m_9{{namespace="ns_3"}})', 1036800, 32140800, 3600) SETTINGS max_threads = 4 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS promql_tags_granules_ts</drop_query>
+</test>
