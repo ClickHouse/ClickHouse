@@ -6,8 +6,12 @@
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
+#include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
+
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Functions/FunctionFactory.h>
 
 #include <Parsers/ASTFunction.h>
 
@@ -421,12 +425,81 @@ void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
 
     if (const auto * identifier_node = node->as<IdentifierNode>())
         used_names.insert(identifier_node->getIdentifier().at(0));
+    else if (const auto * matcher_node = node->as<MatcherNode>(); matcher_node && matcher_node->isQualified())
+        used_names.insert(matcher_node->getQualifiedIdentifier().at(0));
     else if (const auto * lambda_node = node->as<LambdaNode>())
         for (const auto & argument_name : lambda_node->getArguments().getNames())
             used_names.insert(argument_name);
 
     for (const auto & child : node->getChildren())
         collectUsedNames(child, used_names);
+}
+
+bool hasMatcherQualifiedWith(const QueryTreeNodePtr & node, const String & name)
+{
+    if (!node)
+        return false;
+
+    if (const auto * matcher_node = node->as<MatcherNode>(); matcher_node && matcher_node->isQualified()
+        && matcher_node->getQualifiedIdentifier().at(0) == name)
+        return true;
+
+    for (const auto & child : node->getChildren())
+        if (hasMatcherQualifiedWith(child, name))
+            return true;
+
+    return false;
+}
+
+/// Whether the body of the right operand surely cannot capture `name` once the body of the left operand is substituted
+/// into it: every identifier and matcher qualifier in it is bound by its lambdas (`bound_names`), no lambda in it binds
+/// `name`, and it calls only known functions, not a lambda that could read a column named `name`.
+bool cannotCaptureName(const QueryTreeNodePtr & node, const String & name, const NameSet & bound_names)
+{
+    if (!node)
+        return true;
+
+    switch (node->getNodeType())
+    {
+        case QueryTreeNodeType::CONSTANT:
+            return true;
+        case QueryTreeNodeType::IDENTIFIER:
+            return bound_names.contains(node->as<IdentifierNode &>().getIdentifier().at(0));
+        case QueryTreeNodeType::MATCHER:
+        {
+            const auto & matcher_node = node->as<MatcherNode &>();
+            return matcher_node.isQualified() && bound_names.contains(matcher_node.getQualifiedIdentifier().at(0));
+        }
+        case QueryTreeNodeType::LAMBDA:
+        {
+            const auto & lambda_node = node->as<LambdaNode &>();
+            NameSet lambda_bound_names = bound_names;
+            for (const auto & argument_name : lambda_node.getArguments().getNames())
+            {
+                if (argument_name == name)
+                    return false;
+                lambda_bound_names.insert(argument_name);
+            }
+            return cannotCaptureName(lambda_node.getExpression(), name, lambda_bound_names);
+        }
+        case QueryTreeNodeType::FUNCTION:
+        {
+            const auto & function_name = node->as<FunctionNode &>().getFunctionName();
+            if (!FunctionFactory::instance().has(function_name) && !AggregateFunctionFactory::instance().isAggregateFunctionName(function_name))
+                return false;
+            break;
+        }
+        case QueryTreeNodeType::LIST:
+            break;
+        default:
+            return false;
+    }
+
+    for (const auto & child : node->getChildren())
+        if (!cannotCaptureName(child, name, bound_names))
+            return false;
+
+    return true;
 }
 
 /// Replace free occurrences of the identifier `name` in the expression with (a clone of) the
@@ -707,6 +780,15 @@ QueryTreeNodePtr fuseCompositionToLambda(
     auto left_body = left_lambda.getExpression();
     for (size_t i = 0; i < left_argument_names.size(); ++i)
     {
+        /// A qualified matcher such as `x.*` may refer to a table named `x` instead of the argument, which
+        /// only the analyzer decides. So the argument keeps its name if the right operand cannot capture it.
+        if (hasMatcherQualifiedWith(left_body, left_argument_names[i])
+            && cannotCaptureName(right_lambda.getExpression(), left_argument_names[i], NameSet{right_argument_names[0]}))
+        {
+            fused_argument_names.push_back(left_argument_names[i]);
+            continue;
+        }
+
         String fresh_name = composedArgumentName(i + 1);
         for (size_t attempt = 1; used_names.contains(fresh_name); ++attempt)
             fresh_name = composedArgumentName(i + 1) + "_" + std::to_string(attempt);
