@@ -18,6 +18,9 @@ namespace DB
   * variant, and both layouts have to give the value the same key.
   */
 
+/// Whether the column contains negative zeros, at the depths that `replaceNegativeZeros` replaces them.
+bool hasNegativeZeros(const IColumn & column);
+
 /// Returns `nullptr` if the column contains no negative zeros, which is the common case.
 ColumnPtr replaceNegativeZeros(const IColumn & column);
 
