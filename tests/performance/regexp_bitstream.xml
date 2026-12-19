@@ -1,0 +1,21 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <compile_regular_expressions>1</compile_regular_expressions>
+    </settings>
+
+    <create_query do_not_check_in_pr="138495">SET compile_regular_expressions_to_bitstreams = 1</create_query>
+
+    <query>SELECT count() FROM test.hits WHERE match(URL, '\\d+\\.\\d+')</query>
+    <query>SELECT count() FROM test.hits WHERE match(URL, 'a.*b.*c.*d')</query>
+    <query>SELECT count() FROM test.hits WHERE match(URL, 'yandex.*search')</query>
+    <query>SELECT count() FROM test.hits WHERE match(URL, '(?i)yandex.*news')</query>
+    <query>SELECT count() FROM test.hits WHERE match(URL, '[a-z]+ing')</query>
+    <query>SELECT count() FROM test.hits WHERE match(URL, '(?:[a-z]+\\.)+ru/')</query>
+    <query>SELECT count() FROM test.hits WHERE match(URL, '\\.(jpg|png|gif|css|js)')</query>
+    <query>SELECT count() FROM test.hits WHERE match(URL, '(?:https?://)?(?:www\\.)?(?:google|yandex|mail|bing)\\.(?:ru|com)')</query>
+    <query><![CDATA[SELECT count() FROM test.hits WHERE match(Referer, '^https?://(?:[^/]+\\.)?(?:google|yandex)\\.[a-z]+/.*[?&]q=')]]></query>
+    <query>SELECT count() FROM test.hits WHERE match(Title, '[а-яА-Я]+ \\d+')</query>
+    <query>SELECT count() FROM test.hits WHERE match(Title, '(?i)погода|новости')</query>
+    <query>SELECT count() FROM test.hits WHERE match(URL, 'chelyabinsk.74.ru|doctor.74.ru|transport.74.ru|m.74.ru|//74.ru/|chel.74.ru|afisha.74.ru|diplom.74.ru|chelfin.ru|//chel.ru|chelyabinsk.ru|cheldoctor.ru|//mychel.ru|cheldiplom.ru|74.ru/video|market|poll|mail|conference|consult|contest|tags|feedback|pages|text') SETTINGS max_threads = 4</query>
+</test>

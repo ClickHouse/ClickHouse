@@ -1,0 +1,19 @@
+-- Compare the constant needle array with independent single-needle searches.
+{% for suffix in ['', 'CaseInsensitive', 'UTF8', 'CaseInsensitiveUTF8'] %}
+WITH
+    arrayMap(i -> concat(lower(hex(sipHash64(i))), '.com'), range(251)) AS domains,
+    arrayConcat(domains, ['Über', '猫猫', 'ab', 'xyz']) AS needles,
+    concat('é', substring(hex(sipHash64(number)), 1, number % 16),
+           multiIf(number % 4 = 0, '', number % 4 = 1, upper(needles[1 + number % 255]),
+                   number % 4 = 2, needles[1 + number % 255], '猫猫ÜBERabxyz'),
+           hex(sipHash64(number, 1))) AS haystack,
+    arrayMap(n -> position{{ suffix }}(haystack, n), needles) AS positions
+SELECT
+    countIf(multiSearchAny{{ suffix }}(haystack, needles) != arrayExists(p -> p != 0, positions)),
+    countIf(multiSearchFirstIndex{{ suffix }}(haystack, needles) != arrayFirstIndex(p -> p != 0, positions)),
+    countIf(multiSearchFirstPosition{{ suffix }}(haystack, needles) != arrayMin(arrayFilter(p -> p != 0, positions))),
+    countIf(multiSearchAllPositions{{ suffix }}(haystack, needles) != positions),
+    countIf(multiSearchAllPositions{{ suffix }}(haystack, ['Über', '', 'a', 'ab', 'xyz'])
+        != arrayMap(n -> position{{ suffix }}(haystack, n), ['Über', '', 'a', 'ab', 'xyz']))
+FROM numbers(1024);
+{% endfor %}

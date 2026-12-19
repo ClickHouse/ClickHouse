@@ -415,6 +415,15 @@ bool FormatFilterInfo::hasFilter() const
     return filter_actions_dag || row_level_filter || prewhere_info || top_k_filter;
 }
 
+bool FormatFilterInfo::canTakeMinMaxFromStatistics(const DataTypePtr & type)
+{
+    const DataTypePtr nested = removeNullable(type);
+    const WhichDataType which(nested);
+    return !isBool(nested)
+        && (which.isNativeInt() || which.isNativeUInt() || which.isDate() || which.isDate32() || which.isDateTime()
+            || which.isDateTime64() || which.isDecimal());
+}
+
 namespace
 {
     /// True if `base` already has a column that covers `name` - either `name` itself, or an
