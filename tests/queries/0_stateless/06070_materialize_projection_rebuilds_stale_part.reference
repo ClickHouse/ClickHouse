@@ -1,0 +1,7 @@
+before	p_aggregate	['a','sum(plus(b, 1))']
+before	p_normal	['a','b']
+after	p_aggregate	['a','sum(plus(d, 1))']
+after	p_normal	['a','d']
+2	601
+1	501
+2	601
