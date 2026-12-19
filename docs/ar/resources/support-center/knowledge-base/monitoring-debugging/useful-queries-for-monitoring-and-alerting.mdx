@@ -1,0 +1,228 @@
+---
+title: 'استعلامات مفيدة للمراقبة والتنبيه'
+sidebarTitle: 'استعلامات للمراقبة والتنبيه'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting
+description: 'استعلامات على جداول النظام في ClickHouse لاستخدامها في لوحات المعلومات والتنبيهات: عمليات إعادة التشغيل، والاستعلامات الفاشلة، وأخطاء تجاوز الحد الأقصى للذاكرة، واستخدام وحدة المعالجة المركزية وزمن الانتظار، والذاكرة، ومتوسط الحمل، وعمليات الدمج الفاشلة.'
+doc_type: 'reference'
+date: 2026-12-01
+tags: ['System Tables', 'Server Admin', 'Troubleshooting']
+keywords: ['monitoring', 'alerting', 'system.query_log', 'system.metric_log', 'system.part_log', 'system.asynchronous_metric_log', 'system.text_log']
+---
+
+تقرأ هذه الاستعلامات جداول النظام في الخادم المتصل به حاليًا، وتغطي الساعة الأخيرة أو اليوم الأخير؛ ويمكنك تعديل الفترات الزمنية بما يناسب احتياجاتك. ولتغطية جميع خوادم العنقود، راجع [تشغيل الاستعلامات على جميع خوادم العنقود](#run-the-queries-on-all-servers-of-a-cluster). وللاطلاع على الاستعلامات التي تفحص الجداول وأجزاء البيانات والاستعلامات قيد التنفيذ، راجع [استعلامات مفيدة لاستكشاف الأخطاء وإصلاحها](/ar/resources/support-center/knowledge-base/queries-sql/useful-queries-for-troubleshooting).
+
+جداول السجلات المستخدمة هنا (`system.query_log` و`system.metric_log` و`system.part_log` و`system.text_log` و`system.asynchronous_metric_log`) مفعّلة في تكوين الخادم الافتراضي. وهي مرتّبة أولًا حسب `event_date` (باستثناء `system.asynchronous_metric_log` المرتّب أولًا حسب `metric`)، ولهذا تُصفّي الاستعلامات حسب `event_date` إضافةً إلى `event_time`، إذ يتيح ذلك للخادم ألّا يقرأ سوى البيانات الحديثة.
+
+## وقت بدء تشغيل الخادم {#server-start-time}
+
+```sql
+SELECT
+    hostName() AS host,
+    now() - uptime() AS started_at,
+    formatReadableTimeDelta(uptime()) AS running_for;
+```
+
+إذا كانت مدة التشغيل قصيرة على نحوٍ غير متوقع، فهذا يعني أن الخادم قد أُعيد تشغيله. وللاطلاع على سجل مرات بدء التشغيل، ابحث في سجل الخادم ضمن [`system.text_log`](/ar/reference/system-tables/text_log):
+
+```sql
+SELECT
+    event_time,
+    message
+FROM system.text_log
+WHERE event_date >= today() - 7
+    AND logger_name = 'Application'
+    AND message LIKE 'Starting ClickHouse%'
+ORDER BY event_time DESC
+LIMIT 20;
+```
+
+يكتب الخادم `Starting ClickHouse` عند بدء تشغيله، متبوعًا بالإصدار والـ revision ومعرّف البناء. يمثّل كل صف عملية بدء تشغيل واحدة للخادم، لذا فإن وجود صفّين متقاربين زمنيًا يدل على حدوث إعادة تشغيل. أما الرسائل الأخيرة قبل التوقف فليست مؤشرًا موثوقًا، إذ إن الخادم الذي يُنهى فجأةً لا يكتبها.
+
+## الاستعلامات الفاشلة مصنّفةً حسب الخطأ {#failed-queries-by-error}
+
+يُكتب الاستعلام الفاشل في [`system.query_log`](/ar/reference/system-tables/query_log) بالنوع `ExceptionBeforeStart` أو `ExceptionWhileProcessing`:
+
+```sql
+SELECT
+    errorCodeToName(exception_code) AS error,
+    count() AS failed_queries,
+    uniqExact(normalized_query_hash) AS query_patterns
+FROM system.query_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+    AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+GROUP BY error
+ORDER BY failed_queries DESC
+LIMIT 20;
+```
+
+مثال على الإخراج من مثيل اختباري:
+
+```text
+   ┌─error─────────────────┬─failed_queries─┬─query_patterns─┐
+1. │ MEMORY_LIMIT_EXCEEDED │              3 │              2 │
+2. │ UNKNOWN_IDENTIFIER    │              1 │              1 │
+3. │ UNFINISHED            │              1 │              1 │
+   └───────────────────────┴────────────────┴────────────────┘
+```
+
+تكون قيمة `normalized_query_hash` متطابقة للاستعلامات التي لا تختلف إلا في القيم الحرفية، ولذلك يُبيّن لك `query_patterns` ما إذا كانت عبارة واحدة تفشل مرارًا أم أن عبارات كثيرة مختلفة هي التي تفشل. يُعدّ سجل الاستعلامات مصدرًا أفضل للتنبيهات من عدادات `system.errors`، لأن هذه العدادات تحتسب أيضًا الاستثناءات التي عالجها الخادم داخليًا. راجع: [لماذا يعرض system.errors أخطاءً لاستعلامات نجحت؟](/ar/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries).
+
+## الاستعلامات التي تجاوزت الحد الأقصى للذاكرة {#queries-that-exceeded-the-memory-limit}
+
+رمز الخطأ 241 هو `MEMORY_LIMIT_EXCEEDED`. يجمّع هذا الاستعلام حالات الإخفاق هذه حسب الساعة ونمط الاستعلام، ويُعيد `query_id` واحدًا من كل مجموعة لفحصه:
+
+```sql
+SELECT
+    toStartOfHour(event_time) AS hour,
+    normalized_query_hash,
+    count() AS failed_queries,
+    any(query_id) AS example_query_id,
+    formatReadableSize(max(memory_usage)) AS max_memory_usage
+FROM system.query_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 DAY
+    AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+    AND exception_code = 241
+GROUP BY
+    hour,
+    normalized_query_hash
+ORDER BY
+    hour DESC,
+    failed_queries DESC
+LIMIT 20;
+```
+
+استبدل `241` برمز آخر لتتبّع خطأ مختلف، مثل `202` للخطأ `TOO_MANY_SIMULTANEOUS_QUERIES`. راجع [تم تجاوز حد الذاكرة المسموح به للاستعلام](/ar/resources/support-center/knowledge-base/performance-optimization/memory-limit-exceeded-for-query) لمعرفة كيفية معالجة الخطأ نفسه.
+
+## ذروة استخدام وحدة المعالجة المركزية {#peak-cpu-usage}
+
+يخزّن [`system.metric_log`](/ar/reference/system-tables/metric_log)، في كل فاصل زمني للجمع، مقدار الزيادة في كل حدث من أحداث تحليل الأداء. ويُحدَّد هذا الفاصل الزمني عبر `collect_interval_milliseconds` في قسم [`metric_log`](/ar/reference/settings/server-settings/settings/other#metric_log) من تكوين الخادم، وقيمته الافتراضية 1000 (ثانية واحدة). ويمثّل `OSCPUVirtualTimeMicroseconds` وقت CPU الذي استهلكه الخادم، لذا فإن قسمته على طول الفاصل الزمني بالميكرو ثانية تعطي عدد أنوية CPU التي كانت مشغولة خلال ذلك الفاصل:
+
+```sql
+WITH 1000 AS collect_interval_milliseconds
+SELECT
+    toStartOfInterval(event_time, INTERVAL 10 MINUTE) AS interval_start,
+    round(max(ProfileEvent_OSCPUVirtualTimeMicroseconds) / (collect_interval_milliseconds * 1000), 2) AS peak_cpu_cores,
+    round(avg(ProfileEvent_OSCPUVirtualTimeMicroseconds) / (collect_interval_milliseconds * 1000), 2) AS avg_cpu_cores
+FROM system.metric_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY interval_start
+ORDER BY interval_start;
+```
+
+قارن `peak_cpu_cores` بعدد الأنوية المتاحة للخادم. إذا كان الخادم لديك يجمع المقاييس بفاصل زمني مختلف، فعدّل السطر الأول من الاستعلام؛ إذ إن القيمة الخاطئة تُزيح النتيجة بمقدار النسبة بين الفاصلين الزمنيين، فتأتي مثلًا ضعف القيمة الصحيحة عند استخدام فاصل زمني مدته ثانيتان.
+
+## انتظار CPU {#cpu-wait}
+
+يمثّل `OSCPUWaitMicroseconds` الوقت الذي كانت فيه خيوط التنفيذ جاهزة للتشغيل لكنها انتظرت توفّر نواة CPU. وإذا تجاوز إجمالي وقت انتظار خيوط التنفيذ التابعة للخادم خلال فترة جمعٍ ما مدةَ الفاصل الزمني نفسه (أي أكثر من ثانية واحدة مع الفاصل الزمني الافتراضي)، فهذا يشير إلى أن حجم العمل على الخادم كان يفوق عدد الأنوية المتاحة:
+
+```sql
+WITH 1000 AS collect_interval_milliseconds
+SELECT
+    event_time,
+    round(ProfileEvent_OSCPUWaitMicroseconds / 1000000, 2) AS wait_seconds
+FROM system.metric_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+    AND wait_seconds > collect_interval_milliseconds / 1000
+ORDER BY wait_seconds DESC
+LIMIT 10;
+```
+
+## الذاكرة التي يتتبّعها الخادم {#memory-tracked-by-the-server}
+
+```sql
+SELECT
+    toStartOfMinute(event_time) AS minute,
+    formatReadableSize(avg(CurrentMetric_MemoryTracking)) AS avg_memory,
+    formatReadableSize(max(CurrentMetric_MemoryTracking)) AS max_memory
+FROM system.metric_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute
+ORDER BY minute;
+```
+
+يمثّل `MemoryTracking` إجمالي حجم الذاكرة التي يتتبّعها الخادم.
+
+## الذاكرة المستخدمة مقارنةً بالذاكرة المتاحة {#memory-used-compared-with-the-memory-available}
+
+يحتفظ [`system.asynchronous_metric_log`](/ar/reference/system-tables/asynchronous_metric_log) بسجل المقاييس التي يحسبها الخادم دوريًا. يمثّل `MemoryResident` الذاكرة الفعلية التي تستخدمها عملية الخادم، بينما يمثّل `CGroupMemoryTotal` الحد الأقصى للذاكرة في cgroup (الحاوية) التي يعمل فيها الخادم، وتكون قيمته صفرًا أو يكون غائبًا إذا لم يوجد مثل هذا الحد، وعندئذٍ يُعتمد `OSMemoryTotal`، أي ذاكرة المضيف:
+
+```sql
+SELECT
+    toStartOfMinute(event_time) AS minute,
+    maxIf(value, metric = 'MemoryResident') AS memory_used,
+    maxIf(value, metric = 'CGroupMemoryTotal') AS cgroup_memory_total,
+    maxIf(value, metric = 'OSMemoryTotal') AS os_memory_total,
+    if(cgroup_memory_total > 0, cgroup_memory_total, os_memory_total) AS memory_total,
+    round(memory_used / memory_total, 2) AS used_ratio
+FROM system.asynchronous_metric_log
+WHERE metric IN ('MemoryResident', 'CGroupMemoryTotal', 'OSMemoryTotal')
+    AND event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute
+ORDER BY minute;
+```
+
+## متوسط الحِمل {#load-average}
+
+يمثّل `LoadAverage15` متوسط حِمل المضيف بأكمله على مدى 15 دقيقة، ويتوفر أيضًا المقياسان `LoadAverage1` و`LoadAverage5`:
+
+```sql
+SELECT
+    toStartOfMinute(event_time) AS minute,
+    round(avg(value), 2) AS load_avg,
+    round(max(value), 2) AS load_max
+FROM system.asynchronous_metric_log
+WHERE metric = 'LoadAverage15'
+    AND event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute
+ORDER BY minute;
+```
+
+## عمليات الدمج والتعديل الفاشلة {#failed-merges-and-mutations}
+
+تُسجَّل كل عملية دمج وكل عملية تعديل تُجرى على جزء في [`system.part_log`](/ar/reference/system-tables/part_log). وتمثّل القيمة غير الصفرية في `error` رمز الاستثناء الذي أوقف العملية:
+
+```sql
+SELECT
+    event_time,
+    database,
+    table,
+    event_type,
+    part_name,
+    errorCodeToName(error) AS error_name,
+    splitByChar('\n', exception)[1] AS exception_first_line
+FROM system.part_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 DAY
+    AND event_type IN ('MergeParts', 'MutatePart')
+    AND error != 0
+ORDER BY event_time DESC
+LIMIT 20;
+```
+
+تُعاد محاولة عمليات الخلفية عند فشلها، لذا قد يُنتج سبب واحد صفوفًا كثيرة. وإذا كانت عملية تعديل تفشل باستمرار، فراجع [كيفية العثور على أقدم عملية تعديل غير مكتملة والإنهاء القسري لعمليات التعديل العالقة](/ar/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation).
+
+## تشغيل الاستعلامات على جميع خوادم العنقود {#run-the-queries-on-all-servers-of-a-cluster}
+
+لكل خادم جداول النظام الخاصة به. للاستعلام عنها جميعًا دفعةً واحدة، غلّف الجدول بالدالة [`clusterAllReplicas`](/ar/reference/functions/table-functions/cluster) وأضف `hostName()` إلى النتيجة. يحمل العنقود في ClickHouse Cloud الاسم `default`، أما في العنقود المُدار ذاتيًا فاستخدم الاسم الوارد في `system.clusters`:
+
+```sql
+SELECT
+    hostName() AS host,
+    errorCodeToName(exception_code) AS error,
+    count() AS failed_queries
+FROM clusterAllReplicas('default', system.query_log)
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+    AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+GROUP BY
+    host,
+    error
+ORDER BY failed_queries DESC;
+```
