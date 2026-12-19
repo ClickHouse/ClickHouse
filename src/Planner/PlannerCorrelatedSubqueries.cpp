@@ -1079,6 +1079,15 @@ QueryPlan decorrelateQueryPlan(
         for (const auto & column : input_header->getColumnsWithTypeAndName())
             filter_step->getExpression().tryRestoreColumn(column.name);
 
+        /// A correlated column used as the whole filter is removed with it, so keep one more copy of it in the output.
+        const auto & filter_column_name = filter_step->getFilterColumnName();
+        auto & filter_outputs = filter_step->getExpression().getOutputs();
+        if (filter_step->removesFilterColumn()
+            && std::ranges::contains(context.correlated_subquery.correlated_column_identifiers, filter_column_name)
+            && input_header->has(filter_column_name)
+            && std::ranges::count(filter_outputs, filter_column_name, &ActionsDAG::Node::result_name) == 1)
+            filter_outputs.push_back(&filter_step->getExpression().findInOutputs(filter_column_name));
+
         node->step->updateInputHeader(input_header);
 
         decorrelated_query_plan.addStep(std::move(node->step));
