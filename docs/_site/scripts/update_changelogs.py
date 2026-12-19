@@ -7,7 +7,9 @@ Run from the docs directory:
 
 Cloud release-note frontmatter is the source of truth for the Cloud cards and
 navigation. The repository-level CHANGELOG.md is the source of truth for the
-current Open source changelog page.
+current Open source changelog page. Only sections with a valid release date
+and no unfinished heading marker are published; later source corrections to
+those sections can be regenerated while the next release is still in progress.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 
@@ -407,6 +410,17 @@ def slugify_anchor(value: str) -> str:
     return anchor
 
 
+def is_finalized_oss_release(suffix: str) -> bool:
+    """Use the source heading's date and finalization markers, without network reads."""
+    if re.search(r"FIXME|in progress", suffix, re.IGNORECASE):
+        return False
+    release_date = re.search(r", (\d{4}-\d{2}-\d{2})(?=[ .]|$)", suffix)
+    if release_date is None:
+        return False
+    date.fromisoformat(release_date.group(1))
+    return True
+
+
 def load_oss_changelog(
     docs_root: Path,
 ) -> tuple[int, list[tuple[str, str]], str]:
@@ -468,14 +482,20 @@ def load_oss_changelog(
         )
 
     releases = []
+    finalized_releases = []
     rendered = []
     current_release_anchor = None
+    include_release = False
 
     for line in content[year_match.end() :].strip().splitlines():
         release = OSS_RELEASE.match(line)
         if release:
             current_release_anchor, version, suffix = release.groups()
             releases.append((current_release_anchor, version))
+            include_release = is_finalized_oss_release(suffix)
+            if not include_release:
+                continue
+            finalized_releases.append((current_release_anchor, version))
             rendered.append(
                 f"### ClickHouse release {version}{suffix} "
                 f"{{#{current_release_anchor}}}"
@@ -483,13 +503,14 @@ def load_oss_changelog(
             continue
 
         heading = MARKDOWN_HEADING.match(line)
+        if heading and current_release_anchor is None:
+            raise ValueError(
+                f"{OSS_CHANGELOG_SOURCE}: heading before first release: {line!r}"
+            )
+        if not include_release:
+            continue
         if heading:
             level, title = heading.groups()
-            if current_release_anchor is None:
-                raise ValueError(
-                    f"{OSS_CHANGELOG_SOURCE}: heading before first release: "
-                    f"{line!r}"
-                )
             rendered.append(
                 f"{level} {title} "
                 f"{{#{current_release_anchor}-{slugify_anchor(title)}}}"
@@ -505,7 +526,7 @@ def load_oss_changelog(
             f"Duplicate Open source release versions in {OSS_CHANGELOG_SOURCE}"
         )
 
-    return year, releases, "\n".join(rendered)
+    return year, finalized_releases, "\n".join(rendered).rstrip()
 
 
 def render_oss_changelog(body: str) -> str:
