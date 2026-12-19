@@ -218,6 +218,9 @@ TEST(PuffinThetaSketch, ColumnSketchMatchesUpdateThetaSketch)
         Case{makeNullable(string), 50000, 60000, 0.3, 0.2},
         Case{string, 1, 1000, 0, 1},
         Case{makeNullable(int64), 1, 1000, 1},
+        /// Repeats at the nominal size, then enough distinct values to rebuild the index after `trim`.
+        Case{int64, 4096, 65536},
+        Case{int64, 16384, 65536},
     };
 
     pcg64 rng(20261217);
