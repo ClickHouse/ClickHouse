@@ -60,6 +60,7 @@ void addQueryTreePasses(
     bool positional_arguments_already_resolved = false,
     StoragePtr replaced_storage = nullptr,
     bool view_source_in_subqueries = false,
-    bool allow_compound_table_identifier_qualification = true);
+    bool allow_compound_table_identifier_qualification = true,
+    size_t subquery_depth = 0);
 
 }
