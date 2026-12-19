@@ -1,3 +1,6 @@
+#include <Databases/DatabaseAtomic.h>
+#include <Databases/DatabaseOverlay.h>
+#include <base/scope_guard.h>
 #include <Databases/IDatabase.h>
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context.h>
@@ -426,16 +429,59 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
             StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
 
+            /// In `Atomic` (and `Replicated`, including when wrapped by `DatabaseOverlay` in
+            /// `clickhouse-local`) databases, `dropTable` only detaches the table and moves
+            /// its metadata file while deferring `table->drop()` until our `table` handle is released.
+            /// Deferring `flushAndShutdown(true)` until after `dropTable` ensures that if the metadata
+            /// move fails, the still-attached table (e.g. a `ReplicatedMergeTree` replica) is not left
+            /// shut down and read-only. Refreshable materialized views (including `APPEND` ones) must
+            /// still stop their refresh task beforehand so an active refresh is cancelled promptly and
+            /// cannot create or drop inner tables during `dropTable`.
+            StoragePtr table_to_classify = table;
+            if (const auto lazy_proxy = std::dynamic_pointer_cast<StorageTableProxy>(table))
+                table_to_classify = lazy_proxy->tryGetNested();
+            const auto * mv_storage = typeid_cast<const StorageMaterializedView *>(table_to_classify.get());
+            DatabasePtr drop_database = database;
+            while (const auto * overlay = typeid_cast<const DatabaseOverlay *>(drop_database.get()))
+                drop_database = overlay->tryGetDatabaseForTable(table_id.table_name, context_);
+            const bool shutdown_after_drop = dynamic_cast<const DatabaseAtomic *>(drop_database.get()) != nullptr
+                && (!mv_storage || !mv_storage->isRefreshable());
+
             context_->onQueryExecutionStarted();
-            table->flushAndShutdown(true);
+            if (!shutdown_after_drop)
+                table->flushAndShutdown(true);
 
             TableExclusiveLockHolder table_lock;
             if (database->getUUID() == UUIDHelpers::Nil)
                 table_lock = table->lockExclusively(context_->getCurrentQueryId(), context_->getSettingsRef()[Setting::lock_acquire_timeout]);
 
-            DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+            auto [removed_ref_deps, removed_loading_deps, removed_view_deps]
+                = DatabaseCatalog::instance().removeDependencies(
+                    table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database, mv_storage != nullptr);
+            try
+            {
+                database->dropTable(context_, table_id.table_name, query.sync);
+            }
+            catch (...)
+            {
+                DatabaseCatalog::instance().addDependencies(table_id, removed_ref_deps, removed_loading_deps, removed_view_deps);
+                throw;
+            }
             NamedCollectionFactory::instance().removeDependencies(table_id);
-            database->dropTable(context_, table_id.table_name, query.sync);
+
+            if (shutdown_after_drop)
+            {
+                bool shutdown_succeeded = false;
+                SCOPE_EXIT({
+                    /// Synchronize writes performed by `flushAndShutdown(true)` with
+                    /// `DatabaseCatalog::dropTableFinally` via `tables_marked_dropped_mutex` before
+                    /// releasing our `table` handle, because `getTablesToDrop` checks
+                    /// `isSharedPtrUnique` using relaxed `use_count()`.
+                    DatabaseCatalog::instance().markDroppedTableShutdown(table, shutdown_succeeded);
+                });
+                table->flushAndShutdown(true);
+                shutdown_succeeded = true;
+            }
 
             /// We have to clear mmapio cache when dropping table from Ordinary database
             /// to avoid reading old data if new table with the same name is created

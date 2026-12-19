@@ -794,7 +794,10 @@ void StorageNATS::stopBackgroundWrites()
 
 void StorageNATS::shutdown(bool /* is_drop */)
 {
-    shutdown_called = true;
+    /// Needed to make this method idempotent.
+    if (shutdown_called.exchange(true))
+        return;
+
     consumers_stopped = true;
 
     deactivateTask(idle_consumers_task);
