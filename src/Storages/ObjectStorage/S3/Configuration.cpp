@@ -4,9 +4,11 @@
 
 #if USE_AWS_S3
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Storages/StorageURL.h>
 #include <Interpreters/Context.h>
 
@@ -26,6 +28,7 @@
 
 #include <boost/algorithm/string.hpp>
 #include <filesystem>
+#include <fmt/ranges.h>
 #include <Poco/String.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Storages/IPartitionStrategy.h>
@@ -53,6 +56,7 @@ namespace Setting
     extern const SettingsBool compatibility_s3_presigned_url_query_in_path;
     extern const SettingsS3UriStyle s3_uri_style;
     extern const SettingsString s3_base;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace S3AuthSetting
@@ -135,6 +139,11 @@ namespace ErrorCodes
     "google_adc_refresh_token", /// For GCP
     "google_service_account_key", /// For GCP (a service account JSON key, an alternative to the ADC triple)
 };
+
+SecretArgumentsSpec StorageS3Configuration::getSecretArgumentsSpec() const
+{
+    return s3TableEngineSecretArguments();
+}
 
 String StorageS3Configuration::getDataSourceDescription() const
 {
@@ -286,6 +295,11 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
 /// see `StorageS3Configuration::getExplicitRequestSettings`.
 static constexpr std::array explicit_request_setting_names = {"upload_checksum_algorithm", "delete_checksum_algorithm"};
 
+static constexpr auto key_value_argument_names = std::to_array<std::string_view>({
+    "access_key_id", "compression_method", "delete_checksum_algorithm", "format", "no_sign",
+    "partition_columns_in_data_file", "partition_strategy", "secret_access_key", "session_token",
+    "storage_class", "storage_class_name", "structure", "upload_checksum_algorithm"});
+
 void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
     const auto & settings = context->getSettingsRef();
@@ -300,18 +314,18 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     if (collection_url != raw_collection_url)
     {
         /// Resolving against `s3_base` replaces the stored `url`, which could send the stored credentials to another host.
-        checkNamedCollectionOverride(collection, "url", context);
+        checkNamedCollectionOverride(collection, "url", context, s3TableEngineSecretArguments());
         url_overridden_by_base_setting = collection_url;
     }
 
     auto filename = collection.getOrDefault<String>("filename", "");
     String endpoint_settings_url;
     if (!filename.empty())
-        url = parseURI((std::filesystem::path(collection_url) / filename).string(), settings, endpoint_settings_url);
+        url = parseURI(appendFilenameToNamedCollectionURL(collection_url, filename), settings, endpoint_settings_url);
     else
         url = parseURI(collection_url, settings, endpoint_settings_url);
 
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
 
     s3_settings = std::make_unique<S3Settings>();
     s3_settings->loadFromConfigForObjectStorage(
@@ -336,7 +350,7 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     /// Default to 0 so a URL-only collection reads anonymously instead of using the server's identity; a
     /// collection can still opt in with `use_environment_credentials = 1`.
     s3_settings->auth_settings[S3AuthSetting::use_environment_credentials]
-        = collection.getOrDefault<UInt64>("use_environment_credentials", 0);
+        = collection.getOrDefault<bool>("use_environment_credentials", false);
     s3_settings->auth_settings[S3AuthSetting::no_sign_request] = collection.getOrDefault<bool>("no_sign_request", false);
     s3_settings->auth_settings[S3AuthSetting::expiration_window_seconds]
         = collection.getOrDefault<UInt64>("expiration_window_seconds", S3::DEFAULT_EXPIRATION_WINDOW_SECONDS);
@@ -554,7 +568,7 @@ bool looksLikeBoolArgument(const ASTPtr & arg)
 
 }
 
-void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool with_structure)
+void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool with_structure, bool is_replayed_definition)
 {
     auto extra_credentials = extractExtraCredentials(args);
 
@@ -576,10 +590,38 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
             S3StorageParsedArguments::getSignatures(with_structure));
 
     auto key_value_args = parseKeyValueArguments(key_value_asts, context);
+    /// A stored definition keeps loading with the keys it was created with.
+    if (!is_replayed_definition)
+    {
+        const bool throw_on_unknown = context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
+        for (const auto & [key, _] : key_value_args)
+        {
+            if (std::ranges::find(key_value_argument_names, key) != key_value_argument_names.end()
+                || std::ranges::find(extra_key_value_argument_names, key) != extra_key_value_argument_names.end())
+                continue;
+
+            if (throw_on_unknown)
+            {
+                std::vector<std::string_view> known_names(key_value_argument_names.begin(), key_value_argument_names.end());
+                known_names.insert(known_names.end(), extra_key_value_argument_names.begin(), extra_key_value_argument_names.end());
+                std::ranges::sort(known_names);
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Unexpected key-value argument `{}`: only {} can be passed as key-value arguments. "
+                    "Set `throw_on_unknown_storage_setting = 0` to ignore it",
+                    key, fmt::join(known_names, ", "));
+            }
+
+            LOG_WARNING(
+                getLogger("StorageS3Configuration"),
+                "Ignoring unknown key-value argument `{}`, because `throw_on_unknown_storage_setting` is disabled",
+                key);
+        }
+    }
     if (key_value_args.contains("structure"))
         with_structure = false;
 
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     s3_capabilities = std::make_unique<S3Capabilities>(getCapabilitiesFromConfig(config, "s3"));
 
     std::unordered_map<std::string_view, size_t> engine_args_to_idx;
@@ -999,7 +1041,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
     size_t max_number_of_arguments,
     bool is_replayed_definition)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, s3TableEngineSecretArguments(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.
@@ -1316,7 +1358,8 @@ void StorageS3Configuration::fromAST(ASTs & args, ContextPtr context, bool with_
 {
     S3StorageParsedArguments parsed_arguments;
     parsed_arguments.recognize_gcs_virtual_hosted_urls = recognize_gcs_virtual_hosted_urls;
-    parsed_arguments.fromAST(args, context, with_structure);
+    parsed_arguments.extra_key_value_argument_names = extra_key_value_argument_names;
+    parsed_arguments.fromAST(args, context, with_structure, is_replayed_definition || arguments_from_stored_definition);
     initializeFromParsedArguments(std::move(parsed_arguments));
     setPaths({url.key});
     chassert(s3_settings != nullptr);
