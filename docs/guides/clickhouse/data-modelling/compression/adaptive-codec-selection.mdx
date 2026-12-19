@@ -170,7 +170,7 @@ Compare the size of the two tables:
 ```sql
 SELECT name, formatReadableSize(total_bytes) AS size
 FROM system.tables
-WHERE name IN ('cell_towers', 'cell_towers_off')
+WHERE database = currentDatabase() AND name IN ('cell_towers', 'cell_towers_off')
 ORDER BY name;
 ```
 
@@ -186,7 +186,7 @@ With ACS the table is 15.7% smaller. Most of that comes from four columns:
 ```sql
 SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
 FROM system.columns
-WHERE table IN ('cell_towers', 'cell_towers_off') AND name IN ('lat', 'lon', 'created', 'samples')
+WHERE database = currentDatabase() AND table IN ('cell_towers', 'cell_towers_off') AND name IN ('lat', 'lon', 'created', 'samples')
 ORDER BY name, table;
 ```
 

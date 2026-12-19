@@ -34,7 +34,7 @@ SELECT name,
    formatReadableSize(data_uncompressed_bytes) AS uncompressed_size,
    round(data_uncompressed_bytes / data_compressed_bytes, 2) AS ratio
 FROM system.columns
-WHERE table = 'posts'
+WHERE database = currentDatabase() AND table = 'posts'
 ORDER BY data_compressed_bytes DESC
 LIMIT 10
 ```
@@ -68,7 +68,7 @@ SELECT table,
    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
 FROM system.columns
-WHERE table IN ('posts', 'posts_v3')
+WHERE database = currentDatabase() AND table IN ('posts', 'posts_v3')
 GROUP BY table
 ORDER BY table
 ```
@@ -88,7 +88,7 @@ SELECT table, name,
    formatReadableSize(data_uncompressed_bytes) AS uncompressed_size,
    round(data_uncompressed_bytes / data_compressed_bytes, 2) AS ratio
 FROM system.columns
-WHERE table IN ('posts', 'posts_v3') AND name IN ('CreationDate', 'LastActivityDate', 'PostTypeId', 'ContentLicense')
+WHERE database = currentDatabase() AND table IN ('posts', 'posts_v3') AND name IN ('CreationDate', 'LastActivityDate', 'PostTypeId', 'ContentLicense')
 ORDER BY name, table
 ```
 
@@ -141,7 +141,7 @@ The sizes of these columns in both tables:
 ```sql
 SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
 FROM system.columns
-WHERE table IN ('posts_v3', 'posts_v4') AND name IN ('Id', 'ViewCount', 'AnswerCount')
+WHERE database = currentDatabase() AND table IN ('posts_v3', 'posts_v4') AND name IN ('Id', 'ViewCount', 'AnswerCount')
 ORDER BY name, table
 ```
 
