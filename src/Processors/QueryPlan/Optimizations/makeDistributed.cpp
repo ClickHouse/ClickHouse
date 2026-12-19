@@ -451,7 +451,7 @@ std::optional<PreformattedMessage> getReasonChildPlanSetsCannotBeShipped(QueryPl
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
-    /// The distributed executor takes the query context from the current thread.
+    /// A plan built outside of a query runs locally.
     const auto query_context = CurrentThread::tryGetQueryContext();
     if (!query_context)
         return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
