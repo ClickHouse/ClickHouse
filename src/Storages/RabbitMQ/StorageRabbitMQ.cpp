@@ -191,6 +191,7 @@ StorageRabbitMQ::StorageRabbitMQ(
     bool secure_connection = (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_secure].value;
 
     const auto address_string = getContext()->getMacros()->expand(String((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_address].value));
+    bool invalid_address = false;
 
     if (!address_string.empty())
     {
@@ -205,6 +206,7 @@ StorageRabbitMQ::StorageRabbitMQ(
             if (isFreshDefinition(mode))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid `rabbitmq_address`: {}", e.message());
             LOG_ERROR(log, "Invalid `rabbitmq_address`, the table cannot connect to RabbitMQ: {}", e.message());
+            invalid_address = true;
         }
 
         if (address)
@@ -277,7 +279,8 @@ StorageRabbitMQ::StorageRabbitMQ(
             "(`rabbitmq_client_key_file` or `rabbitmq_client_key_pem`) must be specified together");
 
     const bool has_certificates = tls.hasCA() || tls.hasClientCertificate();
-    if (!secure_connection && has_certificates)
+    /// The transport of an invalid stored address is unknown, and such a table never connects.
+    if (!secure_connection && has_certificates && !invalid_address)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "TLS certificates are specified for a RabbitMQ table without a TLS connection: "
