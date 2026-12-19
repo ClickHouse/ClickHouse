@@ -74,7 +74,7 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsUInt64 tags_bucket_step_seconds;
     extern const TimeSeriesSettingsASTFunction tags_partition_by;
     extern const TimeSeriesSettingsUInt64 tags_index_granularity;
-    extern const TimeSeriesSettingsMap tags_to_columns;
+    extern const TimeSeriesSettingsMapOrKeysAsValues tags_to_columns;
     extern const TimeSeriesSettingsUInt64 version;
 }
 
@@ -3174,6 +3174,13 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
         {
             setEngineSettings(*create_query.storage, "tags_bucket_step_seconds",
                 Field(settings[TimeSeriesSetting::tags_bucket_step_seconds].value));
+        }
+
+        /// Rewrite `tags_to_columns` back as a map to help older servers parse it.
+        if (settings[TimeSeriesSetting::tags_to_columns].isChanged() && create_query.storage)
+        {
+            setEngineSettings(*create_query.storage, "tags_to_columns",
+                Field(settings[TimeSeriesSetting::tags_to_columns].value));
         }
 
         /// A RECENT SAMPLES declaration can't be used with `recent_samples_ttl_seconds = 0`
