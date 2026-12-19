@@ -117,6 +117,20 @@ INSERT INTO test_multi_json VALUES ('{"a": [{"b": 1}]}', '{"a": [{"b": 100}]}');
 
 SELECT j1.a[1].b, j2.a[1].b FROM test_multi_json;
 
+-- 18. Sub-object at the path
+SELECT 'sub_object';
+DROP TABLE IF EXISTS test_json_sub_object;
+CREATE TABLE test_json_sub_object (json JSON) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO test_json_sub_object VALUES ('{"a": [{"b": {"c": 1}}]}'), ('{"a": [{"b": 2}]}'), ('{"a": [{"b": {"c": {"d": 3}}}]}');
+
+SELECT json.a[1].b FROM test_json_sub_object ORDER BY toString(json.a[1].b);
+
+-- A scalar at the first field wins over a dotted key below it, as in tupleElement.
+DROP TABLE IF EXISTS test_json_scalar_and_dotted;
+CREATE TABLE test_json_scalar_and_dotted (json JSON) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO test_json_scalar_and_dotted VALUES ('{"a": [{"b": 1, "b.c": {"d": 3}}]}');
+SELECT json.a[1].b.c FROM test_json_scalar_and_dotted SETTINGS optimize_functions_to_subcolumns = 1, dynamic_throw_on_type_mismatch = 0;
+
 -- Cleanup
 DROP TABLE test_json_arr;
 DROP TABLE test_json_arr2;
@@ -126,3 +140,5 @@ DROP TABLE test_json_dotted;
 DROP TABLE test_json_final;
 DROP TABLE test_json_empty;
 DROP TABLE test_multi_json;
+DROP TABLE test_json_sub_object;
+DROP TABLE test_json_scalar_and_dotted;
