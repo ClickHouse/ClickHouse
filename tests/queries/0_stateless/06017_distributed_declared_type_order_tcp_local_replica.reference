@@ -1,0 +1,18 @@
+-- Int8 in the current database, String in default
+20
+20
+20
+20
+20
+20
+20
+20
+20
+-- String in the current database, Int8 in default
+20
+20
+20
+20
+20
+20
+-- No table in the current database, String in default
