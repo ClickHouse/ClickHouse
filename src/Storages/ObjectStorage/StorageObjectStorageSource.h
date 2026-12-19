@@ -27,6 +27,15 @@ struct LazyObjectStorageFileRegistry;
 using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRegistry>;
 class QueryStatus;
 
+/// A hash of the endpoint of `object_storage` without its query string, and of its namespace (bucket).
+String getObjectStorageHash(const IObjectStorage & object_storage);
+
+/// The identity of the credentials with which `object_storage` reads, for the key of the page cache: it serves bytes
+/// without a request, so a reader must not get the bytes read with other credentials (e.g. a reader allowed to list
+/// the objects but not to read them). `std::nullopt` if it is not known, then each read is authorized by a `HEAD`
+/// request with its own credentials instead. Not used for `Web`, whose key includes the URLs and the headers.
+std::optional<String> getCredentialsIdentityForPageCache(IObjectStorage & object_storage);
+
 /// The query condition cache key of a TopN (`ORDER BY ... LIMIT n`) read. Which row groups of a file
 /// the TopN filter lets through depends on the running threshold, which is established from the rows
 /// of *every* file the query reads, so the key covers the TopK plan, the predicate and the set of files

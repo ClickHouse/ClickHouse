@@ -300,60 +300,61 @@ namespace
             || configuration.partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE;
     }
 
-    String getObjectStorageHash(const IObjectStorage & object_storage)
-    {
-        const String description = object_storage.getDescription();
-        return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
-    }
+}
 
-    /// The identity of the credentials with which `object_storage` reads, for the key of the page cache: it serves bytes
-    /// without a request, so a reader must not get the bytes read with other credentials (e.g. a reader allowed to list
-    /// the objects but not to read them). `std::nullopt` if it is not known, then each read is authorized by a `HEAD`
-    /// request with its own credentials instead. Not used for `Web`, whose key includes the URLs and the headers.
-    std::optional<String> getCredentialsIdentityForPageCache(IObjectStorage & object_storage)
+String getObjectStorageHash(const IObjectStorage & object_storage)
+{
+    const String description = object_storage.getDescription();
+    return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
+}
+
+std::optional<String> getCredentialsIdentityForPageCache(IObjectStorage & object_storage)
+{
+    switch (object_storage.getType())
     {
-        switch (object_storage.getType())
+        case ObjectStorageType::Local:
+            /// Read with the permissions of the server.
+            return String{};
+        case ObjectStorageType::S3:
         {
-            case ObjectStorageType::Local:
-                /// Read with the permissions of the server.
-                return String{};
-            case ObjectStorageType::S3:
-            {
 #if USE_AWS_S3
-                auto client = object_storage.tryGetS3StorageClient();
-                if (!client)
-                    return std::nullopt;
-                const auto & client_configuration = client->getClientConfiguration();
-                /// A client with its own HTTP client (`gcp_oauth`) authenticates requests outside of the AWS credentials
-                /// (with a bearer token), so the identity is not known.
-                if (!client_configuration.http_client.empty())
-                    return std::nullopt;
-                /// Anonymous credentials (`NOSIGN`) are empty, and all such readers share the same identity, unless they
-                /// authenticate with headers (`Authorization`, or a key of `SSE-C`), which are also part of the identity.
-                const auto credentials = client->getCredentials();
-                SipHash hash;
-                hash.update(credentials.GetAWSAccessKeyId());
-                hash.update('\0');
-                hash.update(credentials.GetAWSSecretKey());
-                hash.update('\0');
-                hash.update(credentials.GetSessionToken());
-                hash.update('\0');
-                for (const auto & header : client_configuration.extra_headers)
-                {
-                    hash.update(header.name);
-                    hash.update('\0');
-                    hash.update(header.value);
-                    hash.update('\0');
-                }
-                return toString(hash.get128());
-#else
+            auto client = object_storage.tryGetS3StorageClient();
+            if (!client)
                 return std::nullopt;
-#endif
+            const auto & client_configuration = client->getClientConfiguration();
+            /// A client with its own HTTP client (`gcp_oauth`) authenticates requests outside of the AWS credentials
+            /// (with a bearer token), so the identity is not known.
+            if (!client_configuration.http_client.empty())
+                return std::nullopt;
+            /// Anonymous credentials (`NOSIGN`) are empty, and all such readers share the same identity, unless they
+            /// authenticate with headers (`Authorization`, or a key of `SSE-C`), which are also part of the identity.
+            const auto credentials = client->getCredentials();
+            SipHash hash;
+            hash.update(credentials.GetAWSAccessKeyId());
+            hash.update('\0');
+            hash.update(credentials.GetAWSSecretKey());
+            hash.update('\0');
+            hash.update(credentials.GetSessionToken());
+            hash.update('\0');
+            for (const auto & header : client_configuration.extra_headers)
+            {
+                hash.update(header.name);
+                hash.update('\0');
+                hash.update(header.value);
+                hash.update('\0');
             }
-            default:
-                return std::nullopt;
+            return toString(hash.get128());
+#else
+            return std::nullopt;
+#endif
         }
+        default:
+            return std::nullopt;
     }
+}
+
+namespace
+{
 
     /// Whether `object_storage` reads a version of an object other than the current one (`?versionId=` of `S3`). The
     /// caches are keyed on the path and the ETag, and the metadata from a listing is of the current version, so such

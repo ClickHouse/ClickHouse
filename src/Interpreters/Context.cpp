@@ -73,6 +73,7 @@
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergReadEstimateCache.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonMetadataFilesCache.h>
 #include <Processors/Formats/Impl/ParquetMetadataCache.h>
 #include <Storages/StreamingStorageRegistry.h>
@@ -815,6 +816,7 @@ struct ContextSharedPart : boost::noncopyable
     mutable MMappedFileCachePtr mmap_cache TSA_GUARDED_BY(mutex);                     /// Cache of mmapped files to avoid frequent open/map/unmap/close and to reuse from several threads.
 #if USE_AVRO
     mutable IcebergMetadataFilesCachePtr iceberg_metadata_files_cache TSA_GUARDED_BY(mutex);   /// Cache of deserialized iceberg metadata files.
+    mutable IcebergReadEstimateCachePtr iceberg_read_estimate_cache TSA_GUARDED_BY(mutex);     /// Cache of the estimates of Iceberg reads.
     mutable PaimonMetadataFilesCachePtr paimon_metadata_files_cache TSA_GUARDED_BY(mutex);     /// Cache of deserialized paimon metadata files.
 #endif
 #if USE_PARQUET
@@ -6385,6 +6387,23 @@ void Context::clearIcebergMetadataFilesCache() const
     /// Clear the cache without holding context mutex to avoid blocking context for a long time
     if (cache)
         cache->clear();
+}
+
+void Context::setIcebergReadEstimateCache(size_t max_size_in_bytes)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (shared->iceberg_read_estimate_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Iceberg read estimate cache has been already created.");
+
+    if (max_size_in_bytes)
+        shared->iceberg_read_estimate_cache = std::make_shared<IcebergReadEstimateCache>(max_size_in_bytes);
+}
+
+std::shared_ptr<IcebergReadEstimateCache> Context::getIcebergReadEstimateCache() const
+{
+    std::lock_guard lock(shared->mutex);
+    return shared->iceberg_read_estimate_cache;
 }
 
 void Context::setPaimonMetadataFilesCache(const String & cache_policy, size_t max_size_in_bytes, size_t max_entries, double size_ratio)

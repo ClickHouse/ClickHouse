@@ -6,6 +6,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 #include <Common/Exception.h>
 #include <Common/FullyQualifiedObjectPath.h>
+#include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <base/EnumReflection.h>
 
@@ -358,6 +359,17 @@ void IcebergPathResolver::throwUnresolvable(const IcebergPathFromMetadata & meta
         metadata_path.serialize(),
         table_location,
         table_root);
+}
+
+void IcebergPathResolver::updateHash(SipHash & hash) const
+{
+    for (const String * value : {&table_location, &table_root, &blob_storage.type_name, &blob_storage.namespace_name})
+    {
+        hash.update(value->size());
+        hash.update(*value);
+    }
+    hash.update(blob_storage.allow_foreign_namespaces);
+    hash.update(blob_storage.reject_foreign_namespaces);
 }
 
 String IcebergPathResolver::resolve(const IcebergPathFromMetadata & metadata_path) const

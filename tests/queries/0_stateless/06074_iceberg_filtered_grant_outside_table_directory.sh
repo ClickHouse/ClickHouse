@@ -296,6 +296,16 @@ for s in m['snapshots']:
     s['manifest-list'] = s['manifest-list'].replace('/$DIR/mine/def/', '/$DIR/secret/').rsplit('/', 1)[0] + '/$manifest_list'"
 run -q "SELECT s FROM ${CLICKHOUSE_DATABASE}.t_def_copy"
 
+echo '-- the estimate of a join read, which an unfiltered grant has put in the cache'
+estimate="--use_datalake_metadata_statistics=1 --use_iceberg_read_estimate_cache=1 --use_statistics=1
+    --query_plan_optimize_join_order_randomize=0 --query_plan_optimize_join_order_limit=10
+    --query_plan_optimize_join_order_algorithm=greedy --query_plan_join_swap_table=auto
+    --use_hash_table_stats_for_join_reordering=0 --collect_hash_table_stats_during_joins=0
+    --enable_join_runtime_filters=0 --enable_parallel_replicas=0"
+explain_join="SELECT count() > 0 FROM (EXPLAIN keep_logical_steps = 1 SELECT s FROM $(f m) AS a JOIN (SELECT 'secret' AS s) AS b USING s)"
+run $estimate -q "$explain_join"
+as_user $estimate -q "$explain_join"
+
 $CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh, ${user}_hint, ${user}_slash, ${user}_pct, ${user}_wh, ${user}_rel"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_vip, t_whint, t_empty, t_local, t_local_own, t_local_def, t_local_rel, t_def_copy, t_escape_copy"
 rm -rf "$USER_DIR"

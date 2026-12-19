@@ -82,3 +82,6 @@ ACCESS_DENIED
 -- a table created from the function does not check the grant for its files
 created
 secret
+-- the estimate of a join read, which an unfiltered grant has put in the cache
+1
+ACCESS_DENIED

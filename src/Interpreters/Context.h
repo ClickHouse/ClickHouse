@@ -135,6 +135,7 @@ using ColumnsCacheWriteBudgetPtr = std::shared_ptr<ColumnsCacheWriteBudget>;
 class QueryMaxThreadsSnapshot;
 using QueryMaxThreadsSnapshotPtr = std::shared_ptr<QueryMaxThreadsSnapshot>;
 class IcebergMetadataFilesCache;
+class IcebergReadEstimateCache;
 class PaimonMetadataFilesCache;
 class ParquetMetadataCache;
 #if USE_GPU
@@ -1963,6 +1964,9 @@ public:
     void updateIcebergMetadataFilesCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<IcebergMetadataFilesCache> getIcebergMetadataFilesCache() const;
     void clearIcebergMetadataFilesCache() const;
+
+    void setIcebergReadEstimateCache(size_t max_size_in_bytes);
+    std::shared_ptr<IcebergReadEstimateCache> getIcebergReadEstimateCache() const;
 
     void setPaimonMetadataFilesCache(const String & cache_policy, size_t max_size_in_bytes, size_t max_entries, double size_ratio);
     void updatePaimonMetadataFilesCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);

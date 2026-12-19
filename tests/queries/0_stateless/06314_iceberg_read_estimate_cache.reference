@@ -1,0 +1,30 @@
+--- t01: the first query computes the estimate, t02 finds it, t03 does not use the cache
+Join: a[no_stats~499] ⋈ m[100]
+ResultRows: ~~499
+Join: a[no_stats~499] ⋈ m[100]
+ResultRows: ~~499
+Join: a[no_stats~499] ⋈ m[100]
+ResultRows: ~~499
+--- t04: another constant
+--- t05: a set built from a subquery
+--- t06: another setting that changes the pruning
+--- t07: a new snapshot
+Join: a[no_stats~549] ⋈ m[100]
+ResultRows: ~~549
+--- t08: the first snapshot
+Join: a[no_stats~499] ⋈ m[100]
+ResultRows: ~~499
+--- t09: a renamed column
+--- t10, t11: index hints
+--- hits, misses
+t01	0	1
+t02	1	0
+t03	0	0
+t04	0	1
+t05	0	0
+t06	0	1
+t07	0	1
+t08	0	1
+t09	0	1
+t10	0	0
+t11	0	0

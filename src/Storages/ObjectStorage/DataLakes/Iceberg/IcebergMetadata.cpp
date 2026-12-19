@@ -26,6 +26,7 @@
 #include <Formats/ReadSchemaUtils.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/indexHint.h>
 #include <Functions/tuple.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
@@ -42,6 +43,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ProcessList.h>
 #include <Storages/ObjectStorage/Utils.h>
@@ -71,6 +73,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergFieldParseHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergReadEstimateCache.h>
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ColumnsDescription.h>
@@ -103,7 +106,9 @@
 #include <Common/FieldVisitorToString.h>
 
 #include <Common/ProfileEvents.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/SharedLockGuard.h>
+#include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -186,6 +191,12 @@ extern const SettingsUInt64 iceberg_compaction_max_bytes_to_merge;
 extern const SettingsUInt64 iceberg_compaction_max_rows_to_merge;
 extern const SettingsBool use_iceberg_table_statistics_ndv;
 extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
+extern const SettingsBool use_iceberg_read_estimate_cache;
+extern const SettingsBool allow_key_condition_coalesce_rewrite;
+extern const SettingsBool analyze_index_with_multiple_key_columns_per_condition;
+extern const SettingsBool analyze_index_with_space_filling_curves;
+extern const SettingsUInt64 use_index_for_in_with_subqueries_max_values;
+extern const SettingsBool iceberg_tolerate_conflicting_manifest_schemas;
 }
 
 namespace
@@ -2022,6 +2033,86 @@ std::unordered_map<Int32, UInt64> readTableStatisticsDistinctValues(const Poco::
     return distinct_values;
 }
 
+/// The key of the estimate of a read in `IcebergReadEstimateCache`; std::nullopt if the estimate must not be shared.
+std::optional<UInt128> getReadEstimateCacheKey(
+    const PersistentTableComponents & persistent_components,
+    IObjectStorage & object_storage,
+    const TableStateSnapshot & table_state_snapshot,
+    Int64 snapshot_id,
+    const ColumnsDescription & columns,
+    const ActionsDAG * filter,
+    const Names & column_names,
+    const Settings & settings)
+{
+    if (filter)
+    {
+        for (const auto & node : filter->getNodes())
+        {
+            /// The pruning uses an `IN` set only if it is built, which a set from a subquery or a table may be in one query and not in another.
+            if (node.column)
+            {
+                const IColumn * column = node.column.get();
+                if (const auto * column_const = typeid_cast<const ColumnConst *>(column))
+                    column = &column_const->getDataColumn();
+                if (const auto * column_set = typeid_cast<const ColumnSet *>(column);
+                    column_set && !typeid_cast<const FutureSetFromTuple *>(column_set->getData().get()))
+                    return std::nullopt;
+            }
+            /// The pruning uses the predicate of an index hint, which `updateHash` leaves out.
+            if (node.function_base && FunctionIndexHint::tryGet(node.function_base))
+                return std::nullopt;
+        }
+    }
+
+    /// As for the page cache: an estimate made with the manifests read with some credentials is not given to others.
+    const auto credentials_identity = getCredentialsIdentityForPageCache(object_storage);
+    if (!credentials_identity)
+        return std::nullopt;
+
+    SipHash hash;
+    const auto update_string = [&](std::string_view value)
+    {
+        hash.update(value.size());
+        hash.update(value);
+    };
+
+    persistent_components.path_resolver.updateHash(hash);
+    update_string(getObjectStorageHash(object_storage));
+    update_string(*credentials_identity);
+    update_string(persistent_components.table_path);
+    update_string(persistent_components.table_uuid.value_or(""));
+    update_string(table_state_snapshot.metadata_file_path);
+    hash.update(table_state_snapshot.metadata_version);
+    hash.update(table_state_snapshot.schema_id);
+    hash.update(snapshot_id);
+
+    hash.update(column_names.size());
+    for (const auto & column_name : column_names)
+    {
+        update_string(column_name);
+        const auto column = columns.tryGetPhysical(column_name);
+        update_string(column ? column->type->getName() : "");
+    }
+
+    hash.update(filter != nullptr);
+    if (filter)
+        filter->updateHash(hash, /* build_independent */ true);
+
+    hash.update(queryConditionCacheSettingsSalt(settings));
+    for (const bool value :
+         {settings[Setting::use_iceberg_partition_pruning].value,
+          settings[Setting::use_iceberg_manifest_list_partition_pruning].value,
+          settings[Setting::use_iceberg_table_statistics_ndv].value,
+          settings[Setting::allow_key_condition_coalesce_rewrite].value,
+          settings[Setting::analyze_index_with_multiple_key_columns_per_condition].value,
+          settings[Setting::analyze_index_with_space_filling_curves].value,
+          settings[Setting::iceberg_tolerate_conflicting_manifest_schemas].value})
+        hash.update(value);
+    hash.update(settings[Setting::use_index_for_in_with_subqueries_max_values].value);
+
+    return hash.get128();
+}
+
 }
 
 std::optional<DataLakeReadEstimate>
@@ -2051,6 +2142,29 @@ IcebergMetadata::estimateRead(
     }
 
     const auto & settings = context->getSettingsRef();
+
+    /// Not for a read checked by a source grant: a hit reads no manifest file, so its grant would not be checked.
+    IcebergReadEstimateCachePtr estimate_cache;
+    if (settings[Setting::use_iceberg_read_estimate_cache] && !persistent_components.path_resolver.hasAccessCheck())
+        estimate_cache = context->getIcebergReadEstimateCache();
+
+    std::optional<UInt128> estimate_cache_key;
+    if (estimate_cache)
+        estimate_cache_key = getReadEstimateCacheKey(
+            persistent_components,
+            *object_storage,
+            *table_state_snapshot,
+            data_snapshot->snapshot_id,
+            storage_metadata_snapshot->getColumns(),
+            filter,
+            column_names,
+            settings);
+
+    if (estimate_cache_key)
+    {
+        if (auto cell = estimate_cache->get(*estimate_cache_key))
+            return cell->getEstimate(context);
+    }
 
     std::unordered_map<Int32, UInt64> table_distinct_values;
     if (settings[Setting::use_iceberg_table_statistics_ndv])
@@ -2198,6 +2312,10 @@ IcebergMetadata::estimateRead(
         return estimate;
     column_statistics.subtractDeletedRows(*deleted_rows);
     column_statistics.finalize(estimate);
+
+    if (estimate_cache_key)
+        estimate_cache->set(*estimate_cache_key, makeServerOwned<IcebergReadEstimateCacheCell>(estimate));
+
     return estimate;
 }
 

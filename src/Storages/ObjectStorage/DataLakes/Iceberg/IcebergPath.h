@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+class SipHash;
+
 namespace DB
 {
 class FileNamesGenerator;
@@ -189,6 +191,12 @@ public:
 
     [[nodiscard]] const String & getTableLocation() const { return table_location; }
     [[nodiscard]] const String & getTableRoot() const { return table_root; }
+
+    /// Whether `resolve` checks the source grant of the query for each path.
+    [[nodiscard]] bool hasAccessCheck() const { return static_cast<bool>(blob_storage.check_access); }
+
+    /// Hashes everything that decides how a path is resolved, so that two resolvers with the same hash resolve every path alike.
+    void updateHash(SipHash & hash) const;
 
     /// A path split into what names a file: the storage it is in and its components.
     struct ParsedPath

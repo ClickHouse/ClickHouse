@@ -46,6 +46,7 @@
 
 #if USE_AVRO
 #include <Processors/Formats/Impl/AvroConfluentSchemaRegistry.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergReadEstimateCache.h>
 #endif
 
 #if USE_AWS_S3
@@ -231,6 +232,9 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerSimpleCommand(Type::CLEAR_ICEBERG_METADATA_CACHE, AccessType::SYSTEM_DROP_ICEBERG_METADATA_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearIcebergMetadataFilesCache();
+        /// The estimates are computed from the metadata files.
+        if (auto cache = context.system_context->getIcebergReadEstimateCache())
+            cache->clear();
     });
     factory.registerSimpleCommand(Type::CLEAR_PAIMON_METADATA_CACHE, AccessType::SYSTEM_DROP_PAIMON_METADATA_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {

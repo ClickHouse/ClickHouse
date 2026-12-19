@@ -242,6 +242,8 @@ public:
     [[nodiscard]] const StatsMap & getStats() const { return stats; }
     [[nodiscard]] bool structureEquals(const ColumnStatistics & other) const;
     [[nodiscard]] std::shared_ptr<ColumnStatistics> cloneEmpty() const;
+    /// A copy that shares nothing with this object, its data type included. Only the statistics of the description are copied.
+    [[nodiscard]] std::shared_ptr<ColumnStatistics> clone() const;
 
 private:
     friend class MergeTreeStatisticsFactory;

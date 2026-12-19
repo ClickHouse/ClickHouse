@@ -10608,6 +10608,12 @@ With [`use_datalake_metadata_statistics`](#use_datalake_metadata_statistics) ena
 )", 0, \
         {"26.12", false, true, "Enabled by default."}, \
         {"26.11", false, false, "New setting to take the numbers of distinct values of Iceberg columns from the table statistics in `metadata.json` for join reordering."}) \
+    DECLARE(Bool, use_iceberg_read_estimate_cache, true, R"(
+With [`use_datalake_metadata_statistics`](#use_datalake_metadata_statistics) enabled, keep the estimate of an Iceberg read (its rows and column statistics, computed from the manifest files) in a server-wide cache, so that the next query that reads the same snapshot with the same columns, filter and settings does not read the manifest files again during planning. A snapshot never changes, so an entry never becomes stale. A filter with a set built from a subquery or a table is not cached.
+
+The size of the cache is set by the server setting [`iceberg_read_estimate_cache_size`](/reference/settings/server-settings/settings), and `SYSTEM CLEAR ICEBERG METADATA CACHE` clears it. The estimates drive join reordering and condition estimates only and never change query results. Available since version 27.1.
+)", 0, \
+        {"27.1", false, true, "New setting to cache the estimate of an Iceberg read between queries."}) \
     DECLARE(Bool, iceberg_tolerate_conflicting_manifest_schemas, true, R"(
 If enabled and the schema-id of an Iceberg manifest file is already registered from metadata.json, the metadata.json schema is used and the copy in the `schema` key of the manifest file header is ignored without being compared. If disabled, the manifest header copy is compared with the metadata.json schema, and a conflict fails the query with an ICEBERG_SPECIFICATION_VIOLATION error.
 

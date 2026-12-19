@@ -121,6 +121,11 @@ public:
 
     [[nodiscard]] UInt64 getTotalRows() const { return total_rows; }
 
+    /// A copy that estimates with `context_` and whose column statistics share nothing with these.
+    [[nodiscard]] std::shared_ptr<ConditionSelectivityEstimator> clone(ContextPtr context_) const;
+    /// The approximate amount of memory retained by this object, with the data types its column statistics hold.
+    [[nodiscard]] size_t allocatedBytes() const;
+
 private:
     friend class ColumnStatistics;
 
