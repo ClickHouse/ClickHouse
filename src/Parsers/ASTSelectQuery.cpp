@@ -756,12 +756,7 @@ void ASTSelectQuery::setFinal() // NOLINT method can be made const
 
 bool ASTSelectQuery::hasQueryParameters() const
 {
-    if (!has_query_parameters.has_value())
-    {
-        has_query_parameters = !analyzeReceiveQueryParams(make_intrusive<ASTSelectQuery>(*this)).empty();
-    }
-
-    return  has_query_parameters.value();
+    return !analyzeReceiveQueryParams(make_intrusive<ASTSelectQuery>(*this)).empty();
 }
 
 NameToNameMap ASTSelectQuery::getQueryParameters() const
