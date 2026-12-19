@@ -69248,47 +69248,47 @@
     },
     {
       "fileId": "e8979a71f738bd93536a8e75543357c5b786077e74ba46da77b43728ef5d8c0a",
-      "versionId": "3f471b089503dca265eeb27c5e2e096d9acca5a37e4b1cfbdbf62c94c1167ba8",
+      "versionId": "6b4ef9a2497d003b79d334249bb4b76ad95cc2bcadc3e2c67e359f321b14bc52",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-14T23:30:29.705Z",
+          "updatedAt": "2026-12-19T02:31:53.597Z",
           "fileName": "zh/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "b7e9acc60c13dcb30bb43be1aa1f1da608818c206cdd9295e22ac95016c1deda"
-        },
-        "ru": {
-          "updatedAt": "2026-12-14T23:30:29.716Z",
-          "fileName": "ru/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "b9db6743687be83184e5c40de106b72515e09560050666a8a88ee0ef0babc4f8"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-14T23:30:29.735Z",
-          "fileName": "pt-BR/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "f22518151c17b199dba3adce84ea92db838beafe0c47d0f8073ca76f7cc0723a"
-        },
-        "es": {
-          "updatedAt": "2026-12-14T23:30:29.740Z",
-          "fileName": "es/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "0ff99aa0b42f5c25f30728d4e2c54b99d686813b0045535890a4913334eb7fde"
+          "postProcessHash": "06e546c2e4b2c1e876d7b2cf4024874282fd21fdcf37e677388edf88af79e18e"
         },
         "ja": {
-          "updatedAt": "2026-12-14T23:30:29.747Z",
+          "updatedAt": "2026-12-19T02:31:53.604Z",
           "fileName": "ja/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "fdf6191936171229be8365f8cc72b65c3260f4b0b35be5b762dab954606a9a39"
+          "postProcessHash": "b8d98429885db16cba0cb70e28eaa1a2285f940f8ac2546bdbea1c0eddbf6f55"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T02:31:53.610Z",
+          "fileName": "es/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "84af8d043409b0186c859a0c86d890d6b49b6b93f92b7b3e2c6ead0ab68f2420"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-19T02:31:53.616Z",
+          "fileName": "pt-BR/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "4afc12dc2a0384f6e7f706d945dd496046db8af70f1a9e224ae8a04ef803934b"
+        },
+        "ru": {
+          "updatedAt": "2026-12-19T02:31:53.640Z",
+          "fileName": "ru/resources/changelogs/oss/2026.mdx",
+          "postProcessHash": "d4034d0a9642c11b03a3f4e8a1dee29e691fdd9e6a17cb4a8e9f3144e755f91e"
         },
         "fr": {
-          "updatedAt": "2026-12-14T23:30:29.753Z",
+          "updatedAt": "2026-12-19T02:31:53.646Z",
           "fileName": "fr/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "2369090436def3b7853c45e4a052781fed8db6244c67ceda618164b7c42f652b"
+          "postProcessHash": "b25a8629501a6a3dd97f4394d648e15f5972b3ef8594409e774dad19e5b22db2"
         },
         "ar": {
-          "updatedAt": "2026-12-14T23:30:29.763Z",
+          "updatedAt": "2026-12-19T02:31:53.655Z",
           "fileName": "ar/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "5bcda4f6084ddb14953ad75e7d6865a17caf76725c49fdfb963f9759916c9028"
+          "postProcessHash": "5de65461e52ba01b6d7b082f2b264ba3be77065168e5e9a72adbcd1a5cb07ebb"
         },
         "ko": {
-          "updatedAt": "2026-12-14T23:30:29.770Z",
+          "updatedAt": "2026-12-19T02:31:53.664Z",
           "fileName": "ko/resources/changelogs/oss/2026.mdx",
-          "postProcessHash": "1945b1da7dde2e17b615513745f20445174cbf589f3ee76573200e23dc141193"
+          "postProcessHash": "bee6f2afaf70b1fc74f419b5e1752ca46b103c9f0308728c9023370a48ac1b30"
         }
       },
       "fileName": "resources/changelogs/oss/2026.mdx"
