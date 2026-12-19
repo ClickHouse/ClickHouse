@@ -31,6 +31,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <TableFunctions/ITableFunction.h>
 #include <base/scope_guard.h>
 
 namespace DB
@@ -77,6 +78,7 @@ namespace ErrorCodes
     "partition_columns_in_data_file",
     "client_id",
     "tenant_id",
+    "version_id",
 };
 
 static constexpr std::string_view metadata_key_prefix = "metadata.";
@@ -104,6 +106,21 @@ static void validateBlobMetadataValue(const String & name, const String & value)
             name);
 }
 
+String StorageAzureConfiguration::getRawURI() const
+{
+    /// A disk adds a key prefix that the URL does not name.
+    if (disk)
+        return {};
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), blob_path.path);
+}
+
+String StorageAzureConfiguration::getURIForAccessCheck(const String & write_path) const
+{
+    if (disk)
+        return {};
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), write_path);
+}
+
 SecretArgumentsSpec StorageAzureConfiguration::getSecretArgumentsSpec() const
 {
     return azureTableEngineSecretArguments();
@@ -113,6 +130,16 @@ void StorageAzureConfiguration::check(ContextPtr context)
 {
     auto url = parseURI(connection_params.getConnectionURLWithoutQuery());
     context->getGlobalContext()->getRemoteHostFilter().checkURL(url);
+
+    /// A listing returns only blobs with a current version, so a deleted blob would be skipped silently.
+    /// The read path also has the globs that hive partitioning and a queue add to the path.
+    if (!blob_version_id.empty() && (blob_path.hasGlobs() || getPathForRead().hasGlobs()))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The `version_id` argument reads a version of a single blob, so it cannot be used with a path that "
+            "lists blobs (globs, hive partitioning or a queue): {}",
+            getPathForRead().path);
+
     StorageObjectStorageConfiguration::check(context);
 }
 
@@ -161,7 +188,8 @@ ObjectStoragePtr StorageAzureConfiguration::createObjectStorage(ContextPtr conte
         connection_params,
         connection_params.getContainer(),
         connection_params.getConnectionURL(),
-        /*common_key_prefix*/ "");
+        /*common_key_prefix*/ "",
+        blob_version_id);
 }
 
 AzureBlobStorage::ConnectionParams getAzureConnectionParams(
@@ -310,6 +338,7 @@ void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & co
     structure = collection.getOrDefault<String>("structure", "auto");
     format = collection.getOrDefault<String>("format", format);
     compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
+    blob_version_id = collection.getOrDefault<String>("version_id", "");
 
     if (collection.has("partition_strategy"))
     {
@@ -492,11 +521,11 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
     const auto key_value_args = parseKeyValueArguments(ASTs(engine_args.begin() + count, engine_args.end()), context);
     for (const auto & [key, _] : key_value_args)
     {
-        if (key != "partition_strategy" && key != "partition_columns_in_data_file")
+        if (key != "partition_strategy" && key != "partition_columns_in_data_file" && key != "version_id")
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "Unexpected key-value argument `{}`: only `partition_strategy` and `partition_columns_in_data_file` "
-                "can be passed as key-value arguments",
+                "Unexpected key-value argument `{}`: only `partition_strategy`, `partition_columns_in_data_file` "
+                "and `version_id` can be passed as key-value arguments",
                 key);
     }
 
@@ -829,6 +858,9 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
         partition_columns_in_data_file_was_set = true;
     }
 
+    if (auto it = key_value_args.find("version_id"); it != key_value_args.end())
+        blob_version_id = it->second.safeGet<String>();
+
     /// A key-value strategy gets the same default as the named-collection form.
     if (key_value_args.contains("partition_strategy") && !partition_columns_in_data_file_was_set)
         partition_columns_in_data_file = partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE;
@@ -1026,6 +1058,11 @@ void StorageAzureConfiguration::initializeFromParsedArguments(const AzureStorage
     StorageObjectStorageConfiguration::initializeFromParsedArguments(parsed_arguments);
     blob_path = parsed_arguments.blob_path;
     connection_params = parsed_arguments.connection_params;
+    blob_version_id = parsed_arguments.blob_version_id;
+
+    /// A data lake table has many files, and a version ID belongs to one blob.
+    if (!blob_version_id.empty() && isDataLakeConfiguration())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `version_id` argument cannot be used with a data lake table");
 }
 
 std::string StorageAzureConfiguration::getMetadataLocationURI() const
