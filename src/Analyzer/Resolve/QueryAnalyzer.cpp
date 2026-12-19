@@ -7148,6 +7148,10 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
         && (can_ship(scope.context) || (scope.context->hasQueryContext() && can_ship(scope.context->getQueryContext()))))
         return;
 
+    /// Such a body is read without the invoker's filters and custom key, which then apply to the columns of the view.
+    if (StorageView::readsTableFunctionWithStoredCredentials(view_metadata))
+        return;
+
     auto storage_id = storage->getStorageID();
 
     /// Inlining replaces the view's TableNode with the view body, so the SELECT check the planner
