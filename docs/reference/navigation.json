@@ -936,6 +936,7 @@
         "reference/formats/MySQLWire",
         "reference/formats/Native",
         "reference/formats/NativeWithDefaults",
+        "reference/formats/NetCDF",
         "reference/formats/Npy",
         "reference/formats/Null",
         "reference/formats/ODBCDriver2",
