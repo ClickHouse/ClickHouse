@@ -753,6 +753,8 @@ protected:
     mutable QuerySchedulingGroupPtr scheduling_group;
     /// Group of the query this query context is a part of, see `setParentSchedulingGroup`.
     QuerySchedulingGroupPtr parent_scheduling_group;
+    /// Id of the group of the query this query context is a part of, see `setSchedulingGroupId`.
+    std::optional<UUID> scheduling_group_id;
 
     /// The query changes only metadata (see `isMetadataQuery`), so it is exempt from workload scheduling.
     /// Copied to child contexts, so the sub-queries it runs are exempt too.
@@ -1154,6 +1156,8 @@ public:
     /// Makes this query context a part of the query that owns `group`, scheduled under the settings of that
     /// query, not its own. Call after `makeQueryContext` and before the group is created.
     void setParentSchedulingGroup(QuerySchedulingGroupPtr group);
+    /// Like `setParentSchedulingGroup`, for a part of a query that runs on another server: the group is found by its id.
+    void setSchedulingGroupId(const UUID & id);
     /// Marks the query as a metadata query (see `is_metadata_query`).
     /// Must be called before the workload classifier is first acquired.
     void setMetadataQuery();

@@ -186,11 +186,13 @@ struct StatelessTaskExecutor::TaskSetup
     LogsLevel client_logs_level = LogsLevel::none;
 };
 
-StatelessTaskExecutor::TaskSetup StatelessTaskExecutor::setupTask(const String & unique_task_id, const DistributedQueryTaskDescription & task_description, const String & unique_query_id, const TaskCollectors & collectors, const OpenTelemetry::TracingContext & trace_context)
+StatelessTaskExecutor::TaskSetup StatelessTaskExecutor::setupTask(const String & unique_task_id, const DistributedQueryTaskDescription & task_description, const String & unique_query_id, const TaskCollectors & collectors, const OpenTelemetry::TracingContext & trace_context, const std::optional<UUID> & scheduling_group_id)
 {
     ContextPtr global_context = Context::getGlobalContextInstance();
     ContextMutablePtr query_context = Context::createCopy(global_context);
     query_context->makeQueryContext();
+    if (scheduling_group_id)
+        query_context->setSchedulingGroupId(*scheduling_group_id);
     {
         /// Start from the context's client info rather than a default-constructed one:
         /// `makeQueryContext` filled the zero client version with this server's own version,
@@ -237,7 +239,7 @@ StatelessTaskExecutor::TaskSetup StatelessTaskExecutor::setupTask(const String &
     return setup;
 }
 
-String StatelessTaskExecutor::openQuery(const String & unique_query_id, UInt64 lease_ms)
+String StatelessTaskExecutor::openQuery(const String & unique_query_id, UInt64 lease_ms, const std::optional<UUID> & scheduling_group_id)
 {
     if (lease_ms < MIN_QUERY_LEASE_MS || lease_ms > MAX_QUERY_LEASE_MS)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The lease of query {} must be between {} and {} ms, got {}", unique_query_id,
@@ -250,6 +252,7 @@ String StatelessTaskExecutor::openQuery(const String & unique_query_id, UInt64 l
         query.unique_query_id = unique_query_id;
         query.lease_ms = lease_ms;
         query.expires_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(lease_ms);
+        query.scheduling_group_id = scheduling_group_id;
         expires_at = query.expires_at;
     }
     LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Opened query {} under token {} with a lease of {} ms", unique_query_id, token, lease_ms);
@@ -332,6 +335,7 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
             for (auto & task : prepared)
             {
                 task.state->query_wakeup = query->wakeup;
+                task.state->scheduling_group_id = query->scheduling_group_id;
                 if (!query->tasks.try_emplace(task.unique_task_id, task.state).second)
                 {
                     LOG_WARNING(getLogger("StatelessTaskExecutor"), "Ignoring a repeated start of task {}", task.unique_task_id);
@@ -387,7 +391,8 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
 
         auto task_function = [unique_task_id, task_description = std::move(task_description_), distributed_query_id = unique_query_id,
             collectors = task_state->collectors, trace_context = std::move(trace_context_), logs_queue_slot = task_state->logs_queue,
-            query_condition_cache_delta = task_state->query_condition_cache_delta, query_wakeup = task_state->query_wakeup, task_promise, is_task_cancelled, update_progress, report_failure] mutable
+            query_condition_cache_delta = task_state->query_condition_cache_delta, query_wakeup = task_state->query_wakeup,
+            scheduling_group_id = task_state->scheduling_group_id, task_promise, is_task_cancelled, update_progress, report_failure] mutable
         {
             /// The promise must be fulfilled strictly after the last log line of this task:
             /// `getStatuses` treats a ready future as a terminal state
@@ -396,7 +401,7 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
             {
                 /// Set up on the task's thread, so the dispatch reply does not wait for it.
                 auto [query_context, object_storage, object_storage_path, logs_queue, client_logs_level]
-                    = setupTask(unique_task_id, task_description, distributed_query_id, collectors, trace_context);
+                    = setupTask(unique_task_id, task_description, distributed_query_id, collectors, trace_context, scheduling_group_id);
                 logs_queue_slot->set(logs_queue);
                 if (query_condition_cache_delta)
                     query_context->setQueryConditionCacheSink(query_condition_cache_delta);

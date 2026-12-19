@@ -1,8 +1,11 @@
 #pragma once
 
+#include <Core/UUID.h>
 #include <Interpreters/Context_fwd.h>
 #include <Server/StatelessWorker/StatelessWorkerProtocol.h>
 #include <base/types.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -13,8 +16,10 @@ struct DistributedQueryTaskBatch;
 String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, const ContextPtr & context);
 
 /// Opens the query `unique_query_id` on the worker with a lease of `lease_ms` and returns its token. Retried: each try opens it
-/// under a new token, and the worker drops an unused one when its lease ends.
-String openQuery(const String & endpoint_uri, const String & unique_query_id, UInt64 lease_ms, const ContextPtr & context);
+/// under a new token, and the worker drops an unused one when its lease ends. The tasks of the query join the scheduling group
+/// `scheduling_group_id` there; an older worker ignores it.
+String openQuery(const String & endpoint_uri, const String & unique_query_id, UInt64 lease_ms, const ContextPtr & context,
+    const std::optional<UUID> & scheduling_group_id = {});
 
 /// Sends `start_tasks` with the tasks of `batch`, all of the query `unique_query_id` open under `token` on this worker.
 /// `collectors` names what the worker collects for them (the `collect` URL parameter); status replies carry only those payloads.

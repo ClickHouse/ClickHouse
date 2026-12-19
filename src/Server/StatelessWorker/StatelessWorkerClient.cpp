@@ -93,10 +93,14 @@ String sendQueryOperation(const String & endpoint_uri, const String & operation,
 
 }
 
-String openQuery(const String & endpoint_uri, const String & unique_query_id, UInt64 lease_ms, const ContextPtr & context)
+String openQuery(const String & endpoint_uri, const String & unique_query_id, UInt64 lease_ms, const ContextPtr & context,
+    const std::optional<UUID> & scheduling_group_id)
 {
+    Poco::URI::QueryParameters parameters{{"lease_ms", std::to_string(lease_ms)}};
+    if (scheduling_group_id)
+        parameters.emplace_back("group_id", toString(*scheduling_group_id));
     const String reply = sendQueryOperation(endpoint_uri, "open_query", unique_query_id, /*token=*/ "", /*timeout_seconds=*/ 10,
-        /*max_tries=*/ 3, context, {{"lease_ms", std::to_string(lease_ms)}});
+        /*max_tries=*/ 3, context, parameters);
     ReadBufferFromString in(reply);
     String token;
     readStringBinary(token, in);

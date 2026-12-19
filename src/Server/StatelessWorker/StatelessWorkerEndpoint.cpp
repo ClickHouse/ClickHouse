@@ -353,9 +353,13 @@ void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & para
     {
         auto unique_query_id = params.get("query_id");
         const UInt64 lease_ms = parse<UInt64>(params.get("lease_ms"));
+        /// An older coordinator does not send it.
+        std::optional<UUID> scheduling_group_id;
+        if (params.has("group_id"))
+            scheduling_group_id = parseFromString<UUID>(params.get("group_id"));
         body->ignoreAll();
         body.reset();
-        const auto token = task_runner->openQuery(unique_query_id, lease_ms);
+        const auto token = task_runner->openQuery(unique_query_id, lease_ms, scheduling_group_id);
         fiu_do_on(FailPoints::stateless_worker_open_query_reply_lost,
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of the reply to opening query {}", unique_query_id);

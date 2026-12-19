@@ -2,6 +2,7 @@
 
 #include <Server/StatelessWorker/StatelessWorkerClient.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/QuerySchedulingGroup.h>
 #include <IO/WriteHelpers.h>
 #include <Core/Settings.h>
 #include <Common/CurrentMetrics.h>
@@ -192,7 +193,7 @@ std::optional<String> RemoteTaskDispatcher::openOnWorker(Worker & worker)
     }
     const String & endpoint_uri = worker.endpoint_uri;
     ProfileEvents::increment(ProfileEvents::DistributedPlanQueryOpenRequests);
-    const auto opened_token = openQuery(endpoint_uri, unique_query_id, query_lease_ms, context);
+    const auto opened_token = openQuery(endpoint_uri, unique_query_id, query_lease_ms, context, context->getSchedulingGroup()->getId());
     auto token = running_tasks.addOpenedWorker(endpoint_uri, opened_token);
     if (token != opened_token)
     {
