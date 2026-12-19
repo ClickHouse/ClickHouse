@@ -28,6 +28,7 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
@@ -54,6 +55,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <fmt/ranges.h>
+#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
@@ -441,6 +443,10 @@ std::optional<PreformattedMessage> getReasonChildPlanSetsCannotBeShipped(QueryPl
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
+    /// The distributed executor takes the query context from the current thread.
+    if (!CurrentThread::tryGetQueryContext())
+        return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
+
     /// A distributed read is bucketed and pinned to the coordinator's part list, so it cannot be
     /// served from a projection (`ReadFromMergeTree::serialize` refuses it) and
     /// `disableProjectionsForDistributedPlan` turns projection rewrites off for a distributed plan.
@@ -803,6 +809,26 @@ static QueryPlanStepPtr makeMergeOfPartialStates(
     return merge_step;
 }
 
+/// True if a sorting step produces the input of `node`, through steps with one main input and no aggregation.
+static bool hasSortedInput(const QueryPlan::Node & node)
+{
+    const QueryPlan::Node * current = &node;
+    while (true)
+    {
+        const IQueryPlanStep * step = current->step.get();
+        const bool builds_beside_main_input = typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const MaterializingCTEsStep *>(step);
+        if (current->children.empty() || (current->children.size() > 1 && !builds_beside_main_input))
+            return false;
+
+        current = current->children.front();
+        step = current->step.get();
+        if (typeid_cast<const SortingStep *>(step))
+            return true;
+        if (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step))
+            return false;
+    }
+}
+
 void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Is this an aggregating step?
@@ -814,6 +840,10 @@ void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & no
     if (node.children.size() != 1)
         return;
     QueryPlan::Node * source = node.children[0];
+
+    /// The sorted gather below merges the sorted streams into one, so the aggregation stays above it and reads its input in order.
+    if (aggregationDependsOnInputOrder(*aggregating_step) && hasSortedInput(node))
+        return;
 
     Names aggregation_keys = aggregating_step->getParams().keys;
 
@@ -1034,6 +1064,10 @@ void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, Quer
     auto & new_sorting_node = nodes.emplace_back();
     new_sorting_node.step = std::move(node.step);
     new_sorting_node.children = {&exchange_scatter_node};
+
+    /// The gather merges the sort's streams, so a split by the window's partitions would only stall that merge.
+    if (sorting_step->hasPartitions())
+        sorting_step->setPartitionByDescription({});
 
     QueryPlan::Node * gather_input = &new_sorting_node;
 
@@ -1289,6 +1323,8 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
         window_step->getSortSettings(), window_step->getFunctionSettings());
     bucket_window->setStepDescription(*window_step);
     gather_step->updateInputHeader(bucket_window->getOutputHeader());
+
+    sorting_step->setPartitionByDescription(partition_by);
 
     /// Move the gather above the window; the children links already form the target chain.
     subtree_root.step = std::move(gather_source.step);

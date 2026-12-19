@@ -18,9 +18,11 @@ private:
     /// Cached `nested->supportsPooling`, so that the check is O(1) instead of a walk over the whole nested
     /// chain: `create` asks it of every level, which is quadratic in the depth for a deeply nested `Array`.
     bool nested_supports_pooling;
+    bool nested_has_fast_binary_range;
 
     SerializationArray(const SerializationPtr & nested_, const DataTypePtr & nested_type_)
         : nested(nested_), nested_type(nested_type_), nested_supports_pooling(nested->supportsPooling())
+        , nested_has_fast_binary_range(nested->hasFastSerializeBinaryRange())
     {
     }
 
