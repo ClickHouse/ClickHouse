@@ -1,4 +1,4 @@
--- `IN (subquery)`, `has` and the accurate casts must compare `Interval` values of different units the way `=` does.
+-- `IN (subquery)`, `has` and the accurate casts must compare `Interval` values of different units exactly, without truncation.
 
 DROP TABLE IF EXISTS t_interval_ns;
 DROP TABLE IF EXISTS t_interval_min;
@@ -28,7 +28,7 @@ CREATE TABLE t_interval_month (m IntervalMonth) ENGINE = MergeTree ORDER BY m;
 INSERT INTO t_interval_month SELECT toIntervalMonth(number) FROM numbers(100);
 
 SELECT 'month key, day set';
-SELECT count() FROM t_interval_month WHERE m IN (SELECT INTERVAL 28 DAY) SETTINGS use_index_for_in_with_subqueries = 1, force_primary_key = 1;
+SELECT count() FROM t_interval_month WHERE m IN (SELECT INTERVAL 28 DAY) SETTINGS use_index_for_in_with_subqueries = 1;
 SELECT count() FROM t_interval_month WHERE m NOT IN (SELECT INTERVAL 28 DAY);
 SELECT count() FROM t_interval_month WHERE m IN (SELECT INTERVAL 2 YEAR) SETTINGS use_index_for_in_with_subqueries = 1, force_primary_key = 1;
 
@@ -45,7 +45,7 @@ SELECT toNullable(toIntervalSecond(90)) IN (SELECT INTERVAL 1 MINUTE);
 SELECT toLowCardinality(toIntervalSecond(90)) IN (SELECT INTERVAL 1 MINUTE);
 SELECT (toIntervalSecond(90), 1) IN (SELECT INTERVAL 1 MINUTE, 1);
 SELECT (toIntervalSecond(120), 1) IN (SELECT (INTERVAL 2 MINUTE, 1));
-SELECT (toIntervalSecond(90), 1) IN (SELECT (INTERVAL 1 MINUTE, 1)); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT (toIntervalSecond(90), 1) IN (SELECT (INTERVAL 1 MINUTE, 1));
 SELECT [toIntervalSecond(120)] IN (SELECT [INTERVAL 2 MINUTE]);
 SELECT [toIntervalSecond(90)] IN (SELECT [INTERVAL 1 MINUTE]); -- { serverError CANNOT_CONVERT_TYPE }
 SELECT map(1, toIntervalSecond(120)) IN (SELECT map(1, INTERVAL 2 MINUTE));

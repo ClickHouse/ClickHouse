@@ -863,7 +863,7 @@ private:
                 return nullptr;
 
             /// The cast can wrap and unsort the array, which `executeConst` binary-searches for a constant needle;
-            /// a non-constant array is searched linearly.
+            /// a non-constant needle is searched linearly.
             if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
             {
                 if (isColumnConst(*arguments[1].column))
