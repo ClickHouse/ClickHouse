@@ -43,10 +43,10 @@ struct NodeSlot
     explicit NodeSlot(ASTPtr & root_) : root(&root_) {}
     NodeSlot(IAST & parent_, size_t index_) : parent(&parent_), index(index_) {}
 
-    ASTPtr & pointer() const { return parent ? parent->children[index] : *root; }
+    [[nodiscard]] ASTPtr & pointer() const { return parent ? parent->children[index] : *root; }
 
     /// The node for modification. If it is referenced from somewhere else, it is replaced with its copy first.
-    IAST & mutableNode() const { return parent ? parent->mutableChild(index) : IAST::mutateInPlace(*root); }
+    [[nodiscard]] IAST & mutableNode() const { return parent ? parent->mutableChild(index) : IAST::mutateInPlace(*root); }
 };
 
 boost::intrusive_ptr<ASTFunction> makeFunctionWithArguments(const String & name, ASTs arguments)

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <set>
 #include <string_view>
+#include <utility>
 #include <Common/SetWithMemoryTracking.h>
 
 class SipHash;
@@ -204,7 +205,7 @@ public:
     T & mutableChild(boost::intrusive_ptr<const T> & member)
     {
         /// Hold the child in a pointer of the common type during the replacement.
-        ASTPtr slot = std::move(member);
+        ASTPtr slot = std::exchange(member, nullptr);
         SCOPE_EXIT({ member = boost::static_pointer_cast<const T>(std::move(slot)); });
         return castMutableChild<T>(mutableChildImpl(slot));
     }
@@ -628,7 +629,7 @@ protected:
 
         /// The callback takes a pointer of the common type. The reference is moved to it and back,
         /// so the number of references to the child is the same while the callback looks at it.
-        ASTPtr common = std::move(member);
+        ASTPtr common = std::exchange(member, nullptr);
         SCOPE_EXIT({ member = boost::intrusive_ptr<const T>(dynamic_cast<const T *>(common.get())); });
 
         f(nullptr, &common);
