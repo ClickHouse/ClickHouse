@@ -544,6 +544,17 @@ ALWAYS_INLINE void reverseTranspose(const char * src, char * dst, UInt32 num_bit
         return;
     }
 #endif
+#if T64_CODEC_SIMD_TRANSPOSE && CH_SIMD_ARM
+    /// Narrow values, the bit variants, the partial last matrix and a malformed header that claims more bits than the type has keep the generic code.
+    if constexpr (!full && sizeof(T) >= 2)
+    {
+        if (num_bits > 8 && num_bits <= 8 * sizeof(T) && tail == CompressionCodecT64::MATRIX_SIZE)
+        {
+            T64Transpose::simd::reverseTransposeByteRows<T>(src, dst, num_bits, common_negative, common_positive, sign_bit);
+            return;
+        }
+    }
+#endif
     {
 #if CH_SIMD_ARM
         [[clang::always_inline]]
