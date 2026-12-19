@@ -101,7 +101,7 @@ void PostgreSQLSettings::loadFromQueryContext(const Context & context, const AST
             settings_ast->is_standalone = false;
             store_into->set(store_into->settings, settings_ast);
         }
-        store_into->settings->changes.emplace_back(name, std::move(value));
+        store_into->mutableChild(store_into->settings).changes.emplace_back(name, std::move(value));
     }
 }
 

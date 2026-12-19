@@ -49,7 +49,7 @@ QueryTreeNodePtr InterpolateNode::cloneImpl() const
     return cloned;
 }
 
-ASTPtr InterpolateNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr InterpolateNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto result = make_intrusive<ASTInterpolateElement>();
 

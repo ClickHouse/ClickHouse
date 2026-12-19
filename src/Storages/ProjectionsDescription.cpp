@@ -464,7 +464,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     bool check_settings_of_query)
 {
     auto projection_order_by = query.orderBy();
-    result.query_ast = query.cloneToASTSelect();
+    auto query_ast = query.cloneToASTSelect();
 
     /// Store the WHERE clause AST if present (Issue #74234).
     /// This will be used by the optimizer to check if a query's WHERE implies
@@ -482,21 +482,24 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);
 
     /// make it a real `ORDER BY`; `tuple` because a matcher is valid only as a function argument
-    auto & select_query = result.query_ast->as<ASTSelectQuery &>();
+    auto & select_query = query_ast->as<ASTSelectQuery &>();
     if (projection_order_by)
     {
+        auto & select_expression_list = select_query.mutableChild(select_query.refSelect());
+
         auto order_by_element = make_intrusive<ASTOrderByElement>();
         order_by_element->direction = 1;
         order_by_element->nulls_direction = 1;
-        order_by_element->children.push_back(makeASTFunction("tuple", select_query.select()->children.back()));
-        select_query.select()->children.pop_back();
+        order_by_element->children.push_back(makeASTFunction("tuple", select_expression_list.children.back()));
+        select_expression_list.children.pop_back();
 
         auto order_by = make_intrusive<ASTExpressionList>();
         order_by->children.push_back(std::move(order_by_element));
         select_query.setExpression(ASTSelectQuery::Expression::ORDER_BY, std::move(order_by));
     }
 
-    storeSettingsOfProjectionQuery(result.query_ast, query_context);
+    storeSettingsOfProjectionQuery(select_query, query_context);
+    result.query_ast = std::move(query_ast);
 
     auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context);
     const auto & query_tree = planner.getQueryTree();
@@ -520,8 +523,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             /// a matcher can give no columns: the key is then the last expression of `SELECT`, as before
             const auto & order_by_nodes = sort_expression->as<FunctionNode &>().getArguments().getNodes();
             const auto & key_node = order_by_nodes.empty() ? query_node.getProjection().getNodes().back() : order_by_nodes.back();
-            projection_order_by = key_node->toAST(ast_options);
-            projection_order_by->setAlias({});
+            auto key_ast = key_node->toAST(ast_options);
+            key_ast->setAlias({});
+            projection_order_by = std::move(key_ast);
         }
 
         /// An identifier in `WHERE` may refer to an alias of the query, not to the column: the rows are filtered
@@ -675,7 +679,7 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     ProjectionDescription result;
 
     auto select_query = make_intrusive<ASTProjectionSelectQuery>();
-    ASTPtr select_expression_list = make_intrusive<ASTExpressionList>();
+    auto select_expression_list = make_intrusive<ASTExpressionList>();
     /// The i-th min/max pair below is answered from slot i of the part min-max index, whose own order is
     /// derived the same way: from the partition key column names, never from the table column order.
     Names sorted_minmax_columns = minmax_columns;
@@ -706,8 +710,11 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     if (partition_columns && !partition_columns->children.empty())
     {
         auto partition_columns_copy = partition_columns->clone();
-        for (const auto & partition_column : partition_columns_copy->children)
-            KeyDescription::moduloToModuloLegacyRecursive(partition_column);
+        for (size_t i = 0; i < partition_columns_copy->children.size(); ++i)
+        {
+            if (partition_columns_copy->children[i])
+                KeyDescription::moduloToModuloLegacyRecursive(partition_columns_copy->mutableChild(i));
+        }
         select_query->setExpression(ASTProjectionSelectQuery::Expression::GROUP_BY, std::move(partition_columns_copy));
     }
 

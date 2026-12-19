@@ -70,7 +70,7 @@ private:
 
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
@@ -87,25 +87,27 @@ VectorWithMemoryTracking<size_t> TableFunctionViewIfPermitted::skipAnalysisForAr
     return {0};
 }
 
-void TableFunctionViewIfPermitted::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionViewIfPermitted::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto * function = ast_function->as<ASTFunction>();
+    auto * function = ast_function.as<ASTFunction>();
     if (!function || !function->arguments || (function->arguments->children.size() != 2))
         throw Exception(
             ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
             "Table function '{}' requires two arguments: a SELECT query and a table function",
             getName());
 
-    const auto & arguments = function->arguments->children;
-    auto * select = arguments[0]->as<ASTSelectWithUnionQuery>();
+    auto & arguments = function->mutableChild(function->arguments);
+    const auto * select = arguments.children[0]->as<ASTSelectWithUnionQuery>();
     if (!select)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' requires a SELECT query as its first argument", getName());
     create.set(create.select, select->clone());
 
-    else_ast = arguments[1];
-    if (!else_ast->as<ASTFunction>())
+    if (!arguments.children[1]->as<ASTFunction>())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' requires a table function as its second argument", getName());
-    else_table_function = TableFunctionFactory::instance().get(else_ast, context);
+
+    /// The arguments of the `ELSE` function are evaluated in it, like the ones of this function.
+    else_table_function = TableFunctionFactory::instance().get(arguments.mutableChild(1), context);
+    else_ast = arguments.children[1];
 }
 
 ColumnsDescription TableFunctionViewIfPermitted::getActualTableStructure(ContextPtr context, bool is_insert_query) const

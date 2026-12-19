@@ -43,6 +43,14 @@ bool canonicalNameCanReparseShape(const String & canonical_name, const ASTFuncti
     return true;
 }
 
+/// The tree is rewritten in place, without copy-on-write: its owner holds pointers to its nodes
+/// (see `IAST::assumeMutableRef`).
+void visitChild(const IAST * child)
+{
+    if (child)
+        FunctionNameNormalizer::visit(&child->assumeMutableRef());
+}
+
 }
 
 void FunctionNameNormalizer::visit(IAST * ast)
@@ -54,11 +62,11 @@ void FunctionNameNormalizer::visit(IAST * ast)
     // have the same name as function, e.g. Log.
     if (auto * node_storage = ast->as<ASTStorage>())
     {
-        visit(node_storage->partition_by);
-        visit(node_storage->primary_key);
-        visit(node_storage->order_by);
-        visit(node_storage->sample_by);
-        visit(node_storage->ttl_table);
+        visitChild(node_storage->partition_by);
+        visitChild(node_storage->primary_key);
+        visitChild(node_storage->order_by);
+        visitChild(node_storage->sample_by);
+        visitChild(node_storage->ttl_table);
         return;
     }
 
@@ -66,8 +74,8 @@ void FunctionNameNormalizer::visit(IAST * ast)
     // have the same name as function, e.g. Date.
     if (auto * node_decl = ast->as<ASTColumnDeclaration>())
     {
-        visit(node_decl->getDefaultExpression().get());
-        visit(node_decl->getTTL().get());
+        visitChild(node_decl->getDefaultExpression().get());
+        visitChild(node_decl->getTTL().get());
         return;
     }
 
@@ -85,7 +93,7 @@ void FunctionNameNormalizer::visit(IAST * ast)
     {
         if (ttl_elem && child == ttl_elem->recompression_codec)
             continue;
-        visit(child.get());
+        visitChild(child.get());
     }
 }
 

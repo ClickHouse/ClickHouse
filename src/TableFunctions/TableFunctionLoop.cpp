@@ -37,7 +37,7 @@ namespace DB
             StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const String & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
             const char * getStorageEngineName() const override { return "Loop"; }
             ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-            void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+            void parseArguments(IAST & ast_function, ContextPtr context) override;
 
             // save the inner table function AST
             ASTPtr inner_table_function_ast;
@@ -57,14 +57,14 @@ namespace DB
 
     }
 
-    void TableFunctionLoop::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+    void TableFunctionLoop::parseArguments(IAST & ast_function, ContextPtr context)
     {
-        const auto & args_func = ast_function->as<ASTFunction &>();
+        auto & args_func = ast_function.as<ASTFunction &>();
 
         if (!args_func.arguments)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function 'loop' must have arguments.");
 
-        auto & args = args_func.arguments->children;
+        auto & args = args_func.mutableChild(args_func.arguments).children;
         if (args.empty())
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "No arguments provided for table function 'loop'");
 
@@ -147,6 +147,7 @@ namespace DB
             bool is_insert_query) const
     {
         StoragePtr storage;
+        MutableASTPtr evaluated_inner_table_function_ast;
         if (!inner_table_function_ast)
         {
             String database_name = loop_database_name;
@@ -174,9 +175,11 @@ namespace DB
         }
         else
         {
-            auto inner_table_function = TableFunctionFactory::instance().get(inner_table_function_ast, context);
+            /// The arguments of the inner function are evaluated in a copy of it, and the storage gets this copy.
+            evaluated_inner_table_function_ast = inner_table_function_ast->clone();
+            auto inner_table_function = TableFunctionFactory::instance().get(*evaluated_inner_table_function_ast, context);
             storage = inner_table_function->execute(
-                    inner_table_function_ast,
+                    evaluated_inner_table_function_ast,
                     context,
                     table_name,
                     std::move(cached_columns),
@@ -186,7 +189,7 @@ namespace DB
         auto res = std::make_shared<StorageLoop>(
                 StorageID(getDatabaseName(), table_name),
                 storage,
-                inner_table_function_ast ? inner_table_function_ast->clone() : nullptr
+                evaluated_inner_table_function_ast
         );
         res->startup();
         return res;

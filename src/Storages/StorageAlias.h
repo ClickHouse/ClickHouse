@@ -96,7 +96,7 @@ public:
         bool async_insert) override;
 
     /// Distributed write to target table
-    std::optional<QueryPipeline> distributedWrite(const ASTInsertQuery & query, ContextPtr local_context) override;
+    std::optional<QueryPipeline> distributedWrite(ASTInsertQuery & query, ContextPtr local_context) override;
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
 

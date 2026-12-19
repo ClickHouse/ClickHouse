@@ -307,7 +307,7 @@ public:
     [[nodiscard]] String formatOriginalASTForErrorMessage() const;
 
     /// Convert query tree to AST
-    [[nodiscard]] ASTPtr toAST(const ConvertToASTOptions & options = {}) const;
+    [[nodiscard]] MutableASTPtr toAST(const ConvertToASTOptions & options = {}) const;
 
     /// Convert query tree to AST and then format it for error message.
     [[nodiscard]] String formatConvertedASTForErrorMessage() const;
@@ -376,7 +376,7 @@ protected:
     [[nodiscard]] virtual QueryTreeNodePtr cloneImpl() const = 0;
 
     /// Subclass must convert its internal state and its children to AST
-    [[nodiscard]] virtual ASTPtr toASTImpl(const ConvertToASTOptions & options) const = 0;
+    [[nodiscard]] virtual MutableASTPtr toASTImpl(const ConvertToASTOptions & options) const = 0;
 
 private:
     /// How the column sources are compared in `isEqual` / `isEqualLocal` and hashed in `getTreeHash` / `getTreeHashLocal`.

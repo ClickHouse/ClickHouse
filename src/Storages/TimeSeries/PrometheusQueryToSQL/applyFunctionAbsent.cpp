@@ -74,14 +74,14 @@ namespace
             }
         }
 
-        auto map = makeASTFunction("map");
+        ASTs map_arguments;
         for (const auto & [tag_name, tag_value] : tags)
         {
-            map->arguments->children.push_back(make_intrusive<ASTLiteral>(tag_name));
-            map->arguments->children.push_back(make_intrusive<ASTLiteral>(tag_value));
+            map_arguments.push_back(make_intrusive<ASTLiteral>(tag_name));
+            map_arguments.push_back(make_intrusive<ASTLiteral>(tag_value));
         }
 
-        return makeASTFunction("CAST", std::move(map), make_intrusive<ASTLiteral>("Map(String, String)"));
+        return makeASTFunction("CAST", makeASTFunction("map", std::move(map_arguments)), make_intrusive<ASTLiteral>("Map(String, String)"));
     }
 
 }
@@ -158,7 +158,7 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
     res.metric_name_count = MetricNameCount::ZERO;
 
     /// timeSeriesTagsToGroup(<tags>) AS group
-    ASTPtr group = makeASTFunction("timeSeriesTagsToGroup", makeTagsForAbsentFunction(function_node));
+    auto group = makeASTFunction("timeSeriesTagsToGroup", makeTagsForAbsentFunction(function_node));
     group->setAlias(ColumnNames::Group);
 
     if (presence_grid.store_method == StoreMethod::EMPTY)
@@ -167,12 +167,13 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
         /// SELECT <group>, arrayResize([], <num_steps>, 1) AS values
         SelectQueryBuilder builder;
         builder.select_list.push_back(std::move(group));
-        builder.select_list.push_back(makeASTFunction(
-            "arrayResize",
-            make_intrusive<ASTLiteral>(Array{}),
-            make_intrusive<ASTLiteral>(num_steps),
-            timeSeriesScalarToAST(1)));
-        builder.select_list.back()->setAlias(ColumnNames::Values);
+        builder.select_list.push_back(setAlias(
+            makeASTFunction(
+                "arrayResize",
+                make_intrusive<ASTLiteral>(Array{}),
+                make_intrusive<ASTLiteral>(num_steps),
+                timeSeriesScalarToAST(1)),
+            ColumnNames::Values));
         res.select_query = builder.getSelectQuery();
         return res;
     }
@@ -186,15 +187,16 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
     String neutral_row_subquery;
     {
         SelectQueryBuilder builder;
-        builder.select_list.push_back(makeASTFunction(
-            "arrayResize",
+        builder.select_list.push_back(setAlias(
             makeASTFunction(
-                "CAST",
-                make_intrusive<ASTLiteral>(Array{}),
-                make_intrusive<ASTLiteral>("Array(Nullable(Float64))")),
-            make_intrusive<ASTLiteral>(num_steps),
-            make_intrusive<ASTLiteral>(Field{})));
-        builder.select_list.back()->setAlias(ColumnNames::Values);
+                "arrayResize",
+                makeASTFunction(
+                    "CAST",
+                    make_intrusive<ASTLiteral>(Array{}),
+                    make_intrusive<ASTLiteral>("Array(Nullable(Float64))")),
+                make_intrusive<ASTLiteral>(num_steps),
+                make_intrusive<ASTLiteral>(Field{})),
+            ColumnNames::Values));
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), builder.getSelectQuery(), SQLSubqueryType::TABLE});
         neutral_row_subquery = context.subqueries.back().name;
     }
@@ -219,17 +221,18 @@ SQLQueryPiece applyFunctionAbsent(const PrometheusQueryTree::Function * function
     SelectQueryBuilder builder;
     builder.from_table = presence_values_subquery;
     builder.select_list.push_back(std::move(group));
-    builder.select_list.push_back(makeASTFunction(
-        "arrayMap",
-        makeASTLambda(
-            {"x"},
-            makeASTFunction(
-                "if",
-                makeASTFunction("equals", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTLiteral>(0u)),
-                timeSeriesScalarToAST(1),
-                make_intrusive<ASTLiteral>(Field{}))),
-        makeASTFunction("countForEach", make_intrusive<ASTIdentifier>(ColumnNames::Values))));
-    builder.select_list.back()->setAlias(ColumnNames::Values);
+    builder.select_list.push_back(setAlias(
+        makeASTFunction(
+            "arrayMap",
+            makeASTLambda(
+                {"x"},
+                makeASTFunction(
+                    "if",
+                    makeASTFunction("equals", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTLiteral>(0u)),
+                    timeSeriesScalarToAST(1),
+                    make_intrusive<ASTLiteral>(Field{}))),
+            makeASTFunction("countForEach", make_intrusive<ASTIdentifier>(ColumnNames::Values))),
+        ColumnNames::Values));
 
     res.select_query = builder.getSelectQuery();
     return res;

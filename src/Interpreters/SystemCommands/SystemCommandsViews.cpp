@@ -181,12 +181,12 @@ void registerSystemCommandsViews(SystemCommandFactory & factory)
     using Type = ASTSystemQuery::Type;
     const auto access_on_cluster = tableOrGlobalAccessOnCluster(AccessType::SYSTEM_VIEWS);
 
-    auto register_command = [&](Type type, std::function<void(ASTSystemQuery &, ViewCommands &)> action)
+    auto register_command = [&](Type type, std::function<void(const ASTSystemQuery &, ViewCommands &)> action)
     {
         factory.registerCommand(
             type,
             access_on_cluster,
-            [action_fn = std::move(action)](ASTSystemQuery & query, SystemCommandContext & context)
+            [action_fn = std::move(action)](const ASTSystemQuery & query, SystemCommandContext & context)
             {
                 ViewCommands commands(context);
                 action_fn(query, commands);
@@ -196,7 +196,7 @@ void registerSystemCommandsViews(SystemCommandFactory & factory)
 
     for (const auto type : {Type::START_VIEW, Type::START_VIEWS})
     {
-        register_command(type, [](ASTSystemQuery &, ViewCommands & commands)
+        register_command(type, [](const ASTSystemQuery &, ViewCommands & commands)
         {
             /// `SYSTEM START VIEW` must undo both `SYSTEM STOP VIEW` and `SYSTEM PAUSE VIEW`.
             /// Each call drops the corresponding lock (if any) and invokes `refresher->start()`;
@@ -208,7 +208,7 @@ void registerSystemCommandsViews(SystemCommandFactory & factory)
 
     for (const auto type : {Type::STOP_VIEW, Type::STOP_VIEWS})
     {
-        register_command(type, [](ASTSystemQuery &, ViewCommands & commands)
+        register_command(type, [](const ASTSystemQuery &, ViewCommands & commands)
         {
             commands.startStopAction(ActionLocks::ViewRefresh, false);
         });
@@ -216,31 +216,31 @@ void registerSystemCommandsViews(SystemCommandFactory & factory)
 
     for (const auto type : {Type::PAUSE_VIEW, Type::PAUSE_VIEWS})
     {
-        register_command(type, [](ASTSystemQuery &, ViewCommands & commands)
+        register_command(type, [](const ASTSystemQuery &, ViewCommands & commands)
         {
             commands.startStopAction(ActionLocks::ViewRefreshPause, false);
         });
     }
 
-    register_command(Type::START_REPLICATED_VIEW, [](ASTSystemQuery &, ViewCommands & commands)
+    register_command(Type::START_REPLICATED_VIEW, [](const ASTSystemQuery &, ViewCommands & commands)
     {
         for (const auto & task : commands.getRefreshTasks())
             task->startReplicated();
     });
 
-    register_command(Type::STOP_REPLICATED_VIEW, [](ASTSystemQuery &, ViewCommands & commands)
+    register_command(Type::STOP_REPLICATED_VIEW, [](const ASTSystemQuery &, ViewCommands & commands)
     {
         for (const auto & task : commands.getRefreshTasks())
             task->stopReplicated("SYSTEM STOP REPLICATED VIEW");
     });
 
-    register_command(Type::REFRESH_VIEW, [](ASTSystemQuery &, ViewCommands & commands)
+    register_command(Type::REFRESH_VIEW, [](const ASTSystemQuery &, ViewCommands & commands)
     {
         for (const auto & task : commands.getRefreshTasks())
             task->run();
     });
 
-    register_command(Type::WAIT_VIEW, [](ASTSystemQuery &, ViewCommands & commands)
+    register_command(Type::WAIT_VIEW, [](const ASTSystemQuery &, ViewCommands & commands)
     {
         auto tasks = commands.getRefreshTasks();
         commands.getContext()->onQueryExecutionStarted();
@@ -248,13 +248,13 @@ void registerSystemCommandsViews(SystemCommandFactory & factory)
             task->wait(commands.getContext());
     });
 
-    register_command(Type::CANCEL_VIEW, [](ASTSystemQuery &, ViewCommands & commands)
+    register_command(Type::CANCEL_VIEW, [](const ASTSystemQuery &, ViewCommands & commands)
     {
         for (const auto & task : commands.getRefreshTasks())
             task->cancel();
     });
 
-    register_command(Type::TEST_VIEW, [](ASTSystemQuery & query, ViewCommands & commands)
+    register_command(Type::TEST_VIEW, [](const ASTSystemQuery & query, ViewCommands & commands)
     {
         /// The parser keeps the literal text; resolving it needs the server timezone.
         std::optional<Int64> fake_time;
@@ -274,13 +274,13 @@ void registerSystemCommandsViews(SystemCommandFactory & factory)
     /// this is currently unreachable. It is also engine-unaware.
     for (const auto type : {Type::STOP, Type::START, Type::PAUSE, Type::CANCEL, Type::REFRESH})
     {
-        register_command(type, [](ASTSystemQuery & query, ViewCommands & commands)
+        register_command(type, [](const ASTSystemQuery & query, ViewCommands & commands)
         {
             commands.controlBackgroundActivity(query);
         });
     }
 
-    register_command(Type::STOP_ALL_BACKGROUND, [](ASTSystemQuery &, ViewCommands & commands)
+    register_command(Type::STOP_ALL_BACKGROUND, [](const ASTSystemQuery &, ViewCommands & commands)
     {
         commands.startStopAction(ActionLocks::ViewRefresh, false);
         commands.startStopAction(ActionLocks::StreamConsume, false);
@@ -288,20 +288,20 @@ void registerSystemCommandsViews(SystemCommandFactory & factory)
             streaming_storage->cancelBackgroundActivity();
     });
 
-    register_command(Type::START_ALL_BACKGROUND, [](ASTSystemQuery &, ViewCommands & commands)
+    register_command(Type::START_ALL_BACKGROUND, [](const ASTSystemQuery &, ViewCommands & commands)
     {
         commands.startStopAction(ActionLocks::ViewRefresh, true);
         commands.startStopAction(ActionLocks::ViewRefreshPause, true);
         commands.startStopAction(ActionLocks::StreamConsume, true);
     });
 
-    register_command(Type::PAUSE_ALL_BACKGROUND, [](ASTSystemQuery &, ViewCommands & commands)
+    register_command(Type::PAUSE_ALL_BACKGROUND, [](const ASTSystemQuery &, ViewCommands & commands)
     {
         commands.startStopAction(ActionLocks::ViewRefreshPause, false);
         commands.startStopAction(ActionLocks::StreamConsume, false);
     });
 
-    register_command(Type::CANCEL_ALL_BACKGROUND, [](ASTSystemQuery &, ViewCommands & commands)
+    register_command(Type::CANCEL_ALL_BACKGROUND, [](const ASTSystemQuery &, ViewCommands & commands)
     {
         for (const auto & task : commands.getAccessibleRefreshTasks())
             task->cancel();
@@ -309,7 +309,7 @@ void registerSystemCommandsViews(SystemCommandFactory & factory)
             streaming_storage->cancelBackgroundActivity();
     });
 
-    register_command(Type::REFRESH_ALL_BACKGROUND, [](ASTSystemQuery &, ViewCommands & commands)
+    register_command(Type::REFRESH_ALL_BACKGROUND, [](const ASTSystemQuery &, ViewCommands & commands)
     {
         for (const auto & task : commands.getAccessibleRefreshTasks())
             task->run();

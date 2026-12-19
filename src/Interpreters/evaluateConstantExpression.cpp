@@ -62,7 +62,7 @@ namespace ErrorCodes
 /// `'true'`. It is used at the literal site in the impl below. Delete this together with the
 /// `Field`-returning `evaluateConstantExpression` once its callers move to the column API
 /// (`evaluateConstantExpressionAsColumn`).
-static EvaluateConstantExpressionResult getFieldAndDataTypeFromLiteral(ASTLiteral * literal)
+static EvaluateConstantExpressionResult getFieldAndDataTypeFromLiteral(const ASTLiteral * literal)
 {
     auto type = applyVisitor(FieldToDataType(), literal->value);
     /// In case of Array field nested fields can have different types.
@@ -72,7 +72,7 @@ static EvaluateConstantExpressionResult getFieldAndDataTypeFromLiteral(ASTLitera
     return {convertFieldToType(literal->value, *type), type};
 }
 
-static EvaluateConstantExpressionColumnResult getColumnAndDataTypeFromLiteral(ASTLiteral * literal)
+static EvaluateConstantExpressionColumnResult getColumnAndDataTypeFromLiteral(const ASTLiteral * literal)
 {
     auto [field, type] = getFieldAndDataTypeFromLiteral(literal);
     return {ConstantValue::wrapToColumnConst(type->createColumnConst(1, field)), type};
@@ -88,7 +88,7 @@ static std::optional<EvaluateConstantExpressionColumnResult> evaluateConstantExp
     const ASTPtr & node, const ContextPtr & context,
     std::optional<EvaluateConstantExpressionResult> * literal_out = nullptr)
 {
-    auto from_literal = [&](ASTLiteral * literal) -> std::optional<EvaluateConstantExpressionColumnResult>
+    auto from_literal = [&](const ASTLiteral * literal) -> std::optional<EvaluateConstantExpressionColumnResult>
     {
         if (literal_out)
         {
@@ -98,21 +98,26 @@ static std::optional<EvaluateConstantExpressionColumnResult> evaluateConstantExp
         return getColumnAndDataTypeFromLiteral(literal);
     };
 
-    if (ASTLiteral * literal = node->as<ASTLiteral>())
+    if (const ASTLiteral * literal = node->as<ASTLiteral>())
         return from_literal(literal);
 
     NamesAndTypesList source_columns = {{ "_dummy", make_intrusive<DataTypeUInt8>() }};
 
-    auto ast = node->clone();
-
-    if (ast->as<ASTSubquery>() != nullptr)
+    ASTPtr ast;
     {
-        /** For subqueries getColumnName if there are no alias will return __subquery_ + 'hash'.
-          * If there is alias getColumnName for subquery will return alias.
-          * In result block name of subquery after QueryAliasesVisitor pass will be _subquery1.
-          * We specify alias for subquery, because we need to get column from result block.
-          */
-        ast->setAlias("constant_expression");
+        auto node_copy = node->clone();
+
+        if (node_copy->as<ASTSubquery>() != nullptr)
+        {
+            /** For subqueries getColumnName if there are no alias will return __subquery_ + 'hash'.
+              * If there is alias getColumnName for subquery will return alias.
+              * In result block name of subquery after QueryAliasesVisitor pass will be _subquery1.
+              * We specify alias for subquery, because we need to get column from result block.
+              */
+            node_copy->setAlias("constant_expression");
+        }
+
+        ast = std::move(node_copy);
     }
 
     ReplaceQueryParameterVisitor param_visitor(context->getQueryParameters());
@@ -265,9 +270,10 @@ ASTPtr evaluateConstantExpressionOrIdentifierAsLiteral(const ASTPtr & node, cons
 ASTPtr evaluateConstantExpressionForDatabaseName(const ASTPtr & node, const ContextPtr & context)
 {
     ASTPtr res = evaluateConstantExpressionOrIdentifierAsLiteral(node, context);
-    auto & literal = res->as<ASTLiteral &>();
-    if (literal.value.safeGet<String>().empty())
+    if (res->as<ASTLiteral &>().value.safeGet<String>().empty())
     {
+        /// The result is the argument itself if it is a literal. Then the name is substituted in a copy.
+        auto & literal = IAST::mutateInPlace(res).as<ASTLiteral &>();
         String current_database = context->getCurrentDatabase();
         if (current_database.empty())
         {

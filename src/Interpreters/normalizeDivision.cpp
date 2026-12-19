@@ -20,6 +20,7 @@ namespace Setting
 namespace
 {
 
+/// The query is rewritten in place: the caller owns the whole tree of `ast`, so the nodes below it are modified as well.
 bool normalize(IAST & ast, bool exact, const ContextPtr & context)
 {
     checkStackSize();
@@ -45,12 +46,12 @@ bool normalize(IAST & ast, bool exact, const ContextPtr & context)
     const ContextPtr & current_context = scope_context ? scope_context : context;
 
     /// Type names and storage engine names are not scalar function calls.
-    if (auto * column = ast.as<ASTColumnDeclaration>())
+    if (const auto * column = ast.as<ASTColumnDeclaration>())
     {
         bool changed = false;
         for (const auto & expression : {column->getDefaultExpression(), column->getTTL()})
             if (expression)
-                changed |= normalize(*expression, exact, current_context);
+                changed |= normalize(expression->assumeMutableRef(), exact, current_context);
         return changed;
     }
 
@@ -70,7 +71,7 @@ bool normalize(IAST & ast, bool exact, const ContextPtr & context)
         if (storage && child.get() == storage->engine)
         {
             for (const auto & argument : child->children)
-                changed |= normalize(*argument, exact, current_context);
+                changed |= normalize(argument->assumeMutableRef(), exact, current_context);
         }
         else if (child.get() == select_list)
         {
@@ -78,17 +79,18 @@ bool normalize(IAST & ast, bool exact, const ContextPtr & context)
             {
                 const auto * with_alias = dynamic_cast<const ASTWithAlias *>(expression.get());
                 const String original_name = with_alias && with_alias->alias.empty() ? expression->getColumnName() : String{};
-                if (normalize(*expression, exact, current_context))
+                auto & mutable_expression = expression->assumeMutableRef();
+                if (normalize(mutable_expression, exact, current_context))
                 {
                     changed = true;
                     /// Views and outer queries refer to the original automatic column names.
                     if (!original_name.empty())
-                        expression->setAlias(original_name);
+                        mutable_expression.setAlias(original_name);
                 }
             }
         }
         else
-            changed |= normalize(*child, exact, current_context);
+            changed |= normalize(child->assumeMutableRef(), exact, current_context);
     }
 
     return changed;

@@ -39,7 +39,7 @@ public:
 
     String new_name;
 
-    boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
+    boost::intrusive_ptr<const ASTRolesOrUsersSet> roles;
 
     /// The expressions are among `children` as well, so set them with `IAST::set`.
     /// They are stored, and are evaluated later in the context of the query reading the table.
@@ -54,18 +54,18 @@ public:
     std::optional<Int64> priority;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTCreateMaskingPolicyQuery>(clone()); }
 
-    void replaceCurrentUserTag(const String & current_user_name) const;
-    void replaceEmptyDatabase(const String & current_database) const;
+    void replaceCurrentUserTag(const String & current_user_name);
+    void replaceEmptyDatabase(const String & current_database);
 
     QueryKind getQueryKind() const override { return QueryKind::Create; }
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
         f(nullptr, &update_assignments);
         f(nullptr, &where_condition);

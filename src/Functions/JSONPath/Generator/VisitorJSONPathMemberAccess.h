@@ -44,7 +44,7 @@ public:
     void updateState() { }
 
 private:
-    ASTJSONPathMemberAccess * member_access_ptr;
+    const ASTJSONPathMemberAccess * member_access_ptr;
 };
 
 }

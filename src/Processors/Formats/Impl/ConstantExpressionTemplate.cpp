@@ -58,7 +58,7 @@ namespace ErrorCodes
 static void extractLiteralTokensImpl(
     const ASTPtr & ast, const LiteralTokenMap & token_map, VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & result, ContextPtr context)
 {
-    if (auto * literal = ast->as<ASTLiteral>())
+    if (const auto * literal = ast->as<ASTLiteral>())
     {
         /// Null and Bool literals are never recorded by the parser, so always push nullopt.
         Field::Types::Which field_type = literal->value.getType();
@@ -85,7 +85,7 @@ static void extractLiteralTokensImpl(
         return;
     }
 
-    if (auto * func = ast->as<ASTFunction>())
+    if (const auto * func = ast->as<ASTFunction>())
     {
         if (func->name == "lambda")
             return;
@@ -142,7 +142,7 @@ struct SpecialParserType
 
 struct LiteralInfo
 {
-    using ASTLiteralPtr = boost::intrusive_ptr<ASTLiteral>;
+    using ASTLiteralPtr = boost::intrusive_ptr<const ASTLiteral>;
     LiteralInfo(const ASTLiteralPtr & literal_, const String & column_name_, bool force_nullable_, const LiteralTokenInfo & token_info_)
             : literal(literal_), dummy_column_name(column_name_), force_nullable(force_nullable_), token_info(token_info_) { }
     ASTLiteralPtr literal;
@@ -224,7 +224,8 @@ static void fillLiteralInfo(DataTypes & nested_types, LiteralInfo & info)
 }
 
 /// Extracts ASTLiterals from expression, replaces them with ASTIdentifiers where needed
-/// and deduces data types for dummy columns by field type of literal
+/// and deduces data types for dummy columns by field type of literal.
+/// The expression is rewritten in place: the caller passes a copy that it owns as a whole.
 class ReplaceLiteralsVisitor
 {
 public:
@@ -240,7 +241,7 @@ public:
     {
         if (visitIfLiteral(ast, force_nullable))
             return;
-        if (auto * function = ast->as<ASTFunction>())
+        if (auto * function = ast->assumeMutableRef().as<ASTFunction>())
             visit(*function, force_nullable);
         else if (ast->as<ASTQueryParameter>())
             return;
@@ -251,11 +252,11 @@ public:
     }
 
 private:
-    void visitChildren(ASTPtr & ast, const ColumnNumbers & dont_visit_children, const VectorWithMemoryTracking<char> & force_nullable)
+    void visitChildren(IAST & ast, const ColumnNumbers & dont_visit_children, const VectorWithMemoryTracking<char> & force_nullable)
     {
-        for (size_t i = 0; i < ast->children.size(); ++i)
+        for (size_t i = 0; i < ast.children.size(); ++i)
             if (std::find(dont_visit_children.begin(), dont_visit_children.end(), i) == dont_visit_children.end())
-                visit(ast->children[i], force_nullable[i]);
+                visit(ast.children[i], force_nullable[i]);
     }
 
     void visit(ASTFunction & function, bool force_nullable)
@@ -282,12 +283,12 @@ private:
             if (idx < force_nullable_arguments.size())
                 force_nullable_arguments[idx] = true;
 
-        visitChildren(function.arguments, dont_visit_children, force_nullable_arguments);
+        visitChildren(function.arguments->assumeMutableRef(), dont_visit_children, force_nullable_arguments);
     }
 
     bool visitIfLiteral(ASTPtr & ast, bool force_nullable)
     {
-        auto literal = boost::dynamic_pointer_cast<ASTLiteral>(ast);
+        auto literal = boost::dynamic_pointer_cast<const ASTLiteral>(ast);
         if (!literal)
             return false;
 
@@ -862,7 +863,7 @@ void ConstantExpressionTemplate::TemplateStructure::addNodesToCastResult(const I
     /// or with "(if(isNull(_dummy_0 AS _expression), defaultValueOfTypeName('TypeName'), _CAST(_expression, 'TypeName')), isNull(_expression))" if null_as_default is true
     if (null_as_default)
     {
-        expr->setAlias("_expression");
+        IAST::mutateInPlace(expr).setAlias("_expression");
 
         auto is_null = makeASTFunction("isNull", make_intrusive<ASTIdentifier>("_expression"));
         is_null->setAlias("_is_expression_nullable");

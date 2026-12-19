@@ -367,8 +367,9 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         auto engine = make_intrusive<ASTFunction>();
         engine->name = "Atomic";
         engine->setNoEmptyArgs(true);
-        create.storage->set(create.storage->engine, engine);
-        create.storage->normalizeChildrenOrder();
+        auto & storage = create.mutableChild(create.storage);
+        storage.set(storage.engine, engine);
+        storage.normalizeChildrenOrder();
     }
     else if ((create.columns_list
               && ((create.columns_list->indices && !create.columns_list->indices->children.empty())
@@ -513,7 +514,7 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
 }
 
 
-ASTPtr InterpreterCreateQuery::formatColumns(const NamesAndTypesList & columns)
+MutableASTPtr InterpreterCreateQuery::formatColumns(const NamesAndTypesList & columns)
 {
     auto columns_list = make_intrusive<ASTExpressionList>();
 
@@ -530,9 +531,9 @@ ASTPtr InterpreterCreateQuery::formatColumns(const NamesAndTypesList & columns)
     return columns_list;
 }
 
-ASTPtr InterpreterCreateQuery::formatColumns(const NamesAndTypesList & columns, const NamesAndAliases & alias_columns)
+MutableASTPtr InterpreterCreateQuery::formatColumns(const NamesAndTypesList & columns, const NamesAndAliases & alias_columns)
 {
-    boost::intrusive_ptr<ASTExpressionList> columns_list = boost::static_pointer_cast<ASTExpressionList>(formatColumns(columns));
+    auto columns_list = formatColumns(columns);
 
     for (const auto & alias_column : alias_columns)
     {
@@ -555,7 +556,7 @@ ASTPtr InterpreterCreateQuery::formatColumns(const NamesAndTypesList & columns, 
     return columns_list;
 }
 
-ASTPtr InterpreterCreateQuery::formatColumns(const ColumnsDescription & columns)
+MutableASTPtr InterpreterCreateQuery::formatColumns(const ColumnsDescription & columns)
 {
     auto columns_list = make_intrusive<ASTExpressionList>();
 
@@ -609,7 +610,7 @@ ASTPtr InterpreterCreateQuery::formatColumns(const ColumnsDescription & columns)
     return columns_list;
 }
 
-ASTPtr InterpreterCreateQuery::formatCodecDeclarations(const ColumnsDescription & columns)
+MutableASTPtr InterpreterCreateQuery::formatCodecDeclarations(const ColumnsDescription & columns)
 {
     auto res = make_intrusive<ASTExpressionList>();
 
@@ -620,7 +621,7 @@ ASTPtr InterpreterCreateQuery::formatCodecDeclarations(const ColumnsDescription 
     return res;
 }
 
-ASTPtr InterpreterCreateQuery::formatIndices(const IndicesDescription & indices)
+MutableASTPtr InterpreterCreateQuery::formatIndices(const IndicesDescription & indices)
 {
     auto res = make_intrusive<ASTExpressionList>();
 
@@ -631,7 +632,7 @@ ASTPtr InterpreterCreateQuery::formatIndices(const IndicesDescription & indices)
     return res;
 }
 
-ASTPtr InterpreterCreateQuery::formatConstraints(const ConstraintsDescription & constraints)
+MutableASTPtr InterpreterCreateQuery::formatConstraints(const ConstraintsDescription & constraints)
 {
     auto res = make_intrusive<ASTExpressionList>();
 
@@ -641,7 +642,7 @@ ASTPtr InterpreterCreateQuery::formatConstraints(const ConstraintsDescription & 
     return res;
 }
 
-ASTPtr InterpreterCreateQuery::formatProjections(const ProjectionsDescription & projections)
+MutableASTPtr InterpreterCreateQuery::formatProjections(const ProjectionsDescription & projections)
 {
     auto res = make_intrusive<ASTExpressionList>();
 
@@ -874,7 +875,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     {
         ColumnDescription column;
 
-        auto & col_decl = (*ast_it)->as<ASTColumnDeclaration &>();
+        const auto & col_decl = (*ast_it)->as<ASTColumnDeclaration &>();
 
         column.name = col_decl.name;
 
@@ -983,7 +984,7 @@ ConstraintsDescription InterpreterCreateQuery::getConstraintsDescription(
             /// is not analyzed: `TreeRewriter` would execute its scalar subqueries.
             if (validate_expressions && !ConstraintsDescription::hasForbiddenSubquery(constraint, local_context))
             {
-                auto clone = constraint->clone();
+                ASTPtr clone = constraint->clone();
                 TreeRewriter(local_context).analyze(clone, column_names_and_types);
             }
             constraints_data.push_back(constraint->clone());
@@ -994,64 +995,67 @@ ConstraintsDescription InterpreterCreateQuery::getConstraintsDescription(
 namespace
 {
 
-void forceReverse(ASTPtr & node)
+/// Reverses the element of the sorting key at `index` in `list`.
+void forceReverse(IAST & list, size_t index)
 {
-    if (auto * elem = node->as<ASTStorageOrderByElement>())
+    if (list.children[index]->as<ASTStorageOrderByElement>())
     {
-        elem->direction = -1;
+        list.mutableChild(index).as<ASTStorageOrderByElement &>().direction = -1;
         return;
     }
 
     auto new_elem = make_intrusive<ASTStorageOrderByElement>();
     new_elem->direction = -1;
-    new_elem->children.push_back(node);
-    node = new_elem;
+    new_elem->children.push_back(list.children[index]);
+    list.children[index] = std::move(new_elem);
 }
 
-void applyForceReverseOrder(ASTStorage * storage)
+void applyForceReverseOrder(ASTStorage & storage)
 {
     /// Only the `MergeTree` family supports reverse sorting keys. Other engines with an `ORDER BY` clause
     /// (e.g. `MaterializedPostgreSQL` or `IcebergLocal`) are left as is.
-    if (!storage || !storage->engine || !storage->engine->name.ends_with("MergeTree"))
+    if (!storage.engine || !storage.engine->name.ends_with("MergeTree"))
         return;
 
     /// `MergeTree` treats `PRIMARY KEY` without `ORDER BY` as the sorting key. Materialize it as `ORDER BY`,
     /// so that such tables get a reversed sorting key too. `PRIMARY KEY` stays as is, because it inherits
     /// the directions from the sorting key.
-    if (!storage->order_by && storage->primary_key)
-        storage->set(storage->order_by, storage->primary_key->clone());
+    if (!storage.order_by && storage.primary_key)
+        storage.set(storage.order_by, storage.primary_key->clone());
 
     /// The deprecated `MergeTree` syntax keeps the sorting key in the engine arguments, e.g. `MergeTree(date, key, 8192)`.
     /// It is left as is: that syntax has no way to express `DESC`, and a rewritten engine argument could not be parsed back.
-    if (!storage->order_by)
+    if (!storage.order_by)
         return;
 
-    if (auto * func = storage->order_by->as<ASTFunction>(); func && func->name == "tuple" && func->arguments)
+    if (const auto * tuple = storage.order_by->as<ASTFunction>(); tuple && tuple->name == "tuple" && tuple->arguments)
     {
-        for (auto & child : func->arguments->children)
-            forceReverse(child);
+        auto & func = storage.mutableChild(storage.order_by).as<ASTFunction &>();
+        auto & arguments = func.mutableChild(func.arguments);
+        for (size_t i = 0; i < arguments.children.size(); ++i)
+            forceReverse(arguments, i);
 
         /// `ORDER BY (a, b)` is parsed as a tuple operator, while a list with `DESC` elements is parsed as a
         /// `tuple` function. Make the rewritten key look like the parsed one, otherwise it is formatted
         /// differently, and comparisons of key definitions (e.g. in `CLONE AS`) fail.
-        func->setIsOperator(false);
+        func.setIsOperator(false);
         /// A grouped key such as `ORDER BY ((a, b))` or `ORDER BY (tuple(a, b))` keeps the `parenthesized` flag on
         /// the tuple, which would be formatted as `(tuple(a DESC, b DESC))`. `DESC` is not allowed inside such
         /// an expression, so the stored metadata could not be parsed back.
-        func->setParenthesized(false);
+        func.setParenthesized(false);
     }
     else
     {
-        if (auto * elem = storage->order_by->as<ASTStorageOrderByElement>())
+        if (storage.order_by->as<ASTStorageOrderByElement>())
         {
-            elem->direction = -1;
+            storage.mutableChild(storage.order_by).as<ASTStorageOrderByElement &>().direction = -1;
         }
         else
         {
             auto new_elem = make_intrusive<ASTStorageOrderByElement>();
             new_elem->direction = -1;
-            new_elem->children.push_back(storage->order_by->clone());
-            storage->set(storage->order_by, new_elem);
+            new_elem->children.push_back(storage.order_by->clone());
+            storage.set(storage.order_by, new_elem);
         }
     }
 }
@@ -1059,15 +1063,20 @@ void applyForceReverseOrder(ASTStorage * storage)
 /// Applies `force_primary_key_reverse_order` to the table engine and to the engines of hidden inner tables.
 void applyForceReverseOrder(ASTCreateQuery & create)
 {
-    applyForceReverseOrder(create.storage);
+    if (create.storage)
+        applyForceReverseOrder(create.mutableChild(create.storage));
 
     /// The engines of hidden inner tables, e.g. `CREATE MATERIALIZED VIEW ... ENGINE = ...`, are kept in
     /// `create.targets` rather than in `create.storage`. The inner tables are created by internal queries,
     /// which skip the rewrite, so it is applied here to the definitions they are created from.
     if (create.targets)
     {
-        for (auto * inner_engine : create.targets->getInnerEngines())
-            applyForceReverseOrder(inner_engine);
+        auto & targets = create.mutableChild(create.targets);
+        for (auto & target : targets.targets)
+        {
+            if (target.inner_engine)
+                applyForceReverseOrder(targets.mutableChild<ASTStorage>(target.inner_engine));
+        }
     }
 }
 
@@ -1389,14 +1398,16 @@ void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & cre
                 if (MergeTreeSettings::resolveName(change.name) == name)
                     return;
         }
-        else
+
+        auto & storage = create.mutableChild(create.storage);
+        if (!storage.settings)
         {
             auto settings_ast = make_intrusive<ASTSetQuery>();
             settings_ast->is_standalone = false;
-            create.storage->set(create.storage->settings, settings_ast);
+            storage.set(storage.settings, settings_ast);
         }
 
-        create.storage->settings->changes.push_back(SettingChange{name, Field(UInt64(1))});
+        storage.mutableChild(storage.settings).changes.push_back(SettingChange{name, Field(UInt64(1))});
     };
 
     add_if_enabled_and_absent("enable_block_number_column", server_settings[MergeTreeSetting::enable_block_number_column]);
@@ -1611,28 +1622,30 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             {
                 if (merge_tree_data->format_version >= MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
                 {
-                    if (!create.storage->primary_key && as_storage_metadata->isPrimaryKeyDefined() && as_storage_metadata->hasPrimaryKey())
+                    auto & storage = create.mutableChild(create.storage);
+
+                    if (!storage.primary_key && as_storage_metadata->isPrimaryKeyDefined() && as_storage_metadata->hasPrimaryKey())
                     {
                         check_access_to_copied_definition(*as_storage_metadata->getPrimaryKeyAST());
-                        create.storage->set(create.storage->primary_key, as_storage_metadata->getPrimaryKeyAST()->clone());
+                        storage.set(storage.primary_key, as_storage_metadata->getPrimaryKeyAST()->clone());
                     }
 
-                    if (!create.storage->partition_by && as_storage_metadata->isPartitionKeyDefined() && as_storage_metadata->hasPartitionKey())
+                    if (!storage.partition_by && as_storage_metadata->isPartitionKeyDefined() && as_storage_metadata->hasPartitionKey())
                     {
                         check_access_to_copied_definition(*as_storage_metadata->getPartitionKeyAST());
-                        create.storage->set(create.storage->partition_by, as_storage_metadata->getPartitionKeyAST()->clone());
+                        storage.set(storage.partition_by, as_storage_metadata->getPartitionKeyAST()->clone());
                     }
 
-                    if (!create.storage->order_by && as_storage_metadata->isSortingKeyDefined() && as_storage_metadata->hasSortingKey())
+                    if (!storage.order_by && as_storage_metadata->isSortingKeyDefined() && as_storage_metadata->hasSortingKey())
                     {
                         check_access_to_copied_definition(*as_storage_metadata->getSortingKeyAST());
-                        create.storage->set(create.storage->order_by, as_storage_metadata->getSortingKeyAST()->clone());
+                        storage.set(storage.order_by, as_storage_metadata->getSortingKeyAST()->clone());
                     }
 
-                    if (!create.storage->sample_by && as_storage_metadata->isSamplingKeyDefined() && as_storage_metadata->hasSamplingKey())
+                    if (!storage.sample_by && as_storage_metadata->isSamplingKeyDefined() && as_storage_metadata->hasSamplingKey())
                     {
                         check_access_to_copied_definition(*as_storage_metadata->getSamplingKeyAST());
-                        create.storage->set(create.storage->sample_by, as_storage_metadata->getSamplingKeyAST()->clone());
+                        storage.set(storage.sample_by, as_storage_metadata->getSamplingKeyAST()->clone());
                     }
                 }
             }
@@ -1718,8 +1731,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         if (create.aliases_list)
         {
-            auto & aliases_children = create.aliases_list->children;
-            const auto * select_with_union_query = create.select->as<ASTSelectWithUnionQuery>();
+            const auto & aliases_children = create.aliases_list->children;
+            /// The select query is rewritten in place below, so it must not be shared with another tree.
+            const auto * select_with_union_query = create.mutableChild(create.select).as<ASTSelectWithUnionQuery>();
 
             if (!select_with_union_query)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected ASTSelectWithUnionQuery");
@@ -1738,7 +1752,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                     if (!select_expression_list)
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "No select expressions in SELECT query");
 
-                    auto & select_expressions = select_expression_list->children;
+                    const auto & select_expressions = select_expression_list->children;
 
                     /// Check for asterisks and COLUMNS matchers — we cannot set aliases on them at AST level.
                     for (const auto & expr : select_expressions)
@@ -1759,9 +1773,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
                     for (size_t i = 0; i < select_expressions.size(); ++i)
                     {
-                        auto & expr = select_expressions[i];
+                        const auto & expr = select_expressions[i];
                         const auto & alias_ast = aliases_children[i]->as<ASTIdentifier &>();
-                        expr->setAlias(alias_ast.name());
+                        /// The nodes of the select query are modified in place, like its visitors do.
+                        expr->assumeMutableRef().setAlias(alias_ast.name());
                     }
                 }
                 else if (const auto * nested_union = node->as<ASTSelectWithUnionQuery>())
@@ -1817,9 +1832,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     else if (create.as_table_function)
     {
         /// Table function without columns list.
-        auto table_function_ast = create.as_table_function->ptr();
+        /// Its arguments are evaluated in the query itself, which is stored as the definition of the table.
+        auto table_function_ast = create.mutableChild(create.as_table_function).ptr();
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+            *table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
         throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
 
         /// Classify the table function before inferring the structure from it: the inference opens and
@@ -1840,7 +1856,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         /// Evaluate expressions (like currentDatabase() or tcpPort()) in dictionary source definition.
         NormalizeAndEvaluateConstantsVisitor::Data visitor_data{getContext()};
         NormalizeAndEvaluateConstantsVisitor visitor(visitor_data);
-        visitor.visit(create.dictionary->source->ptr());
+        auto & dictionary = create.mutableChild(create.dictionary);
+        ASTPtr source = dictionary.mutableChild(dictionary.source).ptr();
+        visitor.visit(source);
 
         return {};
     }
@@ -1905,11 +1923,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     ASTPtr new_constraints = formatConstraints(properties.constraints);
     ASTPtr new_projections = formatProjections(properties.projections);
 
-    create.columns_list->setOrReplace(create.columns_list->columns, new_columns);
-    create.columns_list->setOrReplace(create.columns_list->codec_declarations, new_codec_declarations);
-    create.columns_list->setOrReplace(create.columns_list->indices, new_indices);
-    create.columns_list->setOrReplace(create.columns_list->constraints, new_constraints);
-    create.columns_list->setOrReplace(create.columns_list->projections, new_projections);
+    auto & columns_list = create.mutableChild(create.columns_list);
+    columns_list.setOrReplace(columns_list.columns, new_columns);
+    columns_list.setOrReplace(columns_list.codec_declarations, new_codec_declarations);
+    columns_list.setOrReplace(columns_list.indices, new_indices);
+    columns_list.setOrReplace(columns_list.constraints, new_constraints);
+    columns_list.setOrReplace(columns_list.projections, new_projections);
 
     validateTableStructure(create, properties, mode);
 
@@ -2119,6 +2138,22 @@ void InterpreterCreateQuery::validateMaterializedViewColumnsAndEngine(const ASTC
 
 namespace
 {
+    /// The table engine of an inner target table for modification, or nullptr if there is none.
+    /// The nodes on the way to it are copied if they are shared with other trees.
+    ASTStorage * getMutableTargetInnerEngine(ASTCreateQuery & create, ViewTarget::Kind kind)
+    {
+        if (!create.targets)
+            return nullptr;
+
+        auto & targets = create.mutableChild(create.targets);
+        for (auto & target : targets.targets)
+        {
+            if (target.kind == kind)
+                return target.inner_engine ? &targets.mutableChild<ASTStorage>(target.inner_engine) : nullptr;
+        }
+        return nullptr;
+    }
+
     void setDefaultTableEngine(ASTStorage & storage, DefaultTableEngine engine)
     {
         if (engine == DefaultTableEngine::None)
@@ -2150,7 +2185,7 @@ namespace
         std::unordered_set<String> explicit_names;
         for (const auto & change : storage.settings->changes)
             explicit_names.emplace(MergeTreeSettings::resolveName(change.name));
-        auto & changes = storage.settings->changes;
+        auto & changes = storage.mutableChild(storage.settings).changes;
         for (const auto & change : source_settings->changes)
         {
             if (explicit_names.contains(String(MergeTreeSettings::resolveName(change.name))))
@@ -2192,7 +2227,7 @@ namespace
 
     void setNullTableEngine(ASTStorage & storage)
     {
-        storage.forEachPointerToChild([](IAST ** ptr, boost::intrusive_ptr<IAST> *)
+        storage.forEachPointerToChild([](const IAST ** ptr, ASTPtr *)
         {
             *ptr = nullptr;
         });
@@ -2227,13 +2262,16 @@ namespace
         if (!create_query.dictionary || !create_query.dictionary->source)
             return;
 
-        ASTDictionary & dict = *create_query.dictionary;
+        ASTDictionary & dict = create_query.mutableChild(create_query.dictionary);
         if (Poco::toLower(dict.source->name) == "clickhouse")
         {
             /// `getDictionaryConfigurationFromAST` rejects functions, so evaluate constants such as `currentDatabase()` first.
             NormalizeAndEvaluateConstantsVisitor::Data visitor_data{context};
             NormalizeAndEvaluateConstantsVisitor visitor(visitor_data);
-            visitor.visit(dict.source->ptr());
+            {
+                ASTPtr source = dict.mutableChild(dict.source).ptr();
+                visitor.visit(source);
+            }
 
             auto config = getDictionaryConfigurationFromAST(create_query, Context::getGlobalContextInstance());
             auto info = getInfoIfClickHouseDictionarySource(config, Context::getGlobalContextInstance());
@@ -2301,7 +2339,7 @@ namespace
                     what_it_does);
         }
 
-        auto & sql_security = create.sql_security->as<ASTSQLSecurity &>();
+        auto & sql_security = create.mutableChild(create.sql_security).as<ASTSQLSecurity &>();
         if (!sql_security.type)
         {
             sql_security.type = SQLSecurityType::DEFINER;
@@ -2318,20 +2356,22 @@ namespace
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot resolve DEFINER = CURRENT_USER of a dictionary without a current user");
     }
 
+    /// The arguments of the table engine for modification, or nullptr if there are none.
+    /// The nodes on the way to them are copied if they are shared with other trees.
     ASTs * getEngineArgsFromCreateQuery(ASTCreateQuery & create_query)
     {
-        ASTStorage * storage_def = create_query.storage;
-        if (!storage_def)
+        if (!create_query.storage)
             return nullptr;
 
-        if (!storage_def->engine)
+        if (!create_query.storage->engine)
             return nullptr;
 
-        const ASTFunction & engine_def = *storage_def->engine;
-        if (!engine_def.arguments)
+        if (!create_query.storage->engine->arguments)
             return nullptr;
 
-        return &engine_def.arguments->children;
+        auto & storage_def = create_query.mutableChild(create_query.storage);
+        auto & engine_def = storage_def.mutableChild(storage_def.engine);
+        return &engine_def.mutableChild(engine_def.arguments).children;
     }
 
     bool hasColumnsWithDynamicStructure(const ColumnsDescription & columns)
@@ -2377,7 +2417,7 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Storage should not be created yet, it's a bug.");
             create.reset(create.as_table_function);
-            setNullTableEngine(*create.storage);
+            setNullTableEngine(create.mutableChild(create.storage));
         }
         return;
     }
@@ -2402,7 +2442,7 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
         }
 
         if (!create.storage->engine)
-            setDefaultTableEngine(*create.storage, getContext()->getSettingsRef()[Setting::default_temporary_table_engine].value);
+            setDefaultTableEngine(create.mutableChild(create.storage), getContext()->getSettingsRef()[Setting::default_temporary_table_engine].value);
 
         StorageFactory::instance().checkTemporaryTableEngine(create.storage->engine->name, getContext());
         return;
@@ -2414,13 +2454,14 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
         if (create.is_materialized_view_with_external_target())
             return;
 
-        if (auto * to_engine = create.getTargetInnerEngine(ViewTarget::To))
+        if (const auto * to_engine = create.getTargetInnerEngine(ViewTarget::To))
         {
             /// This materialized view already has a storage definition.
             if (!to_engine->engine)
             {
                 /// Some part of storage definition (such as PARTITION BY) is specified, but ENGINE is not: just set default one.
-                setDefaultTableEngine(*to_engine, getContext()->getSettingsRef()[Setting::default_table_engine].value);
+                setDefaultTableEngine(
+                    *getMutableTargetInnerEngine(create, ViewTarget::To), getContext()->getSettingsRef()[Setting::default_table_engine].value);
             }
             return;
         }
@@ -2434,7 +2475,8 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
         auto engine_ast = make_intrusive<ASTFunction>();
         engine_ast->name = std::move(engine_name);
         engine_ast->setNoEmptyArgs(true);
-        create.storage->set(create.storage->engine, engine_ast);
+        auto & storage = create.mutableChild(create.storage);
+        storage.set(storage.engine, engine_ast);
         return;
     }
 
@@ -2443,7 +2485,7 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
     /// It is needed both when no storage clause is specified at all and when storage clauses such as
     /// PARTITION BY, ORDER BY or SETTINGS are specified without an explicit ENGINE: in the latter case
     /// the engine and the settings are inherited from `other_table_name`.
-    boost::intrusive_ptr<ASTStorage> storage_def;
+    boost::intrusive_ptr<const ASTStorage> storage_def;
     if (!create.as_table.empty() && (!create.storage || !create.storage->engine))
     {
         /// NOTE Getting the structure from the table specified in the AS is done not atomically with the creation of the table.
@@ -2502,13 +2544,14 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
         else if (as_create.is_time_series_table)
         {
             /// Only the engine is inherited here: the settings and the inner tables are copied (and their secrets checked) by normalizeTimeSeriesDefinition.
-            storage_def = make_intrusive<ASTStorage>();
-            storage_def->set(storage_def->engine, as_create.storage->engine->clone());
+            auto engine_only = make_intrusive<ASTStorage>();
+            engine_only->set(engine_only->engine, as_create.storage->engine->clone());
+            storage_def = std::move(engine_only);
             create.is_time_series_table = true;
         }
         else if (as_create.storage)
         {
-            storage_def = boost::static_pointer_cast<ASTStorage>(as_create.storage->ptr());
+            storage_def = as_create.storage;
         }
         else
         {
@@ -2537,7 +2580,7 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
                     inherited->reset(inherited->unique_key);
                 if (inherited->settings && create.storage->settings)
                     for (const auto & change : create.storage->settings->changes)
-                        inherited->settings->changes.removeSetting(change.name);
+                        inherited->mutableChild(inherited->settings).changes.removeSetting(change.name);
             }
             replaceExternalEngineWithNullIfNeeded(
                 *inherited, getContext()->getSettingsRef()[Setting::restore_replace_external_engines_to_null]);
@@ -2548,35 +2591,38 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
 
     if (create.storage)
     {
+        auto & storage = create.mutableChild(create.storage);
+
         /// This table already has a (possibly partial) storage definition.
-        if (!create.storage->engine)
+        if (!storage.engine)
         {
             if (storage_def && storage_def->engine)
             {
                 /// `CREATE TABLE x AS y [storage_clauses]` without an explicit ENGINE: inherit the engine of `y`
                 /// together with every storage clause (keys, TTL, ...) that was not explicitly specified, and
                 /// merge its settings under the explicitly specified ones (the latter take precedence).
-                inheritStorageFromSource(*create.storage, *storage_def);
+                inheritStorageFromSource(storage, *storage_def);
             }
             else
             {
                 /// Some part of storage definition (such as PARTITION BY) is specified, but ENGINE is not: just set default one.
-                setDefaultTableEngine(*create.storage, getContext()->getSettingsRef()[Setting::default_table_engine].value);
+                setDefaultTableEngine(storage, getContext()->getSettingsRef()[Setting::default_table_engine].value);
             }
         }
 
         /// For external tables with the restore_replace_external_engines_to_null setting we replace external
         /// engines with the Null table engine, whether the engine was specified explicitly or inherited.
         replaceExternalEngineWithNullIfNeeded(
-            *create.storage, getContext()->getSettingsRef()[Setting::restore_replace_external_engines_to_null]);
+            storage, getContext()->getSettingsRef()[Setting::restore_replace_external_engines_to_null]);
         return;
     }
 
     if (!storage_def)
     {
         /// Set ENGINE by default.
-        storage_def = make_intrusive<ASTStorage>();
-        setDefaultTableEngine(*storage_def, getContext()->getSettingsRef()[Setting::default_table_engine].value);
+        auto default_storage = make_intrusive<ASTStorage>();
+        setDefaultTableEngine(*default_storage, getContext()->getSettingsRef()[Setting::default_table_engine].value);
+        storage_def = std::move(default_storage);
     }
 
     /// Use the found table engine to modify the create query.
@@ -2588,9 +2634,11 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
         /// the source table. The external-engine replacement must run for it too, consistently with the partial
         /// storage clause path above; otherwise `CREATE TABLE x AS url_src` would keep the external engine while
         /// `CREATE TABLE x AS url_src ORDER BY ...` becomes Null.
+        /// The storage definition of the source table is copied if something else still refers to it.
+        auto storage = IAST::mutate(std::move(storage_def));
         replaceExternalEngineWithNullIfNeeded(
-            *storage_def, getContext()->getSettingsRef()[Setting::restore_replace_external_engines_to_null]);
-        create.set(create.storage, storage_def);
+            storage->as<ASTStorage &>(), getContext()->getSettingsRef()[Setting::restore_replace_external_engines_to_null]);
+        create.set(create.storage, storage);
     }
 }
 
@@ -2616,8 +2664,9 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
     {
         properties.columns.clearColumnTTLs();
         properties.columns.clearSubcolumnCodecs();
-        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(properties.columns));
-        create.columns_list->setOrReplace(create.columns_list->codec_declarations, formatCodecDeclarations(properties.columns));
+        auto & columns_list = create.mutableChild(create.columns_list);
+        columns_list.setOrReplace(columns_list.columns, formatColumns(properties.columns));
+        columns_list.setOrReplace(columns_list.codec_declarations, formatCodecDeclarations(properties.columns));
     }
 
     create.reset(create.as_table_function);
@@ -2850,7 +2899,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (create.sql_security)
     {
-        auto & sql_security = create.sql_security->as<ASTSQLSecurity &>();
+        auto & sql_security = create.mutableChild(create.sql_security).as<ASTSQLSecurity &>();
         /// Before the query is sent to the replicas of a `Replicated` database, and before `processSQLSecurityOption`
         /// checks the grants of `NONE` and stores an ephemeral definer. A clause can't be combined with `AS`, so the
         /// engine is already known.
@@ -2937,7 +2986,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         bool if_not_exists = create.if_not_exists;
 
         // Table SQL definition is available even if the table is detached (even permanently)
-        auto query = database->getCreateTableQuery(create.getTable(), getContext());
+        auto query = IAST::mutate(database->getCreateTableQuery(create.getTable(), getContext()));
         FunctionNameNormalizer::visit(query.get());
         auto create_query = query->as<ASTCreateQuery &>();
 
@@ -3028,7 +3077,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         create.setDatabase(current_database);
 
     if (create.targets)
-        create.targets->setCurrentDatabase(current_database);
+        create.mutableChild(create.targets).setCurrentDatabase(current_database);
 
     if (create.select && create.isView())
     {
@@ -3057,25 +3106,26 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         /// query, and no earlier pass on this replica has expanded it.
         const bool is_fresh_secondary_create = mode == LoadingStrictnessLevel::SECONDARY_CREATE && is_secondary_query
             && !is_restore_from_backup && !getContext()->isRecoveryFromStoredMetadata();
+        auto & select = create.mutableChild(create.select);
         ApplyWithSubqueryVisitor::visit(
-            *create.select,
+            select,
             isFreshDefinition(mode) || is_fresh_secondary_create
                 ? getContext()->getSettingsRef()[Setting::max_expanded_ast_elements].value
                 : 0);
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
-        visitor.visit(*create.select);
+        visitor.visit(select);
     }
 
     if (create.refresh_strategy)
     {
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
-        visitor.visit(*create.refresh_strategy);
+        visitor.visit(create.mutableChild(create.refresh_strategy));
     }
 
     if (create.columns_list)
     {
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
-        visitor.visit(*create.columns_list);
+        visitor.visit(create.mutableChild(create.columns_list));
     }
 
     // substitute possible UDFs with their definitions
@@ -3124,7 +3174,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// definition (short attach, metadata load, backup restore) already records its spelling.
     if (!create.is_clone_as && !create.attach_short_syntax && !is_restore_from_backup
         && getContext()->getSettingsRef()[Setting::use_legacy_to_time]
-        && replaceLegacyToTime(*query_ptr))
+        && replaceLegacyToTime(query_ptr->assumeMutableRef()))
     {
         /// `properties` was derived before the rewrite, and the live table below is built from it while
         /// the metadata written to disk comes from the rewritten query. `CREATE TABLE ... AS src` copies
@@ -3134,12 +3184,13 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         /// reload. The expressions are rewritten in place: re-deriving the whole `ColumnsDescription`
         /// is not idempotent for the `AS SELECT` / `AS src` branches — `getColumnsDescription` would
         /// flatten `Nested` columns that those branches deliberately keep intact.
+        /// The expressions belong to `properties` alone: a `ColumnDescription` clones them when it is copied.
         for (const auto & column : properties.columns)
         {
             if (column.default_desc.expression)
-                replaceLegacyToTime(*column.default_desc.expression);
+                replaceLegacyToTime(column.default_desc.expression->assumeMutableRef());
             if (column.ttl)
-                replaceLegacyToTime(*column.ttl);
+                replaceLegacyToTime(column.ttl->assumeMutableRef());
         }
 
         /// Constraints need the same treatment: `MergeTree` reparses them from the rewritten AST, but most
@@ -3525,7 +3576,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true);
             return res;
         };
-        auto temporary_table = TemporaryTableHolder(getContext(), creator, query_ptr);
+        auto temporary_table = TemporaryTableHolder(getContext(), creator, &create);
 
         getContext()->getSessionContext()->addExternalTable(temporary_table_name, std::move(temporary_table));
         return true;
@@ -3707,10 +3758,11 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         if (create.sql_security)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "SQL SECURITY is not supported for tables created from a table function");
 
-        auto table_function_ast = create.as_table_function->ptr();
+        /// The arguments of the table function are evaluated in the query itself, which is stored as the definition of the table.
+        auto table_function_ast = create.mutableChild(create.as_table_function).ptr();
         auto table_function_context = getAttachContext(create, getContext());
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+            *table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
 
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
         /// from the function; a definition with an explicit column list skips that inference and is
@@ -3777,8 +3829,13 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 mode,
                 is_restore_from_backup);
 
+            /// A dictionary with a composite key, or with a key that is not a number, uses the variant of its layout
+            /// with a complex key. The definition that is stored names this layout.
+            if (create.is_dictionary)
+                convertDictionaryLayoutToComplexIfNeeded(create);
+
             /// If schema was inferred while storage creation, add columns description to create query.
-            auto & create_query = query_ptr->as<ASTCreateQuery &>();
+            auto & create_query = query_ptr->assumeMutableRef().as<ASTCreateQuery &>();
             addColumnsDescriptionToCreateQueryIfNecessary(create_query, res);
             /// Add any inferred engine args if needed. For example, data format for engines File/S3/URL/etc
             if (auto * engine_args = getEngineArgsFromCreateQuery(create_query))
@@ -4338,7 +4395,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
         return res;
     };
 
-    auto temporary_table = TemporaryTableHolder(getContext(), creator, query_ptr);
+    auto temporary_table = TemporaryTableHolder(getContext(), creator, &create);
     /// Bare `REPLACE` requires the target to exist (`updateExternalTable` throws `UNKNOWN_TABLE`);
     /// `CREATE OR REPLACE` accepts either state. Both calls are thread-safe.
     auto session_context = getContext()->getSessionContext();
@@ -4388,7 +4445,7 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
             auto local_context = Context::createCopy(getContext());
             local_context->setSetting("parallel_distributed_insert_select", Field{0});
             local_context->setSetting("enable_parallel_replicas", Field{0});
-            removeSettingsFromQuery(insert->select, settings_sending_population_to_other_servers);
+            removeSettingsFromQuery(insert->mutableChild(insert->select), settings_sending_population_to_other_servers);
             if (create.is_materialized_view)
                 local_context->setAllowCompoundTableIdentifierQualification(false);
             insert_context = local_context;
@@ -4798,7 +4855,7 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomicallyImp
     /// are applied on top of the context afterwards and could re-enable remote reads, which do not carry the
     /// pin. Scrub them from the population query - it is a copy, so the view's stored definition (used for
     /// the live pushes, which are not bound to a pinned snapshot) keeps them.
-    removeSettingsFromQuery(insert->select, settings_incompatible_with_pinned_snapshot);
+    removeSettingsFromQuery(insert->mutableChild(insert->select), settings_incompatible_with_pinned_snapshot);
 
     auto populate_io = InterpreterInsertQuery(
                            insert,
@@ -4870,8 +4927,11 @@ BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
 
 BlockIO InterpreterCreateQuery::execute()
 {
-    FunctionNameNormalizer::visit(query_ptr.get());
-    auto & create = query_ptr->as<ASTCreateQuery &>();
+    /// The query is modified in place: the caller logs and forwards it as it was executed,
+    /// with the defaults, the UUIDs and the engine that are filled in here.
+    IAST & query = query_ptr->assumeMutableRef();
+    FunctionNameNormalizer::visit(&query);
+    auto & create = query.as<ASTCreateQuery &>();
 
     create.if_not_exists |= getContext()->getSettingsRef()[Setting::create_if_not_exists];
 
@@ -4893,7 +4953,9 @@ BlockIO InterpreterCreateQuery::execute()
     if (create.is_dictionary && create.dictionary && create.dictionary->source)
     {
         NormalizeAndEvaluateConstantsVisitor::Data visitor_data{getContext()};
-        NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
+        auto & dictionary = create.mutableChild(create.dictionary);
+        ASTPtr source = dictionary.mutableChild(dictionary.source).ptr();
+        NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(source);
     }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
@@ -4909,7 +4971,7 @@ BlockIO InterpreterCreateQuery::execute()
             /// run with no user by default. The hosts get the authorized chain in the query and read only it.
             if (create.storage && create.storage->engine
                 && create.storage->engine->name == "Backup" && create.storage->engine->arguments)
-                DatabaseBackup::pinBackupChain(*create.storage, DatabaseBackup::parseAndAuthorizeLocator(*create.storage, getContext()));
+                DatabaseBackup::pinBackupChain(create.mutableChild(create.storage), DatabaseBackup::parseAndAuthorizeLocator(*create.storage, getContext()));
 
             return executeQueryOnCluster(create);
         }
@@ -5087,23 +5149,30 @@ void InterpreterCreateQuery::checkDictionaryEngineAccess(ASTCreateQuery & create
     auto check_engine = [&](ASTStorage & storage)
     {
         if (storage.engine && storage.engine->name == "Dictionary" && storage.engine->arguments)
-            check(storage.engine->arguments->children, execution_database);
+        {
+            auto & engine = storage.mutableChild(storage.engine);
+            check(engine.mutableChild(engine.arguments).children, execution_database);
+        }
     };
 
     if (create.storage)
-        check_engine(*create.storage);
+        check_engine(create.mutableChild(create.storage));
     if (create.targets)
     {
-        for (ASTStorage * inner_engine : create.targets->getInnerEngines())
-            check_engine(*inner_engine);
+        auto & targets = create.mutableChild(create.targets);
+        for (auto & target : targets.targets)
+        {
+            if (target.inner_engine)
+                check_engine(targets.mutableChild<ASTStorage>(target.inner_engine));
+        }
     }
 
     /// `CREATE TABLE ... AS dictionary(...)` creates the storage with the global context, see `doCreateTable`.
     if (create.as_table_function)
     {
-        auto & function = create.as_table_function->as<ASTFunction &>();
+        auto & function = create.mutableChild(create.as_table_function).as<ASTFunction &>();
         if (function.name == "dictionary" && function.arguments)
-            check(function.arguments->children, server_default_database);
+            check(function.mutableChild(function.arguments).children, server_default_database);
     }
 }
 
@@ -5130,10 +5199,11 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
         auto metadata = storage->getInMemoryMetadataPtr(getContext(), false);
         if (!create.columns_list)
             create.set(create.columns_list, make_intrusive<ASTColumns>());
-        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(metadata->columns));
+        auto & columns_list = create.mutableChild(create.columns_list);
+        columns_list.setOrReplace(columns_list.columns, formatColumns(metadata->columns));
         auto codec_declarations = formatCodecDeclarations(metadata->columns);
         if (!codec_declarations->children.empty())
-            create.columns_list->setOrReplace(create.columns_list->codec_declarations, codec_declarations);
+            columns_list.setOrReplace(columns_list.codec_declarations, codec_declarations);
         return;
     }
 
@@ -5151,7 +5221,8 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
     else
     {
         ASTPtr columns = make_intrusive<ASTExpressionList>(*create_query_from_storage.columns_list->columns);
-        create.columns_list->set(create.columns_list->columns, columns);
+        auto & columns_list = create.mutableChild(create.columns_list);
+        columns_list.set(columns_list.columns, columns);
     }
 }
 
@@ -5226,7 +5297,7 @@ void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_
             else
                 sql_security.type = SQLSecurityType::INVOKER;
         else if (sql_security.definer)
-            sql_security.definer->replace(current_user_name);
+            sql_security.mutableChild(sql_security.definer).replace(current_user_name);
         else
             sql_security.definer = make_intrusive<ASTUserNameWithHost>(current_user_name);
     }

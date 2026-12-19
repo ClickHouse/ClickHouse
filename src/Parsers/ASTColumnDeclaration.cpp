@@ -86,7 +86,7 @@ void ASTColumnDeclaration::resetChild(IndexSlot slot)
     }
 }
 
-ASTPtr ASTColumnDeclaration::clone() const
+MutableASTPtr ASTColumnDeclaration::clone() const
 {
     const auto res = make_intrusive<ASTColumnDeclaration>(*this);
     res->children.clear();
@@ -158,7 +158,7 @@ void ASTColumnDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings &
         {
             ostr << ' ';
             auto nested_frame = frame;
-            if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(default_expression.get()); ast_alias && !ast_alias->tryGetAlias().empty())
+            if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(default_expression.get()); ast_alias && !ast_alias->tryGetAlias().empty())
                 nested_frame.need_parens = true;
             default_expression->format(ostr, format_settings, state, nested_frame);
         }
@@ -193,7 +193,7 @@ void ASTColumnDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings &
     {
         ostr << ' '  << "TTL"  << ' ';
         auto nested_frame = frame;
-        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(ttl.get()); ast_alias && !ast_alias->tryGetAlias().empty())
+        if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(ttl.get()); ast_alias && !ast_alias->tryGetAlias().empty())
             nested_frame.need_parens = true;
         ttl->format(ostr, format_settings, state, nested_frame);
     }
@@ -312,21 +312,4 @@ void ASTColumnDeclaration::readJSON(const Poco::JSON::Object & json)
     setCollation(r.readChildOfType<ASTCollation>("collation"));
 }
 
-void ASTColumnDeclaration::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
-{
-    auto callIfSet = [&](IndexSlot slot)
-    {
-        UInt8 idx = getIndex(slot);
-        if (idx != kNotSet)
-            f(nullptr, &children[idx]);
-    };
-    callIfSet(TYPE);
-    callIfSet(DEFAULT_EXPR);
-    callIfSet(COMMENT);
-    callIfSet(CODEC);
-    callIfSet(STATS);
-    callIfSet(TTL);
-    callIfSet(COLLATION);
-    callIfSet(SETTINGS);
-}
 }

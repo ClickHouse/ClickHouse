@@ -28,7 +28,7 @@ public:
 
     String getID(char delim) const override { return "SampleRatio" + (delim + toString(ratio)); }
 
-    ASTPtr clone() const override { return make_intrusive<ASTSampleRatio>(*this); }
+    MutableASTPtr clone() const override { return make_intrusive<ASTSampleRatio>(*this); }
 
     static String toString(BigNum num);
     static String toString(Rational ratio);

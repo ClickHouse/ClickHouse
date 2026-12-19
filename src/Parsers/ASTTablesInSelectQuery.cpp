@@ -38,7 +38,7 @@ void ASTTableExpression::updateTreeHashImpl(SipHash & hash_state, bool ignore_al
 }
 
 
-ASTPtr ASTTableExpression::clone() const
+MutableASTPtr ASTTableExpression::clone() const
 {
     auto res = make_intrusive<ASTTableExpression>(*this);
     res->children.clear();
@@ -64,7 +64,7 @@ void ASTTableJoin::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases)
     IAST::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
-ASTPtr ASTTableJoin::clone() const
+MutableASTPtr ASTTableJoin::clone() const
 {
     auto res = make_intrusive<ASTTableJoin>(*this);
     res->children.clear();
@@ -75,7 +75,7 @@ ASTPtr ASTTableJoin::clone() const
     return res;
 }
 
-void ASTTableJoin::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+void ASTTableJoin::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
     f(nullptr, &using_expression_list);
     f(nullptr, &on_expression);
@@ -87,7 +87,7 @@ void ASTArrayJoin::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases)
     IAST::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
-ASTPtr ASTArrayJoin::clone() const
+MutableASTPtr ASTArrayJoin::clone() const
 {
     auto res = make_intrusive<ASTArrayJoin>(*this);
     res->children.clear();
@@ -97,7 +97,7 @@ ASTPtr ASTArrayJoin::clone() const
     return res;
 }
 
-ASTPtr ASTTablesInSelectQueryElement::clone() const
+MutableASTPtr ASTTablesInSelectQueryElement::clone() const
 {
     auto res = make_intrusive<ASTTablesInSelectQueryElement>(*this);
     res->children.clear();
@@ -109,7 +109,7 @@ ASTPtr ASTTablesInSelectQueryElement::clone() const
     return res;
 }
 
-ASTPtr ASTTablesInSelectQuery::clone() const
+MutableASTPtr ASTTablesInSelectQuery::clone() const
 {
     const auto res = make_intrusive<ASTTablesInSelectQuery>(*this);
     res->children.clear();

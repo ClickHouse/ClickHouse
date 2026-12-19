@@ -66,7 +66,14 @@ public:
 
     /// Evaluates the arguments, with the context of the query that names the function. `executeImpl` may get the
     /// global context instead, which has no user (`CREATE TABLE ... AS f(...)`, see `execute`).
-    virtual void parseArguments(const ASTPtr & /*ast_function*/, ContextPtr /*context*/) {}
+    ///
+    /// A table function may evaluate the arguments in `ast_function` itself: replace a constant expression with
+    /// its value, and so on. A query that creates a table from the function stores the function as it is after that.
+    virtual void parseArguments(IAST & /*ast_function*/, ContextPtr /*context*/) {}
+
+    /// The same for a function that the caller cannot modify, such as a part of a query that can be shared:
+    /// the table function gets a copy with a list of arguments of its own, and `ast_function` stays as it is.
+    void parseArguments(const ASTPtr & ast_function, ContextPtr context);
 
     /// Set before `parseArguments` when the arguments come from a table definition the server stored
     /// itself (`CREATE TABLE ... AS f(...)` loaded back from metadata), see `isReplayedTableDefinition`.

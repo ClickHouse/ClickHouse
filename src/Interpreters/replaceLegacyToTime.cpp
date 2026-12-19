@@ -9,6 +9,7 @@
 namespace DB
 {
 
+/// The query is rewritten in place: the caller owns the whole tree of `ast`, so the nodes below it are modified as well.
 bool replaceLegacyToTime(IAST & ast)
 {
     bool changed = false;
@@ -28,7 +29,7 @@ bool replaceLegacyToTime(IAST & ast)
     {
         if (child.get() != select_expression_list)
         {
-            changed |= replaceLegacyToTime(*child);
+            changed |= replaceLegacyToTime(child->assumeMutableRef());
             continue;
         }
 
@@ -40,11 +41,12 @@ bool replaceLegacyToTime(IAST & ast)
             if (with_alias && with_alias->alias.empty())
                 original_name = expression->getColumnName();
 
-            if (replaceLegacyToTime(*expression))
+            auto & mutable_expression = expression->assumeMutableRef();
+            if (replaceLegacyToTime(mutable_expression))
             {
                 changed = true;
                 if (!original_name.empty())
-                    expression->setAlias(original_name);
+                    mutable_expression.setAlias(original_name);
             }
         }
     }

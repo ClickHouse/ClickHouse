@@ -208,8 +208,10 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
             throw Exception(ErrorCodes::READONLY, "{}: Cannot execute query in readonly mode", current_context->getUserName());
         }
 
+        /// The table function evaluates its arguments in the query itself (`currentDatabase()` becomes a literal):
+        /// the query is then forwarded to other servers, or kept for an asynchronous insert, with this context gone.
         const auto & factory = TableFunctionFactory::instance();
-        TableFunctionPtr table_function_ptr = factory.get(query.table_function, current_context);
+        TableFunctionPtr table_function_ptr = factory.get(query.mutableChild(query.table_function), current_context);
 
         /// If table function needs structure hint from select query
         /// we can create a temporary pipeline and get the header.
@@ -431,7 +433,7 @@ static bool hasAggregateFunctions(const IAST * ast)
   */
 static bool isTrivialSelect(const ASTPtr & select)
 {
-    if (auto * select_query = select->as<ASTSelectQuery>())
+    if (const auto * select_query = select->as<ASTSelectQuery>())
     {
         const auto & tables = select_query->tables();
 
@@ -886,16 +888,16 @@ void InterpreterInsertQuery::applyTrivialInsertSelectOptimization(ASTInsertQuery
 
 bool InterpreterInsertQuery::queryHasOrderByAll(const ASTPtr & select)
 {
-    if (auto * select_query = select->as<ASTSelectQuery>())
+    if (const auto * select_query = select->as<ASTSelectQuery>())
     {
         return select_query->order_by_all;
     }
-    else if (auto * union_query = select->as<ASTSelectWithUnionQuery>())
+    else if (const auto * union_query = select->as<ASTSelectWithUnionQuery>())
     {
         if (union_query->list_of_selects->children.size() != 1)
             return false;
 
-        if (auto * first_select_query = union_query->list_of_selects->children.front()->as<ASTSelectQuery>())
+        if (const auto * first_select_query = union_query->list_of_selects->children.front()->as<ASTSelectQuery>())
             return first_select_query->order_by_all;
     }
     return false;
@@ -976,7 +978,7 @@ static bool isInsertSelectTrivialEnoughForDistributedExecution(const ASTInsertQu
     if (selects.size() != 1)
         return {};
 
-    if (auto * select_query = selects.front()->as<ASTSelectQuery>())
+    if (const auto * select_query = selects.front()->as<ASTSelectQuery>())
     {
         const auto & tables = select_query->tables();
 
@@ -1072,9 +1074,9 @@ std::optional<QueryPipeline> InterpreterInsertQuery::buildInsertSelectPipelinePa
     /// `parallel_replicas_plan_based` is removed from subqueries too: this path is query-based, so the
     /// setting has no effect anywhere in it, and a subquery keeping it would be rejected as plan-based.
     static constexpr std::array settings_overridden_for_this_path{std::string_view{"automatic_parallel_replicas_mode"}};
-    removeSettingsFromQueryTopLevel(query.select, settings_overridden_for_this_path);
+    removeSettingsFromQueryTopLevel(query.mutableChild(query.select), settings_overridden_for_this_path);
     static constexpr std::array settings_without_effect_on_this_path{std::string_view{"parallel_replicas_plan_based"}};
-    removeSettingsFromQuery(query.select, settings_without_effect_on_this_path);
+    removeSettingsFromQuery(query.mutableChild(query.select), settings_without_effect_on_this_path);
 
     auto select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.front();
     if (!ClusterProxy::isSuitableForInsertSelectWithParallelReplicas(select, context))
@@ -1481,7 +1483,7 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
 }
 
 std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplicatedMergeTreeOrDataLakeFromClusterStorage(
-    const ASTInsertQuery & query, const ASTPtr & original_select, ContextPtr local_context)
+    ASTInsertQuery & query, const ASTPtr & original_select, ContextPtr local_context)
 {
     if (query.table_id.empty())
         return {};
@@ -1493,18 +1495,20 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
         return {};
 
-    auto & select = query.select->as<ASTSelectWithUnionQuery &>();
+    auto & select = query.mutableChild<ASTSelectWithUnionQuery>(query.select);
     StoragePtr src_storage;
     const ASTSelectQuery * select_query = nullptr;
     if (select.list_of_selects->children.size() == 1)
     {
-        if (auto * sq = select.list_of_selects->children.at(0)->as<ASTSelectQuery>())
+        auto & list_of_selects = select.mutableChild(select.list_of_selects);
+        if (list_of_selects.children.at(0)->as<ASTSelectQuery>())
         {
+            const auto * sq = &list_of_selects.mutableChild(0).as<ASTSelectQuery &>();
             select_query = sq;
             const size_t max_expanded_ast_elements = local_context->getSettingsRef()[Setting::max_expanded_ast_elements];
             if (local_context->getSettingsRef()[Setting::enable_global_with_statement])
-                ApplyWithAliasVisitor::visit(select.list_of_selects->children.at(0), max_expanded_ast_elements);
-            ApplyWithSubqueryVisitor::visit(select.list_of_selects->children.at(0), max_expanded_ast_elements);
+                ApplyWithAliasVisitor::visit(list_of_selects.children.at(0), max_expanded_ast_elements);
+            ApplyWithSubqueryVisitor::visit(list_of_selects.children.at(0), max_expanded_ast_elements);
 
             JoinedTables joined_tables(Context::createCopy(local_context), *sq);
             if (joined_tables.tablesCount() == 1)
@@ -1551,7 +1555,7 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     /// do not reach the shards and trip `UNKNOWN_SETTING` on a rolling upgrade; the per-shard context is
     /// stripped below.
     auto query_to_send = query.clone();
-    ClusterProxy::stripInitiatorOnlySettingsFromQuery(query_to_send);
+    ClusterProxy::stripInitiatorOnlySettingsFromQuery(*query_to_send);
 
     /// The source storage may have been created by `parallel_replicas_for_cluster_engines` from a plain table
     /// function (`url`, `s3`, ...), while the query text still names that plain function. A node that runs
@@ -1562,10 +1566,11 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     /// arguments stay as written, so that the nodes take the structure from the insertion table with its `DEFAULT`
     /// expressions unless the query gives one.
     {
-        auto & select_to_send = query_to_send->as<ASTInsertQuery &>().select->as<ASTSelectWithUnionQuery &>();
+        auto & insert_to_send = query_to_send->as<ASTInsertQuery &>();
+        auto & select_to_send = insert_to_send.mutableChild<ASTSelectWithUnionQuery>(insert_to_send.select);
         /// The query is forwarded to the nodes of `src_cluster`, which is the source storage's own cluster.
         src_storage_cluster->updateQueryToSendIfNeeded(
-            select_to_send.list_of_selects->children.at(0), src_snapshot, local_context, src_storage_cluster->getClusterName(),
+            select_to_send.mutableChild(select_to_send.list_of_selects).children.at(0), src_snapshot, local_context, src_storage_cluster->getClusterName(),
             /*add_structure_and_format=*/false);
     }
 
@@ -1699,7 +1704,8 @@ BlockIO InterpreterInsertQuery::execute()
 {
     auto context = getContext();
     const Settings & settings = context->getSettingsRef();
-    auto & query = query_ptr->as<ASTInsertQuery &>();
+    /// The query is modified in place: the caller logs and forwards it as it was executed.
+    auto & query = query_ptr->assumeMutableRef().as<ASTInsertQuery &>();
 
     StoragePtr table = getTable(query);
     setInsertContextValues(context, query, table);

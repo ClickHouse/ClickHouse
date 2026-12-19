@@ -448,11 +448,14 @@ public:
             std::erase_if(set_clause->default_settings, [](const String & name) { return isSettingIgnoredInQueryResultCache(name); });
         };
 
-        if (auto * select_clause = ast->as<ASTSelectQuery>())
+        /// The tree is rewritten in place: it is a copy which is owned by the caller of the visitor as a whole.
+        IAST & node = ast->assumeMutableRef();
+
+        if (auto * select_clause = node.as<ASTSelectQuery>())
         {
             if (auto select_settings = select_clause->settings())
             {
-                auto* set_clause = select_settings->as<ASTSetQuery>();
+                auto * set_clause = select_settings->assumeMutableRef().as<ASTSetQuery>();
 
                 remove_query_cache_settings(set_clause);
 
@@ -470,7 +473,7 @@ public:
         else
         {
             /// Output options don't affect the cached data, as we do caching on a result block level.
-            ASTQueryWithOutput::resetOutputASTIfExist(*ast);
+            ASTQueryWithOutput::resetOutputASTIfExist(node);
         }
     }
 
@@ -528,12 +531,13 @@ public:
 
     static void visit(ASTPtr & ast, Data &)
     {
-        if (auto * table_identifier = ast->as<ASTTableIdentifier>())
+        /// The tree is rewritten in place: it is a copy which is owned by the caller of the visitor as a whole.
+        if (auto * table_identifier = ast->assumeMutableRef().as<ASTTableIdentifier>())
         {
             if (isPlannerGeneratedTableAlias(table_identifier->alias))
                 table_identifier->setAlias("");
         }
-        else if (auto * identifier = ast->as<ASTIdentifier>())
+        else if (const auto * identifier = ast->as<ASTIdentifier>())
         {
             if (identifier->compound() && isPlannerGeneratedTableAlias(identifier->name_parts[0]))
             {
@@ -545,7 +549,7 @@ public:
                 ast = std::move(new_identifier);
             }
         }
-        else if (auto * function = ast->as<ASTFunction>())
+        else if (auto * function = ast->assumeMutableRef().as<ASTFunction>())
         {
             if (isPlannerGeneratedTableAlias(function->alias))
                 function->setAlias("");

@@ -61,7 +61,7 @@ namespace
 {
 
 #if USE_XRAY
-[[clang::xray_never_instrument]] void instrumentWithXRay(bool add, ASTSystemQuery & query, const ContextPtr & context)
+[[clang::xray_never_instrument]] void instrumentWithXRay(bool add, const ASTSystemQuery & query, const ContextPtr & context)
 {
     /// query.handler_name -- handler to be set for the function
     /// query.function_name -- name of the function to be patched - rename in query to function name
@@ -142,7 +142,7 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
 {
     using Type = ASTSystemQuery::Type;
 
-    factory.registerSimpleCommand(Type::SHUTDOWN, AccessType::SYSTEM_SHUTDOWN, [](ASTSystemQuery &, SystemCommandContext &)
+    factory.registerSimpleCommand(Type::SHUTDOWN, AccessType::SYSTEM_SHUTDOWN, [](const ASTSystemQuery &, SystemCommandContext &)
     {
 #if defined(OS_WINDOWS)
         /// Windows has no `kill` and no process groups to signal; `raise` delivers to this
@@ -155,7 +155,7 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
 #endif
     });
 
-    factory.registerSimpleCommand(Type::KILL, AccessType::SYSTEM_SHUTDOWN, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::KILL, AccessType::SYSTEM_SHUTDOWN, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         /// Exit with the same code as it is usually set by shell when process is terminated by SIGKILL.
         /// It's better than doing 'raise' or 'kill', because they have no effect for 'init' process (with pid = 0, usually in Docker).
@@ -168,7 +168,7 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
 #endif
     });
 
-    factory.registerSimpleCommand(Type::SUSPEND, AccessType::SYSTEM_SHUTDOWN, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::SUSPEND, AccessType::SYSTEM_SHUTDOWN, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         auto command = fmt::format("kill -STOP {0} && sleep {1} && kill -CONT {0}", getpid(), query.seconds);
         LOG_DEBUG(context.log, "Will run {}", command);
@@ -182,23 +182,23 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
         res->wait();
     });
 
-    factory.registerSimpleCommand(Type::STOP_LISTEN, AccessType::SYSTEM_LISTEN, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::STOP_LISTEN, AccessType::SYSTEM_LISTEN, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         context.getContext()->stopServers(query.server_type);
     });
 
-    factory.registerSimpleCommand(Type::START_LISTEN, AccessType::SYSTEM_LISTEN, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::START_LISTEN, AccessType::SYSTEM_LISTEN, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         context.getContext()->startServers(query.server_type);
     });
 
-    factory.registerSimpleCommand(Type::STOP_THREAD_FUZZER, AccessType::SYSTEM_THREAD_FUZZER, [](ASTSystemQuery &, SystemCommandContext &)
+    factory.registerSimpleCommand(Type::STOP_THREAD_FUZZER, AccessType::SYSTEM_THREAD_FUZZER, [](const ASTSystemQuery &, SystemCommandContext &)
     {
         ThreadFuzzer::stop();
         CannotAllocateThreadFaultInjector::setFaultProbability(0);
     });
 
-    factory.registerSimpleCommand(Type::START_THREAD_FUZZER, AccessType::SYSTEM_THREAD_FUZZER, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::START_THREAD_FUZZER, AccessType::SYSTEM_THREAD_FUZZER, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         ThreadFuzzer::start();
         CannotAllocateThreadFaultInjector::setFaultProbability(context.getContext()->getServerSettings()[ServerSetting::cannot_allocate_thread_fault_injection_probability]);
@@ -211,7 +211,7 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
         factory.registerCommand(
             type,
             noAccessOnCluster(),
-            [access_type, action_fn = std::move(action)](ASTSystemQuery & query, SystemCommandContext & context)
+            [access_type, action_fn = std::move(action)](const ASTSystemQuery & query, SystemCommandContext & context)
             {
                 context.getContext()->checkAccess(access_type);
                 action_fn(query, context);
@@ -223,23 +223,23 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
     /// server that injects nothing, which a build without libfiu already is. Failing
     /// it would only make every caller - a test harness, above all - special-case a
     /// build flag to ask for a state that already holds.
-    register_local_command(Type::DISABLE_ALL_FAILPOINTS, AccessType::SYSTEM_FAILPOINT, [](ASTSystemQuery &, SystemCommandContext &)
+    register_local_command(Type::DISABLE_ALL_FAILPOINTS, AccessType::SYSTEM_FAILPOINT, [](const ASTSystemQuery &, SystemCommandContext &)
     {
         FailPointInjection::disableAllFailPoints();
     });
 
 #if USE_LIBFIU
-    register_local_command(Type::ENABLE_FAILPOINT, AccessType::SYSTEM_FAILPOINT, [](ASTSystemQuery & query, SystemCommandContext &)
+    register_local_command(Type::ENABLE_FAILPOINT, AccessType::SYSTEM_FAILPOINT, [](const ASTSystemQuery & query, SystemCommandContext &)
     {
         FailPointInjection::enableFailPoint(query.fail_point_name);
     });
 
-    register_local_command(Type::DISABLE_FAILPOINT, AccessType::SYSTEM_FAILPOINT, [](ASTSystemQuery & query, SystemCommandContext &)
+    register_local_command(Type::DISABLE_FAILPOINT, AccessType::SYSTEM_FAILPOINT, [](const ASTSystemQuery & query, SystemCommandContext &)
     {
         FailPointInjection::disableFailPoint(query.fail_point_name);
     });
 
-    register_local_command(Type::WAIT_FAILPOINT, AccessType::SYSTEM_FAILPOINT, [](ASTSystemQuery & query, SystemCommandContext & context)
+    register_local_command(Type::WAIT_FAILPOINT, AccessType::SYSTEM_FAILPOINT, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         context.getContext()->onQueryExecutionStarted();
         if (query.fail_point_action == ASTSystemQuery::FailPointAction::PAUSE)
@@ -256,14 +256,14 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
         }
     });
 
-    register_local_command(Type::NOTIFY_FAILPOINT, AccessType::SYSTEM_FAILPOINT, [](ASTSystemQuery & query, SystemCommandContext & context)
+    register_local_command(Type::NOTIFY_FAILPOINT, AccessType::SYSTEM_FAILPOINT, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         LOG_TRACE(context.log, "Notifying failpoint {}", query.fail_point_name);
         FailPointInjection::notifyFailPoint(query.fail_point_name);
         LOG_TRACE(context.log, "Notified failpoint {}", query.fail_point_name);
     });
 
-    factory.registerSimpleCommand(Type::ALLOCATE_MEMORY, AccessType::SYSTEM_MEMORY, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::ALLOCATE_MEMORY, AccessType::SYSTEM_MEMORY, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         auto holder = context.getContext()->getSystemAllocatedMemoryHolder();
         if (!holder)
@@ -272,7 +272,7 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
         LOG_DEBUG(context.log, "Total tracked memory is {}", ReadableSize(total_memory_tracker.get()));
     });
 
-    factory.registerSimpleCommand(Type::FREE_MEMORY, AccessType::SYSTEM_MEMORY, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::FREE_MEMORY, AccessType::SYSTEM_MEMORY, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         auto holder = context.getContext()->getSystemAllocatedMemoryHolder();
         if (!holder)
@@ -283,7 +283,7 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
 #else
     for (const auto type : {Type::ENABLE_FAILPOINT, Type::DISABLE_FAILPOINT, Type::WAIT_FAILPOINT, Type::NOTIFY_FAILPOINT})
     {
-        factory.registerCommand(type, noAccessOnCluster(), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+        factory.registerCommand(type, noAccessOnCluster(), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
         {
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without FIU support");
         });
@@ -291,19 +291,19 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
 
     for (const auto type : {Type::ALLOCATE_MEMORY, Type::FREE_MEMORY})
     {
-        factory.registerCommand(type, globalAccessOnCluster(AccessType::SYSTEM_MEMORY), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+        factory.registerCommand(type, globalAccessOnCluster(AccessType::SYSTEM_MEMORY), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
         {
             throwUnknownSystemQueryType();
         });
     }
 #endif
 
-    factory.registerSimpleCommand(Type::RESET_COVERAGE, AccessType::SYSTEM, [](ASTSystemQuery &, SystemCommandContext &)
+    factory.registerSimpleCommand(Type::RESET_COVERAGE, AccessType::SYSTEM, [](const ASTSystemQuery &, SystemCommandContext &)
     {
         resetCoverage();
     });
 
-    register_local_command(Type::SET_COVERAGE_TEST, AccessType::SYSTEM, [](ASTSystemQuery & query, [[maybe_unused]] SystemCommandContext & context)
+    register_local_command(Type::SET_COVERAGE_TEST, AccessType::SYSTEM, [](const ASTSystemQuery & query, [[maybe_unused]] SystemCommandContext & context)
     {
         LOG_INFO(getLogger("InterpreterSystemQuery"),
             "SYSTEM SET COVERAGE TEST '{}' received", query.coverage_test_name);
@@ -342,22 +342,22 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
     });
 
 #if USE_XRAY
-    factory.registerSimpleCommand(Type::INSTRUMENT_ADD, AccessType::SYSTEM_INSTRUMENT_ADD, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::INSTRUMENT_ADD, AccessType::SYSTEM_INSTRUMENT_ADD, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         instrumentWithXRay(true, query, context.getContext());
     });
 
-    factory.registerSimpleCommand(Type::INSTRUMENT_REMOVE, AccessType::SYSTEM_INSTRUMENT_REMOVE, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::INSTRUMENT_REMOVE, AccessType::SYSTEM_INSTRUMENT_REMOVE, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         instrumentWithXRay(false, query, context.getContext());
     });
 #else
-    factory.registerCommand(Type::INSTRUMENT_ADD, globalAccessOnCluster(AccessType::SYSTEM_INSTRUMENT_ADD), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    factory.registerCommand(Type::INSTRUMENT_ADD, globalAccessOnCluster(AccessType::SYSTEM_INSTRUMENT_ADD), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without XRay support");
     });
 
-    factory.registerCommand(Type::INSTRUMENT_REMOVE, globalAccessOnCluster(AccessType::SYSTEM_INSTRUMENT_REMOVE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    factory.registerCommand(Type::INSTRUMENT_REMOVE, globalAccessOnCluster(AccessType::SYSTEM_INSTRUMENT_REMOVE), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without XRay support");
     });
@@ -365,12 +365,12 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
 
     const auto jemalloc_access_on_cluster = globalAccessOnCluster(AccessType::SYSTEM_JEMALLOC);
 #if USE_JEMALLOC
-    factory.registerSimpleCommand(Type::JEMALLOC_PURGE, AccessType::SYSTEM_JEMALLOC, [](ASTSystemQuery &, SystemCommandContext &)
+    factory.registerSimpleCommand(Type::JEMALLOC_PURGE, AccessType::SYSTEM_JEMALLOC, [](const ASTSystemQuery &, SystemCommandContext &)
     {
         Jemalloc::purgeArenas();
     });
 
-    factory.registerCommand(Type::JEMALLOC_ENABLE_PROFILE, jemalloc_access_on_cluster, [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    factory.registerCommand(Type::JEMALLOC_ENABLE_PROFILE, jemalloc_access_on_cluster, [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
@@ -379,12 +379,12 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
     });
 
     /// TODO: this should fail with the same deprecation error as `JEMALLOC_ENABLE_PROFILE`.
-    factory.registerCommand(Type::JEMALLOC_DISABLE_PROFILE, jemalloc_access_on_cluster, [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    factory.registerCommand(Type::JEMALLOC_DISABLE_PROFILE, jemalloc_access_on_cluster, [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throwUnknownSystemQueryType();
     });
 
-    factory.registerCommand(Type::JEMALLOC_FLUSH_PROFILE, jemalloc_access_on_cluster, [](ASTSystemQuery &, SystemCommandContext & command_context)
+    factory.registerCommand(Type::JEMALLOC_FLUSH_PROFILE, jemalloc_access_on_cluster, [](const ASTSystemQuery &, SystemCommandContext & command_context)
     {
         auto context = command_context.getContext();
         context->checkAccess(AccessType::SYSTEM_JEMALLOC);
@@ -422,7 +422,7 @@ void registerSystemCommandsServer(SystemCommandFactory & factory)
 #else
     for (const auto type : {Type::JEMALLOC_PURGE, Type::JEMALLOC_ENABLE_PROFILE, Type::JEMALLOC_DISABLE_PROFILE, Type::JEMALLOC_FLUSH_PROFILE})
     {
-        factory.registerCommand(type, jemalloc_access_on_cluster, [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+        factory.registerCommand(type, jemalloc_access_on_cluster, [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
         {
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without JEMalloc");
         });

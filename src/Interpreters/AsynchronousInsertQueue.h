@@ -82,7 +82,7 @@ public:
     void flushAll();
     void flush(const std::vector<StorageID> & tables);
 
-    PushResult pushQueryWithInlinedData(ASTPtr query, ContextPtr query_context);
+    PushResult pushQueryWithInlinedData(ASTPtr original_query, ContextPtr query_context);
     /// `on_success` is called by the flush once the block is stored.
     PushResult pushQueryWithBlock(
         ASTPtr query,
@@ -383,7 +383,7 @@ private:
     LoggerPtr log = getLogger("AsynchronousInsertQueue");
 
     PushResult pushDataChunk(
-        ASTPtr query,
+        MutableASTPtr query,
         DataChunk && chunk,
         ContextPtr query_context,
         std::unique_ptr<MemoryTracker> queued_data_tracker,
@@ -395,7 +395,7 @@ private:
         const QueueShardFlushTimeHistory::TimePoints & flush_time_points,
         std::chrono::steady_clock::time_point now) const TSA_REQUIRES(shard.mutex);
 
-    void preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context);
+    void preprocessInsertQuery(const MutableASTPtr & query, const ContextPtr & query_context);
 
     void processBatchDeadlines(size_t shard_num);
     void scheduleDataProcessingJob(const InsertQuery & key, InsertDataPtr data, ContextPtr global_context, size_t shard_num, ThreadGroupPtr current_query_thread_group = nullptr);

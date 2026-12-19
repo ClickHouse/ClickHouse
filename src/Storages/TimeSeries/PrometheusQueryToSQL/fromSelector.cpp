@@ -64,14 +64,13 @@ namespace
         /// samples, and `finalizeSQL` drops the series left without any.
         SelectQueryBuilder builder;
 
-        builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
-        builder.select_list.back()->setAlias(ColumnNames::Group);
+        builder.select_list.push_back(setAlias(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(ColumnNames::ID)), ColumnNames::Group));
 
         /// The samples keep the types they have in the table (see StoreMethod).
         /// Prometheus range selectors omit the dedicated stale-NaN payload while preserving ordinary NaN samples as data.
         if (table_has_bucketed_samples)
         {
-            ASTPtr samples = make_intrusive<ASTIdentifier>(ColumnNames::Samples);
+            MutableASTPtr samples = make_intrusive<ASTIdentifier>(ColumnNames::Samples);
 
             /// arrayFilter(sample -> NOT <sample.2 is a stale marker>, samples) AS samples
             if (filter_stale_markers)
@@ -254,7 +253,7 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
             builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Timestamp));
 
-            ASTPtr value = makeASTFunction(
+            auto value = makeASTFunction(
                 "if",
                 isStaleMarker(make_intrusive<ASTIdentifier>(ColumnNames::Value)),
                 makeASTFunction("CAST", make_intrusive<ASTIdentifier>(ColumnNames::Value), make_intrusive<ASTLiteral>("Float64")),

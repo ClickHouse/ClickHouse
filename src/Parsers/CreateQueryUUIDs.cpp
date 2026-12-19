@@ -230,17 +230,18 @@ void CreateQueryUUIDs::copyToQuery(ASTCreateQuery & query) const
     query.uuid = uuid;
 
     if (query.targets)
-        query.targets->resetInnerUUIDs();
+        query.mutableChild(query.targets).resetInnerUUIDs();
 
     if (!targets_inner_uuids.empty())
     {
         if (!query.targets)
             query.set(query.targets, make_intrusive<ASTViewTargets>());
 
+        auto & targets = query.mutableChild(query.targets);
         for (const auto & [kind, inner_uuid] : targets_inner_uuids)
         {
             if (inner_uuid != UUIDHelpers::Nil)
-                query.targets->setInnerUUID(kind, inner_uuid);
+                targets.setInnerUUID(kind, inner_uuid);
         }
     }
 }

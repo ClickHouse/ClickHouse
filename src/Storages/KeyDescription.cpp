@@ -92,12 +92,9 @@ void KeyDescription::recalculateWithNewColumns(
     *this = getKeyFromAST(definition_ast, new_columns, virtuals, context, additional_columns);
 }
 
-bool KeyDescription::moduloToModuloLegacyRecursive(ASTPtr node_expr)
+bool KeyDescription::moduloToModuloLegacyRecursive(IAST & node_expr)
 {
-    if (!node_expr)
-        return false;
-
-    auto * function_expr = node_expr->as<ASTFunction>();
+    auto * function_expr = node_expr.as<ASTFunction>();
     bool modulo_in_ast = false;
     if (function_expr)
     {
@@ -108,9 +105,12 @@ bool KeyDescription::moduloToModuloLegacyRecursive(ASTPtr node_expr)
         }
         if (function_expr->arguments)
         {
-            auto children = function_expr->arguments->children;
-            for (const auto & child : children)
-                modulo_in_ast |= moduloToModuloLegacyRecursive(child);
+            auto & arguments = function_expr->mutableChild(function_expr->arguments);
+            for (size_t i = 0; i < arguments.children.size(); ++i)
+            {
+                if (arguments.children[i])
+                    modulo_in_ast |= moduloToModuloLegacyRecursive(arguments.mutableChild(i));
+            }
         }
     }
 
@@ -129,7 +129,7 @@ static std::tuple<ASTPtr, Names, std::vector<bool>> buildKeyColumns(
     for (const auto & child : key_expression_list->children)
     {
         auto real_key = child;
-        if (auto * elem = child->as<ASTStorageOrderByElement>())
+        if (const auto * elem = child->as<ASTStorageOrderByElement>())
         {
             real_key = elem->children.front();
             reverse_flags.emplace_back(elem->direction < 0);
@@ -302,7 +302,7 @@ KeyDescription KeyDescription::parse(
         return result;
 
     ParserStorageOrderByClause parser(allow_order);
-    ASTPtr ast = parseQuery(parser, "(" + str + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    auto ast = parseQuery(parser, "(" + str + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
     FunctionNameNormalizer::visit(ast.get());
 
     /// The artificial "(" + str + ")" wrapping above causes the parser to mark

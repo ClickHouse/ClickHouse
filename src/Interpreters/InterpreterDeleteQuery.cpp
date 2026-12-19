@@ -75,7 +75,9 @@ InterpreterDeleteQuery::InterpreterDeleteQuery(const ASTPtr & query_ptr_, Contex
 
 BlockIO InterpreterDeleteQuery::execute()
 {
-    FunctionNameNormalizer::visit(query_ptr.get());
+    /// The query is modified in place: the caller logs and forwards it as it was executed.
+    IAST & mutable_query = query_ptr->assumeMutableRef();
+    FunctionNameNormalizer::visit(&mutable_query);
 
     /// Inline the bodies of SQL user-defined functions before the database is filled in, otherwise an
     /// unqualified table inside a body is resolved later, in a context whose current database is not
@@ -87,15 +89,16 @@ BlockIO InterpreterDeleteQuery::execute()
     /// lowered into an UPDATE / ALTER text: the replaying host may not carry this session's settings.
     /// SQL UDF bodies are inlined above, so a `toTime` hidden in one is canonicalized too.
     if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
-        replaceLegacyToTime(*query_ptr);
+        replaceLegacyToTime(mutable_query);
 
-    const ASTDeleteQuery & delete_query = query_ptr->as<ASTDeleteQuery &>();
+    auto & mutable_delete_query = mutable_query.as<ASTDeleteQuery &>();
+    const ASTDeleteQuery & delete_query = mutable_delete_query;
     auto table_id = getContext()->resolveStorageID(delete_query, Context::ResolveOrdinary);
 
     getContext()->checkAccess(AccessType::ALTER_DELETE, table_id);
     const auto & settings = getContext()->getSettingsRef();
 
-    query_ptr->as<ASTDeleteQuery &>().setDatabase(table_id.database_name);
+    mutable_delete_query.setDatabase(table_id.database_name);
 
     /// First check table storage for validations.
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
@@ -219,11 +222,10 @@ BlockIO InterpreterDeleteQuery::execute()
             /// `merge('tables_regexp')`, before `executeDDLQueryOnCluster` replaces `currentDatabase()` with
             /// the database of the session. The table identifiers are qualified on each host instead.
             AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
-            auto & mutable_delete_query = query_ptr->as<ASTDeleteQuery &>();
             if (mutable_delete_query.predicate)
-                visitor.substituteDatabaseInTableFunctions(*mutable_delete_query.predicate);
+                visitor.substituteDatabaseInTableFunctions(mutable_delete_query.mutableChild(mutable_delete_query.predicate));
             if (mutable_delete_query.partition)
-                visitor.substituteDatabaseInTableFunctions(*mutable_delete_query.partition);
+                visitor.substituteDatabaseInTableFunctions(mutable_delete_query.mutableChild(mutable_delete_query.partition));
 
             DDLQueryOnClusterParams params;
             params.access_to_check.emplace_back(AccessType::ALTER_DELETE, table_id.database_name, table_id.table_name);

@@ -546,7 +546,7 @@ static ASTPtr convertIntoTableExpressionAST(
     const ConvertToASTOptions & convert_to_ast_options
 )
 {
-    ASTPtr table_expression_node_ast;
+    MutableASTPtr table_expression_node_ast;
     auto node_type = table_expression_node->getNodeType();
 
     if (node_type == QueryTreeNodeType::IDENTIFIER)
@@ -649,7 +649,7 @@ static ASTPtr convertIntoTableExpressionAST(
 }
 
 void addTableExpressionOrJoinIntoTablesInSelectQuery(
-    ASTPtr & tables_in_select_query_ast,
+    IAST & tables_in_select_query_ast,
     const QueryTreeNodePtr & table_expression,
     const ConvertToASTOptions & convert_to_ast_options
 )
@@ -674,7 +674,7 @@ void addTableExpressionOrJoinIntoTablesInSelectQuery(
             tables_in_select_query_element_ast->children.push_back(std::move(table_expression_ast));
             tables_in_select_query_element_ast->table_expression = tables_in_select_query_element_ast->children.back();
 
-            tables_in_select_query_ast->children.push_back(std::move(tables_in_select_query_element_ast));
+            tables_in_select_query_ast.children.push_back(std::move(tables_in_select_query_element_ast));
             break;
         }
         case QueryTreeNodeType::ARRAY_JOIN:
@@ -684,9 +684,9 @@ void addTableExpressionOrJoinIntoTablesInSelectQuery(
         case QueryTreeNodeType::JOIN:
         {
             auto table_expression_tables_in_select_query_ast = table_expression->toAST(convert_to_ast_options);
-            tables_in_select_query_ast->children.reserve(table_expression_tables_in_select_query_ast->children.size());
+            tables_in_select_query_ast.children.reserve(table_expression_tables_in_select_query_ast->children.size());
             for (auto && table_element_ast : table_expression_tables_in_select_query_ast->children)
-                tables_in_select_query_ast->children.push_back(std::move(table_element_ast));
+                tables_in_select_query_ast.children.push_back(std::move(table_element_ast));
             break;
         }
         default:
@@ -1871,7 +1871,7 @@ String decimalFieldToText(const Field & field)
 /// `String -> Decimal` rejects more digits than the precision of the type, while the type holds every value of
 /// its native integer, so a value beyond the precision is sent as that integer.
 template <typename T>
-ASTPtr makeDecimalLiteralASTImpl(const Field & field, const IDataType & type)
+boost::intrusive_ptr<ASTFunction> makeDecimalLiteralASTImpl(const Field & field, const IDataType & type)
 {
     using NativeType = typename T::NativeType;
     const NativeType raw = field.safeGet<DecimalField<T>>().getValue().value;
@@ -1883,7 +1883,7 @@ ASTPtr makeDecimalLiteralASTImpl(const Field & field, const IDataType & type)
     return makeASTFunction("reinterpret", std::move(native), make_intrusive<ASTLiteral>(type.getName()));
 }
 
-ASTPtr makeDecimalLiteralAST(const Field & field, const IDataType & type)
+boost::intrusive_ptr<ASTFunction> makeDecimalLiteralAST(const Field & field, const IDataType & type)
 {
     switch (field.getType())
     {
@@ -1896,20 +1896,21 @@ ASTPtr makeDecimalLiteralAST(const Field & field, const IDataType & type)
     }
 }
 
-ASTPtr makeASTFunctionFromList(std::string_view name, ASTs children)
+boost::intrusive_ptr<ASTFunction> makeASTFunctionFromList(std::string_view name, ASTs children)
 {
     auto function = make_intrusive<ASTFunction>();
     function->name = name;
-    function->arguments = make_intrusive<ASTExpressionList>();
-    function->children.push_back(function->arguments);
-    function->arguments->children = std::move(children);
+    auto arguments = make_intrusive<ASTExpressionList>();
+    arguments->children = std::move(children);
+    function->arguments = arguments;
+    function->children.push_back(std::move(arguments));
     return function;
 }
 
 /// Serialize a decimal value as an exact `String -> Decimal` cast, with a carrier Decimal type wide
 /// enough to hold every significant digit (e.g. a DateTime64(9)/Time64(9) value can need 19 digits,
 /// overflowing Decimal64). String -> Decimal parses the digits exactly, avoiding Float64 rounding.
-ASTPtr makeExactDecimalCarrierAST(const Field & field)
+boost::intrusive_ptr<ASTFunction> makeExactDecimalCarrierAST(const Field & field)
 {
     const String text = decimalFieldToText(field);
     const UInt32 scale = decimalFieldScale(field);
@@ -1938,7 +1939,7 @@ ASTPtr makeExactDecimalCarrierAST(const Field & field)
     return makeASTFunction("_CAST", make_intrusive<ASTLiteral>(text), make_intrusive<ASTLiteral>(carrier_type_name));
 }
 
-ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
+MutableASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
 {
     /// Nesting is part of the value rather than of the query text, so no parser limit bounds it.
     checkStackSize();
@@ -2075,7 +2076,7 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
 
             /// A literal alone loses the member type (an `Enum8` is inferred back as its number): name it and the `Dynamic` type.
             /// A consumer that clears `date_time_as_numbers` has no `Dynamic` and gets the bare member literal.
-            auto name_member = [&](ASTPtr member_ast, const DataTypePtr & member_type)
+            auto name_member = [&](MutableASTPtr member_ast, const DataTypePtr & member_type)
             {
                 if (!date_time_as_numbers)
                     return member_ast;
@@ -2122,12 +2123,12 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
 
 }
 
-ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
+MutableASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers)
 {
     return columnConstantToExactLiteralASTImpl(column, row, type, date_time_as_numbers);
 }
 
-ASTPtr makeCastToTypeNameAST(ASTPtr value, const String & type_name)
+MutableASTPtr makeCastToTypeNameAST(MutableASTPtr value, const String & type_name)
 {
     if (const auto * func = value->as<ASTFunction>();
         func && func->name == "_CAST" && func->arguments && func->arguments->children.size() == 2)

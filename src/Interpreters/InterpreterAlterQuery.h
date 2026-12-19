@@ -65,7 +65,7 @@ private:
     /// body of a `DEFINER` or `NONE` view takes the same authority as declaring that security in the first place.
     void addRequiredAccessForModifyQuerySQLSecurity(AccessRightsElements & required_access, const StoragePtr & storage) const;
 
-    BlockIO executeToTable(const ASTAlterQuery & alter);
+    BlockIO executeToTable(ASTAlterQuery & alter);
 
     BlockIO executeToDatabase(const ASTAlterQuery & alter);
 

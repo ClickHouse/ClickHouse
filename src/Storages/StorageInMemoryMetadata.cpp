@@ -850,7 +850,7 @@ Names StorageInMemoryMetadata::getUniqueKeyColumns() const
     return unique_key.column_names;
 }
 
-ASTPtr StorageInMemoryMetadata::getSettingsChanges() const
+MutableASTPtr StorageInMemoryMetadata::getSettingsChanges() const
 {
     if (!settings_changes)
         return nullptr;

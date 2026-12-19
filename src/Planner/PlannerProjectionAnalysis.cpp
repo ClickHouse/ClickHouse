@@ -200,7 +200,8 @@ bool hasSubquery(const ASTPtr & ast)
     return ast->as<ASTSubquery>() || std::ranges::any_of(ast->children, [](const auto & child) { return child && hasSubquery(child); });
 }
 
-using ScalarSubqueryValues = std::unordered_map<const IAST *, ASTPtr>;
+/// by the subquery as it is in the analyzer's copy of the query
+using ScalarSubqueryValues = std::unordered_map<ASTPtr, boost::intrusive_ptr<ASTFunction>>;
 
 void collectScalarSubqueryValues(const QueryTreeNodePtr & node, ScalarSubqueryValues & values)
 {
@@ -215,7 +216,7 @@ void collectScalarSubqueryValues(const QueryTreeNodePtr & node, ScalarSubqueryVa
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Scalar subquery {} of a projection has no original AST", source_expression->formatASTForErrorMessage());
 
             values.emplace(
-                source_expression->getOriginalAST().get(),
+                source_expression->getOriginalAST(),
                 makeASTFunction(
                     "_CAST",
                     make_intrusive<ASTLiteral>(constant_node->getValue()),
@@ -231,22 +232,23 @@ void collectScalarSubqueryValues(const QueryTreeNodePtr & node, ScalarSubqueryVa
             collectScalarSubqueryValues(child, values);
 }
 
-size_t replaceScalarSubqueries(const ASTPtr & ast, const ScalarSubqueryValues & values)
+size_t replaceScalarSubqueries(IAST & ast, const ScalarSubqueryValues & values)
 {
     size_t replaced = 0;
-    for (auto & child : ast->children)
+    for (size_t i = 0; i < ast.children.size(); ++i)
     {
+        auto & child = ast.children[i];
         if (!child)
             continue;
 
-        if (auto it = values.find(child.get()); it != values.end())
+        if (auto it = values.find(child); it != values.end())
         {
             it->second->setAlias(child->tryGetAlias());
             child = it->second;
             ++replaced;
         }
         else
-            replaced += replaceScalarSubqueries(child, values);
+            replaced += replaceScalarSubqueries(ast.mutableChild(i), values);
     }
 
     return replaced;
@@ -337,10 +339,11 @@ QueryTreeNodePtr resolveProjectionQuery(const ASTPtr & query_ast, const StorageP
 
 }
 
-void storeSettingsOfProjectionQuery(const ASTPtr & query_ast, const ContextPtr & context)
+void storeSettingsOfProjectionQuery(ASTSelectQuery & select_query, const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
-    auto & stored_settings = query_ast->as<ASTSelectQuery &>().settings()->as<ASTSetQuery &>().changes;
+    const IAST * settings_ast = select_query.settings().get();
+    auto & stored_settings = select_query.mutableChild(settings_ast).as<ASTSetQuery &>().changes;
     if (settings[Setting::enable_positional_arguments_for_projections])
         stored_settings.setSetting("enable_positional_arguments", true);
     for (const auto * setting : kept_settings)
@@ -381,7 +384,9 @@ void storeValuesOfScalarSubqueries(ASTPtr & query_ast, const StoragePtr & source
 
     /// the tree points into the analyzer's copy of the query, so that copy becomes the stored query
     query_ast = query_tree->getOriginalAST();
-    if (replaceScalarSubqueries(query_ast, values) != values.size())
+    /// a subquery is found in the copy by its address, so the copy is changed in place: without the tree nothing else refers to its nodes
+    query_tree.reset();
+    if (replaceScalarSubqueries(IAST::mutateInPlace(query_ast), values) != values.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A scalar subquery of a projection is not in the query {}", query_ast->formatForErrorMessage());
 }
 

@@ -71,7 +71,7 @@ public:
     }
 
 private:
-    ASTJSONPathRange * range_ptr;
+    const ASTJSONPathRange * range_ptr;
     size_t current_range;
     UInt32 current_index;
 };

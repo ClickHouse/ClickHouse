@@ -16,7 +16,7 @@ public:
     bool has_like = false;
 
     String getID(char) const override { return "ShowFunctions"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     QueryKind getQueryKind() const override { return QueryKind::Show; }
 
 protected:

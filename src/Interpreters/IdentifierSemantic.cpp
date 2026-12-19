@@ -342,7 +342,7 @@ void splitConjunctionsAst(const ASTPtr & node, ASTs & result)
         {
             result.erase(result.begin() + idx);
 
-            for (auto & child : function->arguments->children)
+            for (const auto & child : function->arguments->children)
                 result.emplace_back(child);
 
             continue;

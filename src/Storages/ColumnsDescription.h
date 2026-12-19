@@ -378,7 +378,8 @@ class ASTColumnDeclaration;
 
 struct DefaultExpressionsInfo
 {
-    ASTPtr expr_list = nullptr;
+    /// The list of expressions that is being built, see `getDefaultExpressionInfoInto`.
+    MutableASTPtr expr_list = nullptr;
     bool has_columns_with_default_without_type = false;
     /// Names of columns whose stored value is computed from a default expression (DEFAULT,
     /// MATERIALIZED). ALIAS (read-time) and EPHEMERAL (a non-stored insert input) are not included.

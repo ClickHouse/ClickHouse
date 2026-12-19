@@ -61,7 +61,7 @@ void ASTAsterisk::readJSON(const Poco::JSON::Object & json)
     }
 }
 
-ASTPtr ASTAsterisk::clone() const
+MutableASTPtr ASTAsterisk::clone() const
 {
     auto clone = make_intrusive<ASTAsterisk>(*this);
     clone->children.clear();

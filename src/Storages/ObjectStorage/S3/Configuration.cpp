@@ -463,7 +463,7 @@ bool StorageS3Configuration::collectCredentials(ASTPtr maybe_credentials, S3::S3
     return S3StorageParsedArguments::collectCredentials(maybe_credentials, auth_settings_, local_context);
 }
 
-bool S3StorageParsedArguments::collectCredentials(ASTPtr maybe_credentials, S3::S3AuthSettings & auth_settings_, ContextPtr local_context)
+bool S3StorageParsedArguments::collectCredentials(ASTPtr & maybe_credentials, S3::S3AuthSettings & auth_settings_, ContextPtr local_context)
 {
     if (!maybe_credentials)
         return false;
@@ -472,17 +472,18 @@ bool S3StorageParsedArguments::collectCredentials(ASTPtr maybe_credentials, S3::
     if (!credentials_ast_function || credentials_ast_function->name != "extra_credentials")
         return false;
 
-    const auto * credentials_function_args_expr = assert_cast<const ASTExpressionList *>(credentials_ast_function->arguments.get());
-    auto credentials_function_args = credentials_function_args_expr->children;
+    /// The names and the values of the credentials are replaced with the literals they evaluate to.
+    auto & credentials_function = IAST::mutateInPlace(maybe_credentials).as<ASTFunction &>();
+    auto & credentials_function_args = credentials_function.mutableChild<ASTExpressionList>(credentials_function.arguments);
 
-    for (auto & credential_arg : credentials_function_args)
+    for (size_t i = 0; i != credentials_function_args.children.size(); ++i)
     {
-        const auto * credential_ast = credential_arg->as<ASTFunction>();
+        const auto * credential_ast = credentials_function_args.children[i]->as<ASTFunction>();
         if (!credential_ast || credential_ast->name != "equals")
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credentials argument is incorrect");
 
-        auto * credential_args_expr = assert_cast<ASTExpressionList *>(credential_ast->arguments.get());
-        auto & credential_args = credential_args_expr->children;
+        auto & credential_function = credentials_function_args.mutableChild(i).as<ASTFunction &>();
+        auto & credential_args = credential_function.mutableChild<ASTExpressionList>(credential_function.arguments).children;
         if (credential_args.size() != 2)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
@@ -1066,13 +1067,8 @@ static void addStructureAndFormatToArgsIfNeededS3(
 
         size_t count = StorageURL::evalArgsAndCollectHeaders(args, tmp_headers, context);
 
-        ASTs key_value_asts;
         auto first_key_value_arg_it = getFirstKeyValueArgument(args);
-        if (first_key_value_arg_it != args.end())
-        {
-            key_value_asts = ASTs(first_key_value_arg_it, args.end());
-            count -= key_value_asts.size();
-        }
+        count -= static_cast<size_t>(std::distance(first_key_value_arg_it, args.end()));
 
         if (!count)
             return;
@@ -1093,13 +1089,12 @@ static void addStructureAndFormatToArgsIfNeededS3(
         bool structure_in_key_value = false;
         for (auto it = first_key_value_arg_it; it != args.end(); ++it)
         {
-            const auto & arg = *it;
-            const auto * function_ast = arg->as<ASTFunction>();
+            const auto * function_ast = (*it)->as<ASTFunction>();
             if (!function_ast || function_ast->name != "equals")
                 continue;
 
-            auto * args_expr = assert_cast<ASTExpressionList *>(function_ast->arguments.get());
-            auto & children = args_expr->children;
+            const auto * args_expr = assert_cast<const ASTExpressionList *>(function_ast->arguments.get());
+            const auto & children = args_expr->children;
             if (children.size() != 2)
             {
                 throw Exception(
@@ -1113,14 +1108,21 @@ static void addStructureAndFormatToArgsIfNeededS3(
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected string as credential name");
             auto arg_name = arg_name_value.safeGet<String>();
 
+            /// Replaces the value of the key-value argument. The argument is copied first if it is shared with another tree.
+            auto set_value = [&](const ASTPtr & value)
+            {
+                auto & key_value_function = IAST::mutateInPlace(*it).as<ASTFunction &>();
+                key_value_function.mutableChild<ASTExpressionList>(key_value_function.arguments).children[1] = value;
+            };
+
             if (arg_name == "format")
             {
-                children[1] = format_literal;
+                set_value(format_literal);
                 format_in_key_value = true;
             }
             else if (arg_name == "structure")
             {
-                children[1] = structure_literal;
+                set_value(structure_literal);
                 structure_in_key_value = true;
             }
         }
@@ -1144,6 +1146,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
         }
 
         /// We will return it back at the end.
+        ASTs key_value_asts(first_key_value_arg_it, args.end());
         args.erase(first_key_value_arg_it, args.end());
 
         /// s3(s3_url)

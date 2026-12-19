@@ -79,7 +79,7 @@ Entry rename(std::string_view clickhouse_name, size_t min_arguments, size_t max_
         [name = String(clickhouse_name)](const ASTs & arguments)
         {
             auto function = makeASTFunction(name);
-            function->arguments->children = arguments;
+            function->mutableChild(function->arguments).children = arguments;
             return ASTPtr(function);
         }};
 }
@@ -110,7 +110,7 @@ ASTPtr termMatch(const ASTPtr & haystack, const ASTPtr & needle, bool case_sensi
         parts.push_back(litS("($|[^0-9A-Za-z])"));
 
     auto pattern = makeASTFunction("concat");
-    pattern->arguments->children = parts;
+    pattern->mutableChild(pattern->arguments).children = parts;
 
     return makeASTFunction("match", asString(haystack), pattern);
 }
@@ -147,7 +147,7 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                     if (arguments.size() % 2 == 0)
                         return nullptr;
                     auto function = makeASTFunction("multiIf");
-                    function->arguments->children = arguments;
+                    function->mutableChild(function->arguments).children = arguments;
                     return function;
                 }});
         result.emplace(
@@ -185,8 +185,9 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                 {
                     /// Kusto renders each argument and treats null as empty.
                     auto function = makeASTFunction("concat");
+                    auto & list = function->mutableChild(function->arguments).children;
                     for (const auto & argument : arguments)
-                        function->arguments->children.push_back(asString(argument));
+                        list.push_back(asString(argument));
                     return function;
                 }});
         result.emplace(
@@ -197,9 +198,10 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                 [](const ASTs & arguments) -> ASTPtr
                 {
                     auto function = makeASTFunction("concatWithSeparator");
-                    function->arguments->children.push_back(asString(arguments[0]));
+                    auto & list = function->mutableChild(function->arguments).children;
+                    list.push_back(asString(arguments[0]));
                     for (size_t i = 1; i < arguments.size(); ++i)
-                        function->arguments->children.push_back(asString(arguments[i]));
+                        list.push_back(asString(arguments[i]));
                     return function;
                 }});
         result.emplace(
@@ -859,7 +861,8 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                     while (parts.size() < 6)
                         parts.push_back(litI(0));
                     auto function = makeASTFunction("makeDateTime64");
-                    function->arguments->children = {parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], litI(0), litI(7), litS("UTC")};
+                    function->mutableChild(function->arguments).children
+                        = {parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], litI(0), litI(7), litS("UTC")};
                     return ASTPtr(function);
                 }});
 
@@ -1222,7 +1225,7 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                 [](const ASTs & arguments) -> ASTPtr
                 {
                     auto concatenated = makeASTFunction("arrayConcat");
-                    concatenated->arguments->children = arguments;
+                    concatenated->mutableChild(concatenated->arguments).children = arguments;
                     return makeASTFunction("arrayDistinct", concatenated);
                 }});
         result.emplace(
@@ -1359,9 +1362,10 @@ const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
                     if (!(value >= 0 && value <= 100))
                         return nullptr;
                     auto quantile = makeASTFunction("quantile", arguments[0]);
-                    quantile->parameters = make_intrusive<ASTExpressionList>();
-                    quantile->parameters->children.push_back(lit(value / 100.0));
-                    quantile->children.push_back(quantile->parameters);
+                    auto parameters = make_intrusive<ASTExpressionList>();
+                    parameters->children.push_back(lit(value / 100.0));
+                    quantile->parameters = parameters;
+                    quantile->children.push_back(std::move(parameters));
                     return ASTPtr(quantile);
                 }});
 
@@ -1503,7 +1507,7 @@ ASTPtr translateKQLFunction(const String & name, const String & original_name, c
         /// user's spelling, because ClickHouse function names are case-sensitive. An
         /// unknown name is reported by the analyzer, which also suggests near misses.
         auto function = makeASTFunction(original_name);
-        function->arguments->children = arguments;
+        function->mutableChild(function->arguments).children = arguments;
         return function;
     }
 

@@ -175,7 +175,8 @@ private:
         const StorageMetadataPtr & metadata_snapshot_ = nullptr,
         PreparedSetsPtr prepared_sets_ = nullptr);
 
-    ASTSelectQuery & getSelectQuery() { return query_ptr->as<ASTSelectQuery &>(); }
+    /// The interpreter rewrites the query in place: its own copy, or the query of the caller if `modify_inplace` is set.
+    ASTSelectQuery & getSelectQuery() { return query_ptr->assumeMutableRef().as<ASTSelectQuery &>(); }
 
     void addPrewhereAliasActions();
     void applyFiltersToPrewhereInAnalysis(ExpressionAnalysisResult & analysis) const;

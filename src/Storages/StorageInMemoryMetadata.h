@@ -325,8 +325,8 @@ struct StorageInMemoryMetadata
     /// Returns column names from UNIQUE KEY clause.
     Names getUniqueKeyColumns() const;
 
-    /// Storage settings
-    ASTPtr getSettingsChanges() const;
+    /// Storage settings. A new tree is created on every call, so the caller can modify it.
+    MutableASTPtr getSettingsChanges() const;
     Field getSettingChange(const String & setting_name) const;
 
     /// Whether the table `SETTINGS` clause contains an explicit override of `setting_name`.

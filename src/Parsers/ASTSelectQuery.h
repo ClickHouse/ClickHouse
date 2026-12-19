@@ -96,7 +96,7 @@ public:
     /** Get the text that identifies this element. */
     String getID(char) const override { return "SelectQuery"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     bool recursive_with = false;
     bool distinct = false;

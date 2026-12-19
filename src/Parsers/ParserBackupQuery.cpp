@@ -409,7 +409,7 @@ namespace
         if (!ParserIdentifierWithOptionalParameters{}.parse(pos, backup_name, expected))
             return false;
 
-        backup_name->as<ASTFunction &>().setKind(ASTFunction::Kind::BACKUP_NAME);
+        IAST::mutateInPlace(backup_name).as<ASTFunction &>().setKind(ASTFunction::Kind::BACKUP_NAME);
         return true;
     }
 
@@ -442,7 +442,7 @@ namespace
         if (!ParserFunction{}.parse(pos, tmp, expected))
             return false;
 
-        auto * func = tmp->as<ASTFunction>();
+        const auto * func = tmp->as<ASTFunction>();
         if (!func || func->name != "array")
             return false;
 
@@ -630,7 +630,7 @@ namespace
         auto new_settings = make_intrusive<ASTSetQuery>();
         if (settings)
         {
-            const auto & parsed = *assert_cast<ASTSetQuery *>(settings.get());
+            const auto & parsed = *assert_cast<const ASTSetQuery *>(settings.get());
             new_settings->changes = parsed.changes;
             new_settings->default_settings = parsed.default_settings;
         }

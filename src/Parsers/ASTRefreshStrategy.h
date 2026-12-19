@@ -27,11 +27,11 @@ enum class RefreshMode : UInt8
 class ASTRefreshStrategy : public IAST
 {
 public:
-    ASTSetQuery * settings = nullptr;
-    ASTExpressionList * dependencies = nullptr;
-    ASTTimeInterval * period = nullptr;
-    ASTTimeInterval * offset = nullptr;
-    ASTTimeInterval * spread = nullptr;
+    const ASTSetQuery * settings = nullptr;
+    const ASTExpressionList * dependencies = nullptr;
+    const ASTTimeInterval * period = nullptr;
+    const ASTTimeInterval * offset = nullptr;
+    const ASTTimeInterval * spread = nullptr;
     RefreshScheduleKind schedule_kind{RefreshScheduleKind::UNKNOWN};
     RefreshMode mode = RefreshMode::Replace;
 
@@ -40,12 +40,21 @@ public:
 
     String getID(char) const override { return "Refresh strategy definition"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(reinterpret_cast<const IAST **>(&settings), nullptr);
+        f(reinterpret_cast<const IAST **>(&dependencies), nullptr);
+        f(reinterpret_cast<const IAST **>(&period), nullptr);
+        f(reinterpret_cast<const IAST **>(&offset), nullptr);
+        f(reinterpret_cast<const IAST **>(&spread), nullptr);
+    }
 };
 
 }

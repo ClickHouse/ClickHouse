@@ -195,34 +195,33 @@ WhatIfResult buildResultWithoutScan(
 
 /// Drop the inner-SELECT settings we pin for a deterministic local baseline
 /// `force_data_skipping_indices` is collected into `removed_force` so we can re-check it later
-void stripWhatIfControlledSettings(IAST * node, std::vector<String> & removed_force)
+void stripWhatIfControlledSettings(IAST & node, std::vector<String> & removed_force)
 {
-    if (!node)
-        return;
-
-    if (auto * select = node->as<ASTSelectQuery>())
+    if (auto * select = node.as<ASTSelectQuery>())
     {
-        if (auto settings_ast = select->settings())
+        const IAST * settings_ast = select->settings().get();
+        if (settings_ast && settings_ast->as<ASTSetQuery>())
         {
-            if (auto * set_query = settings_ast->as<ASTSetQuery>())
-                std::erase_if(set_query->changes, [&](const auto & change)
+            auto & set_query = select->mutableChild(settings_ast).as<ASTSetQuery &>();
+            std::erase_if(set_query.changes, [&](const auto & change)
+            {
+                if (change.name == "force_data_skipping_indexes" || change.name == "force_data_skipping_indices")
                 {
-                    if (change.name == "force_data_skipping_indexes" || change.name == "force_data_skipping_indices")
-                    {
-                        removed_force.push_back(change.value.template safeGet<String>());
-                        return true;
-                    }
-                    /// keep the estimate local
-                    return change.name == "force_optimize_projection_name"
-                        || change.name == "preferred_optimize_projection_name"
-                        || change.name == "enable_parallel_replicas"
-                        || change.name == "allow_experimental_parallel_reading_from_replicas";
-                });
+                    removed_force.push_back(change.value.template safeGet<String>());
+                    return true;
+                }
+                /// keep the estimate local
+                return change.name == "force_optimize_projection_name"
+                    || change.name == "preferred_optimize_projection_name"
+                    || change.name == "enable_parallel_replicas"
+                    || change.name == "allow_experimental_parallel_reading_from_replicas";
+            });
         }
     }
 
-    for (const auto & child : node->children)
-        stripWhatIfControlledSettings(child.get(), removed_force);
+    for (size_t i = 0; i < node.children.size(); ++i)
+        if (node.children[i])
+            stripWhatIfControlledSettings(node.mutableChild(i), removed_force);
 }
 
 /// Check applicability, then try empirical → statistical → applicability_only
@@ -388,7 +387,7 @@ WhatIfResult estimateHypotheticalObjects(
 
     auto select_query_copy = select_query->clone();
     std::vector<String> forced_strings;
-    stripWhatIfControlledSettings(select_query_copy.get(), forced_strings);
+    stripWhatIfControlledSettings(*select_query_copy, forced_strings);
 
     /// the plans of the statement cannot see hypothetical projections, so a forced projection must not fail them
     local_context->setSkipForcedProjectionCheck();

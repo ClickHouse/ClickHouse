@@ -453,7 +453,7 @@ private:
 
 }
 
-ASTPtr getASTForExternalDatabaseFromQueryTree(
+MutableASTPtr getASTForExternalDatabaseFromQueryTree(
     ContextPtr context, const QueryTreeNodePtr & query_tree, const TableExpressionNodePtr & table_expression,
     bool date_time_constants_as_points_in_time)
 {
@@ -508,22 +508,24 @@ ASTPtr getASTForExternalDatabaseFromQueryTree(
     auto query_node_ast = query_node->toAST({ .add_cast_for_constants = false,
                                               .date_time_constants_as_numbers = false,
                                               .fully_qualified_identifiers = false });
-    const IAST * ast = query_node_ast.get();
+    IAST * ast = query_node_ast.get();
 
-    if (const auto * ast_subquery = ast->as<ASTSubquery>())
-        ast = ast_subquery->children.at(0).get();
+    if (ast->as<ASTSubquery>())
+        ast = &ast->mutableChild(0);
 
-    const auto * union_ast = ast->as<ASTSelectWithUnionQuery>();
+    auto * union_ast = ast->as<ASTSelectWithUnionQuery>();
     if (!union_ast)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "QueryNode AST ({}) is not a ASTSelectWithUnionQuery", query_node_ast->getID());
 
     if (union_ast->list_of_selects->children.size() != 1)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "QueryNode AST is not a single ASTSelectQuery, got {}", union_ast->list_of_selects->children.size());
 
-    ASTPtr select_query = union_ast->list_of_selects->children.at(0);
-    auto * select_query_typed = select_query->as<ASTSelectQuery>();
-    if (!select_query_typed)
+    const ASTPtr & select_query = union_ast->list_of_selects->children.at(0);
+    if (!select_query || !select_query->as<ASTSelectQuery>())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected ASTSelectQuery, got {}", select_query ? select_query->formatForErrorMessage() : "nullptr");
+
+    /// The select query of the AST that was just made from the query tree: it is modified and returned without its wrappers.
+    auto * select_query_typed = &union_ast->mutableChild(union_ast->list_of_selects).mutableChild(0).as<ASTSelectQuery &>();
     if (!allow_where)
     {
         /// Nothing is pushed down from this side of the join, so neither filter may reach the external
@@ -539,7 +541,7 @@ ASTPtr getASTForExternalDatabaseFromQueryTree(
         select_query_typed->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, nullptr);
         select_query_typed->setExpression(ASTSelectQuery::Expression::LIMIT_OFFSET, nullptr);
     }
-    return select_query;
+    return select_query_typed->ptr();
 }
 
 }

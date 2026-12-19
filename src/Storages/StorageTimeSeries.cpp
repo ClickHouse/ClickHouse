@@ -197,11 +197,11 @@ std::vector<StorageTimeSeries::Target> StorageTimeSeries::buildTargets(
             /// Create the inner target table using the pre-computed inner columns from the create query.
             /// The normalization always sets them; a query with an inner UUID but no inner columns
             /// can only come from hand-edited metadata.
-            auto * inner_columns = create_query.getTargetInnerColumns(target.kind);
+            const auto * inner_columns = create_query.getTargetInnerColumns(target.kind);
             if (!inner_columns)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The {} target of table {} has no inner columns",
                     magic_enum::enum_name(target.kind), table_id.getNameForLogs());
-            auto inner_engine = boost::static_pointer_cast<ASTStorage>(
+            auto inner_engine = boost::static_pointer_cast<const ASTStorage>(
                 create_query.getTargetInnerEngine(target.kind)
                     ? create_query.getTargetInnerEngine(target.kind)->ptr()
                     : ASTPtr{});

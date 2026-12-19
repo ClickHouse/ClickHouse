@@ -152,7 +152,7 @@ bool ParserExplainQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
         /// i.e. when the data is read FROM INFILE or via the `input` table function -- in
         /// those cases the format is required for the insert input, not the EXPLAIN output.
         ASTPtr explain_output_format;
-        if (auto * insert_query = query->as<ASTInsertQuery>())
+        if (const auto * insert_query = query->as<ASTInsertQuery>())
         {
             ASTPtr input_function;
             insert_query->tryFindInputFunction(input_function);
@@ -170,9 +170,10 @@ bool ParserExplainQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                     explain_output_format = make_intrusive<ASTIdentifier>(insert_query->format);
                     setIdentifierSpecial(explain_output_format);
 
-                    insert_query->format.clear();
-                    insert_query->data = nullptr;
-                    insert_query->end = nullptr;
+                    auto & mutable_insert_query = IAST::mutateInPlace(query).as<ASTInsertQuery &>();
+                    mutable_insert_query.format.clear();
+                    mutable_insert_query.data = nullptr;
+                    mutable_insert_query.end = nullptr;
                 }
             }
         }

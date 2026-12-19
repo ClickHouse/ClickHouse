@@ -137,7 +137,7 @@ bool ParserQueryWithOutput::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         return false;
 
     /// FIXME: try to prettify this cast using `as<>()`
-    auto & query_with_output = dynamic_cast<ASTQueryWithOutput &>(*query);
+    auto & query_with_output = dynamic_cast<ASTQueryWithOutput &>(IAST::mutateInPlace(query));
 
     ParserKeyword s_into_outfile(Keyword::INTO_OUTFILE);
     if (s_into_outfile.ignore(pos, expected))

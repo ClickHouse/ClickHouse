@@ -18,7 +18,7 @@ namespace
         ViewTarget::Kind inner_table_kind,
         const UUID & inner_table_uuid,
         const ASTColumns & inner_columns,
-        boost::intrusive_ptr<ASTStorage> inner_storage_def,
+        boost::intrusive_ptr<const ASTStorage> inner_storage_def,
         const StorageID & time_series_storage_id,
         UInt64 version)
     {
@@ -43,7 +43,7 @@ void createTimeSeriesInnerTable(
     ViewTarget::Kind inner_table_kind,
     const UUID & inner_table_uuid,
     const ASTColumns & inner_columns,
-    boost::intrusive_ptr<ASTStorage> inner_storage_def,
+    boost::intrusive_ptr<const ASTStorage> inner_storage_def,
     const StorageID & time_series_storage_id,
     UInt64 version,
     ContextPtr context,

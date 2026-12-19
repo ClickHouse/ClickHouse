@@ -73,7 +73,7 @@ String ASTSnapshotQuery::getID(char) const
     return "SnapshotQuery";
 }
 
-ASTPtr ASTSnapshotQuery::clone() const
+MutableASTPtr ASTSnapshotQuery::clone() const
 {
     auto res = make_intrusive<ASTSnapshotQuery>(*this);
     res->children.clear();

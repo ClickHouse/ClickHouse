@@ -169,7 +169,7 @@ namespace
 
         for (const auto & column : query.columns_list->columns->children)
         {
-            auto column_declaration = boost::static_pointer_cast<ASTColumnDeclaration>(column);
+            auto column_declaration = boost::static_pointer_cast<const ASTColumnDeclaration>(column);
             const auto & name = column_declaration->name;
 
             if ((name == TimeSeriesColumnNames::Samples || name == TimeSeriesColumnNames::TimeSeries) && column_declaration->getType())
@@ -215,7 +215,7 @@ namespace
 
         for (const auto & column : inner_columns->columns->children)
         {
-            auto column_declaration = boost::static_pointer_cast<ASTColumnDeclaration>(column);
+            auto column_declaration = boost::static_pointer_cast<const ASTColumnDeclaration>(column);
             if (!column_declaration->getType())
                 continue;
             auto column_type = DataTypeFactory::instance().get(column_declaration->getType());
@@ -263,7 +263,7 @@ namespace
 
         for (const auto & column : inner_columns->columns->children)
         {
-            auto column_declaration = boost::static_pointer_cast<ASTColumnDeclaration>(column);
+            auto column_declaration = boost::static_pointer_cast<const ASTColumnDeclaration>(column);
             if (column_declaration->name != TimeSeriesColumnNames::ID)
                 continue;
 
@@ -1022,7 +1022,7 @@ namespace
     {
         if (inner_table_columns.columns)
         {
-            auto & columns = inner_table_columns.columns->children;
+            auto & columns = inner_table_columns.mutableChild(inner_table_columns.columns).children;
             auto has_name = [&](const ASTPtr & column) { return column->as<const ASTColumnDeclaration &>().name == column_name; };
             columns.erase(std::remove_if(columns.begin(), columns.end(), has_name), columns.end());
         }
@@ -1030,7 +1030,7 @@ namespace
         if (inner_table_columns.codec_declarations)
         {
             const String prefix = String{column_name} + ".";
-            auto & declarations = inner_table_columns.codec_declarations->children;
+            auto & declarations = inner_table_columns.mutableChild(inner_table_columns.codec_declarations).children;
             auto is_for_column = [&](const ASTPtr & child)
             {
                 const auto & declared_name = child->as<const ASTCodecDeclaration &>().name;
@@ -1373,7 +1373,7 @@ namespace
             return;
 
         const auto default_index = getDefaultTagsIndex()->formatWithSecretsOneLine();
-        auto & indices = inner_columns.indices->children;
+        auto & indices = inner_columns.mutableChild(inner_columns.indices).children;
         auto is_generated = [&](const ASTPtr & index) { return index->formatWithSecretsOneLine() == default_index; };
         indices.erase(std::remove_if(indices.begin(), indices.end(), is_generated), indices.end());
     }
@@ -1492,7 +1492,7 @@ namespace
         {
             if (!inner_engine.settings)
                 return;
-            std::erase_if(inner_engine.settings->changes, [&](const SettingChange & change)
+            std::erase_if(inner_engine.mutableChild(inner_engine.settings).changes, [&](const SettingChange & change)
             {
                 auto it = expected_inner_settings.find(change.name);
                 return (it != expected_inner_settings.end()) && (change.value == it->second);
@@ -1555,7 +1555,7 @@ namespace
                         {
                             if (inner_engine.ttl_table)
                             {
-                                removeTTLRules(inner_engine.ttl_table->children, downsampling_rules);
+                                removeTTLRules(inner_engine.mutableChild(inner_engine.ttl_table).children, downsampling_rules);
                                 if (inner_engine.ttl_table->children.empty())
                                     inner_engine.reset(inner_engine.ttl_table);
                             }
@@ -1680,7 +1680,7 @@ namespace
         std::map<String, ASTPtr> original;
         if (inner_table_columns.columns)
         {
-            for (auto & child : inner_table_columns.columns->children)
+            for (const auto & child : inner_table_columns.columns->children)
                 original[child->as<ASTColumnDeclaration &>().name] = child;
         }
 
@@ -1710,7 +1710,8 @@ namespace
         {
             if (!inner_table_columns.codec_declarations)
                 inner_table_columns.set(inner_table_columns.codec_declarations, make_intrusive<ASTExpressionList>());
-            inner_table_columns.codec_declarations->children.push_back(make_intrusive<ASTCodecDeclaration>(subcolumn_name, std::move(codec)));
+            inner_table_columns.mutableChild(inner_table_columns.codec_declarations).children.push_back(
+                make_intrusive<ASTCodecDeclaration>(subcolumn_name, std::move(codec)));
             changed = true;
         };
 
@@ -1779,11 +1780,12 @@ namespace
                     if (!column->as<ASTColumnDeclaration &>().getDefaultExpression()
                         && !time_series_settings[TimeSeriesSetting::id_generator].value)
                     {
-                        column = column->clone();
-                        auto & new_decl = column->as<ASTColumnDeclaration &>();
+                        auto new_column = column->clone();
+                        auto & new_decl = new_column->as<ASTColumnDeclaration &>();
                         new_decl.default_specifier = ColumnDefaultSpecifier::Default;
                         new_decl.ephemeral_default = false;
                         new_decl.setDefaultExpression(TimeSeriesID::getDefaultExpression(resolved_types.id_type, table_id));
+                        column = std::move(new_column);
                         changed = true;
                     }
                 }
@@ -1888,7 +1890,7 @@ namespace
             settings_ast->is_standalone = false;
             storage.set(storage.settings, settings_ast);
         }
-        storage.settings->changes.setSetting(name, value);
+        storage.mutableChild(storage.settings).changes.setSetting(name, value);
     }
 
     /// Converts a create query written by a server which didn't support versioning yet:
@@ -1989,7 +1991,7 @@ namespace
                 {
                     add_column(TimeSeriesColumnNames::ID, dataTypeToAST(id_type));
                     {
-                        auto & new_decl = new_list->children.back()->as<ASTColumnDeclaration &>();
+                        auto & new_decl = new_list->mutableChild(new_list->children.size() - 1).as<ASTColumnDeclaration &>();
                         new_decl.default_specifier = ColumnDefaultSpecifier::Empty;
                         new_decl.ephemeral_default = false;
                         new_decl.resetDefaultExpression();
@@ -2004,7 +2006,7 @@ namespace
                     /// Column "id".
                     add_column(TimeSeriesColumnNames::ID, dataTypeToAST(id_type));
                     {
-                        auto & new_decl = new_list->children.back()->as<ASTColumnDeclaration &>();
+                        auto & new_decl = new_list->mutableChild(new_list->children.size() - 1).as<ASTColumnDeclaration &>();
                         new_decl.ephemeral_default = false;
                         if (!time_series_settings[TimeSeriesSetting::id_generator].value)
                         {
@@ -2106,7 +2108,7 @@ namespace
             = hasInnerColumns(create_query, ViewTarget::RecentSamples) || hasInnerEngine(create_query, ViewTarget::RecentSamples)
             || hasTargetTableID(create_query, ViewTarget::RecentSamples) || hasInnerUUID(create_query, ViewTarget::RecentSamples);
         UInt64 ttl_to_pin = initiator_supports_recent_samples ? static_cast<UInt64>(TimeSeriesSettings{}[TimeSeriesSetting::recent_samples_ttl_seconds]) : 0;
-        setEngineSettings(*create_query.storage, "recent_samples_ttl_seconds", Field(ttl_to_pin));
+        setEngineSettings(create_query.mutableChild(create_query.storage), "recent_samples_ttl_seconds", Field(ttl_to_pin));
     }
 
     /// The rows of the same series and bucket are merged by `timeSeriesGroupArray`, which needs an aggregating engine:
@@ -2246,9 +2248,7 @@ namespace
                 sorting_key = key_columns[0];
             else
             {
-                auto tuple = makeASTOperator("tuple");
-                tuple->arguments->children = std::move(key_columns);
-                sorting_key = tuple;
+                sorting_key = makeASTOperator("tuple", std::move(key_columns));
             }
             inner_engine.set(inner_engine.order_by, sorting_key);
             changed = true;
@@ -2414,9 +2414,10 @@ namespace
                     ASTs key_columns;
                     if (settings.hasBucketedTags())
                     {
-                        auto primary_key = makeASTOperator("tuple");
-                        primary_key->arguments->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
-                        primary_key->arguments->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricName));
+                        auto primary_key = makeASTOperator(
+                            "tuple",
+                            make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
+                            make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricName));
                         set_primary_key(primary_key);
                         key_columns.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
                     }
@@ -2873,7 +2874,7 @@ namespace
             if (!id_generator)
                 id_generator = TimeSeriesID::getDefaultExpression(resolved_types.id_type, table_id);
 
-            auto * id_generator_function = id_generator->as<ASTFunction>();
+            const auto * id_generator_function = id_generator->as<ASTFunction>();
             if (!id_generator_function)
                 throw Exception(ErrorCodes::INCORRECT_QUERY,
                     "{}: The DEFAULT expression {} of column {} of the external tags table {} cannot be used to generate identifiers "
@@ -2881,7 +2882,7 @@ namespace
                     table_id.getNameForLogs(), id_generator->formatWithSecretsOneLine(), TimeSeriesColumnNames::ID,
                     external_tags_table_id.getNameForLogs());
 
-            settings[TimeSeriesSetting::id_generator] = boost::intrusive_ptr<ASTFunction>(id_generator_function);
+            settings[TimeSeriesSetting::id_generator] = boost::intrusive_ptr<const ASTFunction>(id_generator_function);
             setEngineSettings(storage, "id_generator", Field(id_generator_function->formatWithSecretsOneLine()));
         }
     }
@@ -2938,7 +2939,8 @@ namespace
                 merged_settings->changes.removeSettings(create_query.storage->settings->default_settings);
                 merged_settings->changes.setSettings(create_query.storage->settings->changes);
             }
-            create_query.storage->set(create_query.storage->settings, merged_settings);
+            auto & storage = create_query.mutableChild(create_query.storage);
+            storage.set(storage.settings, merged_settings);
         }
 
         /// The inner columns and engines generated for the old table are not copied: they are generated again for
@@ -2963,7 +2965,7 @@ namespace
 
             if (!hasTargetTableID(create_query, kind) && !hasInnerColumns(create_query, kind))
             {
-                if (auto * old_inner_columns = old_create_query.getTargetInnerColumns(kind))
+                if (const auto * old_inner_columns = old_create_query.getTargetInnerColumns(kind))
                 {
                     auto new_inner_columns = boost::static_pointer_cast<ASTColumns>(old_inner_columns->clone());
                     removeInnerColumnsDisabledByNewSettings(*new_inner_columns, kind, old_settings, new_settings);
@@ -3139,14 +3141,14 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
         /// Converted queries have a version at this point (see above), so a missing version here means a fresh CREATE.
         if (!settings[TimeSeriesSetting::version].isChanged() && create_query.storage)
         {
-            setEngineSettings(*create_query.storage, "version",
+            setEngineSettings(create_query.mutableChild(create_query.storage), "version",
                 Field(settings[TimeSeriesSetting::version].value));
         }
 
         /// Pin `recent_samples_ttl_seconds`, so that the table keeps its TTL if a future version changes the default.
         if (!settings[TimeSeriesSetting::recent_samples_ttl_seconds].isChanged() && create_query.storage)
         {
-            setEngineSettings(*create_query.storage, "recent_samples_ttl_seconds",
+            setEngineSettings(create_query.mutableChild(create_query.storage), "recent_samples_ttl_seconds",
                 Field(settings[TimeSeriesSetting::recent_samples_ttl_seconds].value));
         }
 
@@ -3158,12 +3160,12 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
         {
             if (!settings[TimeSeriesSetting::samples_bucket_step_seconds].isChanged())
             {
-                setEngineSettings(*create_query.storage, "samples_bucket_step_seconds",
+                setEngineSettings(create_query.mutableChild(create_query.storage), "samples_bucket_step_seconds",
                     Field(settings[TimeSeriesSetting::samples_bucket_step_seconds].value));
             }
             if (recent_samples_enabled && !settings[TimeSeriesSetting::recent_samples_bucket_step_seconds].isChanged())
             {
-                setEngineSettings(*create_query.storage, "recent_samples_bucket_step_seconds",
+                setEngineSettings(create_query.mutableChild(create_query.storage), "recent_samples_bucket_step_seconds",
                     Field(settings[TimeSeriesSetting::recent_samples_bucket_step_seconds].value));
             }
         }
@@ -3172,7 +3174,7 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
         /// that the buckets are aligned to the step.
         if (settings.hasBucketedTags() && create_query.storage && !settings[TimeSeriesSetting::tags_bucket_step_seconds].isChanged())
         {
-            setEngineSettings(*create_query.storage, "tags_bucket_step_seconds",
+            setEngineSettings(create_query.mutableChild(create_query.storage), "tags_bucket_step_seconds",
                 Field(settings[TimeSeriesSetting::tags_bucket_step_seconds].value));
         }
 
@@ -3185,7 +3187,7 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
             /// A RECENT SAMPLES definition inherited from the `AS <other_table>` clause is just removed
             /// when `recent_samples_ttl_seconds = 0` disables it.
             if (create_query.targets)
-                create_query.targets->removeTarget(ViewTarget::RecentSamples);
+                create_query.mutableChild(create_query.targets).removeTarget(ViewTarget::RecentSamples);
         }
 
         /// The time ranges target is on by default and disabled by an explicit `store_time_ranges = 0` (tables of earlier versions have no such target).
@@ -3209,7 +3211,7 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
             }
             /// A TIME RANGES definition inherited from the `AS <other_table>` clause is just removed when it's disabled.
             if (create_query.targets)
-                create_query.targets->removeTarget(ViewTarget::TimeRanges);
+                create_query.mutableChild(create_query.targets).removeTarget(ViewTarget::TimeRanges);
         }
 
         for (auto kind : getTargetKinds())
@@ -3261,7 +3263,7 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
         {
             bool tags_are_external = hasTargetTableID(create_query, ViewTarget::Tags);
             recordIdTypeAndIdGenerator(
-                *create_query.storage, settings, resolved_types,
+                create_query.mutableChild(create_query.storage), settings, resolved_types,
                 tags_are_external ? create_query.getTargetTableID(ViewTarget::Tags) : StorageID::createEmpty(),
                 tags_are_external ? &get_external_target_columns(ViewTarget::Tags) : nullptr,
                 table_id);

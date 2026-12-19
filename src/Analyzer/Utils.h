@@ -115,7 +115,7 @@ std::optional<bool> tryExtractConstantFromConditionNode(const QueryTreeNodePtr &
 /** Add table expression in tables in select query children.
   * If table expression node is not of identifier node, table node, query node, table function node, join node or array join node type throws logical error exception.
   */
-void addTableExpressionOrJoinIntoTablesInSelectQuery(ASTPtr & tables_in_select_query_ast, const QueryTreeNodePtr & table_expression, const ConvertToASTOptions & convert_to_ast_options);
+void addTableExpressionOrJoinIntoTablesInSelectQuery(IAST & tables_in_select_query_ast, const QueryTreeNodePtr & table_expression, const ConvertToASTOptions & convert_to_ast_options);
 
 /** Return the column alias list `alias(col1, col2, ...)` that a conversion back to AST has to
   * re-emit for a subquery or a CTE, or an empty list when there is nothing to restore.
@@ -347,12 +347,12 @@ bool typeNeedsExactLiteralSerialization(const IDataType & type);
 /// The active member of a `Variant`, and of a `Dynamic` when `date_time_as_numbers` is set, reached through
 /// `Nullable`/`Array`/`Tuple`/`Map`/`Variant`/`Dynamic` is named by its own type; under any other wrapper, and
 /// below an `Object` whose JSON text carries no discriminator, it is not.
-ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers);
+MutableASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers);
 
 /// Wrap `value` in `_CAST(value, type_name)`, but skip the wrapping when `value` is already a
 /// `_CAST(..., type_name)` to the same type (e.g. the exact carrier produced for a scalar
 /// Decimal/DateTime64/Time64 constant), avoiding a redundant identity cast in the serialized AST.
-ASTPtr makeCastToTypeNameAST(ASTPtr value, const String & type_name);
+MutableASTPtr makeCastToTypeNameAST(MutableASTPtr value, const String & type_name);
 
 /// Returns true if the subquery's projection matches the storage schema (column count and
 /// types). On mismatch: throws TYPE_MISMATCH when throw_on_mismatch is true, otherwise

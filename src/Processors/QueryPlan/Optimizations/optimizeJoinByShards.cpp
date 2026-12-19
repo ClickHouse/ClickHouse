@@ -890,7 +890,7 @@ static ASTPtr canonicalizePartitionKey(
     }
 
     auto ast = partition_key.expression_list_ast->clone();
-    for (const auto & element : ast->children)
+    for (size_t element_idx = 0; element_idx < ast->children.size(); ++element_idx)
     {
         NameSet columns_of_element;
         bool is_canonical = true;
@@ -912,10 +912,10 @@ static ASTPtr canonicalizePartitionKey(
                 return;
             }
 
-            for (const auto & child : node.children)
-                replace_columns(*child, false);
+            for (size_t child_idx = 0; child_idx < node.children.size(); ++child_idx)
+                replace_columns(node.mutableChild(child_idx), false);
         };
-        replace_columns(*element, true);
+        replace_columns(ast->mutableChild(element_idx), true);
 
         if (!is_canonical || columns_of_element.size() > 1)
             return nullptr;

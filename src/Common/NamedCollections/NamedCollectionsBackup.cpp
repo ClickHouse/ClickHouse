@@ -316,7 +316,7 @@ bool restoreNamedCollections(RestorerFromBackup & restorer, const String & data_
     /// authentication code - fails the restore before it has touched anything. Because the
     /// collections are restored before any database or table is created, nothing has been
     /// restored at all at this point.
-    std::vector<ASTPtr> create_queries;
+    std::vector<MutableASTPtr> create_queries;
     create_queries.reserve(entry_files.size());
     /// With several directories the same collection legitimately appears in more than one of them
     /// (the backup of a shared storage holds an identical directory for every host sharing it), so
@@ -378,7 +378,7 @@ bool restoreNamedCollections(RestorerFromBackup & restorer, const String & data_
             throw;
         }
 
-        ASTPtr ast;
+        MutableASTPtr ast;
         try
         {
             /// Keeps the parser exception, which embeds the decrypted statement, out of the error

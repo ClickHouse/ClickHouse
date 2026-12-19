@@ -53,7 +53,7 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
         visitQueryParameter(ast);
     else if (ast->as<ASTIdentifier>() || ast->as<ASTTableIdentifier>())
         visitIdentifier(ast);
-    else if (auto * set_query = ast->as<ASTSetQuery>())
+    else if (auto * set_query = ast->assumeMutableRef().as<ASTSetQuery>())
         visitSetQuery(*set_query);
     else if (const auto settings_clauses = [&]
              {
@@ -103,15 +103,15 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
     }
     else
     {
-        if (auto * describe_query = dynamic_cast<ASTDescribeQuery *>(ast.get()); describe_query && describe_query->table_expression)
+        if (auto * describe_query = dynamic_cast<ASTDescribeQuery *>(&ast->assumeMutableRef()); describe_query && describe_query->table_expression)
             visitChildren(describe_query->table_expression);
-        else if (dynamic_cast<ASTCreateHandlerQuery *>(ast.get()))
+        else if (dynamic_cast<const ASTCreateHandlerQuery *>(ast.get()))
         {
             /// The handler's query (the AS clause) is the parameterizable interface of the handler;
             /// its placeholders are substituted at handler-invocation time and must be preserved at
             /// create/alter time. There is nothing else in the statement that needs substitution.
         }
-        else if (auto * create_query = dynamic_cast<ASTCreateQuery *>(ast.get()))
+        else if (auto * create_query = dynamic_cast<ASTCreateQuery *>(&ast->assumeMutableRef()))
         {
             if (create_query->isParameterizedView())
             {
@@ -125,7 +125,7 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
                 {
                     if (child.get() == select_node)
                         continue;
-                    IAST * old_ptr = child.get();
+                    const IAST * old_ptr = child.get();
                     visit(child);
                     if (child.get() != old_ptr)
                         create_query->updatePointerToChild(old_ptr, child);
@@ -137,8 +137,9 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
 
                 visit(to_table_ast);
 
-                create_query->targets->setTableID(ViewTarget::To, to_table_ast->as<ASTTableIdentifier>()->getTableId());
-                create_query->targets->setTableASTWithQueryParams(ViewTarget::To, nullptr);
+                auto & targets = create_query->targets->assumeMutableRef().as<ASTViewTargets &>();
+                targets.setTableID(ViewTarget::To, to_table_ast->as<ASTTableIdentifier>()->getTableId());
+                targets.setTableASTWithQueryParams(ViewTarget::To, nullptr);
 
                 visitChildren(ast);
             }
@@ -153,15 +154,16 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
 
 void ReplaceQueryParameterVisitor::visitChildren(ASTPtr & ast)
 {
-    for (auto & child : ast->children)
+    auto & node = ast->assumeMutableRef();
+    for (auto & child : node.children)
     {
-        IAST * old_ptr = child.get();
+        const IAST * old_ptr = child.get();
         visit(child);
 
         /// Some AST classes have naked pointers to children elements as members.
         /// We have to replace them if the child was replaced.
         if (child.get() != old_ptr)
-            ast->updatePointerToChild(old_ptr, child);
+            node.updatePointerToChild(old_ptr, child);
     }
 }
 
@@ -298,7 +300,7 @@ void ReplaceQueryParameterVisitor::visitQueryParameter(ASTPtr & ast)
     ast = makeASTForQueryParameter(literal, type_name, data_type);
 
     /// Keep the original alias.
-    ast->setAlias(alias);
+    ast->assumeMutableRef().setAlias(alias);
 }
 
 void ReplaceQueryParameterVisitor::visitSettingsChanges(SettingsChanges & changes)
@@ -334,7 +336,7 @@ void replaceQueryParametersInSettingsChanges(SettingsChanges & changes, const Na
 
 void ReplaceQueryParameterVisitor::visitIdentifier(ASTPtr & ast)
 {
-    auto ast_identifier = dynamic_pointer_cast<ASTIdentifier>(ast);
+    auto ast_identifier = dynamic_pointer_cast<ASTIdentifier>(ast->assumeMutable());
     if (ast_identifier->children.empty())
         return;
 
@@ -367,11 +369,11 @@ void ReplaceQueryParameterVisitor::visitIdentifier(ASTPtr & ast)
 
 void ReplaceQueryParameterVisitor::resolveParameterizedAlias(ASTPtr & ast)
 {
-    auto ast_with_alias = boost::dynamic_pointer_cast<ASTWithAlias>(ast);
+    auto ast_with_alias = boost::dynamic_pointer_cast<const ASTWithAlias>(ast);
     if (!ast_with_alias)
         return;
 
     if (ast_with_alias->parametrised_alias)
-        setAlias(ast, getParamValue(ast_with_alias->parametrised_alias->name));
+        ast->assumeMutableRef().setAlias(getParamValue(ast_with_alias->parametrised_alias->name));
 }
 }

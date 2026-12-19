@@ -1508,7 +1508,7 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
     {
         if (!ast)
             return nullptr;
-        auto renamed = ast->clone();
+        ASTPtr renamed = ast->clone();
         for (const auto & command : params)
         {
             if (command.type != AlterCommand::RENAME_COLUMN)

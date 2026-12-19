@@ -522,7 +522,7 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ++pos;
 
     /// Parse optional parameters
-    ASTPtr expr_list_args = make_intrusive<ASTExpressionList>();
+    auto expr_list_args = make_intrusive<ASTExpressionList>();
 
     /// Allow mixed lists of nested and normal types.
     /// Parameters are either:

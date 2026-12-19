@@ -631,7 +631,9 @@ ASTPtr DatabasePostgreSQL::getCreateTableQueryImpl(const String & table_name, Co
 
     auto create_table_query = make_intrusive<ASTCreateQuery>();
     auto table_storage_define = parseDatabaseEngineDefinition(database_engine_define);
-    table_storage_define->as<ASTStorage>()->engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
+    ASTStorage * ast_storage = table_storage_define->as<ASTStorage>();
+    auto & storage_engine = ast_storage->mutableChild(ast_storage->engine);
+    storage_engine.setKind(ASTFunction::Kind::TABLE_ENGINE);
     create_table_query->set(create_table_query->storage, table_storage_define);
 
     auto columns_declare_list = make_intrusive<ASTColumns>();
@@ -654,20 +656,19 @@ ASTPtr DatabasePostgreSQL::getCreateTableQueryImpl(const String & table_name, Co
         columns_expression_list->children.emplace_back(column_declaration);
     }
 
-    ASTStorage * ast_storage = table_storage_define->as<ASTStorage>();
-    auto storage_engine_arguments = ast_storage->engine->arguments;
+    auto & storage_engine_arguments = storage_engine.mutableChild(storage_engine.arguments).children;
 
-    if (storage_engine_arguments->children.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected number of arguments: {}", storage_engine_arguments->children.size());
+    if (storage_engine_arguments.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected number of arguments: {}", storage_engine_arguments.size());
 
     /// Check for named collection.
-    if (typeid_cast<ASTIdentifier *>(storage_engine_arguments->children[0].get()))
+    if (typeid_cast<const ASTIdentifier *>(storage_engine_arguments[0].get()))
     {
-        storage_engine_arguments->children.push_back(makeASTOperator("equals", make_intrusive<ASTIdentifier>("table"), make_intrusive<ASTLiteral>(table_id.table_name)));
+        storage_engine_arguments.push_back(makeASTOperator("equals", make_intrusive<ASTIdentifier>("table"), make_intrusive<ASTLiteral>(table_id.table_name)));
     }
     else
     {
-        auto & arguments = storage_engine_arguments->children;
+        auto & arguments = storage_engine_arguments;
 
         /// The trailing `key = value` arguments (the TLS/SSL parameters) are accepted by the table
         /// engine as well, so keep them in the synthesized definition; otherwise re-running it would
@@ -715,13 +716,13 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        auto * engine_define = args.create_query.storage;
+        const auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
 
         if (!engine->arguments)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `PostgreSQL` must have arguments");
 
-        ASTs & engine_args = engine->arguments->children;
+        const ASTs & engine_args = engine->arguments->children;
         const String & engine_name = engine_define->engine->name;
 
         auto use_table_cache = false;

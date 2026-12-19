@@ -256,14 +256,13 @@ namespace ErrorCodes
 /// Builds `SELECT <select_expressions> FROM db.table`.
 static ASTPtr makeSelectFromTable(const StorageID & table_id, ASTs select_expressions)
 {
-    ASTPtr query_ast = make_intrusive<ASTSelectQuery>();
-    auto * select_ast = query_ast->as<ASTSelectQuery>();
+    auto select_ast = make_intrusive<ASTSelectQuery>();
 
-    select_ast->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
-    select_ast->select()->children = std::move(select_expressions);
+    auto select_expression_list = make_intrusive<ASTExpressionList>();
+    select_expression_list->children = std::move(select_expressions);
+    select_ast->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_expression_list));
 
-    select_ast->setExpression(ASTSelectQuery::Expression::TABLES, make_intrusive<ASTTablesInSelectQuery>());
-    auto tables = select_ast->tables();
+    auto tables = make_intrusive<ASTTablesInSelectQuery>();
     auto tables_elem = make_intrusive<ASTTablesInSelectQueryElement>();
     auto table_expr = make_intrusive<ASTTableExpression>();
     tables->children.push_back(tables_elem);
@@ -271,8 +270,9 @@ static ASTPtr makeSelectFromTable(const StorageID & table_id, ASTs select_expres
     tables_elem->children.push_back(table_expr);
     table_expr->database_and_table_name = make_intrusive<ASTTableIdentifier>(table_id.getDatabaseName(), table_id.getTableName());
     table_expr->children.push_back(table_expr->database_and_table_name);
+    select_ast->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables));
 
-    return query_ast;
+    return select_ast;
 }
 
 /// The table the synthetic `SELECT <filter> FROM db.table` is resolved against: the first table of the query, with
@@ -416,7 +416,7 @@ ContextPtr getSubqueryContext(const ContextPtr & context)
 
 void rewriteMultipleJoins(ASTPtr & query, const TablesWithColumns & tables, const String & database, const Settings & settings)
 {
-    ASTSelectQuery & select = query->as<ASTSelectQuery &>();
+    const ASTSelectQuery & select = query->as<ASTSelectQuery &>();
 
     Aliases aliases;
     if (ASTPtr with = select.with())
@@ -1461,7 +1461,7 @@ SortDescription InterpreterSelectQuery::getSortDescription(const ASTSelectQuery 
             collator = std::make_shared<Collator>(order_by_elem.getCollation()->as<ASTLiteral &>().value.safeGet<String>());
 
         std::string alias;
-        if (auto * identifier = order_by_elem.children[0]->as<ASTIdentifier>())
+        if (const auto * identifier = order_by_elem.children[0]->as<ASTIdentifier>())
             alias = identifier->name();
 
         if (order_by_elem.with_fill)
@@ -1487,7 +1487,7 @@ static InterpolateDescriptionPtr getInterpolateDescription(
     {
         NamesAndTypesList source_columns;
         ColumnsWithTypeAndName result_columns;
-        ASTPtr exprs = make_intrusive<ASTExpressionList>();
+        auto exprs = make_intrusive<ASTExpressionList>();
 
         if (query.interpolate()->children.empty())
         {
@@ -2429,10 +2429,10 @@ void InterpreterSelectQuery::addPrewhereAliasActions()
         NameSet required_aliases_from_prewhere; /// Set of ALIAS required columns for PREWHERE
 
         /// Expression, that contains all raw required columns
-        ASTPtr required_columns_all_expr = make_intrusive<ASTExpressionList>();
+        auto required_columns_all_expr_list = make_intrusive<ASTExpressionList>();
 
         /// Expression, that contains raw required columns for PREWHERE
-        ASTPtr required_columns_from_prewhere_expr = make_intrusive<ASTExpressionList>();
+        auto required_columns_from_prewhere_expr_list = make_intrusive<ASTExpressionList>();
 
         /// Sort out already known required columns between expressions,
         /// also populate `required_aliases_from_prewhere`.
@@ -2451,20 +2451,20 @@ void InterpreterSelectQuery::addPrewhereAliasActions()
 
                 column_expr = addTypeConversionToAST(
                     std::move(column_expr), column_decl.type->getName(), metadata_snapshot->getColumns().getAll(), context);
-                column_expr = setAlias(column_expr, column);
+                column_expr = setAlias(std::move(column_expr), column);
             }
             else
                 column_expr = make_intrusive<ASTIdentifier>(column);
 
             if (required_columns_from_prewhere.contains(column))
             {
-                required_columns_from_prewhere_expr->children.emplace_back(std::move(column_expr));
+                required_columns_from_prewhere_expr_list->children.emplace_back(std::move(column_expr));
 
                 if (is_alias)
                     required_aliases_from_prewhere.insert(column);
             }
             else
-                required_columns_all_expr->children.emplace_back(std::move(column_expr));
+                required_columns_all_expr_list->children.emplace_back(std::move(column_expr));
         }
 
         /// Columns, which we will get after prewhere and filter executions.
@@ -2487,7 +2487,7 @@ void InterpreterSelectQuery::addPrewhereAliasActions()
                 if (columns_to_remove.contains(column.name))
                     continue;
 
-                required_columns_all_expr->children.emplace_back(make_intrusive<ASTIdentifier>(column.name));
+                required_columns_all_expr_list->children.emplace_back(make_intrusive<ASTIdentifier>(column.name));
                 required_columns_after_prewhere.emplace_back(column.name, column.type);
             }
 
@@ -2495,6 +2495,7 @@ void InterpreterSelectQuery::addPrewhereAliasActions()
                 std::from_range_t{}, required_columns_after_prewhere | std::views::transform([](const auto & it) { return it.name; })};
         }
 
+        ASTPtr required_columns_all_expr = std::move(required_columns_all_expr_list);
         auto syntax_result
             = TreeRewriter(context).analyze(required_columns_all_expr, required_columns_after_prewhere, storage, storage_snapshot, options.is_create_parameterized_view);
         alias_actions = ExpressionAnalyzer(required_columns_all_expr, syntax_result, context).getActionsDAG(true);

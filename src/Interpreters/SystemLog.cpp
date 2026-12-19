@@ -474,10 +474,10 @@ std::shared_ptr<TSystemLog> createSystemLog(
 
 /// returns CREATE TABLE query, but with removed UUID
 /// That way it can be used to compare with the SystemLog::getCreateTableQuery()
-ASTPtr getCreateTableQueryClean(const StorageID & table_id, ContextPtr context)
+MutableASTPtr getCreateTableQueryClean(const StorageID & table_id, ContextPtr context)
 {
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
-    ASTPtr old_ast = database->getCreateTableQuery(table_id.table_name, context);
+    auto old_ast = IAST::mutate(database->getCreateTableQuery(table_id.table_name, context));
     auto & old_create_query_ast = old_ast->as<ASTCreateQuery &>();
     /// Reset UUID
     old_create_query_ast.uuid = UUIDHelpers::Nil;
@@ -1136,14 +1136,14 @@ void SystemLogImpl::prepareTable()
                 ? expected_create.comment->as<ASTLiteral &>().value.safeGet<String>()
                 : String{};
 
-            auto format_without_comment = [](ASTPtr query_ast)
+            auto format_without_comment = [](IAST & query_ast)
             {
-                auto & create = query_ast->as<ASTCreateQuery &>();
+                auto & create = query_ast.as<ASTCreateQuery &>();
                 create.reset(create.comment);
-                return query_ast->formatWithSecretsOneLine();
+                return query_ast.formatWithSecretsOneLine();
             };
 
-            if (format_without_comment(old_create_query_ast) == format_without_comment(expected_create_query_ast))
+            if (format_without_comment(*old_create_query_ast) == format_without_comment(*expected_create_query_ast))
             {
                 LOG_DEBUG(log, "Updating the comment of existing system log table {}", description);
 
@@ -1412,7 +1412,7 @@ void SystemLogImpl::prepareUnionTable()
         query_context->setSetting("check_table_dependencies", Field{false});
         query_context->setSetting("check_referential_table_dependencies", Field{false});
 
-        ASTPtr create_query_ast = getCreateUnionTableQuery();
+        auto create_query_ast = getCreateUnionTableQuery();
         auto & create = create_query_ast->as<ASTCreateQuery &>();
         /// The union table has no state, so it is always possible to recreate it.
         /// CREATE OR REPLACE swaps the old and the new table with an atomic exchange
@@ -1491,26 +1491,29 @@ static void replaceAliasColumns(ASTPtr & ast, const std::unordered_map<String, A
         return;
     }
 
+    /// The tree is rewritten in place: it is a storage definition that the caller has just parsed.
+    auto & node = ast->assumeMutableRef();
+
     /// The assigned column is a name, not an expression, so only an alias to a renamed column can be mapped.
-    if (auto * assignment = ast->as<ASTAssignment>())
+    if (auto * assignment = node.as<ASTAssignment>())
     {
         if (auto it = alias_expressions.find(assignment->column_name); it != alias_expressions.end())
             if (const auto * target = it->second->as<ASTIdentifier>())
                 assignment->column_name = target->name();
     }
 
-    for (auto & child : ast->children)
+    for (auto & child : node.children)
     {
         const IAST * old_ptr = child.get();
         replaceAliasColumns(child, alias_expressions);
 
         /// Some AST classes have pointers to children elements as members (e.g. the keys of `TTL ... GROUP BY`).
         if (child.get() != old_ptr)
-            ast->updatePointerToChild(old_ptr, child);
+            node.updatePointerToChild(old_ptr, child);
     }
 }
 
-ASTPtr SystemLogImpl::getCreateTableQuery()
+MutableASTPtr SystemLogImpl::getCreateTableQuery()
 {
     auto create = make_intrusive<ASTCreateQuery>();
 
@@ -1544,17 +1547,20 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
 
     ParserStorageWithComment storage_parser;
 
-    ASTPtr storage_with_comment_ast = parseQuery(
+    auto storage_with_comment_ast = parseQuery(
         storage_parser, storage_def.data(), storage_def.data() + storage_def.size(),
         "Storage to create table for " + log_element.name(), 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 
     StorageWithComment & storage_with_comment = storage_with_comment_ast->as<StorageWithComment &>();
 
+    /// The storage definition is taken out of the parsed node: it is adjusted below and becomes a part of the query.
+    auto storage_ast = IAST::mutate(std::move(storage_with_comment.storage));
+
     /// The default engine string wraps `PARTITION BY` / `ORDER BY` / `PRIMARY KEY` /
     /// `SAMPLE BY` arguments in artificial parentheses so the parser accepts both
     /// single-expression and tuple forms. Clear the `parenthesized` flag so the formatter
     /// does not emit those artificial wrapping parens in `system.tables.engine_full`.
-    if (auto * storage = storage_with_comment.storage->as<ASTStorage>())
+    if (auto * storage = storage_ast->as<ASTStorage>())
     {
         /// Key and TTL expressions cannot use ALIAS columns, while the configuration may
         /// still reference renamed columns that are kept as aliases for compatibility
@@ -1569,7 +1575,7 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
                     "expression for alias column " + backQuote(alias.name),
                     0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 
-            auto replace_aliases = [&](IAST *& key)
+            auto replace_aliases = [&](const IAST *& key)
             {
                 if (!key)
                     return;
@@ -1586,16 +1592,16 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
         }
 
         if (storage->partition_by)
-            storage->partition_by->setParenthesized(false);
+            storage->mutableChild(storage->partition_by).setParenthesized(false);
         if (storage->order_by)
-            storage->order_by->setParenthesized(false);
+            storage->mutableChild(storage->order_by).setParenthesized(false);
         if (storage->primary_key)
-            storage->primary_key->setParenthesized(false);
+            storage->mutableChild(storage->primary_key).setParenthesized(false);
         if (storage->sample_by)
-            storage->sample_by->setParenthesized(false);
+            storage->mutableChild(storage->sample_by).setParenthesized(false);
     }
 
-    create->set(create->storage, storage_with_comment.storage);
+    create->set(create->storage, std::move(storage_ast));
     create->set(create->comment, storage_with_comment.comment);
 
     const auto & engine = create->storage->engine->as<ASTFunction &>();
@@ -1635,13 +1641,13 @@ ASTPtr SystemLogImpl::getCreateTableQuery()
     if (endsWith(engine.name, "MergeTree"))
     {
         auto storage_settings = std::make_unique<MergeTreeSettings>(getContext()->getMergeTreeSettings());
-        storage_settings->loadFromQuery(*create->storage, getContext(), false);
+        storage_settings->loadFromQuery(create->mutableChild(create->storage), getContext(), false);
     }
 
     return create;
 }
 
-ASTPtr SystemLogImpl::getCreateUnionTableQuery()
+MutableASTPtr SystemLogImpl::getCreateUnionTableQuery()
 {
     auto create = make_intrusive<ASTCreateQuery>();
 

@@ -259,12 +259,16 @@ void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_desc
     aggregation_in_order_enforced = true;
 }
 
-static ASTSelectQuery & getSelectQuery(ASTPtr ast)
+/// The `SELECT` query for modification. Under `EXPLAIN`, the explained query is copied first if it is shared.
+static ASTSelectQuery & getSelectQuery(IAST & ast)
 {
-    if (const auto * explain = ast->as<ASTExplainQuery>())
-        ast = explain->getExplainedQuery();
+    if (auto * explain = ast.as<ASTExplainQuery>())
+    {
+        const IAST * explained_query = explain->getExplainedQuery().get();
+        return explain->mutableChild(explained_query).as<ASTSelectQuery &>();
+    }
 
-    return ast->as<ASTSelectQuery &>();
+    return ast.as<ASTSelectQuery &>();
 }
 
 /// This is an attempt to convert filters (pushed down from the plan optimizations) from ActionsDAG back to AST.
@@ -377,7 +381,7 @@ ASTPtr tryBuildAdditionalFilterAST(
 
         if (node->column)
         {
-            ASTPtr literal;
+            MutableASTPtr literal;
             if (typeNeedsExactLiteralSerialization(*node->result_type))
                 /// Serialize decimal-backed constants (`Decimal`/`DateTime64`/`Time64`, incl. nested) and the
                 /// active member of a `Variant` exactly, so the shard cannot re-parse either into another type.
@@ -502,7 +506,7 @@ ASTPtr tryBuildAdditionalFilterAST(
 
                     /// Support running optimization multiple times
                     auto source_ast = set_from_subquery->getSourceAST();
-                    if (auto * table_identifier = source_ast->as<ASTTableIdentifier>())
+                    if (const auto * table_identifier = source_ast->as<ASTTableIdentifier>())
                         temporary_table_name = table_identifier->name();
 
                     auto & external_table = (*external_tables)[temporary_table_name];
@@ -558,11 +562,12 @@ ASTPtr tryBuildAdditionalFilterAST(
 /// Splices `pushed_down_filters` into `query_ast` and says whether it did. `context` is the one the rewrite
 /// mutates (external tables for GLOBAL IN); `rewrite_context` is the one whose settings decide whether the
 /// rewrite happens at all.
+/// The query is modified in place if `query_ast` is the only reference to it, otherwise `query_ast` is replaced by a modified copy.
 static bool addFilters(
     Tables * external_tables,
     ContextMutablePtr & context,
     const ContextPtr & rewrite_context,
-    const ASTPtr & query_ast,
+    ASTPtr & query_ast,
     const QueryTreeNodePtr & query_tree,
     const PlannerContextPtr & planner_context,
     const ActionsDAG & pushed_down_filters,
@@ -661,7 +666,7 @@ static bool addFilters(
     ASTs predicates{predicate};
     PredicateRewriteVisitor::Data data(rewrite_context, predicates, table_with_columns, optimize_final, optimize_with);
 
-    return data.rewriteSubquery(getSelectQuery(query_ast), table_with_columns.columns.getNames());
+    return data.rewriteSubquery(getSelectQuery(IAST::mutateInPlace(query_ast)), table_with_columns.columns.getNames());
 }
 
 ActionsDAG::NodeRawConstPtrs conjunctsLeftOutOfRemoteQuery(
@@ -679,8 +684,11 @@ ActionsDAG::NodeRawConstPtrs conjunctsLeftOutOfRemoteQuery(
     auto dag = ActionsDAG::buildFilterActionsDAG({&condition});
     ContextMutablePtr no_context;
     VectorWithMemoryTracking<const ActionsDAG::Node *> dropped;
-    if (!query_ast || !dag
-        || !addFilters(nullptr, no_context, rewrite_context, query_ast->clone(), query_tree, planner_context, *dag, true, &dropped))
+    if (!query_ast || !dag)
+        return atoms;
+
+    ASTPtr query_copy = query_ast->clone();
+    if (!addFilters(nullptr, no_context, rewrite_context, query_copy, query_tree, planner_context, *dag, true, &dropped))
         return atoms;
 
     auto copied_atoms = ActionsDAG::extractConjunctionAtoms(dag->getOutputs().front());
@@ -899,7 +907,7 @@ void ReadFromRemote::addLazyPipe(
 
 void ReadFromRemote::addPipe(
     Pipes & pipes,
-    const ClusterProxy::SelectStreamFactory::Shard & shard,
+    ClusterProxy::SelectStreamFactory::Shard & shard,
     const SharedHeader & out_header,
     size_t parallel_marshalling_threads,
     const UnavailableShardTrackerPtr & tracker)
@@ -941,7 +949,7 @@ void ReadFromRemote::addPipe(
         for (size_t i = 0; i < shard.shard_info.per_replica_pools.size(); ++i)
         {
             auto query = shard.query->clone();
-            auto & select_query = getSelectQuery(query);
+            auto & select_query = getSelectQuery(*query);
             auto shard_filter = shard.shard_filter_generator(i + 1);
             if (shard_filter)
             {
@@ -1041,13 +1049,13 @@ void ReadFromRemote::addPipe(
 }
 
 Pipes ReadFromRemote::addPipes(
-    const ClusterProxy::SelectStreamFactory::Shards & used_shards,
+    ClusterProxy::SelectStreamFactory::Shards & used_shards,
     const SharedHeader & out_header,
     const UnavailableShardTrackerPtr & tracker)
 {
     Pipes pipes;
 
-    for (const auto & shard : used_shards)
+    for (auto & shard : used_shards)
     {
         const size_t parallel_marshalling_threads
             = context->getSettingsRef()[Setting::max_threads] / used_shards.size()

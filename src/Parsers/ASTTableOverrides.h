@@ -23,18 +23,18 @@ class ASTTableOverride : public IAST
 {
 public:
     String table_name;
-    ASTColumns * columns = nullptr;
-    ASTStorage * storage = nullptr;
+    const ASTColumns * columns = nullptr;
+    const ASTStorage * storage = nullptr;
     bool is_standalone = true;
     String getID(char) const override { return "TableOverride " + table_name; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
-        f(reinterpret_cast<IAST **>(&columns), nullptr);
-        f(reinterpret_cast<IAST **>(&storage), nullptr);
+        f(reinterpret_cast<const IAST **>(&columns), nullptr);
+        f(reinterpret_cast<const IAST **>(&storage), nullptr);
     }
 
 protected:
@@ -50,7 +50,7 @@ class ASTTableOverrideList : public IAST
 {
 public:
     String getID(char) const override { return "TableOverrideList"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
     void setTableOverride(const String & name, ASTPtr ast);

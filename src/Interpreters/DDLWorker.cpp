@@ -809,7 +809,7 @@ void DDLWorker::processTask(DDLTaskBase & task, const ZooKeeperPtr & zookeeper, 
             LOG_DEBUG(log, "Executing query: {}", task.query_for_logging);
 
             StoragePtr storage;
-            if (auto * query_with_table = dynamic_cast<ASTQueryWithTableAndOutput *>(task.query.get()); query_with_table)
+            if (const auto * query_with_table = dynamic_cast<const ASTQueryWithTableAndOutput *>(task.query.get()); query_with_table)
             {
                 if (query_with_table->table)
                 {
@@ -899,7 +899,7 @@ void DDLWorker::processTask(DDLTaskBase & task, const ZooKeeperPtr & zookeeper, 
 bool DDLWorker::taskShouldBeExecutedOnLeader(const ASTPtr & ast_ddl, const StoragePtr storage)
 {
     /// Pure DROP queries have to be executed on each node separately
-    if (auto * query = ast_ddl->as<ASTDropQuery>(); query && query->kind != ASTDropQuery::Kind::Truncate)
+    if (const auto * query = ast_ddl->as<ASTDropQuery>(); query && query->kind != ASTDropQuery::Kind::Truncate)
         return false;
 
     /// These queries run on one replica per shard of a replicated table, and replication carries
@@ -914,7 +914,7 @@ bool DDLWorker::taskShouldBeExecutedOnLeader(const ASTPtr & ast_ddl, const Stora
         !ast_ddl->as<ASTUpdateQuery>())
         return false;
 
-    if (auto * alter = ast_ddl->as<ASTAlterQuery>())
+    if (const auto * alter = ast_ddl->as<ASTAlterQuery>())
     {
         // Setting/comment alters should be executed on all replicas, including
         // mixed batches (e.g. MODIFY COMMENT ..., MODIFY SETTING ...) that match

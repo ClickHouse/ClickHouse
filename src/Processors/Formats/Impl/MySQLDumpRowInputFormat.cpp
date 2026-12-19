@@ -208,7 +208,8 @@ static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_defini
             }
         }
 
-        ASTPtr data_type = declare_column->data_type;
+        /// The type is adjusted below, so it is a copy: the definition of the column is not modified.
+        MutableASTPtr data_type = declare_column->data_type->clone();
         auto * data_type_node = data_type->as<ASTDataType>();
 
         if (data_type_node)
@@ -240,22 +241,25 @@ static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_defini
             /// Note: Enum would be transformed to Enum8 if number of elements is less then 128, otherwise it would be transformed to Enum16.
             if (type_name_upper.contains("ENUM"))
             {
-                ASTPtr arguments = data_type_node->getArguments();
-                if (!arguments)
+                if (!data_type_node->getArguments())
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Type {} in MySQL dump requires a list of values", data_type_node->name);
 
+                /// The arguments are the first child, see `ASTDataType::getArguments`.
+                IAST & arguments = data_type_node->mutableChild(0);
+
                 UInt16 i = 0;
-                for (ASTPtr & child : arguments->children)
+                for (ASTPtr & child : arguments.children)
                 {
                     auto new_child = make_intrusive<ASTFunction>();
                     new_child->name = "equals";
-                    auto * literal = child->as<ASTLiteral>();
+                    const auto * literal = child->as<ASTLiteral>();
                     if (!literal || literal->value.getType() != Field::Types::String)
                         throw Exception(ErrorCodes::INCORRECT_DATA, "Values of type {} in MySQL dump must be string literals", data_type_node->name);
 
-                    new_child->arguments = make_intrusive<ASTExpressionList>();
-                    new_child->arguments->children.push_back(make_intrusive<ASTLiteral>(literal->value.safeGet<String>()));
-                    new_child->arguments->children.push_back(make_intrusive<ASTLiteral>(Int16(++i)));
+                    auto new_child_arguments = make_intrusive<ASTExpressionList>();
+                    new_child_arguments->children.push_back(make_intrusive<ASTLiteral>(literal->value.safeGet<String>()));
+                    new_child_arguments->children.push_back(make_intrusive<ASTLiteral>(Int16(++i)));
+                    new_child->arguments = std::move(new_child_arguments);
                     child = new_child;
                 }
             }
@@ -403,7 +407,7 @@ static bool tryToExtractStructureFromCreateQuery(ReadBuffer & in, NamesAndTypesL
     if (!query)
         return false;
 
-    const auto * create_query = assert_cast<MySQLParser::ASTCreateQuery *>(query.get());
+    const auto * create_query = assert_cast<const MySQLParser::ASTCreateQuery *>(query.get());
     if (!create_query)
         return false;
 

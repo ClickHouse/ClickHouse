@@ -206,7 +206,7 @@ protected:
 
     [[nodiscard]] QueryTreeNodePtr cloneImpl() const override;
 
-    [[nodiscard]] ASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
+    [[nodiscard]] MutableASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
 
 private:
     JoinLocality locality = JoinLocality::Unspecified;
@@ -287,7 +287,7 @@ protected:
 
     [[nodiscard]] QueryTreeNodePtr cloneImpl() const override;
 
-    [[nodiscard]] ASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
+    [[nodiscard]] MutableASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
 
     JoinTypes join_types;
 };

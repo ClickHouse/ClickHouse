@@ -96,10 +96,10 @@ bool isInitiatorOnlySettingName(std::string_view name);
 /// and `name = DEFAULT` forms) from a query's own query-level `SETTINGS` clauses, so they are not carried
 /// in the forwarded query *text*. Used by `IStorageCluster::read`, whose `ReadFromCluster` sends the query
 /// via `formatWithSecretsOneLine()` in addition to the (already stripped) inter-server settings packet.
-void stripInitiatorOnlySettingsFromQuery(const ASTPtr & query);
+void stripInitiatorOnlySettingsFromQuery(IAST & query);
 
 /// Like `stripInitiatorOnlySettingsFromQuery`, for the text of a distributed DDL query.
-void stripInitiatorOnlySettingsFromDDLQuery(const ASTPtr & query);
+void stripInitiatorOnlySettingsFromDDLQuery(IAST & query);
 
 /// Update settings for Distributed query.
 ///

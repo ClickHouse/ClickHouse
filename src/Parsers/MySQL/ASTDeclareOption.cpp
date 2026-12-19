@@ -72,7 +72,7 @@ bool ParserDeclareOptionImpl<recursive>::parseImpl(Pos & pos, ASTPtr & node, Exp
     return !changes.empty();
 }
 
-ASTPtr ASTDeclareOptions::clone() const
+MutableASTPtr ASTDeclareOptions::clone() const
 {
     auto res = make_intrusive<ASTDeclareOptions>(*this);
     res->children.clear();

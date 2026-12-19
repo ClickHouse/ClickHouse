@@ -190,7 +190,7 @@ void checkMetadataDoesNotExceedMaxQuerySize(const StorageID & table_id, const St
         return;
 
     auto ast = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getCreateTableQuery(table_id.table_name, context);
-    applyMetadataChangesToCreateQuery(ast, metadata, context);
+    applyMetadataChangesToCreateQuery(IAST::mutateInPlace(ast), metadata, context);
     auto statement = getObjectDefinitionFromCreateQuery(ast);
 
     if (statement.size() > max_query_size)
@@ -203,9 +203,9 @@ void checkMetadataDoesNotExceedMaxQuerySize(const StorageID & table_id, const St
             max_query_size);
 }
 
-void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemoryMetadata & metadata, ContextPtr context, const bool validate_new_create_query)
+void applyMetadataChangesToCreateQuery(IAST & query, const StorageInMemoryMetadata & metadata, ContextPtr context, const bool validate_new_create_query)
 {
-    auto & ast_create_query = query->as<ASTCreateQuery &>();
+    auto & ast_create_query = query.as<ASTCreateQuery &>();
 
     bool has_structure = ast_create_query.columns_list && ast_create_query.columns_list->columns;
 
@@ -225,21 +225,22 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
         ASTPtr new_constraints = InterpreterCreateQuery::formatConstraints(metadata.constraints);
         ASTPtr new_projections = InterpreterCreateQuery::formatProjections(metadata.projections);
 
-        ast_create_query.columns_list->replace(ast_create_query.columns_list->columns, new_columns);
-        ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->codec_declarations, new_codec_declarations);
-        ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->indices, new_indices);
-        ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->constraints, new_constraints);
-        ast_create_query.columns_list->setOrReplace(ast_create_query.columns_list->projections, new_projections);
+        auto & columns_list = ast_create_query.mutableChild(ast_create_query.columns_list);
+        columns_list.replace(columns_list.columns, new_columns);
+        columns_list.setOrReplace(columns_list.codec_declarations, new_codec_declarations);
+        columns_list.setOrReplace(columns_list.indices, new_indices);
+        columns_list.setOrReplace(columns_list.constraints, new_constraints);
+        columns_list.setOrReplace(columns_list.projections, new_projections);
     }
 
     if (metadata.select.select_query)
     {
-        query->replace(ast_create_query.select, metadata.select.select_query);
+        ast_create_query.replace(ast_create_query.select, metadata.select.select_query);
     }
 
     if (metadata.refresh)
     {
-        query->replace(ast_create_query.refresh_strategy, metadata.refresh);
+        ast_create_query.replace(ast_create_query.refresh_strategy, metadata.refresh);
     }
 
     if (metadata.sql_security_type)
@@ -256,7 +257,7 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
     /// MaterializedView, Dictionary are types of CREATE query without storage.
     if (ast_create_query.storage)
     {
-        ASTStorage & storage_ast = *ast_create_query.storage;
+        ASTStorage & storage_ast = ast_create_query.mutableChild(ast_create_query.storage);
 
         bool is_extended_storage_def
             = storage_ast.partition_by || storage_ast.primary_key || storage_ast.order_by || storage_ast.unique_key || storage_ast.sample_by || storage_ast.settings;
@@ -316,12 +317,17 @@ void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemo
 
     /// These declarations are known not to be analyzable on this server, and `validateCreateQuery` analyzes every
     /// projection it finds, so they can only be put back once it has run.
-    for (const auto & definition_ast : metadata.projections.getUnavailableDefinitions())
-        ast_create_query.columns_list->projections->children.push_back(definition_ast->clone());
+    if (const auto & unavailable_definitions = metadata.projections.getUnavailableDefinitions(); !unavailable_definitions.empty())
+    {
+        auto & columns_list = ast_create_query.mutableChild(ast_create_query.columns_list);
+        auto & projections = columns_list.mutableChild(columns_list.projections);
+        for (const auto & definition_ast : unavailable_definitions)
+            projections.children.push_back(definition_ast->clone());
+    }
 }
 
 
-ASTPtr getCreateQueryFromStorage(const StoragePtr & storage, const ASTPtr & ast_storage, bool only_ordinary,
+boost::intrusive_ptr<ASTCreateQuery> getCreateQueryFromStorage(const StoragePtr & storage, const ASTPtr & ast_storage, bool only_ordinary,
     uint32_t max_parser_depth, uint32_t max_parser_backtracks, bool throw_on_error, ContextPtr context)
 {
     auto table_id = storage->getStorageID();
@@ -387,7 +393,7 @@ ASTPtr getCreateQueryFromStorage(const StoragePtr & storage, const ASTPtr & ast_
     return create_table_query;
 }
 
-ASTPtr parseDatabaseEngineDefinition(std::string_view definition)
+MutableASTPtr parseDatabaseEngineDefinition(std::string_view definition)
 {
     ParserStorage parser{ParserStorage::DATABASE_ENGINE};
     return parseQueryFromText(parser, definition);
@@ -1008,18 +1014,18 @@ std::vector<std::pair<ASTPtr, StoragePtr>> DatabaseWithOwnTablesBase::getTablesF
             continue;
         }
 
-        auto * create = create_table_query->as<ASTCreateQuery>();
+        const auto * create = create_table_query->as<ASTCreateQuery>();
         if (create->getTable() != it->name())
         {
             /// Probably the database has been just renamed. Use the older name for backup to keep the backup consistent.
             LOG_WARNING(log, "Got a create query with unexpected name {} for table {}.{}",
                         backQuoteIfNeed(create->getTable()), backQuoteIfNeed(getDatabaseName()), backQuoteIfNeed(it->name()));
-            create_table_query = create_table_query->clone();
-            create = create_table_query->as<ASTCreateQuery>();
-            create->setTable(it->name());
+            auto new_create_table_query = create_table_query->clone();
+            new_create_table_query->as<ASTCreateQuery &>().setTable(it->name());
+            create_table_query = std::move(new_create_table_query);
         }
 
-        storage->applyMetadataChangesToCreateQueryForBackup(create_table_query);
+        storage->applyMetadataChangesToCreateQueryForBackup(IAST::mutateInPlace(create_table_query));
         res.emplace_back(create_table_query, storage);
     }
 

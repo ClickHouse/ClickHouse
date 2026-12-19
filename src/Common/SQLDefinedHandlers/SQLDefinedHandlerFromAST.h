@@ -21,8 +21,9 @@ SQLDefinedHandlerPtr makeSQLDefinedHandler(const ASTCreateHandlerQuery & create)
 void mergeAlterIntoCreateHandler(ASTCreateHandlerQuery & create, const ASTCreateHandlerQuery & alter);
 
 /// The statements a request to the handler executes, looking through `PARALLEL WITH` and `EXECUTE AS <user> <statement>`
-/// (the `EXECUTE AS` itself is listed too). The pointers refer into `query`, so a statement can be rewritten in place.
-std::vector<ASTPtr *> getExecutedStatements(ASTPtr & query);
+/// (the `EXECUTE AS` itself is listed too). The pointers refer into the query of `handler`, so a statement can be replaced:
+/// the nodes that hold these pointers are not shared with other trees (they are copied if they were).
+std::vector<ASTPtr *> getExecutedStatements(ASTCreateHandlerQuery & handler);
 
 bool isSelectShapedStatement(const IAST & statement);
 

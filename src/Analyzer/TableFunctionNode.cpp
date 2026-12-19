@@ -187,7 +187,7 @@ QueryTreeNodePtr TableFunctionNode::cloneImpl() const
     return result;
 }
 
-ASTPtr TableFunctionNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr TableFunctionNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto table_function_ast = make_intrusive<ASTFunction>();
 
@@ -201,8 +201,8 @@ ASTPtr TableFunctionNode::toASTImpl(const ConvertToASTOptions & options) const
     else
         table_function_ast->setIsCompoundName(is_compound_name);
 
-    const auto & arguments = getArguments();
-    table_function_ast->children.push_back(arguments.toAST(options));
+    auto arguments_ast = getArguments().toAST(options);
+    table_function_ast->children.push_back(arguments_ast);
     table_function_ast->arguments = table_function_ast->children.back();
 
     if (!settings_changes.empty())
@@ -210,7 +210,7 @@ ASTPtr TableFunctionNode::toASTImpl(const ConvertToASTOptions & options) const
         auto settings_ast = make_intrusive<ASTSetQuery>();
         settings_ast->changes = settings_changes;
         settings_ast->is_standalone = false;
-        table_function_ast->arguments->children.push_back(std::move(settings_ast));
+        arguments_ast->children.push_back(std::move(settings_ast));
     }
 
     return table_function_ast;

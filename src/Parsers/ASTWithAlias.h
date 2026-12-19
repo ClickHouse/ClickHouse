@@ -37,7 +37,7 @@ public:
     void setPreferAliasToColumnName(bool value) { flags<ASTWithAliasFlags>().prefer_alias_to_column_name = value; }
     // An alias can be defined as a query parameter,
     // in which case we can only resolve it during query execution.
-    boost::intrusive_ptr<ASTQueryParameter> parametrised_alias;
+    boost::intrusive_ptr<const ASTQueryParameter> parametrised_alias;
 
     using IAST::IAST;
 
@@ -59,10 +59,21 @@ protected:
 };
 
 /// helper for setting aliases and chaining result to other functions
-inline ASTPtr setAlias(ASTPtr ast, const String & alias)
+template <typename T>
+requires (!std::is_const_v<T>)
+boost::intrusive_ptr<T> setAlias(boost::intrusive_ptr<T> ast, const String & alias)
 {
     ast->setAlias(alias);
     return ast;
+}
+
+/// The same for a node that is possibly shared: it is copied in this case,
+/// so the alias is set in the returned node, and not necessarily in the one that was passed.
+[[nodiscard]] inline ASTPtr setAlias(ASTPtr ast, const String & alias)
+{
+    auto res = IAST::mutate(std::move(ast));
+    res->setAlias(alias);
+    return res;
 }
 
 

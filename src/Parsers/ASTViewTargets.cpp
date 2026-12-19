@@ -182,16 +182,16 @@ void ASTViewTargets::setInnerEngine(ViewTarget::Kind kind, ASTPtr new_inner_engi
     }
 }
 
-ASTStorage * ASTViewTargets::getInnerEngine(ViewTarget::Kind kind) const
+const ASTStorage * ASTViewTargets::getInnerEngine(ViewTarget::Kind kind) const
 {
     if (const auto * target = tryGetTarget(kind); target && target->inner_engine)
         return target->inner_engine->as<ASTStorage>();
     return nullptr;
 }
 
-VectorWithMemoryTracking<ASTStorage *> ASTViewTargets::getInnerEngines() const
+VectorWithMemoryTracking<const ASTStorage *> ASTViewTargets::getInnerEngines() const
 {
-    VectorWithMemoryTracking<ASTStorage *> res;
+    VectorWithMemoryTracking<const ASTStorage *> res;
     res.reserve(targets.size());
     for (const auto & target : targets)
     {
@@ -226,7 +226,7 @@ void ASTViewTargets::setInnerColumns(ViewTarget::Kind kind, ASTPtr new_inner_col
     }
 }
 
-ASTColumns * ASTViewTargets::getInnerColumns(ViewTarget::Kind kind) const
+const ASTColumns * ASTViewTargets::getInnerColumns(ViewTarget::Kind kind) const
 {
     if (const auto * target = tryGetTarget(kind); target && target->inner_columns)
         return target->inner_columns->as<ASTColumns>();
@@ -273,7 +273,7 @@ void ASTViewTargets::normalizeChildrenOrder()
     }
 }
 
-ASTPtr ASTViewTargets::clone() const
+MutableASTPtr ASTViewTargets::clone() const
 {
     auto res = make_intrusive<ASTViewTargets>(*this);
     for (auto & target : res->targets)
@@ -357,7 +357,7 @@ void ASTViewTargets::formatTarget(const ViewTarget & target, WriteBuffer & ostr,
     }
 }
 
-void ASTViewTargets::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+void ASTViewTargets::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
     for (auto & target : targets)
     {
@@ -400,7 +400,7 @@ bool ASTViewTargets::hasTableASTWithQueryParams(ViewTarget::Kind kind) const
     return false;
 }
 
-ASTPtr ASTViewTargets::getTableASTWithQueryParams(ViewTarget::Kind kind)
+ASTPtr ASTViewTargets::getTableASTWithQueryParams(ViewTarget::Kind kind) const
 {
     for (const auto & target : targets)
         if (target.kind == kind)

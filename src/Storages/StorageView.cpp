@@ -430,16 +430,18 @@ void applySampleToViewQuery(
     const std::optional<ASTSampleRatio::Rational> & offset,
     const StorageID & view_id)
 {
-    for (auto & child : query.list_of_selects->children)
+    auto & list_of_selects = query.mutableChild(query.list_of_selects);
+    for (size_t i = 0; i < list_of_selects.children.size(); ++i)
     {
-        if (auto * union_query = child->as<ASTSelectWithUnionQuery>())
+        const auto & child = list_of_selects.children[i];
+        if (child->as<ASTSelectWithUnionQuery>())
         {
-            applySampleToViewQuery(*union_query, size, offset, view_id);
+            applySampleToViewQuery(list_of_selects.mutableChild(i).as<ASTSelectWithUnionQuery &>(), size, offset, view_id);
             continue;
         }
 
-        ASTTableExpression * table_expression = nullptr;
-        if (auto * select = child->as<ASTSelectQuery>(); select && select->tables() && !select->tables()->children.empty())
+        const ASTTableExpression * table_expression = nullptr;
+        if (const auto * select = child->as<ASTSelectQuery>(); select && select->tables() && !select->tables()->children.empty())
         {
             const auto & elements = select->tables()->children;
             const auto * first = elements.front()->as<ASTTablesInSelectQueryElement>();
@@ -460,12 +462,18 @@ void applySampleToViewQuery(
                 "without JOIN and without its own SAMPLE",
                 view_id.getFullNameNotQuoted());
 
-        table_expression->sample_size = make_intrusive<ASTSampleRatio>(size);
-        table_expression->children.push_back(table_expression->sample_size);
+        /// The same table expression, for modification.
+        auto & select = list_of_selects.mutableChild(i).as<ASTSelectQuery &>();
+        auto & tables = select.mutableChild<ASTTablesInSelectQuery>(select.refTables());
+        auto & first_element = tables.mutableChild(0).as<ASTTablesInSelectQueryElement &>();
+        auto & sampled_table_expression = first_element.mutableChild<ASTTableExpression>(first_element.table_expression);
+
+        sampled_table_expression.sample_size = make_intrusive<ASTSampleRatio>(size);
+        sampled_table_expression.children.push_back(sampled_table_expression.sample_size);
         if (offset)
         {
-            table_expression->sample_offset = make_intrusive<ASTSampleRatio>(*offset);
-            table_expression->children.push_back(table_expression->sample_offset);
+            sampled_table_expression.sample_offset = make_intrusive<ASTSampleRatio>(*offset);
+            sampled_table_expression.children.push_back(sampled_table_expression.sample_offset);
         }
     }
 }
@@ -769,12 +777,13 @@ StorageView::StorageView(
     SelectQueryDescription description;
 
     description.inner_query = query.select->ptr();
+    storage_metadata.setSelectQuery(description);
 
+    /// The definition in `query` belongs to the caller, so the query is normalized in the copy that the metadata has made.
     NormalizeSelectWithUnionQueryVisitor::Data data{SetOperationMode::Unspecified};
-    NormalizeSelectWithUnionQueryVisitor{data}.visit(description.inner_query);
+    NormalizeSelectWithUnionQueryVisitor{data}.visit(storage_metadata.select.inner_query);
 
     is_parameterized_view = is_parameterized_view_ || query.isParameterizedView();
-    storage_metadata.setSelectQuery(description);
     storage_metadata.setVirtuals(createVirtuals(
         converts_query_result_to_columns ? VirtualsMaterializationPlace::Reader : VirtualsMaterializationPlace::Plan));
     setInMemoryMetadata(storage_metadata);
@@ -1058,11 +1067,10 @@ void StorageView::readImpl(
                 "Storage {} doesn't support sampling: the query of the view runs with the privileges of another user",
                 getStorageID().getFullNameNotQuoted());
 
-        /// The query of the metadata is shared by all reads of the view.
-        if (!query_info.view_query)
-            current_inner_query = current_inner_query->clone();
+        /// The query of the metadata is shared by all reads of the view: it is copied here.
         applySampleToViewQuery(
-            current_inner_query->as<ASTSelectWithUnionQuery &>(), *sample_size, query_info.getSampleOffsetRatio(), getStorageID());
+            IAST::mutateInPlace(current_inner_query).as<ASTSelectWithUnionQuery &>(),
+            *sample_size, query_info.getSampleOffsetRatio(), getStorageID());
     }
 
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
@@ -1205,17 +1213,18 @@ void StorageView::alter(
     setInMemoryMetadata(new_metadata);
 }
 
+/// The first table expression for modification. The nodes on the way to it are copied if they are shared.
 static ASTTableExpression * getFirstTableExpression(ASTSelectQuery & select_query)
 {
     if (!select_query.tables() || select_query.tables()->children.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No table expression in view select AST");
 
-    auto * select_element = select_query.tables()->children[0]->as<ASTTablesInSelectQueryElement>();
+    auto * select_element = select_query.mutableChild(select_query.refTables()).mutableChild(0).as<ASTTablesInSelectQueryElement>();
 
     if (!select_element->table_expression)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Incorrect table expression");
 
-    return select_element->table_expression->as<ASTTableExpression>();
+    return select_element->mutableChild(select_element->table_expression).as<ASTTableExpression>();
 }
 
 void StorageView::replaceQueryParametersIfParameterizedView(ASTPtr & outer_query, const NameToNameMap & parameter_values)
@@ -1252,8 +1261,9 @@ void StorageView::replaceWithSubquery(ASTSelectQuery & outer_query, ASTPtr view_
 
     view_name = table_expression->database_and_table_name;
     table_expression->database_and_table_name = {};
-    table_expression->subquery = make_intrusive<ASTSubquery>(view_query);
-    table_expression->subquery->setAlias(alias);
+    auto subquery = make_intrusive<ASTSubquery>(view_query);
+    subquery->setAlias(alias);
+    table_expression->subquery = std::move(subquery);
 
     for (auto & child : table_expression->children)
         if (child.get() == view_name.get())
@@ -1315,8 +1325,12 @@ void registerStorageView(StorageFactory & factory)
             SelectIntersectExceptQueryVisitor::Data data{
                 context->getSettingsRef()[Setting::intersect_default_mode],
                 context->getSettingsRef()[Setting::except_default_mode]};
-            auto select = args.query.select->ptr();
+            /// The query is normalized in the definition of the table, which the caller stores.
+            ASTPtr select = args.query.mutableChild(args.query.select).ptr();
             SelectIntersectExceptQueryVisitor{data}.visit(select);
+
+            NormalizeSelectWithUnionQueryVisitor::Data normalize_data{SetOperationMode::Unspecified};
+            NormalizeSelectWithUnionQueryVisitor{normalize_data}.visit(select);
         }
 
         return std::make_shared<StorageView>(args.table_id, args.query, args.columns, args.comment);

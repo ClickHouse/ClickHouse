@@ -281,7 +281,7 @@ namespace
         auto out_settings = make_intrusive<ASTSetQuery>();
         if (settings)
         {
-            const auto & original = *assert_cast<ASTSetQuery *>(settings.get());
+            const auto & original = *assert_cast<const ASTSetQuery *>(settings.get());
             out_settings->changes = original.changes;
             out_settings->default_settings = original.default_settings;
         }
@@ -410,7 +410,7 @@ bool ASTBackupQuery::Element::hasEmptyDatabaseNames() const
     return false;
 }
 
-ASTPtr ASTBackupQuery::fromSnapshotQuery(const ASTSnapshotQuery & query)
+MutableASTPtr ASTBackupQuery::fromSnapshotQuery(const ASTSnapshotQuery & query)
 {
     auto res = make_intrusive<ASTBackupQuery>();
     res->children.clear();
@@ -456,7 +456,7 @@ String ASTBackupQuery::getID(char) const
 }
 
 
-ASTPtr ASTBackupQuery::clone() const
+MutableASTPtr ASTBackupQuery::clone() const
 {
     auto res = make_intrusive<ASTBackupQuery>(*this);
     res->children.clear();

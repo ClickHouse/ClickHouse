@@ -53,7 +53,7 @@ private:
     const char * getStorageEngineName() const override { return "PostgreSQL"; }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     postgres::PoolWithFailoverPtr connection_pool;
     std::optional<StoragePostgreSQL::Configuration> configuration;
@@ -94,9 +94,9 @@ ColumnsDescription TableFunctionPostgreSQL::getActualTableStructure(ContextPtr c
 }
 
 
-void TableFunctionPostgreSQL::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionPostgreSQL::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto & func_args = ast_function->as<ASTFunction &>();
+    const auto & func_args = ast_function.as<ASTFunction &>();
     if (!func_args.arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function 'PostgreSQL' must have arguments.");
 

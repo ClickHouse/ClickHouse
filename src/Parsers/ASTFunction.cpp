@@ -48,7 +48,7 @@ namespace ErrorCodes
 boost::intrusive_ptr<ASTFunction> makeASTLambda(const Strings & param_names, ASTPtr && body)
 {
     auto tuple = makeASTFunction("tuple");
-    auto & tuple_args = tuple->arguments->children;
+    auto & tuple_args = tuple->mutableChild(tuple->arguments).children;
     tuple_args.reserve(param_names.size());
     for (const auto & param_name : param_names)
         tuple_args.emplace_back(make_intrusive<ASTIdentifier>(param_name));
@@ -317,7 +317,7 @@ void ASTFunction::readJSON(const Poco::JSON::Object & json)
                 "A select query argument is only allowed in 'view(SELECT ...)', 'obfuscate(SELECT ...)' or "
                 "'viewIfPermitted(SELECT ... ELSE f(...))' during AST JSON deserialization");
         if (is_view_if_permitted_shape)
-            arguments->children[1]->as<ASTFunction &>().setKind(Kind::TABLE_FUNCTION);
+            mutableChild(arguments).mutableChild(1).as<ASTFunction &>().setKind(Kind::TABLE_FUNCTION);
 
         /// For the table function form the parser emits only the canonical spelling (`ViewLayer` and
         /// `ObfuscateLayer` dispatch on the lowercased name but always produce `view`,
@@ -370,7 +370,7 @@ String ASTFunction::getID(char delim) const
     return "Function" + (delim + name);
 }
 
-ASTPtr ASTFunction::clone() const
+MutableASTPtr ASTFunction::clone() const
 {
     auto res = make_intrusive<ASTFunction>(*this);
     res->children.clear();
@@ -420,7 +420,7 @@ static ASTPtr createLiteral(const ASTs & arguments)
         {
             container.push_back(literal->value);
         }
-        else if (auto * func = arg->as<ASTFunction>())
+        else if (const auto * func = arg->as<ASTFunction>())
         {
             if (auto func_literal = func->toLiteral())
                 container.push_back(func_literal->as<ASTLiteral>()->value);
@@ -450,7 +450,7 @@ ASTPtr ASTFunction::toLiteral() const
 }
 
 
-ASTSelectWithUnionQuery * ASTFunction::tryGetQueryArgument() const
+const ASTSelectWithUnionQuery * ASTFunction::tryGetQueryArgument() const
 {
     if (arguments && arguments->children.size() == 1)
     {
@@ -482,7 +482,7 @@ static bool isNonSecretMapChild(const VectorWithMemoryTracking<std::string> & vi
     return false;
 }
 
-static bool formatNamedArgWithHiddenValue(IAST * arg, WriteBuffer & ostr, const IAST::FormatSettings & settings, IAST::FormatState & state, IAST::FormatStateStacked frame)
+static bool formatNamedArgWithHiddenValue(const IAST * arg, WriteBuffer & ostr, const IAST::FormatSettings & settings, IAST::FormatState & state, IAST::FormatStateStacked frame)
 {
     const auto * equals_func = arg->as<ASTFunction>();
     if (!equals_func || (equals_func->name != "equals"))
@@ -633,7 +633,7 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
         });
     };
 
-    if (auto * query = tryGetQueryArgument())
+    if (const auto * query = tryGetQueryArgument())
     {
         std::string nl_or_nothing = settings.one_line ? "" : "\n";
         std::string indent_str = settings.one_line ? "" : std::string(4u * frame.indent, ' ');

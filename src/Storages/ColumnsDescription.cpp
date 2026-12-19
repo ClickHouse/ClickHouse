@@ -164,7 +164,7 @@ bool ColumnDescription::operator==(const ColumnDescription & other) const
 /// This is how a column is serialized into ZooKeeper, and `ColumnsDescription::operator==` compares
 /// two sets of columns through it, so the text must not depend on the redundant parentheses the user
 /// has written around a `DEFAULT`, `CODEC` or `TTL` expression.
-static String formatASTStateAware(IAST & ast, IAST::FormatState & state)
+static String formatASTStateAware(const IAST & ast, IAST::FormatState & state)
 {
     WriteBufferFromOwnString buf;
     IAST::FormatSettings settings(true);
@@ -248,7 +248,7 @@ void ColumnDescription::readText(ReadBuffer & buf)
         ParserColumnDeclaration column_parser(/* require type */ true);
         ASTPtr ast = parseQuery(column_parser, "x T " + modifiers, "column parser", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 
-        if (auto * col_ast = ast->as<ASTColumnDeclaration>())
+        if (const auto * col_ast = ast->as<ASTColumnDeclaration>())
         {
             if (auto col_default_expression = col_ast->getDefaultExpression())
             {
@@ -446,10 +446,11 @@ void ColumnsDescription::add(ColumnDescription column, const String & after_colu
     attachQuantizeSerializationIfNeeded(column);
 
     /// Normalize ASTs to be compatible with InterpreterCreateQuery.
+    /// The expressions are rewritten in place, so they are copied first if another holder shares them.
     if (column.default_desc.expression)
-        FunctionNameNormalizer::visit(column.default_desc.expression.get());
+        FunctionNameNormalizer::visit(&IAST::mutateInPlace(column.default_desc.expression));
     if (column.ttl)
-        FunctionNameNormalizer::visit(column.ttl.get());
+        FunctionNameNormalizer::visit(&IAST::mutateInPlace(column.ttl));
 
     auto insert_it = columns.cend();
 

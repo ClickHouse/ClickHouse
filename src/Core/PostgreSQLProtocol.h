@@ -2201,7 +2201,7 @@ public:
     /// `statement->parameter_types` are the type OIDs an extended-protocol `Parse` declares for the
     /// statement's parameters; a simple-query `PREPARE` supplies none, and its `EXECUTE` arguments
     /// are SQL text already, so they need no literalization.
-    void addStatement(ASTPreparedStatement * statement)
+    void addStatement(const ASTPreparedStatement * statement)
     {
         /// The unnamed prepared statement is replaceable, but PostgreSQL
         /// requires clients to close a named statement before parsing another
@@ -2216,7 +2216,7 @@ public:
             PreparedStatement{statement->function_body, statement->parameter_types, countPlaceholders(statement->function_body)};
     }
 
-    String getStatement(ASTExecute * execute)
+    String getStatement(const ASTExecute * execute)
     {
         auto it = statements.find(execute->function_name);
         if (it == statements.end())

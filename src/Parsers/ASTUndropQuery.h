@@ -14,7 +14,7 @@ class ASTUndropQuery : public ASTQueryWithTableAndOutput, public ASTQueryWithOnC
 public:
     /** Get the text that identifies this element. */
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const override
     {

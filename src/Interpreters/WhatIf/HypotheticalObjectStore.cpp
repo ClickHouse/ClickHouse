@@ -116,9 +116,10 @@ void bindNames(
     if (const auto * list = ast.as<ASTColumnsListMatcher>())
     {
         auto table_list = ast.clone();
-        eraseUnbound(table_list->as<ASTColumnsListMatcher &>().column_list->children, columns, masked);
+        auto & table_list_matcher = table_list->as<ASTColumnsListMatcher &>();
+        eraseUnbound(table_list_matcher.mutableChild(table_list_matcher.column_list).children, columns, masked);
         const auto matcher = buildQueryTree(table_list, context);
-        for (const auto & name : table_list->as<ASTColumnsListMatcher &>().column_list->children)
+        for (const auto & name : table_list_matcher.column_list->children)
             if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
                 bindNames(*name, columns, context, masked, binding);
         binding.expansions.emplace_back(table_list, expand(*table_list, columns));
@@ -131,9 +132,10 @@ void bindNames(
     if (const auto * list = ast.as<ASTQualifiedColumnsListMatcher>())
     {
         auto table_list = ast.clone();
-        eraseUnbound(table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children, columns, masked);
+        auto & table_list_matcher = table_list->as<ASTQualifiedColumnsListMatcher &>();
+        eraseUnbound(table_list_matcher.mutableChild(table_list_matcher.column_list).children, columns, masked);
         const auto matcher = buildQueryTree(table_list, context);
-        for (const auto & name : table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children)
+        for (const auto & name : table_list_matcher.column_list->children)
             if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
                 bindNames(*name, columns, context, masked, binding);
         binding.expansions.emplace_back(table_list, expand(*table_list, columns));

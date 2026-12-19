@@ -132,21 +132,21 @@ private:
     }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     ColumnsDescription structure;
     Block data;
 };
 
 template <bool interpret_first_argument_as_structure>
-void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    ASTs & args_func = ast_function->children;
+    ASTs & args_func = ast_function.children;
 
     if (args_func.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function '{}' must have arguments", getName());
 
-    ASTs & args = args_func.at(0)->children;
+    const ASTs & args = args_func.at(0)->children;
 
     if (args.empty())
         throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Table function '{}' requires at least 1 argument", getName());

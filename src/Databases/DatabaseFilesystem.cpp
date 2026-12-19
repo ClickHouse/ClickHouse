@@ -346,7 +346,7 @@ ASTPtr DatabaseFilesystem::getCreateDatabaseQueryImpl() const
     const String query = fmt::format("CREATE DATABASE {} ENGINE = Filesystem({})", backQuoteIfNeed(database_name), quoteString(path));
 
     ParserCreateQuery parser;
-    ASTPtr ast
+    auto ast
         = parseQuery(parser, query.data(), query.data() + query.size(), "", 0, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
 
     if (!comment.empty())
@@ -399,7 +399,7 @@ void registerDatabaseFilesystem(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        auto * engine_define = args.create_query.storage;
+        const auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
         const String & engine_name = engine_define->engine->name;
 

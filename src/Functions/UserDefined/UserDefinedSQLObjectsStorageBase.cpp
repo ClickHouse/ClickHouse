@@ -31,7 +31,7 @@ namespace
 {
     std::optional<UserDefinedWebAssemblyFunctionFactory::RegisteredFunction> prepareWasmFunction(
         const String & function_name,
-        ASTPtr create_query,
+        MutableASTPtr create_query,
         const ContextPtr & context)
     {
         if (!create_query->as<ASTCreateWasmFunctionQuery>())

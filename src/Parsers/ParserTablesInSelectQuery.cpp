@@ -53,8 +53,9 @@ bool ParserTableExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
 
                 /// Build: SELECT * FROM <parsed_tables>
                 auto select_ast = make_intrusive<ASTSelectQuery>();
-                select_ast->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
-                select_ast->select()->children.push_back(make_intrusive<ASTAsterisk>());
+                auto select_expression_list = make_intrusive<ASTExpressionList>();
+                select_expression_list->children.push_back(make_intrusive<ASTAsterisk>());
+                select_ast->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_expression_list));
                 select_ast->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables_in_select));
 
                 auto list_of_selects = make_intrusive<ASTExpressionList>();
@@ -64,13 +65,15 @@ bool ParserTableExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
                 select_with_union->children.push_back(std::move(list_of_selects));
                 select_with_union->list_of_selects = select_with_union->children.back();
 
-                res->subquery = make_intrusive<ASTSubquery>(std::move(select_with_union));
+                auto subquery = make_intrusive<ASTSubquery>(std::move(select_with_union));
 
                 /// Parse optional alias: (t1 CROSS JOIN t2) AS j
                 ParserAlias alias_parser(allow_alias_without_as_keyword);
                 ASTPtr alias_node;
                 if (alias_parser.parse(pos, alias_node, expected))
-                    res->subquery->setAlias(getIdentifierName(alias_node));
+                    subquery->setAlias(getIdentifierName(alias_node));
+
+                res->subquery = std::move(subquery);
             }
             else
             {

@@ -28,6 +28,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/parseQuery.h>
@@ -116,7 +117,7 @@ std::pair<String, StoragePtr> createTableFromAST(
     ast_create_query.setDatabase(database_name);
 
     if (ast_create_query.select && ast_create_query.isView())
-        ApplyWithSubqueryVisitor::visit(*ast_create_query.select, /*max_expanded_ast_elements=*/ 0); /// Bounded when it was created.
+        ApplyWithSubqueryVisitor::visit(ast_create_query.mutableChild(ast_create_query.select), /*max_expanded_ast_elements=*/ 0); /// Bounded when it was created.
 
     if (ast_create_query.as_table_function)
     {
@@ -189,7 +190,7 @@ std::pair<String, StoragePtr> createTableFromAST(
 
 String getObjectDefinitionFromCreateQuery(const ASTPtr & query)
 {
-    ASTPtr query_clone = query->clone();
+    auto query_clone = query->clone();
     auto * create = query_clone->as<ASTCreateQuery>();
 
     if (!create)
@@ -299,7 +300,7 @@ void DatabaseOnDisk::createTable(
     if (metadata_exists)
     {
         ASTPtr ast_detached = parseQueryFromMetadata(log, local_context, db_disk, table_metadata_path);
-        auto & create_detached = ast_detached->as<ASTCreateQuery &>();
+        const auto & create_detached = ast_detached->as<ASTCreateQuery &>();
 
         // either both should be Nil, either values should be equal
         if (create.uuid != create_detached.uuid)
@@ -548,7 +549,7 @@ void DatabaseOnDisk::renameTable(
     auto table_data_relative_path = getTableDataPath(table_name);
     TableExclusiveLockHolder table_lock;
     String table_metadata_path;
-    ASTPtr attach_query;
+    MutableASTPtr attach_query;
     /// NOTE: the table can be concurrently dropped, and getTable will throw UNKNOWN_TABLE.
     StoragePtr table = getTable(table_name, local_context);
     if (dictionary && !table->isDictionary())
@@ -672,7 +673,7 @@ ASTPtr DatabaseOnDisk::getCreateTableQueryImpl(const String & table_name, Contex
 ASTPtr DatabaseOnDisk::getCreateDatabaseQueryImpl() const
 {
     auto default_db_disk = getContext()->getDatabaseDisk();
-    ASTPtr ast;
+    MutableASTPtr ast;
 
     const auto & settings = getContext()->getSettingsRef();
     {
@@ -911,7 +912,7 @@ void DatabaseOnDisk::iterateMetadataFiles(const IteratingFunction & process_meta
     pool.wait();
 }
 
-ASTPtr DatabaseOnDisk::parseQueryFromMetadata(
+MutableASTPtr DatabaseOnDisk::parseQueryFromMetadata(
     LoggerPtr logger,
     ContextPtr local_context,
     DiskPtr disk,
@@ -947,7 +948,7 @@ ASTPtr DatabaseOnDisk::parseQueryFromMetadata(
     return parseQueryFromMetadata(logger, local_context, metadata_file_path, query, throw_on_error);
 }
 
-ASTPtr DatabaseOnDisk::parseQueryFromMetadata(
+MutableASTPtr DatabaseOnDisk::parseQueryFromMetadata(
     LoggerPtr logger,
     ContextPtr local_context,
     const String & metadata_file_path,
@@ -994,10 +995,10 @@ ASTPtr DatabaseOnDisk::parseQueryFromMetadata(
     return ast;
 }
 
-ASTPtr DatabaseOnDisk::getCreateQueryFromMetadata(const String & table_name, bool throw_on_error) const
+MutableASTPtr DatabaseOnDisk::getCreateQueryFromMetadata(const String & table_name, bool throw_on_error) const
 {
     auto db_disk = getDisk();
-    ASTPtr ast = parseQueryFromMetadata(log, getContext(), db_disk, getObjectMetadataPath(table_name), throw_on_error);
+    auto ast = parseQueryFromMetadata(log, getContext(), db_disk, getObjectMetadataPath(table_name), throw_on_error);
 
     if (ast)
     {
@@ -1012,7 +1013,7 @@ ASTPtr DatabaseOnDisk::getCreateQueryFromMetadata(const String & table_name, boo
     return ast;
 }
 
-ASTPtr DatabaseOnDisk::getCreateQueryFromStorage(const String & table_name, const StoragePtr & storage, bool throw_on_error) const
+MutableASTPtr DatabaseOnDisk::getCreateQueryFromStorage(const String & table_name, const StoragePtr & storage, bool throw_on_error) const
 {
     auto metadata_ptr = storage->getInMemoryMetadataPtr(getContext(), false);
     if (metadata_ptr == nullptr)
@@ -1040,8 +1041,7 @@ ASTPtr DatabaseOnDisk::getCreateQueryFromStorage(const String & table_name, cons
         throw_on_error,
         getContext());
 
-    create_table_query->set(create_table_query->as<ASTCreateQuery>()->comment,
-                            make_intrusive<ASTLiteral>(metadata_ptr->comment));
+    create_table_query->set(create_table_query->comment, make_intrusive<ASTLiteral>(metadata_ptr->comment));
 
     return create_table_query;
 }
@@ -1049,12 +1049,12 @@ ASTPtr DatabaseOnDisk::getCreateQueryFromStorage(const String & table_name, cons
 void DatabaseOnDisk::modifySettingsMetadata(const SettingsChanges & settings_changes, ContextPtr)
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseOnDisk::modifySettingsMetadata");
-    auto create_query = getCreateDatabaseQuery()->clone();
+    auto create_query = IAST::mutate(getCreateDatabaseQuery());
     auto * create = create_query->as<ASTCreateQuery>();
-    auto * settings = create->storage->settings;
-    if (settings)
+    auto & storage = create->mutableChild(create->storage);
+    if (storage.settings)
     {
-        auto & storage_settings = settings->changes;
+        auto & storage_settings = storage.mutableChild(storage.settings).changes;
         for (const auto & change : settings_changes)
         {
             auto it = std::find_if(storage_settings.begin(), storage_settings.end(),
@@ -1070,7 +1070,7 @@ void DatabaseOnDisk::modifySettingsMetadata(const SettingsChanges & settings_cha
         auto storage_settings = make_intrusive<ASTSetQuery>();
         storage_settings->is_standalone = false;
         storage_settings->changes = settings_changes;
-        create->storage->set(create->storage->settings, storage_settings->clone());
+        storage.set(storage.settings, storage_settings->clone());
     }
 
     create->attach = true;

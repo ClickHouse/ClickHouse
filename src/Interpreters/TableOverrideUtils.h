@@ -28,9 +28,9 @@ struct TableOverrideAnalyzer
         void appendTo(WriteBuffer &);
     };
 
-    ASTTableOverride * override;
+    const ASTTableOverride * override;
 
-    explicit TableOverrideAnalyzer(ASTPtr ast) : override(assert_cast<ASTTableOverride *>(ast.get())) { }
+    explicit TableOverrideAnalyzer(ASTPtr ast) : override(assert_cast<const ASTTableOverride *>(ast.get())) { }
 
     void analyze(const StorageInMemoryMetadata & metadata, Result & result) const;
 };

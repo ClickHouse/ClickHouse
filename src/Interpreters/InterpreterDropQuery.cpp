@@ -90,7 +90,7 @@ InterpreterDropQuery::InterpreterDropQuery(const ASTPtr & query_ptr_, ContextMut
 BlockIO InterpreterDropQuery::execute()
 {
     BlockIO res;
-    auto & drop = query_ptr->as<ASTDropQuery &>();
+    const auto & drop = query_ptr->as<ASTDropQuery &>();
     ASTs drops = drop.getRewrittenASTsOfSingleTable(query_ptr);
     for (const auto & drop_query_ptr : drops)
     {
@@ -102,7 +102,9 @@ BlockIO InterpreterDropQuery::execute()
 
 BlockIO InterpreterDropQuery::executeSingleDropQuery(const ASTPtr & drop_query_ptr)
 {
-    auto & drop = drop_query_ptr->as<ASTDropQuery &>();
+    /// It is either the query of the interpreter, which is modified in place (the caller logs and forwards it
+    /// as it was executed), or a copy of it for a single table.
+    auto & drop = drop_query_ptr->assumeMutableRef().as<ASTDropQuery &>();
     if (!drop.cluster.empty() && drop.is_dictionary && drop.kind == ASTDropQuery::Kind::Truncate)
         throw Exception(ErrorCodes::SYNTAX_ERROR, "Cannot TRUNCATE dictionary");
 
@@ -943,13 +945,13 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
 
 void InterpreterDropQuery::extendQueryLogElemImpl(DB::QueryLogElement & elem, const DB::ASTPtr & ast, DB::ContextPtr context_) const
 {
-    auto & drop = ast->as<ASTDropQuery &>();
+    const auto & drop = ast->as<ASTDropQuery &>();
     if (drop.database_and_tables)
     {
-        auto & list = drop.database_and_tables->as<ASTExpressionList &>();
-        for (auto & child : list.children)
+        const auto & list = drop.database_and_tables->as<ASTExpressionList &>();
+        for (const auto & child : list.children)
         {
-            auto identifier = dynamic_pointer_cast<ASTTableIdentifier>(child);
+            auto identifier = dynamic_pointer_cast<const ASTTableIdentifier>(child);
             if (!identifier)
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Unexpected type for list of table names.");
 
@@ -1055,7 +1057,7 @@ bool InterpreterDropQuery::supportsTransactions() const
 {
     /// Enable only for truncate table with MergeTreeData engine
 
-    auto & drop = query_ptr->as<ASTDropQuery &>();
+    const auto & drop = query_ptr->as<ASTDropQuery &>();
 
     return drop.cluster.empty()
             && !drop.isTemporary()

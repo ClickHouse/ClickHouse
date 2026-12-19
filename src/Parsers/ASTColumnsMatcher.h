@@ -16,7 +16,7 @@ class ASTColumnsRegexpMatcher : public IAST
 {
 public:
     String getID(char) const override { return "ColumnsRegexpMatcher"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     void appendColumnName(WriteBuffer & ostr) const override;
     void setPattern(String pattern);
@@ -39,6 +39,12 @@ public:
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &expression);
+        f(nullptr, &transformers);
+    }
+
 private:
     String pattern;
 };
@@ -48,7 +54,7 @@ class ASTColumnsListMatcher : public IAST
 {
 public:
     String getID(char) const override { return "ColumnsListMatcher"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void appendColumnName(WriteBuffer & ostr) const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
@@ -59,6 +65,13 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &expression);
+        f(nullptr, &column_list);
+        f(nullptr, &transformers);
+    }
 };
 
 /// Same as ASTColumnsRegexpMatcher. Qualified identifier is first child.
@@ -66,7 +79,7 @@ class ASTQualifiedColumnsRegexpMatcher : public IAST
 {
 public:
     String getID(char) const override { return "QualifiedColumnsRegexpMatcher"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     void appendColumnName(WriteBuffer & ostr) const override;
     void setPattern(String pattern_);
@@ -86,6 +99,12 @@ public:
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &qualifier);
+        f(nullptr, &transformers);
+    }
+
 private:
     String pattern;
 };
@@ -95,7 +114,7 @@ class ASTQualifiedColumnsListMatcher : public IAST
 {
 public:
     String getID(char) const override { return "QualifiedColumnsListMatcher"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void appendColumnName(WriteBuffer & ostr) const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
@@ -106,6 +125,13 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &qualifier);
+        f(nullptr, &column_list);
+        f(nullptr, &transformers);
+    }
 };
 
 }

@@ -7,7 +7,7 @@
 namespace DB
 {
 
-ASTPtr ASTCreateResourceQuery::clone() const
+MutableASTPtr ASTCreateResourceQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateResourceQuery>(*this);
     res->children.clear();

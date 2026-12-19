@@ -148,7 +148,7 @@ namespace
 
         static void visit(ASTPtr & ast, Data & data)
         {
-            if (auto * select = ast->as<ASTSelectQuery>())
+            if (auto * select = ast->assumeMutableRef().as<ASTSelectQuery>())
                 expandTables(*select, data);
         }
 
@@ -159,13 +159,13 @@ namespace
             if (!select.tables() || select.tables()->children.empty())
                 return;
 
-            for (auto & child : select.tables()->children)
+            for (const auto & child : select.tables()->children)
             {
-                auto * table_element = child->as<ASTTablesInSelectQueryElement>();
+                const auto * table_element = child->as<ASTTablesInSelectQueryElement>();
                 if (!table_element || !table_element->table_expression)
                     continue;
 
-                auto * table_expr = table_element->table_expression->as<ASTTableExpression>();
+                auto * table_expr = table_element->table_expression->assumeMutableRef().as<ASTTableExpression>();
                 if (!table_expr || !table_expr->table_function)
                     continue;
 
@@ -225,7 +225,7 @@ namespace
             if (!query_context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, view_id.getDatabaseName(), view_id.getTableName()))
                 return;
 
-            auto view_query = metadata->getSelectQuery().inner_query->clone();
+            ASTPtr view_query = metadata->getSelectQuery().inner_query->clone();
             NameToNameMap parameter_values = analyzeFunctionParamValues(table_expr.table_function, query_context);
             StorageView::replaceQueryParametersIfParameterizedView(view_query, parameter_values);
 
@@ -239,12 +239,14 @@ namespace
             if (alias.empty())
                 alias = table_name;
 
+            auto subquery = make_intrusive<ASTSubquery>(std::move(view_query));
+            subquery->setAlias(alias);
+
             table_expr.table_function = nullptr;
-            table_expr.subquery = make_intrusive<ASTSubquery>(std::move(view_query));
-            table_expr.subquery->setAlias(alias);
+            table_expr.subquery = subquery;
 
             table_expr.children.clear();
-            table_expr.children.push_back(table_expr.subquery);
+            table_expr.children.push_back(std::move(subquery));
         }
     };
 
@@ -271,7 +273,7 @@ namespace
 
         static void visit(ASTPtr & ast, Data & data)
         {
-            auto * select_with_union_query = ast->as<ASTSelectWithUnionQuery>();
+            auto * select_with_union_query = ast->assumeMutableRef().as<ASTSelectWithUnionQuery>();
             if (!select_with_union_query)
                 return;
 
@@ -393,7 +395,7 @@ namespace
             hideWholeNode(node);
             return;
         }
-        for (auto & child : node->children)
+        for (auto & child : node->assumeMutableRef().children)
             hideLiteralsInSubtree(child);
     }
 
@@ -415,7 +417,7 @@ namespace
     ASTPtr & secretValueSlot(ASTPtr & node)
     {
         if (isKeyValueArgument(*node))
-            return node->as<ASTFunction>()->arguments->children[1];
+            return node->as<ASTFunction>()->arguments->assumeMutableRef().children[1];
         return node;
     }
 
@@ -428,7 +430,7 @@ namespace
         ParserExpression parser;
         const char * pos = text.data();
         String error;
-        ASTPtr parsed = tryParseQuery(
+        auto parsed = tryParseQuery(
             parser,
             pos,
             text.data() + text.size(),
@@ -440,7 +442,7 @@ namespace
             DBMS_DEFAULT_MAX_PARSER_DEPTH,
             DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
             /* skip_insignificant= */ true);
-        if (!parsed || !dynamic_cast<ASTWithAlias *>(parsed.get()))
+        if (!parsed || !dynamic_cast<const ASTWithAlias *>(parsed.get()))
         {
             hideWholeNode(node);
             return;
@@ -467,7 +469,7 @@ namespace
 
         static void visit(ASTPtr & ast, Data &)
         {
-            auto * function = ast->as<ASTFunction>();
+            const auto * function = ast->as<ASTFunction>();
             if (!function || !function->arguments)
                 return;
 
@@ -475,13 +477,13 @@ namespace
             if (!secret_arguments.hasSecrets())
                 return;
 
-            auto & arguments = function->arguments->children;
+            auto & arguments = function->arguments->assumeMutableRef().children;
             for (size_t i = 0; i < arguments.size(); ++i)
             {
-                if (auto * map = arguments[i]->as<ASTFunction>();
+                if (const auto * map = arguments[i]->as<ASTFunction>();
                     map && map->arguments && secret_arguments.nested_maps.contains(map->name))
                 {
-                    for (auto & entry : map->arguments->children)
+                    for (auto & entry : map->arguments->assumeMutableRef().children)
                         hideWholeNode(secretValueSlot(entry));
                     continue;
                 }
@@ -1450,7 +1452,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
         }
         case ASTExplainQuery::TableOverride:
         {
-            if (auto * table_function = ast.getTableFunction()->as<ASTFunction>(); !table_function || table_function->name != "mysql")
+            if (const auto * table_function = ast.getTableFunction()->as<ASTFunction>(); !table_function || table_function->name != "mysql")
             {
                 throw Exception(ErrorCodes::INCORRECT_QUERY, "EXPLAIN TABLE OVERRIDE is not supported for the {}() table function", table_function->name);
             }

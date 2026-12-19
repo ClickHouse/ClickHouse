@@ -150,7 +150,7 @@ void finishExecutedQuery(BlockIO & io, const QueryFinishCallback & query_finish_
 /// applied to a subquery context nor stored in the definition of a view. Applied to every query at the
 /// start of processing; also used for generated queries that bypass `executeQuery`, such as in the
 /// `eval` table function.
-void normalizeAnalyzerSettings(ASTPtr ast);
+void normalizeAnalyzerSettings(IAST & ast);
 
 /// Parses the query only to produce text with secrets hidden; returns an empty string if the query does not parse.
 String formatQueryForLogging(const String & query, const Settings & settings);

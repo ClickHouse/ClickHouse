@@ -266,8 +266,8 @@ std::unordered_map<std::string, Field> parseKeyValueArguments(const ASTs & funct
         if (!function_ast || function_ast->name != "equals")
             continue;
 
-        auto * args_expr = assert_cast<ASTExpressionList *>(function_ast->arguments.get());
-        auto & children = args_expr->children;
+        const auto * args_expr = assert_cast<const ASTExpressionList *>(function_ast->arguments.get());
+        const auto & children = args_expr->children;
         if (children.size() != 2)
         {
             throw Exception(
@@ -381,8 +381,7 @@ void expandPaimonKeeperMacrosIfNeeded(
     if (!incremental_read_enabled)
         return;
 
-    auto * settings_query = args.storage_def->settings;
-    if (!settings_query)
+    if (!args.storage_def->settings)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "Paimon incremental read requires SETTINGS with paimon_keeper_path and paimon_replica_name");
@@ -406,6 +405,8 @@ void expandPaimonKeeperMacrosIfNeeded(
     /// unique keeper paths — especially after DROP + re-CREATE of the same table name.
     const auto allow_uuid_macro = args.table_id.hasUUID();
 
+    auto & settings_query = args.storage_def->mutableChild(args.storage_def->settings);
+
     if (!expectsExistingState(args.mode))
     {
         Macros::MacroExpansionInfo info;
@@ -417,8 +418,8 @@ void expandPaimonKeeperMacrosIfNeeded(
         info.level = 0;
         replica_name = context->getMacros()->expand(replica_name, info);
 
-        settings_query->changes.setSetting("paimon_keeper_path", keeper_path);
-        settings_query->changes.setSetting("paimon_replica_name", replica_name);
+        settings_query.changes.setSetting("paimon_keeper_path", keeper_path);
+        settings_query.changes.setSetting("paimon_replica_name", replica_name);
     }
 
     Macros::MacroExpansionInfo info;
@@ -441,8 +442,8 @@ void expandPaimonKeeperMacrosIfNeeded(
     (*storage_settings)[DataLakeStorageSetting::paimon_keeper_path].value = keeper_path;
     (*storage_settings)[DataLakeStorageSetting::paimon_replica_name].value = replica_name;
 
-    settings_query->changes.setSetting("paimon_keeper_path", keeper_path);
-    settings_query->changes.setSetting("paimon_replica_name", replica_name);
+    settings_query.changes.setSetting("paimon_keeper_path", keeper_path);
+    settings_query.changes.setSetting("paimon_replica_name", replica_name);
 }
 
 namespace Setting

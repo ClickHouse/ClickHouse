@@ -166,7 +166,7 @@ void ASTIdentifier::readJSON(const Poco::JSON::Object & json)
     r.readAlias(*this);
 }
 
-ASTPtr ASTIdentifier::clone() const
+MutableASTPtr ASTIdentifier::clone() const
 {
     auto ret = make_intrusive<ASTIdentifier>(*this);
     ret->semantic = std::make_shared<IdentifierSemanticImpl>(*ret->semantic);
@@ -441,7 +441,7 @@ void ASTTableIdentifier::readJSON(const Poco::JSON::Object & json)
     r.readAlias(*this);
 }
 
-ASTPtr ASTTableIdentifier::clone() const
+MutableASTPtr ASTTableIdentifier::clone() const
 {
     auto ret = make_intrusive<ASTTableIdentifier>(*this);
     ret->semantic = std::make_shared<IdentifierSemanticImpl>(*ret->semantic);
@@ -566,9 +566,8 @@ bool tryGetIdentifierNameInto(const IAST * ast, String & name)
 
 void setIdentifierSpecial(ASTPtr & ast)
 {
-    if (ast)
-        if (auto * id = ast->as<ASTIdentifier>())
-            id->semantic->special = true;
+    if (ast && ast->as<ASTIdentifier>())
+        IAST::mutateInPlace(ast).as<ASTIdentifier &>().semantic->special = true;
 }
 
 }

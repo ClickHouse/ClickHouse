@@ -47,15 +47,15 @@ public:
     Type type = NO_TYPE;
 
     /// For ADD INDEX
-    ASTDeclareIndex * index_decl = nullptr;
+    const ASTDeclareIndex * index_decl = nullptr;
 
     /// For modify default expression
-    IAST * default_expression = nullptr;
+    const IAST * default_expression = nullptr;
 
     /// For ADD COLUMN
-    ASTExpressionList * additional_columns = nullptr;
+    const ASTExpressionList * additional_columns = nullptr;
     /// For ORDER BY
-    ASTExpressionList * order_by_columns = nullptr;
+    const ASTExpressionList * order_by_columns = nullptr;
 
     bool first = false;
     bool index_visible = false;
@@ -69,9 +69,9 @@ public:
     String new_database_name;
     String new_table_name;
 
-    IAST * properties = nullptr;
+    const IAST * properties = nullptr;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     String getID(char delim) const override { return "AlterCommand" + (delim + std::to_string(static_cast<int>(type))); }
 
@@ -81,12 +81,12 @@ protected:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTAlterCommand.");
     }
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
-        f(reinterpret_cast<IAST **>(&index_decl), nullptr);
+        f(reinterpret_cast<const IAST **>(&index_decl), nullptr);
         f(&default_expression, nullptr);
-        f(reinterpret_cast<IAST **>(&additional_columns), nullptr);
-        f(reinterpret_cast<IAST **>(&order_by_columns), nullptr);
+        f(reinterpret_cast<const IAST **>(&additional_columns), nullptr);
+        f(reinterpret_cast<const IAST **>(&order_by_columns), nullptr);
         f(&properties, nullptr);
     }
 };

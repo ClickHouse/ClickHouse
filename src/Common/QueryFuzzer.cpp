@@ -189,6 +189,24 @@ namespace
 /// How many entries each of the fuzzer's collected-parts maps may hold before a random one is evicted.
 constexpr size_t AST_FUZZER_PART_TYPE_CAP = 1000;
 
+/// The fuzzer rewrites in place a tree that it owns as a whole: `fuzzMain` gets a clone of a query, or a query that
+/// was just parsed. The nodes of this tree are modified without copy-on-write (see `IAST::assumeMutableRef`):
+/// the fuzzer remembers every visited node by its address and holds a reference to it (`debug_visited_nodes`),
+/// so a copy-on-write would take every such node for a shared one and replace it by a copy.
+/// This gives a node of the tree being fuzzed for modification, or nullptr. It is not for the fragments kept in
+/// the pools (`column_like`, `table_like`), which are shared between the queries.
+template <typename T>
+T * mutableNode(const T * node)
+{
+    return node ? static_cast<T *>(&node->assumeMutableRef()) : nullptr;
+}
+
+template <typename T>
+T * mutableNode(const boost::intrusive_ptr<const T> & node)
+{
+    return mutableNode(node.get());
+}
+
 /// Named clusters defined in the standard stateless-test server config. Used to fuzz the
 /// connection argument of cluster()/clusterAllReplicas(), the Distributed engine, and
 /// self-referential remote/cluster wrapping. Includes multi-shard, replica and deliberately
@@ -393,7 +411,7 @@ static void addOrderBy(ASTSelectQuery & select, ASTPtr expr, const int direction
     auto elem = makeOrderByElement(std::move(expr), direction);
     if (ASTPtr order_by = select.orderBy())
     {
-        order_by->children.push_back(std::move(elem));
+        order_by->assumeMutableRef().children.push_back(std::move(elem));
     }
     else
     {
@@ -1192,14 +1210,14 @@ Field QueryFuzzer::fuzzField(Field field)
     return field;
 }
 
-ASTPtr QueryFuzzer::getRandomColumnLike()
+MutableASTPtr QueryFuzzer::getRandomColumnLike()
 {
     if (column_like.empty())
     {
         return nullptr;
     }
 
-    ASTPtr new_ast = column_like[fuzz_rand() % column_like.size()].second->clone();
+    auto new_ast = column_like[fuzz_rand() % column_like.size()].second->clone();
     new_ast = setIdentifierAliasOrNot(new_ast);
 
     /// Sometimes reach the column through a `{fuzz_param_N:Identifier}` placeholder instead. The
@@ -1468,7 +1486,7 @@ ASTPtr QueryFuzzer::getRandomExpressionList(const size_t nproj)
         return nullptr;
     }
 
-    ASTPtr new_ast = make_intrusive<ASTExpressionList>();
+    auto new_ast = make_intrusive<ASTExpressionList>();
     const size_t nelems = fuzz_rand() % 5 + 1;
     for (size_t i = 0; i < nelems; ++i)
     {
@@ -1653,14 +1671,14 @@ void QueryFuzzer::fuzzWindowDefinition(ASTWindowDefinition & def)
         if (fuzz_rand() % 50 == 0)
             def.reset(def.partition_by);
         else
-            fuzzColumnLikeExpressionList(def.partition_by.get());
+            fuzzColumnLikeExpressionList(mutableNode(def.partition_by));
     }
     if (def.order_by)
     {
         if (fuzz_rand() % 50 == 0)
             def.reset(def.order_by);
         else
-            fuzzOrderByList(def.order_by.get(), 0);
+            fuzzOrderByList(mutableNode(def.order_by), 0);
     }
     fuzzWindowFrame(def);
 }
@@ -1768,7 +1786,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
     if (!storage.engine)
         return;
 
-    auto & engine_name = storage.engine->name;
+    auto & engine_name = mutableNode(storage.engine)->name;
 
     /// Replace ReplicatedMergeTree to ordinary MergeTree to avoid inconsistency of metadata in zookeeper.
     /// A `Shared` engine stays shared, on the default path: the original's would make the copy one of its replicas
@@ -1779,11 +1797,11 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
             engine_name = engine_name.substr(strlen("Replicated"));
         /// Drop the Keeper path and replica name only when given: without them (default path), the arguments
         /// are the engine's own (version, sign, columns to sum), which the plain engine needs too
-        auto * engine = storage.engine;
+        auto * engine = mutableNode(storage.engine);
         if (engine->arguments && engine->arguments->children.size() >= 2 && engine->arguments->children[0]->as<ASTLiteral>()
             && engine->arguments->children[1]->as<ASTLiteral>())
         {
-            auto & children = engine->arguments->children;
+            auto & children = engine->arguments->assumeMutableRef().children;
             children.erase(children.begin(), children.begin() + 2);
             if (children.empty())
                 engine->reset(engine->arguments);
@@ -1796,7 +1814,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
         const bool is_kafka = engine_name == "Kafka";
         const bool is_queue = engine_name == "S3Queue" || engine_name == "AzureQueue";
         const bool is_paimon = startsWith(engine_name, "Paimon");
-        for (auto & change : storage.settings->changes)
+        for (auto & change : mutableNode(storage.settings)->changes)
         {
             const bool is_keeper_path = (is_kafka && change.name == "kafka_keeper_path")
                 || (is_queue && (change.name == "keeper_path" || change.name == "s3queue_keeper_path"))
@@ -1819,7 +1837,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
 
     /// Swap the format, compression, partition strategy and structure of `File`, `URL`, `S3`, `Kafka` ..., and redraw
     /// the parameters of the engines the test created, before any engine swap below
-    fuzzStorageArguments(*storage.engine, storage.settings);
+    fuzzStorageArguments(*mutableNode(storage.engine), mutableNode(storage.settings));
     fuzzExistingEngineParameters(storage);
 
     /// At most one engine swap per call, so the swaps below don't overwrite each other
@@ -1842,7 +1860,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
         if (storage.settings)
         {
             std::erase_if(
-                storage.settings->changes,
+                mutableNode(storage.settings)->changes,
                 [&](const SettingChange & change)
                 {
                     return (change.name.starts_with("iceberg_") && !engine_name.starts_with("Iceberg"))
@@ -1868,8 +1886,8 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
         /// A `Shared` engine stays shared
         engine_name = (startsWith(engine_name, "Shared") ? "Shared" : "") + pickRandomly(fuzz_rand, safe_mergetree_engines);
         /// Clear engine arguments to avoid arity mismatches with the new engine
-        if (auto & arguments = storage.engine->arguments)
-            arguments->children.clear();
+        if (const auto & arguments = storage.engine->arguments)
+            arguments->assumeMutableRef().children.clear();
     }
 
     /// Swap a MergeTree-family engine for `CollapsingMergeTree(sign)` or
@@ -1920,7 +1938,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
                 engine_name = "CollapsingMergeTree";
             }
 
-            auto * engine = storage.engine;
+            auto * engine = mutableNode(storage.engine);
             if (engine->arguments)
                 engine->replace(engine->arguments, std::move(arguments));
             else
@@ -1936,10 +1954,10 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
     {
         engine_swapped = true;
         engine_name = String(has_shared_engines && fuzz_rand() % 2 == 0 ? "Shared" : "Replicated") + engine_name;
-        auto * engine = storage.engine;
+        auto * engine = mutableNode(storage.engine);
         if (!engine->arguments)
             engine->set(engine->arguments, make_intrusive<ASTExpressionList>());
-        auto & args = engine->arguments->children;
+        auto & args = engine->arguments->assumeMutableRef().children;
         args.insert(
             args.begin(),
             {make_intrusive<ASTLiteral>("/clickhouse/tables/fuzz_" + std::to_string(fuzz_rand()) + "/{shard}"),
@@ -2129,7 +2147,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
                 addMemorySettings(changes);
             }
 
-            auto * engine = storage.engine;
+            auto * engine = mutableNode(storage.engine);
             engine_name = new_engine;
             if (engine->arguments)
                 engine->replace(engine->arguments, std::move(arguments));
@@ -2155,7 +2173,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
     const bool is_remote = engine_name == "Remote" || engine_name == "RemoteSecure";
     if ((is_distributed || is_remote) && storage.engine->arguments)
     {
-        auto & args = storage.engine->arguments->children;
+        auto & args = storage.engine->arguments->assumeMutableRef().children;
 
         /// Swap the named cluster (first argument) — only Distributed's first argument is a
         /// cluster name; Remote's is an addresses expression, so leave it untouched.
@@ -2201,7 +2219,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
             new_settings->is_standalone = false;
             storage.set(storage.settings, new_settings);
         }
-        storage.settings->changes.emplace_back(name, std::move(value));
+        mutableNode(storage.settings)->changes.emplace_back(name, std::move(value));
     };
 
     /// `TimeSeries` keeps its own settings, so it never reaches the MergeTree block below.
@@ -2334,19 +2352,19 @@ void QueryFuzzer::fuzzRefreshStrategy(ASTRefreshStrategy & strategy, bool allow_
     {
         if (fuzz_rand() % 20 == 0)
         {
-            strategy.period->interval.seconds = 0;
-            strategy.period->interval.months = static_cast<UInt64>(fuzz_rand() % 12) + 1;
+            mutableNode(strategy.period)->interval.seconds = 0;
+            mutableNode(strategy.period)->interval.months = static_cast<UInt64>(fuzz_rand() % 12) + 1;
         }
         else
         {
-            strategy.period->interval.months = 0;
-            strategy.period->interval.seconds = static_cast<UInt64>(fuzz_rand() % 3600) + 1;
+            mutableNode(strategy.period)->interval.months = 0;
+            mutableNode(strategy.period)->interval.seconds = static_cast<UInt64>(fuzz_rand() % 3600) + 1;
         }
     }
 
     /// Fuzz spread (RANDOMIZE FOR jitter); occasionally add one where absent
     if (strategy.spread && fuzz_rand() % 5 == 0)
-        strategy.spread->interval.seconds = static_cast<UInt64>(fuzz_rand() % 300);
+        mutableNode(strategy.spread)->interval.seconds = static_cast<UInt64>(fuzz_rand() % 300);
     else if (!strategy.spread && fuzz_rand() % 20 == 0)
     {
         auto spread = make_intrusive<ASTTimeInterval>();
@@ -2367,11 +2385,11 @@ void QueryFuzzer::fuzzRefreshStrategy(ASTRefreshStrategy & strategy, bool allow_
 
     /// Fuzz offset (EVERY ... OFFSET ...)
     if (strategy.offset && fuzz_rand() % 5 == 0)
-        strategy.offset->interval.seconds = static_cast<UInt64>(fuzz_rand() % 3600);
+        mutableNode(strategy.offset)->interval.seconds = static_cast<UInt64>(fuzz_rand() % 3600);
 
     /// The parser rejects OFFSET >= period on reparse, so repair the invariant after fuzzing both
     if (strategy.offset && strategy.period && strategy.offset->interval.maxSeconds() >= strategy.period->interval.minSeconds())
-        strategy.offset->interval = CalendarTimeInterval{};
+        mutableNode(strategy.offset)->interval = CalendarTimeInterval{};
 
     if (strategy.dependencies && fuzz_rand() % 20 == 0)
     {
@@ -2391,7 +2409,7 @@ void QueryFuzzer::fuzzRefreshStrategy(ASTRefreshStrategy & strategy, bool allow_
         {
             auto dep = make_intrusive<ASTIdentifier>(*std::next(fuzzed.begin(), fuzz_rand() % fuzzed.size()));
             if (strategy.dependencies)
-                strategy.dependencies->children.emplace_back(std::move(dep));
+                mutableNode(strategy.dependencies)->children.emplace_back(std::move(dep));
             else
             {
                 auto list = make_intrusive<ASTExpressionList>();
@@ -2405,13 +2423,13 @@ void QueryFuzzer::fuzzRefreshStrategy(ASTRefreshStrategy & strategy, bool allow_
 void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
 {
     if (create.columns_list && create.columns_list->columns)
-        fuzzColumnDeclarationList(*create.columns_list->columns);
+        fuzzColumnDeclarationList(*mutableNode(create.columns_list->columns));
 
     if (create.columns_list)
-        fuzzCodecDeclarations(*create.columns_list);
+        fuzzCodecDeclarations(*mutableNode(create.columns_list));
 
     if (create.columns_list && create.columns_list->indices)
-        fuzzIndexDeclarationList(*create.columns_list->indices);
+        fuzzIndexDeclarationList(*mutableNode(create.columns_list->indices));
 
     if (create.storage && create.storage->engine && create.database && !create.table)
     {
@@ -2428,20 +2446,20 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         };
         static const std::unordered_set<String> proxy_database_engines = {"Cluster", "Remote", "RemoteSecure", "Overlay"};
         static const std::unordered_set<String> storage_database_engines = {"Filesystem", "S3", "URL"};
-        auto & engine_name = create.storage->engine->name;
+        auto & engine_name = mutableNode(create.storage->engine)->name;
         if (safe_database_engines.contains(engine_name) && fuzz_rand() % 10 == 0)
         {
             engine_name = pickRandomly(fuzz_rand, safe_database_engines);
-            if (auto & arguments = create.storage->engine->arguments)
-                arguments->children.clear();
+            if (const auto & arguments = create.storage->engine->arguments)
+                arguments->assumeMutableRef().children.clear();
         }
         else if (fuzz_rand() % (proxy_database_engines.contains(engine_name) ? 5 : 30) == 0)
         {
-            fuzzProxyDatabaseEngine(*create.storage);
+            fuzzProxyDatabaseEngine(*mutableNode(create.storage));
         }
         else if (fuzz_rand() % (storage_database_engines.contains(engine_name) ? 5 : 30) == 0)
         {
-            fuzzStorageDatabaseEngine(*create.storage);
+            fuzzStorageDatabaseEngine(*mutableNode(create.storage));
         }
         else if (fuzz_rand() % (engine_name == "Replicated" ? 5 : 30) == 0)
         {
@@ -2456,19 +2474,20 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
                 arguments->children.push_back(
                     make_intrusive<ASTLiteral>(fuzz_rand() % 2 == 0 ? String("{replica}") : "r" + std::to_string(fuzz_rand() % 3)));
 
-            auto * engine = create.storage->engine;
+            auto * engine = mutableNode(create.storage->engine);
             engine_name = "Replicated";
             if (engine->arguments)
                 engine->replace(engine->arguments, std::move(arguments));
             else
                 engine->set(engine->arguments, std::move(arguments));
             /// Settings of the previous engine do not apply to `Replicated`
-            create.storage->reset(create.storage->settings);
+            auto & storage = *mutableNode(create.storage);
+            storage.reset(storage.settings);
         }
     }
     else if (create.storage)
     {
-        fuzzTableStorage(*create.storage, create.columns_list);
+        fuzzTableStorage(*mutableNode(create.storage), mutableNode(create.columns_list));
     }
 
     /// Fuzz the view targets: MV `TO`, window-view `INNER`, and TimeSeries `SAMPLES`/`TAGS`/`METRICS`.
@@ -2476,7 +2495,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     {
         /// The clauses are formatted in vector order, so shuffling them writes `TAGS`/`METRICS`/
         /// `SAMPLES` (or `TO`/`INNER`) out in an order the parser is unlikely to see otherwise.
-        auto & view_targets = create.targets->targets;
+        auto & view_targets = mutableNode(create.targets)->targets;
         if (view_targets.size() > 1 && fuzz_rand() % 5 == 0)
             std::shuffle(view_targets.begin(), view_targets.end(), fuzz_rand);
 
@@ -2485,25 +2504,25 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         if (view_targets.size() > 1 && fuzz_rand() % 10 == 0)
         {
             const auto kind = view_targets[fuzz_rand() % view_targets.size()].kind;
-            create.targets->removeTarget(kind);
+            mutableNode(create.targets)->removeTarget(kind);
         }
 
         /// Iterate kinds rather than `getInnerEngines`, which yields no kind: the engine swaps need
         /// each inner engine paired with that target's own column list.
         for (auto kind : create.targets->getKinds())
-            if (auto * inner_storage = create.targets->getInnerEngine(kind))
-                fuzzTableStorage(*inner_storage, create.targets->getInnerColumns(kind));
+            if (auto * inner_storage = mutableNode(create.targets->getInnerEngine(kind)))
+                fuzzTableStorage(*inner_storage, mutableNode(create.targets->getInnerColumns(kind)));
 
         for (auto kind : create.targets->getKinds())
-            if (auto * inner_cols = create.targets->getInnerColumns(kind))
+            if (auto * inner_cols = mutableNode(create.targets->getInnerColumns(kind)))
             {
                 if (inner_cols->columns)
-                    fuzzColumnDeclarationList(*inner_cols->columns);
+                    fuzzColumnDeclarationList(*mutableNode(inner_cols->columns));
                 fuzzCodecDeclarations(*inner_cols);
                 if (inner_cols->indices)
-                    fuzzIndexDeclarationList(*inner_cols->indices);
+                    fuzzIndexDeclarationList(*mutableNode(inner_cols->indices));
                 if (inner_cols->projections)
-                    fuzzProjectionDeclarationList(*inner_cols->projections);
+                    fuzzProjectionDeclarationList(*mutableNode(inner_cols->projections));
             }
 
         /// Swap an external target (MV/window-view `TO`, TimeSeries Samples/Tags/Metrics) for a fuzzed
@@ -2517,7 +2536,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
 
             const auto new_table_name = pickFuzzedTableName(table_id.getTableName());
             if (!new_table_name.empty())
-                create.targets->setTableID(kind, StorageID(table_id.database_name, new_table_name));
+                mutableNode(create.targets)->setTableID(kind, StorageID(table_id.database_name, new_table_name));
         }
     }
 
@@ -2530,13 +2549,13 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         /// An incremental view starts from a fresh cursor, so a replacement would replay the source
         /// into the target it shares with the view it replaces, and is refused outright.
         if (create.refresh_strategy)
-            fuzzRefreshStrategy(*create.refresh_strategy, !create.create_or_replace && !create.replace_view);
+            fuzzRefreshStrategy(*mutableNode(create.refresh_strategy), !create.create_or_replace && !create.replace_view);
     }
 
     /// Fuzz SQL SECURITY type for ordinary and materialized views
     if (create.supportSQLSecurity() && create.sql_security && fuzz_rand() % 10 == 0)
     {
-        auto * sec = create.sql_security->as<ASTSQLSecurity>();
+        auto * sec = create.sql_security->assumeMutableRef().as<ASTSQLSecurity>();
         if (sec && sec->type)
         {
             static constexpr SQLSecurityType security_types[] = {SQLSecurityType::INVOKER, SQLSecurityType::DEFINER, SQLSecurityType::NONE};
@@ -2560,6 +2579,8 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     /// Fuzz CREATE DICTIONARY: swap layout type and fuzz lifetime
     if (create.is_dictionary && create.dictionary)
     {
+        auto & dictionary = *mutableNode(create.dictionary);
+
         /// Swap layout among parameter-free layout types, to a `range_hashed` one with a `RANGE` clause, or among the
         /// polygon ones. `direct` is the odd one out: it rejects a `LIFETIME` clause as redundant, while every other
         /// layout requires one, so the clause has to move with the layout or the swap is rejected whichever way it goes.
@@ -2567,7 +2588,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         {
             static const Strings simple_layouts = {"flat", "hashed", "sparse_hashed", "hashed_array", "cache", "direct"};
             static const Strings polygon_layouts = {"polygon", "polygon_index_cell", "polygon_index_each", "polygon_simple"};
-            auto & layout = *create.dictionary->layout;
+            auto & layout = *mutableNode(create.dictionary->layout);
             auto & layout_type = layout.layout_type;
             /// Space-separated like the parser's list: `LAYOUT(X(a 1 b 2))`, a comma is a syntax error
             auto params = make_intrusive<ASTExpressionList>('\0');
@@ -2621,7 +2642,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
                     if (fuzz_rand() % 2 == 0)
                         add_param("min_intersections", UInt64(std::array{0, 1, 2, 5, 10}[fuzz_rand() % 5]));
                 }
-                create.dictionary->reset(create.dictionary->range);
+                dictionary.reset(dictionary.range);
             }
             else if (!range_attributes.empty())
             {
@@ -2642,7 +2663,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
                 auto range = make_intrusive<ASTDictionaryRange>();
                 range->min_attr_name = range_attributes[0].first;
                 range->max_attr_name = same_type != range_attributes.end() ? same_type->first : range_attributes.back().first;
-                create.dictionary->setOrReplace(create.dictionary->range, range);
+                dictionary.setOrReplace(dictionary.range, range);
             }
             else
             {
@@ -2651,7 +2672,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
                 if (layout_type == "cache")
                     add_param("size_in_cells", static_cast<UInt64>(fuzz_rand() % 100000));
                 /// Only the `range_hashed` layouts accept a `RANGE` clause
-                create.dictionary->reset(create.dictionary->range);
+                dictionary.reset(dictionary.range);
             }
             if (!params->children.empty())
             {
@@ -2665,39 +2686,45 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
             }
             if (layout_type == "direct")
             {
-                create.dictionary->reset(create.dictionary->lifetime);
+                dictionary.reset(dictionary.lifetime);
             }
             else if (!create.dictionary->lifetime)
             {
                 auto lifetime = make_intrusive<ASTDictionaryLifetime>();
                 lifetime->max_sec = static_cast<UInt64>(fuzz_rand() % 3600) + 1;
                 lifetime->min_sec = fuzz_rand() % (lifetime->max_sec + 1);
-                create.dictionary->set(create.dictionary->lifetime, lifetime);
+                dictionary.set(dictionary.lifetime, lifetime);
             }
         }
 
         /// Shuffle composite PRIMARY KEY column order
         if (create.dictionary->primary_key && create.dictionary->primary_key->children.size() > 1 && fuzz_rand() % 10 == 0)
-            std::shuffle(create.dictionary->primary_key->children.begin(), create.dictionary->primary_key->children.end(), fuzz_rand);
+        {
+            auto & key_columns = mutableNode(create.dictionary->primary_key)->children;
+            std::shuffle(key_columns.begin(), key_columns.end(), fuzz_rand);
+        }
 
         /// Fuzz lifetime bounds
         if (create.dictionary->lifetime && fuzz_rand() % 5 == 0)
         {
             const UInt64 new_max = static_cast<UInt64>(fuzz_rand() % 3600) + 1;
             const UInt64 new_min = fuzz_rand() % (new_max + 1);
-            create.dictionary->lifetime->min_sec = new_min;
-            create.dictionary->lifetime->max_sec = new_max;
+            mutableNode(create.dictionary->lifetime)->min_sec = new_min;
+            mutableNode(create.dictionary->lifetime)->max_sec = new_max;
         }
 
         /// Fuzz RANGE bounds for range_hashed dictionaries: swap min/max attribute names
         if (create.dictionary->range && fuzz_rand() % 10 == 0)
-            std::swap(create.dictionary->range->min_attr_name, create.dictionary->range->max_attr_name);
+        {
+            auto & range = *mutableNode(create.dictionary->range);
+            std::swap(range.min_attr_name, range.max_attr_name);
+        }
 
         if (create.dictionary->layout && create.dictionary->layout->parameters && fuzz_rand() % 5 == 0)
-            fuzzDictionaryLayout(*create.dictionary->layout);
+            fuzzDictionaryLayout(*mutableNode(create.dictionary->layout));
 
         if (create.dictionary->source && fuzz_rand() % 5 == 0)
-            fuzzDictionarySource(*create.dictionary->source);
+            fuzzDictionarySource(*mutableNode(create.dictionary->source));
 
     }
 
@@ -2705,13 +2732,13 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     if (create.is_dictionary && create.dictionary_attributes_list)
     {
         /// Attribute order defines the dictionary structure and how it lines up with the source
-        auto & attributes = create.dictionary_attributes_list->children;
+        auto & attributes = mutableNode(create.dictionary_attributes_list)->children;
         if (attributes.size() > 1 && fuzz_rand() % 10 == 0)
             std::shuffle(attributes.begin(), attributes.end(), fuzz_rand);
 
-        for (auto & child : create.dictionary_attributes_list->children)
+        for (const auto & child : create.dictionary_attributes_list->children)
         {
-            auto * attr = child->as<ASTDictionaryAttributeDeclaration>();
+            auto * attr = child->assumeMutableRef().as<ASTDictionaryAttributeDeclaration>();
             if (!attr)
                 continue;
 
@@ -2734,7 +2761,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
             /// Fuzz default value literal
             if (attr->default_value && fuzz_rand() % 5 == 0)
             {
-                if (auto * lit = attr->default_value->as<ASTLiteral>())
+                if (auto * lit = attr->default_value->assumeMutableRef().as<ASTLiteral>())
                     lit->value = fuzzField(lit->value);
             }
 
@@ -2800,7 +2827,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     if (create.targets && !create.attach)
         for (const auto kind : create.targets->getKinds())
             if (create.targets->hasInnerUUID(kind))
-                create.targets->setInnerUUID(kind, random_uuid());
+                mutableNode(create.targets)->setInnerUUID(kind, random_uuid());
 
     /// ATTACH ... AS [NOT] REPLICATED: plain-table ATTACH only, mutually exclusive with FROM 'path';
     /// cleared on CREATE so a toggled-out query does not emit a stray AS REPLICATED.
@@ -2866,7 +2893,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     /// CREATE VIEW v (a, b) AS ...: drop or shuffle the column aliases
     if (create.aliases_list)
     {
-        auto & als = create.aliases_list->children;
+        auto & als = mutableNode(create.aliases_list)->children;
         if (als.size() > 1 && fuzz_rand() % 50 == 0)
             als.erase(als.begin() + fuzz_rand() % als.size());
         if (als.size() > 1 && fuzz_rand() % 50 == 0)
@@ -2876,7 +2903,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     /// Fuzz an existing COMMENT literal or add one — exercises metadata escaping and persistence
     if (create.comment)
     {
-        auto * lit = create.comment->as<ASTLiteral>();
+        auto * lit = create.comment->assumeMutableRef().as<ASTLiteral>();
         if (lit && fuzz_rand() % 5 == 0)
             lit->value = fuzzField(lit->value);
     }
@@ -2887,40 +2914,45 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     /// Drop storage clauses: each is optional and null-checked by formatImpl
     if (create.storage)
     {
+        auto & storage = *mutableNode(create.storage);
+
         /// Helper: remove a raw-pointer child from storage->children and null it.
-        /// Generic over the pointee type: `engine` is `ASTFunction *`, the rest are `IAST *`.
+        /// Generic over the pointee type: `engine` is `const ASTFunction *`, the rest are `const IAST *`.
         auto drop_storage_clause = [&](auto *& ptr)
         {
             if (!ptr)
                 return;
-            auto & ch = create.storage->children;
+            auto & ch = storage.children;
             ch.erase(std::remove_if(ch.begin(), ch.end(), [&](const ASTPtr & c) { return c.get() == ptr; }), ch.end());
             ptr = nullptr;
         };
 
         if (fuzz_rand() % 50 == 0)
-            drop_storage_clause(create.storage->sample_by);
+            drop_storage_clause(storage.sample_by);
         if (fuzz_rand() % 50 == 0)
-            drop_storage_clause(create.storage->primary_key);
+            drop_storage_clause(storage.primary_key);
         if (fuzz_rand() % 50 == 0)
-            drop_storage_clause(create.storage->ttl_table);
+            drop_storage_clause(storage.ttl_table);
         if (fuzz_rand() % 50 == 0)
-            drop_storage_clause(create.storage->unique_key);
+            drop_storage_clause(storage.unique_key);
         /// PARTITION BY removal is rarer — changes table sharding fundamentally
         if (fuzz_rand() % 100 == 0)
-            drop_storage_clause(create.storage->partition_by);
+            drop_storage_clause(storage.partition_by);
         /// With PRIMARY KEY still present the sorting key defaults to it (valid DDL);
         /// without either, this hits the "ORDER BY or PRIMARY KEY required" rejection
         if (fuzz_rand() % 100 == 0)
-            drop_storage_clause(create.storage->order_by);
+            drop_storage_clause(storage.order_by);
         /// No ENGINE clause falls back to the `default_table_engine` setting
         if (fuzz_rand() % 100 == 0)
-            drop_storage_clause(create.storage->engine);
+            drop_storage_clause(storage.engine);
 
         /// TTL rules are applied in the order they are declared, so permuting them changes
         /// which rule wins for a row that several of them match
         if (create.storage->ttl_table && create.storage->ttl_table->children.size() > 1 && fuzz_rand() % 50 == 0)
-            std::shuffle(create.storage->ttl_table->children.begin(), create.storage->ttl_table->children.end(), fuzz_rand);
+        {
+            auto & ttl_rules = mutableNode(create.storage->ttl_table)->children;
+            std::shuffle(ttl_rules.begin(), ttl_rules.end(), fuzz_rand);
+        }
 
         /// Add missing key clauses (the drops above only remove them); the fuzzer could otherwise
         /// never introduce them. Skipped for CREATE DATABASE, whose parser accepts no key clauses.
@@ -2940,10 +2972,10 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
             };
 
             /// getRandomColumnLike may return nullptr when the pool is empty
-            auto add_storage_clause = [&](IAST *& ptr, const ASTPtr & expr)
+            auto add_storage_clause = [&](const IAST *& ptr, const ASTPtr & expr)
             {
                 if (expr)
-                    create.storage->set(ptr, expr);
+                    storage.set(ptr, expr);
             };
 
             /// ASC/DESC wrappers only parse inside ORDER BY, so they can't be cloned into PRIMARY KEY
@@ -2960,9 +2992,9 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
             };
 
             if (!create.storage->partition_by && fuzz_rand() % 50 == 0)
-                add_storage_clause(create.storage->partition_by, random_key_expr());
+                add_storage_clause(storage.partition_by, random_key_expr());
             if (!create.storage->order_by && fuzz_rand() % 50 == 0)
-                add_storage_clause(create.storage->order_by, fuzz_rand() % 3 == 0 ? makeASTFunction("tuple") : random_key_expr());
+                add_storage_clause(storage.order_by, fuzz_rand() % 3 == 0 ? makeASTFunction("tuple") : random_key_expr());
             /// PRIMARY KEY cloned from ORDER BY is a valid prefix; a lone PRIMARY KEY is valid too
             if (!create.storage->primary_key && fuzz_rand() % 50 == 0)
             {
@@ -2971,13 +3003,13 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
                     pk = create.storage->order_by->clone();
                 else
                     pk = random_key_expr();
-                add_storage_clause(create.storage->primary_key, pk);
+                add_storage_clause(storage.primary_key, pk);
             }
             if (!create.storage->unique_key && fuzz_rand() % 100 == 0)
-                add_storage_clause(create.storage->unique_key, random_key_expr());
+                add_storage_clause(storage.unique_key, random_key_expr());
 
             /// set() appends to children; restore the canonical order expected by clone/format/hash
-            create.storage->normalizeChildrenOrder();
+            storage.normalizeChildrenOrder();
         }
 
         /// Introduce DESC on individual MergeTree ORDER BY key columns.
@@ -2988,7 +3020,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         /// let the fuzzer produce mixed-direction keys from scratch.
         if (create.storage->order_by && fuzz_rand() % 5 == 0)
         {
-            auto * tuple_fn = create.storage->order_by->as<ASTFunction>();
+            const auto * tuple_fn = create.storage->order_by->as<ASTFunction>();
             if (tuple_fn && tuple_fn->name == "tuple" && tuple_fn->arguments)
             {
                 bool any_wrapped = false;
@@ -3001,7 +3033,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
 
                 if (!any_wrapped)
                 {
-                    for (auto & child : tuple_fn->arguments->children)
+                    for (auto & child : tuple_fn->arguments->assumeMutableRef().children)
                     {
                         auto elem = make_intrusive<ASTStorageOrderByElement>();
                         elem->direction = (fuzz_rand() % 2 == 0) ? 1 : -1;
@@ -3018,12 +3050,12 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
                 auto elem = make_intrusive<ASTStorageOrderByElement>();
                 elem->direction = -1;
                 elem->children.push_back(create.storage->order_by->ptr());
-                create.storage->replace(create.storage->order_by, elem);
+                storage.replace(storage.order_by, elem);
             }
         }
 
         /// Fuzz the expressions inside ORDER BY, PARTITION BY, PRIMARY KEY, SAMPLE BY and TTL
-        for (auto & child : create.storage->children)
+        for (auto & child : storage.children)
         {
             if (child.get() == create.storage->engine)
                 continue;
@@ -3031,7 +3063,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
             const IAST * old_ptr = child.get();
             fuzz(child);
             if (child.get() != old_ptr)
-                create.storage->updatePointerToChild(old_ptr, child);
+                storage.updatePointerToChild(old_ptr, child);
         }
     }
     /// Fuzz the AS table_function(...) argument list for CREATE TABLE ... AS <function>.
@@ -3053,14 +3085,14 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     }
 
     if (create.columns_list && create.columns_list->projections)
-        fuzzProjectionDeclarationList(*create.columns_list->projections);
+        fuzzProjectionDeclarationList(*mutableNode(create.columns_list->projections));
 
     /// Fuzz constraints: toggle CHECK ↔ ASSUME and fuzz the predicate expression
     if (create.columns_list && create.columns_list->constraints)
     {
-        for (auto & con_ast : create.columns_list->constraints->children)
+        for (const auto & con_ast : create.columns_list->constraints->children)
         {
-            auto * constraint = con_ast->as<ASTConstraintDeclaration>();
+            auto * constraint = con_ast->assumeMutableRef().as<ASTConstraintDeclaration>();
             if (!constraint)
                 continue;
 
@@ -3086,7 +3118,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     if (create.columns_list && create.columns_list->constraints && !create.columns_list->constraints->children.empty()
         && fuzz_rand() % 50 == 0)
     {
-        auto & cons = create.columns_list->constraints->children;
+        auto & cons = mutableNode(create.columns_list->constraints)->children;
         cons.erase(cons.begin() + fuzz_rand() % cons.size());
     }
 
@@ -3152,7 +3184,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
 
         /// Reset every storage clause (these engines take no key clauses or MergeTree settings),
         /// then reattach only the new engine.
-        auto & storage = *create.storage;
+        auto & storage = *mutableNode(create.storage);
         storage.engine = nullptr;
         storage.partition_by = nullptr;
         storage.primary_key = nullptr;
@@ -3174,15 +3206,15 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
     {
         /// A unique Keeper path, as for tables: a copy keeping the original's collides with its replica (`REPLICA_ALREADY_EXISTS`,
         /// which the BuzzHouse health check reports). Without arguments, the default path's `{uuid}` is rejected
-        if (auto * engine = create.storage ? create.storage->engine : nullptr; engine && engine->name == "Replicated")
+        if (auto * engine = create.storage ? mutableNode(create.storage->engine) : nullptr; engine && engine->name == "Replicated")
         {
             ASTPtr path = make_intrusive<ASTLiteral>("/clickhouse/databases/fuzz_" + std::to_string(fuzz_rand()));
             if (!engine->arguments)
                 engine->set(engine->arguments, make_intrusive<ASTExpressionList>());
             if (engine->arguments->children.empty())
-                engine->arguments->children.push_back(std::move(path));
+                engine->arguments->assumeMutableRef().children.push_back(std::move(path));
             else
-                engine->arguments->children.front() = std::move(path);
+                engine->arguments->assumeMutableRef().children.front() = std::move(path);
         }
         create.setDatabase(new_name);
         return;
@@ -3216,7 +3248,7 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
     if (codec_fn.name != "CODEC" || !codec_fn.arguments || (!always && fuzz_rand() % 5 != 0))
         return;
 
-    codec_fn.arguments->children.clear();
+    codec_fn.arguments->assumeMutableRef().children.clear();
 
     static const Strings pool
         = {"NONE",
@@ -3257,7 +3289,7 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
             /// Out-of-range integer arguments, e.g. `Delta(0)`, `DoubleDelta(255)`, `GCD(1)` or `ZSTD(1, UINT64_MAX)`
             auto codec = makeASTFunction(chosen, make_intrusive<ASTLiteral>(getRandomField(0)));
             if (fuzz_rand() % 3 == 0)
-                codec->arguments->children.push_back(make_intrusive<ASTLiteral>(getRandomField(0)));
+                codec->mutableChild(codec->arguments).children.push_back(make_intrusive<ASTLiteral>(getRandomField(0)));
             return codec;
         }
         if (chosen == "ZSTD" && fuzz_rand() % 2 == 0)
@@ -3368,24 +3400,25 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
 
     if (fuzz_rand() % 4 != 0)
     {
-        codec_fn.arguments->children.push_back(make_codec(true));
+        codec_fn.arguments->assumeMutableRef().children.push_back(make_codec(true));
         return;
     }
 
     /// `FirstApplicable` uses the first alternative that applies to the column type, and an alternative can be
     /// a `Multiple` chain. Without a general codec at the end, no alternative may apply, which is an error.
     auto first_applicable = makeASTFunction("FirstApplicable");
+    auto & first_applicable_args = first_applicable->mutableChild(first_applicable->arguments).children;
     const size_t alternatives = fuzz_rand() % 3 + 1;
     for (size_t i = 0; i < alternatives; ++i)
     {
         if (fuzz_rand() % 4 == 0)
-            first_applicable->arguments->children.push_back(makeASTFunction("Multiple", make_codec(false), make_codec(false)));
+            first_applicable_args.push_back(makeASTFunction("Multiple", make_codec(false), make_codec(false)));
         else
-            first_applicable->arguments->children.push_back(make_codec(false));
+            first_applicable_args.push_back(make_codec(false));
     }
     if (fuzz_rand() % 5 != 0)
-        first_applicable->arguments->children.push_back(makeASTFunction(fuzz_rand() % 2 == 0 ? "ZSTD" : "LZ4"));
-    codec_fn.arguments->children.push_back(first_applicable);
+        first_applicable_args.push_back(makeASTFunction(fuzz_rand() % 2 == 0 ? "ZSTD" : "LZ4"));
+    codec_fn.arguments->assumeMutableRef().children.push_back(first_applicable);
 }
 
 void QueryFuzzer::fuzzColumnDeclaration(ASTColumnDeclaration & column)
@@ -3413,19 +3446,19 @@ void QueryFuzzer::fuzzColumnDeclaration(ASTColumnDeclaration & column)
 
     if (auto stats = column.getStatisticsDesc())
     {
-        auto * stats_decl = stats->as<ASTStatisticsDeclaration>();
+        const auto * stats_decl = stats->as<ASTStatisticsDeclaration>();
         if (stats_decl && stats_decl->types)
         {
-            for (auto & type_ast : stats_decl->types->children)
+            for (const auto & type_ast : stats_decl->types->children)
             {
-                if (auto * fn = type_ast->as<ASTFunction>(); fn && fuzz_rand() % 5 == 0)
+                if (auto * fn = type_ast->assumeMutableRef().as<ASTFunction>(); fn && fuzz_rand() % 5 == 0)
                     fn->name = pickRandomly(fuzz_rand, statTypes());
             }
         }
     }
 
     if (auto codec = column.getCodec())
-        if (auto * codec_fn = codec->as<ASTFunction>())
+        if (auto * codec_fn = codec->assumeMutableRef().as<ASTFunction>())
             fuzzCodecFunction(*codec_fn);
 
     /// Give a column one of the clauses it does not have, so a table or a table function structure without them gets them too
@@ -3546,7 +3579,7 @@ void QueryFuzzer::fuzzColumnDeclaration(ASTColumnDeclaration & column)
 void QueryFuzzer::fuzzColumnDeclarationList(ASTExpressionList & columns)
 {
     for (auto & column_ast : columns.children)
-        if (auto * column = column_ast->as<ASTColumnDeclaration>())
+        if (auto * column = column_ast->assumeMutableRef().as<ASTColumnDeclaration>())
         {
             fuzzColumnDeclaration(*column);
             fuzz(column_ast);
@@ -3702,7 +3735,7 @@ String QueryFuzzer::makeTextTokenizerArgument()
 
 void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
 {
-    auto index_type = index.getType();
+    auto * index_type = mutableNode(index.getType());
     if (!index_type)
         return;
 
@@ -3720,9 +3753,9 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
     if (index_type->name == "text" && index_type->arguments)
     {
         std::unordered_set<String> seen_params;
-        for (auto & arg_ast : index_type->arguments->children)
+        for (const auto & arg_ast : index_type->arguments->children)
         {
-            auto * equals_fn = arg_ast->as<ASTFunction>();
+            const auto * equals_fn = arg_ast->as<ASTFunction>();
             if (!equals_fn || equals_fn->name != "equals" || !equals_fn->arguments || equals_fn->arguments->children.size() != 2)
                 continue;
 
@@ -3731,7 +3764,7 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
                 continue;
 
             seen_params.insert(param_id->name());
-            auto & value_ast = equals_fn->arguments->children[1];
+            auto & value_ast = equals_fn->arguments->assumeMutableRef().children[1];
 
             if (param_id->name() == "tokenizer")
             {
@@ -3740,12 +3773,12 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
                     /// Swap in another tokenizer, in its bare or parametrized form.
                     value_ast = makeTextIndexTokenizer();
                 }
-                else if (auto * tok_fn = value_ast->as<ASTFunction>())
+                else if (const auto * tok_fn = value_ast->as<ASTFunction>())
                 {
                     if (tok_fn->name == "ngrams" && tok_fn->arguments && !tok_fn->arguments->children.empty() && fuzz_rand() % 5 == 0)
                     {
                         /// ngram_size >= 1
-                        tok_fn->arguments->children[0] = make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 8 + 1));
+                        tok_fn->arguments->assumeMutableRef().children[0] = make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 8 + 1));
                     }
                     else if (
                         tok_fn->name == "sparseGrams" && tok_fn->arguments && tok_fn->arguments->children.size() == 3
@@ -3756,9 +3789,9 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
                         auto min_len = UInt64(fuzz_rand() % 8 + 3);
                         auto max_len = std::min(min_len + UInt64(fuzz_rand() % 20 + 1), UInt64(100));
                         auto cutoff = min_len + UInt64(fuzz_rand() % (max_len - min_len + 1));
-                        tok_fn->arguments->children[0] = make_intrusive<ASTLiteral>(min_len);
-                        tok_fn->arguments->children[1] = make_intrusive<ASTLiteral>(max_len);
-                        tok_fn->arguments->children[2] = make_intrusive<ASTLiteral>(cutoff);
+                        tok_fn->arguments->assumeMutableRef().children[0] = make_intrusive<ASTLiteral>(min_len);
+                        tok_fn->arguments->assumeMutableRef().children[1] = make_intrusive<ASTLiteral>(max_len);
+                        tok_fn->arguments->assumeMutableRef().children[2] = make_intrusive<ASTLiteral>(cutoff);
                     }
                     else if (
                         tok_fn->name == "splitByString" && tok_fn->arguments && !tok_fn->arguments->children.empty()
@@ -3769,14 +3802,15 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
                         const size_t num_separators = fuzz_rand() % 3 + 1;
                         for (size_t i = 0; i < num_separators; ++i)
                             separators.push_back(pickRandomly(fuzz_rand, tokenizerSeparators()));
-                        tok_fn->arguments->children[0] = make_intrusive<ASTLiteral>(std::move(separators));
+                        tok_fn->arguments->assumeMutableRef().children[0] = make_intrusive<ASTLiteral>(std::move(separators));
                     }
                     else if (
                         tok_fn->name == "splitByRegexp" && tok_fn->arguments && !tok_fn->arguments->children.empty()
                         && fuzz_rand() % 5 == 0)
                     {
                         /// Re-roll the separator pattern
-                        tok_fn->arguments->children[0] = make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, tokenizerRegexps()));
+                        tok_fn->arguments->assumeMutableRef().children[0]
+                            = make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, tokenizerRegexps()));
                     }
                 }
             }
@@ -3818,7 +3852,7 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
         auto add_missing_param = [&](const String & name, Field value)
         {
             if (!seen_params.contains(name) && fuzz_rand() % 10 == 0)
-                index_type->arguments->children.push_back(
+                index_type->arguments->assumeMutableRef().children.push_back(
                     makeASTFunction("equals", make_intrusive<ASTIdentifier>(name), make_intrusive<ASTLiteral>(std::move(value))));
         };
         add_missing_param("dictionary_block_size", UInt64(fuzz_rand() % 2048 + 1));
@@ -3836,7 +3870,7 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
             if (seen_params.contains(name) || fuzz_rand() % 10 != 0)
                 return;
             if (auto expression = index.getExpression())
-                index_type->arguments->children.push_back(makeASTFunction(
+                index_type->arguments->assumeMutableRef().children.push_back(makeASTFunction(
                     "equals",
                     make_intrusive<ASTIdentifier>(name),
                     makeASTFunction(pickRandomly(fuzz_rand, stringCaseFunctions()), expression->clone())));
@@ -3851,7 +3885,7 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
     ///                              hnsw_candidate_list_size_for_construction)
     if (index_type->name == "vector_similarity" && index_type->arguments)
     {
-        auto & args = index_type->arguments->children;
+        auto & args = index_type->arguments->assumeMutableRef().children;
         /// distance (arg 1): string literal
         if (args.size() > 1 && args[1]->as<ASTLiteral>() && fuzz_rand() % 5 == 0)
             args[1] = make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, vector_similarity_distances));
@@ -3887,7 +3921,7 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
             index_type->name = pickRandomly(fuzz_rand, bf_swap_targets);
             if (index_type->arguments)
             {
-                auto & args = index_type->arguments->children;
+                auto & args = index_type->arguments->assumeMutableRef().children;
                 args.clear();
                 if (index_type->name == "ngrambf_v1")
                 {
@@ -3914,7 +3948,7 @@ void QueryFuzzer::fuzzIndexDeclaration(ASTIndexDeclaration & index)
             /// For text and other simple types, swap to a no-arg type and clear arguments.
             index_type->name = pickRandomly(fuzz_rand, simple_index_types);
             if (index_type->arguments)
-                index_type->arguments->children.clear();
+                index_type->arguments->assumeMutableRef().children.clear();
         }
     }
 }
@@ -3948,12 +3982,12 @@ void QueryFuzzer::fuzzCodecDeclarations(ASTColumns & columns_list)
         fuzzCodecFunction(*codec);
         if (!columns_list.codec_declarations)
             columns_list.set(columns_list.codec_declarations, make_intrusive<ASTExpressionList>());
-        columns_list.codec_declarations->children.push_back(make_intrusive<ASTCodecDeclaration>(name, std::move(codec)));
+        mutableNode(columns_list.codec_declarations)->children.push_back(make_intrusive<ASTCodecDeclaration>(name, std::move(codec)));
     }
     if (!columns_list.codec_declarations)
         return;
 
-    auto & declarations = columns_list.codec_declarations->children;
+    auto & declarations = mutableNode(columns_list.codec_declarations)->children;
     if (declarations.size() > 1 && fuzz_rand() % 5 == 0)
         std::shuffle(declarations.begin(), declarations.end(), fuzz_rand);
     if (declarations.size() > 1 && fuzz_rand() % 10 == 0)
@@ -3964,7 +3998,7 @@ void QueryFuzzer::fuzzCodecDeclarations(ASTColumns & columns_list)
 
     for (auto & declaration_ast : declarations)
     {
-        auto * declaration = declaration_ast->as<ASTCodecDeclaration>();
+        auto * declaration = declaration_ast->assumeMutableRef().as<ASTCodecDeclaration>();
         if (!declaration)
             continue;
         /// Retarget to another column, a subcolumn inside the target, or the parent of the target
@@ -3975,7 +4009,7 @@ void QueryFuzzer::fuzzCodecDeclarations(ASTColumns & columns_list)
             else
                 fuzzCodecTarget(declaration->name);
         }
-        if (auto * codec_fn = declaration->getCodec()->as<ASTFunction>())
+        if (auto * codec_fn = declaration->getCodec()->assumeMutableRef().as<ASTFunction>())
             fuzzCodecFunction(*codec_fn);
     }
 }
@@ -4010,7 +4044,7 @@ void QueryFuzzer::fuzzProjectionWithSettings(ASTProjectionDeclaration & projecti
         projection.set(projection.with_settings, new_settings);
     }
 
-    auto & changes = projection.with_settings->changes;
+    auto & changes = mutableNode(projection.with_settings)->changes;
 
     /// Drop the entire WITH SETTINGS clause occasionally.
     if (changes.empty() || fuzz_rand() % 50 == 0)
@@ -4090,7 +4124,7 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
     }
     else if (projection.query)
     {
-        auto * select = typeid_cast<ASTProjectionSelectQuery *>(projection.query);
+        auto * select = typeid_cast<ASTProjectionSelectQuery *>(mutableNode(projection.query));
         if (!select || !select->select())
             return;
 
@@ -4099,9 +4133,9 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
         /// _part_offset is valid in projection SELECT and GROUP BY, but NOT in ORDER BY.
         if (fuzz_rand() % 20 == 0)
         {
-            select->select()->children.emplace_back(make_intrusive<ASTIdentifier>("_part_offset"));
+            select->select()->assumeMutableRef().children.emplace_back(make_intrusive<ASTIdentifier>("_part_offset"));
         }
-        fuzzColumnLikeExpressionList(select->select().get());
+        fuzzColumnLikeExpressionList(mutableNode(select->select()));
         /// WHERE — filters which rows are materialized into the projection.
         if (select->where().get())
         {
@@ -4121,7 +4155,7 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
         {
             if (fuzz_rand() % 50 == 0)
             {
-                select->groupBy()->children.clear();
+                select->groupBy()->assumeMutableRef().children.clear();
                 select->setExpression(ASTProjectionSelectQuery::Expression::GROUP_BY, {});
             }
             else
@@ -4129,9 +4163,9 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
                 if (fuzz_rand() % 20 == 0)
                 {
                     /// Occasionally add _part_offset to GROUP BY,
-                    select->groupBy()->children.emplace_back(make_intrusive<ASTIdentifier>("_part_offset"));
+                    select->groupBy()->assumeMutableRef().children.emplace_back(make_intrusive<ASTIdentifier>("_part_offset"));
                 }
-                fuzzColumnLikeExpressionList(select->groupBy().get());
+                fuzzColumnLikeExpressionList(mutableNode(select->groupBy()));
             }
         }
         else if (fuzz_rand() % 50 == 0)
@@ -4144,7 +4178,7 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
         {
             if (fuzz_rand() % 50 == 0)
             {
-                select->orderBy()->children.clear();
+                select->orderBy()->assumeMutableRef().children.clear();
                 select->setExpression(ASTProjectionSelectQuery::Expression::ORDER_BY, {});
             }
             else
@@ -4152,10 +4186,10 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
                 /// ASTProjectionSelectQuery stores ORDER BY as either a bare ASTOrderByElement
                 /// (single key) or an ASTFunction("tuple", arguments=ASTExpressionList)
                 /// (multiple keys) — never as a bare ASTExpressionList like ASTSelectQuery.
-                auto * as_func = select->orderBy()->as<ASTFunction>();
+                const auto * as_func = select->orderBy()->as<ASTFunction>();
                 if (as_func && as_func->name == "tuple" && as_func->arguments)
                 {
-                    fuzzOrderByList(as_func->arguments.get(), 0);
+                    fuzzOrderByList(mutableNode(as_func->arguments), 0);
                 }
             }
         }
@@ -4174,14 +4208,14 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
         /// Index-based projection: PROJECTION name INDEX expr_list TYPE type [WITH SETTINGS (...)]
         /// projection.query is null for this form; projection.index and projection.type are set.
         if (projection.index && fuzz_rand() % 5 == 0)
-            fuzzColumnLikeExpressionList(projection.index);
+            fuzzColumnLikeExpressionList(mutableNode(projection.index));
 
         if (projection.type && fuzz_rand() % 10 == 0)
         {
             /// Swap between the two valid projection index types.
-            projection.type->name = pickRandomly(fuzz_rand, projection_index_types);
+            mutableNode(projection.type)->name = pickRandomly(fuzz_rand, projection_index_types);
             if (projection.type->arguments)
-                projection.type->arguments->children.clear();
+                projection.type->arguments->assumeMutableRef().children.clear();
         }
     }
 
@@ -4471,7 +4505,7 @@ void QueryFuzzer::fuzzTableFunctionName(ASTPtr & table_function)
     if (!table_function)
         return;
 
-    auto * fn = typeid_cast<ASTFunction *>(table_function.get());
+    auto * fn = typeid_cast<ASTFunction *>(&table_function->assumeMutableRef());
     if (!fn)
         return;
 
@@ -4586,18 +4620,18 @@ void QueryFuzzer::fuzzStorageArguments(ASTFunction & fn, ASTSetQuery * engine_se
 
     if (fn.arguments)
     {
-        for (auto & arg : fn.arguments->children)
+        for (auto & arg : fn.arguments->assumeMutableRef().children)
         {
             ASTPtr * value = &arg;
             String key;
 
-            if (auto * eq = arg->as<ASTFunction>(); eq && eq->name == "equals" && eq->arguments && eq->arguments->children.size() == 2)
+            if (const auto * eq = arg->as<ASTFunction>(); eq && eq->name == "equals" && eq->arguments && eq->arguments->children.size() == 2)
             {
                 const auto * key_identifier = eq->arguments->children[0]->as<ASTIdentifier>();
                 if (!key_identifier)
                     continue;
                 key = Poco::toLower(key_identifier->name());
-                value = &eq->arguments->children[1];
+                value = &eq->arguments->assumeMutableRef().children[1];
             }
 
             if (key == "partition_columns_in_data_file")
@@ -4697,9 +4731,10 @@ static ASTPtr makeSelectWithUnion(ASTs selects, SelectUnionMode mode = SelectUni
     auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
     union_query->union_mode = mode;
     union_query->list_of_modes.assign(selects.size() - 1, mode);
-    union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-    union_query->list_of_selects->children = std::move(selects);
-    union_query->children.push_back(union_query->list_of_selects);
+    auto list_of_selects = make_intrusive<ASTExpressionList>();
+    list_of_selects->children = std::move(selects);
+    union_query->list_of_selects = list_of_selects;
+    union_query->children.push_back(std::move(list_of_selects));
     return union_query;
 }
 
@@ -4738,7 +4773,7 @@ static const std::unordered_set<String> & comparisonComparators()
 /// A scalar subquery returning `expr`: without `FROM`, reading `numbers` or a table of the pool with `LIMIT 1` or an aggregate,
 /// filtered by a column of the outer query (correlated), with no row (the default value) or with more than one row (an exception).
 /// `DISTINCT`, `WHERE`, `OFFSET` and `UNION` are added by the generic `SELECT` mutations.
-ASTPtr QueryFuzzer::makeScalarSubquery(ASTPtr expr)
+MutableASTPtr QueryFuzzer::makeScalarSubquery(ASTPtr expr)
 {
     static const Strings aggregates = {"any", "anyLast", "max", "min"};
     auto select_list = make_intrusive<ASTExpressionList>();
@@ -4810,10 +4845,10 @@ void QueryFuzzer::fuzzDictionaryLayout(ASTDictionaryLayout & layout)
 {
     static const UInt64 values[] = {0, 1, 2, 3, 16, 128, 1024, 65536, 1000000};
 
-    for (auto & child : layout.parameters->children)
+    for (const auto & child : layout.parameters->children)
     {
-        auto * pair = child->as<ASTPair>();
-        auto * lit = pair && pair->second ? pair->second->as<ASTLiteral>() : nullptr;
+        const auto * pair = child->as<ASTPair>();
+        auto * lit = pair && pair->second ? pair->second->assumeMutableRef().as<ASTLiteral>() : nullptr;
 
         if (lit && lit->value.getType() == Field::Types::UInt64 && fuzz_rand() % 3 == 0)
             lit->value = values[fuzz_rand() % std::size(values)];
@@ -4823,7 +4858,7 @@ void QueryFuzzer::fuzzDictionaryLayout(ASTDictionaryLayout & layout)
 /// Swap the source to `NULL()`, drop the `WHERE` of a ClickHouse source, or fuzz its `QUERY`, `WHERE` and `INVALIDATE_QUERY` texts
 void QueryFuzzer::fuzzDictionarySource(ASTFunctionWithKeyValueArguments & source)
 {
-    auto * elements = source.elements ? source.elements->as<ASTExpressionList>() : nullptr;
+    auto * elements = source.elements ? source.elements->assumeMutableRef().as<ASTExpressionList>() : nullptr;
 
     if (!elements)
         return;
@@ -4837,8 +4872,8 @@ void QueryFuzzer::fuzzDictionarySource(ASTFunctionWithKeyValueArguments & source
         return;
     for (size_t i = 0; i < elements->children.size(); ++i)
     {
-        auto * pair = elements->children[i]->as<ASTPair>();
-        auto * lit = pair && pair->second ? pair->second->as<ASTLiteral>() : nullptr;
+        const auto * pair = elements->children[i]->as<ASTPair>();
+        auto * lit = pair && pair->second ? pair->second->assumeMutableRef().as<ASTLiteral>() : nullptr;
 
         if (!lit || lit->value.getType() != Field::Types::String)
             continue;
@@ -4867,7 +4902,7 @@ String QueryFuzzer::fuzzStructure(const String & structure)
     ParserColumnDeclarationList parser;
     const char * begin = structure.data();
     String error;
-    ASTPtr list = tryParseQuery(
+    MutableASTPtr list = tryParseQuery(
         parser,
         begin,
         structure.data() + structure.size(),
@@ -4887,7 +4922,7 @@ String QueryFuzzer::fuzzStructure(const String & structure)
         return {};
     for (auto & column_ast : columns->children)
     {
-        auto * column = column_ast->as<ASTColumnDeclaration>();
+        const auto * column = column_ast->as<ASTColumnDeclaration>();
         /// A column without a type has a default expression, which is fuzzed below
         if (!column || (column->getType() && !DataTypeFactory::instance().tryGet(column->getType())))
             return {};
@@ -5009,7 +5044,7 @@ void QueryFuzzer::fuzzExistingEngineParameters(ASTStorage & storage)
         /// Buffer(database, table, num_layers, min_time, max_time, min_rows, max_rows, min_bytes, max_bytes
         /// [, flush_time [, flush_rows [, flush_bytes]]]): tiny thresholds flush on every insert, huge ones never
         static const std::vector<UInt64> thresholds = {0, 1, 2, 10, 100, 1000, 1000000, 1000000000};
-        auto & args = storage.engine->arguments->children;
+        auto & args = storage.engine->arguments->assumeMutableRef().children;
         for (size_t i = 2; i < args.size(); ++i)
         {
             if (fuzz_rand() % 3 != 0)
@@ -5029,7 +5064,7 @@ void QueryFuzzer::fuzzExistingEngineParameters(ASTStorage & storage)
         storage.set(storage.settings, new_settings);
     }
     /// Replace a setting the test already set, with or without its engine prefix
-    auto & current = storage.settings->changes;
+    auto & current = mutableNode(storage.settings)->changes;
     for (auto & change : changes)
     {
         std::erase_if(current, [&](const SettingChange & c) { return c.name == change.name || c.name.ends_with("queue_" + change.name); });
@@ -5048,7 +5083,7 @@ void QueryFuzzer::fuzzClusterFunctionArguments(ASTFunction & fn)
     if ((!is_remote && !is_cluster_name) || !fn.arguments || fn.arguments->children.empty() || fuzz_rand() % 5 != 0)
         return;
 
-    auto & args = fn.arguments->children;
+    auto & args = fn.arguments->assumeMutableRef().children;
     if (is_remote)
         args.front() = make_intrusive<ASTLiteral>(makeRemoteHostDescriptor(fn.name == "remoteSecure"));
     else
@@ -5097,7 +5132,7 @@ void QueryFuzzer::fuzzStorageDatabaseEngine(ASTStorage & storage)
         arguments->children.push_back(make_intrusive<ASTLiteral>(bucket_url));
     }
 
-    auto * engine = storage.engine;
+    auto * engine = mutableNode(storage.engine);
     engine->name = engine_name;
     if (engine->arguments)
         engine->replace(engine->arguments, std::move(arguments));
@@ -5153,7 +5188,7 @@ void QueryFuzzer::fuzzProxyDatabaseEngine(ASTStorage & storage)
         }
     }
 
-    auto * engine = storage.engine;
+    auto * engine = mutableNode(storage.engine);
     engine->name = engine_name;
     if (engine->arguments)
         engine->replace(engine->arguments, std::move(arguments));
@@ -5195,7 +5230,7 @@ void QueryFuzzer::fuzzMergeFunctionArguments(ASTFunction & fn)
     if (fn.name != "merge" || !fn.arguments || fn.arguments->children.empty() || fuzz_rand() % 5 != 0)
         return;
 
-    auto & args = fn.arguments->children;
+    auto & args = fn.arguments->assumeMutableRef().children;
 
     auto make_database_argument = [&]() -> ASTPtr
     {
@@ -5269,7 +5304,7 @@ String QueryFuzzer::makeRemoteHostDescriptor(bool secure)
 
 /// Swap a table expression's plain-table or subquery child for the table-function AST `wrapped`,
 /// preserving the alias so references like `x.col` keep resolving.
-void QueryFuzzer::replaceTableExpressionWithFunction(ASTTableExpression & table, ASTPtr replaced, ASTPtr wrapped)
+void QueryFuzzer::replaceTableExpressionWithFunction(ASTTableExpression & table, ASTPtr replaced, MutableASTPtr wrapped)
 {
     if (const String alias = replaced->tryGetAlias(); !alias.empty())
         wrapped->setAlias(alias);
@@ -5305,7 +5340,7 @@ ASTPtr QueryFuzzer::makeShardingKey()
 }
 
 /// `remote`, `remoteSecure`, `cluster` or `clusterAllReplicas` over loopback, on `args`: a database and a table, or a `view`
-ASTPtr QueryFuzzer::makeLoopbackTableFunction(const ASTs & args)
+boost::intrusive_ptr<ASTFunction> QueryFuzzer::makeLoopbackTableFunction(const ASTs & args)
 {
     /// Choose the wrapper and its connection argument (all share the "connection, table..." shape).
     String fn_name;
@@ -5328,8 +5363,9 @@ ASTPtr QueryFuzzer::makeLoopbackTableFunction(const ASTs & args)
     }
 
     auto function = makeASTFunction(fn_name, std::move(connection));
+    auto & arguments = function->mutableChild(function->arguments).children;
     for (const auto & arg : args)
-        function->arguments->children.push_back(arg);
+        arguments.push_back(arg);
     return function;
 }
 
@@ -5342,7 +5378,7 @@ void QueryFuzzer::wrapTableAsDistributed(ASTTableExpression & table)
     if ((!table.database_and_table_name && !table.subquery) || table.table_function || fuzz_rand() % 40 != 0)
         return;
 
-    ASTPtr wrapped;
+    MutableASTPtr wrapped;
     ASTPtr replaced;
     if (table.database_and_table_name)
     {
@@ -5410,7 +5446,7 @@ void QueryFuzzer::wrapTableAsMerge(ASTTableExpression & table)
         case 2: table_arg = make_intrusive<ASTLiteral>("^" + table_name); break;
         default: table_arg = make_intrusive<ASTLiteral>("^" + table_name + "$"); break;
     }
-    ASTPtr wrapped = makeASTFunction("merge", db_arg, table_arg);
+    auto wrapped = makeASTFunction("merge", db_arg, table_arg);
     replaceTableExpressionWithFunction(table, table.database_and_table_name, std::move(wrapped));
 }
 
@@ -5467,7 +5503,7 @@ void QueryFuzzer::fuzzExplainQuery(ASTExplainQuery & explain)
     ASTPtr new_table_function;
     for (auto & child : explain.children)
     {
-        if (auto * settings_ast = typeid_cast<ASTSetQuery *>(child.get()))
+        if (auto * settings_ast = typeid_cast<ASTSetQuery *>(mutableNode(child)))
         {
             fuzzExplainSettings(*settings_ast, explain.getKind());
             settings_have_fuzzed = true;
@@ -5624,7 +5660,7 @@ ASTs QueryFuzzer::getDropQueriesForFuzzedTables(const ASTDropQuery & drop_query)
     for (size_t i = 0; i < it->second; ++i)
     {
         auto fuzzed_name = getFuzzedTableName(table_name, i);
-        auto & query = queries.emplace_back(drop_query.clone());
+        auto query = drop_query.clone();
         auto & drop = query->as<ASTDropQuery &>();
         if (is_database)
             drop.setDatabase(fuzzed_name);
@@ -5632,6 +5668,7 @@ ASTs QueryFuzzer::getDropQueriesForFuzzedTables(const ASTDropQuery & drop_query)
             drop.setTable(fuzzed_name);
         /// Just in case add IF EXISTS to avoid exceptions.
         drop.if_exists = true;
+        queries.emplace_back(std::move(query));
     }
 
     if (drop_query.kind == ASTDropQuery::Drop)
@@ -5820,7 +5857,7 @@ ASTPtr QueryFuzzer::fuzzLiteralUnderExpressionList(ASTPtr child)
         {
             auto intersect = makeASTFunction("intersectAggregations", child, child->clone());
             if (fuzz_rand() % 3 == 0)
-                intersect->arguments->children.push_back(child->clone());
+                intersect->mutableChild(intersect->arguments).children.push_back(child->clone());
             child = intersect;
         }
         if (fuzz_rand() % 3 == 0)
@@ -5843,7 +5880,7 @@ ASTPtr QueryFuzzer::fuzzLiteralUnderExpressionList(ASTPtr child)
 /// Note that it removes them even if the child is not a literal
 ASTPtr QueryFuzzer::reverseLiteralFuzzing(ASTPtr child)
 {
-    if (auto * function = child->as<ASTFunction>())
+    if (const auto * function = child->as<ASTFunction>())
     {
         static const std::unordered_set<String> can_be_reverted{
             "blockSerializedSize",
@@ -5907,9 +5944,9 @@ void QueryFuzzer::fuzzExpressionList(ASTExpressionList & expr_list)
         /// elements, assignments, ALTER commands, UNION members, grouping sets): an expression in their place emits
         /// text no parser accepts back, and readers cast every element through a throwing `as<T &>`.
         /// `fuzz(child)` below still mutates them in place.
-        if (dynamic_cast<ASTWithAlias *>(child.get()))
+        if (dynamic_cast<const ASTWithAlias *>(child.get()))
         {
-            if (auto * /*literal*/ _ = typeid_cast<ASTLiteral *>(child.get()))
+            if (const auto * /*literal*/ _ = typeid_cast<const ASTLiteral *>(child.get()))
             {
                 /// Return a fuzzed asterisk/matcher: `*`, `* LIKE/ILIKE 'pattern'`, or `table.*`,
                 /// optionally with APPLY/EXCEPT/REPLACE transformers attached.
@@ -5935,7 +5972,7 @@ void QueryFuzzer::fuzzExpressionList(ASTExpressionList & expr_list)
                 /// optionally with APPLY/EXCEPT/REPLACE transformers attached.
                 new_child = makeFuzzedAsteriskLikeMatcher();
             }
-            else if (auto * pident = typeid_cast<ASTIdentifier *>(child.get());
+            else if (const auto * pident = typeid_cast<const ASTIdentifier *>(child.get());
                      pident && !pident->isParam() && fuzz_rand() % 800 == 0)
             {
                 /// Rewrite a column reference into `{fuzz_param_N:Identifier}`, the only parameter
@@ -5943,7 +5980,8 @@ void QueryFuzzer::fuzzExpressionList(ASTExpressionList & expr_list)
                 if (auto param_ident = makeParameterizedIdentifier(*pident))
                     new_child = std::move(param_ident);
             }
-            else if (auto * ident = typeid_cast<ASTIdentifier *>(child.get()); ident && !ident->isParam() && fuzz_rand() % 250 == 0)
+            else if (const auto * ident = typeid_cast<const ASTIdentifier *>(child.get());
+                     ident && !ident->isParam() && fuzz_rand() % 250 == 0)
             {
                 /// Rewrite a column reference into one of its potential subcolumn accessors
                 /// (typeid_cast is exact, so ASTTableIdentifier / ASTQueryParameter are left alone).
@@ -6067,8 +6105,9 @@ void QueryFuzzer::fuzzExpressionList(ASTExpressionList & expr_list)
                 /// Build multiIf(cond1, e1[, cond2, e2], else): a CASE WHEN expression
                 auto multiif_func = make_intrusive<ASTFunction>();
                 multiif_func->name = "multiIf";
-                multiif_func->arguments = make_intrusive<ASTExpressionList>();
-                multiif_func->children.push_back(multiif_func->arguments);
+                auto multiif_args = make_intrusive<ASTExpressionList>();
+                multiif_func->arguments = multiif_args;
+                multiif_func->children.push_back(multiif_args);
                 const int nclauses = (fuzz_rand() % 2) + 1;
                 bool ok = true;
                 for (int ci = 0; ci < nclauses && ok; ci++)
@@ -6077,8 +6116,8 @@ void QueryFuzzer::fuzzExpressionList(ASTExpressionList & expr_list)
                     auto val = getRandomColumnLike();
                     if (cond && val)
                     {
-                        multiif_func->arguments->children.emplace_back(cond);
-                        multiif_func->arguments->children.emplace_back(val);
+                        multiif_args->children.emplace_back(cond);
+                        multiif_args->children.emplace_back(val);
                     }
                     else
                         ok = false;
@@ -6086,7 +6125,7 @@ void QueryFuzzer::fuzzExpressionList(ASTExpressionList & expr_list)
                 auto else_val = getRandomColumnLike();
                 if (ok && else_val)
                 {
-                    multiif_func->arguments->children.emplace_back(else_val);
+                    multiif_args->children.emplace_back(else_val);
                     new_child = multiif_func;
                 }
             }
@@ -6182,7 +6221,7 @@ ASTPtr QueryFuzzer::fuzzPredicate(const ASTPtr & pred, const int negProb)
     return res;
 }
 
-ASTPtr QueryFuzzer::setIdentifierAliasOrNot(ASTPtr & exp)
+MutableASTPtr QueryFuzzer::setIdentifierAliasOrNot(const MutableASTPtr & exp)
 {
     if (auto * walias = dynamic_cast<ASTWithAlias *>(exp.get()))
     {
@@ -6197,7 +6236,7 @@ ASTPtr QueryFuzzer::setIdentifierAliasOrNot(ASTPtr & exp)
         }
         else if (!alias.empty())
         {
-            ASTIdentifier * id = typeid_cast<ASTIdentifier *>(exp.get());
+            const ASTIdentifier * id = typeid_cast<const ASTIdentifier *>(exp.get());
             const int next_action = fuzz_rand() % 30;
 
             if (next_action == 0 && id && !id->name_parts.empty() && !id->isParam())
@@ -6234,7 +6273,7 @@ static const auto identifier_lambda = [](std::pair<std::string, ASTPtr> & p)
     /// Excludes parameterized identifiers (those whose identifier node has ASTQueryParameter children).
     /// ASTQueryParameter nodes ({name:type}) are not ASTIdentifiers, so they are already excluded
     /// by the typeid_cast and are handled separately via the column_like pool.
-    const auto * id = typeid_cast<ASTIdentifier *>(p.second.get());
+    const auto * id = typeid_cast<const ASTIdentifier *>(p.second.get());
     return id && !id->name_parts.empty() && !id->isParam();
 };
 
@@ -6284,7 +6323,7 @@ ASTPtr QueryFuzzer::generatePredicate()
                 /// Pick a random identifier
                 auto rand_col1 = colids.begin();
                 std::advance(rand_col1, fuzz_rand() % colids.size());
-                ASTPtr expression_1 = rand_col1->second->clone();
+                MutableASTPtr expression_1 = rand_col1->second->clone();
 
                 expression_1 = setIdentifierAliasOrNot(expression_1);
                 if (nprob == 0)
@@ -6303,7 +6342,7 @@ ASTPtr QueryFuzzer::generatePredicate()
                     for (size_t att = 0; att < 10; ++att)
                     {
                         const auto & entry = table_like[fuzz_rand() % table_like.size()];
-                        if (typeid_cast<ASTSubquery *>(entry.second.get()))
+                        if (typeid_cast<const ASTSubquery *>(entry.second.get()))
                         {
                             const String & variant = subquery_variants[fuzz_rand() % subquery_variants.size()];
                             if (variant == "exists")
@@ -6312,7 +6351,7 @@ ASTPtr QueryFuzzer::generatePredicate()
                                 next_condition = makeASTFunction(variant, expression_1, entry.second->clone());
                             break;
                         }
-                        const auto * table_expr = typeid_cast<ASTTableExpression *>(entry.second.get());
+                        const auto * table_expr = typeid_cast<const ASTTableExpression *>(entry.second.get());
                         if (table_expr && table_expr->database_and_table_name)
                         {
                             next_condition = makeASTFunction(
@@ -6333,22 +6372,23 @@ ASTPtr QueryFuzzer::generatePredicate()
                     auto set_func = make_intrusive<ASTFunction>();
                     set_func->name = use_array ? "array" : "tuple";
                     set_func->setIsOperator(true);
-                    set_func->arguments = make_intrusive<ASTExpressionList>();
-                    set_func->children.push_back(set_func->arguments);
+                    auto set_args = make_intrusive<ASTExpressionList>();
+                    set_func->arguments = set_args;
+                    set_func->children.push_back(set_args);
                     const size_t n_items = fuzz_rand() % 20 == 0 ? 0 : (fuzz_rand() % 4) + 1;
                     for (size_t j = 0; j < n_items; j++)
                     {
                         auto rand_col = column_like.begin();
                         std::advance(rand_col, fuzz_rand() % column_like.size());
-                        set_func->arguments->children.push_back(rand_col->second->clone());
+                        set_args->children.push_back(rand_col->second->clone());
                     }
                     next_condition = makeASTFunction(inVariants()[fuzz_rand() % inVariants().size()], expression_1, set_func);
                 }
                 else if (nprob == 3 && !column_like.empty())
                 {
                     /// col BETWEEN lo AND hi (as greaterOrEquals(col, lo) AND lessOrEquals(col, hi))
-                    ASTPtr lo = column_like[fuzz_rand() % column_like.size()].second->clone();
-                    ASTPtr hi = column_like[fuzz_rand() % column_like.size()].second->clone();
+                    MutableASTPtr lo = column_like[fuzz_rand() % column_like.size()].second->clone();
+                    MutableASTPtr hi = column_like[fuzz_rand() % column_like.size()].second->clone();
                     lo = setIdentifierAliasOrNot(lo);
                     hi = setIdentifierAliasOrNot(hi);
                     next_condition = makeASTFunction(
@@ -6377,7 +6417,7 @@ ASTPtr QueryFuzzer::generatePredicate()
                     /// Pick any other column reference
                     auto rand_col2 = column_like.begin();
                     std::advance(rand_col2, fuzz_rand() % column_like.size());
-                    ASTPtr expression_2 = rand_col2->second->clone();
+                    MutableASTPtr expression_2 = rand_col2->second->clone();
 
                     expression_2 = setIdentifierAliasOrNot(expression_2);
                     if (fuzz_rand() % 3 == 0)
@@ -6513,7 +6553,7 @@ void QueryFuzzer::addStreamTimeAttribute(ASTSelectQuery & select)
         if (fuzz_rand() % 30 == 0)
         {
             if (auto arg = getRandomColumnLike())
-                fn->arguments->children.push_back(arg);
+                fn->mutableChild(fn->arguments).children.push_back(arg);
         }
         return fn;
     };
@@ -6542,7 +6582,7 @@ void QueryFuzzer::addStreamTimeAttribute(ASTSelectQuery & select)
             if (fuzz_rand() % 3 == 0)
                 expr = makeASTFunction(pickRandomly(fuzz_rand, wrappers), expr);
             if (select.select())
-                select.select()->children.push_back(expr);
+                select.select()->assumeMutableRef().children.push_back(expr);
             break;
         }
         case 3:
@@ -6554,7 +6594,7 @@ void QueryFuzzer::addStreamTimeAttribute(ASTSelectQuery & select)
         case 5:
             /// Only extend an existing plain key list: a new GROUP BY breaks every non-aggregated column
             if (ASTPtr group_by = select.groupBy(); group_by && !select.group_by_with_grouping_sets)
-                group_by->children.push_back(make_time_attribute());
+                group_by->assumeMutableRef().children.push_back(make_time_attribute());
             break;
         default:
             /// Rejected in PREWHERE
@@ -6746,32 +6786,32 @@ ASTPtr QueryFuzzer::addJoinClause()
         if (old_alias.empty() || fuzz_rand() % 2 == 0)
         {
             /// It has no alias or overwrite old one
-            if (typeid_cast<ASTTableExpression *>(input_table.get()))
+            if (typeid_cast<const ASTTableExpression *>(input_table.get()))
             {
-                table_exp = input_table->clone();
-                auto * otexp = typeid_cast<ASTTableExpression *>(table_exp.get());
+                auto otexp_ptr = input_table->clone();
+                auto * otexp = typeid_cast<ASTTableExpression *>(otexp_ptr.get());
                 auto & otable_exp_child = otexp->database_and_table_name
                     ? otexp->database_and_table_name
                     : (otexp->table_function ? otexp->table_function : otexp->subquery);
-                auto * otable_exp_alias = dynamic_cast<ASTWithAlias *>(otable_exp_child.get());
+                const auto * otable_exp_alias = dynamic_cast<const ASTWithAlias *>(otable_exp_child.get());
                 if (otable_exp_alias)
                 {
-                    otable_exp_alias->setAlias(next_alias);
+                    otexp->mutableChild(otable_exp_child).setAlias(next_alias);
                 }
+                table_exp = std::move(otexp_ptr);
             }
-            else if (dynamic_cast<ASTWithAlias *>(input_table.get()))
+            else if (dynamic_cast<const ASTWithAlias *>(input_table.get()))
             {
-                ASTPtr child = input_table->clone();
-                table_exp = make_intrusive<ASTTableExpression>();
-                auto * ntexp = typeid_cast<ASTTableExpression *>(table_exp.get());
+                auto child = input_table->clone();
+                auto ntexp = make_intrusive<ASTTableExpression>();
 
                 child->setAlias(next_alias);
                 ntexp->children.push_back(child);
-                if (typeid_cast<ASTSubquery *>(input_table.get()))
+                if (typeid_cast<const ASTSubquery *>(input_table.get()))
                 {
                     ntexp->subquery = ntexp->children.back();
                 }
-                else if (typeid_cast<ASTFunction *>(input_table.get()))
+                else if (typeid_cast<const ASTFunction *>(input_table.get()))
                 {
                     ntexp->table_function = ntexp->children.back();
                 }
@@ -6779,6 +6819,7 @@ ASTPtr QueryFuzzer::addJoinClause()
                 {
                     ntexp->database_and_table_name = ntexp->children.back();
                 }
+                table_exp = std::move(ntexp);
             }
             else
             {
@@ -6788,12 +6829,12 @@ ASTPtr QueryFuzzer::addJoinClause()
         else
         {
             /// It already has an alias, so make a reference to it
-            table_exp = make_intrusive<ASTTableExpression>();
-            auto * ntexp = typeid_cast<ASTTableExpression *>(table_exp.get());
+            auto ntexp = make_intrusive<ASTTableExpression>();
             auto new_identifier = make_intrusive<ASTTableIdentifier>(old_alias);
             new_identifier->setAlias(next_alias);
             ntexp->children.push_back(new_identifier);
             ntexp->database_and_table_name = ntexp->children.back();
+            table_exp = std::move(ntexp);
         }
 
         /// NATURAL JOIN and PASTE JOIN do not take ON/USING — only attach a condition for other joins.
@@ -6805,7 +6846,7 @@ ASTPtr QueryFuzzer::addJoinClause()
                 /// Pick a random column
                 auto rand_col1 = colids.begin();
                 std::advance(rand_col1, fuzz_rand() % colids.size());
-                const auto * id1 = typeid_cast<ASTIdentifier *>(rand_col1->second.get());
+                const auto * id1 = typeid_cast<const ASTIdentifier *>(rand_col1->second.get());
 
                 /// Use another random column
                 /// Most of the times, search from the identifier list
@@ -6815,8 +6856,8 @@ ASTPtr QueryFuzzer::addJoinClause()
 
                 const String id1_alias = id1->tryGetAlias();
                 const String & nidentifier = (id1_alias.empty() || (fuzz_rand() % 2 == 0)) ? id1->shortName() : id1_alias;
-                ASTPtr expression_1 = make_intrusive<ASTIdentifier>(Strings{next_alias, nidentifier});
-                ASTPtr expression_2 = rand_col2->second->clone();
+                MutableASTPtr expression_1 = make_intrusive<ASTIdentifier>(Strings{next_alias, nidentifier});
+                MutableASTPtr expression_2 = rand_col2->second->clone();
 
                 expression_2 = setIdentifierAliasOrNot(expression_2);
                 if (fuzz_rand() % 3 == 0)
@@ -8018,7 +8059,7 @@ static ASTPtr makeAssignment(const String & column, ASTPtr expr)
 /// Rewrite a lightweight `DELETE FROM` / `UPDATE` into the equivalent `ALTER TABLE` mutation,
 /// feeding the same payload through the other pipeline; the trailing query `SETTINGS` clause is
 /// carried over (both forms share the ASTQueryWithOutput path) so e.g. `mutations_sync` is kept.
-static ASTPtr lightweightToAlterMutation(
+static MutableASTPtr lightweightToAlterMutation(
     const ASTQueryWithTableAndOutput & source,
     const String & cluster,
     ASTAlterCommand::Type type,
@@ -8029,7 +8070,7 @@ static ASTPtr lightweightToAlterMutation(
 {
     auto command = make_intrusive<ASTAlterCommand>();
     command->type = type;
-    const auto fill_member = [&](IAST *& member, const ASTPtr & source_member)
+    const auto fill_member = [&](const IAST *& member, const ASTPtr & source_member)
     {
         if (source_member)
             command->set(member, source_member->clone());
@@ -8145,12 +8186,12 @@ void QueryFuzzer::swapDeleteUpdate(ASTAlterCommand & command)
 }
 
 /// A lightweight mutation rewritten into `ALTER`: sometimes swap DELETE ↔ UPDATE, then half of the time go back to the lightweight form
-ASTPtr QueryFuzzer::fuzzMutationForm(ASTPtr alter)
+ASTPtr QueryFuzzer::fuzzMutationForm(MutableASTPtr alter)
 {
     if (fuzz_rand() % 3 != 0)
         return alter;
     auto & query = alter->as<ASTAlterQuery &>();
-    swapDeleteUpdate(query.command_list->children.front()->as<ASTAlterCommand &>());
+    swapDeleteUpdate(query.mutableChild(query.command_list).mutableChild(0).as<ASTAlterCommand &>());
     if (fuzz_rand() % 2 == 0)
         if (auto lightweight = alterMutationToLightweight(query))
             return lightweight;
@@ -8213,7 +8254,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     }
 
     // The fuzzing.
-    if (auto * with_union = typeid_cast<ASTSelectWithUnionQuery *>(ast.get()))
+    if (auto * with_union = typeid_cast<ASTSelectWithUnionQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 20 == 0)
         {
@@ -8224,7 +8265,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             else
                 with_union->union_mode = mode;
         }
-        auto & union_members = with_union->list_of_selects->children;
+        auto & union_members = with_union->list_of_selects->assumeMutableRef().children;
         if (union_members.size() > 1 && fuzz_rand() % 100 == 0)
         {
             /// Drop a random member from the UNION; rebuild modes to keep sizes in sync.
@@ -8255,7 +8296,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// the second branch throws a LOGICAL_ERROR ("Column identifier is already registered").
         /// Normalize any duplicate siblings by cloning them.
         {
-            std::unordered_set<IAST *> seen;
+            std::unordered_set<const IAST *> seen;
             for (auto & member : union_members)
                 if (!seen.insert(member.get()).second)
                     member = member->clone();
@@ -8278,7 +8319,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             ast = explain;
         }
     }
-    else if (auto * with_intersect_except = typeid_cast<ASTSelectIntersectExceptQuery *>(ast.get()))
+    else if (auto * with_intersect_except = typeid_cast<ASTSelectIntersectExceptQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 20 == 0)
         {
@@ -8329,17 +8370,17 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
         }
     }
-    else if (auto * tables = typeid_cast<ASTTablesInSelectQuery *>(ast.get()))
+    else if (auto * tables = typeid_cast<ASTTablesInSelectQuery *>(mutableNode(ast)))
     {
         fuzz(tables->children);
     }
-    else if (auto * tables_element = typeid_cast<ASTTablesInSelectQueryElement *>(ast.get()))
+    else if (auto * tables_element = typeid_cast<ASTTablesInSelectQueryElement *>(mutableNode(ast)))
     {
         fuzz(tables_element->table_join);
         fuzz(tables_element->table_expression);
         fuzz(tables_element->array_join);
     }
-    else if (auto * table_expr = typeid_cast<ASTTableExpression *>(ast.get()))
+    else if (auto * table_expr = typeid_cast<ASTTableExpression *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 30 == 0)
         {
@@ -8483,7 +8524,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
             else
             {
-                auto & stream = table_expr->stream_settings->as<ASTStreamSettings &>();
+                auto & stream = table_expr->stream_settings->assumeMutableRef().as<ASTStreamSettings &>();
                 if (fuzz_rand() % 10 == 0)
                 {
                     /// Toggle between bare STREAM, STREAM TAIL and STREAM CURSOR, or regenerate the cursor
@@ -8548,28 +8589,28 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// reads as `equals(identifier, value)` binds nothing, leaving its placeholder unset.
         callTableAsParameterizedView(*table_expr);
     }
-    else if (auto * expr_list = typeid_cast<ASTExpressionList *>(ast.get()))
+    else if (auto * expr_list = typeid_cast<ASTExpressionList *>(mutableNode(ast)))
     {
         fuzzExpressionList(*expr_list);
     }
-    else if (auto * storage_order_by_element = typeid_cast<ASTStorageOrderByElement *>(ast.get()))
+    else if (auto * storage_order_by_element = typeid_cast<ASTStorageOrderByElement *>(mutableNode(ast)))
     {
         /// Toggle ASC ↔ DESC on individual MergeTree ORDER BY key columns
         if (fuzz_rand() % 10 == 0)
             storage_order_by_element->direction = -storage_order_by_element->direction;
         fuzz(storage_order_by_element->children);
     }
-    else if (auto * order_by_element = typeid_cast<ASTOrderByElement *>(ast.get()))
+    else if (auto * order_by_element = typeid_cast<ASTOrderByElement *>(mutableNode(ast)))
     {
         fuzzOrderByElement(order_by_element);
         fuzz(order_by_element->children);
     }
-    else if (auto * fn = typeid_cast<ASTFunction *>(ast.get()))
+    else if (auto * fn = typeid_cast<ASTFunction *>(mutableNode(ast)))
     {
         static const std::unordered_set<String> cast_functions = {"_CAST", "CAST", "accurateCast", "accurateCastOrNull"};
 
-        fuzzColumnLikeExpressionList(fn->arguments.get());
-        fuzzColumnLikeExpressionList(fn->parameters.get());
+        fuzzColumnLikeExpressionList(mutableNode(fn->arguments));
+        fuzzColumnLikeExpressionList(mutableNode(fn->parameters));
 
         /// Swap the whole arguments/parameters lists, e.g. turning quantile(0.9)(x) into quantile(x)(0.9)
         if (fn->arguments && fn->parameters && fuzz_rand() % 100 == 0)
@@ -8587,7 +8628,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 old_type = DataTypeFactory::instance().tryGet(type_literal->value.safeGet<String>());
             const auto new_type = old_type ? fuzzDataType(old_type) : getRandomType();
 
-            fn->arguments->children[1] = make_intrusive<ASTLiteral>(new_type->getName());
+            fn->arguments->assumeMutableRef().children[1] = make_intrusive<ASTLiteral>(new_type->getName());
         }
         else if (AggregateUtils::isAggregateFunction(*fn))
         {
@@ -8670,11 +8711,11 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                         /// When removing If/ArgMin/ArgMax/Resample: drop the last argument
                         if ((combo == "If" || combo == "ArgMin" || combo == "ArgMax" || combo == "Resample") && fn->arguments
                             && !fn->arguments->children.empty())
-                            fn->arguments->children.pop_back();
+                            fn->arguments->assumeMutableRef().children.pop_back();
                         /// `Resample` also appended its `(start, end, step)` parameters. An empty list would format as `f()(x)`
                         if (combo == "Resample" && fn->parameters)
                         {
-                            auto & params = fn->parameters->children;
+                            auto & params = fn->parameters->assumeMutableRef().children;
                             params.resize(params.size() > 3 ? params.size() - 3 : 0);
                             if (params.empty())
                             {
@@ -8712,20 +8753,20 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                                 }
                                 /// Mostly non-negative: a negative start over an unsigned key is always an empty range
                                 const Int64 start = static_cast<Int64>(fuzz_rand() % 11) - (fuzz_rand() % 5 == 0 ? 10 : 0);
-                                fn->parameters->children.push_back(make_intrusive<ASTLiteral>(start));
+                                fn->parameters->assumeMutableRef().children.push_back(make_intrusive<ASTLiteral>(start));
                                 const Int64 end = start + static_cast<Int64>(fuzz_rand() % 100);
-                                fn->parameters->children.push_back(make_intrusive<ASTLiteral>(end));
-                                fn->parameters->children.push_back(make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 10)));
+                                fn->parameters->assumeMutableRef().children.push_back(make_intrusive<ASTLiteral>(end));
+                                fn->parameters->assumeMutableRef().children.push_back(make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 10)));
                             }
                             if (extra_argument)
                             {
-                                fn->arguments->children.push_back(std::move(extra_argument));
+                                fn->arguments->assumeMutableRef().children.push_back(std::move(extra_argument));
                             }
                             /// When adding Tuple: every argument must be a Tuple of the same size,
                             /// so wrap each in a 1-element tuple to keep the call valid.
                             else if (c == "Tuple")
                             {
-                                for (auto & arg : fn->arguments->children)
+                                for (auto & arg : fn->arguments->assumeMutableRef().children)
                                     arg = makeASTFunction("tuple", arg);
                             }
                         };
@@ -8761,13 +8802,13 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             /// More often than argument literals: parameters are sizes and counts, the usual overflow targets.
             if (fn->parameters && fuzz_rand() % 8 == 0)
             {
-                for (auto & p : fn->parameters->children)
-                    if (auto * lit = p->as<ASTLiteral>())
+                for (const auto & p : fn->parameters->children)
+                    if (auto * lit = p->assumeMutableRef().as<ASTLiteral>())
                         lit->value = fuzzField(lit->value);
             }
             /// The parameter of `groupFormat(format)(...)` is an output format name
             if (startsWith(fn->name, "groupFormat") && fn->parameters && !fn->parameters->children.empty() && fuzz_rand() % 4 == 0)
-                fn->parameters->children[0] = make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, dataFormats()));
+                fn->parameters->assumeMutableRef().children[0] = make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, dataFormats()));
             fn->setNullsAction(fuzzNullsAction(fn->getNullsAction()));
         }
         else if (fuzz_rand() % 30 == 0)
@@ -8795,11 +8836,11 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 /// The tokenizer must agree with the text index's own for the index to be used. The
                 /// nested spec carries its own parameters, so drop the flat trailing ones that `tokens`
                 /// also accepts (`tokens(s, 'icu', 'ja')`) rather than leaving them dangling.
-                fn->arguments->children.resize(1);
-                fn->arguments->children.push_back(make_intrusive<ASTLiteral>(makeTextTokenizerArgument()));
+                fn->arguments->assumeMutableRef().children.resize(1);
+                fn->arguments->assumeMutableRef().children.push_back(make_intrusive<ASTLiteral>(makeTextTokenizerArgument()));
             }
             else if (text_search_functions.contains(fn->name) && fn->arguments->children.size() > 2)
-                fn->arguments->children.resize(2);
+                fn->arguments->assumeMutableRef().children.resize(2);
         }
 
         /// Add, replace or drop the `ESCAPE 'c'` argument of the `LIKE` / `SIMILAR TO` family
@@ -8807,7 +8848,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         {
             /// "!" goes last: the style check rejects an exclamation mark followed by `",`.
             static const Strings escapes = {"#", "\\", "%", "_", "|", "[", "'", "$", "a", "", "ab", "!"};
-            auto & args = fn->arguments->children;
+            auto & args = fn->arguments->assumeMutableRef().children;
 
             if (args.size() == 3 && fuzz_rand() % 3 == 0)
             {
@@ -8825,18 +8866,18 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// (2) prepend a function name to a HOF that currently has no lambda/identifier first arg.
         if (fn->arguments && !fn->arguments->children.empty() && fuzz_rand() % 30 == 0)
         {
-            auto * first_arg = fn->arguments->children[0]->as<ASTFunction>();
+            const auto * first_arg = fn->arguments->children[0]->as<ASTFunction>();
             if (first_arg && first_arg->name == "lambda")
             {
                 const auto & group = swapFuncs()[fuzz_rand() % swapFuncs().size()];
-                fn->arguments->children[0] = make_intrusive<ASTIdentifier>(pickRandomly(fuzz_rand, group));
+                fn->arguments->assumeMutableRef().children[0] = make_intrusive<ASTIdentifier>(pickRandomly(fuzz_rand, group));
             }
             else if (
                 lambdaAcceptingFuncs().contains(fn->name) && !(first_arg && first_arg->name == "lambda")
                 && !fn->arguments->children[0]->as<ASTIdentifier>())
             {
                 const auto & group = swapFuncs()[fuzz_rand() % swapFuncs().size()];
-                fn->arguments->children.insert(
+                fn->arguments->assumeMutableRef().children.insert(
                     fn->arguments->children.begin(), make_intrusive<ASTIdentifier>(pickRandomly(fuzz_rand, group)));
             }
         }
@@ -8845,7 +8886,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// argument of a HOF, or drop a stage of an existing chain.
         if (fn->arguments && !fn->arguments->children.empty() && lambdaAcceptingFuncs().contains(fn->name) && fuzz_rand() % 30 == 0)
         {
-            auto & first = fn->arguments->children[0];
+            auto & first = fn->arguments->assumeMutableRef().children[0];
             const auto * first_fn = first->as<ASTFunction>();
             const bool is_compose = first_fn && first_fn->name == "__compose" && first_fn->isOperator() && first_fn->arguments
                 && first_fn->arguments->children.size() == 2;
@@ -8895,7 +8936,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
 
         if (fn->isWindowFunction() && fn->window_definition)
         {
-            auto & def = fn->window_definition->as<ASTWindowDefinition &>();
+            auto & def = fn->window_definition->assumeMutableRef().as<ASTWindowDefinition &>();
             fuzzWindowDefinition(def);
         }
 
@@ -8915,7 +8956,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                     /// Exact for the set-like states (`uniqExact`, `groupUniqArray`, `groupBitmap` ...), `NOT_IMPLEMENTED` otherwise
                     auto intersect = makeASTFunction("intersectAggregations", ast, ast->clone());
                     if (fuzz_rand() % 3 == 0)
-                        intersect->arguments->children.push_back(ast->clone());
+                        intersect->mutableChild(intersect->arguments).children.push_back(ast->clone());
                     ast = intersect;
                     break;
                 }
@@ -8948,8 +8989,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             /// Rewritten in place: a parent can keep a raw pointer to this node, e.g. `ASTCreateQuery::as_table_function`.
             const bool in_ranges = fuzz_rand() % 3 == 0;
             ASTs args;
-            args.swap(fn->arguments->children);
-            auto & new_args = fn->arguments->children;
+            args.swap(fn->arguments->assumeMutableRef().children);
+            auto & new_args = fn->arguments->assumeMutableRef().children;
             new_args.push_back(make_intrusive<ASTLiteral>(fn->name));
             fn->name = in_ranges ? "arrayReduceInRanges" : "arrayReduce";
             if (in_ranges)
@@ -8961,9 +9002,9 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 new_args.push_back(makeASTFunction("groupArray", arg));
         }
     }
-    else if (auto * aj = typeid_cast<ASTArrayJoin *>(ast.get()))
+    else if (auto * aj = typeid_cast<ASTArrayJoin *>(mutableNode(ast)))
     {
-        fuzzColumnLikeExpressionList(aj->expression_list.get());
+        fuzzColumnLikeExpressionList(mutableNode(aj->expression_list));
 
         if (fuzz_rand() % 30 == 0)
         {
@@ -8973,7 +9014,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (aj->expression_list)
             fuzz(aj->expression_list);
     }
-    else if (auto * tj = typeid_cast<ASTTableJoin *>(ast.get()))
+    else if (auto * tj = typeid_cast<ASTTableJoin *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 30 == 0)
         {
@@ -9015,7 +9056,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         {
             if (tj->using_expression_list)
             {
-                fuzzColumnLikeExpressionList(tj->using_expression_list.get());
+                fuzzColumnLikeExpressionList(mutableNode(tj->using_expression_list));
             }
             else if (tj->on_expression)
             {
@@ -9035,7 +9076,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         else if (tj->on_expression)
             fuzz(tj->on_expression);
     }
-    else if (auto * select = typeid_cast<ASTSelectQuery *>(ast.get()))
+    else if (auto * select = typeid_cast<ASTSelectQuery *>(mutableNode(ast)))
     {
         /// Track SELECT-query nesting (1 = the outermost SELECT). The raw
         /// `current_ast_depth` cannot identify the outer query: a plain SELECT
@@ -9048,7 +9089,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// subqueries see a nesting level greater than 1.
         ScopedIncrement select_nesting_increment(current_select_nesting);
 
-        fuzzColumnLikeExpressionList(select->select().get());
+        fuzzColumnLikeExpressionList(mutableNode(select->select()));
 
         if (fuzz_rand() % 50 == 0)
         {
@@ -9068,7 +9109,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 if (fuzz_rand() % 200 == 0)
                     select->recursive_with = !select->recursive_with;
                 /// Remove a random CTE element if multiple exist
-                auto & with_children = select->with()->children;
+                auto & with_children = select->with()->assumeMutableRef().children;
                 if (with_children.size() > 1 && fuzz_rand() % 50 == 0)
                     with_children.erase(with_children.begin() + fuzz_rand() % with_children.size());
                 /// A CTE may reference an earlier one, so permuting them makes forward references
@@ -9084,18 +9125,18 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             if (next_action == 0 && !select->refTables()->children.empty())
             {
                 if (ASTPtr new_join = addJoinClause())
-                    select->refTables()->children.emplace_back(new_join);
+                    select->refTables()->assumeMutableRef().children.emplace_back(new_join);
             }
             else if (next_action == 1 && select->refTables()->children.size() > 1)
             {
-                auto & children = select->refTables()->children;
+                auto & children = select->refTables()->assumeMutableRef().children;
 
                 /// Don't remove first FROM table
                 children.erase(children.begin() + (fuzz_rand() % (children.size() - 1)) + 1);
             }
             else if (next_action == 2 && select->refTables()->children.size() > 1)
             {
-                auto & children = select->refTables()->children;
+                auto & children = select->refTables()->assumeMutableRef().children;
 
                 if (children.size() > 2 && fuzz_rand() % 2 == 0)
                 {
@@ -9113,7 +9154,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
 
                     for (const auto & child : children)
                     {
-                        auto * element = typeid_cast<ASTTablesInSelectQueryElement *>(child.get());
+                        auto * element = typeid_cast<ASTTablesInSelectQueryElement *>(mutableNode(child));
                         if (element && element->table_expression)
                         {
                             elements.push_back(element);
@@ -9129,7 +9170,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             if (fuzz_rand() % 30 == 0 && !select->refTables()->children.empty())
             {
                 if (ASTPtr arr_join = addArrayJoinClause())
-                    select->refTables()->children.emplace_back(arr_join);
+                    select->refTables()->assumeMutableRef().children.emplace_back(arr_join);
             }
         }
         if (select->groupBy().get())
@@ -9138,7 +9179,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             /// for TLP GROUP BY, TLP HAVING, and TLP Aggregate oracles.
             if (!oracle_mode && fuzz_rand() % 50 == 0)
             {
-                select->groupBy()->children.clear();
+                select->groupBy()->assumeMutableRef().children.clear();
                 select->setExpression(ASTSelectQuery::Expression::GROUP_BY, {});
                 select->group_by_with_grouping_sets = false;
                 select->group_by_with_rollup = false;
@@ -9164,13 +9205,13 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             if (select->groupBy().get() && !select->groupBy()->children.empty() && fuzz_rand() % 20 == 0)
             {
                 /// Permute GROUP BY list
-                auto * list = assert_cast<ASTExpressionList *>(select->groupBy().get());
+                auto * list = assert_cast<ASTExpressionList *>(mutableNode(select->groupBy()));
 
                 std::shuffle(list->children.begin(), list->children.end(), fuzz_rand);
             }
             if (select->groupBy().get())
             {
-                auto * outer = assert_cast<ASTExpressionList *>(select->groupBy().get());
+                auto * outer = assert_cast<ASTExpressionList *>(mutableNode(select->groupBy()));
                 if (select->group_by_with_grouping_sets)
                 {
                     auto & sets = outer->children;
@@ -9186,9 +9227,9 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                     if (!sets.empty() && fuzz_rand() % 30 == 0)
                     {
                         const auto & src = sets[fuzz_rand() % sets.size()];
-                        if (typeid_cast<ASTExpressionList *>(src.get()))
+                        if (typeid_cast<const ASTExpressionList *>(src.get()))
                         {
-                            ASTPtr cloned = src->clone();
+                            auto cloned = src->clone();
                             auto * clone_list = assert_cast<ASTExpressionList *>(cloned.get());
                             if (!clone_list->children.empty() && fuzz_rand() % 2 == 0)
                                 clone_list->children.erase(clone_list->children.begin() + fuzz_rand() % clone_list->children.size());
@@ -9202,7 +9243,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                     /// Per-set: add or remove one expression
                     for (auto & set_ast : sets)
                     {
-                        if (auto * set_list = typeid_cast<ASTExpressionList *>(set_ast.get()))
+                        if (auto * set_list = typeid_cast<ASTExpressionList *>(mutableNode(set_ast)))
                         {
                             if (!set_list->children.empty() && fuzz_rand() % 20 == 0)
                                 set_list->children.erase(set_list->children.begin() + fuzz_rand() % set_list->children.size());
@@ -9348,7 +9389,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         {
             if (fuzz_rand() % 50 == 0)
             {
-                select->orderBy()->children.clear();
+                select->orderBy()->assumeMutableRef().children.clear();
                 select->setExpression(ASTSelectQuery::Expression::ORDER_BY, {});
                 select->order_by_all = false;
             }
@@ -9358,7 +9399,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 {
                     select->order_by_all = !select->order_by_all;
                 }
-                fuzzOrderByList(select->orderBy().get(), select->select()->children.size());
+                fuzzOrderByList(mutableNode(select->orderBy()), select->select()->children.size());
             }
         }
         /// `SHUFFLE` in place of `ORDER BY` returns the rows in random order, so not in the oracle mode.
@@ -9488,12 +9529,12 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 }
             }
         }
-        fuzzColumnLikeExpressionList(select->limitBy().get());
+        fuzzColumnLikeExpressionList(mutableNode(select->limitBy()));
 
         /// Fuzz WINDOW clause
         if (select->window())
         {
-            auto & window_children = select->window()->children;
+            auto & window_children = select->window()->assumeMutableRef().children;
             if (!window_children.empty() && fuzz_rand() % 100 == 0)
             {
                 /// Drop the entire WINDOW clause
@@ -9534,7 +9575,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
 
             if (select->window())
             {
-                select->window()->children.push_back(std::move(elem));
+                select->window()->assumeMutableRef().children.push_back(std::move(elem));
             }
             else
             {
@@ -9558,7 +9599,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 select->setExpression(ASTSelectQuery::Expression::INTERPOLATE, {});
             else
             {
-                auto & interpolate_children = select->interpolate()->children;
+                auto & interpolate_children = select->interpolate()->assumeMutableRef().children;
                 if (interpolate_children.size() > 1 && fuzz_rand() % 50 == 0)
                     interpolate_children.erase(interpolate_children.begin() + fuzz_rand() % interpolate_children.size());
                 /// An interpolate expression may read another interpolated column, so permuting
@@ -9574,13 +9615,13 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
 
         fuzz(select->children);
     }
-    else if (auto * set = typeid_cast<ASTSetQuery *>(ast.get()))
+    else if (auto * set = typeid_cast<ASTSetQuery *>(mutableNode(ast)))
     {
         /// Permute the settings order (reparse-safe; stresses order-dependent settings application)
         if (set->changes.size() > 1 && fuzz_rand() % 20 == 0)
             std::shuffle(set->changes.begin(), set->changes.end(), fuzz_rand);
     }
-    else if (auto * param = typeid_cast<ASTQueryParameter *>(ast.get()))
+    else if (auto * param = typeid_cast<ASTQueryParameter *>(mutableNode(ast)))
     {
         /// Occasionally mutate the declared type of the parameter, stressing the substitution
         /// and type-coercion code paths.
@@ -9595,7 +9636,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             last_query_parameters[param->name] = generateParamValue();
         }
     }
-    else if (auto * literal = typeid_cast<ASTLiteral *>(ast.get()))
+    else if (auto * literal = typeid_cast<ASTLiteral *>(mutableNode(ast)))
     {
         // There is a caveat with fuzzing the children: many ASTs also keep the
         // links to particular children in own fields. This means that replacing
@@ -9610,7 +9651,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             literal->value = fuzzField(literal->value);
         }
     }
-    else if (auto * create_query = typeid_cast<ASTCreateQuery *>(ast.get()))
+    else if (auto * create_query = typeid_cast<ASTCreateQuery *>(mutableNode(ast)))
     {
         /// Toggle CREATE ↔ ATTACH to exercise the attach path with the same schema
         if (fuzz_rand() % 100 == 0)
@@ -9625,7 +9666,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         fuzzCreateQuery(*create_query);
     }
-    else if (auto * drop_query = typeid_cast<ASTDropQuery *>(ast.get()))
+    else if (auto * drop_query = typeid_cast<ASTDropQuery *>(mutableNode(ast)))
     {
         /// Cycle between DROP / DETACH / TRUNCATE. The [ALL] TABLES form parses only for TRUNCATE and
         /// multiple table names only for DROP, so skip the flip when either is present.
@@ -9683,7 +9724,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// only — the formatter rejects anything else). Growing the list is DROP-only.
         if (drop_query->database_and_tables)
         {
-            auto & tabs = drop_query->database_and_tables->children;
+            auto & tabs = drop_query->database_and_tables->assumeMutableRef().children;
             if (tabs.size() > 1 && fuzz_rand() % 50 == 0)
                 tabs.erase(tabs.begin() + fuzz_rand() % tabs.size());
             if (drop_query->kind == ASTDropQuery::Drop && !tabs.empty() && fuzz_rand() % 50 == 0)
@@ -9722,18 +9763,18 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             ast = std::move(undrop);
         }
     }
-    else if (auto * create_index_query = typeid_cast<ASTCreateIndexQuery *>(ast.get()))
+    else if (auto * create_index_query = typeid_cast<ASTCreateIndexQuery *>(mutableNode(ast)))
     {
         fuzzTableName(*create_index_query);
         /// Apply the same index-specific mutations as CREATE TABLE and ALTER TABLE ADD INDEX
         if (create_index_query->index_decl)
-            if (auto * idx = create_index_query->index_decl->as<ASTIndexDeclaration>())
+            if (auto * idx = create_index_query->index_decl->assumeMutableRef().as<ASTIndexDeclaration>())
                 fuzzIndexDeclaration(*idx);
         if (fuzz_rand() % 20 == 0)
             create_index_query->if_not_exists = !create_index_query->if_not_exists;
         fuzzChildrenWithAlias(*create_index_query, create_index_query->index_decl);
     }
-    else if (auto * drop_index_query = typeid_cast<ASTDropIndexQuery *>(ast.get()))
+    else if (auto * drop_index_query = typeid_cast<ASTDropIndexQuery *>(mutableNode(ast)))
     {
         fuzzTableName(*drop_index_query);
         if (fuzz_rand() % 20 == 0)
@@ -9741,7 +9782,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// Every child is a bare identifier, and `fuzz` has no branch for those, so there is nothing
         /// here to recurse into.
     }
-    else if (auto * insert_query = typeid_cast<ASTInsertQuery *>(ast.get()))
+    else if (auto * insert_query = typeid_cast<ASTInsertQuery *>(mutableNode(ast)))
     {
         /// The inline data is never rewritten, so its pointers into the original query text stay valid;
         /// the per-table copies `getQueriesForFuzzedTables` emits are unfuzzed.
@@ -9797,7 +9838,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             if (!select_union || !select_union->list_of_selects || select_union->list_of_selects->children.empty())
                 return nullptr;
             const auto & selects = select_union->list_of_selects->children;
-            auto * select_query = selects[fuzz_rand() % selects.size()]->as<ASTSelectQuery>();
+            auto * select_query = selects[fuzz_rand() % selects.size()]->assumeMutableRef().as<ASTSelectQuery>();
             return select_query && select_query->select() && !select_query->select()->children.empty() ? select_query : nullptr;
         };
         /// Wrap a value of the `SELECT` list in a scalar subquery, keeping its alias outside
@@ -9805,29 +9846,30 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         {
             if (auto * select_query = random_inserted_select())
             {
-                auto & value = select_query->select()->children[fuzz_rand() % select_query->select()->children.size()];
+                auto & value = select_query->select()->assumeMutableRef().children[fuzz_rand() % select_query->select()->children.size()];
                 /// Asterisks and column matchers have no alias and can't be a scalar subquery
                 if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(value.get()))
                 {
                     const String alias = with_alias->alias;
                     auto inner = value->clone();
                     inner->setAlias("");
-                    value = makeScalarSubquery(std::move(inner));
-                    value->setAlias(alias);
+                    auto subquery = makeScalarSubquery(std::move(inner));
+                    subquery->setAlias(alias);
+                    value = std::move(subquery);
                 }
             }
         }
         /// Remove a column from the explicit column list (exercises DEFAULT filling)
         if (insert_query->columns && insert_query->columns->children.size() > 1 && fuzz_rand() % 100 == 0)
         {
-            insert_query->columns->children.erase(
+            insert_query->columns->assumeMutableRef().children.erase(
                 insert_query->columns->children.begin() + fuzz_rand() % insert_query->columns->children.size());
         }
         /// Drop the column list, repeat a column, add a column of the pool that the table may lack, or put a matcher such as
         /// `*`, `* EXCEPT (c)` or `COLUMNS('re')` in it
         if (insert_query->columns && !insert_query->columns->children.empty() && fuzz_rand() % 50 == 0)
         {
-            auto & listed = insert_query->columns->children;
+            auto & listed = insert_query->columns->assumeMutableRef().children;
             switch (fuzz_rand() % 4)
             {
                 case 0:
@@ -9893,7 +9935,10 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         /// Shuffle the explicit column list (permutes the column <-> value mapping)
         if (insert_query->columns && insert_query->columns->children.size() > 1 && fuzz_rand() % 50 == 0)
-            std::shuffle(insert_query->columns->children.begin(), insert_query->columns->children.end(), fuzz_rand);
+        {
+            auto & listed = insert_query->columns->assumeMutableRef().children;
+            std::shuffle(listed.begin(), listed.end(), fuzz_rand);
+        }
         /// Drop `RETURNING (SELECT ...)`, or add one reading `*`, `count()` or a listed column of the target table
         if (insert_query->returning && fuzz_rand() % 20 == 0)
         {
@@ -9923,7 +9968,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         else if (insert_query->table_function && !insert_query->partition_by && fuzz_rand() % 30 == 0)
         {
-            ASTPtr expr;
+            MutableASTPtr expr;
             const auto option = fuzz_rand() % 2;
 
             if (option == 0 && insert_query->columns && !insert_query->columns->children.empty())
@@ -9945,14 +9990,14 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             const auto * tf_fn = insert_query->table_function->as<ASTFunction>();
             if (expr && tf_fn && tf_fn->arguments && partitioned_writers.contains(tf_fn->name) && fuzz_rand() % 4 != 0)
             {
-                for (auto & arg : tf_fn->arguments->children)
+                for (const auto & arg : tf_fn->arguments->children)
                 {
-                    ASTLiteral * path_literal = arg->as<ASTLiteral>();
+                    ASTLiteral * path_literal = arg->assumeMutableRef().as<ASTLiteral>();
                     if (const auto * eq = arg->as<ASTFunction>(); eq && eq->name == "equals" && eq->arguments && eq->arguments->children.size() == 2)
                     {
                         const auto * key = eq->arguments->children[0]->as<ASTIdentifier>();
                         if (key && (key->name() == "filename" || key->name() == "url" || key->name() == "path" || key->name() == "blob_path"))
-                            path_literal = eq->arguments->children[1]->as<ASTLiteral>();
+                            path_literal = eq->arguments->children[1]->assumeMutableRef().as<ASTLiteral>();
                     }
                     if (path_literal && path_literal->value.getType() == Field::Types::String)
                     {
@@ -10001,7 +10046,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             ast = explain;
         }
     }
-    else if (auto * delete_query = typeid_cast<ASTDeleteQuery *>(ast.get()))
+    else if (auto * delete_query = typeid_cast<ASTDeleteQuery *>(mutableNode(ast)))
     {
         fuzzTableName(*delete_query);
         fuzzMandatoryPredicate(delete_query->predicate, delete_query->children);
@@ -10021,12 +10066,12 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 nullptr));
         }
     }
-    else if (auto * update_query = typeid_cast<ASTUpdateQuery *>(ast.get()))
+    else if (auto * update_query = typeid_cast<ASTUpdateQuery *>(mutableNode(ast)))
     {
         fuzzTableName(*update_query);
         fuzzMandatoryPredicate(update_query->predicate, update_query->children);
         if (update_query->assignments)
-            fuzzAssignments(update_query->assignments->children);
+            fuzzAssignments(update_query->assignments->assumeMutableRef().children);
         fuzzInPartition(*update_query, fuzz_rand);
         fuzzChildrenAndUpdatePointers(*update_query);
         /// Occasionally rewrite into the equivalent `ALTER TABLE ... UPDATE` mutation
@@ -10043,12 +10088,12 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 update_query->assignments));
         }
     }
-    else if (auto * alter_query = typeid_cast<ASTAlterQuery *>(ast.get()))
+    else if (auto * alter_query = typeid_cast<ASTAlterQuery *>(mutableNode(ast)))
     {
         fuzzTableName(*alter_query);
         if (alter_query->command_list)
         {
-            auto & cmds = alter_query->command_list->children;
+            auto & cmds = mutableNode(alter_query->command_list)->children;
             /// Remove a random command from a multi-command ALTER (exercises partial-ALTER paths)
             if (cmds.size() > 1 && fuzz_rand() % 100 == 0)
                 cmds.erase(cmds.begin() + fuzz_rand() % cmds.size());
@@ -10070,12 +10115,12 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
         }
     }
-    else if (auto * alter_cmd = typeid_cast<ASTAlterCommand *>(ast.get()))
+    else if (auto * alter_cmd = typeid_cast<ASTAlterCommand *>(mutableNode(ast)))
     {
         /// Replace a raw-pointer member expression (order_by/sample_by/ttl/...) that is also owned
         /// in `children`: swap the child slot and repoint the member so the two stay in sync.
         /// The new node is fuzzed by the recursive fuzzChildrenAndUpdatePointers(*alter_cmd) at the end of this branch.
-        auto replaceCommandMember = [&](IAST *& member, ASTPtr new_node)
+        auto replaceCommandMember = [&](const IAST *& member, ASTPtr new_node)
         {
             if (!member || !new_node)
                 return;
@@ -10120,7 +10165,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                     }
                 }
                 if (alter_cmd->type == ASTAlterCommand::UPDATE && alter_cmd->update_assignments)
-                    fuzzAssignments(alter_cmd->update_assignments->children);
+                    fuzzAssignments(mutableNode(alter_cmd->update_assignments)->children);
                 fuzzInPartition(*alter_cmd, fuzz_rand);
                 if (fuzz_rand() % 30 == 0)
                     swapDeleteUpdate(*alter_cmd);
@@ -10130,7 +10175,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 /// fuzzColumnDeclaration is normally only called from fuzzCreateQuery;
                 /// exercise it here too so ALTER ADD/MODIFY COLUMN paths get the same coverage
                 if (alter_cmd->col_decl)
-                    if (auto * col = alter_cmd->col_decl->as<ASTColumnDeclaration>())
+                    if (auto * col = alter_cmd->col_decl->assumeMutableRef().as<ASTColumnDeclaration>())
                     {
                         fuzzColumnDeclaration(*col);
                         /// `MODIFY COLUMN <subcolumn> CODEC(...)` and `... REMOVE CODEC` change the codec of one stream
@@ -10152,7 +10197,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             case ASTAlterCommand::ADD_INDEX:
                 /// Apply the same index-specific mutations as fuzzCreateQuery does for CREATE TABLE
                 if (alter_cmd->index_decl)
-                    if (auto * idx = alter_cmd->index_decl->as<ASTIndexDeclaration>())
+                    if (auto * idx = alter_cmd->index_decl->assumeMutableRef().as<ASTIndexDeclaration>())
                         fuzzIndexDeclaration(*idx);
                 if (fuzz_rand() % 20 == 0)
                     alter_cmd->first = !alter_cmd->first;
@@ -10173,7 +10218,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             case ASTAlterCommand::MODIFY_PROJECTION:
                 /// Apply the same projection-specific mutations as fuzzCreateQuery
                 if (alter_cmd->projection_decl)
-                    if (auto * proj = alter_cmd->projection_decl->as<ASTProjectionDeclaration>())
+                    if (auto * proj = alter_cmd->projection_decl->assumeMutableRef().as<ASTProjectionDeclaration>())
                         fuzzProjectionDeclaration(*proj);
                 if (fuzz_rand() % 20 == 0)
                 {
@@ -10217,7 +10262,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 /// Occasionally drop a setting name from the reset list
                 if (alter_cmd->settings_resets && alter_cmd->settings_resets->children.size() > 1 && fuzz_rand() % 20 == 0)
                 {
-                    auto & resets = alter_cmd->settings_resets->children;
+                    auto & resets = mutableNode(alter_cmd->settings_resets)->children;
                     resets.erase(resets.begin() + fuzz_rand() % resets.size());
                 }
                 break;
@@ -10314,7 +10359,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                             value = make_intrusive<ASTLiteral>(pickRandomly(fuzz_rand, locations));
                             break;
                     }
-                    auto & args = alter_cmd->execute_args->children;
+                    auto & args = mutableNode(alter_cmd->execute_args)->children;
                     args.erase(
                         std::remove_if(
                             args.begin(),
@@ -10390,7 +10435,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 /// Cycle the security type; DEFINER without an explicit definer still formats fine
                 if (alter_cmd->sql_security && fuzz_rand() % 5 == 0)
                 {
-                    if (auto * sec = alter_cmd->sql_security->as<ASTSQLSecurity>())
+                    if (auto * sec = alter_cmd->sql_security->assumeMutableRef().as<ASTSQLSecurity>())
                     {
                         static constexpr SQLSecurityType security_types[]
                             = {SQLSecurityType::INVOKER, SQLSecurityType::DEFINER, SQLSecurityType::NONE};
@@ -10403,7 +10448,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             case ASTAlterCommand::MODIFY_COMMENT:
                 /// Swap the comment string in place (empty/nasty comments exercise metadata handling).
                 if (alter_cmd->comment && fuzz_rand() % 20 == 0)
-                    if (auto * lit = alter_cmd->comment->as<ASTLiteral>())
+                    if (auto * lit = alter_cmd->comment->assumeMutableRef().as<ASTLiteral>())
                         lit->value = fuzzField(lit->value);
                 break;
             case ASTAlterCommand::MODIFY_REFRESH:
@@ -10411,7 +10456,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 /// except that `checkAlterIsPossible` refuses any change of mode, so an ALTER can
                 /// never introduce `INCREMENTAL` on a view that was not created with it.
                 if (alter_cmd->refresh)
-                    if (auto * strategy = alter_cmd->refresh->as<ASTRefreshStrategy>())
+                    if (auto * strategy = alter_cmd->refresh->assumeMutableRef().as<ASTRefreshStrategy>())
                         fuzzRefreshStrategy(*strategy, false);
                 break;
             /// MODIFY_QUERY: the new SELECT body is an owned child, so the recursive
@@ -10424,7 +10469,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         fuzzChildrenAndUpdatePointers(*alter_cmd);
     }
-    else if (auto * optimize_query = typeid_cast<ASTOptimizeQuery *>(ast.get()))
+    else if (auto * optimize_query = typeid_cast<ASTOptimizeQuery *>(mutableNode(ast)))
     {
         /// The per-table copies `getQueriesForFuzzedTables` emits are reparsed from the original
         /// text, so this is the only way a fuzzed OPTIMIZE reaches a fuzzed table.
@@ -10480,7 +10525,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// drop entries instead of generic expression fuzzing
         if (optimize_query->deduplicate_by_columns && fuzz_rand() % 20 == 0)
         {
-            auto & bycols = optimize_query->deduplicate_by_columns->children;
+            auto & bycols = optimize_query->deduplicate_by_columns->assumeMutableRef().children;
             if (bycols.size() > 1 && fuzz_rand() % 2 == 0)
                 bycols.erase(bycols.begin() + fuzz_rand() % bycols.size());
             else
@@ -10492,10 +10537,10 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             auto cols = make_intrusive<ASTExpressionList>();
             for (const auto & entry : column_like)
             {
-                const auto * id = typeid_cast<ASTIdentifier *>(entry.second.get());
+                const auto * id = typeid_cast<const ASTIdentifier *>(entry.second.get());
                 if (id && id->isShort() && fuzz_rand() % 4 == 0)
                 {
-                    ASTPtr c = entry.second->clone();
+                    auto c = entry.second->clone();
                     c->setAlias("");
                     cols->children.push_back(std::move(c));
                     if (cols->children.size() >= 3)
@@ -10513,7 +10558,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (optimize_query->partition)
             fuzz(optimize_query->partition);
     }
-    else if (auto * rename_query = typeid_cast<ASTRenameQuery *>(ast.get()))
+    else if (auto * rename_query = typeid_cast<ASTRenameQuery *>(mutableNode(ast)))
     {
         const auto & elems = rename_query->getElements();
 
@@ -10538,7 +10583,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// The from/to database and table identifiers are registered as children.
         fuzz(rename_query->children);
     }
-    else if (auto * kill_query = typeid_cast<ASTKillQueryQuery *>(ast.get()))
+    else if (auto * kill_query = typeid_cast<ASTKillQueryQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
         {
@@ -10556,13 +10601,13 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             kill_query->test = !kill_query->test;
         fuzzChildrenWithAlias(*kill_query, kill_query->where_expression);
     }
-    else if (auto * explain_query = typeid_cast<ASTExplainQuery *>(ast.get()))
+    else if (auto * explain_query = typeid_cast<ASTExplainQuery *>(mutableNode(ast)))
     {
         const auto & explained_query = explain_query->getExplainedQuery();
         /// Fuzzing EXPLAIN query to SELECT query randomly
         if (explained_query && explained_query->getQueryKind() == IAST::QueryKind::Select && fuzz_rand() % 20 == 0)
         {
-            auto select_query = explain_query->getExplainedQuery()->clone();
+            ASTPtr select_query = explain_query->getExplainedQuery()->clone();
             fuzz(select_query);
             debug_visited_nodes.erase(ast.get());
             ast = select_query;
@@ -10572,12 +10617,12 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             fuzzExplainQuery(*explain_query);
         }
     }
-    else if (auto * wdef = typeid_cast<ASTWindowDefinition *>(ast.get()))
+    else if (auto * wdef = typeid_cast<ASTWindowDefinition *>(mutableNode(ast)))
     {
         fuzzWindowDefinition(*wdef);
         fuzzChildrenAndUpdatePointers(*wdef);
     }
-    else if (auto * with_elem = typeid_cast<ASTWithElement *>(ast.get()))
+    else if (auto * with_elem = typeid_cast<ASTWithElement *>(mutableNode(ast)))
     {
         /// Occasionally rename the CTE to exercise unresolved-reference paths
         if (fuzz_rand() % 200 == 0)
@@ -10588,14 +10633,14 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// `aliases` is never registered as a child, so only `subquery` is reached here.
         fuzzChildrenWithAlias(*with_elem, with_elem->subquery);
     }
-    else if (auto * interpolate_elem = typeid_cast<ASTInterpolateElement *>(ast.get()))
+    else if (auto * interpolate_elem = typeid_cast<ASTInterpolateElement *>(mutableNode(ast)))
     {
         /// Occasionally rename the target column to exercise unresolved-column paths
         if (fuzz_rand() % 200 == 0)
             interpolate_elem->column = "c" + std::to_string(fuzz_rand() % 10);
         fuzzChildrenWithAlias(*interpolate_elem, interpolate_elem->expr);
     }
-    else if (auto * assignment = typeid_cast<ASTAssignment *>(ast.get()))
+    else if (auto * assignment = typeid_cast<ASTAssignment *>(mutableNode(ast)))
     {
         /// Point the assigned column at another known column (self-assign, or a column that resolves
         /// to an ALIAS / MATERIALIZED expression — fertile ground for the mutation analyzer paths), or at a virtual column.
@@ -10615,7 +10660,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             assignment->children[0] = makeScalarSubquery(assignment->children[0]);
         fuzz(assignment->children);
     }
-    else if (auto * sample_ratio = typeid_cast<ASTSampleRatio *>(ast.get()))
+    else if (auto * sample_ratio = typeid_cast<ASTSampleRatio *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 20 == 0)
         {
@@ -10628,26 +10673,26 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             sample_ratio->ratio.denominator = denom_values[fuzz_rand() % denom_values.size()];
         }
     }
-    else if (auto * apply = typeid_cast<ASTColumnsApplyTransformer *>(ast.get()))
+    else if (auto * apply = typeid_cast<ASTColumnsApplyTransformer *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 50 == 0)
             apply->column_name_prefix = fuzz_rand() % 2 == 0 ? "" : "f_";
         /// The lambda or the parameters of the function are among the children.
         fuzzChildrenAndUpdatePointers(*apply);
     }
-    else if (auto * except_transformer = typeid_cast<ASTColumnsExceptTransformer *>(ast.get()))
+    else if (auto * except_transformer = typeid_cast<ASTColumnsExceptTransformer *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 50 == 0)
             except_transformer->is_strict = !except_transformer->is_strict;
         fuzz(except_transformer->children);
     }
-    else if (auto * replace_transformer = typeid_cast<ASTColumnsReplaceTransformer *>(ast.get()))
+    else if (auto * replace_transformer = typeid_cast<ASTColumnsReplaceTransformer *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 50 == 0)
             replace_transformer->is_strict = !replace_transformer->is_strict;
         fuzz(replace_transformer->children);
     }
-    else if (auto * regexp_matcher = typeid_cast<ASTColumnsRegexpMatcher *>(ast.get()))
+    else if (auto * regexp_matcher = typeid_cast<ASTColumnsRegexpMatcher *>(mutableNode(ast)))
     {
         /// Flip `COLUMNS('re')` <-> `* LIKE/ILIKE 'pattern'` to exercise the matcher parser path
         if (fuzz_rand() % 5 == 0)
@@ -10656,7 +10701,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             regexp_matcher->format_as_asterisk_like = false;
         fuzz(regexp_matcher->children);
     }
-    else if (auto * qualified_regexp_matcher = typeid_cast<ASTQualifiedColumnsRegexpMatcher *>(ast.get()))
+    else if (auto * qualified_regexp_matcher = typeid_cast<ASTQualifiedColumnsRegexpMatcher *>(mutableNode(ast)))
     {
         /// Flip `t.COLUMNS('re')` <-> `t.* LIKE/ILIKE 'pattern'`
         if (fuzz_rand() % 5 == 0)
@@ -10665,7 +10710,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             qualified_regexp_matcher->format_as_asterisk_like = false;
         fuzz(qualified_regexp_matcher->children);
     }
-    else if (auto * transformer_list = typeid_cast<ASTColumnsTransformerList *>(ast.get()))
+    else if (auto * transformer_list = typeid_cast<ASTColumnsTransformerList *>(mutableNode(ast)))
     {
         /// Every matcher below keeps its transformers in `children`, so this one case covers
         /// them all. `APPLY` transformers compose in order and an `EXCEPT` ahead of one changes
@@ -10674,7 +10719,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             std::shuffle(transformer_list->children.begin(), transformer_list->children.end(), fuzz_rand);
         fuzz(transformer_list->children);
     }
-    else if (auto * asterisk = typeid_cast<ASTAsterisk *>(ast.get()))
+    else if (auto * asterisk = typeid_cast<ASTAsterisk *>(mutableNode(ast)))
     {
         /// Occasionally attach `APPLY` / `EXCEPT` / `REPLACE` transformers to a bare `*` so an
         /// existing `SELECT *` becomes e.g. `SELECT * EXCEPT (...) REPLACE (...)`.
@@ -10685,7 +10730,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         fuzz(asterisk->children);
     }
-    else if (auto * qualified_asterisk = typeid_cast<ASTQualifiedAsterisk *>(ast.get()))
+    else if (auto * qualified_asterisk = typeid_cast<ASTQualifiedAsterisk *>(mutableNode(ast)))
     {
         /// Same for a qualified `t.*`.
         if (!qualified_asterisk->transformers && fuzz_rand() % 10 == 0)
@@ -10695,7 +10740,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         fuzz(qualified_asterisk->children);
     }
-    else if (auto * columns_list_matcher = typeid_cast<ASTColumnsListMatcher *>(ast.get()))
+    else if (auto * columns_list_matcher = typeid_cast<ASTColumnsListMatcher *>(mutableNode(ast)))
     {
         /// Same for a `COLUMNS(c1, c2)` list matcher.
         if (!columns_list_matcher->transformers && fuzz_rand() % 10 == 0)
@@ -10705,7 +10750,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         fuzz(columns_list_matcher->children);
     }
-    else if (auto * qualified_columns_list_matcher = typeid_cast<ASTQualifiedColumnsListMatcher *>(ast.get()))
+    else if (auto * qualified_columns_list_matcher = typeid_cast<ASTQualifiedColumnsListMatcher *>(mutableNode(ast)))
     {
         /// Same for a qualified `t.COLUMNS(c1, c2)` list matcher.
         if (!qualified_columns_list_matcher->transformers && fuzz_rand() % 10 == 0)
@@ -10715,7 +10760,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         fuzz(qualified_columns_list_matcher->children);
     }
-    else if (auto * create_function = typeid_cast<ASTCreateSQLFunctionQuery *>(ast.get()))
+    else if (auto * create_function = typeid_cast<ASTCreateSQLFunctionQuery *>(mutableNode(ast)))
     {
         /// Toggle OR REPLACE / IF NOT EXISTS flags to exercise all creation paths
         if (fuzz_rand() % 50 == 0)
@@ -10725,7 +10770,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// Fuzz the lambda expression body
         fuzz(create_function->children);
     }
-    else if (auto * system_query = typeid_cast<ASTSystemQuery *>(ast.get()))
+    else if (auto * system_query = typeid_cast<ASTSystemQuery *>(mutableNode(ast)))
     {
         fuzzTableName(*system_query);
         using Type = ASTSystemQuery::Type;
@@ -11047,7 +11092,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         fuzz(system_query->children);
     }
-    else if (auto * ttl_elem = typeid_cast<ASTTTLElement *>(ast.get()))
+    else if (auto * ttl_elem = typeid_cast<ASTTTLElement *>(mutableNode(ast)))
     {
         /// Cycle through TTL action modes (DELETE / MOVE / GROUP_BY / RECOMPRESS).
         if (fuzz_rand() % 10 == 0)
@@ -11112,16 +11157,16 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 ttl_elem->updatePointerToChild(old_ptr, child);
         }
     }
-    else if (auto * stats_decl = typeid_cast<ASTStatisticsDeclaration *>(ast.get()))
+    else if (auto * stats_decl = typeid_cast<ASTStatisticsDeclaration *>(mutableNode(ast)))
     {
         /// Mutate statistic type names with low probability.
         if (stats_decl->types)
-            for (auto & type_ast : stats_decl->types->children)
-                if (auto * afn = type_ast->as<ASTFunction>(); afn && fuzz_rand() % 5 == 0)
+            for (const auto & type_ast : stats_decl->types->children)
+                if (auto * afn = type_ast->assumeMutableRef().as<ASTFunction>(); afn && fuzz_rand() % 5 == 0)
                     afn->name = pickRandomly(fuzz_rand, statTypes());
         fuzz(stats_decl->children);
     }
-    else if (auto * constraint = typeid_cast<ASTConstraintDeclaration *>(ast.get()))
+    else if (auto * constraint = typeid_cast<ASTConstraintDeclaration *>(mutableNode(ast)))
     {
         /// Toggle between CHECK (enforced at insert time) and ASSUME (optimizer hint only).
         if (fuzz_rand() % 20 == 0)
@@ -11129,17 +11174,17 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                                                                                            : ASTConstraintDeclaration::Type::CHECK;
         fuzzChildrenAndUpdatePointers(*constraint);
     }
-    else if (auto * hypo_object = typeid_cast<ASTHypotheticalObjectQuery *>(ast.get()))
+    else if (auto * hypo_object = typeid_cast<ASTHypotheticalObjectQuery *>(mutableNode(ast)))
     {
         fuzzTableName(*hypo_object);
         /// CREATE/DROP HYPOTHETICAL INDEX and CREATE/DROP HYPOTHETICAL PROJECTION: mutate the
         /// embedded declaration exactly like the table-level one it mirrors, and toggle the
         /// IF [NOT] EXISTS flags.
         if (hypo_object->index_decl)
-            if (auto * idx = hypo_object->index_decl->as<ASTIndexDeclaration>())
+            if (auto * idx = hypo_object->index_decl->assumeMutableRef().as<ASTIndexDeclaration>())
                 fuzzIndexDeclaration(*idx);
         if (hypo_object->projection_decl)
-            if (auto * proj = hypo_object->projection_decl->as<ASTProjectionDeclaration>())
+            if (auto * proj = hypo_object->projection_decl->assumeMutableRef().as<ASTProjectionDeclaration>())
                 fuzzProjectionDeclaration(*proj);
         /// `object_kind` only selects the keyword for a DROP, so it is always free to flip there.
         /// A CREATE also prints the matching declaration, and only one of the two is ever set,
@@ -11167,7 +11212,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             hypo_object->if_exists = !hypo_object->if_exists;
         fuzz(hypo_object->children);
     }
-    else if (dynamic_cast<ASTDataType *>(ast.get()))
+    else if (dynamic_cast<const ASTDataType *>(ast.get()))
     {
         /// Fuzz a data type only through the DataType layer: ParserDataType does not accept an expression, so
         /// one injected into the argument list cannot be parsed back (#109706). dynamic_cast, not typeid_cast:
@@ -11188,7 +11233,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
         }
     }
-    else if (auto * show_tables = typeid_cast<ASTShowTablesQuery *>(ast.get()))
+    else if (auto * show_tables = typeid_cast<ASTShowTablesQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             show_tables->databases = !show_tables->databases;
@@ -11219,7 +11264,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// The `WHERE` and `LIMIT` expressions are among the children.
         fuzzChildrenAndUpdatePointers(*show_tables);
     }
-    else if (auto * show_columns = typeid_cast<ASTShowColumnsQuery *>(ast.get()))
+    else if (auto * show_columns = typeid_cast<ASTShowColumnsQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             show_columns->extended = !show_columns->extended;
@@ -11236,14 +11281,14 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// The `WHERE` and `LIMIT` expressions are among the children.
         fuzzChildrenAndUpdatePointers(*show_columns);
     }
-    else if (auto * show_indexes = typeid_cast<ASTShowIndexesQuery *>(ast.get()))
+    else if (auto * show_indexes = typeid_cast<ASTShowIndexesQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             show_indexes->extended = !show_indexes->extended;
         /// The `WHERE` expression is among the children.
         fuzzChildrenAndUpdatePointers(*show_indexes);
     }
-    else if (auto * show_functions = typeid_cast<ASTShowFunctionsQuery *>(ast.get()))
+    else if (auto * show_functions = typeid_cast<ASTShowFunctionsQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             show_functions->case_insensitive_like = !show_functions->case_insensitive_like;
@@ -11252,7 +11297,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         else if (fuzz_rand() % 20 == 0)
             show_functions->like = makeFuzzedLikePattern();
     }
-    else if (auto * partition = typeid_cast<ASTPartition *>(ast.get()))
+    else if (auto * partition = typeid_cast<ASTPartition *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
         {
@@ -11268,7 +11313,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         fuzzChildrenAndUpdatePointers(*partition);
     }
-    else if (auto * dict = typeid_cast<ASTDictionary *>(ast.get()))
+    else if (auto * dict = typeid_cast<ASTDictionary *>(mutableNode(ast)))
     {
         static const Strings simple_layout_types
             = {"flat",
@@ -11287,19 +11332,19 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                "complex_key_ssd_cache"};
 
         if (dict->layout && fuzz_rand() % 10 == 0)
-            dict->layout->layout_type = pickRandomly(fuzz_rand, simple_layout_types);
+            mutableNode(dict->layout)->layout_type = pickRandomly(fuzz_rand, simple_layout_types);
 
         if (dict->lifetime)
         {
             if (fuzz_rand() % 10 == 0)
-                dict->lifetime->min_sec = fuzz_rand() % 3600;
+                mutableNode(dict->lifetime)->min_sec = fuzz_rand() % 3600;
             if (fuzz_rand() % 10 == 0)
-                dict->lifetime->max_sec = dict->lifetime->min_sec + fuzz_rand() % 7200;
+                mutableNode(dict->lifetime)->max_sec = dict->lifetime->min_sec + fuzz_rand() % 7200;
         }
 
         fuzz(dict->children);
     }
-    else if (auto * dict_attr = typeid_cast<ASTDictionaryAttributeDeclaration *>(ast.get()))
+    else if (auto * dict_attr = typeid_cast<ASTDictionaryAttributeDeclaration *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             dict_attr->injective = !dict_attr->injective;
@@ -11314,22 +11359,22 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (dict_attr->type)
             fuzz(dict_attr->type);
     }
-    else if (auto * create_nc = typeid_cast<ASTCreateNamedCollectionQuery *>(ast.get()))
+    else if (auto * create_nc = typeid_cast<ASTCreateNamedCollectionQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             create_nc->if_not_exists = !create_nc->if_not_exists;
     }
-    else if (auto * alter_nc = typeid_cast<ASTAlterNamedCollectionQuery *>(ast.get()))
+    else if (auto * alter_nc = typeid_cast<ASTAlterNamedCollectionQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             alter_nc->if_exists = !alter_nc->if_exists;
     }
-    else if (auto * drop_nc = typeid_cast<ASTDropNamedCollectionQuery *>(ast.get()))
+    else if (auto * drop_nc = typeid_cast<ASTDropNamedCollectionQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             drop_nc->if_exists = !drop_nc->if_exists;
     }
-    else if (auto * create_workload = typeid_cast<ASTCreateWorkloadQuery *>(ast.get()))
+    else if (auto * create_workload = typeid_cast<ASTCreateWorkloadQuery *>(mutableNode(ast)))
     {
         /// or_replace and if_not_exists are mutually exclusive in the formatter, so keep one clear.
         if (fuzz_rand() % 10 == 0)
@@ -11346,7 +11391,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         else if (!create_workload->changes.empty() && fuzz_rand() % 20 == 0)
             create_workload->changes.push_back(create_workload->changes[fuzz_rand() % create_workload->changes.size()]);
     }
-    else if (auto * create_resource = typeid_cast<ASTCreateResourceQuery *>(ast.get()))
+    else if (auto * create_resource = typeid_cast<ASTCreateResourceQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
         {
@@ -11357,17 +11402,17 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (!create_resource->or_replace && fuzz_rand() % 10 == 0)
             create_resource->if_not_exists = !create_resource->if_not_exists;
     }
-    else if (auto * drop_workload = typeid_cast<ASTDropWorkloadQuery *>(ast.get()))
+    else if (auto * drop_workload = typeid_cast<ASTDropWorkloadQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             drop_workload->if_exists = !drop_workload->if_exists;
     }
-    else if (auto * drop_resource = typeid_cast<ASTDropResourceQuery *>(ast.get()))
+    else if (auto * drop_resource = typeid_cast<ASTDropResourceQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             drop_resource->if_exists = !drop_resource->if_exists;
     }
-    else if (auto * txn = typeid_cast<ASTTransactionControl *>(ast.get()))
+    else if (auto * txn = typeid_cast<ASTTransactionControl *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
         {
@@ -11381,7 +11426,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (txn->action == ASTTransactionControl::SET_SNAPSHOT && fuzz_rand() % 5 == 0)
             txn->snapshot = fuzz_rand();
     }
-    else if (auto * grant = typeid_cast<ASTGrantQuery *>(ast.get()))
+    else if (auto * grant = typeid_cast<ASTGrantQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             grant->is_revoke = !grant->is_revoke;
@@ -11395,7 +11440,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             grant->current_grants = !grant->current_grants;
         fuzz(grant->children);
     }
-    else if (auto * create_user = typeid_cast<ASTCreateUserQuery *>(ast.get()))
+    else if (auto * create_user = typeid_cast<ASTCreateUserQuery *>(mutableNode(ast)))
     {
         if (!create_user->attach)
         {
@@ -11444,7 +11489,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// trips the fuzzer's loop detector.
         fuzz(create_user->children);
     }
-    else if (auto * create_role = typeid_cast<ASTCreateRoleQuery *>(ast.get()))
+    else if (auto * create_role = typeid_cast<ASTCreateRoleQuery *>(mutableNode(ast)))
     {
         if (!create_role->attach)
         {
@@ -11467,7 +11512,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
         }
     }
-    else if (auto * create_profile = typeid_cast<ASTCreateSettingsProfileQuery *>(ast.get()))
+    else if (auto * create_profile = typeid_cast<ASTCreateSettingsProfileQuery *>(mutableNode(ast)))
     {
         if (!create_profile->attach)
         {
@@ -11491,7 +11536,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
         }
     }
-    else if (auto * create_policy = typeid_cast<ASTCreateRowPolicyQuery *>(ast.get()))
+    else if (auto * create_policy = typeid_cast<ASTCreateRowPolicyQuery *>(mutableNode(ast)))
     {
         if (!create_policy->attach)
         {
@@ -11514,7 +11559,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         /// The filters are the children.
         fuzzChildrenAndUpdatePointers(*create_policy);
     }
-    else if (auto * create_quota = typeid_cast<ASTCreateQuotaQuery *>(ast.get()))
+    else if (auto * create_quota = typeid_cast<ASTCreateQuotaQuery *>(mutableNode(ast)))
     {
         if (!create_quota->attach)
         {
@@ -11563,12 +11608,12 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             }
         }
     }
-    else if (auto * drop_access = typeid_cast<ASTDropAccessEntityQuery *>(ast.get()))
+    else if (auto * drop_access = typeid_cast<ASTDropAccessEntityQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             drop_access->if_exists = !drop_access->if_exists;
     }
-    else if (auto * set_role = typeid_cast<ASTSetRoleQuery *>(ast.get()))
+    else if (auto * set_role = typeid_cast<ASTSetRoleQuery *>(mutableNode(ast)))
     {
         /// Only switch to a kind whose required fields exist: formatImpl dereferences `roles`
         /// (SET ROLE / SET DEFAULT ROLE) and `to_users` (SET DEFAULT ROLE).
@@ -11582,7 +11627,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             set_role->kind = kinds[fuzz_rand() % kinds.size()];
         }
     }
-    else if (auto * backup = typeid_cast<ASTBackupQuery *>(ast.get()))
+    else if (auto * backup = typeid_cast<ASTBackupQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             backup->kind = (backup->kind == ASTBackupQuery::BACKUP) ? ASTBackupQuery::RESTORE : ASTBackupQuery::BACKUP;
@@ -11602,7 +11647,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             backup->updatePointerToChild(old_ptr, child);
         }
     }
-    else if (auto * check_table = typeid_cast<ASTCheckTableQuery *>(ast.get()))
+    else if (auto * check_table = typeid_cast<ASTCheckTableQuery *>(mutableNode(ast)))
     {
         fuzzTableName(*check_table);
         /// Occasionally rewrite CHECK TABLE db.t into CHECK DATABASE db.
@@ -11622,7 +11667,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             fuzzChildrenAndUpdatePointers(*check_table);
         }
     }
-    else if (auto * describe = typeid_cast<ASTDescribeQuery *>(ast.get()))
+    else if (auto * describe = typeid_cast<ASTDescribeQuery *>(mutableNode(ast)))
     {
         /// `table_expression` is dereferenced unconditionally by the formatter, so never drop it.
         /// TEMPORARY only reparses in front of a plain table name: a table function or a subquery
@@ -11635,30 +11680,30 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         fuzzChildrenWithAlias(*describe, describe->table_expression);
     }
-    else if (auto * copy_query = typeid_cast<ASTCopyQuery *>(ast.get()))
+    else if (auto * copy_query = typeid_cast<ASTCopyQuery *>(mutableNode(ast)))
     {
         fuzzChildrenWithAlias(*copy_query, copy_query->subquery_ast);
     }
-    else if (auto * execute_as = typeid_cast<ASTExecuteAsQuery *>(ast.get()))
+    else if (auto * execute_as = typeid_cast<ASTExecuteAsQuery *>(mutableNode(ast)))
     {
         /// The subquery can be replaced, e.g. EXPLAIN by its SELECT, or ALTER by a lightweight DELETE
         fuzzChildrenWithAlias(*execute_as, execute_as->subquery);
     }
-    else if (auto * create_handler = typeid_cast<ASTCreateHandlerQuery *>(ast.get()))
+    else if (auto * create_handler = typeid_cast<ASTCreateHandlerQuery *>(mutableNode(ast)))
     {
         /// CREATE / ALTER HANDLER: the handler's query can be replaced the same way
         fuzzChildrenWithAlias(*create_handler, create_handler->query);
     }
     /// The ASTDataType branch replaces the type node, keep the type members on it
-    else if (auto * name_type = typeid_cast<ASTNameTypePair *>(ast.get()))
+    else if (auto * name_type = typeid_cast<ASTNameTypePair *>(mutableNode(ast)))
     {
         fuzzChildrenWithAlias(*name_type, name_type->type);
     }
-    else if (auto * create_driver_function = typeid_cast<ASTCreateFunctionWithDriverQuery *>(ast.get()))
+    else if (auto * create_driver_function = typeid_cast<ASTCreateFunctionWithDriverQuery *>(mutableNode(ast)))
     {
         fuzzChildrenWithAlias(*create_driver_function, create_driver_function->return_type_ast);
     }
-    else if (auto * create_wasm_function = typeid_cast<ASTCreateWasmFunctionQuery *>(ast.get()))
+    else if (auto * create_wasm_function = typeid_cast<ASTCreateWasmFunctionQuery *>(mutableNode(ast)))
     {
         /// `result_type_ast` is private, but the return type is the only data type among the children:
         /// set a replaced one through `setReturnType`, then rebuild the children from the members
@@ -11676,13 +11721,13 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             create_wasm_function->normalizeChildrenOrder();
         }
     }
-    else if (auto * drop_function = typeid_cast<ASTDropFunctionQuery *>(ast.get()))
+    else if (auto * drop_function = typeid_cast<ASTDropFunctionQuery *>(mutableNode(ast)))
     {
         if (fuzz_rand() % 10 == 0)
             drop_function->if_exists = !drop_function->if_exists;
         fuzz(drop_function->children);
     }
-    else if (auto * snapshot = typeid_cast<ASTSnapshotQuery *>(ast.get()))
+    else if (auto * snapshot = typeid_cast<ASTSnapshotQuery *>(mutableNode(ast)))
     {
         /// ALL is always formattable; TABLE prints the bare table name, so it needs one to exist.
         if (fuzz_rand() % 10 == 0)
@@ -11693,19 +11738,19 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 snapshot->element.type = ASTSnapshotQuery::TABLE;
         }
     }
-    else if (auto * create_masking_policy = typeid_cast<ASTCreateMaskingPolicyQuery *>(ast.get()))
+    else if (auto * create_masking_policy = typeid_cast<ASTCreateMaskingPolicyQuery *>(mutableNode(ast)))
     {
         /// The expressions are the children.
         fuzzChildrenAndUpdatePointers(*create_masking_policy);
     }
     else
     {
-        fuzzChildrenAndUpdatePointers(*ast);
+        fuzzChildrenAndUpdatePointers(ast->assumeMutableRef());
     }
 
     /// `dynamic_cast`: `ASTQueryWithOutput` is a base class. `INTO OUTFILE` is valid only on the outermost
     /// query, and the oracle compares the formatted output.
-    auto * query_with_output = dynamic_cast<ASTQueryWithOutput *>(ast.get());
+    auto * query_with_output = dynamic_cast<ASTQueryWithOutput *>(mutableNode(ast));
     if (query_with_output && !oracle_mode && current_ast_depth <= 1)
     {
         if (query_with_output->out_file)
@@ -11841,7 +11886,7 @@ ASTPtr QueryFuzzer::makeLimitExpression(const Field & value)
     return make_intrusive<ASTLiteral>(value);
 }
 
-ASTPtr QueryFuzzer::makeParameterizedIdentifier(const ASTIdentifier & ident)
+MutableASTPtr QueryFuzzer::makeParameterizedIdentifier(const ASTIdentifier & ident)
 {
     /// `{name:Identifier}` is an ASTIdentifier whose parameterized name parts are empty strings,
     /// carrying one ASTQueryParameter child per empty part, in order. Substituting each part with
@@ -11856,7 +11901,7 @@ ASTPtr QueryFuzzer::makeParameterizedIdentifier(const ASTIdentifier & ident)
     const uint32_t saved_param_counter = param_counter;
     auto name_parts = ident.name_parts;
     ASTs name_params;
-    auto rollback = [&]() -> ASTPtr
+    auto rollback = [&]() -> MutableASTPtr
     {
         for (const auto & p : name_params)
             last_query_parameters.erase(typeid_cast<const ASTQueryParameter &>(*p).name);
@@ -11874,7 +11919,7 @@ ASTPtr QueryFuzzer::makeParameterizedIdentifier(const ASTIdentifier & ident)
         part.clear();
     }
 
-    ASTPtr res;
+    MutableASTPtr res;
     /// A table name goes through ASTTableIdentifier, which the parser only builds with one or two
     /// parts; anything longer is a column reference and stays a plain identifier.
     const auto * table_ident = typeid_cast<const ASTTableIdentifier *>(&ident);
@@ -11962,11 +12007,11 @@ void QueryFuzzer::addColumnLike(ASTPtr ast)
 
 void QueryFuzzer::collectFuzzInfoRecurse(ASTPtr ast)
 {
-    if (typeid_cast<ASTLiteral *>(ast.get()))
+    if (typeid_cast<const ASTLiteral *>(ast.get()))
     {
         addColumnLike(ast);
     }
-    else if (const auto * identifier = typeid_cast<ASTIdentifier *>(ast.get()); identifier && !identifier->isParam())
+    else if (const auto * identifier = typeid_cast<const ASTIdentifier *>(ast.get()); identifier && !identifier->isParam())
     {
         addColumnLike(ast);
     }
@@ -11978,11 +12023,11 @@ void QueryFuzzer::collectFuzzInfoRecurse(ASTPtr ast)
             addTableLike(ast);
         }
     }
-    else if (typeid_cast<ASTTableExpression *>(ast.get()))
+    else if (typeid_cast<const ASTTableExpression *>(ast.get()))
     {
         addTableLike(ast);
     }
-    else if (typeid_cast<ASTSubquery *>(ast.get()))
+    else if (typeid_cast<const ASTSubquery *>(ast.get()))
     {
         addTableLike(ast);
     }
@@ -12033,7 +12078,7 @@ void QueryFuzzer::fuzzMain(ASTPtr & ast)
 
     collectFuzzInfoMain(ast);
     fuzz(ast);
-    fuzzOnCluster(*ast);
+    fuzzOnCluster(ast->assumeMutableRef());
 
     /// Pick up any {name:type} params introduced during fuzzing (e.g. substituted from the
     /// column_like pool). Use try_emplace so values seeded above are not overwritten.

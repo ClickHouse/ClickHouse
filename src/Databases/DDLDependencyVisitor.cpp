@@ -68,15 +68,15 @@ namespace
 
         void visit(const ASTPtr & ast)
         {
-            if (auto * create = ast->as<ASTCreateQuery>())
+            if (const auto * create = ast->as<ASTCreateQuery>())
             {
                 visitCreateQuery(*create);
             }
-            else if (auto * dictionary = ast->as<ASTDictionary>())
+            else if (const auto * dictionary = ast->as<ASTDictionary>())
             {
                 visitDictionaryDef(*dictionary);
             }
-            else if (auto * expr = ast->as<ASTTableExpression>())
+            else if (const auto * expr = ast->as<ASTTableExpression>())
             {
                 visitTableExpression(*expr);
             }
@@ -173,7 +173,7 @@ namespace
                 {
                     if (create.is_materialized_view)
                     {
-                        auto select_copy = create.select->clone();
+                        ASTPtr select_copy = create.select->clone();
                         /// The limit comes from the context of the query creating the view. A definition loaded
                         /// from metadata was bounded when it was created, so it is not limited here.
                         ApplyWithSubqueryVisitor::visit(select_copy, max_expanded_ast_elements);
@@ -376,7 +376,7 @@ namespace
             if (!function.arguments)
                 return;
 
-            ASTs & args = function.arguments->children;
+            const ASTs & args = function.arguments->children;
             if (args.size() < 2)
                 return;
 
@@ -561,7 +561,7 @@ namespace
             if (!function.arguments)
                 return {};
 
-            ASTs & args = function.arguments->children;
+            const ASTs & args = function.arguments->children;
             if (arg_idx >= args.size())
                 return {};
 

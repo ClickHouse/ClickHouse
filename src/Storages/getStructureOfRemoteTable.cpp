@@ -53,7 +53,10 @@ static ColumnsDescription getStructureOfRemoteTableInShard(
     {
         if (shard_info.isLocal())
         {
-            TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().get(table_func_ptr, context);
+            /// The table function evaluates its arguments in the tree that the storage holds, and the queries
+            /// to the other shards are made from this tree afterwards. This is how it has always been, but
+            /// the tree is not owned here: it is modified in place without copy-on-write.
+            TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().get(table_func_ptr->assumeMutableRef(), context);
             return table_function_ptr->getActualTableStructureWithAccess(context, /*is_insert_query*/ true);
         }
 

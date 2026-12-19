@@ -21,7 +21,7 @@ public:
     ASTPtr data_type;
     ASTPtr column_options;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     String getID(char /*delimiter*/) const override { return "Column definition"; }
 
@@ -29,6 +29,12 @@ protected:
     void formatImpl(WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTDeclareColumn.");
+    }
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &data_type);
+        f(nullptr, &column_options);
     }
 };
 

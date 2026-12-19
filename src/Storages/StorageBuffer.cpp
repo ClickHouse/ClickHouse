@@ -1829,7 +1829,7 @@ void registerStorageBuffer(StorageFactory & factory)
         // literals.
         for (size_t i = 0; i < engine_args.size(); ++i)
         {
-            if (!typeid_cast<ASTLiteral *>(engine_args[i].get()))
+            if (!typeid_cast<const ASTLiteral *>(engine_args[i].get()))
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Storage Buffer expects a literal as an argument #{}, got '{}'"

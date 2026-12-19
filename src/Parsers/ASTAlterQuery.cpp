@@ -76,7 +76,7 @@ void ASTAlterCommand::updateTreeHashImpl(SipHash & hash_state, bool ignore_alias
     update_string(remove_property);
 }
 
-ASTPtr ASTAlterCommand::clone() const
+MutableASTPtr ASTAlterCommand::clone() const
 {
     auto res = make_intrusive<ASTAlterCommand>(*this);
     res->children.clear();
@@ -263,7 +263,7 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     remove_property = r.getString("remove_property");
 
     /// `snapshot_desc` and `execute_args` are arbitrary expressions/lists with no single parser-produced node type.
-    auto readRawChild = [&](const char * key, IAST *& field)
+    auto readRawChild = [&](const char * key, const IAST *& field)
     {
         auto child = r.readChild(key);
         if (child)
@@ -273,7 +273,7 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
         }
     };
 
-    auto readExprChild = [&](const char * key, IAST *& field)
+    auto readExprChild = [&](const char * key, const IAST *& field)
     {
         auto child = r.readExpressionChild(key);
         if (child)
@@ -290,7 +290,7 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     /// `ASTSQLSecurity`). Restoring them generically would let a wrong node type from malformed
     /// `clickhouse_json` reach those downcasts as an internal cast error instead of a user-facing
     /// `BAD_ARGUMENTS`, so validate the type at the JSON boundary.
-    auto readTypedChild = [&]<typename T>(const char * key, IAST *& field)
+    auto readTypedChild = [&]<typename T>(const char * key, const IAST *& field)
     {
         auto child = r.readChildOfType<T>(key);
         if (child)
@@ -1260,7 +1260,7 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
         throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "Unexpected type of ALTER");
 }
 
-void ASTAlterCommand::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+void ASTAlterCommand::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
     f(&col_decl, nullptr);
     f(&column, nullptr);
@@ -1445,7 +1445,7 @@ void ASTAlterQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases
     ASTQueryWithTableAndOutput::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
-ASTPtr ASTAlterQuery::clone() const
+MutableASTPtr ASTAlterQuery::clone() const
 {
     auto res = make_intrusive<ASTAlterQuery>(*this);
     res->children.clear();
@@ -1608,11 +1608,12 @@ void ASTAlterQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & s
     }
 }
 
-void ASTAlterQuery::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+void ASTAlterQuery::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
-    for (const auto & child : command_list->children)
-        child->as<ASTAlterCommand &>().forEachPointerToChild(f);
-    f(reinterpret_cast<IAST **>(&command_list), nullptr);
+    /// The members of the commands are not listed here: every node lists the pointers to its own children only,
+    /// and whoever replaces a child of a command updates the pointers of that command.
+    f(reinterpret_cast<const IAST **>(&command_list), nullptr);
+    ASTQueryWithTableAndOutput::forEachPointerToChild(f);
 }
 
 }

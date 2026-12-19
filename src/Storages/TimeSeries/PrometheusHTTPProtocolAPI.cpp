@@ -913,7 +913,7 @@ void PrometheusHTTPProtocolAPI::getLabelsOrLabelValues(
 
     auto series_ids_query = makeSeriesIDsQuery(selectors, start_param, end_param);
 
-    array_expression->setAlias("labels");
+    IAST::mutateInPlace(array_expression).setAlias("labels");
 
     auto sql_query = makeSelectFromSubquery({std::move(array_expression)}, std::move(series_ids_query), /* distinct = */ false, {});
 

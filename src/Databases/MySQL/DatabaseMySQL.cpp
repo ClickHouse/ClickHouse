@@ -272,19 +272,20 @@ ASTPtr DatabaseMySQL::getCreateTableQueryImpl(const String & table_name, Context
     auto table_storage_define = parseDatabaseEngineDefinition(database_engine_define);
     {
         ASTStorage * ast_storage = table_storage_define->as<ASTStorage>();
-        ast_storage->engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
-        auto storage_engine_arguments = ast_storage->engine->arguments;
+        auto & engine = ast_storage->mutableChild(ast_storage->engine);
+        engine.setKind(ASTFunction::Kind::TABLE_ENGINE);
+        auto & storage_engine_arguments = engine.mutableChild(engine.arguments).children;
 
         /// Add table_name to engine arguments
-        if (typeid_cast<ASTIdentifier *>(storage_engine_arguments->children[0].get()))
+        if (typeid_cast<const ASTIdentifier *>(storage_engine_arguments[0].get()))
         {
-            storage_engine_arguments->children.push_back(
+            storage_engine_arguments.push_back(
                 makeASTOperator("equals", make_intrusive<ASTIdentifier>("table"), make_intrusive<ASTLiteral>(table_name)));
         }
         else
         {
             auto mysql_table_name = make_intrusive<ASTLiteral>(table_name);
-            storage_engine_arguments->children.insert(storage_engine_arguments->children.begin() + 2, mysql_table_name);
+            storage_engine_arguments.insert(storage_engine_arguments.begin() + 2, mysql_table_name);
         }
 
         /// Unset settings
@@ -790,8 +791,8 @@ void DatabaseMySQL::createTable(ContextPtr local_context, const String & table_n
     /// XXX: hack
     /// In order to prevent users from broken the table structure by executing attach table database_name.table_name (...)
     /// we should compare the old and new create_query to make them completely consistent
-    const auto & origin_create_query = getCreateTableQuery(table_name, getContext());
-    origin_create_query->as<ASTCreateQuery>()->attach = true;
+    auto origin_create_query = IAST::mutate(getCreateTableQuery(table_name, getContext()));
+    origin_create_query->as<ASTCreateQuery &>().attach = true;
 
     if (origin_create_query->formatWithSecretsOneLine() != create_query->formatWithSecretsOneLine())
         throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE,
@@ -806,14 +807,14 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        auto * engine_define = args.create_query.storage;
+        auto * engine_define = args.storage;
         const ASTFunction * engine = engine_define->engine;
         const String & engine_name = engine_define->engine->name;
         if (!engine->arguments)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", engine_name);
 
         StorageMySQL::Configuration configuration;
-        ASTs & arguments = engine->arguments->children;
+        ASTs & arguments = args.engine_args;
         auto mysql_settings = std::make_unique<MySQLSettings>();
 
         if (auto named_collection = tryGetNamedCollectionWithOverrides(

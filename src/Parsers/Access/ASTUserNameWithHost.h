@@ -26,7 +26,7 @@ public:
     bool usernameWasQueryParameter() const { return username_was_query_parameter; }
 
     String getID(char) const override { return "UserNameWithHost"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void replace(String name_);
 
     void writeJSON(WriteBuffer & out) const override;
@@ -34,6 +34,12 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &username);
+        f(nullptr, &host_pattern);
+    }
 
 private:
     String getStringFromAST(const ASTPtr & ast) const;
@@ -66,7 +72,7 @@ public:
     bool getHostPatternIfCommon(String & out_common_host_pattern) const;
 
     String getID(char) const override { return "UserNamesWithHost"; }
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto clone = make_intrusive<ASTUserNamesWithHost>(*this);
         clone->cloneChildren();

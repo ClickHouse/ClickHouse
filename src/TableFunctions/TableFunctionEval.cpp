@@ -88,7 +88,7 @@ private:
 
     const char * getStorageEngineName() const override { return "View"; }
 
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
@@ -109,7 +109,7 @@ void checkNoEval(const ASTPtr & ast)
         checkNoEval(child);
 }
 
-void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionEval::parseArguments(IAST & ast_function, ContextPtr context)
 {
     const auto & settings = context->getSettingsRef();
 
@@ -122,7 +122,7 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
     /// of a SQL user defined function, so recursion is bounded by the stack size check.
     checkStackSize();
 
-    const auto * function = ast_function->as<ASTFunction>();
+    const auto * function = ast_function.as<ASTFunction>();
     if (!function || !function->arguments || function->arguments->children.size() != 1)
         throw Exception(
             ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -181,7 +181,7 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
 
     /// The generated query cannot disable the analyzer in a SETTINGS clause, the same way a usual
     /// query cannot: such a change is rewritten to `1`.
-    normalizeAnalyzerSettings(query);
+    normalizeAnalyzerSettings(IAST::mutateInPlace(query));
 
     /// The generated query does not go through `executeQuery`, so materialize the construction
     /// settings a NON-last `UNION` arm carries in its own `SETTINGS` clause here, same as
@@ -239,7 +239,7 @@ void TableFunctionEval::parseArguments(const ASTPtr & ast_function, ContextPtr c
     /// cover the construction settings snippets, and after the identifier format check, because it
     /// pins the automatic column names with aliases that are not subject to that check. It runs before
     /// the global `WITH` expansion, so every branch gets the division resolved in the scope of `WITH`.
-    normalizeDivision(*query, limits_context);
+    normalizeDivision(IAST::mutateInPlace(query), limits_context);
 
     /// Expand global `WITH` aliases ahead of the prechecks below, same as `executeQueryImpl` does, so
     /// they see the post-expansion AST that the analyzer will receive.

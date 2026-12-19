@@ -57,7 +57,7 @@ bool ParserUpdateQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         if (!partition_list_parser.parse(pos, partition_list_ast, expected))
             return false;
 
-        auto & partition_list = partition_list_ast->as<ASTExpressionList &>();
+        auto & partition_list = IAST::mutateInPlace(partition_list_ast).as<ASTExpressionList &>();
         if (partition_list.children.size() == 1)
             query->partition = std::move(partition_list.children[0]);
         else

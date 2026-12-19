@@ -66,7 +66,7 @@ bool ParserMoveAccessEntityQuery::parseImpl(Pos & pos, ASTPtr & node, Expected &
         parser.allowOnCluster();
         if (!parser.parse(pos, ast, expected))
             return false;
-        row_policy_names = boost::static_pointer_cast<ASTRowPolicyNames>(ast);
+        row_policy_names = boost::static_pointer_cast<ASTRowPolicyNames>(IAST::mutate(std::move(ast)));
         cluster = std::exchange(row_policy_names->cluster, "");
     }
     else

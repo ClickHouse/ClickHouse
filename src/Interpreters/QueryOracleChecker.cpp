@@ -1241,12 +1241,12 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
     return anyChild(ast, [&](const ASTPtr & child) { return referencesUnscreenedDefinitionAnywhere(child, context, depth); });
 }
 
-void removeWithClauses(const ASTPtr & ast)
+void removeWithClauses(IAST & ast)
 {
-    if (auto * select = ast->as<ASTSelectQuery>())
+    if (auto * select = ast.as<ASTSelectQuery>())
         select->setExpression(ASTSelectQuery::Expression::WITH, {});
-    for (const auto & child : ast->children)
-        removeWithClauses(child);
+    for (size_t i = 0; i < ast.children.size(); ++i)
+        removeWithClauses(ast.mutableChild(i));
 }
 
 /// A copy of `ast` in which every reference to a common table expression (and every `IN` operand naming
@@ -1260,7 +1260,7 @@ ASTPtr expandWithElements(const ASTPtr & ast, const ContextPtr & context)
         ApplyWithGlobalVisitor::visit(expanded, settings[Setting::max_expanded_ast_elements]);
     ExpandedASTBudget budget(settings[Setting::max_expanded_ast_elements], *expanded);
     ApplyWithSubqueryVisitor::visit(expanded, context, budget);
-    removeWithClauses(expanded);
+    removeWithClauses(IAST::mutateInPlace(expanded));
     return expanded;
 }
 
@@ -1543,14 +1543,15 @@ std::pair<ASTPtr, ASTPtr> QueryOracleChecker::buildTLPReferenceAndPartitions(
     ASTSelectQuery::Expression clause,
     const ASTPtr & predicate,
     SelectUnionMode union_mode,
-    const std::function<void(const ASTPtr &)> & transform)
+    const std::function<void(ASTSelectQuery &)> & transform)
 {
     /// Strip (and transform) once on a shared base, then derive the reference
     /// and every partition from it, so all four queries are adjusted identically.
     auto base_ast = select.clone();
-    stripOrderAndLimit(base_ast->as<ASTSelectQuery &>());
+    auto & base_select = base_ast->as<ASTSelectQuery &>();
+    stripOrderAndLimit(base_select);
     if (transform)
-        transform(base_ast);
+        transform(base_select);
 
     auto ref_ast = base_ast->clone();
     ref_ast->as<ASTSelectQuery &>().setExpression(clause, {});
@@ -2115,11 +2116,11 @@ bool QueryOracleChecker::checkTLPGroupBy(const ASTSelectQuery & select, const Co
     /// projection becomes injective per group, so dropped or duplicated groups
     /// stay visible, while the original SELECT expressions — the server already
     /// validated they are functions of the group keys — remain checked too.
-    const auto append_group_keys = [](const ASTPtr & query_ast)
+    const auto append_group_keys = [](ASTSelectQuery & sel)
     {
-        auto & sel = query_ast->as<ASTSelectQuery &>();
+        auto & select_list = sel.mutableChild(sel.refSelect()).children;
         for (const auto & g : sel.groupBy()->children)
-            sel.select()->children.push_back(g->clone());
+            select_list.push_back(g->clone());
     };
 
     ASTPtr predicate = select.where()->clone();

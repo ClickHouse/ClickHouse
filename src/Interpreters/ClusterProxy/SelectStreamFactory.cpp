@@ -158,7 +158,7 @@ void SelectStreamFactory::createForShard(
         /// shard during a rolling upgrade; the inter-server settings packet is stripped separately in
         /// `updateSettings`. The local plan (`emplace_local_stream`) keeps the unstripped query.
         auto forwarded_query = query.ast->clone();
-        stripInitiatorOnlySettingsFromQuery(forwarded_query);
+        stripInitiatorOnlySettingsFromQuery(*forwarded_query);
 
         remote_shards.emplace_back(Shard{
             .query = forwarded_query,
@@ -190,7 +190,8 @@ void SelectStreamFactory::createForShard(
 
         if (table_func_ptr)
         {
-            TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().get(table_func_ptr, context);
+            /// The table function evaluates its arguments in the tree that the storage holds, see `getStructureOfRemoteTableInShard`.
+            TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().get(table_func_ptr->assumeMutableRef(), context);
             main_table_storage = table_function_ptr->execute(table_func_ptr, context, table_function_ptr->getName());
         }
         else

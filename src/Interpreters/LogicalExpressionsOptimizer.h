@@ -62,7 +62,7 @@ private:
 
     struct Equalities
     {
-        std::vector<ASTFunction *> functions;
+        std::vector<const ASTFunction *> functions;
         bool is_processed = false;
     };
 
@@ -81,7 +81,7 @@ private:
     [[nodiscard]] bool mayOptimizeDisjunctiveEqualityChain(const DisjunctiveEqualityChain & chain) const;
 
     /// Check if is LowCardinality OR chain
-    [[nodiscard]] bool isLowCardinalityEqualityChain(const std::vector<ASTFunction *> & functions) const;
+    [[nodiscard]] bool isLowCardinalityEqualityChain(const std::vector<const ASTFunction *> & functions) const;
 
     /// Insert the IN expression into the OR chain.
     static void addInExpression(const DisjunctiveEqualityChain & chain);
@@ -111,7 +111,7 @@ private:
     /// The position of each column.
     ColumnToPosition column_to_position;
     /// Set of nodes, that was visited.
-    std::unordered_set<void *> visited_nodes;
+    std::unordered_set<const void *> visited_nodes;
 };
 
 }

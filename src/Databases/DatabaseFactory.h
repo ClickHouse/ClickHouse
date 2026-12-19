@@ -43,7 +43,10 @@ public:
     struct Arguments
     {
         const String & engine_name;
+        /// The argument list of the engine in `create_query`. Its elements can be replaced, e.g. constant expressions with literals:
+        /// the interpreter writes the modified query to the metadata of the database.
         ASTs & engine_args;
+        /// The engine definition in `create_query`. An engine can modify it (e.g. its settings), with the same effect.
         ASTStorage * storage = nullptr;
         const ASTCreateQuery & create_query;
         const String & database_name;
@@ -98,7 +101,8 @@ public:
         SecretArgumentsSpec secret_arguments;
     };
 
-    DatabasePtr get(const ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE, bool internal = false, bool is_metadata_replay = false, bool is_restore_from_backup = false);
+    /// The engine can modify the engine definition of `create` (see `Arguments::engine_args`, `Arguments::storage`).
+    DatabasePtr get(ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE, bool internal = false, bool is_metadata_replay = false, bool is_restore_from_backup = false);
 
     using DatabaseEngines = std::unordered_map<std::string, Creator>;
 
@@ -133,7 +137,7 @@ public:
 private:
     DatabaseEngines database_engines;
 
-    DatabasePtr getImpl(const ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode, bool internal, bool is_metadata_replay, bool is_restore_from_backup);
+    DatabasePtr getImpl(ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode, bool internal, bool is_metadata_replay, bool is_restore_from_backup);
 
     /// validate validates the database engine that's specified in the create query for
     /// engine arguments, settings and table overrides.

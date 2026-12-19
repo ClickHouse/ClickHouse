@@ -564,7 +564,7 @@ bool KeeperClient::processQueryText(const String & text, bool is_interactive)
                     return true;
                 }
 
-                auto * query = res->as<ASTKeeperQuery>();
+                const auto * query = res->as<ASTKeeperQuery>();
 
                 auto command = KeeperClient::commands.find(query->command);
                 command->second->execute(query, this);

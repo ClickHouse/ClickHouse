@@ -30,7 +30,7 @@ void StorageSystemWorkloads::fillData(MutableColumns & res_columns, ContextPtr c
     const auto & entities = storage->getAllEntities();
     for (const auto & [key, ast] : entities)
     {
-        if (auto * workload = typeid_cast<ASTCreateWorkloadQuery *>(ast.get()))
+        if (const auto * workload = typeid_cast<const ASTCreateWorkloadQuery *>(ast.get()))
         {
             res_columns[0]->insert(key.name);
             res_columns[1]->insert(workload->getWorkloadParent());

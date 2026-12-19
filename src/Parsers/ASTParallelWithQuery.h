@@ -13,7 +13,7 @@ class ASTParallelWithQuery : public IAST
 {
 public:
     String getID(char delim) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     QueryKind getQueryKind() const override { return QueryKind::ParallelWithQuery; }
 
 protected:

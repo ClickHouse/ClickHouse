@@ -61,7 +61,7 @@ private:
     StepWithSign parseStep(ContextPtr context, ASTPtr & argument) const;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     UInt64 start = 0;
     StepWithSign step{1, false};
@@ -76,9 +76,9 @@ ColumnsDescription TableFunctionGenerateSeries<alias_num>::getActualTableStructu
 }
 
 template <size_t alias_num>
-void TableFunctionGenerateSeries<alias_num>::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionGenerateSeries<alias_num>::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto * function = ast_function->as<ASTFunction>();
+    const auto * function = ast_function.as<ASTFunction>();
     if (!function)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit' or 'offset, limit'.", getName());
 

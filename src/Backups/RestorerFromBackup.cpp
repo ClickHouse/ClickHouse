@@ -164,6 +164,22 @@ namespace
 
         return {};
     }
+
+    /// The definition of the inner table of a target of a view, for modification, or nullptr if there is no such definition.
+    ASTStorage * getTargetInnerEngineForModification(ASTCreateQuery & create, ViewTarget::Kind kind)
+    {
+        if (!create.getTargetInnerEngine(kind))
+            return nullptr;
+
+        auto & targets = create.mutableChild(create.targets);
+        for (auto & target : targets.targets)
+        {
+            if (target.kind == kind)
+                return &targets.mutableChild<ASTStorage>(target.inner_engine);
+        }
+
+        return nullptr;
+    }
  }
 
 
@@ -1021,7 +1037,8 @@ void RestorerFromBackup::createDatabase(const String & database_name) const
             engine->name = "Shared";
             engine->setNoEmptyArgs(true);
 
-            create.storage->set(create.storage->engine, engine);
+            auto & storage = create.mutableChild(create.storage);
+            storage.set(storage.engine, engine);
         }
         else if (!shared_catalog && engine_name == "Shared")
         {
@@ -1032,7 +1049,8 @@ void RestorerFromBackup::createDatabase(const String & database_name) const
                     make_intrusive<ASTLiteral>("{replica}")
                 );
 
-            create.storage->set(create.storage->engine, engine);
+            auto & storage = create.mutableChild(create.storage);
+            storage.set(storage.engine, engine);
         }
 #endif
 
@@ -1193,27 +1211,28 @@ void RestorerFromBackup::restoreNamedCollections()
     named_collections_restored = DB::restoreNamedCollections(*this, findNamedCollectionsDataPathInBackup());
 }
 
-void RestorerFromBackup::applyCustomStoragePolicy(ASTPtr query_ptr)
+void RestorerFromBackup::applyCustomStoragePolicy(ASTCreateQuery & create_query)
 {
     constexpr auto setting_name = "storage_policy";
-    if (query_ptr && restore_settings.storage_policy.has_value())
+    if (restore_settings.storage_policy.has_value())
     {
-        auto & create_query = query_ptr->as<ASTCreateQuery &>();
-
         /// A materialized view with an inner table keeps its engine (and thus its `storage_policy` setting)
         /// in the target definition rather than in `storage`, so we have to look there too.
-        ASTStorage * storage = create_query.storage;
-        if (!storage && create_query.is_materialized_view_with_inner_table())
-            storage = create_query.getTargetInnerEngine(ViewTarget::To);
+        ASTStorage * storage = nullptr;
+        if (create_query.storage)
+            storage = &create_query.mutableChild(create_query.storage);
+        else if (create_query.is_materialized_view_with_inner_table())
+            storage = getTargetInnerEngineForModification(create_query, ViewTarget::To);
 
         if (storage && storage->settings)
         {
+            auto & changes = storage->mutableChild(storage->settings).changes;
             if (restore_settings.storage_policy.value().empty())
                 /// it has been set to "" deliberately, so the source storage policy is erased
-                storage->settings->changes.removeSetting(setting_name); // NOLINT
+                changes.removeSetting(setting_name); // NOLINT
             else
                 /// it has been set to a custom value, so it either overwrites the existing value or is added as a new one
-                storage->settings->changes.setSetting(setting_name, restore_settings.storage_policy.value());
+                changes.setSetting(setting_name, restore_settings.storage_policy.value());
         }
     }
 }
@@ -1403,14 +1422,18 @@ void RestorerFromBackup::createTable(const QualifiedTableName & table_name)
         if (context->getSettingsRef()[Setting::restore_replicated_merge_tree_to_shared_merge_tree])
         {
             LOG_INFO(log, "`restore_replicated_merge_tree_to_shared_merge_tree` enabled, will try to replace Replicated engine with Shared");
-            ASTStorage * storage = create_table_query->storage;
-            if (storage != nullptr && storage->engine != nullptr)
-                boost::replace_first(storage->engine->name, "Replicated", "Shared");
+            auto replace_engine = [](ASTStorage & storage)
+            {
+                boost::replace_first(storage.mutableChild(storage.engine).name, "Replicated", "Shared");
+            };
+
+            if (create_table_query->storage != nullptr && create_table_query->storage->engine != nullptr)
+                replace_engine(create_table_query->mutableChild(create_table_query->storage));
             else if (create_table_query->is_materialized_view_with_inner_table())
             {
-                storage = create_table_query->targets->getInnerEngine(ViewTarget::To);
+                auto * storage = getTargetInnerEngineForModification(*create_table_query, ViewTarget::To);
                 if (storage != nullptr && storage->engine != nullptr)
-                    boost::replace_first(storage->engine->name, "Replicated", "Shared");
+                    replace_engine(*storage);
             }
         }
 

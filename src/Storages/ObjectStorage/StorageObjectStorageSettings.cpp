@@ -32,7 +32,7 @@ StorageObjectStorageSettings::~StorageObjectStorageSettings() = default;
 STORAGE_OBJECT_STORAGE_SETTINGS_SUPPORTED_TYPES(StorageObjectStorageSettings, IMPLEMENT_SETTING_SUBSCRIPT_OPERATOR)
 
 
-void StorageObjectStorageSettings::loadFromQuery(ASTSetQuery & settings_ast)
+void StorageObjectStorageSettings::loadFromQuery(const ASTSetQuery & settings_ast)
 {
     impl->applyChanges(settings_ast.changes);
 }

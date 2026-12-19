@@ -49,7 +49,7 @@ private:
     const char * getStorageEngineName() const override { return "SQLite"; }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     /// Open the SQLite database on external contact (structure inference or execution) rather than in
     /// `parseArguments`. The table function never creates the database file (it opens it read-only), so
@@ -132,14 +132,14 @@ ColumnsDescription TableFunctionSQLite::getActualTableStructure(ContextPtr conte
 }
 
 
-void TableFunctionSQLite::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionSQLite::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto & func_args = ast_function->as<ASTFunction &>();
+    auto & func_args = ast_function.as<ASTFunction &>();
 
     if (!func_args.arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function 'sqlite' must have arguments.");
 
-    ASTs & args = func_args.arguments->children;
+    ASTs & args = func_args.mutableChild(func_args.arguments).children;
 
     if (args.size() != 2)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "SQLite database requires 2 arguments: database path, table name (or query)");

@@ -57,7 +57,7 @@ void ASTDropQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases)
     ASTQueryWithTableAndOutput::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
-ASTPtr ASTDropQuery::clone() const
+MutableASTPtr ASTDropQuery::clone() const
 {
     auto res = make_intrusive<ASTDropQuery>(*this);
     /// The copy constructor shares `children` (and `database_and_tables`) with the source; rebuild
@@ -301,13 +301,13 @@ void ASTDropQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & se
     }
     else if (database_and_tables)
     {
-        auto & list = database_and_tables->as<ASTExpressionList &>();
+        const auto & list = database_and_tables->as<ASTExpressionList &>();
         for (auto it = list.children.begin(); it != list.children.end(); ++it)
         {
             if (it != list.children.begin())
                 ostr << ", ";
 
-            auto identifier = dynamic_pointer_cast<ASTTableIdentifier>(*it);
+            auto identifier = dynamic_pointer_cast<const ASTTableIdentifier>(*it);
             if (!identifier)
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Unexpected type for list of table names.");
 
@@ -360,7 +360,7 @@ ASTs ASTDropQuery::getRewrittenASTsOfSingleTable(ASTPtr self) const
         return res;
     }
 
-    auto & list = database_and_tables->as<ASTExpressionList &>();
+    const auto & list = database_and_tables->as<ASTExpressionList &>();
     for (const auto & child : list.children)
     {
         auto cloned = clone();
@@ -368,7 +368,7 @@ ASTs ASTDropQuery::getRewrittenASTsOfSingleTable(ASTPtr self) const
         query.database_and_tables = nullptr;
         query.children.clear();
 
-        auto database_and_table = dynamic_pointer_cast<ASTTableIdentifier>(child);
+        auto database_and_table = dynamic_pointer_cast<const ASTTableIdentifier>(child);
         if (!database_and_table)
             throw Exception(ErrorCodes::SYNTAX_ERROR, "Unexpected type for list of table names.");
 

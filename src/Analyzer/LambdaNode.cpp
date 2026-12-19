@@ -61,7 +61,7 @@ QueryTreeNodePtr LambdaArgumentsNode::cloneImpl() const
     return result;
 }
 
-ASTPtr LambdaArgumentsNode::toASTImpl(const ConvertToASTOptions & /*options*/) const
+MutableASTPtr LambdaArgumentsNode::toASTImpl(const ConvertToASTOptions & /*options*/) const
 {
     auto expression_list_ast = make_intrusive<ASTExpressionList>();
     expression_list_ast->children.reserve(names.size());
@@ -112,7 +112,7 @@ QueryTreeNodePtr LambdaNode::cloneImpl() const
     return std::make_shared<LambdaNode>(static_pointer_cast<LambdaArgumentsNode>(children[arguments_child_index]), getExpression(), is_operator, result_type);
 }
 
-ASTPtr LambdaNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr LambdaNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto lambda_function_arguments_ast = make_intrusive<ASTExpressionList>();
 

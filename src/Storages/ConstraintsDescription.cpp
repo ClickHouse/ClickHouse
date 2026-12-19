@@ -263,7 +263,7 @@ std::unique_ptr<ComparisonGraph<ASTPtr>> ConstraintsDescription::buildGraph() co
         if (atom.negative)
             continue;
 
-        auto * func = atom.ast->as<ASTFunction>();
+        const auto * func = atom.ast->as<ASTFunction>();
         if (func && relations.contains(func->name))
             constraints_for_graph.push_back(atom.ast);
     }
@@ -290,7 +290,7 @@ ConstraintsExpressions ConstraintsDescription::getExpressions(const DB::ContextP
     res.reserve(constraints.size());
     for (const auto & constraint : constraints)
     {
-        auto * constraint_ptr = constraint->as<ASTConstraintDeclaration>();
+        const auto * constraint_ptr = constraint->as<ASTConstraintDeclaration>();
         if (constraint_ptr->type == ASTConstraintDeclaration::Type::CHECK)
         {
             ASTPtr expr = constraint_ptr->expr->clone();
@@ -417,7 +417,7 @@ ConstraintsDescription::QueryTreeData ConstraintsDescription::getQueryTreeData(c
     {
         auto expr = constraint->as<ASTConstraintDeclaration>()->expr->ptr();
         // Wrap the scalar expression with a function call "equals(SELECT..., 1)".
-        if (dynamic_cast<ASTSubquery *>(expr.get()))
+        if (dynamic_cast<const ASTSubquery *>(expr.get()))
         {
             auto func = make_intrusive<ASTFunction>();
             func ->name = "equals";

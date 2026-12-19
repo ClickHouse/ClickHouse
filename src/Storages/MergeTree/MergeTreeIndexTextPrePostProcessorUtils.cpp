@@ -40,7 +40,8 @@ void replaceExpressionToIdentifier(ASTPtr & ast, const String & expression_name,
         return;
     }
 
-    for (auto & child : ast->children)
+    /// The tree is a copy that the caller has made for this rewrite, so its nodes are not shared.
+    for (auto & child : ast->assumeMutableRef().children)
         replaceExpressionToIdentifier(child, expression_name, identifier_name);
 }
 

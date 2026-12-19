@@ -21,13 +21,13 @@ namespace
     boost::intrusive_ptr<ASTFunction> addTimeZone(boost::intrusive_ptr<ASTFunction> && ast, String timezone)
     {
         if (!timezone.empty())
-            ast->arguments->children.push_back(make_intrusive<ASTLiteral>(std::move(timezone)));
+            ast->mutableChild(ast->arguments).children.push_back(make_intrusive<ASTLiteral>(std::move(timezone)));
         return ast;
     }
 }
 
 
-ASTPtr timeSeriesTimestampToAST(DateTime64 timestamp, const DataTypePtr & timestamp_data_type)
+MutableASTPtr timeSeriesTimestampToAST(DateTime64 timestamp, const DataTypePtr & timestamp_data_type)
 {
     if (isDateTime64(timestamp_data_type))
     {
@@ -62,7 +62,7 @@ ASTPtr timeSeriesTimestampToAST(DateTime64 timestamp, const DataTypePtr & timest
 }
 
 
-ASTPtr timeSeriesDurationToAST(Decimal64 duration, const DataTypePtr & timestamp_data_type)
+MutableASTPtr timeSeriesDurationToAST(Decimal64 duration, const DataTypePtr & timestamp_data_type)
 {
     if (isDateTime64(timestamp_data_type) || isDecimal(timestamp_data_type))
     {
@@ -77,19 +77,19 @@ ASTPtr timeSeriesDurationToAST(Decimal64 duration, const DataTypePtr & timestamp
 }
 
 
-ASTPtr timeSeriesScalarToAST(Float64 value)
+MutableASTPtr timeSeriesScalarToAST(Float64 value)
 {
     return make_intrusive<ASTLiteral>(value);
 }
 
 
-ASTPtr timeSeriesNoTagsGroupToAST()
+MutableASTPtr timeSeriesNoTagsGroupToAST()
 {
     return makeASTFunction("CAST", make_intrusive<ASTLiteral>(0u), make_intrusive<ASTLiteral>("UInt64"));
 }
 
 
-ASTPtr timeSeriesTimestampASTCast(ASTPtr && ast, const DataTypePtr & timestamp_data_type)
+MutableASTPtr timeSeriesTimestampASTCast(ASTPtr && ast, const DataTypePtr & timestamp_data_type)
 {
     WhichDataType which_data_type{timestamp_data_type};
     if (which_data_type.isDateTime64())
@@ -124,7 +124,7 @@ ASTPtr timeSeriesTimestampASTCast(ASTPtr && ast, const DataTypePtr & timestamp_d
 }
 
 
-ASTPtr timeSeriesDurationASTCast(ASTPtr && ast, const DataTypePtr & timestamp_data_type)
+MutableASTPtr timeSeriesDurationASTCast(ASTPtr && ast, const DataTypePtr & timestamp_data_type)
 {
     WhichDataType which_data_type{timestamp_data_type};
     if (which_data_type.isDateTime64())
@@ -154,7 +154,7 @@ ASTPtr timeSeriesDurationASTCast(ASTPtr && ast, const DataTypePtr & timestamp_da
 }
 
 
-ASTPtr timeSeriesScalarASTCast(ASTPtr && ast)
+MutableASTPtr timeSeriesScalarASTCast(ASTPtr && ast)
 {
     return makeASTFunction("toFloat64", std::move(ast));
 }

@@ -25,7 +25,7 @@ String ASTEnumDataType::getID(char delim) const
     return "EnumDataType" + (delim + name);
 }
 
-ASTPtr ASTEnumDataType::clone() const
+MutableASTPtr ASTEnumDataType::clone() const
 {
     auto res = make_intrusive<ASTEnumDataType>(*this);
     res->children.clear();

@@ -392,7 +392,7 @@ ASTPtr DatabaseMaterializedPostgreSQL::getCreateTableQueryImpl(const String & ta
     {
         auto storage = std::make_shared<StorageMaterializedPostgreSQL>(StorageID(TSA_SUPPRESS_WARNING_FOR_READ(database_name), table_name), getContext(), remote_database_name, table_name);
         ast_storage = replication_handler->getCreateNestedTableQuery(storage.get(), table_name);
-        assert_cast<ASTCreateQuery *>(ast_storage.get())->uuid = UUIDHelpers::generateV4();
+        assert_cast<ASTCreateQuery &>(IAST::mutateInPlace(ast_storage)).uuid = UUIDHelpers::generateV4();
     }
     catch (...)
     {
@@ -782,13 +782,13 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        auto * engine_define = args.create_query.storage;
+        const auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
 
         if (!engine->arguments)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `MaterializedPostgreSQL` must have arguments");
 
-        ASTs & engine_args = engine->arguments->children;
+        const ASTs & engine_args = engine->arguments->children;
         const String & engine_name = engine_define->engine->name;
 
         StoragePostgreSQL::Configuration configuration;
@@ -877,7 +877,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
 
         auto postgresql_replica_settings = std::make_unique<MaterializedPostgreSQLSettings>();
         if (engine_define->settings)
-            postgresql_replica_settings->loadFromQuery(*engine_define);
+            postgresql_replica_settings->loadFromQuery(*args.storage);
 
         /// A definition stored by an older version, which did not check it, must still be loaded.
         if (!is_internal_metadata_replay && isFreshDefinition(args.mode))

@@ -29,7 +29,7 @@ String ASTCreateWasmFunctionQuery::getID(char delim) const
     return fmt::format("CreateWasmFunctionQuery{}{}", delim, getIdentifierName(function_name_ast));
 }
 
-ASTPtr ASTCreateWasmFunctionQuery::clone() const
+MutableASTPtr ASTCreateWasmFunctionQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateWasmFunctionQuery>(*this);
     res->children.clear();

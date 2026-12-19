@@ -329,7 +329,7 @@ void IStorage::readFromPipe(
     }
 }
 
-std::optional<QueryPipeline> IStorage::distributedWrite(const ASTInsertQuery & /*query*/, ContextPtr /*context*/)
+std::optional<QueryPipeline> IStorage::distributedWrite(ASTInsertQuery & /*query*/, ContextPtr /*context*/)
 {
     return {};
 }
@@ -528,7 +528,7 @@ std::optional<CheckResult> IStorage::checkDataNext(DataValidationTasksPtr & /* c
     return {};
 }
 
-void IStorage::applyMetadataChangesToCreateQueryForBackup(const ASTPtr &) const
+void IStorage::applyMetadataChangesToCreateQueryForBackup(IAST &) const
 {
 }
 

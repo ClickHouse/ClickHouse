@@ -22,7 +22,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTDictionaryRange::clone() const
+MutableASTPtr ASTDictionaryRange::clone() const
 {
     auto res = make_intrusive<ASTDictionaryRange>();
     res->min_attr_name = min_attr_name;
@@ -66,7 +66,7 @@ void ASTDictionaryRange::formatImpl(WriteBuffer & ostr,
 }
 
 
-ASTPtr ASTDictionaryLifetime::clone() const
+MutableASTPtr ASTDictionaryLifetime::clone() const
 {
     auto res = make_intrusive<ASTDictionaryLifetime>();
     res->min_sec = min_sec;
@@ -107,7 +107,7 @@ void ASTDictionaryLifetime::formatImpl(WriteBuffer & ostr,
 }
 
 
-ASTPtr ASTDictionaryLayout::clone() const
+MutableASTPtr ASTDictionaryLayout::clone() const
 {
     auto res = make_intrusive<ASTDictionaryLayout>();
     res->layout_type = layout_type;
@@ -173,7 +173,7 @@ void ASTDictionaryLayout::formatImpl(WriteBuffer & ostr,
     ostr << ")";
 }
 
-ASTPtr ASTDictionarySettings::clone() const
+MutableASTPtr ASTDictionarySettings::clone() const
 {
     auto res = make_intrusive<ASTDictionarySettings>();
     res->changes = changes;
@@ -256,7 +256,7 @@ void ASTDictionarySettings::formatImpl(WriteBuffer & ostr,
 }
 
 
-ASTPtr ASTDictionary::clone() const
+MutableASTPtr ASTDictionary::clone() const
 {
     auto res = make_intrusive<ASTDictionary>();
 

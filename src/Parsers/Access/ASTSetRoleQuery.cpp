@@ -12,7 +12,7 @@ String ASTSetRoleQuery::getID(char) const
 }
 
 
-ASTPtr ASTSetRoleQuery::clone() const
+MutableASTPtr ASTSetRoleQuery::clone() const
 {
     auto res = make_intrusive<ASTSetRoleQuery>(*this);
 
@@ -51,9 +51,9 @@ void ASTSetRoleQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
 }
 
 
-void ASTSetRoleQuery::replaceCurrentUserTag(const String & current_user_name) const
+void ASTSetRoleQuery::replaceCurrentUserTag(const String & current_user_name)
 {
     if (to_users)
-        to_users->replaceCurrentUserTag(current_user_name);
+        mutableChild(to_users).replaceCurrentUserTag(current_user_name);
 }
 }

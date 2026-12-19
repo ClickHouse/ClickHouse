@@ -52,7 +52,7 @@ String ASTCreateSettingsProfileQuery::getID(char) const
 }
 
 
-ASTPtr ASTCreateSettingsProfileQuery::clone() const
+MutableASTPtr ASTCreateSettingsProfileQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateSettingsProfileQuery>(*this);
 
@@ -119,9 +119,9 @@ void ASTCreateSettingsProfileQuery::formatImpl(WriteBuffer & ostr, const FormatS
 }
 
 
-void ASTCreateSettingsProfileQuery::replaceCurrentUserTag(const String & current_user_name) const
+void ASTCreateSettingsProfileQuery::replaceCurrentUserTag(const String & current_user_name)
 {
     if (to_roles)
-        to_roles->replaceCurrentUserTag(current_user_name);
+        mutableChild(to_roles).replaceCurrentUserTag(current_user_name);
 }
 }

@@ -19,14 +19,14 @@ struct KeepAggregateFunctionMatcher
         bool keep_aggregator;
     };
 
-    using Visitor = InDepthNodeVisitor<KeepAggregateFunctionMatcher, true>;
+    using Visitor = ConstInDepthNodeVisitor<KeepAggregateFunctionMatcher, true>;
 
     static bool needChildVisit(const ASTPtr & node, const ASTPtr &)
     {
         return !(node->as<ASTFunction>());
     }
 
-    static void visit(ASTFunction & function_node, Data & data)
+    static void visit(const ASTFunction & function_node, Data & data)
     {
         if (function_node.arguments->children.empty())
         {
@@ -40,7 +40,7 @@ struct KeepAggregateFunctionMatcher
         }
     }
 
-    static void visit(ASTIdentifier & ident, Data & data)
+    static void visit(const ASTIdentifier & ident, Data & data)
     {
         /// if variable of a function is not in GROUP BY keys, this function should not be deleted
         if (!data.group_by_keys.contains(ident.getColumnName()))
@@ -52,11 +52,11 @@ struct KeepAggregateFunctionMatcher
         if (data.keep_aggregator)
             return;
 
-        if (auto * function_node = ast->as<ASTFunction>())
+        if (const auto * function_node = ast->as<ASTFunction>())
         {
             visit(*function_node, data);
         }
-        else if (auto * ident = ast->as<ASTIdentifier>())
+        else if (const auto * ident = ast->as<ASTIdentifier>())
         {
             visit(*ident, data);
         }
@@ -87,7 +87,7 @@ public:
     static void visit(ASTPtr & ast, Data & data)
     {
         /// Check if function is min/max/any
-        auto * function_node = ast->as<ASTFunction>();
+        const auto * function_node = ast->as<ASTFunction>();
         if (function_node && (function_node->name == "min" || function_node->name == "max" ||
                               function_node->name == "any" || function_node->name == "anyLast"))
         {
@@ -98,8 +98,9 @@ public:
             if (!keep_data.keep_aggregator && function_node->arguments && !function_node->arguments->children.empty())
             {
                 String alias = function_node->alias;
-                ast = (function_node->arguments->children[0])->clone();
-                ast->setAlias(alias);
+                auto argument = (function_node->arguments->children[0])->clone();
+                argument->setAlias(alias);
+                ast = std::move(argument);
             }
         }
     }

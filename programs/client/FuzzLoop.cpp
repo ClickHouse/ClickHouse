@@ -143,10 +143,10 @@ bool Client::tryToReconnect(const uint32_t max_reconnection_attempts, const uint
     return true;
 }
 
-bool Client::processASTFuzzerStep(const String & query_to_execute, const ASTPtr & parsed_query)
+bool Client::processASTFuzzerStep(const String & query_to_execute, IAST & parsed_query)
 {
     bool async_insert = false;
-    processParsedSingleQuery(query_to_execute, parsed_query, async_insert);
+    processParsedSingleQuery(query_to_execute, parsed_query.ptr(), async_insert);
 
     const auto * exception = server_exception ? server_exception.get() : client_exception.get();
     // Sometimes you may get TOO_DEEP_RECURSION from the server,
@@ -167,10 +167,10 @@ bool Client::processASTFuzzerStep(const String & query_to_execute, const ASTPtr 
     /// crashes the server before the message can even propagate back here.
     if (have_error
         && exception->code() == ErrorCodes::AST_FUZZER_ORACLE_MISMATCH)
-        exitOnOracleMismatch(parsed_query->formatWithSecretsOneLine(), exception->message());
+        exitOnOracleMismatch(parsed_query.formatWithSecretsOneLine(), exception->message());
     if (have_error)
     {
-        fmt::print(stderr, "Error on processing query '{}': {}\n", parsed_query->formatWithSecretsOneLine(), exception->message());
+        fmt::print(stderr, "Error on processing query '{}': {}\n", parsed_query.formatWithSecretsOneLine(), exception->message());
     }
     return tryToReconnect(1, 10);
 }
@@ -257,7 +257,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
         /// TRUNCATE gets the small budget of CREATE: a fuzzed run can turn it into DROP or DETACH
         this_query_runs = drop->kind == ASTDropQuery::Truncate ? std::max(create_query_fuzzer_runs, 1) : 1;
     }
-    const ASTs queries_for_fuzzed_tables = fuzzer.getQueriesForFuzzedTables(*orig_ast, full_query);
+    ASTs queries_for_fuzzed_tables = fuzzer.getQueriesForFuzzedTables(*orig_ast, full_query);
 
     String query_to_execute;
     ASTPtr fuzz_base = orig_ast;
@@ -314,10 +314,11 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
             if (measure_performance)
             {
                 /// Add tag to find query later on
-                auto * union_sel = ast_to_process->as<ASTSelectWithUnionQuery>();
+                IAST & query_to_measure = IAST::mutateInPlace(ast_to_process);
+                auto * union_sel = query_to_measure.as<ASTSelectWithUnionQuery>();
 
-                select_query
-                    = typeid_cast<ASTSelectQuery *>(union_sel ? union_sel->list_of_selects->children[0].get() : ast_to_process.get());
+                select_query = typeid_cast<ASTSelectQuery *>(
+                    union_sel ? &union_sel->mutableChild(union_sel->list_of_selects).mutableChild(0) : &query_to_measure);
                 if (select_query)
                 {
                     if (!select_query->settings())
@@ -334,11 +335,13 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
                     }
                     else
                     {
-                        auto * set_query = select_query->settings()->as<ASTSetQuery>();
+                        old_settings = select_query->settings();
 
-                        old_settings = set_query->clone();
-                        set_query->changes.setSetting("log_comment", "measure_performance");
-                        fuzzer.getRandomSettings(set_query->changes);
+                        auto new_settings = old_settings->clone();
+                        auto & set_query = new_settings->as<ASTSetQuery &>();
+                        set_query.changes.setSetting("log_comment", "measure_performance");
+                        fuzzer.getRandomSettings(set_query.changes);
+                        select_query->setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(new_settings));
                     }
                     /// Dump into /dev/null, we are not interested in sending the results back to the client
                     insert_into->select = ast_to_process;
@@ -400,7 +403,14 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
                 copyData(*read_buf, write_buf);
                 fmt::print(stdout, "{}\n", bytes);
             }
-            const auto res = processASTFuzzerStep(query_to_execute, ast_to_process);
+            /// The query is a copy that is owned here, and running it can modify it.
+#if USE_BUZZHOUSE
+            /// When the performance is measured, the query is wrapped into `insert_into`, which is referenced from its own variable as well.
+            IAST & ast_to_run = measure_performance ? static_cast<IAST &>(*insert_into) : IAST::mutateInPlace(ast_to_process);
+#else
+            IAST & ast_to_run = IAST::mutateInPlace(ast_to_process);
+#endif
+            const auto res = processASTFuzzerStep(query_to_execute, ast_to_run);
             if (!res)
                 return res;
 
@@ -502,7 +512,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
         }
     }
 
-    for (const auto & query : queries_for_fuzzed_tables)
+    for (auto & query : queries_for_fuzzed_tables)
     {
         std::cout << std::endl;
         std::cout << query->formatWithSecretsOneLine() << std::endl;
@@ -525,7 +535,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
         try
         {
             query_to_execute = query->formatWithSecretsOneLine();
-            const auto res = processASTFuzzerStep(query_to_execute, query);
+            const auto res = processASTFuzzerStep(query_to_execute, IAST::mutateInPlace(query));
             if (!res)
                 return res;
         }

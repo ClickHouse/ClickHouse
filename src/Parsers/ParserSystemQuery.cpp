@@ -964,7 +964,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             {
                 if (!ParserIdentifierWithOptionalParameters{}.parse(pos, ast, expected))
                     return false;
-                ast->as<ASTFunction &>().setKind(ASTFunction::Kind::BACKUP_NAME);
+                IAST::mutateInPlace(ast).as<ASTFunction &>().setKind(ASTFunction::Kind::BACKUP_NAME);
                 res->backup_source = ast;
                 res->children.push_back(res->backup_source);
             }

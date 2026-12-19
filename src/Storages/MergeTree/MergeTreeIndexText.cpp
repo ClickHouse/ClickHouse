@@ -2985,7 +2985,8 @@ namespace
 /// Rewrites `x = ''` / `x != ''` to `empty(x)` / `notEmpty(x)`, like `optimize_empty_string_comparisons` does in queries.
 void normalizeColumnExpression(ASTPtr & ast)
 {
-    for (auto & child : ast->children)
+    /// The tree is a copy that the caller has made for this rewrite, so its nodes are not shared.
+    for (auto & child : ast->assumeMutableRef().children)
         normalizeColumnExpression(child);
 
     const auto * function = ast->as<ASTFunction>();

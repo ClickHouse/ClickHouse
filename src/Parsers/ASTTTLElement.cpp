@@ -46,7 +46,7 @@ bool startsWithAssignment(std::string_view text)
 
 }
 
-ASTPtr ASTTTLElement::clone() const
+MutableASTPtr ASTTTLElement::clone() const
 {
     auto clone = make_intrusive<ASTTTLElement>(*this);
     clone->children.clear();
@@ -115,7 +115,7 @@ void ASTTTLElement::setRecompressionCodec(ASTPtr codec)
         children.push_back(recompression_codec);
 }
 
-void ASTTTLElement::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+void ASTTTLElement::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
     for (auto & expr : group_by_key)
         f(nullptr, &expr);
@@ -284,7 +284,7 @@ void ASTTTLElement::formatImpl(WriteBuffer & ostr, const FormatSettings & settin
 {
     auto ttl_expr = ttl();
     auto nested_frame = frame;
-    if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(ttl_expr.get()); ast_alias && !ast_alias->tryGetAlias().empty())
+    if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(ttl_expr.get()); ast_alias && !ast_alias->tryGetAlias().empty())
         nested_frame.need_parens = true;
     const bool parenthesize = frame.list_element_index > 0 && startsWithAssignment(formatASTWithoutWrapping(
         [&](WriteBuffer & out, FormatState & flat_state) { ttl_expr->format(out, settings, flat_state, nested_frame); }));
@@ -344,7 +344,7 @@ void ASTTTLElement::formatImpl(WriteBuffer & ostr, const FormatSettings & settin
     {
         ostr << " WHERE ";
         auto where_frame = frame;
-        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(where_expr.get()); ast_alias && !ast_alias->tryGetAlias().empty())
+        if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(where_expr.get()); ast_alias && !ast_alias->tryGetAlias().empty())
             where_frame.need_parens = true;
         where_expr->format(ostr, settings, state, where_frame);
     }

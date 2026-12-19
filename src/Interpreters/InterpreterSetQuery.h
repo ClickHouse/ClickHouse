@@ -27,7 +27,9 @@ public:
 
     [[nodiscard]] bool supportsTransactions() const override { return true; }
 
-    /// To apply SETTINGS clauses from query as early as possible
+    /// To apply SETTINGS clauses from query as early as possible.
+    /// A `CREATE` query is modified in place, so the caller has to own the query as a whole: the settings that
+    /// do not belong to the engine are moved from the `SETTINGS` clause of the storage to the context.
     static void applySettingsFromQuery(const ASTPtr & ast, ContextMutablePtr context_);
 
     /// Whether the `SET` can change `http_response_headers`. Over HTTP, `execute` then validates the new value.

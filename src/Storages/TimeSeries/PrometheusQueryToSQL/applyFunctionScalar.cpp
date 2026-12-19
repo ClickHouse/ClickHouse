@@ -64,24 +64,24 @@ SQLQueryPiece applyFunctionScalar(
             {
                 /// SELECT if(count(values[1]) = 1, assumeNotNull(any(values[1])), NaN) AS value
                 /// FROM <vector_grid>
-                builder.select_list.push_back(makeASTFunction(
-                    "if",
+                builder.select_list.push_back(setAlias(
                     makeASTFunction(
-                        "equals",
+                        "if",
                         makeASTFunction(
-                            "count",
+                            "equals",
                             makeASTFunction(
-                                "arrayElement", make_intrusive<ASTIdentifier>(ColumnNames::Values), make_intrusive<ASTLiteral>(1u))),
-                        make_intrusive<ASTLiteral>(1)),
-                    makeASTFunction(
-                        "assumeNotNull",
+                                "count",
+                                makeASTFunction(
+                                    "arrayElement", make_intrusive<ASTIdentifier>(ColumnNames::Values), make_intrusive<ASTLiteral>(1u))),
+                            make_intrusive<ASTLiteral>(1)),
                         makeASTFunction(
-                            "any",
+                            "assumeNotNull",
                             makeASTFunction(
-                                "arrayElement", make_intrusive<ASTIdentifier>(ColumnNames::Values), make_intrusive<ASTLiteral>(1u)))),
-                    timeSeriesScalarToAST(std::numeric_limits<Float64>::quiet_NaN())));
-
-                builder.select_list.back()->setAlias(ColumnNames::Value);
+                                "any",
+                                makeASTFunction(
+                                    "arrayElement", make_intrusive<ASTIdentifier>(ColumnNames::Values), make_intrusive<ASTLiteral>(1u)))),
+                        timeSeriesScalarToAST(std::numeric_limits<Float64>::quiet_NaN())),
+                    ColumnNames::Value));
                 res.store_method = StoreMethod::SINGLE_SCALAR;
             }
             else
@@ -92,24 +92,24 @@ SQLQueryPiece applyFunctionScalar(
                 ///
                 /// arrayResize() here handles the case when <vector_grid> contains no rows at all:
                 /// the aggregate functions then return empty arrays, and the result must be NaN at each time step.
-                builder.select_list.push_back(makeASTFunction(
-                    "arrayResize",
+                builder.select_list.push_back(setAlias(
                     makeASTFunction(
-                        "arrayMap",
+                        "arrayResize",
                         makeASTFunction(
-                            "lambda",
-                            makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTIdentifier>("y")),
+                            "arrayMap",
                             makeASTFunction(
-                                "if",
-                                makeASTFunction("equals", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTLiteral>(1)),
-                                makeASTFunction("assumeNotNull", make_intrusive<ASTIdentifier>("y")),
-                                timeSeriesScalarToAST(std::numeric_limits<Float64>::quiet_NaN()))),
-                        makeASTFunction("countForEach", make_intrusive<ASTIdentifier>(ColumnNames::Values)),
-                        makeASTFunction("anyForEach", make_intrusive<ASTIdentifier>(ColumnNames::Values))),
-                    make_intrusive<ASTLiteral>(stepsInTimeSeriesRange(argument.start_time, argument.end_time, argument.step)),
-                    timeSeriesScalarToAST(std::numeric_limits<Float64>::quiet_NaN())));
-
-                builder.select_list.back()->setAlias(ColumnNames::Values);
+                                "lambda",
+                                makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTIdentifier>("y")),
+                                makeASTFunction(
+                                    "if",
+                                    makeASTFunction("equals", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTLiteral>(1)),
+                                    makeASTFunction("assumeNotNull", make_intrusive<ASTIdentifier>("y")),
+                                    timeSeriesScalarToAST(std::numeric_limits<Float64>::quiet_NaN()))),
+                            makeASTFunction("countForEach", make_intrusive<ASTIdentifier>(ColumnNames::Values)),
+                            makeASTFunction("anyForEach", make_intrusive<ASTIdentifier>(ColumnNames::Values))),
+                        make_intrusive<ASTLiteral>(stepsInTimeSeriesRange(argument.start_time, argument.end_time, argument.step)),
+                        timeSeriesScalarToAST(std::numeric_limits<Float64>::quiet_NaN())),
+                    ColumnNames::Values));
                 res.store_method = StoreMethod::SCALAR_GRID;
             }
 

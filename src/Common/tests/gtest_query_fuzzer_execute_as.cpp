@@ -12,7 +12,7 @@ using namespace DB;
 
 namespace
 {
-ASTPtr parseOne(const String & sql)
+MutableASTPtr parseOne(const String & sql)
 {
     ParserQuery parser(sql.data() + sql.size());
     return parseQuery(parser, sql.data(), sql.data() + sql.size(), "", 0, 0, 0);
@@ -31,7 +31,7 @@ ASTPtr parseOne(const String & sql)
 /// or formats garbage; on the fixed version it is stable.
 TEST(QueryFuzzer, ExecuteAsMemberOutlivesChildReplacement)
 {
-    ASTPtr ast = parseOne("EXECUTE AS u SELECT 1");
+    auto ast = parseOne("EXECUTE AS u SELECT 1");
     ASSERT_NE(nullptr, ast);
     auto * execute_as = ast->as<ASTExecuteAsQuery>();
     ASSERT_NE(nullptr, execute_as);

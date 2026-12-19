@@ -174,10 +174,11 @@ void checkModifiedQueryPermissions(
         /// The query gets to the storage with its CTEs expanded, which is bounded in size, and after that
         /// with the database of the view added to the names of the tables that have none. The order matters:
         /// the name of a CTE inside its own body is the name of a table.
-        auto select = command.select->clone();
-        if (auto * select_with_union = select->as<ASTSelectWithUnionQuery>())
+        auto select_copy = command.select->clone();
+        if (auto * select_with_union = select_copy->as<ASTSelectWithUnionQuery>())
             ApplyWithSubqueryVisitor::visit(*select_with_union, context->getSettingsRef()[Setting::max_expanded_ast_elements]);
 
+        ASTPtr select = std::move(select_copy);
         AddDefaultDatabaseVisitor visitor(context, database_name);
         visitor.visit(select);
 
@@ -290,29 +291,30 @@ void addRequiredSelectForSamplingKey(
 
 void normalizeLegacyToTimeInAlterMetadataDefinitions(ASTAlterQuery & alter)
 {
-    for (const auto & child : alter.command_list->children)
+    auto & command_list = alter.mutableChild(alter.command_list);
+    for (size_t i = 0; i < command_list.children.size(); ++i)
     {
-        auto * command = child->as<ASTAlterCommand>();
+        auto & command = command_list.mutableChild(i).as<ASTAlterCommand &>();
 
         /// Every slot that reaches table metadata, so that a reload re-derives the same spelling the
         /// statement resolved. Mutation expressions (`predicate`, `update_assignments`, the
         /// `IN PARTITION` value in `partition`) need it too: they are persisted in mutation entries
         /// and resolved by the background executor and by replicas with the server default settings,
         /// not with the settings of this session.
-        for (IAST * payload : {command->col_decl,
-                               command->order_by,
-                               command->sample_by,
-                               command->index_decl,
-                               command->constraint_decl,
-                               command->projection_decl,
-                               command->ttl,
-                               command->select,
-                               command->predicate,
-                               command->update_assignments,
-                               command->partition})
+        for (auto payload : {&ASTAlterCommand::col_decl,
+                             &ASTAlterCommand::order_by,
+                             &ASTAlterCommand::sample_by,
+                             &ASTAlterCommand::index_decl,
+                             &ASTAlterCommand::constraint_decl,
+                             &ASTAlterCommand::projection_decl,
+                             &ASTAlterCommand::ttl,
+                             &ASTAlterCommand::select,
+                             &ASTAlterCommand::predicate,
+                             &ASTAlterCommand::update_assignments,
+                             &ASTAlterCommand::partition})
         {
-            if (payload)
-                replaceLegacyToTime(*payload);
+            if (command.*payload)
+                replaceLegacyToTime(command.mutableChild(command.*payload));
         }
     }
 }
@@ -320,14 +322,15 @@ void normalizeLegacyToTimeInAlterMetadataDefinitions(ASTAlterQuery & alter)
 /// The resolved type is spelled out in the query, so the hosts that replay it do not depend on the setting.
 void applyDataTypeDefaultNullableToColumnDeclarations(ASTAlterQuery & alter)
 {
-    for (const auto & child : alter.command_list->children)
+    auto & command_list = alter.mutableChild(alter.command_list);
+    for (size_t i = 0; i < command_list.children.size(); ++i)
     {
-        auto * command = child->as<ASTAlterCommand>();
-        const bool is_add = command->type == ASTAlterCommand::ADD_COLUMN;
-        if (!is_add && command->type != ASTAlterCommand::MODIFY_COLUMN)
+        auto & command = command_list.mutableChild(i).as<ASTAlterCommand &>();
+        const bool is_add = command.type == ASTAlterCommand::ADD_COLUMN;
+        if (!is_add && command.type != ASTAlterCommand::MODIFY_COLUMN)
             continue;
 
-        auto & col_decl = command->col_decl->as<ASTColumnDeclaration &>();
+        auto & col_decl = command.mutableChild(command.col_decl).as<ASTColumnDeclaration &>();
         if (!col_decl.getType() || col_decl.null_modifier)
             continue;
 
@@ -378,7 +381,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
 
     for (const auto & child : alter.command_list->children)
     {
-        auto * command_ast = child->as<ASTAlterCommand>();
+        const auto * command_ast = child->as<ASTAlterCommand>();
         if (command_ast->type == ASTAlterCommand::EXECUTE_COMMAND)
         {
             segments_holder.take<ExecuteCommands>().push_back(command_ast);
@@ -412,7 +415,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
                 auto rewritten_command_ast = replaceNonDeterministicToScalars(*command_ast, context);
                 if (rewritten_command_ast)
                 {
-                    auto * new_alter_command = rewritten_command_ast->as<ASTAlterCommand>();
+                    const auto * new_alter_command = rewritten_command_ast->as<ASTAlterCommand>();
                     mutation_command = MutationCommand::parse(
                         *new_alter_command,
                         /* parse_alter_commands = */ false,
@@ -438,7 +441,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
                     *source_alter, metadata_snapshot->columns, session_tz);
                 if (tz_rewritten_ast)
                 {
-                    auto * tz_alter_command = tz_rewritten_ast->as<ASTAlterCommand>();
+                    const auto * tz_alter_command = tz_rewritten_ast->as<ASTAlterCommand>();
                     mutation_command = MutationCommand::parse(
                         *tz_alter_command,
                         /* parse_alter_commands = */ false,
@@ -748,8 +751,10 @@ InterpreterAlterQuery::InterpreterAlterQuery(const ASTPtr & query_ptr_, ContextM
 
 BlockIO InterpreterAlterQuery::execute()
 {
-    FunctionNameNormalizer::visit(query_ptr.get());
-    auto & alter = query_ptr->as<ASTAlterQuery &>();
+    /// The query is modified in place: the caller logs and forwards it as it was executed.
+    IAST & query = query_ptr->assumeMutableRef();
+    FunctionNameNormalizer::visit(&query);
+    auto & alter = query.as<ASTAlterQuery &>();
 
     if (alter.alter_object == ASTAlterQuery::AlterObjectType::DATABASE)
     {
@@ -763,15 +768,16 @@ BlockIO InterpreterAlterQuery::execute()
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown alter object type");
 }
 
-BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
+BlockIO InterpreterAlterQuery::executeToTable(ASTAlterQuery & alter)
 {
     ASTSelectWithUnionQuery * modify_query = nullptr;
 
-    for (auto & child : alter.command_list->children)
+    auto & command_list = alter.mutableChild(alter.command_list);
+    for (size_t i = 0; i < command_list.children.size(); ++i)
     {
-        auto * command_ast = child->as<ASTAlterCommand>();
-        if (!command_ast->sql_security && command_ast->type == ASTAlterCommand::MODIFY_QUERY)
-            modify_query = command_ast->select->as<ASTSelectWithUnionQuery>();
+        auto & command_ast = command_list.mutableChild(i).as<ASTAlterCommand &>();
+        if (!command_ast.sql_security && command_ast.type == ASTAlterCommand::MODIFY_QUERY)
+            modify_query = command_ast.mutableChild(command_ast.select).as<ASTSelectWithUnionQuery>();
     }
 
     BlockIO res;
@@ -781,18 +787,18 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
     if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
-        normalizeLegacyToTimeInAlterMetadataDefinitions(query_ptr->as<ASTAlterQuery &>());
+        normalizeLegacyToTimeInAlterMetadataDefinitions(alter);
 
     if (settings[Setting::data_type_default_nullable] && !getContext()->isDDLOrOnClusterInternal()
         && !getContext()->getClientInfo().is_shared_catalog_internal)
-        applyDataTypeDefaultNullableToColumnDeclarations(query_ptr->as<ASTAlterQuery &>());
+        applyDataTypeDefaultNullableToColumnDeclarations(alter);
 
     auto table_id = getContext()->tryResolveStorageID(alter);
     StoragePtr table;
 
     if (table_id)
     {
-        query_ptr->as<ASTAlterQuery &>().setDatabase(table_id.database_name);
+        alter.setDatabase(table_id.database_name);
         /// Resolve once here so every branch below validates against the real structure instead of
         /// the columns-only metadata a lazily loaded table reports.
         table = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
@@ -804,12 +810,12 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     const bool check_streaming_definer = table && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(*table)
         && (skip_access_check || getContext()->getAccess()->isGranted(getRequiredAccess(table)));
 
-    for (auto & child : alter.command_list->children)
+    for (size_t i = 0; i < command_list.children.size(); ++i)
     {
-        auto * command_ast = child->as<ASTAlterCommand>();
-        if (!command_ast->sql_security)
+        auto & command_ast = command_list.mutableChild(i).as<ASTAlterCommand &>();
+        if (!command_ast.sql_security)
             continue;
-        auto & sql_security = command_ast->sql_security->as<ASTSQLSecurity &>();
+        auto & sql_security = command_ast.mutableChild(command_ast.sql_security).as<ASTSQLSecurity &>();
         if (check_streaming_definer)
         {
             StreamingSQLSecurity::throwIfEmptySecurityType(sql_security, table->getName());
@@ -834,7 +840,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         if (table_id)
         {
             AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
-            visitor.substituteDatabaseInTableFunctions(*alter.command_list);
+            visitor.substituteDatabaseInTableFunctions(command_list);
         }
 
         /// The hosts run the entry without the user, unless `distributed_ddl_use_initial_user_and_roles` is on,
@@ -984,24 +990,24 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     /// The same for the expressions of the mutation commands, as `InterpreterUpdateQuery` does: the
     /// context makes CTE expansion respect `enable_global_with_statement`, so a CTE name that is not
     /// visible in a subquery is left there as a table name and is qualified below.
-    for (const auto & child : alter.command_list->children)
+    for (size_t i = 0; i < command_list.children.size(); ++i)
     {
-        const auto * command = child->as<ASTAlterCommand>();
+        auto * command = command_list.mutableChild(i).as<ASTAlterCommand>();
         if (!command || (command->type != ASTAlterCommand::UPDATE && command->type != ASTAlterCommand::DELETE))
             continue;
 
-        for (IAST * expression : {command->predicate, command->update_assignments})
+        for (auto expression : {&ASTAlterCommand::predicate, &ASTAlterCommand::update_assignments})
         {
-            if (!expression)
+            if (!(command->*expression))
                 continue;
-            ASTPtr expression_ptr = expression->ptr();
+            ASTPtr expression_ptr = command->mutableChild(command->*expression).ptr();
             ApplyWithSubqueryVisitor::visit(expression_ptr, getContext(), expansion_budget);
         }
     }
 
     /// Add default database to table identifiers that we can encounter in e.g. default expressions, mutation expression, etc.
     AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
-    ASTPtr command_list_ptr = alter.command_list->ptr();
+    ASTPtr command_list_ptr = command_list.ptr();
     visitor.visit(command_list_ptr);
 
     auto segments = parseAlterCommandSegments(alter, table, getContext());
@@ -1036,7 +1042,7 @@ BlockIO InterpreterAlterQuery::executeToDatabase(const ASTAlterQuery & alter)
 
     for (const auto & child : alter.command_list->children)
     {
-        auto * command_ast = child->as<ASTAlterCommand>();
+        const auto * command_ast = child->as<ASTAlterCommand>();
         if (auto alter_command = AlterCommand::parse(command_ast))
             alter_commands.emplace_back(std::move(*alter_command));
         else

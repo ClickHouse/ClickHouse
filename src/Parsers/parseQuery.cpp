@@ -473,10 +473,10 @@ std::string getUnmatchedParenthesesErrorMessage(
 }
 
 
-static ASTInsertQuery * getInsertAST(const ASTPtr & ast)
+static const ASTInsertQuery * getInsertAST(const ASTPtr & ast)
 {
     /// Either it is INSERT or EXPLAIN INSERT.
-    if (auto * explain = ast->as<ASTExplainQuery>())
+    if (const auto * explain = ast->as<ASTExplainQuery>())
     {
         if (auto explained_query = explain->getExplainedQuery())
         {
@@ -499,7 +499,7 @@ const char * getInsertData(const ASTPtr & ast)
 }
 
 
-ASTPtr tryParseQuery(
+MutableASTPtr tryParseQuery(
     IParser & parser,
     const char * & _out_query_end, /* also query begin as input parameter */
     const char * all_queries_end,
@@ -685,7 +685,7 @@ ASTPtr tryParseQuery(
     /// in any format and not necessary be lexical correct, so we can't perform
     /// most of the checks.
     if (res && getInsertData(res))
-        return res;
+        return IAST::mutate(std::move(res));
 
     // More granular checks for queries other than INSERT w/inline data.
     /// Lexical error, unless the parser read the raw text itself and only used the tokens
@@ -784,11 +784,11 @@ ASTPtr tryParseQuery(
         return nullptr;
     }
 
-    return res;
+    return IAST::mutate(std::move(res));
 }
 
 
-ASTPtr parseQueryAndMovePosition(
+MutableASTPtr parseQueryAndMovePosition(
     IParser & parser,
     const char * & pos,
     const char * end,
@@ -799,7 +799,7 @@ ASTPtr parseQueryAndMovePosition(
     size_t max_parser_backtracks)
 {
     std::string error_message;
-    ASTPtr res = tryParseQuery(
+    MutableASTPtr res = tryParseQuery(
         parser, pos, end, error_message, false, query_description, allow_multi_statements,
         max_query_size, max_parser_depth, max_parser_backtracks, true);
 
@@ -810,7 +810,7 @@ ASTPtr parseQueryAndMovePosition(
 }
 
 
-ASTPtr parseQuery(
+MutableASTPtr parseQuery(
     IParser & parser,
     const char * begin,
     const char * end,
@@ -823,7 +823,7 @@ ASTPtr parseQuery(
 }
 
 
-ASTPtr parseQuery(
+MutableASTPtr parseQuery(
     IParser & parser,
     const std::string & query,
     const std::string & query_description,
@@ -835,7 +835,7 @@ ASTPtr parseQuery(
 }
 
 
-ASTPtr parseQuery(
+MutableASTPtr parseQuery(
     IParser & parser,
     const std::string & query,
     size_t max_query_size,
@@ -846,7 +846,7 @@ ASTPtr parseQuery(
 }
 
 
-ASTPtr parseQueryFromText(IParser & parser, std::string_view query)
+MutableASTPtr parseQueryFromText(IParser & parser, std::string_view query)
 {
     return parseQuery(parser, query.data(), query.data() + query.size(), "", 0, 0, 0);
 }
@@ -878,13 +878,12 @@ std::pair<const char *, bool> splitMultipartQuery(
         ast = parseQueryAndMovePosition(parser, pos, end, "", true, max_query_size, max_parser_depth, max_parser_backtracks);
 
         bool is_insert_with_data = false;
-        if (ASTInsertQuery * insert = getInsertAST(ast); insert && insert->data)
+        if (const ASTInsertQuery * insert = getInsertAST(ast); insert && insert->data)
         {
             /// Data for INSERT is broken on the new line
             pos = insert->data;
             while (*pos && *pos != '\n')
                 ++pos;
-            insert->end = pos;
             is_insert_with_data = true;
         }
 

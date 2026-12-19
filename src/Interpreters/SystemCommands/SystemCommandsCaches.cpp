@@ -166,7 +166,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
 {
     using Type = ASTSystemQuery::Type;
 
-    factory.registerSimpleCommand(Type::SYNC_FILE_CACHE, AccessType::SYSTEM_SYNC_FILE_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::SYNC_FILE_CACHE, AccessType::SYSTEM_SYNC_FILE_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         LOG_DEBUG(context.log, "Will perform 'sync' syscall (it can take time).");
 #if defined(OS_WINDOWS)
@@ -178,7 +178,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
 #endif
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_DNS_CACHE, AccessType::SYSTEM_DROP_DNS_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_DNS_CACHE, AccessType::SYSTEM_DROP_DNS_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         DNSResolver::instance().dropCache();
         HostResolversPool::instance().dropCache();
@@ -186,7 +186,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         context.system_context->reloadClusterConfig();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_CONNECTIONS_CACHE, AccessType::SYSTEM_DROP_CONNECTIONS_CACHE, [](ASTSystemQuery &, SystemCommandContext &)
+    factory.registerSimpleCommand(Type::CLEAR_CONNECTIONS_CACHE, AccessType::SYSTEM_DROP_CONNECTIONS_CACHE, [](const ASTSystemQuery &, SystemCommandContext &)
     {
         HTTPConnectionPools::instance().dropCache();
 #if USE_GOOGLE_CLOUD
@@ -198,7 +198,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerCommand(
         Type::PREWARM_MARK_CACHE,
         tableAccessOnCluster(AccessType::SYSTEM_PREWARM_MARK_CACHE),
-        [](ASTSystemQuery &, SystemCommandContext & context)
+        [](const ASTSystemQuery &, SystemCommandContext & context)
         {
             TableCacheCommands(context).prewarmMarkCache();
             return BlockIO{};
@@ -207,7 +207,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerCommand(
         Type::PREWARM_PRIMARY_INDEX_CACHE,
         tableAccessOnCluster(AccessType::SYSTEM_PREWARM_PRIMARY_INDEX_CACHE),
-        [](ASTSystemQuery &, SystemCommandContext & context)
+        [](const ASTSystemQuery &, SystemCommandContext & context)
         {
             TableCacheCommands(context).prewarmPrimaryIndexCache();
             return BlockIO{};
@@ -216,90 +216,90 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerCommand(
         Type::CLEAR_TIME_SERIES_CACHES,
         tableAccessOnCluster(AccessType::SYSTEM_DROP_TIME_SERIES_CACHES),
-        [](ASTSystemQuery &, SystemCommandContext & context)
+        [](const ASTSystemQuery &, SystemCommandContext & context)
         {
             TableCacheCommands(context).clearTimeSeriesCaches();
             return BlockIO{};
         });
 
-    factory.registerSimpleCommand(Type::CLEAR_MARK_CACHE, AccessType::SYSTEM_DROP_MARK_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_MARK_CACHE, AccessType::SYSTEM_DROP_MARK_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearMarkCache();
     });
 
 #if USE_AVRO
-    factory.registerSimpleCommand(Type::CLEAR_ICEBERG_METADATA_CACHE, AccessType::SYSTEM_DROP_ICEBERG_METADATA_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_ICEBERG_METADATA_CACHE, AccessType::SYSTEM_DROP_ICEBERG_METADATA_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearIcebergMetadataFilesCache();
     });
-    factory.registerSimpleCommand(Type::CLEAR_PAIMON_METADATA_CACHE, AccessType::SYSTEM_DROP_PAIMON_METADATA_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_PAIMON_METADATA_CACHE, AccessType::SYSTEM_DROP_PAIMON_METADATA_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearPaimonMetadataFilesCache();
     });
-    factory.registerSimpleCommand(Type::CLEAR_AVRO_SCHEMA_CACHE, AccessType::SYSTEM_DROP_AVRO_SCHEMA_CACHE, [](ASTSystemQuery &, SystemCommandContext &)
+    factory.registerSimpleCommand(Type::CLEAR_AVRO_SCHEMA_CACHE, AccessType::SYSTEM_DROP_AVRO_SCHEMA_CACHE, [](const ASTSystemQuery &, SystemCommandContext &)
     {
         clearConfluentSchemaRegistryCache();
     });
 #else
-    factory.registerCommand(Type::CLEAR_ICEBERG_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_ICEBERG_METADATA_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    factory.registerCommand(Type::CLEAR_ICEBERG_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_ICEBERG_METADATA_CACHE), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for AVRO");
     });
-    factory.registerCommand(Type::CLEAR_PAIMON_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_PAIMON_METADATA_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    factory.registerCommand(Type::CLEAR_PAIMON_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_PAIMON_METADATA_CACHE), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for Paimon");
     });
-    factory.registerCommand(Type::CLEAR_AVRO_SCHEMA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_AVRO_SCHEMA_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    factory.registerCommand(Type::CLEAR_AVRO_SCHEMA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_AVRO_SCHEMA_CACHE), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for AVRO");
     });
 #endif
 
 #if USE_PARQUET
-    factory.registerSimpleCommand(Type::CLEAR_PARQUET_METADATA_CACHE, AccessType::SYSTEM_DROP_PARQUET_METADATA_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_PARQUET_METADATA_CACHE, AccessType::SYSTEM_DROP_PARQUET_METADATA_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearParquetMetadataCache();
     });
 #else
-    factory.registerCommand(Type::CLEAR_PARQUET_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_PARQUET_METADATA_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    factory.registerCommand(Type::CLEAR_PARQUET_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_PARQUET_METADATA_CACHE), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for Parquet");
     });
 #endif
 
-    factory.registerSimpleCommand(Type::CLEAR_POINT_IN_POLYGON_CACHE, AccessType::SYSTEM_DROP_POINT_IN_POLYGON_CACHE, [](ASTSystemQuery &, SystemCommandContext &)
+    factory.registerSimpleCommand(Type::CLEAR_POINT_IN_POLYGON_CACHE, AccessType::SYSTEM_DROP_POINT_IN_POLYGON_CACHE, [](const ASTSystemQuery &, SystemCommandContext &)
     {
         clearPointInPolygonCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_PRIMARY_INDEX_CACHE, AccessType::SYSTEM_DROP_PRIMARY_INDEX_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_PRIMARY_INDEX_CACHE, AccessType::SYSTEM_DROP_PRIMARY_INDEX_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearPrimaryIndexCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_STATISTICS_CACHE, AccessType::SYSTEM_DROP_STATISTICS_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_STATISTICS_CACHE, AccessType::SYSTEM_DROP_STATISTICS_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearStatisticsCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_UNCOMPRESSED_CACHE, AccessType::SYSTEM_DROP_UNCOMPRESSED_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_UNCOMPRESSED_CACHE, AccessType::SYSTEM_DROP_UNCOMPRESSED_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearUncompressedCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_COLUMNS_CACHE, AccessType::SYSTEM_DROP_COLUMNS_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_COLUMNS_CACHE, AccessType::SYSTEM_DROP_COLUMNS_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearColumnsCache();
     });
 
     /// CLEAR INDEX MARK CACHE and CLEAR INDEX UNCOMPRESSED CACHE have no privilege of their own
     /// and reuse the one of the cache they clear.
-    factory.registerSimpleCommand(Type::CLEAR_INDEX_MARK_CACHE, AccessType::SYSTEM_DROP_MARK_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_INDEX_MARK_CACHE, AccessType::SYSTEM_DROP_MARK_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearIndexMarkCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_INDEX_UNCOMPRESSED_CACHE, AccessType::SYSTEM_DROP_UNCOMPRESSED_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_INDEX_UNCOMPRESSED_CACHE, AccessType::SYSTEM_DROP_UNCOMPRESSED_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearIndexUncompressedCache();
     });
@@ -307,7 +307,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerCommand(
         Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE,
         tableOrGlobalAccessOnCluster(AccessType::SYSTEM_DROP_VECTOR_SIMILARITY_INDEX_CACHE),
-        [](ASTSystemQuery &, SystemCommandContext & context)
+        [](const ASTSystemQuery &, SystemCommandContext & context)
         {
             if (context.table_id.empty())
             {
@@ -323,55 +323,55 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
             return BlockIO{};
         });
 
-    factory.registerSimpleCommand(Type::CLEAR_TEXT_INDEX_TOKENS_CACHE, AccessType::SYSTEM_DROP_TEXT_INDEX_TOKENS_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_TEXT_INDEX_TOKENS_CACHE, AccessType::SYSTEM_DROP_TEXT_INDEX_TOKENS_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearTextIndexTokensCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_TEXT_INDEX_HEADER_CACHE, AccessType::SYSTEM_DROP_TEXT_INDEX_HEADER_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_TEXT_INDEX_HEADER_CACHE, AccessType::SYSTEM_DROP_TEXT_INDEX_HEADER_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearTextIndexHeaderCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_TEXT_INDEX_POSTINGS_CACHE, AccessType::SYSTEM_DROP_TEXT_INDEX_POSTINGS_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_TEXT_INDEX_POSTINGS_CACHE, AccessType::SYSTEM_DROP_TEXT_INDEX_POSTINGS_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearTextIndexPostingsCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_TEXT_INDEX_CACHES, AccessType::SYSTEM_DROP_TEXT_INDEX_CACHES, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_TEXT_INDEX_CACHES, AccessType::SYSTEM_DROP_TEXT_INDEX_CACHES, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearTextIndexTokensCache();
         context.system_context->clearTextIndexHeaderCache();
         context.system_context->clearTextIndexPostingsCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_MMAP_CACHE, AccessType::SYSTEM_DROP_MMAP_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_MMAP_CACHE, AccessType::SYSTEM_DROP_MMAP_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearMMappedFileCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_QUERY_CONDITION_CACHE, AccessType::SYSTEM_DROP_QUERY_CONDITION_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_QUERY_CONDITION_CACHE, AccessType::SYSTEM_DROP_QUERY_CONDITION_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->clearQueryConditionCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_AI_CALL_RESULT_CACHE, AccessType::SYSTEM_DROP_AI_CALL_RESULT_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_AI_CALL_RESULT_CACHE, AccessType::SYSTEM_DROP_AI_CALL_RESULT_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->clearAICallResultCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_ENCRYPTION_HEADERS_CACHE,AccessType::SYSTEM_DROP_ENCRYPTION_HEADERS_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_ENCRYPTION_HEADERS_CACHE,AccessType::SYSTEM_DROP_ENCRYPTION_HEADERS_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->clearEncryptionHeaderCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_QUERY_CACHE, AccessType::SYSTEM_DROP_QUERY_CACHE, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_QUERY_CACHE, AccessType::SYSTEM_DROP_QUERY_CACHE, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         context.getContext()->clearQueryResultCache(query.query_result_cache_tag);
     });
 
 #if USE_EMBEDDED_COMPILER
-    factory.registerSimpleCommand(Type::CLEAR_COMPILED_EXPRESSION_CACHE, AccessType::SYSTEM_DROP_COMPILED_EXPRESSION_CACHE, [](ASTSystemQuery &, SystemCommandContext &)
+    factory.registerSimpleCommand(Type::CLEAR_COMPILED_EXPRESSION_CACHE, AccessType::SYSTEM_DROP_COMPILED_EXPRESSION_CACHE, [](const ASTSystemQuery &, SystemCommandContext &)
     {
         if (auto * cache = CompiledExpressionCacheFactory::instance().tryGetCache())
             cache->clear();
@@ -393,25 +393,25 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         JemallocJITArena::purge();
     });
 #else
-    factory.registerCommand(Type::CLEAR_COMPILED_EXPRESSION_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_COMPILED_EXPRESSION_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    factory.registerCommand(Type::CLEAR_COMPILED_EXPRESSION_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_COMPILED_EXPRESSION_CACHE), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for JIT compilation");
     });
 #endif
 
 #if USE_AWS_S3
-    factory.registerSimpleCommand(Type::CLEAR_S3_CLIENT_CACHE, AccessType::SYSTEM_DROP_S3_CLIENT_CACHE, [](ASTSystemQuery &, SystemCommandContext &)
+    factory.registerSimpleCommand(Type::CLEAR_S3_CLIENT_CACHE, AccessType::SYSTEM_DROP_S3_CLIENT_CACHE, [](const ASTSystemQuery &, SystemCommandContext &)
     {
         S3::ClientCacheRegistry::instance().clearCacheForAll();
     });
 #else
-    factory.registerCommand(Type::CLEAR_S3_CLIENT_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_S3_CLIENT_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    factory.registerCommand(Type::CLEAR_S3_CLIENT_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_S3_CLIENT_CACHE), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for AWS S3");
     });
 #endif
 
-    factory.registerSimpleCommand(Type::CLEAR_FILESYSTEM_CACHE, AccessType::SYSTEM_DROP_FILESYSTEM_CACHE, [](ASTSystemQuery & query, [[maybe_unused]] SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_FILESYSTEM_CACHE, AccessType::SYSTEM_DROP_FILESYSTEM_CACHE, [](const ASTSystemQuery & query, [[maybe_unused]] SystemCommandContext & context)
     {
 #if ENABLE_DISTRIBUTED_CACHE
         const auto user_id = DistributedCache::getFilesystemCacheUserId(context.getContext());
@@ -452,12 +452,12 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     });
 
 #if ENABLE_DISTRIBUTED_CACHE
-    factory.registerSimpleCommand(Type::CLEAR_DISTRIBUTED_CACHE, AccessType::SYSTEM_DROP_DISTRIBUTED_CACHE, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_DISTRIBUTED_CACHE, AccessType::SYSTEM_DROP_DISTRIBUTED_CACHE, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         DistributedCache::clearDistributedCache(context.getContext(), query, context.log);
     });
 #else
-    factory.registerCommand(Type::CLEAR_DISTRIBUTED_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_DISTRIBUTED_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    factory.registerCommand(Type::CLEAR_DISTRIBUTED_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_DISTRIBUTED_CACHE), [](const ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throwUnknownSystemQueryType();
     });
@@ -466,7 +466,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerCommand(
         Type::SYNC_FILESYSTEM_CACHE,
         globalAccessOnCluster(AccessType::SYSTEM_SYNC_FILESYSTEM_CACHE),
-        [](ASTSystemQuery & query, SystemCommandContext & context)
+        [](const ASTSystemQuery & query, SystemCommandContext & context)
         {
             context.getContext()->checkAccess(AccessType::SYSTEM_SYNC_FILESYSTEM_CACHE);
 
@@ -526,7 +526,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Not implemented");
         },
 #endif
-        [](ASTSystemQuery & query, SystemCommandContext & context)
+        [](const ASTSystemQuery & query, SystemCommandContext & context)
         {
             context.getContext()->checkAccess(AccessType::SYSTEM_DROP_FILESYSTEM_CACHE);
 
@@ -537,12 +537,12 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
             return BlockIO{};
         });
 
-    factory.registerSimpleCommand(Type::CLEAR_PAGE_CACHE, AccessType::SYSTEM_DROP_PAGE_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_PAGE_CACHE, AccessType::SYSTEM_DROP_PAGE_CACHE, [](const ASTSystemQuery &, SystemCommandContext & context)
     {
         context.system_context->clearPageCache();
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_SCHEMA_CACHE, AccessType::SYSTEM_DROP_SCHEMA_CACHE, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_SCHEMA_CACHE, AccessType::SYSTEM_DROP_SCHEMA_CACHE, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         std::unordered_set<String> caches_to_drop;
         if (query.schema_cache_storage.empty())
@@ -572,7 +572,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
 #endif
     });
 
-    factory.registerSimpleCommand(Type::CLEAR_FORMAT_SCHEMA_CACHE, AccessType::SYSTEM_DROP_FORMAT_SCHEMA_CACHE, [](ASTSystemQuery & query, SystemCommandContext & context)
+    factory.registerSimpleCommand(Type::CLEAR_FORMAT_SCHEMA_CACHE, AccessType::SYSTEM_DROP_FORMAT_SCHEMA_CACHE, [](const ASTSystemQuery & query, SystemCommandContext & context)
     {
         std::unordered_set<String> caches_to_drop;
         if (query.schema_cache_format.empty())

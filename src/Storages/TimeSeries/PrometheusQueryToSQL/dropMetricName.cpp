@@ -62,14 +62,14 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
                 SelectQueryBuilder builder;
                 const bool need_duplicate_check = (query_piece.metric_name_count != MetricNameCount::ONE);
 
-                builder.select_list.push_back(makeASTFunction(
-                    "timeSeriesRemoveTag", make_intrusive<ASTIdentifier>(ColumnNames::Group), make_intrusive<ASTLiteral>(kMetricName)));
-                builder.select_list.back()->setAlias(ColumnNames::NewGroup);
+                builder.select_list.push_back(setAlias(
+                    makeASTFunction(
+                        "timeSeriesRemoveTag", make_intrusive<ASTIdentifier>(ColumnNames::Group), make_intrusive<ASTLiteral>(kMetricName)),
+                    ColumnNames::NewGroup));
 
                 if (need_duplicate_check)
                 {
-                    builder.select_list.push_back(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
-                    builder.select_list.back()->setAlias(ColumnNames::Values);
+                    builder.select_list.push_back(setAlias(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values)), ColumnNames::Values));
                 }
                 else
                 {
@@ -98,8 +98,7 @@ SQLQueryPiece dropMetricName(SQLQueryPiece && query_piece, ConverterContext & co
             {
                 SelectQueryBuilder builder;
 
-                builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-                builder.select_list.back()->setAlias(ColumnNames::Group);
+                builder.select_list.push_back(setAlias(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup), ColumnNames::Group));
 
                 builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
 

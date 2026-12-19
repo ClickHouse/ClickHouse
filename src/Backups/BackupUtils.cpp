@@ -224,7 +224,7 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     auto adjust_before_comparison = [&](const IAST & query) -> boost::intrusive_ptr<ASTCreateQuery>
     {
         auto new_query = boost::static_pointer_cast<ASTCreateQuery>(query.clone());
-        adjustCreateQueryForBackup(new_query, global_context);
+        adjustCreateQueryForBackup(*new_query, global_context);
         new_query->resetUUIDs();
         new_query->if_not_exists = false;
         return new_query;
@@ -281,7 +281,7 @@ bool removeDiskOfBigLakeCatalogWithGoogleCredentials(ASTCreateQuery & create)
     if (create.storage->engine->name != "DataLakeCatalog" && create.storage->engine->name != "Iceberg")
         return false;
 
-    auto & changes = create.storage->settings->as<ASTSetQuery &>().changes;
+    const auto & changes = create.storage->settings->changes;
     /// A repeated setting takes its last value, as when the database is loaded.
     auto last_value = [&](std::string_view name) -> const Field *
     {
@@ -302,7 +302,12 @@ bool removeDiskOfBigLakeCatalogWithGoogleCredentials(ASTCreateQuery & create)
             return value && value->getType() == Field::Types::String && !value->safeGet<String>().empty();
         });
 
-    return has_google_credentials && std::erase_if(changes, [](const SettingChange & change) { return change.name == "disk"; }) > 0;
+    if (!has_google_credentials)
+        return false;
+
+    auto & storage = create.mutableChild(create.storage);
+    auto & mutable_changes = storage.mutableChild(storage.settings).changes;
+    return std::erase_if(mutable_changes, [](const SettingChange & change) { return change.name == "disk"; }) > 0;
 }
 
 bool compareRestoredDatabaseDef(

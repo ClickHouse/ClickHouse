@@ -288,7 +288,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
 
         if (ast_col_decl.getComment())
         {
-            const auto & ast_comment = typeid_cast<ASTLiteral &>(*ast_col_decl.getComment());
+            const auto & ast_comment = typeid_cast<const ASTLiteral &>(*ast_col_decl.getComment());
             command.comment = ast_comment.value.safeGet<String>();
         }
 
@@ -1407,12 +1407,19 @@ void AlterCommand::apply(
         /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
         /// that did not have the check, and the replica has to store the same expressions as the initiator.
         const bool is_secondary_replay = isSecondaryDDLReplay(context);
-        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data, bool is_ttl = false)
+        /// Renames in place: `expression` must be a tree, or a part of a tree, that is not shared with another holder.
+        auto rename_in_place = [&](ASTPtr & expression, RenameColumnData & data, bool is_ttl = false)
         {
             if (is_secondary_replay)
                 RenameColumnVisitor(data).visit(expression);
             else
                 renameColumnInStoredExpression(expression, data, is_ttl);
+        };
+        /// For an expression of the metadata: it is copied first if another holder shares it.
+        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data, bool is_ttl = false)
+        {
+            IAST::mutateInPlace(expression);
+            rename_in_place(expression, data, is_ttl);
         };
         renameColumnInColumnDefaults(metadata.columns, rename_data, /*check=*/ !is_secondary_replay);
         for (const auto & column : metadata.columns)
@@ -1461,9 +1468,10 @@ void AlterCommand::apply(
             }
             else
             {
-                const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
+                /// The names are replaced inside the definition, so it is copied first if another holder shares it.
+                const auto & declaration = IAST::mutateInPlace(index.definition_ast).as<const ASTIndexDeclaration &>();
                 ASTPtr expression = declaration.getExpression();
-                rename_in(expression, rename_data);
+                rename_in_place(expression, rename_data);
 
                 /// Of the named arguments of a `text` index, only the values of `preprocessor` and `postprocessor` can reference columns.
                 auto index_type = declaration.getType();
@@ -1481,7 +1489,7 @@ void AlterCommand::apply(
                                 argument = function->arguments->children[1];
                             }
                         }
-                        rename_in(argument, rename_data);
+                        rename_in_place(argument, rename_data);
                     }
                 }
             }
@@ -2419,16 +2427,16 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
     auto all_columns = metadata->columns;
     /// Default expressions that the query defines for added/modified columns
-    ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
+    auto default_expr_list = make_intrusive<ASTExpressionList>();
     /// Existing default expressions of the columns whose type the query modifies
-    ASTPtr stored_default_expr_list = make_intrusive<ASTExpressionList>();
+    auto stored_default_expr_list = make_intrusive<ASTExpressionList>();
     /// Columns whose default is evaluated at insert time (DEFAULT, MATERIALIZED); their expressions
     /// must not reference virtual columns. An external-target (`TO`) materialized view forwards inserts
     /// to its target using the target metadata and never evaluates its own column defaults, so a default
     /// over a virtual column is inert there and is left out of this set.
     NameSet insert_time_default_columns;
     /// New `DEFAULT` and `MATERIALIZED` expressions of a `MergeTree` table, also computed in the background for existing parts.
-    ASTPtr background_default_expr_list = make_intrusive<ASTExpressionList>();
+    auto background_default_expr_list = make_intrusive<ASTExpressionList>();
     bool defaults_evaluated_at_insert_time = true;
     if (const auto * mv = dynamic_cast<const StorageMaterializedView *>(table.get()))
         defaults_evaluated_at_insert_time = mv->hasInnerTable();

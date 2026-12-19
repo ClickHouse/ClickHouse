@@ -35,30 +35,43 @@ namespace ErrorCodes
 namespace
 {
 
+/// Whether `argument` is a `preprocessor = ...` or a `postprocessor = ...` argument of a text index.
+bool isTransformArgument(const IAST & argument)
+{
+    const auto * func = argument.as<ASTFunction>();
+    if (!func || func->name != "equals" || !func->arguments || func->arguments->children.size() != 2)
+        return false;
+
+    const auto * key = func->arguments->children[0]->as<ASTIdentifier>();
+    return key && (key->name() == "preprocessor" || key->name() == "postprocessor");
+}
+
 /// Calls `fn` with the value of each `preprocessor` / `postprocessor` argument of a text index.
 template <typename F>
 void forEachTransformArgument(const ASTPtr & arguments, F && fn)
 {
     for (const auto & child : arguments->children)
     {
-        auto * func = child->as<ASTFunction>();
-        if (!func || func->name != "equals" || !func->arguments || func->arguments->children.size() != 2)
-            continue;
-
-        const auto * key = func->arguments->children[0]->as<ASTIdentifier>();
-        if (key && (key->name() == "preprocessor" || key->name() == "postprocessor"))
-            fn(func->arguments->children[1]);
+        if (isTransformArgument(*child))
+            fn(child->as<ASTFunction &>().arguments->children[1]);
     }
 }
 
-void expandTextIndexTransformAliases(const ASTPtr & arguments, const ColumnsDescription & columns)
+/// `arguments` is a copy of the arguments of the index, which is owned by the caller: the expressions are rewritten in place.
+void expandTextIndexTransformAliases(IAST & arguments, const ColumnsDescription & columns)
 {
     using ReplaceAliasToExprVisitor = InDepthNodeVisitor<ReplaceAliasByExpressionMatcher, true>;
-    forEachTransformArgument(arguments, [&](ASTPtr & expression)
+    for (size_t i = 0; i < arguments.children.size(); ++i)
     {
+        if (!isTransformArgument(*arguments.children[i]))
+            continue;
+
+        auto & func = arguments.mutableChild(i).as<ASTFunction &>();
+        ASTPtr & expression = func.mutableChild(func.arguments).children[1];
+
         ReplaceAliasToExprVisitor::Data data{columns, {}, /*reject_lambda_capture=*/ true};
         ReplaceAliasToExprVisitor{data}.visit(expression);
-    });
+    }
 }
 
 /// Resolving a name gives the function's resolver, and `checkAccessOnBuild` checks its privileges with no
@@ -100,9 +113,9 @@ void checkFunctionsAsUser(const ASTPtr & ast, const ContextPtr & context)
 
 void checkTransformPermissions(const ASTPtr & arguments, const ContextPtr & context)
 {
-    forEachTransformArgument(arguments, [&](ASTPtr & argument)
+    forEachTransformArgument(arguments, [&](const ASTPtr & argument)
     {
-        auto expression = argument->clone();
+        ASTPtr expression = argument->clone();
         /// Inlines SQL UDF bodies, as `TreeRewriter` does, so a function used only inside one is seen.
         if (!UserDefinedSQLFunctionFactory::instance().empty())
             UserDefinedSQLFunctionVisitor::visit(expression, context);
@@ -125,7 +138,7 @@ bool hasTextIndexPreOrPostProcessor(const IndexDescription & index)
         return false;
 
     bool found = false;
-    forEachTransformArgument(index.arguments, [&](ASTPtr &) { found = true; });
+    forEachTransformArgument(index.arguments, [&](const ASTPtr &) { found = true; });
     return found;
 }
 
@@ -159,7 +172,7 @@ bool hasTextIndexPreOrPostProcessor(const ASTIndexDeclaration & declaration)
         return false;
 
     bool found = false;
-    forEachTransformArgument(type->arguments, [&](ASTPtr &) { found = true; });
+    forEachTransformArgument(type->arguments, [&](const ASTPtr &) { found = true; });
     return found;
 }
 
@@ -224,16 +237,16 @@ namespace
 /// Clone an index declaration with the SQL user-defined functions of its expression inlined. Only the
 /// expression is visited: the `TYPE` of the index is an `ASTFunction` too, and a function named like the
 /// index type (e.g. `minmax`) must not be expanded there.
-ASTPtr cloneWithExpandedUserDefinedFunctions(const ASTPtr & definition_ast, ContextPtr context)
+MutableASTPtr cloneWithExpandedUserDefinedFunctions(const ASTPtr & definition_ast, ContextPtr context)
 {
-    ASTPtr result = definition_ast->clone();
+    auto result = definition_ast->clone();
     auto * index_definition = result->as<ASTIndexDeclaration>();
     if (!index_definition || index_definition->children.empty())
         return result;
 
     /// The expression is the first child, see `ASTIndexDeclaration::getExpression`.
     ASTPtr & expression = index_definition->children.front();
-    auto * old_ptr = expression.get();
+    const auto * old_ptr = expression.get();
     UserDefinedSQLFunctionVisitor::visit(expression, context);
     if (expression.get() != old_ptr)
         index_definition->updatePointerToChild(old_ptr, expression.get());
@@ -300,10 +313,12 @@ IndexDescription IndexDescription::getIndexFromAST(
 
     if (index_type && index_type->arguments)
     {
-        result.arguments = index_type->arguments->clone();
+        auto arguments = index_type->arguments->clone();
 
         if (result.type == TEXT_INDEX_NAME)
-            expandTextIndexTransformAliases(result.arguments, columns);
+            expandTextIndexTransformAliases(*arguments, columns);
+
+        result.arguments = std::move(arguments);
     }
 
     return result;
@@ -479,7 +494,7 @@ IndicesDescription::parse(const String & str, const ColumnsDescription & columns
 
 ExpressionActionsPtr IndicesDescription::getSingleExpressionForIndices(const ColumnsDescription & columns, ContextPtr context) const
 {
-    ASTPtr combined_expr_list = make_intrusive<ASTExpressionList>();
+    auto combined_expr_list = make_intrusive<ASTExpressionList>();
     for (const auto & index : *this)
         for (const auto & index_expr : index.expression_list_ast->children)
             combined_expr_list->children.push_back(index_expr->clone());

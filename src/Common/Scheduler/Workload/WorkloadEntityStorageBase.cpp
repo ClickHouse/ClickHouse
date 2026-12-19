@@ -45,7 +45,7 @@ namespace
 {
 
 /// Removes details from a CREATE query to be used as workload entity definition
-ASTPtr normalizeCreateWorkloadEntityQuery(const IAST & create_query)
+MutableASTPtr normalizeCreateWorkloadEntityQuery(const IAST & create_query)
 {
     auto ptr = create_query.clone();
     if (auto * res = typeid_cast<ASTCreateWorkloadQuery *>(ptr.get()))
@@ -64,9 +64,9 @@ ASTPtr normalizeCreateWorkloadEntityQuery(const IAST & create_query)
 /// Returns the kind and the name of a workload entity `ptr`
 WorkloadEntityKey getEntityKey(const ASTPtr & ptr)
 {
-    if (auto * res = typeid_cast<ASTCreateWorkloadQuery *>(ptr.get()))
+    if (const auto * res = typeid_cast<const ASTCreateWorkloadQuery *>(ptr.get()))
         return {WorkloadEntityType::Workload, res->getWorkloadName()};
-    if (auto * res = typeid_cast<ASTCreateResourceQuery *>(ptr.get()))
+    if (const auto * res = typeid_cast<const ASTCreateResourceQuery *>(ptr.get()))
         return {WorkloadEntityType::Resource, res->getResourceName()};
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid workload entity query: {}", ptr->getID());
 }
@@ -79,17 +79,17 @@ std::string_view getKindName(WorkloadEntityType type)
 
 bool entityEquals(const ASTPtr & lhs, const ASTPtr & rhs)
 {
-    if (auto * a = typeid_cast<ASTCreateWorkloadQuery *>(lhs.get()))
+    if (const auto * a = typeid_cast<const ASTCreateWorkloadQuery *>(lhs.get()))
     {
-        if (auto * b = typeid_cast<ASTCreateWorkloadQuery *>(rhs.get()))
+        if (const auto * b = typeid_cast<const ASTCreateWorkloadQuery *>(rhs.get()))
         {
             return std::forward_as_tuple(a->getWorkloadName(), a->getWorkloadParent(), a->changes)
                 == std::forward_as_tuple(b->getWorkloadName(), b->getWorkloadParent(), b->changes);
         }
     }
-    if (auto * a = typeid_cast<ASTCreateResourceQuery *>(lhs.get()))
+    if (const auto * a = typeid_cast<const ASTCreateResourceQuery *>(lhs.get()))
     {
-        if (auto * b = typeid_cast<ASTCreateResourceQuery *>(rhs.get()))
+        if (const auto * b = typeid_cast<const ASTCreateResourceQuery *>(rhs.get()))
             return std::forward_as_tuple(a->getResourceName(), a->operations)
                 == std::forward_as_tuple(b->getResourceName(), b->operations);
     }
@@ -99,8 +99,8 @@ bool entityEquals(const ASTPtr & lhs, const ASTPtr & rhs)
 /// True if both entities are resources with different cost units
 bool resourceUnitChanged(const ASTPtr & before, const ASTPtr & after)
 {
-    auto * before_resource = typeid_cast<ASTCreateResourceQuery *>(before.get());
-    auto * after_resource = typeid_cast<ASTCreateResourceQuery *>(after.get());
+    const auto * before_resource = typeid_cast<const ASTCreateResourceQuery *>(before.get());
+    const auto * after_resource = typeid_cast<const ASTCreateResourceQuery *>(after.get());
     return before_resource && after_resource && before_resource->unit != after_resource->unit;
 }
 
@@ -135,7 +135,7 @@ String roleToString(ResourceAccessMode mode)
 std::vector<ClaimKey> getClaimKeys(const WorkloadEntityKey & key, const ASTPtr & entity)
 {
     std::vector<ClaimKey> keys{ClaimKey{key}};
-    if (auto * resource = typeid_cast<ASTCreateResourceQuery *>(entity.get()))
+    if (const auto * resource = typeid_cast<const ASTCreateResourceQuery *>(entity.get()))
     {
         for (const auto & operation : resource->operations)
         {
@@ -174,7 +174,7 @@ void forEachReference(
     const ASTPtr & source_entity,
     std::function<void(const WorkloadEntityKey & target, const String & source)> func)
 {
-    if (auto * res = typeid_cast<ASTCreateWorkloadQuery *>(source_entity.get()))
+    if (const auto * res = typeid_cast<const ASTCreateWorkloadQuery *>(source_entity.get()))
     {
         String parent = res->getWorkloadParent();
         if (!parent.empty())
@@ -219,7 +219,7 @@ void checkParentCycles(const WorkloadEntities & entities)
             // Views point to the names of keys in `entities`, which outlive `states` and `path`
             states.emplace(it->first.name, State::OnPath);
             path.push_back(it->first.name);
-            auto * workload = typeid_cast<ASTCreateWorkloadQuery *>(it->second.get());
+            const auto * workload = typeid_cast<const ASTCreateWorkloadQuery *>(it->second.get());
             if (!workload->hasParent())
                 break;
             current = workload->getWorkloadParent();
@@ -237,7 +237,7 @@ void topologicallySortedWorkloadsImpl(const String & name, const ASTPtr & ast, c
     visited.insert(name);
 
     // Recurse into parent (if any)
-    String parent = typeid_cast<ASTCreateWorkloadQuery *>(ast.get())->getWorkloadParent();
+    String parent = typeid_cast<const ASTCreateWorkloadQuery *>(ast.get())->getWorkloadParent();
     if (!parent.empty())
     {
         if (auto parent_iter = workloads.find(parent); parent_iter != workloads.end())
@@ -355,7 +355,7 @@ std::vector<EntityChange> topologicallySortedChanges(const std::vector<EntityCha
             auto it = new_entities.find(current);
             if (it == new_entities.end())
                 break;
-            auto * workload = typeid_cast<ASTCreateWorkloadQuery *>(it->second.get());
+            const auto * workload = typeid_cast<const ASTCreateWorkloadQuery *>(it->second.get());
             if (!workload || !workload->hasParent())
                 break;
             WorkloadEntityKey parent{WorkloadEntityType::Workload, workload->getWorkloadParent()};
@@ -522,7 +522,7 @@ bool WorkloadEntityStorageBase::storeEntity(
 
     create_entity_query = normalizeCreateWorkloadEntityQuery(*create_entity_query);
     const WorkloadEntityKey key{entity_type, entity_name};
-    auto * workload = typeid_cast<ASTCreateWorkloadQuery *>(create_entity_query.get());
+    const auto * workload = typeid_cast<const ASTCreateWorkloadQuery *>(create_entity_query.get());
 
     while (true)
     {
@@ -705,7 +705,7 @@ void WorkloadEntityStorageBase::updateRoleResources()
     // Visible entities never conflict, so every role is served by at most one visible resource
     for (const auto & [key, entity] : visible_entities)
     {
-        auto * resource = typeid_cast<ASTCreateResourceQuery *>(entity.get());
+        const auto * resource = typeid_cast<const ASTCreateResourceQuery *>(entity.get());
         if (!resource)
             continue;
         for (const auto & operation : resource->operations)
@@ -897,7 +897,7 @@ void WorkloadEntityStorageBase::setOwnEntities(const ASTs & queries)
 
         // Validate setting values of new and changed workloads. Unknown setting names are allowed, like in
         // `WorkloadResourceManager`, so that entities written by a newer version can be loaded.
-        auto * workload = typeid_cast<ASTCreateWorkloadQuery *>(entity.get());
+        const auto * workload = typeid_cast<const ASTCreateWorkloadQuery *>(entity.get());
         if (!workload || (old_it != own_entities.end() && entityEquals(old_it->second, entity)))
             continue;
         WorkloadSettings validator;

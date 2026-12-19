@@ -64,7 +64,7 @@ private:
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     String source_database_name_or_regexp;
     String source_table_regexp;
@@ -89,16 +89,16 @@ VectorWithMemoryTracking<size_t> TableFunctionMerge::skipAnalysisForArguments(co
     return result;
 }
 
-void TableFunctionMerge::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionMerge::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    ASTs & args_func = ast_function->children;
+    ASTs & args_func = ast_function.children;
 
     if (args_func.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                         "Table function 'merge' requires from 1 to 2 parameters: "
                         "merge(['db_name',] 'tables_regexp')");
 
-    ASTs & args = args_func.at(0)->children;
+    ASTs & args = ast_function.mutableChild(0).children;
 
     if (args.size() == 1)
     {

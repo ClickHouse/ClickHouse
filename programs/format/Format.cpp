@@ -264,7 +264,7 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
             {
                 size_t approx_query_length = multiple ? find_first_symbols<';'>(pos, end) - pos : end - pos;
 
-                ASTPtr res = parseQueryAndMovePosition(
+                MutableASTPtr res = parseQueryAndMovePosition(
                     parser,
                     pos,
                     end,

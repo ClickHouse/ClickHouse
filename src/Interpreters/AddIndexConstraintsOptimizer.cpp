@@ -24,7 +24,7 @@ namespace
         const auto * identifier = ast->as<ASTIdentifier>();
         if (identifier && !primary_key_set.contains(identifier->name()))
             return false;
-        for (auto & child : ast->children)
+        for (const auto & child : ast->children)
             if (!onlyIndexColumns(child, primary_key_set))
                 return false;
         return true;
@@ -35,7 +35,7 @@ namespace
         const auto * identifier = ast->as<ASTIdentifier>();
         if (identifier)
             return false;
-        for (auto & child : ast->children)
+        for (const auto & child : ast->children)
             if (!onlyConstants(child))
                 return false;
         return true;
@@ -133,10 +133,10 @@ namespace
 
                         if (canBeSequence(need_result, actual_result))
                         {
-                            ASTPtr helper_ast = func->clone();
+                            auto helper_ast = func->clone();
                             auto * helper_func = helper_ast->as<ASTFunction>();
                             helper_func->name = getReverseRelationMap().at(mostStrict(need_result, actual_result));
-                            helper_func->arguments->children[index] = primary_key_ast->clone();
+                            helper_func->mutableChild(helper_func->arguments).children[index] = primary_key_ast->clone();
                             result.insert(CNFQueryAtomicFormula{atom.negative, helper_ast});
                             return true;
                         }

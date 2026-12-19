@@ -540,7 +540,7 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
             else
             {
                 auto tuple = makeASTOperator("tuple");
-                tuple->arguments->children = new_sorting_key_expr_list->children;
+                tuple->mutableChild(tuple->arguments).children = new_sorting_key_expr_list->children;
                 order_by_ast = tuple;
             }
             return order_by_ast;

@@ -277,7 +277,7 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
         return;
 
     /// First apply the outermost settings. Then they could be overridden by deeper settings.
-    if (const auto * query_with_output = dynamic_cast<ASTQueryWithOutput *>(ast.get()))
+    if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get()))
     {
         if (query_with_output->settings_ast)
             InterpreterSetQuery(query_with_output->settings_ast, context_).executeForCurrentContext(/* ignore_setting_constraints= */ false);
@@ -304,7 +304,10 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
                 /// then move it to the context
 
                 const Settings & context_settings = context_->getSettingsRef();
-                ASTSetQuery * engine_settings = create_query->storage->settings;
+                /// The query is modified in place: its owner executes, logs and stores it without the settings moved to the context.
+                auto & mutable_create_query = ast->assumeMutableRef().as<ASTCreateQuery &>();
+                auto & storage = mutable_create_query.mutableChild(mutable_create_query.storage);
+                ASTSetQuery * engine_settings = &storage.mutableChild(storage.settings);
                 for (auto it = engine_settings->changes.begin(); it != engine_settings->changes.end();)
                 {
                     String & name = it->name;
@@ -347,7 +350,7 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
                 /// remaining `= DEFAULT` or `param_x = ...` entry is still reported by the engine.
                 if (engine_settings->changes.empty() && engine_settings->default_settings.empty()
                     && engine_settings->query_parameters.empty())
-                    create_query->storage->reset(create_query->storage->settings);
+                    storage.reset(storage.settings);
             }
         }
     }
@@ -368,7 +371,7 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
 
         applySettingsFromQuery(explain_query->getExplainedQuery(), context_);
     }
-    else if (auto * insert_query = ast->as<ASTInsertQuery>())
+    else if (const auto * insert_query = ast->as<ASTInsertQuery>())
     {
         context_->setInsertFormat(insert_query->format);
         if (insert_query->settings_ast)

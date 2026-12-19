@@ -21,17 +21,19 @@ namespace DB
 
 class IDisk;
 
-void applyMetadataChangesToCreateQuery(const ASTPtr & query, const StorageInMemoryMetadata & metadata, ContextPtr context, bool validate_new_create_query = true);
+/// Changes a `CREATE` query to what it becomes with the new `metadata` of the table.
+/// The query is modified in place, so the caller has to own it (see `IAST::mutate`).
+void applyMetadataChangesToCreateQuery(IAST & query, const StorageInMemoryMetadata & metadata, ContextPtr context, bool validate_new_create_query = true);
 
 /// Throws QUERY_IS_TOO_LARGE if the resulting CREATE query for `metadata` exceeds max_query_size.
 /// `table_id` is used to fetch the current CREATE query AST and for the error message.
 void checkMetadataDoesNotExceedMaxQuerySize(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context);
-ASTPtr getCreateQueryFromStorage(const StoragePtr & storage, const ASTPtr & ast_storage, bool only_ordinary,
+boost::intrusive_ptr<ASTCreateQuery> getCreateQueryFromStorage(const StoragePtr & storage, const ASTPtr & ast_storage, bool only_ordinary,
     uint32_t max_parser_depth, uint32_t max_parser_backtracks, bool throw_on_error, ContextPtr context);
 
 /// Database engines keep their engine definition as text in a `SecretString` instead of an AST, so that credentials
 /// in the engine arguments do not rest in core-dumpable memory. The AST is needed rarely (SHOW CREATE, ALTER), so it is reparsed.
-ASTPtr parseDatabaseEngineDefinition(std::string_view definition);
+MutableASTPtr parseDatabaseEngineDefinition(std::string_view definition);
 
 /// Cleans a CREATE QUERY from temporary flags like "IF NOT EXISTS", "OR REPLACE", "AS SELECT" (for non-views), etc.
 void cleanupObjectDefinitionFromTemporaryFlags(ASTCreateQuery & query);

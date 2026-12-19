@@ -422,6 +422,11 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
     /// eagerly executes subquery sets via `buildSetInplace`, which would run subqueries
     /// during table init / DDL analysis instead of staying lazy — breaking startup if the
     /// subquery source is unavailable.
+    ///
+    /// `TreeRewriter` rewrites the expression in place (e.g. it replaces the scalar subqueries with their results).
+    /// The constructor of the table relies on it: the key that it is given belongs to the definition that is being
+    /// created, and the definition is stored with the result (see `getContextToAnalyzeShardingKeyOfUser`).
+    /// Every other caller has to pass a copy.
     ASTPtr query = sharding_key;
     auto syntax_result = TreeRewriter(context).analyze(query, columns);
     return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
@@ -1392,16 +1397,20 @@ static void stripInitiatorOnlySettingsFromQueryText(ASTInsertQuery & query)
     /// `default_settings`), pruning emptied clauses.
     if (query.select)
     {
-        ClusterProxy::stripInitiatorOnlySettingsFromQuery(query.select);
-        if (auto * union_query = query.select->as<ASTSelectWithUnionQuery>(); union_query && union_query->list_of_selects)
-            for (const auto & arm : union_query->list_of_selects->children)
-                ClusterProxy::stripInitiatorOnlySettingsFromQuery(arm);
+        IAST & select = query.mutableChild(query.select);
+        ClusterProxy::stripInitiatorOnlySettingsFromQuery(select);
+        if (auto * union_query = select.as<ASTSelectWithUnionQuery>(); union_query && union_query->list_of_selects)
+        {
+            IAST & list_of_selects = union_query->mutableChild(union_query->list_of_selects);
+            for (size_t i = 0; i < list_of_selects.children.size(); ++i)
+                ClusterProxy::stripInitiatorOnlySettingsFromQuery(list_of_selects.mutableChild(i));
+        }
     }
 
     if (!query.settings_ast)
         return;
 
-    auto & set_query = query.settings_ast->as<ASTSetQuery &>();
+    auto & set_query = query.mutableChild<ASTSetQuery>(query.settings_ast);
     strip_set_query(set_query);
 
     /// `ASTInsertQuery::formatImpl` always prints a bare `SETTINGS` keyword when `settings_ast` is set,
@@ -1423,11 +1432,12 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     bool source_table_name_is_generated = false;
 
     const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-    select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
+    auto list_of_selects = make_intrusive<ASTExpressionList>();
+    select_with_union_query->list_of_selects = list_of_selects;
 
-    auto * select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0)->as<ASTSelectQuery>();
+    const auto * select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0)->as<ASTSelectQuery>();
     auto new_select_query = boost::dynamic_pointer_cast<ASTSelectQuery>(select->clone());
-    select_with_union_query->list_of_selects->children.push_back(new_select_query);
+    list_of_selects->children.push_back(new_select_query);
 
     if (src_distributed.remote_table_function_ptr)
     {
@@ -1637,9 +1647,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     }
 
     /// `distributedWrite` only gets here for a single `SELECT` over a single table expression.
-    auto & select_to_send = new_query->select->as<ASTSelectWithUnionQuery &>();
+    auto & select_to_send = new_query->mutableChild(new_query->select).as<ASTSelectWithUnionQuery &>();
     chassert(select_to_send.list_of_selects->children.size() == 1);
-    auto & source_to_send = select_to_send.list_of_selects->children.at(0);
+    ASTPtr & source_to_send = select_to_send.mutableChild(select_to_send.list_of_selects).children.at(0);
 
     /// Replace `url()` / `s3()` / ... in the forwarded query text with its `*Cluster()` variant, named with
     /// this `Distributed` table's cluster: its shards are the ones that run the forwarded query, and they
@@ -1743,7 +1753,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
 }
 
 
-std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInsertQuery & query, ContextPtr local_context)
+std::optional<QueryPipeline> StorageDistributed::distributedWrite(ASTInsertQuery & query, ContextPtr local_context)
 {
     checkLocalShardAccess(AccessType::INSERT, local_context);
 
@@ -1751,7 +1761,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     if (settings[Setting::max_distributed_depth] && local_context->getClientInfo().distributed_depth >= settings[Setting::max_distributed_depth])
         throw Exception(ErrorCodes::TOO_LARGE_DISTRIBUTED_DEPTH, "Maximum distributed depth exceeded");
 
-    auto & select = query.select->as<ASTSelectWithUnionQuery &>();
+    const auto & select = query.select->as<ASTSelectWithUnionQuery &>();
 
     StoragePtr src_storage;
     bool src_is_table_function = false;
@@ -1760,11 +1770,16 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     /// without any unions or joins on the right side
     if (select.list_of_selects->children.size() == 1)
     {
-        if (auto * select_query = select.list_of_selects->children.at(0)->as<ASTSelectQuery>())
+        if (select.list_of_selects->children.at(0)->as<ASTSelectQuery>())
         {
+            /// The `WITH` clause is applied to the query of the caller, in place.
+            auto & mutable_select = query.mutableChild(query.select).as<ASTSelectWithUnionQuery &>();
+            ASTPtr & select_ast = mutable_select.mutableChild(mutable_select.list_of_selects).children.at(0);
+            const auto * select_query = select_ast->as<ASTSelectQuery>();
+
             if (settings[Setting::enable_global_with_statement])
-                ApplyWithAliasVisitor::visit(select.list_of_selects->children.at(0), settings[Setting::max_expanded_ast_elements]);
-            ApplyWithSubqueryVisitor::visit(select.list_of_selects->children.at(0), settings[Setting::max_expanded_ast_elements]);
+                ApplyWithAliasVisitor::visit(select_ast, settings[Setting::max_expanded_ast_elements]);
+            ApplyWithSubqueryVisitor::visit(select_ast, settings[Setting::max_expanded_ast_elements]);
 
             JoinedTables joined_tables(Context::createCopy(local_context), *select_query);
 
@@ -1837,7 +1852,9 @@ void StorageDistributed::checkAlterIsPossible(const AlterCommands & commands, Co
     /// The sharding key itself is an engine argument and cannot be altered, so it is only revalidated
     /// against the new columns here; the `arrayJoin` rejection stays where the definition is introduced
     /// (the constructor), so an unrelated `ALTER` on a table created before that check does not throw.
-    checkShardingKeyExistsAndIsNumeric(sharding_key, local_context, new_metadata.columns.getAllPhysical());
+    /// The analysis rewrites the expression in place, so a copy is analyzed: `sharding_key` belongs to the table,
+    /// and other queries can read it at the same time.
+    checkShardingKeyExistsAndIsNumeric(sharding_key ? sharding_key->clone() : nullptr, local_context, new_metadata.columns.getAllPhysical());
 }
 
 void StorageDistributed::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)

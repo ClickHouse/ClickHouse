@@ -11,7 +11,7 @@ String ASTShowGrantsQuery::getID(char) const
 }
 
 
-ASTPtr ASTShowGrantsQuery::clone() const
+MutableASTPtr ASTShowGrantsQuery::clone() const
 {
     auto res = make_intrusive<ASTShowGrantsQuery>(*this);
     res->children.clear();

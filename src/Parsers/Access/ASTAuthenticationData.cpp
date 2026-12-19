@@ -36,7 +36,7 @@ void formatAuthenticationGrants(const AccessRightsElements & grants, WriteBuffer
     ostr << ")";
 }
 
-ASTPtr ASTAuthenticationData::clone() const
+MutableASTPtr ASTAuthenticationData::clone() const
 {
     auto res = make_intrusive<ASTAuthenticationData>(*this);
     res->children.clear();
@@ -60,7 +60,7 @@ void ASTAuthenticationData::setValidUntil(ASTPtr ast)
     setOrReplace(valid_until, std::move(ast));
 }
 
-void ASTAuthenticationData::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+void ASTAuthenticationData::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
     f(nullptr, &valid_until);
 }

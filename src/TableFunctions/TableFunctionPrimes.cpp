@@ -56,7 +56,7 @@ private:
     UInt64 evaluateArgument(ContextPtr context, ASTPtr & argument) const;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     /// Empty for `primes()`, which is unbounded.
     std::optional<UInt64> length;
@@ -88,9 +88,9 @@ UInt64 TableFunctionPrimes::evaluateArgument(ContextPtr context, ASTPtr & argume
     return converted->getUInt(0);
 }
 
-void TableFunctionPrimes::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionPrimes::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto * function = ast_function->as<ASTFunction>();
+    const auto * function = ast_function.as<ASTFunction>();
     if (!function)
         throw Exception(
             ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,

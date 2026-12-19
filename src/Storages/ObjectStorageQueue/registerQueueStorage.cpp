@@ -130,7 +130,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
             || args.mode == LoadingStrictnessLevel::RESTORE;
 
         /// `ObjectStorageQueueSettings` also takes the setting under its `s3queue_` alias.
-        for (auto & path_setting : args.storage_def->settings->changes)
+        for (auto & path_setting : args.storage_def->mutableChild(args.storage_def->settings).changes)
         {
             if (path_setting.name != "keeper_path" && path_setting.name != "s3queue_keeper_path")
                 continue;

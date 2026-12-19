@@ -7,7 +7,7 @@
 namespace DB
 {
 
-ASTPtr ASTDropIcebergWarehouseQuery::clone() const
+MutableASTPtr ASTDropIcebergWarehouseQuery::clone() const
 {
     return make_intrusive<ASTDropIcebergWarehouseQuery>(*this);
 }

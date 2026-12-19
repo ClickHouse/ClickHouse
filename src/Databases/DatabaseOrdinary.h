@@ -173,7 +173,7 @@ private:
         const ASTPtr & ast,
         LoadingStrictnessLevel mode);
 
-    void convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name);
+    void convertMergeTreeToReplicatedIfNeeded(ASTCreateQuery & create_query, const QualifiedTableName & qualified_name, const String & file_name);
     void restoreMetadataAfterConvertingToReplicated(StoragePtr table, const QualifiedTableName & name);
     /// The flag lives in the table's data directory. Take the create query for a table that is not
     /// attached yet: the data path then comes from the UUID in the query, whereas the name overload

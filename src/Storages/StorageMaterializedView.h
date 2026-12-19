@@ -21,10 +21,12 @@ enum class DeferredTable : uint8_t;
 class StorageMaterializedView final : public StorageWithCommonVirtualColumns, WithMutableContext
 {
 public:
+    /// Creates the inner table if the view has one, and writes its storage definition, as the table engine
+    /// has filled it in, to the definition of the view in `query`.
     StorageMaterializedView(
         const StorageID & table_id_,
         ContextPtr local_context,
-        const ASTCreateQuery & query,
+        ASTCreateQuery & query,
         const ColumnsDescription & columns_,
         LoadingStrictnessLevel mode,
         const String & comment,

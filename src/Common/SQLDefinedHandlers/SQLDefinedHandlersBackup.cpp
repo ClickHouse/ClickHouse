@@ -78,12 +78,12 @@ HandlerFiles listHandlerFiles(const IBackup & backup, const Strings & data_paths
 /// into one. The same name with a different definition means that the directories hold handlers which could
 /// not have coexisted in one storage; silently picking one of the definitions would restore a wrong handler,
 /// so such a backup is refused.
-VectorWithMemoryTracking<ASTPtr> readHandlerStatements(const RestorerFromBackup & restorer, const HandlerFiles & entry_files)
+VectorWithMemoryTracking<MutableASTPtr> readHandlerStatements(const RestorerFromBackup & restorer, const HandlerFiles & entry_files)
 {
     const auto backup = restorer.getBackup();
     const auto context = restorer.getContext();
 
-    VectorWithMemoryTracking<ASTPtr> create_queries;
+    VectorWithMemoryTracking<MutableASTPtr> create_queries;
     create_queries.reserve(entry_files.size());
     UnorderedMapWithMemoryTracking<String /* handler name */, std::pair<String /* statement */, String /* file */>> statements_by_name;
     for (const auto & [data_path, filename] : entry_files)
@@ -300,7 +300,7 @@ void restoreSQLDefinedHandlers(RestorerFromBackup & restorer, const String & dat
     /// `RESTORE` leaves what it has restored.
     struct HandlerToRestore
     {
-        ASTPtr create_query;
+        MutableASTPtr create_query;
         bool replace_existing = false;
     };
     VectorWithMemoryTracking<HandlerToRestore> handlers_to_restore;

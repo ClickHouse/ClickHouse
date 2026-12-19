@@ -18,7 +18,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTStatisticsDeclaration::clone() const
+MutableASTPtr ASTStatisticsDeclaration::clone() const
 {
     auto res = make_intrusive<ASTStatisticsDeclaration>();
 

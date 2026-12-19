@@ -40,15 +40,15 @@ public:
     Strings names;
     String new_name;
 
-    boost::intrusive_ptr<ASTSettingsProfileElements> settings;
-    boost::intrusive_ptr<ASTAlterSettingsProfileElements> alter_settings;
+    boost::intrusive_ptr<const ASTSettingsProfileElements> settings;
+    boost::intrusive_ptr<const ASTAlterSettingsProfileElements> alter_settings;
 
-    boost::intrusive_ptr<ASTRolesOrUsersSet> to_roles;
+    boost::intrusive_ptr<const ASTRolesOrUsersSet> to_roles;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     bool hasSecretParts() const override;
-    void replaceCurrentUserTag(const String & current_user_name) const;
+    void replaceCurrentUserTag(const String & current_user_name);
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTCreateSettingsProfileQuery>(clone()); }
     QueryKind getQueryKind() const override { return QueryKind::Create; }
 

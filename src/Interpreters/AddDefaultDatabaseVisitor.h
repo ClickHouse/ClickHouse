@@ -86,7 +86,7 @@ public:
 
     void visit(ASTPtr & ast) const
     {
-        if (auto * subquery = ast->as<ASTSubquery>(); subquery && isCopyOfWithElementBody(*subquery))
+        if (auto * subquery = ast->assumeMutableRef().as<ASTSubquery>(); subquery && isCopyOfWithElementBody(*subquery))
         {
             visitCopyOfWithElementBody(*subquery, [&](ASTPtr & node) { visit(node); });
             return;
@@ -96,7 +96,7 @@ public:
             !tryVisit<ASTSelectWithUnionQuery>(ast) &&
             !tryVisit<ASTFunction>(ast) &&
             !tryVisit<ASTRefreshStrategy>(ast))
-            visitChildren(*ast);
+            visitChildren(ast->assumeMutableRef());
     }
 
     void visit(ASTSelectQuery & select) const
@@ -131,10 +131,10 @@ public:
     void substituteDatabaseInTableFunctions(IAST & ast) const
     {
         if (const auto * table_expression = ast.as<ASTTableExpression>(); table_expression && table_expression->table_function)
-            visitTableFunction(*table_expression->table_function);
+            visitTableFunction(table_expression->table_function->assumeMutableRef());
 
         for (auto & child : ast.children)
-            substituteDatabaseInTableFunctions(*child);
+            substituteDatabaseInTableFunctions(child->assumeMutableRef());
     }
 
 private:
@@ -171,7 +171,7 @@ private:
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
-        for (auto & child : select.list_of_selects->children)
+        for (auto & child : select.list_of_selects->assumeMutableRef().children)
         {
             if (child->as<ASTSelectQuery>())
                 tryVisit<ASTSelectQuery>(child);
@@ -255,9 +255,9 @@ private:
     template <typename Visit>
     void visitWithList(ASTSelectQuery & select, Visit && visit_child) const
     {
-        for (auto & child : select.with()->children)
+        for (auto & child : select.with()->assumeMutableRef().children)
         {
-            if (auto * with_element = typeid_cast<ASTWithElement *>(child.get()))
+            if (const auto * with_element = typeid_cast<const ASTWithElement *>(child.get()))
                 visitWithElementBody(with_element->name, with_element->subquery, child, visit_child);
             else
                 visit_child(child);
@@ -294,7 +294,8 @@ private:
     {
         auto & declarations = with_aliases[name];
         const WithDeclaration declaration = declarations.back();
-        ASTs * branches = declaration.is_recursive ? getRecursiveBodyBranches(subquery) : nullptr;
+        const IAST * branches_list = declaration.is_recursive ? getRecursiveBodyBranches(subquery) : nullptr;
+        ASTs * branches = branches_list ? &branches_list->assumeMutableRef().children : nullptr;
 
         declarations.pop_back();
         visit_child(branches ? branches->front() : node);
@@ -326,24 +327,25 @@ private:
 
     /// The rule of `QueryTreeBuilder`: an element of a `WITH RECURSIVE` list is a recursive common
     /// table expression when its body is a `UNION`, an `INTERSECT` or an `EXCEPT` of several queries,
-    /// possibly in parentheses. Returns the branches of such a body, the seed first, and null for
-    /// a body of a single select query, which is an ordinary common table expression.
-    static ASTs * getRecursiveBodyBranches(const ASTPtr & subquery)
+    /// possibly in parentheses. Returns the node whose children are the branches of such a body,
+    /// the seed first, and null for a body of a single select query, which is an ordinary common
+    /// table expression.
+    static const IAST * getRecursiveBodyBranches(const ASTPtr & subquery)
     {
         if (!subquery || subquery->children.empty())
             return nullptr;
 
-        IAST * body = subquery->children.front().get();
-        while (auto * union_query = body->as<ASTSelectWithUnionQuery>())
+        const IAST * body = subquery->children.front().get();
+        while (const auto * union_query = body->as<ASTSelectWithUnionQuery>())
         {
-            auto & selects = union_query->list_of_selects->children;
+            const auto & selects = union_query->list_of_selects->children;
             if (selects.size() != 1)
-                return &selects;
+                return union_query->list_of_selects.get();
             body = selects.front().get();
         }
 
-        if (auto * intersect_except = body->as<ASTSelectIntersectExceptQuery>())
-            return &intersect_except->children;
+        if (body->as<ASTSelectIntersectExceptQuery>())
+            return body;
         return nullptr;
     }
 
@@ -395,7 +397,7 @@ private:
         if (table_expression.database_and_table_name)
             tryVisit<ASTTableIdentifier>(table_expression.database_and_table_name);
         else if (table_expression.table_function)
-            visitTableFunction(*table_expression.table_function);
+            visitTableFunction(table_expression.table_function->assumeMutableRef());
     }
 
     /// Some table functions use the current database when it is not specified explicitly, e.g. `merge('regexp')`.
@@ -411,7 +413,8 @@ private:
         if (!function || !function->arguments)
             return;
 
-        auto & arguments = function->arguments->children;
+        auto & arguments_list = function->arguments->assumeMutableRef();
+        auto & arguments = arguments_list.children;
 
         if (function->name == "merge")
         {
@@ -426,13 +429,13 @@ private:
             /// so `currentDatabase()` is substituted everywhere in the first argument, not only when it is the whole argument.
             else if (arguments.size() == 2)
             {
-                substituteCurrentDatabase(arguments[0], *function->arguments);
+                substituteCurrentDatabase(arguments[0], arguments_list);
             }
         }
 
         /// A table function can be an argument of another table function, e.g. `remote('127.0.0.1', merge('tables_regexp'))`.
         for (auto & argument : arguments)
-            visitTableFunction(*argument);
+            visitTableFunction(argument->assumeMutableRef());
     }
 
     /// Whether the function is `currentDatabase` or one of its aliases (`DATABASE`, `SCHEMA`, `current_database`),
@@ -462,8 +465,9 @@ private:
             return;
         }
 
-        for (auto & child : ast->children)
-            substituteCurrentDatabase(child, *ast);
+        auto & node = ast->assumeMutableRef();
+        for (auto & child : node.children)
+            substituteCurrentDatabase(child, node);
     }
 
     void visit(const ASTTableIdentifier & identifier, ASTPtr & ast) const
@@ -497,11 +501,12 @@ private:
         {
             if (child.get() == function.arguments.get())
             {
-                for (size_t i = 0; i < child->children.size(); ++i)
+                auto & arguments = child->assumeMutableRef().children;
+                for (size_t i = 0; i < arguments.size(); ++i)
                 {
                     if (is_dict_get && i == 0)
                     {
-                        if (auto * identifier = child->children[i]->as<ASTIdentifier>())
+                        if (const auto * identifier = arguments[i]->as<ASTIdentifier>())
                         {
                             /// Identifier already qualified
                             if (identifier->compound())
@@ -513,9 +518,9 @@ private:
                                 continue;
 
                             auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
-                            child->children[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
+                            arguments[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
                         }
-                        else if (auto * literal = child->children[i]->as<ASTLiteral>())
+                        else if (auto * literal = arguments[i]->assumeMutableRef().as<ASTLiteral>())
                         {
                             auto & literal_value = literal->value;
 
@@ -529,7 +534,7 @@ private:
                     }
                     else if (is_operator_in && i == 1)
                     {
-                        if (auto * identifier = child->children[i]->as<ASTIdentifier>())
+                        if (const auto * identifier = arguments[i]->as<ASTIdentifier>())
                         {
                             /// The argument may be an alias of an expression defined elsewhere in the query,
                             /// e.g. `SELECT 'foo' AS object WHERE (object IN (('foo', 'bar') AS objects)) AND object IN objects`.
@@ -541,17 +546,17 @@ private:
                             /// If identifier is broken then we can do nothing and get an exception
                             auto maybe_table_identifier = identifier->createTable();
                             if (maybe_table_identifier)
-                                child->children[i] = maybe_table_identifier;
+                                arguments[i] = maybe_table_identifier;
                         }
 
                         /// Second argument of the "in" function (or similar) may be a table name or a subselect.
                         /// Rewrite the table name or descend into subselect.
-                        if (!tryVisit<ASTTableIdentifier>(child->children[i]))
-                            visit(child->children[i]);
+                        if (!tryVisit<ASTTableIdentifier>(arguments[i]))
+                            visit(arguments[i]);
                     }
                     else
                     {
-                        visit(child->children[i]);
+                        visit(arguments[i]);
                     }
                 }
             }
@@ -565,7 +570,7 @@ private:
     void visit(ASTRefreshStrategy & refresh, ASTPtr &) const
     {
         if (refresh.dependencies)
-            for (auto & table : refresh.dependencies->children)
+            for (auto & table : refresh.dependencies->assumeMutableRef().children)
                 tryVisit<ASTTableIdentifier>(table);
     }
 
@@ -578,7 +583,7 @@ private:
     template <typename T>
     bool tryVisit(ASTPtr & ast) const
     {
-        if (T * t = typeid_cast<T *>(ast.get()))
+        if (T * t = typeid_cast<T *>(&ast->assumeMutableRef()))
         {
             visit(*t, ast);
             return true;
@@ -614,7 +619,7 @@ private:
 
         for (const auto & child : node.command_list->children)
         {
-            auto * command_ast = child->as<ASTAlterCommand>();
+            auto * command_ast = child->assumeMutableRef().as<ASTAlterCommand>();
             if (command_ast->from_database.empty())
                 command_ast->from_database = database_name;
             if (command_ast->to_database.empty())
@@ -641,21 +646,21 @@ private:
 
             if (parent)
             {
-                parent->updatePointerToChild(old_node.get(), node.get());
+                parent->assumeMutableRef().updatePointerToChild(old_node.get(), node.get());
             }
         }
     }
 
     void visitDDLChildren(ASTPtr & ast) const
     {
-        for (auto & child : ast->children)
+        for (auto & child : ast->assumeMutableRef().children)
             visitDDLWithParent(ast, child);
     }
 
     template <typename T>
     bool tryVisitDynamicCast(ASTPtr & parent, ASTPtr & ast) const
     {
-        if (T * t = dynamic_cast<T *>(ast.get()))
+        if (T * t = dynamic_cast<T *>(&ast->assumeMutableRef()))
         {
             visitDDL(parent, *t, ast);
             return true;

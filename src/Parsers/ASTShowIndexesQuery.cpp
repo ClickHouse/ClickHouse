@@ -15,7 +15,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTShowIndexesQuery::clone() const
+MutableASTPtr ASTShowIndexesQuery::clone() const
 {
     auto res = make_intrusive<ASTShowIndexesQuery>(*this);
     res->children.clear();
@@ -27,9 +27,10 @@ ASTPtr ASTShowIndexesQuery::clone() const
     return res;
 }
 
-void ASTShowIndexesQuery::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+void ASTShowIndexesQuery::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
     f(nullptr, &where_expression);
+    ASTQueryWithOutput::forEachPointerToChild(f);
 }
 
 void ASTShowIndexesQuery::writeJSON(WriteBuffer & out) const

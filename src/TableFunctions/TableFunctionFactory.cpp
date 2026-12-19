@@ -40,16 +40,16 @@ void TableFunctionFactory::registerFunction(
     KnownTableFunctionNames::instance().add(name, (case_sensitiveness == Case::Insensitive));
 }
 
-TableFunctionPtr TableFunctionFactory::get(
-    const ASTPtr & ast_function,
+TableFunctionPtr TableFunctionFactory::getWithoutArguments(
+    const IAST & ast_function,
     ContextPtr context,
     bool is_replayed_definition,
     bool creates_table) const
 {
-    const auto * table_function = ast_function->as<ASTFunction>();
+    const auto * table_function = ast_function.as<ASTFunction>();
     if (!table_function)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Expected a table function (ASTFunction) but got '{}'", ast_function->formatForErrorMessage());
+            "Expected a table function (ASTFunction) but got '{}'", ast_function.formatForErrorMessage());
 
     auto res = tryGet(table_function->name, context);
     if (!res)
@@ -62,6 +62,27 @@ TableFunctionPtr TableFunctionFactory::get(
 
     res->setReplayedDefinition(is_replayed_definition);
     res->setCreatesTable(creates_table);
+    return res;
+}
+
+TableFunctionPtr TableFunctionFactory::get(
+    const ASTPtr & ast_function,
+    ContextPtr context,
+    bool is_replayed_definition,
+    bool creates_table) const
+{
+    auto res = getWithoutArguments(*ast_function, context, is_replayed_definition, creates_table);
+    res->parseArguments(ast_function, context);
+    return res;
+}
+
+TableFunctionPtr TableFunctionFactory::get(
+    IAST & ast_function,
+    ContextPtr context,
+    bool is_replayed_definition,
+    bool creates_table) const
+{
+    auto res = getWithoutArguments(ast_function, context, is_replayed_definition, creates_table);
     res->parseArguments(ast_function, context);
     return res;
 }

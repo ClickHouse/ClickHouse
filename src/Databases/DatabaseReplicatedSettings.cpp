@@ -109,7 +109,7 @@ void DatabaseReplicatedSettings::loadFromQuery(ASTStorage & storage_def, bool lo
 {
     if (storage_def.settings)
     {
-        checkOrClampLogsToKeep(*storage_def.settings, loading_from_existing_metadata /* clamp_on_overflow */);
+        checkOrClampLogsToKeep(storage_def.mutableChild(storage_def.settings), loading_from_existing_metadata /* clamp_on_overflow */);
         impl->applyChanges(storage_def.settings->changes);
         return;
     }

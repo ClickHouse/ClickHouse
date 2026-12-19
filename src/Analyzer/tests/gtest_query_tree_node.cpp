@@ -31,7 +31,7 @@ public:
         return std::make_shared<SourceNode>();
     }
 
-    [[nodiscard]] ASTPtr toASTImpl(const ConvertToASTOptions & /* options */) const override
+    [[nodiscard]] MutableASTPtr toASTImpl(const ConvertToASTOptions & /* options */) const override
     {
         return nullptr;
     }

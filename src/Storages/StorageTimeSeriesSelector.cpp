@@ -507,7 +507,7 @@ namespace
     }
 
     /// Wraps a select query into ASTSelectWithUnionQuery.
-    ASTPtr wrapIntoSelectWithUnionQuery(ASTPtr select_query)
+    boost::intrusive_ptr<ASTSelectWithUnionQuery> wrapIntoSelectWithUnionQuery(ASTPtr select_query)
     {
         auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
         select_with_union_query->union_mode = SelectUnionMode::UNION_DEFAULT;
@@ -516,6 +516,12 @@ namespace
         select_with_union_query->children.push_back(std::move(list_of_selects));
         select_with_union_query->list_of_selects = select_with_union_query->children.back();
         return select_with_union_query;
+    }
+
+    /// The select query wrapped by `wrapIntoSelectWithUnionQuery`, for modification.
+    ASTSelectQuery & getWrappedSelectQuery(ASTSelectWithUnionQuery & select_with_union_query)
+    {
+        return typeid_cast<ASTSelectQuery &>(select_with_union_query.mutableChild(select_with_union_query.list_of_selects).mutableChild(0));
     }
 
     /// Makes the FROM clause of a select query reading a table (`table` is an ASTTableIdentifier) or a subquery (`table` is an ASTSubquery).
@@ -579,8 +585,9 @@ namespace
         {
             auto select_list_exp = make_intrusive<ASTExpressionList>();
             select_list_exp->children.push_back(id->clone());
-            select_list_exp->children.push_back(make_intrusive<ASTLiteral>(UInt64{1}));
-            select_list_exp->children.back()->setAlias(matched_column);
+            auto matched = make_intrusive<ASTLiteral>(UInt64{1});
+            matched->setAlias(matched_column);
+            select_list_exp->children.push_back(std::move(matched));
             subquery_select->setExpression(ASTSelectQuery::Expression::SELECT, select_list_exp);
             subquery_select->setExpression(ASTSelectQuery::Expression::TABLES, makeTablesInSelectQuery(make_intrusive<ASTTableIdentifier>(time_ranges_table_id)));
             /// The comparisons with the bounds of the ranges are for the primary key only. A range covers every value
@@ -600,14 +607,16 @@ namespace
             auto table_join = make_intrusive<ASTTableJoin>();
             table_join->kind = JoinKind::Left;
             table_join->strictness = JoinStrictness::Any;
-            table_join->using_expression_list = make_intrusive<ASTExpressionList>();
-            table_join->using_expression_list->children.push_back(id->clone());
-            table_join->children.push_back(table_join->using_expression_list);
+            auto using_expression_list = make_intrusive<ASTExpressionList>();
+            using_expression_list->children.push_back(id->clone());
+            table_join->using_expression_list = using_expression_list;
+            table_join->children.push_back(std::move(using_expression_list));
 
             auto table_exp = make_intrusive<ASTTableExpression>();
-            table_exp->subquery = make_intrusive<ASTSubquery>(wrapIntoSelectWithUnionQuery(std::move(subquery_select)));
-            table_exp->subquery->setAlias(subquery_alias);
-            table_exp->children.push_back(table_exp->subquery);
+            auto subquery = make_intrusive<ASTSubquery>(wrapIntoSelectWithUnionQuery(std::move(subquery_select)));
+            subquery->setAlias(subquery_alias);
+            table_exp->subquery = subquery;
+            table_exp->children.push_back(std::move(subquery));
 
             auto element = make_intrusive<ASTTablesInSelectQueryElement>();
             element->table_expression = table_exp;
@@ -615,7 +624,7 @@ namespace
             element->children.push_back(element->table_expression);
             element->children.push_back(element->table_join);
 
-            select_query.tables()->children.push_back(std::move(element));
+            select_query.mutableChild(select_query.refTables()).children.push_back(std::move(element));
         }
 
         /// WHERE ... AND (time_ranges_subquery.matched = 1 [OR <id is outside all of metric_id_ranges>])
@@ -677,7 +686,7 @@ namespace
     }
 
     /// Makes `SELECT id FROM null('id <type>')`: a query returning no ids, with the result type of `makeSelectQueryFromTagsTable`.
-    ASTPtr makeSelectNoIDsQuery(const DataTypePtr & table_id_type)
+    boost::intrusive_ptr<ASTSelectWithUnionQuery> makeSelectNoIDsQuery(const DataTypePtr & table_id_type)
     {
         auto select_query = make_intrusive<ASTSelectQuery>();
 
@@ -697,7 +706,7 @@ namespace
         return wrapIntoSelectWithUnionQuery(select_query);
     }
 
-    ASTPtr makeSelectQueryFromTagsTable(
+    boost::intrusive_ptr<ASTSelectWithUnionQuery> makeSelectQueryFromTagsTable(
         const StorageID & tags_table_id,
         const PrometheusQueryTree::MatcherList & matchers,
         const TableTimeRange & time_range_to_filter_ids,
@@ -743,7 +752,7 @@ namespace
             table->table_expression = table_exp;
             tables->children.push_back(table);
 
-            select_query->setExpression(ASTSelectQuery::Expression::TABLES, tables);
+            select_query->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables));
         }
 
         /// WHERE <filter>
@@ -1012,9 +1021,10 @@ namespace
         /// and it is free when the type already matches.
 
         /// _CAST(id, 'UInt64') AS id
-        select_list.push_back(makeASTFunction(
-            "_CAST", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), make_intrusive<ASTLiteral>(table_id_type->getName())));
-        select_list.back()->setAlias(TimeSeriesColumnNames::ID);
+        auto id_cast = makeASTFunction(
+            "_CAST", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), make_intrusive<ASTLiteral>(table_id_type->getName()));
+        id_cast->setAlias(TimeSeriesColumnNames::ID);
+        select_list.push_back(std::move(id_cast));
 
         /// WHERE notEmpty(samples) OR notEmpty(histograms): the conditions of the inner query select the rows of a table with buckets of
         /// samples by `min_time` and `max_time`, so a row can match them without having samples in the requested range; a row with
@@ -1032,9 +1042,10 @@ namespace
         {
             /// _CAST(<column>, '<type>') AS <column>
             /// The cast of `histograms` keeps the names of the tuple elements, which the consumers use (e.g. `h.count_int`).
-            select_list.push_back(makeASTFunction(
-                "_CAST", make_intrusive<ASTIdentifier>(column.name), make_intrusive<ASTLiteral>(column.type->getName())));
-            select_list.back()->setAlias(column.name);
+            auto column_cast = makeASTFunction(
+                "_CAST", make_intrusive<ASTIdentifier>(column.name), make_intrusive<ASTLiteral>(column.type->getName()));
+            column_cast->setAlias(column.name);
+            select_list.push_back(std::move(column_cast));
 
             if (filter_empty_slices)
             {
@@ -1093,18 +1104,21 @@ namespace
             auto sample = makeASTFunction("arrayJoin", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples));
             sample->setAlias(sample_alias);
 
-            select_list.push_back(makeASTFunction("tupleElement", std::move(sample), make_intrusive<ASTLiteral>(UInt64{1})));
-            select_list.back()->setAlias(TimeSeriesColumnNames::Timestamp);
-            select_list.push_back(makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>(sample_alias), make_intrusive<ASTLiteral>(UInt64{2})));
-            select_list.back()->setAlias(TimeSeriesColumnNames::Value);
+            auto timestamp = makeASTFunction("tupleElement", std::move(sample), make_intrusive<ASTLiteral>(UInt64{1}));
+            timestamp->setAlias(TimeSeriesColumnNames::Timestamp);
+            select_list.push_back(std::move(timestamp));
+            auto value = makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>(sample_alias), make_intrusive<ASTLiteral>(UInt64{2}));
+            value->setAlias(TimeSeriesColumnNames::Value);
+            select_list.push_back(std::move(value));
         }
         else
         {
             /// _CAST([(timestamp, value)], 'Array(Tuple(DateTime64(3), Float64))') AS samples
             auto samples = makeASTFunction("array", makeASTFunction("tuple",
                 make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp), make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value)));
-            select_list.push_back(makeASTFunction("_CAST", std::move(samples), make_intrusive<ASTLiteral>(table_samples_type->getName())));
-            select_list.back()->setAlias(TimeSeriesColumnNames::Samples);
+            auto samples_cast = makeASTFunction("_CAST", std::move(samples), make_intrusive<ASTLiteral>(table_samples_type->getName()));
+            samples_cast->setAlias(TimeSeriesColumnNames::Samples);
+            select_list.push_back(std::move(samples_cast));
         }
 
         outer_select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list_exp);
@@ -1314,7 +1328,7 @@ ASTPtr StorageTimeSeriesSelector::makeSelectIDsQuery(
         : StorageID::createEmpty();
     const auto time_range_to_filter_ids = getTimeRangeToFilterIDs(
         makeTableTimeRange(table_timestamp_type, min_time, max_time, time_scale), time_ranges_table_id, time_series_settings);
-    ASTPtr select_query;
+    boost::intrusive_ptr<ASTSelectWithUnionQuery> select_query;
     if (time_range_to_filter_ids.containsNoTimestamps())
     {
         select_query = makeSelectNoIDsQuery(table_id_type);
@@ -1331,9 +1345,8 @@ ASTPtr StorageTimeSeriesSelector::makeSelectIDsQuery(
     }
 
     /// Alias the returned expression (`timeSeriesStoreTags(...)`, which returns `id`) so callers can reference the column by a fixed name.
-    const auto & select_with_union = typeid_cast<const ASTSelectWithUnionQuery &>(*select_query);
-    auto & select = typeid_cast<ASTSelectQuery &>(*select_with_union.list_of_selects->children.at(0));
-    select.select()->children.at(0)->setAlias("series_id");
+    auto & select = getWrappedSelectQuery(*select_query);
+    select.mutableChild(select.refSelect()).mutableChild(0).setAlias("series_id");
 
     return select_query;
 }
@@ -1454,15 +1467,14 @@ void StorageTimeSeriesSelector::readImpl(
             log);
     }
 
-    ASTPtr select_query_from_tags_table = makeSelectQueryFromTagsTable(
+    auto select_query_from_tags_table = makeSelectQueryFromTagsTable(
         tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, end_inclusive_buckets,
         time_ranges_table_id, metric_id_ranges, config.table_timestamp_type);
 
     /// `timeSeriesStoreTags` runs in the streams reading the tags table unless the time ranges table is joined.
     if (!context->getSettingsRef().isChanged("merge_tree_min_read_task_size"))
     {
-        const auto & tags_select_with_union = typeid_cast<const ASTSelectWithUnionQuery &>(*select_query_from_tags_table);
-        auto & tags_select = typeid_cast<ASTSelectQuery &>(*tags_select_with_union.list_of_selects->children.at(0));
+        auto & tags_select = getWrappedSelectQuery(*select_query_from_tags_table);
         if (tags_select.tables()->children.size() == 1)
         {
             auto settings = make_intrusive<ASTSetQuery>();

@@ -3221,16 +3221,18 @@ void StorageURL::overrideURLInEngineArgs(
     /// picks up the resolved URL.
     for (auto & arg : args)
     {
-        auto * func = arg->as<ASTFunction>();
+        const auto * func = arg->as<ASTFunction>();
         if (!func || func->name != "equals" || !func->arguments)
             continue;
-        auto * func_args = func->arguments->as<ASTExpressionList>();
+        const auto * func_args = func->arguments->as<ASTExpressionList>();
         if (!func_args || func_args->children.size() != 2)
             continue;
         const auto * key_ast = func_args->children[0]->as<ASTIdentifier>();
         if (!key_ast || key_ast->name() != "url")
             continue;
-        func_args->children[1] = make_intrusive<ASTLiteral>(resolved_url);
+        /// `arg` is an element of a plain list of arguments, no member of a node refers to it.
+        auto & mutable_func = IAST::mutateInPlace(arg).as<ASTFunction &>();
+        mutable_func.mutableChild(mutable_func.arguments).children[1] = make_intrusive<ASTLiteral>(resolved_url);
         return;
     }
 
@@ -3810,7 +3812,7 @@ void registerStorageURL(StorageFactory & factory)
                 format_settings,
                 args.mode,
                 configuration->getCatalog(context, args.table_id),
-                args.query.if_not_exists,
+                static_cast<bool>(args.query.if_not_exists),
                 /* is_datalake_query */ false,
                 /* distributed_processing */ false,
                 partition_by,

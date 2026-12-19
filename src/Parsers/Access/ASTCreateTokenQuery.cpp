@@ -20,7 +20,7 @@ void ASTCreateTokenQuery::setValidUntil(ASTPtr ast)
     setOrReplace(valid_until, std::move(ast));
 }
 
-ASTPtr ASTCreateTokenQuery::clone() const
+MutableASTPtr ASTCreateTokenQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateTokenQuery>(*this);
     res->children.clear();
@@ -49,8 +49,9 @@ void ASTCreateTokenQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_a
     ASTQueryWithOutput::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
-void ASTCreateTokenQuery::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+void ASTCreateTokenQuery::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
+    ASTQueryWithOutput::forEachPointerToChild(f);
     f(nullptr, &valid_until);
 }
 

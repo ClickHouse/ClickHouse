@@ -151,7 +151,7 @@ public:
     bool tryStopQuery() { return query_interrupt_handler.tryStop(); }
     void stopQuery() { query_interrupt_handler.stop(); }
 
-    ASTPtr parseQuery(const char *& pos, const char * end, const Settings & settings, bool allow_multi_statements, const char * raw_query_begin = nullptr);
+    MutableASTPtr parseQuery(const char *& pos, const char * end, const Settings & settings, bool allow_multi_statements, const char * raw_query_begin = nullptr);
     /// Returns true if query succeeded
     bool processTextAsSingleQuery(const String & full_query);
     /// The session settings: command-line options and the `SET` queries that succeeded
@@ -203,8 +203,8 @@ protected:
     virtual void processError(std::string_view query) const = 0;
     virtual String getName() const = 0;
 
-    void processOrdinaryQuery(String query, ASTPtr parsed_query);
-    void processInsertQuery(String query, ASTPtr parsed_query);
+    void processOrdinaryQuery(String query, MutableASTPtr parsed_query);
+    void processInsertQuery(String query, MutableASTPtr parsed_query);
 
     /// The receiving side re-parses the outbound text with the settings sent along with the query, so the
     /// transport `dialect` has to match the form of `outbound_query` actually being sent. Pin it to the
@@ -219,9 +219,12 @@ protected:
     /// (a profile may pin a setting read-only that `compatibility` would otherwise override). Returns nullopt when
     /// nothing was derived from `compatibility`, so the caller can send the client settings without copying them.
     std::optional<Settings> settingsWithoutCompatibilityDerived() const;
+
+    /// The query is modified in place (substituted parameters, added settings, the end of the data of an `INSERT`),
+    /// and the caller, which owns the tree, reads it afterwards.
     void processParsedSingleQuery(
         std::string_view query_,
-        ASTPtr parsed_query,
+        MutableASTPtr parsed_query,
         bool & is_async_insert_with_inlined_data,
         // to handle INSERT w/o async_insert
         size_t insert_query_without_data_length = 0);
@@ -243,7 +246,7 @@ protected:
     bool executeMultiQuery(const String & all_queries_text);
     MultiQueryProcessingStage analyzeMultiQueryText(
         const char *& this_query_begin, const char *& this_query_end, const char * all_queries_end,
-        ASTPtr & parsed_query,
+        MutableASTPtr & parsed_query,
         std::unique_ptr<Exception> & current_exception);
     /// The test hints (`-- { serverError ... }`, `-- { echo }`, `-- { retry ... }`) in the text of a query.
     /// None for a query of the AI agent: the hints make the client repeat the query, change the settings
@@ -556,7 +559,7 @@ private:
     void onEndOfStream();
     void onProfileEvents(Block & block);
 
-    void sendData(Block & sample, const ColumnsDescription & columns_description, ASTPtr parsed_query);
+    void sendData(Block & sample, const ColumnsDescription & columns_description, MutableASTPtr parsed_query);
     void sendDataFrom(ReadBuffer & buf, Block & sample,
                       const ColumnsDescription & columns_description, ASTPtr parsed_query, bool have_more_data = false);
     void sendDataFromPipe(Pipe && pipe, ASTPtr parsed_query, bool have_more_data = false);

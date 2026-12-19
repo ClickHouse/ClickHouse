@@ -23,18 +23,19 @@ class ASTDropAccessEntityQuery final : public IAST, public ASTQueryWithOnCluster
 public:
     AccessEntityType type{};
     bool if_exists = false;
-    boost::intrusive_ptr<ASTUserNamesWithHost> names;
+    boost::intrusive_ptr<const ASTUserNamesWithHost> names;
     String storage_name;
-    boost::intrusive_ptr<ASTRowPolicyNames> row_policy_names;
+    boost::intrusive_ptr<const ASTRowPolicyNames> row_policy_names;
     std::shared_ptr<MaskingPolicyName> masking_policy_name;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTDropAccessEntityQuery>(clone()); }
 
-    void replaceEmptyDatabase(const String & current_database) const;
+    void replaceEmptyDatabase(const String & current_database);
 
     QueryKind getQueryKind() const override { return QueryKind::Drop; }
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
