@@ -60,7 +60,13 @@ void validateStreamingQueryNode(const QueryTreeNodePtr & query_tree, const Plann
         [&](const QueryTreeNodePtr & node) { has_correlated_subquery |= isCorrelatedQueryOrUnionNode(node); });
     rejectIf(has_correlated_subquery, "A correlated subquery");
 
-    rejectIf(query_node.hasGroupBy() || query_node.isGroupByWithTotals() || query_node.hasHaving() || hasAggregateFunctionNodes(query_tree), "GROUP BY, HAVING or an aggregate function");
+    /// An aggregation is supported only if it emits every group as soon as it is complete, which is the case when
+    /// a key of `GROUP BY` is the current time computed for every block. This is decided by the plan optimization
+    /// (see `applyCurrentTimeOrderToAggregation`) and checked by `AggregatingStep::requireFlushOnOrderKeyChange`.
+    /// Here only the constructs that cannot be aggregated in this way are rejected.
+    rejectIf(query_node.isGroupByWithTotals(), "WITH TOTALS");
+    rejectIf(query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets(), "ROLLUP, CUBE or GROUPING SETS");
+    rejectIf(!query_node.hasGroupBy() && (query_node.hasHaving() || hasAggregateFunctionNodes(query_tree)), "HAVING or an aggregate function without GROUP BY");
     rejectIf(query_node.hasWindow() || query_node.hasQualify() || hasWindowFunctionNodes(query_tree), "A window function");
     rejectIf(query_node.hasOrderBy(), "ORDER BY");
     rejectIf(query_node.isShuffle(), "SHUFFLE");
