@@ -1,0 +1,19 @@
+-- the query discards all rows: the CTE is not calculated
+-- two independent CTEs with the same name and body are calculated separately
+0
+-- the references to the same CTE from different subqueries share its result
+10
+-- the totals of a view read by the CTE are kept
+n	c	b.n	b.c
+0	2	0	2
+1	2	1	2
+
+0	4	0	4
+n	c	b.n	b.c
+0	2	0	2
+1	2	1	2
+
+0	4	0	4
+-- a subquery of IN inside a query to a subquery reading a remote table is calculated on the shards
+0
+0

@@ -210,6 +210,9 @@ void UnionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
     if (is_materialized)
         buffer << ", is_materialized: " << is_materialized;
 
+    if (is_not_materialized)
+        buffer << ", is_not_materialized: " << is_not_materialized;
+
     if (is_recursive_cte)
         buffer << ", is_recursive_cte: " << is_recursive_cte;
 
@@ -262,6 +265,7 @@ bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
     return is_subquery == rhs_typed.is_subquery
         && is_cte == rhs_typed.is_cte
         && is_materialized == rhs_typed.is_materialized
+        && is_not_materialized == rhs_typed.is_not_materialized
         && is_recursive_cte == rhs_typed.is_recursive_cte
         && recursive_cte_key_columns == rhs_typed.recursive_cte_key_columns
         && cte_name == rhs_typed.cte_name
@@ -276,6 +280,7 @@ void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions) const
     state.update(is_subquery);
     state.update(is_cte);
     state.update(is_materialized);
+    state.update(is_not_materialized);
     state.update(is_recursive_cte);
 
     if (recursive_cte_table)
@@ -332,6 +337,7 @@ QueryTreeNodePtr UnionNode::cloneImpl() const
     result_union_node->is_subquery = is_subquery;
     result_union_node->is_cte = is_cte;
     result_union_node->is_materialized = is_materialized;
+    result_union_node->is_not_materialized = is_not_materialized;
     result_union_node->is_recursive_cte = is_recursive_cte;
     result_union_node->recursive_cte_table = recursive_cte_table;
     result_union_node->recursive_cte_key_columns = recursive_cte_key_columns;

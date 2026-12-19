@@ -1,7 +1,9 @@
 #pragma once
 
+#include <Common/SettingsChanges.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <base/defines.h>
+#include <city.h>
 
 #include <atomic>
 #include <memory>
@@ -15,6 +17,7 @@ class IStorage;
 using StoragePtr = std::shared_ptr<IStorage>;
 
 class QueryPlan;
+class IQueryTreeNode;
 
 /// Owns a temporary Memory table used by a materialized CTE. The writer
 /// (`MaterializingCTETransform`) commits the data to `storage` via
@@ -80,6 +83,24 @@ struct MaterializedCTE
     const std::string temporary_table_name;
     /// The CTE is referenced from a recursive member of a recursive CTE, so it is never inlined.
     bool is_referenced_from_recursive_cte_member = false;
+    /// The CTE is not declared `MATERIALIZED`, but is materialized automatically because it may be referenced
+    /// more than once (see the setting `enable_automatic_cte_materialization`). Materialization must not change
+    /// the result of the query, so such a CTE is inlined instead of throwing when it cannot be materialized.
+    bool is_automatic = false;
+    /// An automatically materialized CTE that turned out to be unsuitable for materialization (its subquery reads
+    /// a recursive CTE from a recursive member): every reference is inlined, regardless of the number of references.
+    bool must_inline = false;
+    /// For an automatically materialized CTE: the definition of the CTE in its `WITH` clause. Equal CTEs of different
+    /// definitions (e.g. a CTE shadowed by a CTE with the same name and body in a subquery) are calculated separately
+    /// when inlined, so they are not merged if their result is not deterministic.
+    std::shared_ptr<IQueryTreeNode> declaration;
+    /// For an automatically materialized CTE: the tree hash of the resolved subquery of the reference that created
+    /// `storage`. A reference whose subquery resolves differently reads a separate temporary table.
+    CityHash_v1_0_2::uint128 subquery_hash{};
+    /// The changed settings of the context of the reference that created `storage`. Equal resolved subqueries can
+    /// have different results in contexts with different settings (e.g. `additional_table_filters` is applied
+    /// while planning), so references in contexts with different settings do not share a temporary table.
+    SettingsChanges settings_changes;
     /// Query Plan for the CTE
     std::unique_ptr<QueryPlan> plan = {};
     /// If true, query plan is built for the CTE (i.e. the table is being populated, but is not ready for reads yet).

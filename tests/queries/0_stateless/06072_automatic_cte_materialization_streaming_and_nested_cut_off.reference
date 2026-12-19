@@ -1,0 +1,23 @@
+-- a CTE read only by another CTE whose every read is cut off is not calculated
+7
+-- the same CTE is calculated when another reference reads it
+3
+-- DISTINCT streams its result: a reference reading a prefix does not calculate the rest
+1
+1
+-- the same for a window function
+1	1
+1	1
+-- and for an unbounded source
+0
+0
+-- QUALIFY alone does not make a CTE materialized
+0
+-- an aggregation is materialized when the references use only its keys: they are calculated anyway
+1
+-- but it is inlined when an aggregate that is not used can be skipped
+0
+-- the same CTE over a remote table in two definitions is not merged: the shards can compute it differently
+0
+-- a single definition over a remote table is still materialized
+1

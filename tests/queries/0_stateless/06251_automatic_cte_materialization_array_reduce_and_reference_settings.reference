@@ -1,0 +1,12 @@
+arrayReduce with groupArraySample in a view
+0
+arrayReduceInRanges with groupArraySample in a view
+0
+initializeAggregation with groupArraySampleState in a view
+0
+arrayReduce with a deterministic aggregate function in a view is merged
+1
+aggregation in order enabled only by the outer query
+0
+aggregation in order disabled everywhere
+1

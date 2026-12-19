@@ -1,0 +1,24 @@
+-- MATERIALIZED, referenced once: inlined
+0	2
+1	2
+-- MATERIALIZED, referenced twice
+0	2
+0	2
+1	2
+1	2
+-- materialized automatically, referenced once: inlined
+0	1
+1	1
+-- materialized automatically, referenced twice
+0	1
+0	1
+1	1
+1	1
+-- materialized automatically, referenced twice, a reference is filtered by a key: inlined
+1	1	1
+1	1	1
+-- subcolumns of Array and Nullable
+3	0
+2	0
+0	3	0
+1	2	0
