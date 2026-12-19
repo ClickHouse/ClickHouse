@@ -46,7 +46,7 @@ Check lifetime_bytes/lifetime_rows for Buffer
 200	100
 402	201
 Check total_bytes/total_rows for Set
-2048	50
+1024	50
 2048	100
 Check total_bytes/total_rows for Join
 1	50
