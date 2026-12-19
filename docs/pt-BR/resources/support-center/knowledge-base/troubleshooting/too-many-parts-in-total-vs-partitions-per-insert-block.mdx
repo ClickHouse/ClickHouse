@@ -1,0 +1,192 @@
+---
+title: 'Como resolver o TOO_MANY_PARTS (erro 252) causado por excesso de partições'
+sidebarTitle: 'TOO_MANY_PARTS causado por excesso de partições'
+slug: /resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block
+description: 'Saiba diferenciar as mensagens do erro 252 TOO_MANY_PARTS, identificar as duas causadas pela chave de particionamento, e não por mesclagens lentas, e corrigir a chave de particionamento.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Data Modelling']
+keywords: ['TOO_MANY_PARTS', 'Too many parts', 'Too many partitions for single INSERT block', 'max_parts_in_total', 'max_partitions_per_insert_block', 'chave de particionamento']
+---
+
+O erro 252 (`TOO_MANY_PARTS`) é lançado por vários limites diferentes, e só o texto da mensagem indica qual deles foi atingido. Duas das mensagens apontam para a chave de particionamento, e não para mesclagens lentas: `Too many parts (N) in all partitions in total` e `Too many partitions for single INSERT block`. As partes só são mescladas dentro de uma mesma partição, portanto uma tabela nunca pode ter menos partes ativas do que partições. Se os dois números estiverem próximos, as mesclagens não têm mais o que fazer, e a solução é adotar uma chave de particionamento menos granular.
+
+## Qual limite foi atingido {#which-limit-was-reached}
+
+| A mensagem começa com                                                                                              | Limite                                                                                                                   | Padrão           | O que é contado                                     |
+| ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | ---------------- | --------------------------------------------------- |
+| `Too many parts (N with average size of S) in table` ... `Merges are processing significantly slower than inserts` | [`parts_to_throw_insert`](/pt-BR/reference/settings/merge-tree-settings/parts-to#parts_to_throw_insert)                        | 3000             | Partes ativas em uma partição                       |
+| `Too many parts (N) in all partitions in total in table`                                                           | [`max_parts_in_total`](/pt-BR/reference/settings/merge-tree-settings/max-parts#max_parts_in_total)                             | 100000           | Partes ativas na tabela inteira                     |
+| `Too many partitions for single INSERT block (more than N)`                                                        | [`max_partitions_per_insert_block`](/pt-BR/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) | 100              | Partições em que um único bloco inserido é dividido |
+| `Too many inactive parts (N) in table`                                                                             | `inactive_parts_to_throw_insert`                                                                                         | 0 (desabilitado) | Partes inativas em uma partição                     |
+| `Too many dead blobs in queue (N) on disks of table`                                                               | `dead_blobs_to_throw_insert`                                                                                             | 1000000          | Blobs pendentes de remoção nos discos da tabela     |
+| `Cannot move N parts at once`                                                                                      | `max_parts_to_move`                                                                                                      | 1000             | Partes movidas por um único `MOVE PARTITION`        |
+
+A primeira linha corresponde ao caso clássico de excesso de inserts pequenos, abordado em [Resolvendo a exceção &quot;Partes demais&quot;](/pt-BR/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts). O restante deste artigo trata da segunda e da terceira linhas.
+
+Para ver quais limites seus inserts atingiram, agrupe por mensagem as consultas que falharam:
+
+```sql
+SELECT
+    multiIf(
+        exception LIKE '%in all partitions in total%', 'max_parts_in_total',
+        exception LIKE '%Too many partitions for single INSERT block%', 'max_partitions_per_insert_block',
+        exception LIKE '%Merges are processing significantly slower than inserts%', 'parts_to_throw_insert',
+        'other') AS limit_reached,
+    count() AS failed_queries
+FROM system.query_log
+WHERE exception_code = 252 AND event_date >= today() - 1
+GROUP BY limit_reached
+ORDER BY limit_reached;
+```
+
+## Exemplo {#example}
+
+A tabela é particionada por dia e por tenant. Para manter o exemplo enxuto, `max_parts_in_total` foi reduzido para 100.
+
+```sql
+CREATE TABLE metrics
+(
+    event_time DateTime,
+    tenant_id UInt32,
+    metric LowCardinality(String),
+    value Float64
+)
+ENGINE = MergeTree
+PARTITION BY (toDate(event_time), tenant_id)
+ORDER BY (tenant_id, metric, event_time)
+SETTINGS max_parts_in_total = 100;
+
+INSERT INTO metrics
+SELECT
+    toDateTime('2026-01-01 00:00:00') + toIntervalDay(number % 40) + toIntervalSecond(number),
+    intDiv(number, 40) % 3,
+    'cpu',
+    number
+FROM numbers(1200);
+```
+
+Os dados abrangem 40 dias e 3 tenants, ou seja, 120 partições, e o insert é rejeitado:
+
+```text
+Code: 252. DB::Exception: Too many partitions for single INSERT block (more than 100). The limit is controlled by 'max_partitions_per_insert_block' setting. Large number of partitions is a common misconception. It will lead to severe negative performance impact, including slow server startup, slow INSERT queries and slow SELECT queries. Recommended total number of partitions for a table is under 1000..10000. Please note, that partitioning is not intended to speed up SELECT queries (ORDER BY key is sufficient to make range queries fast). Partitions are intended for data manipulation (DROP PARTITION, etc). (TOO_MANY_PARTS)
+```
+
+Ao remover o limite para esta consulta, o insert é executado e cria uma parte para cada partição:
+
+```sql
+INSERT INTO metrics
+SETTINGS max_partitions_per_insert_block = 0
+SELECT
+    toDateTime('2026-01-01 00:00:00') + toIntervalDay(number % 40) + toIntervalSecond(number),
+    intDiv(number, 40) % 3,
+    'cpu',
+    number
+FROM numbers(1200);
+```
+
+A tabela agora tem 120 partes, mais do que o seu `max_parts_in_total`, então o próximo insert falha por causa do outro limite:
+
+```sql
+INSERT INTO metrics VALUES ('2026-03-01 00:00:00', 1, 'cpu', 1);
+```
+
+```text
+Code: 252. DB::Exception: Too many parts (120) in all partitions in total in table 'default.metrics (<table UUID>)'. This indicates wrong choice of partition key. The threshold can be modified with 'max_parts_in_total' setting in <merge_tree> element in config.xml or with per-table setting. (TOO_MANY_PARTS)
+```
+
+Após essas duas falhas, a consulta em `system.query_log` retorna:
+
+```text
+   ┌─limit_reached───────────────────┬─failed_queries─┐
+1. │ max_partitions_per_insert_block │              1 │
+2. │ max_parts_in_total              │              1 │
+   └─────────────────────────────────┴────────────────┘
+```
+
+## Compare o número de partes com o número de partições {#compare-parts-with-partitions}
+
+```sql
+SELECT
+    count() AS active_parts,
+    uniqExact(partition_id) AS partitions,
+    sum(rows) AS rows
+FROM system.parts
+WHERE database = currentDatabase() AND `table` = 'metrics' AND active;
+```
+
+```text
+   ┌─active_parts─┬─partitions─┬─rows─┐
+1. │          120 │        120 │ 1200 │
+   └──────────────┴────────────┴──────┘
+```
+
+Há uma parte por partição e dez linhas por parte. As mesclagens não conseguem reduzir isso: `OPTIMIZE TABLE metrics FINAL` mantém 120 partes. Quando `active_parts` estiver próximo de `partitions`:
+
+* Não procure a causa na vazão das mesclagens nem no agrupamento em lotes dos inserts. O número de partições é o limite inferior para o número de partes.
+* Aumentar `max_parts_in_total` apenas adia o problema até que o número de partições alcance o novo valor.
+* Verifique quais elementos da chave de particionamento multiplicam a contagem. Uma chave do tipo tupla gera até uma partição para cada combinação de seus elementos. Aqui, são 40 dias vezes 3 tenants:
+
+```sql
+SELECT
+    uniqExact(toDate(event_time)) AS days,
+    uniqExact(tenant_id) AS tenants
+FROM metrics;
+```
+
+```text
+   ┌─days─┬─tenants─┐
+1. │   40 │       3 │
+   └──────┴─────────┘
+```
+
+## Corrija a chave de particionamento {#fix-the-partition-key}
+
+Compare a chave de particionamento com a sorting key. No exemplo, `tenant_id` é a primeira coluna do `ORDER BY`; assim, o índice primário já restringe a consulta a um único tenant, e repetir a coluna no `PARTITION BY` apenas multiplica o número de partições. Além disso, uma partição diária é mais granular do que esse volume de dados exige. Para mais orientações, consulte [Escolhendo uma chave de particionamento](/pt-BR/concepts/best-practices/partitioning-keys#choose-a-low-cardinality-partitioning-key).
+
+Não é possível alterar a chave de particionamento de uma tabela existente: não existe `ALTER TABLE ... MODIFY PARTITION BY`. Crie uma nova tabela, copie os dados e faça a troca das tabelas:
+
+```sql
+CREATE TABLE metrics_new
+(
+    event_time DateTime,
+    tenant_id UInt32,
+    metric LowCardinality(String),
+    value Float64
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_time)
+ORDER BY (tenant_id, metric, event_time);
+
+INSERT INTO metrics_new SELECT * FROM metrics;
+
+EXCHANGE TABLES metrics AND metrics_new;
+```
+
+A mesma consulta em `system.parts` agora retorna:
+
+```text
+   ┌─active_parts─┬─partitions─┬─rows─┐
+1. │            2 │          2 │ 1200 │
+   └──────────────┴────────────┴──────┘
+```
+
+Os processos que executam insert durante a cópia precisam ser pausados ou redirecionados para a nova tabela, e você pode executar DROP em `metrics_new` (os dados antigos) depois de verificar o resultado. Se as partições antigas não forem mais necessárias, um `TTL` ou `ALTER TABLE ... DROP PARTITION` também reduz a contagem, mas não altera a velocidade com que novas partições são criadas.
+
+## Quando um INSERT abrange muitas partições de uma tabela bem particionada {#one-insert-spans-many-partitions}
+
+`Too many partitions for single INSERT block` também pode aparecer com uma chave razoável, por exemplo, quando uma carga de dados históricos carrega vários meses em uma tabela particionada por dia. As opções são:
+
+* Dividir a carga para que cada `INSERT` abranja menos partições, por exemplo, um mês por consulta.
+* Aumentar `max_partitions_per_insert_block` para essa consulta ou defini-lo como 0 para remover o limite, como no exemplo acima.
+* Definir [`throw_on_max_partitions_per_insert_block`](/pt-BR/reference/settings/session-settings/throw-on#throw_on_max_partitions_per_insert_block) como 0 para registrar um aviso no log e continuar.
+
+Essas são configurações no nível da consulta: defina-as na consulta `INSERT`, na sessão ou no perfil de configurações do usuário que executa o insert. Uma cláusula `SETTINGS` dentro do `SELECT` de uma visão materializada não se aplica à gravação na tabela de destino da visão; portanto, defina-as no `INSERT` na tabela de origem.
+
+Cada partição em um bloco inserido se torna uma parte separada. Remover o limite não é problema em uma carga de dados históricos delimitada, em uma tabela com chave de baixa granularidade. Já em uma tabela próxima de `max_parts_in_total`, isso apenas troca uma mensagem de erro pela outra, como no exemplo.
+
+## Páginas relacionadas {#related-pages}
+
+* [Como resolver a exceção &quot;Partes demais&quot;](/pt-BR/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts)
+* [Como escolher uma chave de particionamento](/pt-BR/concepts/best-practices/partitioning-keys)
+* [Chave de particionamento personalizada](/pt-BR/reference/engines/table-engines/mergetree-family/custom-partitioning-key)
