@@ -8,6 +8,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/randomSeed.h>
 #include <base/EnumReflection.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/scope_guard.h>
 
 #include <fmt/format.h>
@@ -32,7 +33,7 @@ namespace SimulationMode
 
 static std::optional<UInt64> seedFromEnvironment()
 {
-    const char * value = std::getenv("WYRD_SEED"); // NOLINT(concurrency-mt-unsafe)
+    const char * value = clickhouseGetEnv("WYRD_SEED");
     if (!value)
         return std::nullopt;
     return std::stoull(value);
@@ -40,13 +41,13 @@ static std::optional<UInt64> seedFromEnvironment()
 
 static bool timelineRequested()
 {
-    const char * value = std::getenv("WYRD_TIMELINE"); // NOLINT(concurrency-mt-unsafe)
+    const char * value = clickhouseGetEnv("WYRD_TIMELINE");
     return value && std::string_view(value) != "0";
 }
 
 static size_t threadsFromEnvironment()
 {
-    const char * value = std::getenv("WYRD_THREADS"); // NOLINT(concurrency-mt-unsafe)
+    const char * value = clickhouseGetEnv("WYRD_THREADS");
     if (!value)
         return std::max<size_t>(1, std::thread::hardware_concurrency());
     return std::stoull(value);
