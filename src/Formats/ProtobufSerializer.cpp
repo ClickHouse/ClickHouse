@@ -54,7 +54,7 @@
 #    include <boost/container/flat_map.hpp>
 #    include <boost/container/flat_set.hpp>
 #    include <boost/numeric/conversion/cast.hpp>
-#    include <boost/range/algorithm.hpp>
+#    include <algorithm>
 #    include <memory>
 #    include <google/protobuf/descriptor.h>
 #    include <google/protobuf/descriptor.pb.h>
@@ -3640,7 +3640,7 @@ namespace
             missing_column_indices.reserve(column_names.size() - used_column_indices.size());
             auto used_column_indices_sorted = std::move(used_column_indices);
             ::sort(used_column_indices_sorted.begin(), used_column_indices_sorted.end());
-            boost::range::set_difference(collections::range(column_names.size()), used_column_indices_sorted,
+            std::ranges::set_difference(collections::range(column_names.size()), used_column_indices_sorted,
                                          std::back_inserter(missing_column_indices));
 
             if (!with_envelope)

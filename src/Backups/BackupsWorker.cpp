@@ -49,7 +49,7 @@
 #include <Core/ServerSettings.h>
 #include <base/insertAtEnd.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 #include <Parsers/ASTAlterQuery.h>
@@ -1979,7 +1979,7 @@ std::vector<BackupOperationInfo> BackupsWorker::getAllInfos() const
 {
     std::vector<BackupOperationInfo> res_infos;
     std::lock_guard lock{infos_mutex};
-    for (const auto & extended_info : infos | boost::adaptors::map_values)
+    for (const auto & extended_info : infos | std::views::values)
     {
         const auto & info = extended_info.info;
         if (!info.internal)

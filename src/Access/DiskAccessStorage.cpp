@@ -19,7 +19,7 @@
 #include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 #include <base/range.h>
 #include <filesystem>
 #include <memory>

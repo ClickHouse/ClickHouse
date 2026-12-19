@@ -53,8 +53,7 @@
 
 #include <Interpreters/StorageID.h>
 
-#include <boost/range/algorithm.hpp>
-#include <boost/range/algorithm_ext.hpp>
+#include <algorithm>
 #include <Core/UUID.h>
 #include <base/sanitizer_defs.h>
 #include <Common/MapWithMemoryTracking.h>
@@ -716,10 +715,11 @@ bool ParserFilterClause::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     {
         /// Remove child from function.arguments if it's '*' because countIf(*) is not supported.
         /// See https://github.com/ClickHouse/ClickHouse/issues/61004
-        boost::range::remove_erase_if(function.arguments->children, [] (const ASTPtr & child)
+        auto & children = function.arguments->children;
+        children.erase(std::remove_if(children.begin(), children.end(), [] (const ASTPtr & child)
         {
             return typeid_cast<const ASTAsterisk *>(child.get()) || typeid_cast<const ASTQualifiedAsterisk *>(child.get());
-        });
+        }), children.end());
     }
 
     function.name += "If";
