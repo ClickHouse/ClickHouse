@@ -9,6 +9,8 @@
 namespace DB
 {
 
+class ASTFunction;
+
 /// The properties of a function that checks and optimizations need before the function is applied to arguments.
 struct FunctionProperties
 {
@@ -26,6 +28,10 @@ struct FunctionProperties
 /// `FunctionFactory`. Returns `std::nullopt` if no function has this name, e.g. for `exists` or an aggregate function.
 /// Throws if the name belongs to a `WASM` function, but WebAssembly is not available.
 std::optional<FunctionProperties> tryGetFunctionProperties(const String & function_name, const ContextPtr & context);
+
+/// The same for the function that this node calls. A node written with operator syntax is never a call
+/// of a function of the SQL-object storage.
+std::optional<FunctionProperties> tryGetFunctionProperties(const ASTFunction & function, const ContextPtr & context);
 
 /// The same, but throws `UNKNOWN_FUNCTION` if no function has this name.
 FunctionProperties getFunctionProperties(const String & function_name, const ContextPtr & context);

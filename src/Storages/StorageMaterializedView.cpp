@@ -1283,12 +1283,31 @@ void StorageMaterializedView::renameInMemory(const StorageID & new_table_id)
 using StorageIDSet = std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
 
 /// Whether the rows written to `table` can be gone after a restart. `nullopt` if that cannot be told yet.
-static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_dependent_views, const ContextPtr & context, StorageIDSet & visited)
+static std::optional<bool> keepsDataOnlyInMemory(
+    StoragePtr table, bool follow_dependent_views, const ContextPtr & context, StorageIDSet & visited, DeferredTable deferred_table)
 {
     bool unknown = false;
     /// `Alias` and a materialized view keep their rows in the table they point to.
     for (size_t depth = 0; table && depth < max_storage_proxy_depth; ++depth)
     {
+        if (deferred_table == DeferredTable::Skip)
+        {
+            /// A table that is not loaded yet is not known yet.
+            if (dynamic_cast<const StorageProxy *>(castStorage<IStorage>(table, DeferredTable::Skip).get()))
+                return std::nullopt;
+        }
+        else
+        {
+            try
+            {
+                castStorage<IStorage>(table, DeferredTable::Load);
+            }
+            catch (...)
+            {
+                /// Ok: a table that cannot be loaded yet is not known yet either.
+                return std::nullopt;
+            }
+        }
         /// A `Buffer` holds inserted rows in memory until it flushes them, even with a destination.
         if (castStorage<StorageMemory>(table, DeferredTable::Load) || castStorage<StorageBuffer>(table, DeferredTable::Load))
             return true;
@@ -1303,7 +1322,7 @@ static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_d
                 auto view = castStorage<StorageMaterializedView>(DatabaseCatalog::instance().tryGetTable(view_id, context), DeferredTable::Load);
                 if (!view)
                     continue;
-                auto res = keepsDataOnlyInMemory(view->tryGetTargetTable(), true, context, visited);
+                auto res = keepsDataOnlyInMemory(view->tryGetTargetTable(), true, context, visited, deferred_table);
                 if (!res)
                     unknown = true;
                 else if (*res)
@@ -1351,7 +1370,7 @@ static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_d
     return false;
 }
 
-std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory() const
+std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory(DeferredTable deferred_table) const
 {
     if (!refresher)
         return false;
@@ -1361,7 +1380,7 @@ std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory(
     if (!target)
         return false;
     StorageIDSet visited;
-    return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited);
+    return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited, deferred_table);
 }
 
 void StorageMaterializedView::startup()
@@ -1375,7 +1394,7 @@ void StorageMaterializedView::startup()
     }
 
     if (refresher)
-        refresher->startup(refreshTargetKeepsDataOnlyInMemory());
+        refresher->startup(refreshTargetKeepsDataOnlyInMemory(DeferredTable::Skip));
 }
 
 void StorageMaterializedView::flushAndPrepareForShutdown()

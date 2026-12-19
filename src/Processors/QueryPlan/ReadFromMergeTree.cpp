@@ -833,8 +833,9 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
     if (!settings[Setting::use_indexes_refiner_in_read_pools])
         return nullptr;
 
-    /// Refining at task-cut time could snapshot JOIN runtime filters before they are published.
-    /// Keep the build at reader initialization instead.
+    /// Refining at task-cut time could snapshot JOIN runtime filters before they are published and narrow the tasks by
+    /// that result. Keep the build at reader initialization instead, where a result built before the filters are ready
+    /// is built again once they are (see `MergeTreeSkipIndexReader::setRuntimeFiltersReadyCheck`).
     if (index_build_context->index_reader_pool->hasRuntimeFilters())
         return nullptr;
 
@@ -6777,6 +6778,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     const bool pending_mutations = mutations_snapshot->hasDataMutations() || mutations_snapshot->hasAlterMutations()
         || mutations_snapshot->hasPatchParts() || data.hasEnabledMaskingPolicies(context);
     MergeTreeIndices runtime_skip_indexes;
+    /// The JOIN runtime filters that the read prunes by: through the primary key, the global row index or a skip index.
+    VectorWithMemoryTracking<String> runtime_pruning_filter_ids;
     if (context->getSettingsRef()[Setting::use_skip_indexes_on_data_read]
         && runtime_filter_lookup
         && !runtime_filters_for_data_read.empty()
@@ -6818,15 +6821,19 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             if (descr.isGlobalRowIndex())
             {
                 runtime_prune_global_row_index = isRuntimeFilterGlobalRowIndexUsable(metadata);
+                if (runtime_prune_global_row_index)
+                    runtime_pruning_filter_ids.push_back(descr.filter_id);
                 continue;
             }
             if (descr.readsAnyOf(pk_columns))
             {
                 runtime_prune_primary_key = true;
+                runtime_pruning_filter_ids.push_back(descr.filter_id);
                 continue;
             }
             if (!collect_skip_indexes)
                 continue;
+            bool prunes_by_skip_index = false;
             for (const auto & index : metadata.getSecondaryIndices())
             {
                 if (ignored_index_names.contains(index.name))
@@ -6835,9 +6842,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                     continue;
                 if (!descr.readsAnyOf(index.column_names))
                     continue;
+                prunes_by_skip_index = true;
                 if (seen_index_names.insert(index.name).second)
                     runtime_skip_indexes.push_back(MergeTreeIndexFactory::instance().get(storage_snapshot->metadata, index, *data_settings));
             }
+            if (prunes_by_skip_index)
+                runtime_pruning_filter_ids.push_back(descr.filter_id);
         }
 
         /// A read that gets here with something to prune kept its descriptors through every rebuild of the
@@ -7012,6 +7022,23 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     if (skip_index_reader && top_k_primary_key_column_position)
         skip_index_reader->setTopKPrimaryKeyPruning(*top_k_primary_key_column_position, top_k_filter_info->threshold_tracker);
+
+    /// A part opened before the JOIN runtime filters arrived is pruned by its tasks that start after they do.
+    if (skip_index_reader && runtime_filter_lookup && !runtime_pruning_filter_ids.empty())
+    {
+        skip_index_reader->setRuntimeFiltersReadyCheck(
+            [lookup = runtime_filter_lookup, filter_ids = std::move(runtime_pruning_filter_ids)]
+            {
+                /// `find` also returns a filter that is still being built, which prunes nothing yet.
+                return std::ranges::all_of(
+                    filter_ids,
+                    [&](const String & filter_id)
+                    {
+                        const auto filter = lookup->find(filter_id);
+                        return filter && filter->isReady();
+                    });
+            });
+    }
 
     /// Account SelectedRanges / SelectedMarks here, once all reader-creation paths above have
     /// run. When a read-time skip-index reader is installed (the use_skip_indexes_on_data_read
