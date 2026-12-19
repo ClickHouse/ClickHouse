@@ -326,6 +326,8 @@ public:
     size_t getRightTableRowCount() const { return getJoinedData()->rows_to_join; }
     /// Peak bytes the build occupied
     size_t getPeakBuildBytes() const { return peak_build_bytes; }
+    /// Upper bound on the hash table buffer bytes that the `reserve_num_` of the constructor allocates for one key.
+    size_t getMaxReservedBytesPerKey() const;
 
     StepAnalysisReport getAnalysisReport() const override;
     const MatchedRowsStats * getMatchStats() const { return matched_rows_stats.get(); }

@@ -121,15 +121,15 @@ bool useZeroCopyApproach(const Block & from_block)
         > threshold;
 }
 
+/// `HashTableGrowerWithPrecalculation::set` keeps a buffer at most half full and rounds its size up to a power of two.
+constexpr size_t max_reserved_cells_per_key = 4;
+
 /// A reserve is an estimate, so cap it at the spill budget. The maps of all disjuncts have one type, so any of them gives `cell_size`.
 size_t capReserveAtSpillBudget(size_t keys, size_t max_reserve_bytes, size_t cell_size)
 {
-    /// `HashTableGrowerWithPrecalculation::set` keeps a buffer at most half full and rounds its size up to a power of two.
-    static constexpr size_t max_cells_per_key = 4;
-
     if (!keys || !max_reserve_bytes)
         return keys;
-    return std::min(keys, max_reserve_bytes / (JoinGrowthBudget::SPILL_THRESHOLD_DIVISOR * max_cells_per_key * cell_size));
+    return std::min(keys, max_reserve_bytes / (JoinGrowthBudget::SPILL_THRESHOLD_DIVISOR * max_reserved_cells_per_key * cell_size));
 }
 
 RobinHoodMode robinHoodMode(const TableJoin & table_join)
@@ -765,6 +765,11 @@ size_t HashJoin::getTotalRowCount() const
         return 0;
 
     return data->keys();
+}
+
+size_t HashJoin::getMaxReservedBytesPerKey() const
+{
+    return max_reserved_cells_per_key * data->tables.front()->cellSize();
 }
 
 void HashJoin::recomputeBucketBytes()
