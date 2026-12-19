@@ -7,6 +7,7 @@
 
 #include <Interpreters/Context.h>
 #include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 
 #include <IO/WriteHelpers.h>
 #include <Common/assert_cast.h>

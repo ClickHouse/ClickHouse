@@ -29,7 +29,9 @@ SELECT id, toTimeZone(dt, timeZone()) AS r, variantType(r) FROM remote('127.0.0.
 -- A time zone column, no distributed query.
 CREATE TABLE t_variant_tz_column (id UInt8, dt Variant(DateTime('Etc/GMT-5'), DateTime('UTC')), tz String) ENGINE = Memory;
 INSERT INTO t_variant_tz_column VALUES (1, '2001-02-16 20:38:40'::DateTime('Etc/GMT-5'), 'Asia/Tokyo'), (2, '2001-02-16 20:38:40'::DateTime('UTC'), 'America/Denver');
-SELECT id, toTimeZone(dt, tz) AS r, variantType(r) FROM t_variant_tz_column ORDER BY id;
+SELECT id, toTimeZone(dt, tz) AS r, variantType(r) FROM t_variant_tz_column ORDER BY id
+SETTINGS to_timezone_requires_constant_timezone = 0;
+SELECT id, toTimeZone(dt, tz) AS r, variantType(r) FROM t_variant_tz_column ORDER BY id; -- { serverError ILLEGAL_COLUMN }
 
 DROP TABLE t_variant_tz_one;
 DROP TABLE t_variant_tz_one_null;
