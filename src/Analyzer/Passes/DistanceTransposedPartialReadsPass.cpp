@@ -248,13 +248,9 @@ public:
         }
         else
         {
-            auto cast_type_constant = std::make_shared<ConstantNode>(expected_ref_vec_type->getName());
-            auto cast_function = std::make_shared<FunctionNode>("_CAST");
-            cast_function->getArguments().getNodes().push_back(ref_vec_node);
-            cast_function->getArguments().getNodes().push_back(cast_type_constant);
-
-            auto cast_function_builder = FunctionFactory::instance().get("_CAST", getContext());
-            cast_function->resolveAsFunction(cast_function_builder->build(cast_function->getArgumentColumns()));
+            auto cast_function = FunctionNode::from_args("_CAST", getContext(), ref_vec_node,
+                                                         std::make_shared<ConstantNode>(
+                                                             expected_ref_vec_type->getName()));
 
             /// If the reference vector is a constant (a literal or a `WITH`-bound constant), fold the `_CAST` here,
             /// exactly as `resolveFunction` would. Otherwise the initiator keeps a live `_CAST(<constant>, <type>)`
@@ -268,8 +264,7 @@ public:
 
         /// Re-resolve function with the rewritten arguments.
         function_node->getArguments().getNodes() = std::move(new_args);
-        auto function_builder = FunctionFactory::instance().get(function_name, getContext());
-        function_node->resolveAsFunction(function_builder->build(function_node->getArgumentColumns()));
+        function_node->resolveAsFunction(FunctionFactory::instance().get(function_name, getContext()));
 
         /// The rewrite must preserve the result type of the call. The distance function always returns Float64, wrapped
         /// in Nullable exactly when one of its arguments is Nullable; the rewrite carries that nullability onto the

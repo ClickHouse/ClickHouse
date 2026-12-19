@@ -21,6 +21,8 @@
 #include <Storages/IStorage.h>
 #include <Storages/ProjectionsDescription.h>
 
+#include <ranges>
+
 namespace DB
 {
 namespace Setting
@@ -160,15 +162,16 @@ FunctionNodePtr createResolvedAggregateFunction(
     function_node->getArguments().getNodes() = { argument };
 
     AggregateFunctionProperties properties;
-    auto aggregate_function = AggregateFunctionFactory::instance().get(name, NullsAction::EMPTY, {argument->getResultType()}, parameters, properties);
-    function_node->resolveAsAggregateFunction(std::move(aggregate_function));
+    function_node->resolveAsAggregateFunction(
+        AggregateFunctionFactory::instance().get(name, NullsAction::EMPTY, {argument->getResultType()}, parameters,
+                                                 properties));
 
     return function_node;
 }
 
 QueryTreeNodePtr createArrayElementFunction(const ContextPtr & context, QueryTreeNodePtr argument, UInt64 index)
 {
-    return createResolvedFunction(context, "arrayElement", {argument, std::make_shared<ConstantNode>(index)});
+    return FunctionNode::from_args("arrayElement", context, argument, std::make_shared<ConstantNode>(index));
 }
 
 void replaceWithSumCount(QueryTreeNodePtr & node, const FunctionNodePtr & sum_count_node, ContextPtr context)
@@ -202,8 +205,8 @@ void replaceWithSumCount(QueryTreeNodePtr & node, const FunctionNodePtr & sum_co
         auto sum_result = createTupleElementFunction(context, sum_count_node, 1);
         auto count_result = createTupleElementFunction(context, sum_count_node, 2);
         /// To avoid integer division by zero
-        auto count_float_result = createResolvedFunction(context, "toFloat64", {count_result});
-        node = createResolvedFunction(context, "divide", {sum_result, count_float_result});
+        node = FunctionNode::from_args("divide", context, sum_result,
+                                       FunctionNode::from_args("toFloat64", context, count_result));
     }
     else
     {
@@ -223,11 +226,15 @@ QueryTreeNodePtr copySumCountReplacement(const QueryTreeNodePtr & node, const Qu
     if (!function_node)
         return node->clone();
 
-    auto copy = std::make_shared<FunctionNode>(function_node->getFunctionName());
-    auto & copy_arguments = copy->getArguments().getNodes();
-    for (const auto & argument : function_node->getArguments().getNodes())
-        copy_arguments.push_back(copySumCountReplacement(argument, sum_count_node));
-    copy->resolveAsFunction(function_node->getFunctionOrThrow());
+    auto copy = FunctionNode::make_shared_function(function_node->getFunctionName(),
+                                                   std::ranges::to<QueryTreeNodes>(
+                                                       std::ranges::transform_view(
+                                                           function_node->getArguments().getNodes(),
+                                                           [&](const auto &n)
+                                                           {
+                                                               return copySumCountReplacement(n, sum_count_node);
+                                                           })),
+                                                   function_node->getFunctionOrThrow());
     copy->setAlias(node->getAlias());
     return copy;
 }

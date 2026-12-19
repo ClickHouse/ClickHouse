@@ -42,11 +42,9 @@ void traverseQueryTree(const QueryTreeNodePtr & node, ShouldVisitPredicate shoul
             nodes_to_process.pop_back();
             continue;
         }
-        else
-        {
-            func_enter(current_node);
-            nodes_to_process.back().children_processed = true;
-        }
+
+        func_enter(current_node);
+        nodes_to_process.back().children_processed = true;
 
         if (auto * table_function_node = current_node->template as<TableFunctionNode>())
         {

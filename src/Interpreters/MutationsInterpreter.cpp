@@ -2252,11 +2252,11 @@ QueryTreeNodePtr makeDeletingCommandIndexNode(
         if (!seen_filters.emplace(filters[i]).second)
             continue;
 
-        multi_if_arguments.push_back(createResolvedFunction(context, "not", {filters[i]}));
+        multi_if_arguments.push_back(FunctionNode::from_args("not", context, filters[i]));
         multi_if_arguments.push_back(makeCommandIndexNode(i + 1));
     }
     multi_if_arguments.push_back(makeCommandIndexNode(0));
-    return createResolvedFunction(context, "multiIf", std::move(multi_if_arguments));
+    return FunctionNode::make_shared_function("multiIf", multi_if_arguments, context);
 }
 
 }
@@ -2470,27 +2470,25 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
                 deleting_command_index_node
                     = makeDeletingCommandIndexNode({expression_nodes.data(), num_filters}, execution_context);
-                filter_node = createResolvedFunction(execution_context, "equals", {deleting_command_index_node, zero});
+                filter_node = FunctionNode::from_args("equals", execution_context, deleting_command_index_node, zero);
 
                 /// The rows deleted by a lightweight delete of a previous stage are not counted as deleted again,
                 /// so the index is `if(_row_exists, multiIf(NOT filter_1, 1, ..., 0), 0)`. The filter still deletes them.
                 if (row_exists_position)
-                    deleting_command_index_node = createResolvedFunction(
-                        execution_context, "if", {expression_nodes[*row_exists_position], deleting_command_index_node, zero});
+                    deleting_command_index_node = FunctionNode::from_args(
+                        "if", execution_context, expression_nodes[*row_exists_position], deleting_command_index_node,
+                        zero);
             }
             else if (num_filters == 1)
-            {
                 filter_node = expression->getChildren()[0];
-            }
             else
             {
                 /// Combine already-resolved filter nodes with AND in the query tree.
-                auto and_node = std::make_shared<FunctionNode>("and");
-                auto & and_arguments = and_node->getArguments().getNodes();
+                QueryTreeNodes and_arguments;
+                and_arguments.reserve(num_filters);
                 for (size_t fi = 0; fi < num_filters; ++fi)
                     and_arguments.push_back(expression->getChildren()[fi]);
-                resolveOrdinaryFunctionNodeByName(*and_node, "and", execution_context);
-                filter_node = std::move(and_node);
+                filter_node = FunctionNode::make_shared_function("and", and_arguments, execution_context);
             }
 
             auto filter_actions = std::make_shared<ActionsAndProjectInputsFlag>();
@@ -2594,12 +2592,13 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 /// To count the updated rows, calculate `updating_command_index = if(condition, index, 0)`,
                 /// where `index` is the 1-based index of the update command among the counted commands.
                 const size_t num_commands = stage.affected_rows_counting.command_identifiers.size();
-                const auto updating_command_index_node = createResolvedFunction(
-                    execution_context,
+                const auto updating_command_index_node = FunctionNode::from_args(
                     "if",
-                    {update_tree->getChildren().back(),
-                     makeCommandIndexNode(num_commands),
-                     makeCommandIndexNode(0)});
+                    execution_context,
+                        update_tree->getChildren().back(),
+                        makeCommandIndexNode(num_commands),
+                        makeCommandIndexNode(0)
+                    );
 
                 /// The visitor reuses the nodes already added for the condition.
                 auto [updating_command_index_nodes, updating_command_index_correlated_subtrees]

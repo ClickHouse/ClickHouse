@@ -385,11 +385,12 @@ void addIndexConstraint(Analyzer::CNF & cnf, const TableExpressionNodes & table_
         if (!and_group.empty())
         {
             Analyzer::CNF::OrGroup new_group;
-            auto index_hint_node = std::make_shared<FunctionNode>("indexHint");
-            index_hint_node->getArguments().getNodes().push_back(Analyzer::CNF{std::move(and_group)}.toQueryTree());
-            index_hint_node->resolveAsFunction(FunctionFactory::instance().get("indexHint", context));
-            new_group.insert({false, QueryTreeNodePtrWithHash{std::move(index_hint_node)}});
-
+            new_group.insert({
+                .negative = false,
+                .node_with_hash = QueryTreeNodePtrWithHash{
+                    FunctionNode::from_args("indexHint", context, Analyzer::CNF{and_group}.toQueryTree())
+                }
+            });
             cnf.appendGroup({new_group});
         }
     }

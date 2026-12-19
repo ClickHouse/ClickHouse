@@ -10,7 +10,6 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 
 #include <Functions/FunctionFactory.h>
@@ -29,7 +28,7 @@ namespace
 template <typename EnumType>
 auto getDataEnumType(const std::set<std::string> & string_values)
 {
-    using EnumValues = typename EnumType::Values;
+    using EnumValues = EnumType::Values;
     EnumValues enum_values;
     enum_values.reserve(string_values.size());
 
@@ -63,10 +62,7 @@ void changeIfArguments(
 
     argument_nodes[1] = foldConstantCast(createCastFunction(argument_nodes[1], result_type, context));
     argument_nodes[2] = foldConstantCast(createCastFunction(argument_nodes[2], result_type, context));
-
-    auto if_resolver = FunctionFactory::instance().get("if", context);
-
-    if_node.resolveAsFunction(if_resolver->build(if_node.getArgumentColumns()));
+    if_node.resolveAsFunction(FunctionFactory::instance().get("if", context));
 }
 
 /// transform(value, array_from, array_to, default_value) will be transformed to transform(value, array_from, _CAST(array_to, Array(Enum...)), _CAST(default_value, Enum...))
@@ -85,10 +81,7 @@ void changeTransformArguments(
 
     array_to = foldConstantCast(createCastFunction(array_to, make_intrusive<DataTypeArray>(result_type), context));
     default_value = foldConstantCast(createCastFunction(default_value, std::move(result_type), context));
-
-    auto transform_resolver = FunctionFactory::instance().get("transform", context);
-
-    transform_node.resolveAsFunction(transform_resolver->build(transform_node.getArgumentColumns()));
+    transform_node.resolveAsFunction(FunctionFactory::instance().get("transform", context));
 }
 
 void wrapIntoToString(FunctionNode & function_node, QueryTreeNodePtr arg, ContextPtr context)

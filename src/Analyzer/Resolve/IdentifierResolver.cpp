@@ -21,7 +21,6 @@
 #include <Interpreters/TableNameHints.h>
 
 #include <Analyzer/Utils.h>
-#include <Analyzer/IdentifierNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -31,7 +30,6 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableFunctionNode.h>
-#include <Analyzer/InDepthQueryTreeVisitor.h>
 
 #include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
@@ -39,7 +37,6 @@
 #include <Analyzer/Resolve/TypoCorrection.h>
 
 #include <Core/Settings.h>
-#include <fmt/ranges.h>
 #include "config.h"
 #if CLICKHOUSE_CLOUD
 #include <Access/AccessControl.h>
@@ -143,7 +140,7 @@ QueryTreeNodePtr IdentifierResolver::convertJoinedColumnTypeToNullIfNeeded(
         {
             auto & resolved_expression = resolved_column.getExpression();
             if (!resolved_expression->getResultType()->equals(*result_type))
-                resolved_expression = buildCastFunction(resolved_expression, result_type, scope.context, true);
+                resolved_expression = buildCastFunction(resolved_expression, result_type, scope.context);
         }
         if (!nullable_resolved_identifier->isEqual(*resolved_identifier))
             scope.join_columns_with_changed_types[nullable_resolved_identifier] = resolved_identifier;
@@ -158,28 +155,14 @@ static FunctionNodePtr wrapExpressionNodeInFunctionWithSecondConstantStringArgum
     std::string second_argument,
     const ContextPtr & context)
 {
-    auto function_node = std::make_shared<FunctionNode>(std::move(function_name));
-
-    auto constant_node_type = make_intrusive<DataTypeString>();
-    auto constant_value = ConstantValue{second_argument, std::move(constant_node_type)};
-
-    ColumnsWithTypeAndName argument_columns;
-    argument_columns.push_back({nullptr, expression->getResultType(), {}});
-    argument_columns.push_back({constant_value.getColumn(), constant_value.getType(), {}});
-
-    auto function = FunctionFactory::instance().tryGet(function_node->getFunctionName(), context);
-    auto function_base = function->build(argument_columns);
-
-    auto constant_node = std::make_shared<ConstantNode>(std::move(constant_value));
-
-    auto & get_subcolumn_function_arguments_nodes = function_node->getArguments().getNodes();
-
-    get_subcolumn_function_arguments_nodes.reserve(2);
-    get_subcolumn_function_arguments_nodes.push_back(std::move(expression));
-    get_subcolumn_function_arguments_nodes.push_back(std::move(constant_node));
-
-    function_node->resolveAsFunction(std::move(function_base));
-    return function_node;
+    auto constant_value = std::make_shared<ConstantNode>(ConstantValue{
+        second_argument, make_intrusive<DataTypeString>()
+    });
+    return FunctionNode::from_args(function_name,
+                                   FunctionFactory::instance().tryGet(function_name, context)->build({
+                                       {nullptr, expression->getResultType(), {}},
+                                       {constant_value->getColumn(), constant_value->getResultType(), {}}
+                                   }), expression, constant_value);
 }
 
 static FunctionNodePtr wrapExpressionNodeInSubcolumn(QueryTreeNodePtr expression, std::string subcolumn_name, const ContextPtr & context)

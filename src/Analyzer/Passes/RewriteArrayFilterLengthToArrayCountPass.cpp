@@ -51,12 +51,7 @@ public:
 
         /// Build a new node instead of rewriting the old one in place: the `arrayFilter` node can be
         /// referenced from somewhere else in the query tree, and its own result is still an array there.
-        auto array_count_function_node = std::make_shared<FunctionNode>("arrayCount");
-        array_count_function_node->getArguments().getNodes() = array_filter_arguments_nodes;
-
-        auto array_count_function = FunctionFactory::instance().get("arrayCount", getContext());
-        array_count_function_node->resolveAsFunction(array_count_function->build(array_count_function_node->getArgumentColumns()));
-
+        auto array_count_function_node = FunctionNode::make_shared_function("arrayCount", array_filter_arguments_nodes, getContext());
         /// Both `length` and `arrayCount` return UInt64, so the rewrite changes neither the type nor
         /// the value of the column, for arrays of any size. The constness of the result is also the
         /// same: `arrayCount` returns a full column for a constant predicate as well, in the same way

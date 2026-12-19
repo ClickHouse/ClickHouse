@@ -1070,8 +1070,8 @@ public:
                 return;
 
             /// A single `IN` node is reached once per referencing parent, so the rewrite must be in place.
-            resolveOrdinaryFunctionNodeByName(
-                *function_node, getGlobalInFunctionNameForLocalInFunctionName(function_node->getFunctionName()), getContext());
+            function_node->resolveAsFunction(
+                getGlobalInFunctionNameForLocalInFunctionName(function_node->getFunctionName()), getContext());
         }
     }
 

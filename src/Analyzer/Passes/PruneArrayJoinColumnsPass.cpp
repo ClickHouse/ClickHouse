@@ -387,13 +387,10 @@ void pruneNestedFunctionArguments(
     nested_args = std::move(pruned_args);
 
     /// Re-resolve the function to update its return type.
-    auto nested_function = FunctionFactory::instance().get("nested", context);
-    function_node.resolveAsFunction(nested_function->build(function_node.getArgumentColumns()));
+    function_node.resolveAsFunction(FunctionFactory::instance().get("nested", context));
 
     /// Update the ARRAY JOIN column node's type to match the new result.
-    auto new_result_type = function_node.getResultType();
-    auto new_column_type = assert_cast<const DataTypeArray &>(*new_result_type).getNestedType();
-    column_node.setColumnType(std::move(new_column_type));
+    column_node.setColumnType(assert_cast<const DataTypeArray &>(*function_node.getResultType()).getNestedType());
     expr_usage.pruned_type = column_node.getColumnType();
 }
 
@@ -456,9 +453,7 @@ public:
             return;
 
         column_node->setColumnType(std::move(new_column_type));
-
-        auto function = FunctionFactory::instance().get(function_node->getFunctionName(), getContext());
-        function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
+        function_node->resolveAsFunction(getContext());
     }
 
 private:

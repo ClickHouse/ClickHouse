@@ -118,9 +118,7 @@ public:
         if (multi_if_arguments.size() <= 3)
             return;
 
-        auto multi_if_function = std::make_shared<FunctionNode>("multiIf");
-        multi_if_function->getArguments().getNodes() = std::move(multi_if_arguments);
-        multi_if_function->resolveAsFunction(multi_if_function_ptr->build(multi_if_function->getArgumentColumns()));
+        auto multi_if_function = FunctionNode::make_shared_function("multiIf", multi_if_arguments, multi_if_function_ptr);
 
         /// Ignore if returned type changed.
         /// Example : SELECT now64(if(Null, NULL, if(Null, nan, toFloat64(number))), Null) FROM numbers(2)

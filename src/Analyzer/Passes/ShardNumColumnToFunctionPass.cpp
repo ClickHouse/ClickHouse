@@ -53,15 +53,13 @@ public:
         const auto column_type = column_node->getColumnType();
         const auto shard_num_column_numeric_type = column_type->isNullable() ? typeid_cast<const DataTypeNullable *>(column_type.get())->getNestedType() : column_type;
 
-        auto shard_num_function_node = std::make_shared<FunctionNode>("shardNum");
-        auto shard_num_function = FunctionFactory::instance().get(shard_num_function_node->getFunctionName(), getContext());
-        shard_num_function_node->resolveAsFunction(shard_num_function->build(shard_num_function_node->getArgumentColumns()));
-        const auto & function_result_type = shard_num_function_node->getResultType();
+        auto shard_num_function_node = FunctionNode::from_args("shardNum", getContext());
 
-        if (!function_result_type->equals(*shard_num_column_numeric_type))
+        if (const auto &function_result_type = shard_num_function_node->getResultType(); !function_result_type->equals(
+            *shard_num_column_numeric_type))
             return;
 
-        node = std::move(shard_num_function_node);
+        node = shard_num_function_node;
         if (column_type->isNullable())
             node = createCastFunction(node, column_type, getContext());
     }

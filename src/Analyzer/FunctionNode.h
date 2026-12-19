@@ -55,6 +55,43 @@ enum class FunctionKind : UInt8
 class FunctionNode final : public IQueryTreeNode
 {
 public:
+
+    template <typename T, typename... Args>
+    static FunctionNodePtr from_args(const String & name,
+        const T & context, Args &&... args)
+    {
+        QueryTreeNodes new_arguments{std::forward<Args>(args)...};
+        return FunctionNode::make_shared_function(name, new_arguments, context);
+    }
+
+    template<typename T, typename... Args>
+    static FunctionNodePtr operator_from_args(const String &name,
+                                              const T &context, Args &&... args)
+    {
+        auto node = from_args(name, context, std::forward<Args>(args)...);
+        node->markAsOperator();
+        return node;
+    }
+
+    template<typename T, typename Args>
+    static FunctionNodePtr make_shared_function(const String &name,
+                                                Args && arguments,
+                                                const T & context,
+                                                const bool as_operator = false)
+    {
+        static_assert(std::same_as<std::decay_t<T>, ContextPtr>
+            || std::same_as<std::decay_t<T>, FunctionOverloadResolverPtr>
+            || std::same_as<std::decay_t<T>, ContextMutablePtr>
+            || std::same_as<std::decay_t<T>, FunctionBasePtr>);
+        auto node = std::make_shared<FunctionNode>(name);
+        if (as_operator)
+            node->markAsOperator();
+
+        node->getArguments().getNodes() = std::forward<Args>(arguments);
+        node->resolveAsFunction(context);
+        return node;
+    }
+
     /** Initialize function node with function name.
       * Later during query analysis pass function must be resolved.
       */
@@ -166,12 +203,16 @@ public:
     [[nodiscard]] bool isAggregationCall() const { return kind == FunctionKind::AGGREGATE && !hasWindow(); }
     [[nodiscard]] bool isOrdinaryCall() const { return kind == FunctionKind::ORDINARY; }
 
+    void resolveAsFunction(const ContextPtr & context);
+
     /** Resolve function node as non aggregate function.
       * It is important that function name is updated with resolved function name.
       * Main motivation for this is query tree optimizations.
       * Assume we have `multiIf` function with single condition, it can be converted to `if` function.
       * Function name must be updated accordingly.
       */
+    void resolveAsFunction(const String & name, const ContextPtr & context);
+
     void resolveAsFunction(FunctionBasePtr function_value);
 
     void resolveAsFunction(const FunctionOverloadResolverPtr & resolver)

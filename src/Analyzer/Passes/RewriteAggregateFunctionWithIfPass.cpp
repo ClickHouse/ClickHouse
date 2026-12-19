@@ -260,20 +260,12 @@ public:
                         new_arguments[0] = std::move(converted);
                     }
                     else
-                    {
                         new_arguments[0] = createCastFunction(std::move(if_arguments_nodes[2]), if_node->getResultType(), getContext());
-                    }
                 }
                 else
                     new_arguments[0] = std::move(if_arguments_nodes[2]);
 
-                auto not_function = std::make_shared<FunctionNode>("not");
-                not_function->markAsOperator();
-                auto & not_function_arguments = not_function->getArguments().getNodes();
-                not_function_arguments.push_back(std::move(if_arguments_nodes[0]));
-                not_function->resolveAsFunction(
-                    FunctionFactory::instance().get("not", getContext())->build(not_function->getArgumentColumns()));
-                new_arguments[1] = std::move(not_function);
+                new_arguments[1] = FunctionNode::operator_from_args("not", getContext(), if_arguments_nodes[0]);
 
                 replaced_node = std::make_shared<FunctionNode>(function_node->getFunctionName() + "If");
                 replaced_node->getArguments().getNodes() = std::move(new_arguments);

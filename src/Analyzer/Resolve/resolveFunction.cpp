@@ -35,12 +35,10 @@
 #include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Core/Settings.h>
-#include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -1072,11 +1070,11 @@ static void flattenArraySubqueryOnRightOfIn(
         return;
 
     /// Wrap the subquery in `SELECT arrayJoin(<column>) FROM (<subquery>)`.
-    auto array_column_node = std::make_shared<ColumnNode>(subquery_projection_columns.front(), static_pointer_cast<ITableExpressionNode>(in_second_argument));
-
-    auto array_join_function = std::make_shared<FunctionNode>("arrayJoin");
-    array_join_function->getArguments().getNodes().push_back(std::move(array_column_node));
-    resolveOrdinaryFunctionNodeByName(*array_join_function, "arrayJoin", context);
+    auto array_join_function = FunctionNode::from_args("arrayJoin", context,
+                                                       std::make_shared<ColumnNode>(
+                                                           subquery_projection_columns.front(),
+                                                           static_pointer_cast<
+                                                               ITableExpressionNode>(in_second_argument)));
 
     auto element_type = array_join_function->getResultType();
     auto element_name = "arrayJoin(" + subquery_projection_columns.front().name + ")";
@@ -1086,11 +1084,11 @@ static void flattenArraySubqueryOnRightOfIn(
 
     auto flattened_subquery = std::make_shared<QueryNode>(Context::createCopy(context));
     flattened_subquery->setIsSubquery(true);
-    flattened_subquery->getProjectionNode() = std::move(projection_list);
+    flattened_subquery->getProjectionNode() = projection_list;
     flattened_subquery->getJoinTreeNode() = std::move(in_second_argument);
     flattened_subquery->resolveProjectionColumns(NamesAndTypes{{element_name, element_type}});
 
-    in_second_argument = std::move(flattened_subquery);
+    in_second_argument = flattened_subquery;
 }
 
 /// Same as `flattenArraySubqueryOnRightOfIn`, but for a table expression on the right of IN whose
@@ -1126,18 +1124,16 @@ static void flattenArrayTableExpressionOnRightOfIn(
         return;
 
     /// Wrap the table as a `SELECT column FROM table` subquery, then flatten it like an array subquery.
-    auto column_node = std::make_shared<ColumnNode>(column, static_pointer_cast<ITableExpressionNode>(in_second_argument));
-
     auto projection_list = std::make_shared<ListNode>();
-    projection_list->getNodes().push_back(std::move(column_node));
+    projection_list->getNodes().push_back(std::make_shared<ColumnNode>(column, static_pointer_cast<ITableExpressionNode>(in_second_argument)));
 
     auto subquery = std::make_shared<QueryNode>(Context::createCopy(context));
     subquery->setIsSubquery(true);
-    subquery->getProjectionNode() = std::move(projection_list);
+    subquery->getProjectionNode() = projection_list;
     subquery->getJoinTreeNode() = in_second_argument;
     subquery->resolveProjectionColumns(NamesAndTypes{column});
 
-    in_second_argument = std::move(subquery);
+    in_second_argument = subquery;
 
     flattenArraySubqueryOnRightOfIn(in_second_argument, in_first_argument, context);
 }

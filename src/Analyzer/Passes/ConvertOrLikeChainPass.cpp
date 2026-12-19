@@ -498,11 +498,10 @@ public:
                 /// `multiSearchAny*` operates on raw substrings, not regexps, so the hyperscan
                 /// regexp size limits are not applicable here.
                 String func_name = info.needsCaseInsensitive() ? "multiSearchAnyCaseInsensitiveUTF8" : "multiSearchAny";
-                match_function = std::make_shared<FunctionNode>(func_name);
-                match_function->getArguments().getNodes().push_back(key_data.key);
-                match_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(Field{info.getSubstrings()}));
-                auto resolver = FunctionFactory::instance().get(func_name, context);
-                match_function->resolveAsFunction(resolver);
+                match_function = FunctionNode::from_args(func_name, context, key_data.key,
+                                                                    std::make_shared<ConstantNode>(Field{
+                                                                        info.getSubstrings()
+                                                                    }));
             }
             else if (eligible && !can_use_multi_search && allow_hyperscan && haystack_is_string
                 && info.fitsHyperscanLimits(max_hyperscan_regexp_length, max_hyperscan_regexp_total_length)
@@ -523,11 +522,13 @@ public:
                 /// set than the length-aware RE2 of the original `like`/`ilike`), and `allRegexpsHaveNoEndAnchor`
                 /// keeps end-anchored chains off it (Vectorscan matches `$` before a final newline, again a
                 /// broader set). A group that fails any of these checks keeps its original branches (below).
-                match_function = std::make_shared<FunctionNode>("multiMatchAny");
-                match_function->getArguments().getNodes().push_back(key_data.key);
-                match_function->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(Field{info.getRegexps()}));
-                auto resolver = FunctionFactory::instance().get("multiMatchAny", context);
-                match_function->resolveAsFunction(resolver);
+                match_function = FunctionNode::from_args("multiMatchAny",
+                                                         context,
+                                                         key_data.key,
+                                                         std::make_shared<ConstantNode>(Field{
+                                                             info.getRegexps()
+                                                         })
+                );
             }
 
             /// Collect originals for the indexHint payload. Done for *all* keys (including kept-as-is)
@@ -558,26 +559,13 @@ public:
 
         QueryTreeNodePtr index_hint_node;
         if (is_pure_like_chain && !index_hint_originals.empty())
-        {
-            QueryTreeNodePtr index_hint_arg;
-            if (index_hint_originals.size() == 1)
-            {
-                index_hint_arg = std::move(index_hint_originals[0]);
-            }
-            else
-            {
-                auto original_or = std::make_shared<FunctionNode>("or");
-                original_or->getArguments().getNodes() = std::move(index_hint_originals);
-                original_or->resolveAsFunction(or_function_resolver);
-                index_hint_arg = std::move(original_or);
-            }
-
-            auto index_hint_resolver = FunctionIndexHint::createImplied();
-            auto index_hint_fn = std::make_shared<FunctionNode>("indexHint");
-            index_hint_fn->getArguments().getNodes().push_back(std::move(index_hint_arg));
-            index_hint_fn->resolveAsFunction(index_hint_resolver);
-            index_hint_node = std::move(index_hint_fn);
-        }
+            index_hint_node = FunctionNode::from_args("indexHint",
+                                                      FunctionIndexHint::createImplied(),
+                                                      index_hint_originals.size() == 1
+                                                          ? index_hint_originals[0]
+                                                          : FunctionNode::make_shared_function(
+                                                              "or", index_hint_originals,
+                                                              or_function_resolver));
 
         /// Flatten the slot list back into the OR's argument list.
         QueryTreeNodes flattened;
@@ -589,7 +577,7 @@ public:
         if (flattened.size() == 1)
             flattened.push_back(std::make_shared<ConstantNode>(static_cast<UInt8>(0)));
 
-        rewrites.push_back({node, std::move(flattened), std::move(index_hint_node)});
+        rewrites.emplace_back(node, flattened, index_hint_node);
     }
 
     /// `rewrites` is in post-order, so each chain is copied after the chains inside it are final.

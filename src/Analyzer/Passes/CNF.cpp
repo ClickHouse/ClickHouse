@@ -37,12 +37,7 @@ bool isLogicalFunction(const FunctionNode & function_node)
 template <typename... Args>
 QueryTreeNodePtr createFunctionNode(const FunctionOverloadResolverPtr & function_resolver, Args &&... args)
 {
-    auto function_node = std::make_shared<FunctionNode>(function_resolver->getName());
-    auto & new_arguments = function_node->getArguments().getNodes();
-    new_arguments.reserve(sizeof...(args));
-    (new_arguments.push_back(std::forward<Args>(args)), ...);
-    function_node->resolveAsFunction(function_resolver);
-    return function_node;
+    return FunctionNode::from_args(function_resolver->getName(), function_resolver, args...);
 }
 
 size_t countAtoms(const QueryTreeNodePtr & node)
@@ -137,10 +132,7 @@ public:
             {
                 /// Negate a new node: the formula can reference this one from several places.
                 const auto & resolver = function_name == "and" ? or_function_resolver : and_function_resolver;
-                auto negated_node = std::make_shared<FunctionNode>(resolver->getName());
-                negated_node->getArguments().getNodes() = function_node->getArguments().getNodes();
-                negated_node->resolveAsFunction(resolver);
-                node = std::move(negated_node);
+                node = FunctionNode::make_shared_function(resolver->getName(), function_node->getArguments().getNodes(), resolver);
                 function_node = node->as<FunctionNode>();
             }
 
@@ -577,24 +569,14 @@ QueryTreeNodePtr CNF::toQueryTree() const
             for (const auto & atom : or_group)
                 or_arguments.push_back(function_node_from_atom(atom));
 
-            auto or_function = std::make_shared<FunctionNode>("or");
-            or_function->markAsOperator();
-            or_function->getArguments().getNodes() = std::move(or_arguments);
-            or_function->resolveAsFunction(or_resolver);
-
-            and_arguments.push_back(std::move(or_function));
+            and_arguments.push_back(FunctionNode::make_shared_function("or", or_arguments, or_resolver, true));
         }
     }
 
     if (and_arguments.size() == 1)
         return std::move(and_arguments[0]);
 
-    auto and_function = std::make_shared<FunctionNode>("and");
-    and_function->markAsOperator();
-    and_function->getArguments().getNodes() = std::move(and_arguments);
-    and_function->resolveAsFunction(and_resolver);
-
-    return and_function;
+    return FunctionNode::make_shared_function("and", and_arguments, and_resolver, true);
 }
 
 }

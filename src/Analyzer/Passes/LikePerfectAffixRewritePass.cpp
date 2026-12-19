@@ -2,7 +2,6 @@
 
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
-#include <Analyzer/IdentifierNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Core/Settings.h>
 #include <Common/StringUtils.h>
@@ -117,14 +116,10 @@ private:
     requires (std::is_convertible_v<Args, QueryTreeNodePtr> && ...) && (sizeof...(Args) >= 1)
     FunctionNodePtr operation(const String & op, Args&&... operands)
     {
-        auto op_function = std::make_shared<FunctionNode>(op);
-        auto op_resolver = FunctionFactory::instance().get(op, getContext());
-        op_function->getArguments().getNodes() = {std::forward<Args>(operands)...};
-        op_function->resolveAsFunction(op_resolver);
-        return op_function;
+        return FunctionNode::from_args(op, getContext(), std::forward<Args>(operands)...);
     }
 
-    bool isStr(const DataTypePtr & type, const bool for_suffix)
+    static constexpr bool isStr(const DataTypePtr & type, const bool for_suffix)
     {
         /// Do not rewrite for fixedstring with suffix, because `col LIKE '%suffix\0'` is not `endsWith(col, 'suffix\0')`
         if (for_suffix)
@@ -133,27 +128,26 @@ private:
             return isStringOrFixedString(type);
     }
 
-    bool isResultTypeSupported(const DataTypePtr & type, const bool for_suffix)
+    static constexpr bool isResultTypeSupported(const DataTypePtr & type, const bool for_suffix)
     {
         return isStr(type, for_suffix) || isNullableStr(type, for_suffix) || isLowCardinalityMaybeNullableStr(type, for_suffix);
     }
 
-    bool isLowCardinalityMaybeNullableStr(const DataTypePtr & type, const bool for_suffix)
+    static constexpr bool isLowCardinalityMaybeNullableStr(const DataTypePtr & type, const bool for_suffix)
     {
-        if (const DataTypeLowCardinality * type_low_cardinality = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+        if (const auto * type_low_cardinality = typeid_cast<const DataTypeLowCardinality *>(type.get()))
         {
-            DataTypePtr type_dictionary = type_low_cardinality->getDictionaryType();
+            const auto & type_dictionary = type_low_cardinality->getDictionaryType();
             return isStr(type_dictionary, for_suffix) || isNullableStr(type_dictionary, for_suffix);
         }
         return false;
     }
 
-    bool isNullableStr(const DataTypePtr & type, const bool for_suffix)
+    static constexpr bool isNullableStr(const DataTypePtr & type, const bool for_suffix)
     {
-        if (const DataTypeNullable * type_nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+        if (const auto * type_nullable = typeid_cast<const DataTypeNullable *>(type.get()))
         {
-            DataTypePtr type_nested = type_nullable->getNestedType();
-            return isStr(type_nested, for_suffix);
+            return isStr(type_nullable->getNestedType(), for_suffix);
         }
         return false;
     }

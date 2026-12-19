@@ -3,7 +3,6 @@
 
 #include <unordered_set>
 
-#include <Common/FieldVisitorToString.h>
 #include <Common/SettingSource.h>
 #include <Common/quoteString.h>
 
@@ -25,7 +24,6 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTInterpolateElement.h>
-#include <Core/Streaming/CursorTree.h>
 
 #include <Parsers/ASTSampleRatio.h>
 #include <Parsers/ASTStreamSettings.h>

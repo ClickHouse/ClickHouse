@@ -111,33 +111,17 @@ public:
         }
 
         if (if_true_condition_value == 0 && !isNullableOrLowCardinalityNullable(cond_argument->getResultType()))
-        {
             /// Rewrite `sum(if(cond, 0, 1))` into `countIf(not(cond))` only if the condition cannot be NULL
-            auto not_function = std::make_shared<FunctionNode>("not");
-            not_function->markAsOperator();
-
-            auto & not_function_arguments = not_function->getArguments().getNodes();
-            not_function_arguments.push_back(nested_if_function_arguments_nodes[0]);
-
-            not_function->resolveAsFunction(FunctionFactory::instance().get("not", getContext())->build(not_function->getArgumentColumns()));
-
-            node = createCountIf(std::move(not_function), nested_if_function_arguments_nodes[2], if_false_condition_value);
-            return;
-        }
+            node = createCountIf(
+                FunctionNode::operator_from_args("not", getContext(), nested_if_function_arguments_nodes[0]),
+                nested_if_function_arguments_nodes[2],
+                if_false_condition_value);
     }
 
 private:
-    QueryTreeNodePtr getMultiplyFunction(QueryTreeNodePtr left, QueryTreeNodePtr right)
+    [[nodiscard]] QueryTreeNodePtr getMultiplyFunction(QueryTreeNodePtr left, QueryTreeNodePtr right) const
     {
-        auto multiply_function_node = std::make_shared<FunctionNode>("multiply");
-        multiply_function_node->markAsOperator();
-        auto & multiply_arguments_nodes = multiply_function_node->getArguments().getNodes();
-        multiply_arguments_nodes.push_back(std::move(left));
-        multiply_arguments_nodes.push_back(std::move(right));
-
-        auto multiply_function_base = FunctionFactory::instance().get("multiply", getContext())->build(multiply_function_node->getArgumentColumns());
-        multiply_function_node->resolveAsFunction(std::move(multiply_function_base));
-        return std::move(multiply_function_node);
+        return FunctionNode::operator_from_args("multiply", getContext(), left, right);
     }
 
     /// The visited node can be referenced from several places of the query tree, so it is replaced, not modified.

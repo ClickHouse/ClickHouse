@@ -36,9 +36,6 @@ struct IdentifierResolveScope;
 struct NameAndTypePair;
 using NamesAndTypes = VectorWithMemoryTracking<NameAndTypePair>;
 
-/// Returns true if node part of root tree, false otherwise
-bool isNodePartOfTree(const IQueryTreeNode * node, const IQueryTreeNode * root);
-
 /// Returns true if storage is used in tree, false otherwise
 bool isStorageUsedInTree(const StoragePtr & storage, const IQueryTreeNode * root);
 
@@ -101,13 +98,11 @@ bool checkCorrelatedColumn(
 DataTypePtr getExpressionNodeResultTypeOrNull(const QueryTreeNodePtr & query_tree_node);
 
 /** Build cast function that cast expression into type.
-  * If resolve = true, then result cast function is resolved during build, otherwise
-  * result cast function is not resolved during build.
+  * Then result cast function is resolved during build.
   */
-QueryTreeNodePtr buildCastFunction(const QueryTreeNodePtr & expression,
-    const DataTypePtr & type,
-    const ContextPtr & context,
-    bool resolve = true);
+QueryTreeNodePtr buildCastFunction(const QueryTreeNodePtr &expression,
+                                   const DataTypePtr &type,
+                                   const ContextPtr &context);
 
 /// Try extract boolean constant from condition node
 std::optional<bool> tryExtractConstantFromConditionNode(const QueryTreeNodePtr & condition_node);
@@ -196,9 +191,6 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context);
 /// Just collect all identifiers from query tree
 NameSet collectIdentifiersFullNames(const QueryTreeNodePtr & node);
 
-/// Create and resolve an ordinary function node from already-resolved argument expressions.
-QueryTreeNodePtr createResolvedFunction(const ContextPtr & context, const String & name, QueryTreeNodes arguments);
-
 /// Create a resolved `tupleElement` expression using a one-based element index.
 QueryTreeNodePtr createTupleElementFunction(const ContextPtr & context, QueryTreeNodePtr argument, UInt64 index);
 
@@ -235,10 +227,6 @@ std::string_view getNullInFunctionName(std::string_view function_name);
 /// agree in value and in type exactly when the left argument cannot itself be NULL.
 std::optional<String> getInFunctionNameForPassCreatedNode(
     const String & in_function_name, const DataTypePtr & left_argument_type, const ContextPtr & context);
-
-/// Resolves function node as ordinary function with given name.
-/// Arguments and parameters are taken from the node.
-void resolveOrdinaryFunctionNodeByName(FunctionNode & function_node, const String & function_name, const ContextPtr & context);
 
 /// Resolves function node as aggregate function with given name.
 /// Arguments and parameters are taken from the node.

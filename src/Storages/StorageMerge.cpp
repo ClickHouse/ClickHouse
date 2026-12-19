@@ -2215,17 +2215,16 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 auto merge_root_column = merge_storage_snapshot->metadata->getColumns().tryGetColumn(GetColumnsOptions::All, *column_to_read);
                 if (child_column && merge_root_column)
                 {
-                    auto column_node = std::make_shared<ColumnNode>(*child_column, modified_query_info.table_expression);
-                    auto cast_node = buildCastFunction(column_node, merge_root_column->type, modified_context);
-
-                    auto get_subcolumn_node = std::make_shared<FunctionNode>("getSubcolumn");
-                    auto & arguments = get_subcolumn_node->getArguments().getNodes();
-                    arguments.push_back(std::move(cast_node));
-                    arguments.push_back(std::make_shared<ConstantNode>(column_name.substr(column_to_read->size() + 1)));
-                    get_subcolumn_node->resolveAsFunction(
-                        FunctionFactory::instance().get("getSubcolumn", modified_context)->build(get_subcolumn_node->getArgumentColumns()));
-
-                    column_name_to_node.emplace(column_name, std::move(get_subcolumn_node));
+                    column_name_to_node.emplace(column_name,
+                                                FunctionNode::from_args("getSubcolumn", modified_context,
+                                                                        buildCastFunction(
+                                                                            std::make_shared<ColumnNode>(
+                                                                                *child_column,
+                                                                                modified_query_info.table_expression),
+                                                                            merge_root_column->type, modified_context),
+                                                                        std::make_shared<ConstantNode>(
+                                                                            column_name.substr(
+                                                                                column_to_read->size() + 1))));
                     continue;
                 }
             }
@@ -2241,9 +2240,10 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             }
 
             /// The child re-analyzes the printed query, so the default must print as `_CAST` to keep its type and name.
-            auto default_node = foldConstantCast(createCastFunction(
-                std::make_shared<ConstantNode>(std::move(default_value), merge_column->type), merge_column->type, modified_context));
-            column_name_to_node.emplace(column_name, std::move(default_node));
+            column_name_to_node.emplace(column_name, foldConstantCast(createCastFunction(
+                                            std::make_shared<
+                                                ConstantNode>(std::move(default_value), merge_column->type),
+                                            merge_column->type, modified_context)));
         }
 
         bool with_aliases = /* common_processed_stage == QueryProcessingStage::FetchColumns && */ !storage_columns.getAliases().empty();

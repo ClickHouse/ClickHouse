@@ -38,10 +38,7 @@ public:
             return;
 
         auto * query = node->as<QueryNode>();
-        if (!query)
-            return;
-
-        if (!query->hasGroupBy())
+        if (!query || !query->hasGroupBy())
             return;
 
         /// Skip when a GROUP BY modifier produces rows where a grouping key is absent from the set
@@ -53,7 +50,7 @@ public:
             || query->isGroupByWithGroupingSets() || query->isGroupByWithTotals())
             return;
 
-        bool allow_suspicious_types = getSettings()[Setting::allow_suspicious_types_in_group_by];
+        const bool allow_suspicious_types = getSettings()[Setting::allow_suspicious_types_in_group_by];
 
         auto & group_by = query->getGroupBy().getNodes();
 
@@ -61,7 +58,7 @@ public:
 
         /// At least one key is needed for GROUP BY: with an empty key list the query does not aggregate.
         if (!new_group_by.empty())
-            group_by = std::move(new_group_by);
+            group_by = new_group_by;
     }
 };
 

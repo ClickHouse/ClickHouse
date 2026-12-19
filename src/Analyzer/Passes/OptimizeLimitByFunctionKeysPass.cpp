@@ -27,10 +27,7 @@ public:
             return;
 
         auto * query = node->as<QueryNode>();
-        if (!query)
-            return;
-
-        if (!query->hasLimitBy())
+        if (!query || !query->hasLimitBy())
             return;
 
         removeKeysThatAreFunctionsOfOtherKeys(query->getLimitBy().getNodes());

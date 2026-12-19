@@ -245,7 +245,7 @@ public:
             new_dict_get_args[default_arg_idx] = std::move(new_default_arg);
         }
 
-        resolveOrdinaryFunctionNodeByName(new_dict_get_function, dict_get_name, getContext());
+        new_dict_get_function.resolveAsFunction(getContext());
 
         /// The single-attribute form of `dictGet` preserves a `LowCardinality` wrapper from the
         /// key argument, while the tuple-attribute form drops it (a tuple cannot be `LowCardinality`).

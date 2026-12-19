@@ -364,6 +364,8 @@ void replaceKeysCalculatedInSubquery(QueryNode & query, const Settings & setting
 
 }
 
+namespace
+{
 class OptimizeGroupByFunctionKeysVisitor : public InDepthQueryTreeVisitorWithContext<OptimizeGroupByFunctionKeysVisitor>
 {
 public:
@@ -412,6 +414,7 @@ public:
         removeKeysThatAreFunctionsOfOtherKeys(group_by);
     }
 };
+}
 
 void OptimizeGroupByFunctionKeysPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {

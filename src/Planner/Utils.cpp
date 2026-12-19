@@ -8,8 +8,6 @@
 #include <Parsers/parseQuery.h>
 
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 
 #include <Columns/getLeastSuperColumn.h>
 #include <Columns/ColumnConst.h>
@@ -35,7 +33,6 @@
 
 #include <Analyzer/Utils.h>
 #include <Analyzer/traverseQueryTree.h>
-#include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
@@ -513,15 +510,9 @@ bool queryHasWithTotalsInAnySubqueryInJoinTree(const QueryTreeNodePtr & query_no
 }
 
 
-QueryTreeNodePtr mergeConditionNodes(const QueryTreeNodes & condition_nodes, const ContextPtr & context)
+QueryTreeNodePtr mergeConditionNodes(const QueryTreeNodePtr & left, const QueryTreeNodePtr & right, const ContextPtr & context)
 {
-    auto function_node = std::make_shared<FunctionNode>("and");
-    function_node->markAsOperator();
-    auto and_function = FunctionFactory::instance().get("and", context);
-    function_node->getArguments().getNodes() = condition_nodes;
-    function_node->resolveAsFunction(and_function->build(function_node->getArgumentColumns()));
-
-    return function_node;
+    return FunctionNode::operator_from_args("and", context, left, right);
 }
 
 QueryTreeNodePtr replaceTableExpressionsWithDummyTables(

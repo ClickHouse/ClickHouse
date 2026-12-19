@@ -10,8 +10,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionFactory.h>
-#include <Parsers/ASTLiteral.h>
-#include <Common/FieldVisitors.h>
 
 namespace DB
 {
@@ -53,16 +51,13 @@ public:
 
         for (size_t i = 0; i < 2; ++i)
         {
-            if (const auto * constant_node = args[i]->as<ConstantNode>())
+            if (const auto *constant_node = args[i]->as<ConstantNode>();
+                constant_node && isStringOrFixedString(constant_node->getResultType()))
             {
-                if (isStringOrFixedString(constant_node->getResultType()))
+                if (const Field &val = constant_node->getValue(); val.getType() == Field::Types::String && val.safeGet<String>().empty())
                 {
-                    const Field & val = constant_node->getValue();
-                    if (val.getType() == Field::Types::String && val.safeGet<String>().empty())
-                    {
-                        const_idx = static_cast<int>(i);
-                        break;
-                    }
+                    const_idx = static_cast<int>(i);
+                    break;
                 }
             }
         }
@@ -70,8 +65,7 @@ public:
         if (const_idx == -1)
             return;
 
-        size_t expr_idx = 1 - const_idx;
-        const auto & expr_node = args[expr_idx];
+        const auto & expr_node = args[1 - const_idx];
 
         /// For Nullable, both the comparison and the function return NULL for NULL.
         /// Only Nullable(String) is supported, because `empty` and `notEmpty` of Nullable(FixedString)
@@ -89,14 +83,7 @@ public:
         else if (expr_type->isNullable() ? !isString(removeNullable(expr_type)) : !isStringOrFixedString(expr_type))
             return;
 
-        const String replacement_func = (func_name == "equals") ? "empty" : "notEmpty";
-
-        auto replacement_node = std::make_shared<FunctionNode>(replacement_func);
-        replacement_node->getArguments().getNodes().push_back(expr_node);
-
-        resolveOrdinaryFunctionNodeByName(*replacement_node, replacement_func, getContext());
-
-        node = std::move(replacement_node);
+        node = FunctionNode::from_args(func_name == "equals" ? "empty" : "notEmpty", getContext(), expr_node);
     }
 };
 

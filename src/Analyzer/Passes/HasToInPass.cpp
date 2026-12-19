@@ -132,7 +132,7 @@ public:
             has_function_arguments_nodes[1] = buildCastFunction(has_function_arguments_nodes[1], needle_type, getContext());
 
         std::swap(has_function_arguments_nodes[0], has_function_arguments_nodes[1]);
-        resolveOrdinaryFunctionNodeByName(*has_function_node, *in_function_name, getContext());
+        has_function_node->resolveAsFunction(*in_function_name, getContext());
     }
 };
 

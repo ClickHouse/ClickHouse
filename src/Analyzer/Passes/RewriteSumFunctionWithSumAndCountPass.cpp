@@ -52,15 +52,16 @@ public:
         if (func_plus_minus_nodes.size() != 2)
             return;
 
-        size_t column_id = 0;
+        size_t cid = 0;
         if (func_plus_minus_nodes[0]->as<ColumnNode>() && func_plus_minus_nodes[1]->as<ConstantNode>())
-            column_id = 0;
+            cid = 0;
         else if (func_plus_minus_nodes[0]->as<ConstantNode>() && func_plus_minus_nodes[1]->as<ColumnNode>())
-            column_id = 1;
+            cid = 1;
         else
             return;
 
-        size_t literal_id = 1 - column_id;
+        const size_t column_id = cid;
+        const size_t literal_id = 1 - column_id;
         const auto * literal = func_plus_minus_nodes[literal_id]->as<ConstantNode>();
         if (!literal)
             return;
@@ -114,27 +115,18 @@ public:
         rhs_count->getArguments().getNodes().push_back(argument);
         resolveAggregateFunctionNodeByName(*rhs_count, rhs_count->getFunctionName());
 
-        const auto rhs = std::make_shared<FunctionNode>("multiply");
-        rhs->markAsOperator();
-        rhs->getArguments().getNodes().push_back(func_plus_minus_nodes[literal_id]);
-        rhs->getArguments().getNodes().push_back(rhs_count);
-        resolveOrdinaryFunctionNodeByName(*rhs, rhs->getFunctionName(), getContext());
+        const auto rhs = FunctionNode::operator_from_args("multiply", getContext(), func_plus_minus_nodes[literal_id],
+                                                          rhs_count);
 
         /// An integer `c * count(a)` is computed in 64 bits, which overflows for `a Float64` or `a Int128`.
         if (!adds_like_sum(rhs->getResultType()))
         {
             rhs->getArguments().getNodes()[0] = foldConstantCast(createCastFunction(func_plus_minus_nodes[literal_id], sum_type, getContext()));
-            resolveOrdinaryFunctionNodeByName(*rhs, rhs->getFunctionName(), getContext());
+            rhs->resolveAsFunction(getContext());
         }
 
-        auto new_node = std::make_shared<FunctionNode>(Poco::toLower(func_plus_minus_node->getFunctionName()));
-        if (column_id == 0)
-            new_node->getArguments().getNodes() = {lhs, rhs};
-        else if (column_id == 1)
-            new_node->getArguments().getNodes() = {rhs, lhs};
-
-        resolveOrdinaryFunctionNodeByName(*new_node, new_node->getFunctionName(), getContext());
-
+        auto new_node = FunctionNode::make_shared_function(Poco::toLower(func_plus_minus_node->getFunctionName()),
+            column_id == 0 ? QueryTreeNodes{lhs, rhs} : QueryTreeNodes{rhs, lhs}, getContext());
         if (!new_node)
             return;
 

@@ -17,7 +17,6 @@
 
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
-#include <IO/Operators.h>
 
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/IAST.h>

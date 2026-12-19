@@ -1056,7 +1056,7 @@ void Planner::buildPlanForQueryNode()
     if (!select_query_info.has_window && query_node.hasQualify())
     {
         if (query_node.hasHaving())
-            query_node.getHaving() = mergeConditionNodes({query_node.getHaving(), query_node.getQualify()}, query_context);
+            query_node.getHaving() = mergeConditionNodes(query_node.getHaving(), query_node.getQualify(), query_context);
         else
             query_node.getHaving() = query_node.getQualify();
 
@@ -1066,7 +1066,7 @@ void Planner::buildPlanForQueryNode()
     if (!select_query_info.need_aggregate && query_node.hasHaving())
     {
         if (query_node.hasWhere())
-            query_node.getWhere() = mergeConditionNodes({query_node.getWhere(), query_node.getHaving()}, query_context);
+            query_node.getWhere() = mergeConditionNodes(query_node.getWhere(), query_node.getHaving(), query_context);
         else
             query_node.getWhere() = query_node.getHaving();
 

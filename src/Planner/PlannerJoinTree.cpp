@@ -2909,7 +2909,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                 auto & outer_query_node = table_expression_query_info.query_tree->as<QueryNode &>();
                                 if (outer_query_node.hasWhere())
                                     outer_query_node.getWhere() = mergeConditionNodes(
-                                        {outer_query_node.getWhere(), std::move(filter_query_tree)},
+                                        outer_query_node.getWhere(), filter_query_tree,
                                         query_context);
                                 else
                                     outer_query_node.getWhere() = std::move(filter_query_tree);
