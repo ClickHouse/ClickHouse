@@ -1,0 +1,27 @@
+distinct over the right side
+Type: right | Strictness: semi
+0
+1
+2
+3
+4
+5
+6
+group by the left side with min and uniqExact
+Type: left | Strictness: semi
+0	0	9948	1700	8455800
+1	1	9949	1700	8457500
+2	2	9947	1600	7959200
+0	0	9948	1700	8455800
+1	1	9949	1700	8457500
+2	2	9947	1600	7959200
+count depends on duplicates
+Type: inner | Strictness: all
+both sides are read
+Type: inner | Strictness: all
+limit between the join and distinct
+Type: inner | Strictness: all
+non-equi condition
+Type: inner | Strictness: all
+setting disabled
+Type: inner | Strictness: all
