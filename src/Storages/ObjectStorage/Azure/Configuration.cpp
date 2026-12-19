@@ -712,14 +712,9 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
     {
         auto fourth_arg = checkAndGetLiteralArgument<String>(engine_args[3], "format/account_name");
 
-        if (is_format_arg(fourth_arg))
+        /// A connection string has 8 arguments only with a `structure`.
+        if (with_structure && is_format_arg(fourth_arg))
         {
-            if (!with_structure)
-            {
-                /// If the fourth argument is a format, then it means a connection string is being used.
-                /// When using a connection string, the function only accepts 8 arguments in case `with_structure=true`
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid sequence / combination of arguments");
-            }
             format = fourth_arg;
             compression_method = checkAndGetLiteralArgument<String>(engine_args[4], "compression");
             const auto partition_strategy_name = checkAndGetLiteralArgument<String>(engine_args[5], "partition_strategy");

@@ -21,8 +21,8 @@ collection="nc_${CLICKHOUSE_DATABASE}"
 function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${user}"
-    # The table holds its named collection.
-    $CLICKHOUSE_CLIENT -q "SET ignore_drop_queries_probability = 0; DROP TABLE IF EXISTS named"
+    # The table holds its named collection, so its drop is neither ignored nor fuzzed.
+    $CLICKHOUSE_CLIENT -q "SET ast_fuzzer_any_query = 0, ignore_drop_queries_probability = 0; DROP TABLE IF EXISTS named"
     $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${collection}"
     rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
 }

@@ -48,3 +48,11 @@ $CLICKHOUSE_CLIENT -q "
     DETACH TABLE t_azure_key; ATTACH TABLE t_azure_key;
     DETACH TABLE t_azure_list; ATTACH TABLE t_azure_list"
 show_tables
+
+echo "--- an account named like a format: the storage answers, not the parser"
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE t_azure_format_account AS azureBlobStorage('${AZURE_URL}', '${container}', 'a.csv', 'csv', '${AZURE_KEY}', 'CSV', 'auto', 'wildcard', 'x UInt32, s String')
+" 2>&1 | grep -o "Code: [0-9]*" | head -n1
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE t_azure_format_account_engine (x UInt32, s String) ENGINE = AzureBlobStorage('${AZURE_URL}', '${container}', 'a.csv', 'csv', '${AZURE_KEY}', 'CSV', 'auto', 'wildcard')
+" 2>&1 | grep -o "Code: [0-9]*" | head -n1
