@@ -619,6 +619,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"optimize_read_in_reverse_order_final", trueOrFalseSetting},
        {"optimize_read_in_window_order", trueOrFalseSetting},
        {"optimize_redundant_comparisons", trueOrFalseSetting},
+       {"optimize_redundant_conversions", trueOrFalseSetting},
        {"optimize_redundant_distinct_in_aggregate_functions", trueOrFalseSetting},
        {"optimize_redundant_functions_in_order_by", trueOrFalseSetting},
        {"optimize_respect_aliases", trueOrFalseSetting},

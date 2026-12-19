@@ -868,9 +868,22 @@ std::shared_ptr<FutureSetFromSubquery> PreparedSets::findSubquery(const Hash & k
 {
     auto it = sets_from_subqueries.find(key);
     if (it == sets_from_subqueries.end())
-        return nullptr;
+    {
+        auto alias_it = subquery_aliases.find(key);
+        if (alias_it == subquery_aliases.end())
+            return nullptr;
+
+        it = sets_from_subqueries.find(alias_it->second);
+        if (it == sets_from_subqueries.end())
+            return nullptr;
+    }
 
     return it->second;
+}
+
+void PreparedSets::addSubqueryAlias(const Hash & alias, const Hash & key)
+{
+    subquery_aliases.emplace(alias, key);
 }
 
 std::shared_ptr<FutureSetFromStorage> PreparedSets::findStorage(const Hash & key) const
