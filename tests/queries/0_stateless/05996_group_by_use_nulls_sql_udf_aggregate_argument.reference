@@ -14,10 +14,10 @@ grouping sets
 2	UInt64
 3	UInt64
 inside and outside of the aggregate function
-(0,0,0)	Tuple(Nullable(UInt64), UInt64, UInt64)
-(1,1,0)	Tuple(Nullable(UInt64), UInt64, UInt64)
-(2,2,0)	Tuple(Nullable(UInt64), UInt64, UInt64)
-(NULL,3,1)	Tuple(Nullable(UInt64), UInt64, UInt64)
+(0,0)	Tuple(Nullable(UInt64), UInt64)
+(1,1)	Tuple(Nullable(UInt64), UInt64)
+(2,2)	Tuple(Nullable(UInt64), UInt64)
+(NULL,3)	Tuple(Nullable(UInt64), UInt64)
 nested
 1	UInt64
 2	UInt64

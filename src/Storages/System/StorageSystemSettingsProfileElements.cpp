@@ -1,5 +1,4 @@
 #include <Storages/System/StorageSystemSettingsProfileElements.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -18,13 +17,12 @@
 #include <boost/range/algorithm_ext/push_back.hpp>
 #include <Common/SettingConstraintWritability.h>
 #include <base/range.h>
-#include <IO/WriteHelpers.h>
 
 
 namespace DB
 {
 
-static const std::vector<std::pair<String, Int8>> & getSettingConstraintWritabilityEnumValues()
+const std::vector<std::pair<String, Int8>> & getSettingConstraintWritabilityEnumValues()
 {
     static const std::vector<std::pair<String, Int8>> values = []
     {
@@ -40,16 +38,16 @@ ColumnsDescription StorageSystemSettingsProfileElements::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"profile_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Setting profile name."},
-        {"user_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "User name."},
-        {"role_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Role name."},
-        {"index", make_intrusive<DataTypeUInt64>(), "Sequential number of the settings profile element."},
-        {"setting_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Setting name."},
-        {"value", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Setting value."},
-        {"min", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "The minimum value of the setting. NULL if not set."},
-        {"max", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "The maximum value of the setting. NULL if not set."},
-        {"writability", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeEnum8>(getSettingConstraintWritabilityEnumValues())), "The property which shows whether a setting can be changed or not."},
-        {"inherit_profile", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
+        {"profile_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Setting profile name."},
+        {"user_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "User name."},
+        {"role_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Role name."},
+        {"index", std::make_shared<DataTypeUInt64>(), "Sequential number of the settings profile element."},
+        {"setting_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Setting name."},
+        {"value", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Setting value."},
+        {"min", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "The minimum value of the setting. NULL if not set."},
+        {"max", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "The maximum value of the setting. NULL if not set."},
+        {"writability", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeEnum8>(getSettingConstraintWritabilityEnumValues())), "The property which shows whether a setting can be changed or not."},
+        {"inherit_profile", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
             "A parent profile for this setting profile. NULL if not set. "
             "Setting profile will inherit all the settings' values and constraints (min, max, readonly) from its parent profiles."
         },
@@ -183,7 +181,7 @@ void StorageSystemSettingsProfileElements::fillData(MutableColumns & res_columns
                     break;
                 }
                 default:
-                    chassert(false);
+                    assert(false);
             }
 
             column_index.push_back(current_index);
@@ -221,6 +219,3 @@ void StorageSystemSettingsProfileElements::fillData(MutableColumns & res_columns
 }
 
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemSettingsProfileElements) }
