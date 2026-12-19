@@ -53,8 +53,8 @@ public:
     struct FileInfo
     {
         String path;
-        UInt64 last_modify_time{}; /// In ms
-        size_t size{};
+        UInt64 last_modify_time; /// In ms
+        size_t size;
 
         explicit FileInfo() = default;
         FileInfo & operator = (const FileInfo &) = default;
@@ -74,7 +74,7 @@ public:
         explicit PartitionInfo(const Apache::Hadoop::Hive::Partition & partition_): partition(partition_) {}
         PartitionInfo(PartitionInfo &&) = default;
 
-        [[nodiscard]] bool haveSameParameters(const Apache::Hadoop::Hive::Partition & other) const;
+        bool haveSameParameters(const Apache::Hadoop::Hive::Partition & other) const;
     };
 
     class HiveTableMetadata;
@@ -104,7 +104,7 @@ public:
 
         std::vector<Apache::Hadoop::Hive::Partition> getPartitions() const;
 
-        std::vector<FileInfo> getFilesByLocation(const HDFS::ClientPtr & client, const String & location);
+        std::vector<FileInfo> getFilesByLocation(const HDFSFSPtr & fs, const String & location);
 
         HiveFilesCachePtr getHiveFilesCache() const;
 

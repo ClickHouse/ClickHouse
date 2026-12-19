@@ -2,6 +2,7 @@
 import random
 import statistics
 import string
+import subprocess
 import time
 
 import pytest
@@ -38,7 +39,7 @@ def test_limited_fetch_single_table(start_cluster):
     try:
         for i, node in enumerate([node1, node2]):
             node.query(
-                f"CREATE TABLE limited_fetch_table(key UInt64, data String CODEC(LZ4)) ENGINE = ReplicatedMergeTree('/clickhouse/tables/limited_fetch_table', '{i}') ORDER BY tuple() PARTITION BY key SETTINGS max_replicated_fetches_network_bandwidth=10485760"
+                f"CREATE TABLE limited_fetch_table(key UInt64, data String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/limited_fetch_table', '{i}') ORDER BY tuple() PARTITION BY key SETTINGS max_replicated_fetches_network_bandwidth=10485760"
             )
 
         node2.query("SYSTEM STOP FETCHES limited_fetch_table")
@@ -82,7 +83,7 @@ def test_limited_send_single_table(start_cluster):
     try:
         for i, node in enumerate([node1, node2]):
             node.query(
-                f"CREATE TABLE limited_send_table(key UInt64, data String CODEC(LZ4)) ENGINE = ReplicatedMergeTree('/clickhouse/tables/limited_fetch_table', '{i}') ORDER BY tuple() PARTITION BY key SETTINGS max_replicated_sends_network_bandwidth=5242880"
+                f"CREATE TABLE limited_send_table(key UInt64, data String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/limited_fetch_table', '{i}') ORDER BY tuple() PARTITION BY key SETTINGS max_replicated_sends_network_bandwidth=5242880"
             )
 
         node2.query("SYSTEM STOP FETCHES limited_send_table")
@@ -127,7 +128,7 @@ def test_limited_fetches_for_server(start_cluster):
         for i, node in enumerate([node1, node3]):
             for j in range(5):
                 node.query(
-                    f"CREATE TABLE limited_fetches{j}(key UInt64, data String CODEC(LZ4)) ENGINE = ReplicatedMergeTree('/clickhouse/tables/limited_fetches{j}', '{i}') ORDER BY tuple() PARTITION BY key"
+                    f"CREATE TABLE limited_fetches{j}(key UInt64, data String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/limited_fetches{j}', '{i}') ORDER BY tuple() PARTITION BY key"
                 )
 
         for j in range(5):
@@ -175,7 +176,7 @@ def test_limited_sends_for_server(start_cluster):
         for i, node in enumerate([node1, node3]):
             for j in range(5):
                 node.query(
-                    f"CREATE TABLE limited_sends{j}(key UInt64, data String CODEC(LZ4)) ENGINE = ReplicatedMergeTree('/clickhouse/tables/limited_sends{j}', '{i}') ORDER BY tuple() PARTITION BY key"
+                    f"CREATE TABLE limited_sends{j}(key UInt64, data String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/limited_sends{j}', '{i}') ORDER BY tuple() PARTITION BY key"
                 )
 
         for j in range(5):
@@ -220,13 +221,9 @@ def test_limited_sends_for_server(start_cluster):
 def test_should_execute_fetch(start_cluster):
     print("Should execute fetch")
     try:
-        # Pin the codec to LZ4: these throttling assertions depend on the on-disk/network byte volume of
-        # the parts. `randomPrintableASCII` produces random printable ASCII, which ZSTD (the default codec)
-        # entropy-codes noticeably better than LZ4, shrinking the parts enough to change the fetch timing
-        # and the throttling behavior. Pinning LZ4 keeps the size independent of the server's default codec.
         for i, node in enumerate([node1, node2]):
             node.query(
-                f"CREATE TABLE should_execute_table(key UInt64, data String CODEC(LZ4)) ENGINE = ReplicatedMergeTree('/clickhouse/tables/should_execute_table', '{i}') ORDER BY tuple() PARTITION BY key SETTINGS max_replicated_fetches_network_bandwidth=3505253"
+                f"CREATE TABLE should_execute_table(key UInt64, data String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/should_execute_table', '{i}') ORDER BY tuple() PARTITION BY key SETTINGS max_replicated_fetches_network_bandwidth=3505253"
             )
 
         node2.query("SYSTEM STOP FETCHES should_execute_table")
@@ -238,7 +235,9 @@ def test_should_execute_fetch(start_cluster):
                 )
             )
 
-        node2.query("SYSTEM SYNC REPLICA should_execute_table PULL")
+        n1_net = NetThroughput(node1)
+        n2_net = NetThroughput(node2)
+
         node2.query("SYSTEM START FETCHES should_execute_table")
 
         for i in range(10):
@@ -248,26 +247,26 @@ def test_should_execute_fetch(start_cluster):
                 )
             )
 
-        node2.query("SYSTEM SYNC REPLICA should_execute_table PULL")
-        postponed_by_throttler = False
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline:
-            postponed, queue_size = map(
-                int,
+        n2_fetch_speed = []
+        replication_queue_data = []
+        for i in range(10):
+            n1_in, n1_out = n1_net.measure_speed("megabytes")
+            n2_in, n2_out = n2_net.measure_speed("megabytes")
+            fetches_count = node2.query("SELECT count() FROM system.replicated_fetches")
+            if fetches_count == "0\n":
+                break
+
+            print("Fetches count", fetches_count)
+            replication_queue_data.append(
                 node2.query(
-                    "SELECT countIf(postpone_reason LIKE '%fetches have already throttled%'), count() "
-                    "FROM system.replication_queue WHERE database = currentDatabase() AND table = 'should_execute_table'"
-                ).split(),
+                    "SELECT count() FROM system.replication_queue WHERE postpone_reason like '%fetches have already throttled%'"
+                )
             )
-            if postponed > 0:
-                postponed_by_throttler = True
-                break
-            if queue_size == 0:
-                break
-            time.sleep(0.1)
+            n2_fetch_speed.append(n2_in)
+            time.sleep(0.5)
 
         node2.query("SYSTEM SYNC REPLICA should_execute_table")
-        assert postponed_by_throttler, "No fetch was postponed by the fetch throttler"
+        assert any(int(f.strip()) != 0 for f in replication_queue_data)
         assert node2.query("SELECT COUNT() FROM should_execute_table") == "630\n"
     finally:
         for node in [node1, node2]:

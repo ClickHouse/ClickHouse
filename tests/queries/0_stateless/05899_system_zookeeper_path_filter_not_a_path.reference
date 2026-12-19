@@ -1,8 +1,0 @@
-equals	['data','metadata']
-constant on the left	['data','metadata']
-IN a Set table	['data','metadata']
-LIKE on another expression	['data','metadata']
-pattern not a constant	['data','metadata']
-pattern is NULL	[]
-escaped pattern	['data','metadata']
-nothing left	0

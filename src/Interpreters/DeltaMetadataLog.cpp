@@ -25,9 +25,6 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/typeid_cast.h>
 #include <Common/ErrnoException.h>
-#include <base/getFQDNOrHostName.h>
-#include <Common/config_version.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 
 namespace DB
 {
@@ -46,30 +43,24 @@ extern const SettingsBool delta_lake_log_metadata;
 namespace
 {
 
-const DataTypePtr rowType = makeNullable(make_intrusive<DataTypeUInt64>());
+const DataTypePtr rowType = makeNullable(std::make_shared<DataTypeUInt64>());
 
 }
 
 ColumnsDescription DeltaMetadataLogElement::getColumnsDescription()
 {
     return ColumnsDescription{
-        {"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname of the server executing the query."},
-        {"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."},
-        {"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."},
-        {"event_date", make_intrusive<DataTypeDate>(), "Date of the entry."},
-        {"event_time", make_intrusive<DataTypeDateTime>(), "Event time."},
-        {"query_id", make_intrusive<DataTypeString>(), "Query id."},
-        {"table_path", make_intrusive<DataTypeString>(), "Table path."},
-        {"file_path", make_intrusive<DataTypeString>(), "File path."},
-        {"content", make_intrusive<DataTypeString>(), "Content in a JSON format."}};
+        {"event_date", std::make_shared<DataTypeDate>(), "Date of the entry."},
+        {"event_time", std::make_shared<DataTypeDateTime>(), "Event time."},
+        {"query_id", std::make_shared<DataTypeString>(), "Query id."},
+        {"table_path", std::make_shared<DataTypeString>(), "Table path."},
+        {"file_path", std::make_shared<DataTypeString>(), "File path."},
+        {"content", std::make_shared<DataTypeString>(), "Content in a JSON format."}};
 }
 
 void DeltaMetadataLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t column_index = 0;
-    columns[column_index++]->insert(getFQDNOrHostName());
-    columns[column_index++]->insert(VERSION_STRING);
-    columns[column_index++]->insert(SYSTEM_PROCESSOR);
     columns[column_index++]->insert(DateLUT::instance().toDayNum(current_time).toUnderType());
     columns[column_index++]->insert(current_time);
     columns[column_index++]->insert(query_id);
@@ -94,14 +85,12 @@ void insertDeltaRowToLogTable(
     auto delta_lake_metadata_log = Context::getGlobalContextInstance()->getDeltaMetadataLog();
     if (!delta_lake_metadata_log)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Delta metadata log table is not configured");
-    delta_lake_metadata_log->add([&](DB::DeltaMetadataLogElement & element)
-    {
-        element = DB::DeltaMetadataLogElement{
+    delta_lake_metadata_log->add(
+        DB::DeltaMetadataLogElement{
             .current_time = spec.tv_sec,
             .query_id = local_context->getCurrentQueryId(),
             .table_path = table_path,
             .file_path = file_path,
-            .metadata_content = row};
-    });
+            .metadata_content = row});
 }
 }

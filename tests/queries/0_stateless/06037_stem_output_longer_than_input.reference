@@ -1,0 +1,10 @@
+-- Turkish appends a 2-byte letter: a 3-byte word becomes a 5-byte word.
+uagı
+-- The output of a multi-block scan stays correct when it exceeds the input-sized estimate.
+0
+-- Turkish also substitutes a 1-byte letter with a 2-byte letter: a 3-byte word becomes a 4-byte word.
+aaç
+-- Serbian transliterates Cyrillic to Latin, a different mechanism: an 8-byte word becomes a 12-byte word.
+dždždždž
+-- The same holds for Serbian over a multi-block scan.
+0

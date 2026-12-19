@@ -10,13 +10,12 @@ user="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 CLICKHOUSE_CLIENT_TEST_LOGS=$(echo ${CLICKHOUSE_CLIENT} | sed 's/'"--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}"'/--send_logs_level=test/g')
 
 $CLICKHOUSE_CLIENT -m -q "
-    SET force_primary_key_reverse_order = 0;
     DROP USER IF EXISTS $user;
     CREATE USER $user IDENTIFIED WITH no_password;
     DROP TABLE IF EXISTS t_asc;
     DROP TABLE IF EXISTS t_desc;
     CREATE TABLE t_asc (secret String, public UInt32) ENGINE = ReplacingMergeTree ORDER BY secret SETTINGS index_granularity = 64;
-    CREATE TABLE t_desc (secret String, public UInt32) ENGINE = ReplacingMergeTree ORDER BY secret DESC SETTINGS index_granularity = 64;
+    CREATE TABLE t_desc (secret String, public UInt32) ENGINE = ReplacingMergeTree ORDER BY secret DESC SETTINGS index_granularity = 64, allow_experimental_reverse_key = 1;
     SYSTEM STOP MERGES t_asc;
     SYSTEM STOP MERGES t_desc;
     INSERT INTO t_asc SELECT concat('SECRETVALUE_', toString(number)), number % 10 FROM numbers(2000);
