@@ -1288,6 +1288,19 @@ void StorageDistributed::read(
     auto shard_filter_generator = ClusterProxy::getShardFilterGeneratorForCustomKey(
         *modified_query_info.getCluster(), local_context, metadata_snapshot->columns);
 
+    /// Without the interserver secret the shards run the query as another user, so they get only the filter
+    /// checked here, unless the read is a `remote` / `cluster` table function.
+    const auto * table_function_node = query_info.table_expression ? query_info.table_expression->as<TableFunctionNode>() : nullptr;
+    const bool reads_table_function_of_query = table_function_node && table_function_node->getStorage().get() == this;
+    ContextPtr context_for_shards = local_context;
+    if (!reads_table_function_of_query && modified_query_info.getCluster()->getSecret().empty()
+        && !local_context->getSettingsRef()[Setting::additional_table_filters].value.empty())
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->resetSettingsToDefaultValue({"additional_table_filters"});
+        context_for_shards = std::move(context_copy);
+    }
+
     ClusterProxy::executeQuery(
         query_plan,
         header,
@@ -1296,7 +1309,7 @@ void StorageDistributed::read(
         remote_table_function_ptr,
         select_stream_factory,
         log,
-        local_context,
+        context_for_shards,
         modified_query_info,
         sharding_key_expr,
         sharding_key_column_name,

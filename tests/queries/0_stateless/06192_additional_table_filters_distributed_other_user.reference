@@ -1,0 +1,39 @@
+-- 01 distributed, no filter
+[1,2,3]
+-- 02 distributed, filter keyed on the underlying table over a denied column
+[1,2,3]
+-- 03 distributed, filter keyed on the alias of the shard query
+[1,2,3]
+-- 04 distributed, filter keyed on itself over a denied column
+ACCESS_DENIED
+-- 05 distributed, filter keyed on itself over a granted column
+[2]
+-- 06 distributed, the own filter is not overridden by the one keyed on the underlying table
+[2]
+-- 07 distributed over distributed
+[1,2,3]
+[2]
+-- 08 remote() reading the distributed table as the reader
+[1,2,3]
+-- 09 Remote table engine
+[1,2,3]
+-- 10 table created AS remote()
+[1,2,3]
+-- 11 Remote database
+[1,2,3]
+-- 12 filter in the SETTINGS of a subquery
+[1,2,3]
+-- 13 distributed with the interserver secret: the shard runs as the reader and checks the filter
+[1,1,2,2,3,3]
+ACCESS_DENIED
+-- 14 remote() in the query
+[2]
+-- 15 cluster() in the query
+[2]
+-- 16 distributed with the interserver secret, full grants
+[2,2]
+-- 17 distributed without the secret, full grants: only the own filter reaches the shards
+[1,2,3]
+-- 18 remote() with credentials written in the query
+[2]
+[2]
