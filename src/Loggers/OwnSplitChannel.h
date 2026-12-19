@@ -13,6 +13,7 @@
 
 #include <boost/noncopyable.hpp>
 
+#include <Poco/AutoPtr.h>
 #include <Poco/Channel.h>
 #include <Poco/Runnable.h>
 #include <Poco/Thread.h>
