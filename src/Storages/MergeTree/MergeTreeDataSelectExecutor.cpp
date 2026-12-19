@@ -3823,8 +3823,12 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                 if (!is_read_for_previous_range(i, index_mark))
                 {
                     ++num_granules;
-                    if (*it + 1 < num_granules && ++it == filtered_granules.end())
-                        break;
+                    if (*it + 1 < num_granules)
+                    {
+                        ++it;
+                        if (it == filtered_granules.end())
+                            break;
+                    }
                 }
 
                 if (*it + 1 == num_granules)
