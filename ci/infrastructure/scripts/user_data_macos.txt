@@ -3,7 +3,7 @@
 # Bootstraps Homebrew + Python, then hands off to the runner-init script
 # fetched from S3 for the rest of provisioning (CloudWatch agent,
 # actions-runner install, etc.). After changing this file, push it to the
-# running fleet with `ci/infra/scripts/update_userdata.py`, which stops each
+# running fleet with `ci/infrastructure/scripts/update_userdata.py`, which stops each
 # instance, installs the new user_data, and starts it again.
 
 set -xeuo pipefail

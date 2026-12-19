@@ -3962,7 +3962,7 @@ Possible values:
     DECLARE(Float, reattach_tables_before_query_execution_probability, 0., R"(
 For testing purposes. Before every query, `DETACH` and `ATTACH` back each table of the current database with this probability, regardless of which tables the query uses and of its kind.
 
-Only tables of `Atomic` and `Ordinary` databases are reattached, except the `system` database. Tables that keep their data only in memory (`Memory`, `Buffer`, `Set` and `Join` with `persistent = 0`), dictionaries, tables with action locks (e.g. after `SYSTEM STOP MERGES`), tables currently in use by another query or DDL, and tables which the user cannot `DETACH` and `ATTACH` itself are skipped. The tables of a materialized view or an alias with action locks are skipped too. Nothing is reattached inside a transaction. Only the initial queries are affected, not the internal and the secondary ones.
+Only tables of `Atomic` and `Ordinary` databases are reattached, except the `system` database. Tables that keep their data only in memory (`Memory`, `Buffer`, `Set` and `Join` with `persistent = 0`), dictionaries, tables with action locks (e.g. after `SYSTEM STOP MERGES`), tables currently in use by another query or DDL, the temporary tables of a running `CREATE ... AS SELECT` or `CREATE OR REPLACE`, and tables which the user cannot `DETACH` and `ATTACH` itself are skipped. The tables of a materialized view or an alias with action locks are skipped too. Nothing is reattached inside a transaction. Only the initial queries are affected, not the internal and the secondary ones.
 
 Possible values:
 
@@ -12345,8 +12345,9 @@ is translated to ClickHouse SQL, and Trino function names are mapped to their
 ClickHouse equivalents. The `SET` query is still parsed as plain SQL so that the
 dialect can be switched back.
 
-The dialect also aligns the query semantics with Trino: `join_use_nulls` is turned
-on, `use_variant_as_common_type` is turned off, and the query analyzer is turned on.
+The dialect also aligns the query semantics with Trino: `join_use_nulls` and (since
+version 26.12) `group_by_use_nulls` are turned on, `use_variant_as_common_type` is
+turned off, and the query analyzer is turned on.
 An explicit `SETTINGS` clause in the query still takes precedence.
 Since version 27.1, `sql_compatible_division_for_integers` is turned on as well: dividing
 two integers with `/` returns the quotient truncated toward zero, as in Trino.
