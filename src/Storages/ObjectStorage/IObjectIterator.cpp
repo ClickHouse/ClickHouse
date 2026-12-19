@@ -6,10 +6,12 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/Context.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
+#include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/Archives/ArchiveEntryPositions.h>
 #include <Core/Settings.h>
 #include <Core/Defines.h>
+#include <Core/ProtocolDefines.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Processors/Formats/IInputFormat.h>
@@ -134,6 +136,7 @@ ObjectIteratorSplitByBuckets::ObjectIteratorSplitByBuckets(
     StorageObjectStorageConfigurationPtr configuration_,
     ObjectStoragePtr object_storage_,
     const ContextPtr & context_,
+    std::shared_ptr<const std::atomic<UInt64>> min_worker_protocol_version_,
     const StorageID & storage_id_,
     FormatFilterInfoPtr format_filter_info_)
     : WithContext(context_)
@@ -143,6 +146,7 @@ ObjectIteratorSplitByBuckets::ObjectIteratorSplitByBuckets(
     , format_settings(getFormatSettings(context_))
     , storage_id(storage_id_)
     , format_filter_info(std::move(format_filter_info_))
+    , min_worker_protocol_version(std::move(min_worker_protocol_version_))
 {
     if (format_filter_info && format_filter_info->condition_hash)
         query_condition_cache = context_->getQueryConditionCache();
@@ -199,11 +203,20 @@ ObjectInfos ObjectIteratorSplitByBuckets::splitToBuckets(const ObjectInfoPtr & o
     if (object_info->isArchive())
         return {object_info};
 
+    /// A worker of an older version keeps the row count and the query condition cache per file, so it gets whole files.
+    if (!min_worker_protocol_version
+        || min_worker_protocol_version->load() < DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKET_BYTE_RANGE)
+        return {object_info};
+
     /// The format of this file, which a data lake can tell per file (an Iceberg table may hold `ORC` files), as the reader does.
     /// Formats other than `Parquet` have no internal blocks, so the file stays one task.
     /// Dropping it here would make `bucket` granularity return no rows.
     auto splitter = FormatFactory::instance().getSplitter(object_info->getFileFormat().value_or(configuration->format));
     if (!splitter)
+        return {object_info};
+
+    /// A compressed file is read only from its start.
+    if (chooseCompressionMethod(object_info->getFileName(), configuration->compression_method) != CompressionMethod::None)
         return {object_info};
 
     ObjectInfos result;
@@ -236,6 +249,23 @@ ObjectInfos ObjectIteratorSplitByBuckets::splitToBuckets(const ObjectInfoPtr & o
 
     const auto & settings = getContext()->getSettingsRef();
     size_t bucket_size = settings[Setting::cluster_table_function_buckets_batch_size];
+    if (!has_cache_entry)
+    {
+        auto file_size = getKnownObjectSize(*object_info);
+        const auto metadata = object_info->getObjectMetadata();
+        if (!file_size && (!metadata || (!metadata->is_fetched && !metadata->is_from_table_records)))
+        {
+            /// The worker skips a missing file or fails on it, as with a whole-file task.
+            auto fetched = tryGetObjectMetadataForRead(*object_storage, object_info->relative_path_with_metadata, /*with_tags=*/ false);
+            if (!fetched)
+                return {object_info};
+            object_info->relative_path_with_metadata.metadata = std::move(*fetched);
+            file_size = getKnownObjectSize(*object_info);
+        }
+        if (file_size && *file_size <= bucket_size)
+            return {object_info};
+    }
+
     VectorWithMemoryTracking<FileBucketInfoPtr> file_bucket_infos;
     if (settings[Setting::cluster_table_function_split_by_split_offsets] && !has_cache_entry)
     {
@@ -250,6 +280,10 @@ ObjectInfos ObjectIteratorSplitByBuckets::splitToBuckets(const ObjectInfoPtr & o
         auto buffer = createReadBuffer(object, object_storage, getContext(), log);
         file_bucket_infos = splitter->splitToBuckets(bucket_size, *buffer, object, format_settings, getContext());
     }
+
+    if (!has_cache_entry && file_bucket_infos.size() == 1)
+        return {object_info};
+
     for (const auto & file_bucket : file_bucket_infos)
     {
         auto copy_object_info = object_info->clone();
@@ -267,6 +301,16 @@ ObjectInfos ObjectIteratorSplitByBuckets::splitToBuckets(const ObjectInfoPtr & o
         result.push_back(std::move(copy_object_info));
     }
     return result;
+}
+
+std::optional<size_t> getKnownObjectSize(const ObjectInfo & object_info)
+{
+    if (auto size = object_info.getFileSizeHint())
+        return size;
+    /// The placeholder of a skipped metadata request has size 0 too, but is not fetched.
+    if (auto metadata = object_info.getObjectMetadata(); metadata && metadata->is_size_known && (metadata->size_bytes || metadata->is_fetched))
+        return metadata->size_bytes;
+    return std::nullopt;
 }
 
 String ObjectInfo::getIdentifier(bool include_file_bucket_info) const

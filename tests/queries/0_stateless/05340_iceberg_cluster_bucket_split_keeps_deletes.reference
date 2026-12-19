@@ -6,3 +6,10 @@
 771428	347142342858	1	899999
 --- cluster, a task per row group, bitmap deletes
 771428	347142342858	1	899999
+--- cluster, a byte range per row group, by default
+771428	347142342858	1	899999
+--- cluster, a byte range per row group, by default, bitmap deletes
+771428	347142342858	1	899999
+--- byte ranges: more tasks than whole files, no footer read on the initiator
+byte_ranges	1	1
+byte_ranges_bitmap	1	1
