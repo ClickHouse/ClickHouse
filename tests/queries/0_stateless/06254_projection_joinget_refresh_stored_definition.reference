@@ -1,0 +1,2 @@
+SELECT joinGet(concat(\'db\', \'.jx\'), \'x\', k) AS j, count() GROUP BY j
+1
