@@ -2,6 +2,7 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Field.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -394,6 +395,26 @@ std::shared_ptr<ColumnStatistics> ColumnStatistics::cloneEmpty() const
         if (auto it = stats.find(type); it != stats.end())
             single_stats->copyStructureFrom(*it->second);
     }
+    return result;
+}
+
+std::shared_ptr<ColumnStatistics> ColumnStatistics::clone() const
+{
+    ColumnStatisticsDescription desc = stats_desc;
+    if (desc.data_type)
+        desc.data_type = DataTypeFactory::instance().get(desc.data_type->getName());
+
+    auto result = MergeTreeStatisticsFactory::instance().get(desc);
+    for (const auto & [type, single_stats] : result->stats)
+    {
+        if (auto it = stats.find(type); it != stats.end())
+        {
+            single_stats->copyStructureFrom(*it->second);
+            single_stats->merge(it->second);
+        }
+    }
+    result->rows = rows;
+    result->external_cardinality = external_cardinality;
     return result;
 }
 
