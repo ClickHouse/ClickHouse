@@ -844,7 +844,7 @@ private:
 
     /// An `Interval` stores a count of its own unit, so the raw numbers of two kinds are not comparable.
     /// Only the needle is converted, exactly, so `indexOfAssumeSorted` still sees a sorted array; an inexact needle is not found.
-    ColumnPtr executeDifferentIntervalKinds(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
+    [[nodiscard]] ColumnPtr executeDifferentIntervalKinds(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
         const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
         if (!array_type)
