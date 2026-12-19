@@ -471,10 +471,17 @@ bool optimizeVectorSearchWithQuantizedCodes(
         const ActionsDAG::Node * converted = &expression.addInput(approx_column_name, approx_header->getByName(approx_column_name).type);
         if (is_l2)
         {
-            /// The estimators return the squared L2 distance, slightly negative for a near match due to rounding.
+            /// The estimators return the squared L2 distance, slightly negative for a near match due to rounding, so we
+            /// clamp with `greatest`. But `greatest(NaN, 0)` collapses to 0 in ClickHouse: a row whose quantized code
+            /// contains NaN (for example the `prefix_bf16` or `product` encoders when the exact scan already yields NaN)
+            /// would then sort as the nearest neighbour (sort key 0) instead of the farthest, silently returning wrong
+            /// top-k for `ORDER BY ... LIMIT k` without rescoring. Preserve NaN explicitly so `sqrt(NaN) = NaN` sorts it
+            /// last for ascending `ORDER BY`, matching the rescoring path and the exact scan.
             auto float32_type = make_intrusive<DataTypeFloat32>();
             const auto & zero_node = expression.addColumn(float32_type->createColumnConst(1, Field(0.0)), float32_type, "__quantize_zero");
-            converted = &expression.addFunction(FunctionFactory::instance().get("greatest", context), {converted, &zero_node}, {});
+            const auto & is_nan_node = expression.addFunction(FunctionFactory::instance().get("isNaN", context), {converted}, {});
+            const auto & clamped_node = expression.addFunction(FunctionFactory::instance().get("greatest", context), {converted, &zero_node}, {});
+            converted = &expression.addFunction(FunctionFactory::instance().get("if", context), {&is_nan_node, converted, &clamped_node}, {});
             converted = &expression.addFunction(FunctionFactory::instance().get("sqrt", context), {converted}, {});
         }
         if (!converted->result_type->equals(*sort_column_node->result_type))
