@@ -2717,13 +2717,20 @@ public:
         }
         else if constexpr (name_view == "bitTest")
         {
-            /// Big integers and `IPv6` are rejected for every row.
-            auto is_native = [](const DataTypePtr & type)
+            /// Out-of-range bit positions throw for only some rows of supported integer values,
+            /// including 128-bit and 256-bit values. Unsupported types fail for every row.
+            auto is_supported_value = [](const DataTypePtr & type)
+            {
+                auto nested = removeNullable(recursiveRemoveLowCardinality(type));
+                return isNativeInteger(nested) || isInt128(nested) || isUInt128(nested)
+                    || isInt256(nested) || isUInt256(nested) || isIPv4(nested);
+            };
+            auto is_native_position = [](const DataTypePtr & type)
             {
                 auto nested = removeNullable(recursiveRemoveLowCardinality(type));
                 return isNativeInteger(nested) || isIPv4(nested);
             };
-            if (!arguments[1].is_const && is_native(arguments[0].type) && is_native(arguments[1].type))
+            if (!arguments[1].is_const && is_supported_value(arguments[0].type) && is_native_position(arguments[1].type))
                 return true;
         }
 
