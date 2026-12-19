@@ -55,7 +55,12 @@ public:
 
     void setReadCompletedCallback(ReadCompletedCallback callback);
 
+    /// Sent along with the first response to each replica, see `ParallelReplicasDataflowStatistics`.
+    void setDataflowStatistics(ParallelReplicasDataflowStatistics statistics);
+
 private:
+    ParallelReadResponse handleRequestImpl(ParallelReadRequest request);
+
     /// `markReplicaAsUnavailable` with `mutex` held.
     void markReplicaAsUnavailableLocked(size_t replica_number);
 
@@ -70,6 +75,9 @@ private:
     std::optional<size_t> snapshot_replica_num;
     std::optional<ReadCompletedCallback> read_completed_callback;
     std::atomic_bool is_reading_completed{false};
+
+    std::optional<ParallelReplicasDataflowStatistics> dataflow_statistics;
+    SetWithMemoryTracking<size_t> replicas_sent_dataflow_statistics;
 
     /// `markReplicaAsUnavailable` might be called before any coordinator is created.
     /// In this case we remember the unavailable replicas and apply when coordinators are created.

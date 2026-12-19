@@ -128,3 +128,68 @@ def test_inactive_replica_excluded_from_parallel_replicas(start_cluster):
     )
     assert result == "4999950000\n"
     assert node1.contains_in_log(f"{{{query_id}}}.*number_of_replicas=2,")
+
+
+def test_automatic_parallel_replicas_statistics_reach_replicas(start_cluster):
+    # Automatic parallel replicas decide from statistics that each server measures by running a query on its own
+    # once. A server that adopts parallel replicas for a query sends those statistics to the replicas, so the query
+    # runs with parallel replicas the first time it comes to one of them, instead of once more on its own.
+    db = "autopr_stats_db"
+    for i, node in enumerate((node1, node2), start=1):
+        node.query(
+            f"CREATE DATABASE {db} ENGINE = Replicated('/test/databases/{db}', 'shard1', 'replica{i}')"
+        )
+    node1.query(
+        f"CREATE TABLE {db}.t (key UInt64, value String) ENGINE = ReplicatedMergeTree ORDER BY key "
+        "SETTINGS index_granularity = 8192"
+    )
+    node1.query(
+        f"INSERT INTO {db}.t SELECT number, toString(number) FROM numbers(1000000)"
+    )
+    node2.query(f"SYSTEM SYNC REPLICA {db}.t")
+
+    settings = {
+        "enable_parallel_replicas": 1,
+        "automatic_parallel_replicas_mode": 1,
+        "max_parallel_replicas": 2,
+        "cluster_for_parallel_replicas": db,
+        "parallel_replicas_local_plan": 1,
+        # Make the cost model favour parallel replicas on a table of this size.
+        "max_threads": 1,
+        "automatic_parallel_replicas_min_bytes_per_replica": 0,
+    }
+    query = f"SELECT key % 10 AS k, count(), sum(length(value)) FROM {db}.t GROUP BY k ORDER BY k"
+    expected = node1.query(query, settings={"enable_parallel_replicas": 0})
+
+    def run(node, name):
+        query_id = f"{name}_{uuid.uuid4().hex}"
+        assert node.query(query, query_id=query_id, settings=settings) == expected
+        node.query("SYSTEM FLUSH LOGS query_log")
+        return node.query(
+            "SELECT ProfileEvents['AutoParallelReplicasApplied'], ProfileEvents['AutoParallelReplicasNoStatistics'] "
+            f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        ).strip(), query_id
+
+    # The first run on `node1` measures the statistics, the second decides on them.
+    assert run(node1, "collect")[0] == "0\t1"
+    # The local replica can read the whole table before `node2` asks for work, and then `node2` is cancelled
+    # without a single response. Keep it waiting for its response instead, which carries the statistics.
+    node1.query("SYSTEM ENABLE FAILPOINT parallel_replicas_wait_for_unused_replicas")
+    applied, applied_query_id = run(node1, "apply")
+    assert applied == "1\t0"
+
+    # `node2` read its share of that query, and kept the statistics it was sent.
+    node2.query("SYSTEM FLUSH LOGS query_log")
+    assert (
+        node2.query(
+            "SELECT sum(ProfileEvents['AutoParallelReplicasStatisticsReceived']) FROM system.query_log "
+            f"WHERE initial_query_id = '{applied_query_id}' AND type = 'QueryFinish' AND NOT is_initial_query"
+        ).strip()
+        == "1"
+    )
+
+    # So the first run on `node2` already decides, the same way.
+    assert run(node2, "first_on_node2")[0] == "1\t0"
+
+    for node in (node1, node2):
+        node.query(f"DROP DATABASE {db} SYNC")
