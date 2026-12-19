@@ -36,10 +36,10 @@
         "ko/integrations/connectors/data-sources/gcs",
         "ko/integrations/connectors/data-ingestion/s3-minio",
         "ko/integrations/connectors/data-ingestion/s3-tigris",
+        "ko/integrations/connectors/data-ingestion/s3-seaweedfs",
         "ko/integrations/connectors/data-ingestion/emqx/index",
         "ko/integrations/connectors/data-ingestion/insert-local-files",
-        "ko/integrations/connectors/data-ingestion/jdbc-with-clickhouse",
-        "ko/integrations/connectors/data-ingestion/odbc-with-clickhouse"
+        "ko/integrations/connectors/data-ingestion/jdbc-with-clickhouse"
       ]
     },
     {
@@ -75,10 +75,12 @@
             "ko/integrations/connectors/data-visualization/tableau/tableau-analysis-tips"
           ]
         },
+        "ko/integrations/connectors/data-visualization/thoughtspot-and-clickhouse",
         {
           "expanded": false,
           "group": "Community integrations",
           "pages": [
+            "ko/integrations/connectors/data-visualization/community-integrations/arcodash-and-clickhouse",
             "ko/integrations/connectors/data-visualization/community-integrations/astrato-and-clickhouse",
             "ko/integrations/connectors/data-visualization/community-integrations/chartbrew-and-clickhouse",
             "ko/integrations/connectors/data-visualization/community-integrations/databrain-and-clickhouse",
@@ -89,6 +91,7 @@
             "ko/integrations/connectors/data-visualization/community-integrations/explo-and-clickhouse",
             "ko/integrations/connectors/data-visualization/community-integrations/fabi-and-clickhouse",
             "ko/integrations/connectors/data-visualization/community-integrations/hashboard-and-clickhouse",
+            "ko/integrations/connectors/data-visualization/community-integrations/hypequery-and-clickhouse",
             "ko/integrations/connectors/data-visualization/community-integrations/luzmo-and-clickhouse",
             "ko/integrations/connectors/data-visualization/community-integrations/mitzu-and-clickhouse",
             "ko/integrations/connectors/data-visualization/community-integrations/rocketbi-and-clickhouse",
@@ -102,9 +105,15 @@
       "expanded": true,
       "group": "Data ingestion",
       "pages": [
-        "ko/integrations/connectors/data-ingestion/index",
         "ko/integrations/connectors/data-ingestion/etl-tools/airbyte-and-clickhouse",
-        "ko/integrations/connectors/data-ingestion/etl-tools/airflow-and-clickhouse",
+        {
+          "expanded": false,
+          "group": "Apache Airflow",
+          "pages": [
+            "ko/integrations/connectors/data-ingestion/etl-tools/airflow-and-clickhouse",
+            "ko/integrations/connectors/data-ingestion/etl-tools/airflow-migrating-from-airflow-clickhouse-plugin"
+          ]
+        },
         "ko/integrations/connectors/data-ingestion/etl-tools/apify-and-clickhouse",
         {
           "expanded": false,
@@ -149,17 +158,11 @@
         },
         "ko/integrations/connectors/data-ingestion/etl-tools/bladepipe-and-clickhouse",
         {
-          "expanded": false,
-          "group": "dbt",
-          "pages": [
-            "ko/integrations/connectors/data-ingestion/etl-tools/dbt/index",
-            "ko/integrations/connectors/data-ingestion/etl-tools/dbt/features-and-configurations",
-            "ko/integrations/connectors/data-ingestion/etl-tools/dbt/materializations",
-            "ko/integrations/connectors/data-ingestion/etl-tools/dbt/materialization-materialized-view",
-            "ko/integrations/connectors/data-ingestion/etl-tools/dbt/guides"
-          ]
+          "$ref": "data-ingestion/etl-tools/dbt/navigation.json"
         },
-        "ko/integrations/connectors/data-ingestion/etl-tools/dlt-and-clickhouse",
+        {
+          "$ref": "data-ingestion/etl-tools/dlt/navigation.json"
+        },
         {
           "group": "Fivetran",
           "pages": [
@@ -179,10 +182,22 @@
           ]
         },
         {
+          "group": "Striim",
+          "pages": [
+            "ko/integrations/connectors/data-ingestion/etl-tools/striim/index",
+            "ko/integrations/connectors/data-ingestion/etl-tools/striim/get-started",
+            "ko/integrations/connectors/data-ingestion/etl-tools/striim/sample-pipeline"
+          ]
+        },
+        "ko/integrations/connectors/data-ingestion/etl-tools/workos",
+        {
           "expanded": false,
           "group": "Community integrations",
           "pages": [
             "ko/integrations/connectors/data-ingestion/community-integrations/artie-and-clickhouse",
+            "ko/integrations/connectors/data-ingestion/community-integrations/erathos",
+            "ko/integrations/connectors/data-ingestion/community-integrations/olake-and-clickhouse",
+            "ko/integrations/connectors/data-ingestion/community-integrations/sqlflow",
             {
               "group": "Estuary",
               "pages": [
@@ -202,6 +217,7 @@
         "ko/integrations/connectors/tools/data-integration-index",
         "ko/integrations/connectors/data-integrations/integrations/retool",
         "ko/integrations/connectors/data-integrations/integrations/easypanel",
+        "ko/integrations/connectors/data-integrations/integrations/microsoft-fabric",
         "ko/integrations/connectors/data-integrations/integrations/middleware",
         "ko/integrations/connectors/data-integrations/integrations/notion",
         "ko/integrations/connectors/data-integrations/integrations/splunk"
@@ -217,6 +233,7 @@
         "ko/integrations/connectors/sql-clients/dbeaver",
         "ko/integrations/connectors/sql-clients/dbvisualizer",
         "ko/integrations/connectors/sql-clients/jupysql",
+        "ko/integrations/connectors/sql-clients/libredb-studio",
         "ko/integrations/connectors/sql-clients/probedeck",
         "ko/integrations/connectors/sql-clients/qstudio",
         "ko/integrations/connectors/sql-clients/tablum",
@@ -228,12 +245,13 @@
       "group": "Tools",
       "pages": [
         "ko/integrations/connectors/tools/index",
+        "ko/integrations/connectors/tools/misc-index",
         "ko/integrations/connectors/tools/gui",
         "ko/integrations/connectors/tools/proxy",
-        "ko/integrations/connectors/tools/third-party-libraries"
+        "ko/integrations/connectors/tools/third-party-libraries",
+        "ko/integrations/connectors/tools/nightingale/index"
       ]
     }
   ],
-  "icon": "/images/icons/icon-connectors.svg",
   "item": "Connectors"
 }

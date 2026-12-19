@@ -2,8 +2,8 @@
 
 #include <atomic>
 #include <Core/Block.h>
-#include <boost/geometry.hpp>
 
+#include <Common/Geometry/Float32Types.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/IDictionarySource.h>
@@ -13,10 +13,8 @@
 namespace DB
 {
 
-namespace bg = boost::geometry;
-
 /** An interface for polygon dictionaries.
-  * Polygons are read and stored as multi_polygons from boost::geometry in Euclidean coordinates.
+  * Polygons are read and stored in Euclidean coordinates.
   * An implementation should inherit from this base class and preprocess the data upon construction if needed.
   * It must override the find method of this class which retrieves the polygon containing a single point.
   */
@@ -25,9 +23,9 @@ class IPolygonDictionary : public IDictionary
 public:
     /** Controls the different types of polygons allowed as input.
      *  The structure of a multi-polygon is as follows:
-     *      - A multi-polygon is represented by a nonempty array of polygons.
-     *      - A polygon is represented by a nonempty array of rings. The first element represents the outer ring. Zero
-     *        or more following rings are cut out from the polygon.
+     *      - A multi-polygon is represented by an array of polygons. An empty one contains no point.
+     *      - A polygon is represented by an array of rings. The first element represents the outer ring. Zero
+     *        or more following rings are cut out from the polygon. A polygon without rings contains no point.
      *      - A ring is represented by a nonempty array of points.
      *      - A point is represented by its coordinates stored in an according structure (see below).
      *  A simple polygon is represented by an one-dimensional array of points, stored in the according structure.
@@ -108,14 +106,14 @@ public:
 
     Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const override;
 
-    /** Single coordinate type. */
+    /** Single coordinate type: a dictionary can hold a lot of polygons, so the coordinates are stored in single precision. */
     using Coord = Float32;
     /** A two-dimensional point in Euclidean coordinates. */
-    using Point = bg::model::d2::point_xy<Coord, bg::cs::cartesian>;
-    /** A polygon in boost is a an outer ring of points with zero or more cut out inner rings. */
-    using Polygon = bg::model::polygon<Point>;
-    /** A ring in boost used for describing the polygons. */
-    using Ring = bg::model::ring<Point>;
+    using Point = Geo::Float32Point;
+    /** A ring used for describing the polygons: a closed sequence of points. */
+    using Ring = Geo::Float32Ring;
+    /** A polygon is an outer ring of points with zero or more cut out inner rings. */
+    using Polygon = Geo::Float32Polygon;
 
 protected:
     /** Returns true if the given point can be found in the polygon dictionary.
@@ -151,7 +149,7 @@ private:
      *  All other values are stored in one column per attribute.
      */
     void setup();
-    void blockToAttributes(const Block & block);
+    void blockToAttributes(const Block & block, size_t first_row);
     void loadData();
 
     /** Checks whether a given attribute exists and returns its index */
@@ -186,9 +184,9 @@ private:
     VectorWithMemoryTracking<size_t> polygon_index_to_attribute_value_index;
 
     /** Extracts a list of polygons from a column according to input_type and point_type.
-     *  The polygons are appended to the dictionary with the corresponding ids.
+     *  The polygons are appended to the dictionary with the corresponding ids: `first_row` + the row of the multi-polygon.
      */
-    void extractPolygons(const ColumnPtr & column);
+    void extractPolygons(const ColumnPtr & column, size_t first_row);
 
     /** Extracts a list of points from two columns representing their x and y coordinates. */
     static VectorWithMemoryTracking<Point> extractPoints(const Columns &key_columns);

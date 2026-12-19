@@ -1,0 +1,156 @@
+---
+sidebarTitle: 'dbt OSS、v2、Platform（ベータ）'
+slug: /integrations/dbt/dbt-core-v2-fusion-and-platform
+description: 'dbt OSS、dbt v2、dbt platform における ClickHouse アダプターのステータス'
+keywords: ['dbt', 'dbt v2', 'dbt platform', 'dbt oss', 'dbt fusion', 'dbt core v2']
+title: 'dbt OSS、v2、Platform（ベータ）'
+doc_type: 'reference'
+---
+
+import { ClickHouseSupportedBadge } from "/snippets/ja/components/ClickHouseSupported/ClickHouseSupported.jsx";
+import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
+
+<ClickHouseSupportedBadge />
+
+<BetaBadge link="https://github.com/ClickHouse/dbt-clickhouse/issues/660" />
+
+dbt は新しいエンジン上で再構築されており、ClickHouse は当初からその一部です。ClickHouse は dbt OSS と dbt v2 の両方で、新しい Rust ベースの dbt エンジンに対応しました。さらに、dbt platform から ClickHouse に接続できるようにもなりました。プロジェクト側の変更は不要です。現在 dbt Core 1.x で動作しているモデル、テスト、プロファイル はそのまま新しいエンジンでも動作し、異なるのは バイナリ だけです。
+
+ClickHouse は、dbt OSS、dbt v2、および dbt platform における最初のコミュニティアダプターです。dbt 自身のファーストパーティアダプターも同時に提供が始まりますが、dbt Labs 以外からの提供としては当社が最初です。dbt Core 1.x 向けの Python アダプター `dbt-clickhouse` が廃止されることはありません。dbt 1.x の リリース に追随して最新の状態を保ち、両方のアダプターを並列に保守していきます。
+
+<Warning>
+  **ベータであり、まだ GA ではありません。** dbt OSS、dbt v2、および dbt platform 向けの ClickHouse アダプターはベータです。dbt Core 1.x アダプター `dbt-clickhouse` は GA であり、本番環境での使用がサポートされています。このページの内容はその点に影響しません。
+</Warning>
+
+<Note>
+  **dbt Core 1.x のドキュメントは dbt OSS および dbt v2 にも当てはまります。** 新しいアダプターの挙動は両方のエンジンで同じです。他の dbt ページで説明されている プロファイル、model configs、materializations、マクロ は、dbt OSS、dbt v2、dbt platform でもそのまま動作します。例外については、以下の [v1 と v2 の 互換性](#parity) の各表に記載しています。
+</Note>
+
+<Note>
+  **dbt OSS** は、v2 エンジンの open-source (Apache 2.0) ビルド です。dbt v2 および dbt platform との関係については、[用語と availability](#terminology) を参照してください。
+</Note>
+
+dbt v2 アダプターは、2026 年 9 月にリリースされた dbt Core 1.x 版アダプターである `dbt-clickhouse` 1.10.3 と同等の機能を備えています。ただし、[v1 と v2 の互換性](#parity) セクションに記載されているとおり、いくつかの例外があります。
+
+## 用語と提供状況 {#terminology}
+
+dbt にはいくつかの形態があり、同じアダプターが複数の形態で動作する場合もあります。次の表では、それぞれの名称と現時点での ClickHouse のサポート状況を説明します。
+
+| 用語               | 概要                                                                                                                                                                                                 | ClickHouse のステータスと入手方法                                                                                                                                                                                                                                                                                                  |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **dbt Core 1.x** | Python ベースの dbt エンジンで、open source(Apache 2.0)。ClickHouse が提供するアダプターは `dbt-clickhouse` で、[ClickHouse GitHub 組織](https://github.com/ClickHouse/dbt-clickhouse)でメンテナンスされており、`dbt-core` と併せてインストールします。 | **GA、メンテナンス中。** dbt v2 と並列にリリースが継続されています。                                                                                                                                                                                                                                                                               |
+| **dbt OSS**      | dbt エンジンを Rust で全面的に書き換えたもので、open source(Apache 2.0)。この新バージョンには、v1 のすべての機能に加えていくつかのパフォーマンス改善が含まれます。                                                                                                | **ベータ。** dbt ドキュメントの [dbt v2 upgrade guide](https://docs.getdbt.com/docs/dbt-versions/core-upgrade/upgrading-to-v2) および [ClickHouse setup page for v2](https://docs.getdbt.com/docs/local/connect-data-platform/clickhouse-setup?version=2) を参照してください。ClickHouse アダプターは dbt のバイナリに同梱されているため、個別にインストールする package はありません。 |
+| **dbt v2**       | dbt OSS に、dbt Labs による追加機能(SQL の解釈、静的解析、LSP、VS Code 拡張機能、カラム認識)を加えたもの。クローズドソースであり、[dbt Product Licensing Agreement](https://www.getdbt.com/dbt-fusion-engine-license-agreement) に基づいてライセンスされます。    | **ベータ。** アダプターは v2 のバイナリ上で動作しますが、新しい SQL 機能は ClickHouse ではまだ利用できません。                                                                                                                                                                                                                                                    |
+| **dbt platform** | ホスト型の dbt(旧 dbt Cloud)。Studio IDE、スケジュール実行される job、環境、カタログ、Semantic Layer を提供します。このプラットフォームで動作するのは dbt v2 のみであるため、プラットフォーム上の ClickHouse は v2 アダプターを指します。                                         | **ベータ。** セットアップについては、dbt ドキュメントの [Connect ClickHouse](https://docs.getdbt.com/docs/platform/connect-data-platform/connect-clickhouse) を参照してください。                                                                                                                                                                        |
+
+## 現在のステータスの詳細 {#v2-adapter-status}
+
+ベータとは、v2 アダプターが `dbt-clickhouse` 1.10.3 と同等の機能を備えていることを意味します。ただし、[v1 と v2 の互換性](#parity) セクションに記載されている一部の例外を除きます。まずは開発環境またはステージング環境で dbt v2 を評価することを推奨します。プロジェクトが対応待ちの機能に依存している場合や、GA リリースの保証が必要な場合は、本番環境では dbt Core 1.x を引き続き使用してください。
+
+**次のステップ**: 残る例外を解消するとともに、`dbt-clickhouse` の新しいリリースに v2 を追従させていきます。ベータ以降も、残りの [dbt v2 固有の機能](#v2-functionality) への取り組みを継続します。
+
+GA はロードマップに含まれています。スケジュールについては dbt Labs と調整中であり、準備が整い次第このページを更新します。
+
+### ベータの対象外 {#out-of-scope}
+
+ClickHouse SQL インテリジェンス (静的解析、LSP、カラム認識) 、Semantic Layer、dbt platform の追加認証方式など、v2 専用の機能はベータの対象外です。これらの現状については、[dbt v2 固有の機能](#v2-functionality)を参照してください。
+
+### v1 と v2 の互換性 {#parity}
+
+以下の表は、`dbt-clickhouse`(v1)で利用できる機能と、dbt v2 アダプターでのステータスを比較したものです。注記がない限り、記載されているすべての機能は v1 でサポートされています。ステータス列は dbt v2 についての情報であり、dbt OSS にも同様に適用されます。比較の基準は `dbt-clickhouse` 1.10.3 です。同バージョンに含まれる機能は、「部分的」または「未対応」と記載された行と、[v2 での対応予定なし](#not-planned) に挙げた動作を除き、すべて v2 で動作します。
+
+<Badge color="green">サポート済み</Badge> 現在利用可能 · <Badge color="yellow">部分的</Badge> 制限付きで利用可能 · <Badge color="red">未対応</Badge> 実装待ち。
+
+#### Materializations {#parity-materializations}
+
+| 機能                                            | 機能の内容                                          | dbt v2                              | 注記                                                                                                                                                                                                                                                                                                     |
+| --------------------------------------------- | ---------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `view`                                        | 標準的な dbt の ビュー。                                | <Badge color="green">サポート済み</Badge> |                                                                                                                                                                                                                                                                                                           |
+| `table`                                       | エンジン および DDL オプションを指定したフルリビルド。                 | <Badge color="green">サポート済み</Badge> |                                                                                                                                                                                                                                                                                                           |
+| `incremental`                                 | 新しい行を append または merge する。                     | <Badge color="green">サポート済み</Badge> |                                                                                                                                                                                                                                                                                                           |
+| `materialized_view`                           | insert time に変換を行う ClickHouse の MV。            | <Badge color="green">サポート済み</Badge> |                                                                                                                                                                                                                                                                                                           |
+| `dictionary`                                  | キーのルックアップや join に使用する ClickHouse の Dictionary。 | <Badge color="green">サポート済み</Badge> |                                                                                                                                                                                                                                                                                                           |
+| `snapshot`                                    | Type 2 の緩やかに変化する次元。                            | <Badge color="green">サポート済み</Badge> |                                                                                                                                                                                                                                                                                                           |
+| `seed`                                        | CSV を テーブル として読み込む。                            | <Badge color="yellow">部分的</Badge>   | 数値のカラム型は `Int32`/`Float32` ではなく `Int64`/`Float64` として推論されます。明示的に指定するには `column_types` を使用してください。行は単一の `insert ... format CSV` ではなく、バッチ化された `INSERT ... VALUES` 文で読み込まれます。seed に設定した `query_settings` は無視されます ([ClickHouse/dbt-clickhouse#812](https://github.com/ClickHouse/dbt-clickhouse/issues/812)) 。 |
+| `ephemeral`                                   | インラインの CTE で、object は作成されません。                  | <Badge color="green">サポート済み</Badge> |                                                                                                                                                                                                                                                                                                           |
+| `distributed_table`、`distributed_incremental` | Distributed エンジン の背後に配置された分片化された テーブル。         | <Badge color="green">サポート済み</Badge> | v1 と同様に、プロファイルで `cluster` を設定したセルフマネージドクラスターが対象です。                                                                                                                                                                                                                                                        |
+
+#### モデル設定 {#parity-model-configuration}
+
+| Feature                                      | 機能の内容                              | dbt v2                              | Notes |
+| -------------------------------------------- | ---------------------------------- | ----------------------------------- | ----- |
+| エンジン、`ORDER BY`、`PARTITION BY`、`PRIMARY KEY` | MergeTree の中核的な DDL 制御。            | <Badge color="green">サポート済み</Badge> |       |
+| 有効期限 (TTL)                                   | 行およびカラムの有効期限。                      | <Badge color="green">サポート済み</Badge> |       |
+| テーブル設定とクエリ設定                                 | DDL および挿入時に適用されるモデルごとの `SETTINGS`。 | <Badge color="green">サポート済み</Badge> |       |
+| PROJECTION、索引、`sql_header`                   | セカンダリ構造と前置 SQL。                    | <Badge color="green">サポート済み</Badge> |       |
+| モデルコントラクトと制約                                 | ビルド時に適用されるカラム型と制約。                 | <Badge color="green">サポート済み</Badge> |       |
+| インクリメンタルモデルでのスキーマ進化                          | `on_schema_change` によるカラムの追加または同期。 | <Badge color="green">サポート済み</Badge> |       |
+| カラムの `codec` と `ttl`                         | カラムごとの圧縮と有効期限。                     | <Badge color="green">サポート済み</Badge> |       |
+
+#### テストとドキュメント {#parity-testing-and-docs}
+
+| 機能               | 内容                           | dbt v2                              | 備考 |
+| ---------------- | ---------------------------- | ----------------------------------- | -- |
+| データテスト           | 汎用テストと個別テスト。                 | <Badge color="green">サポート済み</Badge> |    |
+| 単体テスト            | フィクスチャ入力に対するモデルロジックの検証。      | <Badge color="green">サポート済み</Badge> |    |
+| ドキュメントの永続化       | 説明をClickHouseのコメントとして書き込みます。 | <Badge color="green">サポート済み</Badge> |    |
+| カタログおよびドキュメントの生成 | ドキュメントサイト向けのカラムメタデータ。        | <Badge color="green">サポート済み</Badge> |    |
+
+#### クラスターと Cloud {#parity-cluster-and-cloud}
+
+| 機能                             | 内容                                                           | dbt v2                              | 注記                                                                                                                                    |
+| ------------------------------ | ------------------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| ClickHouse Cloud               | 推奨されるベータ構成。                                                  | <Badge color="green">サポート済み</Badge> |                                                                                                                                       |
+| マルチレプリカの整合性                    | `select_sequential_consistency` および関連する read-after-write 設定。 | <Badge color="green">サポート済み</Badge> |                                                                                                                                       |
+| `ON CLUSTER` と replicated エンジン | セルフマネージドクラスターでの DDL の fan-out。                               | <Badge color="green">サポート済み</Badge> | プロファイルで `cluster` を設定します。DDL はすべてのノードに fan-out されますが、fan-out が不要な `Replicated` データベースは例外です。`disable_on_cluster` を使用すると、モデルごとに無効化できます。 |
+| `EXCHANGE TABLES`              | 再構築時のアトミックな入れ替え。                                             | <Badge color="green">サポート済み</Badge> |                                                                                                                                       |
+| カスタム接続設定                       | プロファイルレベルの `custom_settings`。                                | <Badge color="green">サポート済み</Badge> |                                                                                                                                       |
+| ClickHouse サーバーバージョン           | 最小サーバーバージョン。                                                 | <Badge color="green">サポート済み</Badge> | 両エンジンとも 25.3 以降。v2 で `UUID` カラムを読み取るには 26.7 以降が必要です。詳しくは [v2 での対応予定なし](#not-planned) を参照してください。                                       |
+
+#### マクロと操作 {#parity-macros-and-operations}
+
+| 機能                                                | 内容                                                            | dbt v2                              | 注記                                                                                                                                                                                                                                |
+| ------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| S3 table function マクロ                             | `clickhouse_s3source()` でモデル内から S3 を直接読み取ります。                 | <Badge color="green">サポート済み</Badge> |                                                                                                                                                                                                                                      |
+| クロスデータベースマクロ                                      | `dbt-utils` に含まれるようなヘルパー。                                     | <Badge color="green">サポート済み</Badge> |                                                                                                                                                                                                                                      |
+| Grants                                            | モデル設定による `GRANT` 文。                                     | <Badge color="green">サポート済み</Badge> |                                                                                                                                                                                                                                      |
+| `dbt clone`                                       | 環境間での zero-copy な `CLONE AS`。                                 | <Badge color="green">サポート済み</Badge> | MergeTree テーブル、seed、スナップショット、インクリメンタルモデルは `CLONE AS` でクローンされます。ビューおよびその他のエンジンは、v1 と同様にビューとして作成されるようフォールバックします。                                                                                                                       |
+| 実行結果の Query ID                                    | `system.query_log` と紐付けるための `adapter_response` 内の `query_id`。 | <Badge color="green">サポート済み</Badge> |                                                                                                                                                                                                                                      |
+| `loaded_at_field` または `loaded_at_query` によるソースの鮮度 | タイムスタンプカラムまたはカスタムクエリに基づく `dbt source freshness`。              | <Badge color="red">未対応</Badge>      | `should have a timestamp type, but got UInt32` エラーで失敗します。また、どちらの設定も持たないソースが 1 つでもあると、v1 のようにそのソースだけが失敗するのではなく、コマンド全体が停止します。この問題は [ClickHouse/dbt-clickhouse#813](https://github.com/ClickHouse/dbt-clickhouse/issues/813) で追跡されています。 |
+
+#### 接続と認証 {#parity-connectivity-and-auth}
+
+| 機能                | 概要                                                           | dbt v2                              | 注記                                                                                                                              |
+| ----------------- | ------------------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| プロトコル             | dbt が ClickHouse と通信する方式。                                    | <Badge color="green">サポート済み</Badge> | v2 では ADBC (HTTP 上の Arrow) 、v1 では HTTP と Native。                                                                                |
+| ユーザー名とパスワード、TLS   | 標準的な認証。                                                      | <Badge color="green">サポート済み</Badge> |                                                                                                                                 |
+| mTLS クライアント証明書    | `client_cert`、`client_cert_key`。                             | <Badge color="red">未対応</Badge>      | ドライバー側の対応が必要。オプションは受け付けられますが無視されます ([ClickHouse/dbt-clickhouse#794](https://github.com/ClickHouse/dbt-clickhouse/issues/794)) 。 |
+| HTTP client オプション | `connect_timeout`、`send_receive_timeout`、`server_host_name`。 | <Badge color="red">未対応</Badge>      | ドライバー側の対応が必要。オプションは受け付けられますが無視されます ([ClickHouse/dbt-clickhouse#795](https://github.com/ClickHouse/dbt-clickhouse/issues/795)) 。 |
+| 接続の再利用            | `reuse_connections: false` を指定すると、モデルごとに新規接続を開きます。           | <Badge color="red">未対応</Badge>      | オプションは受け付けられますが無視されます ([ClickHouse/dbt-clickhouse#815](https://github.com/ClickHouse/dbt-clickhouse/issues/815)) 。              |
+
+#### v2 での対応予定なし {#not-planned}
+
+v1 の一部の動作は v2 に引き継がれておらず、今後も引き継がれる予定はありません。上記の互換性テーブルには対応予定の作業のみを記載するため、これらの動作は利用可能な代替手段とともにここにまとめています。
+
+| 機能                                           | v1 での動作                                              | 対応予定がない理由                                                                                                                                                                                                                                             |
+| -------------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verify: false`                              | TLS 証明書の検証をスキップします。                                  | 暗号化は維持されるものの認証が行われなくなるため、通信経路上の第三者がサーバーになりすまし、認証情報を読み取れてしまいます。v2 は常に証明書を検証し、このキーは無視されます。クライアントが信頼する CA によって署名された証明書を使用してください。v2 でこの機能が必要な場合は、イシューを作成してください。                                                                                           |
+| `sync_request_timeout`、`compress_block_size` | Nativeプロトコルのクライアントを設定します。                             | Nativeプロトコルのクライアントは v1 にのみ存在します。v2 は HTTP 専用の ADBC ドライバーを介して接続するため、これらのキーで設定できる対象がありません。                                                                                                                                                               |
+| ソースの `database:`                             | ソースに `schema:` がない場合に、そのソースの ClickHouseデータベースを設定します。 | v2 はこのキーを無視し、ソースを `<source name>.<table>` として解決するため、モデルは `Database <source name> does not exist` エラーで失敗します。代わりにソースに `schema: <database>` を記述してください。この形式はどちらのエンジンでも動作します。                                                                              |
+| 26.7 より古い ClickHouseサーバーでの `UUID` カラム        | 任意のクエリで `UUID` カラムを返せます。                             | v2 はクエリ結果を Arrow フォーマットで受け取りますが、26.7 より前のサーバーは `UUID` を Arrow に変換できないため、`UUID` カラムを返す `SELECT` は `The type 'UUID' ... is not supported for conversion into Arrow data format` エラーで失敗します。これはサーバー側の制限であり、アダプター側での回避策はありません。ClickHouse 26.7 以降を使用してください。 |
+
+### dbt v2 固有の機能 {#v2-functionality}
+
+dbt v2 には、dbt Core 1.x には相当するものがない機能が追加されています。これらは ベータ の対象範囲外で、今後提供される予定です。その多くはエンジンが SQL ダイアレクトを理解していることを前提としていますが、ClickHouse 向けのダイアレクトはまだ存在せず、現在対応を進めています。凡例は上記と同じで、作業中のものには <Badge color="blue">対応中</Badge> を付けています。進捗は [ClickHouse/dbt-clickhouse#736](https://github.com/ClickHouse/dbt-clickhouse/issues/736) で管理しています。
+
+| 機能                             | 内容                                                                                                     | dbt v2                            | 注記                                                                                                                                                                 |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------ | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| エンジンにおける ClickHouse SQL ダイアレクト | 以下の静的機能の基盤となる、ダイアレクトを考慮した SQL パース。                                                                     | <Badge color="red">未対応</Badge>    | 計画中。                                                                                                                                                               |
+| 静的解析                           | warehouse にクエリを発行せずに行う、コンパイル時の SQL 検証と型チェック。                                                           | <Badge color="red">未対応</Badge>    | ダイアレクトが提供されるまで、ClickHouse プロジェクトでは強制的に `off` になります。                                                                                                                |
+| dbt platform でのカラムレベルのデータリネージ  | 実行アーティファクトから構築されるカラム単位のデータリネージビュー。                                                                     | <Badge color="yellow">部分的</Badge> | `dbt_project.yml` で識別子のクォートを無効にした場合のみ表示されます。プラットフォームのフォールバックパーサーが、バッククォートで囲まれた名前を受け付けないためです ([dbt-labs/dbt#16646](https://github.com/dbt-labs/dbt/issues/16646)) 。 |
+| エンジンによるカラムレベルのデータリネージ          | ローカルのドキュメントサイト向けに `dbt docs generate` が出力するデータリネージ。                                                    | <Badge color="red">未対応</Badge>    | 静的解析が必要です。                                                                                                                                                         |
+| LSP および VS Code拡張機能            | 編集時の、ダイアレクトを考慮した自動補完とカラム認識。                                                                            | <Badge color="yellow">部分的</Badge> | プロジェクトは公式の [dbt VS Code拡張機能](https://marketplace.visualstudio.com/items?itemName=dbtLabsInc.dbt) で開いて実行できますが、LSP 機能 (自動補完、カラム認識など) は ClickHouse ではまだ利用できません。       |
+| テーブルメタデータに基づくソースの鮮度            | `loaded_at_field` と `loaded_at_query` のいずれも設定されていないソースに対して、テーブルの最終更新時刻をもとに `dbt source freshness` を実行。 | <Badge color="blue">対応中</Badge>   | 実装中です ([ClickHouse/dbt-clickhouse#814](https://github.com/ClickHouse/dbt-clickhouse/issues/814))。                                                                  |
+| Semantic Layer / MetricFlow    | dbt で定義し、Semantic Layer 経由でクエリするメトリクス。                                                                 | <Badge color="red">未対応</Badge>    | ClickHouse のサポートは MetricFlow にマージ済みです。Semantic Layer で利用できるよう、dbt Labs と連携して取り組んでいます。                                                                              |
+| アダプター呼び出しの記録と再適用               | `--fs-record` / `--fs-replay` により、warehouse なしでJobを再実行。                                                | <Badge color="yellow">部分的</Badge> | ClickHouse のカタログ情報 (`ON CLUSTER`、`EXCHANGE`、MV のリンク) は記録されないため、再適用時に異なる DDL がレンダリングされる場合があります。                                                                     |
+| dbt platform での認証方式の拡充         | プラットフォームから ClickHouse への接続方法。                                                                          | <Badge color="yellow">部分的</Badge> | 現時点ではユーザー名とパスワードのみに対応しています。その他の方式も計画中です。                                                                                                                           |

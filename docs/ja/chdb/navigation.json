@@ -16,7 +16,8 @@
         "ja/chdb/install/go",
         "ja/chdb/install/rust",
         "ja/chdb/install/bun",
-        "ja/chdb/install/c"
+        "ja/chdb/install/c",
+        "ja/chdb/install/adbc"
       ]
     },
     {
@@ -81,6 +82,5 @@
       ]
     }
   ],
-  "icon": "/images/icons/icon-chdb.svg",
   "item": "chDB"
 }

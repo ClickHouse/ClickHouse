@@ -1,0 +1,3 @@
+tx1	running_before_reconnect	3
+rolled_back_after_reconnect	INVALID_TRANSACTION
+tx1	usable_after_rollback	3

@@ -1,0 +1,143 @@
+---
+title: '为什么 system.errors 会显示执行成功的查询的错误？'
+sidebarTitle: 'system.errors 会统计成功查询中的错误'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries
+description: 'system.errors 会统计服务器引发的每一个异常，包括服务器内部已处理的异常，因此即使所有查询都执行成功，计数器仍可能增长。请使用 system.query_log 查找真正失败的查询。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['System Tables', 'Errors and Exceptions', 'Troubleshooting']
+keywords: ['system.errors', 'system.error_log', 'system.query_log', 'CANNOT_PARSE_INPUT_ASSERTION_FAILED', 'false positive', 'exceptions']
+---
+
+[`system.errors`](/zh/reference/system-tables/errors) 为每个错误代码维护一个计数器，每当服务器引发带有该代码的异常时，对应的计数器就会加一。该表无法区分这个异常最终是导致了查询失败，还是已在服务器内部被捕获并处理。因此，计数器不为零并不代表有查询失败。要查找失败的查询，请使用 [`system.query_log`](/zh/reference/system-tables/query_log)。
+
+## 示例：被跳过的行 {#example-a-skipped-row}
+
+[`input_format_allow_errors_num`](/zh/reference/settings/formats/input-format#input_format_allow_errors_num) 设置允许查询跳过无法解析的行。下面的第二行在本应是数字的位置填入了文本：
+
+```sql
+SELECT *
+FROM format(CSV, 'id UInt32, name String', '1,first\nabc,second\n3,third\n')
+SETTINGS input_format_allow_errors_num = 1;
+```
+
+```text
+   ┌─id─┬─name──┐
+1. │  1 │ first │
+2. │  3 │ third │
+   └────┴───────┘
+```
+
+该查询执行成功，返回了两条有效行。但在跳过错误行之前，解析器仍为其引发了异常，并且 `system.errors` 对此进行了计数：
+
+```sql
+SELECT
+    name,
+    code,
+    value,
+    last_error_message
+FROM system.errors
+WHERE name = 'CANNOT_PARSE_INPUT_ASSERTION_FAILED'
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+name:               CANNOT_PARSE_INPUT_ASSERTION_FAILED
+code:               27
+value:              1
+last_error_message: Cannot parse input: expected ',' before: 'abc,second\n3,third\n'
+```
+
+`system.errors` 的 `query_id` 列记录了每种错误最近一次引发异常的查询。将其与 `system.query_log` 连接后可以看到，该查询已执行完毕，并未出现异常：
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    e.name AS counted_error,
+    q.type,
+    q.exception_code
+FROM system.errors AS e
+INNER JOIN system.query_log AS q ON q.query_id = e.query_id
+WHERE e.name = 'CANNOT_PARSE_INPUT_ASSERTION_FAILED'
+    AND q.type != 'QueryStart';
+```
+
+```text
+   ┌─counted_error───────────────────────┬─type────────┬─exception_code─┐
+1. │ CANNOT_PARSE_INPUT_ASSERTION_FAILED │ QueryFinish │              0 │
+   └─────────────────────────────────────┴─────────────┴────────────────┘
+```
+
+## 示例：格式检测 {#example-format-detection}
+
+某些功能的工作机制是先尝试执行某个操作，再处理失败的情况。如果您未指定数据的格式，ClickHouse 会逐一尝试各个候选格式来[检测格式](/zh/concepts/features/operations/insert/schema-inference#automatic-format-detection)。每次不匹配的尝试都会在服务器内部引发一个异常：
+
+```sql
+SELECT * FROM format('10,20,30\n40,50,60');
+```
+
+```text
+   ┌─c1─┬─c2─┬─c3─┐
+1. │ 10 │ 20 │ 30 │
+2. │ 40 │ 50 │ 60 │
+   └────┴────┴────┘
+```
+
+```sql
+SELECT
+    name,
+    value
+FROM system.errors
+ORDER BY name;
+```
+
+在一个刚启动、仅运行过本文中两条查询的测试实例上，尽管没有任何查询失败，该表中现已出现四个错误码 (具体有哪些取决于版本) ：
+
+```text
+   ┌─name────────────────────────────────┬─value─┐
+1. │ ATTEMPT_TO_READ_AFTER_EOF           │     1 │
+2. │ CANNOT_PARSE_INPUT_ASSERTION_FAILED │     8 │
+3. │ INCORRECT_DATA                      │     6 │
+4. │ UNKNOWN_TYPE                        │     1 │
+   └─────────────────────────────────────┴───────┘
+```
+
+## 错误的来源 {#where-the-errors-come-from}
+
+这些计数器在整个服务器范围内统计，并自服务器启动起持续累计。其中包括：
+
+* 服务器在查询成功执行过程中引发并处理的异常，如上文示例所示；
+* 后台操作的异常，例如失败后被重试的变更，这类异常发生在任何查询之外；
+* 所有用户和应用程序的失败查询，包括客户端重试后成功的查询；
+* 在分布式查询期间从其他服务器接收到的异常，这些异常会单独计入 `remote = 1` 的行中。
+
+数据在哪一端解析同样重要；对于 `clickhouse-client`，这取决于插入方式：
+
+* 当插入为异步 (`async_insert = 1`，自 ClickHouse 26.2 起为默认值) 或客户端以 `--inline-insert-data` 运行时，紧跟在查询文本之后的数据 (`INSERT ... FORMAT CSV` 及其后的行，或 `INSERT ... VALUES`) 会以文本形式发送到服务器。由服务器解析这些数据并统计解析异常，客户端则将错误报告为 `Received exception from server`。
+* 同步插入 (`async_insert = 0`) 的数据，以及客户端从标准输入或通过 `FROM INFILE` 读取的数据，均由客户端解析。这类解析错误会报告为 `Error on processing query`，不会到达服务器。
+
+通过 HTTP 接口插入时，数据由服务器解析，其解析异常也计入服务器端。
+
+<Note>
+  在 ClickHouse 26.8 之前，普通的 `INSERT ... VALUES` 可能会使 `CANNOT_PARSE_INPUT_ASSERTION_FAILED` 等解析错误计数器递增：当 `Values` 格式的快速解析器无法读取某个值时，会将该值作为 SQL 表达式重新解析，即使插入最终成功，失败的首次尝试仍会被计入。自 26.8 起，这些尝试不再计入。
+</Note>
+
+## 如何查找真正失败的查询 {#how-to-find-real-failures}
+
+失败的查询记录在 `system.query_log` 中，其 `type` 为 `ExceptionBeforeStart` 或 `ExceptionWhileProcessing`：
+
+```sql
+SELECT
+    errorCodeToName(exception_code) AS error,
+    count() AS failed_queries
+FROM system.query_log
+WHERE type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY error
+ORDER BY failed_queries DESC;
+```
+
+请将 `system.errors` 及其在 [`system.error_log`](/zh/reference/system-tables/error_log) 中的历史记录视为服务器上出现异常的提示；只有在确定某个错误代码不会在正常运行期间引发时，才针对其计数器设置告警。`system.errors` 的参考文档页面也给出了同样的建议。

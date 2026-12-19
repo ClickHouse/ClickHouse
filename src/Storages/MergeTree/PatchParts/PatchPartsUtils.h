@@ -1,11 +1,13 @@
 #pragma once
 
 #include <Core/Block.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/MergeTree/Compaction/PartProperties.h>
 #include <Storages/MergeTree/MergeTreeCommittingBlock.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -13,7 +15,7 @@ namespace DB
 struct MergeTreePartition;
 class ColumnLowCardinality;
 
-using PartitionIdToMaxBlock = std::unordered_map<String, Int64>;
+using PartitionIdToMaxBlock = UnorderedMapWithMemoryTracking<String, Int64>;
 using PartitionIdToMaxBlockPtr = std::shared_ptr<const PartitionIdToMaxBlock>;
 
 /// Returns patches from patch_part required to be applied to source_part.
@@ -47,7 +49,7 @@ std::pair<UInt64, UInt64> getPartNameRange(const ColumnLowCardinality & part_nam
 
 std::pair<UInt64, UInt64> getPartNameOffsetRange(
     const ColumnLowCardinality & part_name_column,
-    const PaddedPODArray<UInt64> & part_offset_data,
+    PaddedSpan<const UInt64> part_offset_data,
     const String & part_name,
     UInt64 part_offset_begin, UInt64 part_offset_end);
 
@@ -93,5 +95,19 @@ PatchesByPartition getPatchPartsByPartition(const DataPartsVector & patch_parts,
 
 PatchInfosByPartition getPatchPartsByPartition(const std::vector<MergeTreePartInfo> & patch_parts, Int64 max_data_version);
 PatchInfosByPartition getPatchPartsByPartition(const std::vector<MergeTreePartInfo> & patch_parts, const CommittingBlocks & committing_blocks);
+
+/// Data versions of the regular parts collected by partition id. Versions are sorted and deduplicated.
+using DataVersionsByPartition = std::unordered_map<String, std::vector<Int64>>;
+
+/// Returns data versions of the regular (not patch) parts collected by partition id.
+DataVersionsByPartition getDataVersionsByPartition(const DataPartsVector & parts);
+DataVersionsByPartition getDataVersionsByPartition(const std::vector<MergeTreePartInfo> & parts);
+
+/// Returns the data version of some regular part of the partition that lies between from and to, if there is one.
+/// The bounds are unordered because merge order is independent of data-version order.
+/// A merge of patch parts unions their ranges of data versions, and a patch part is applied to a part either
+/// wholly or not at all. Therefore a merge whose result spans the data version of an existing part produces
+/// a patch that can be neither applied nor skipped for that part. See 'patchHasHigherDataVersion'.
+std::optional<Int64> findDataVersionInRange(const DataVersionsByPartition & data_versions, const String & partition_id, Int64 from, Int64 to);
 
 }

@@ -44,6 +44,9 @@
   * `expectStrip`), pinning the agreement of the two paths - the regex heuristic this replaced took
   * `WITH 1 AS format SELECT format JSONCompactColumns SETTINGS max_threads = 1` and
   * `SELECT 1 -- FORMAT JSON` for a real trailing clause.
+  *
+  * `detectIntoOutfile` (the `PlayDetectIntoOutfile` cases) is ported here too: it walks the same
+  * tokens to find a real `INTO OUTFILE 'file'` clause.
   */
 
 namespace
@@ -172,7 +175,10 @@ std::vector<Tok> tokensBeforeInlineInsertPayload(const std::vector<Tok> & tokens
 {
     int depth = 0;
     bool saw_insert = false;
-    bool saw_statement_keyword = false;
+    bool leading_with = false;
+    bool leading_explain = false;
+    int with_depth = -1;
+    bool alias_follows = false;
     bool saw_select_source = false;
     bool select_reads_inline_data = false;
     for (size_t i = 0; i < tokens.size(); ++i)
@@ -183,26 +189,77 @@ std::vector<Tok> tokensBeforeInlineInsertPayload(const std::vector<Tok> & tokens
             select_reads_inline_data = true;
         if (isOpeningBracket(t.type))
         {
+            alias_follows = false;
             ++depth;
             continue;
         }
         if (isClosingBracket(t.type))
         {
+            alias_follows = false;
             if (depth > 0)
                 --depth;
             continue;
         }
         if (depth != 0 || t.type != DB::TokenType::BareWord)
+        {
+            alias_follows = false;
             continue;
+        }
 
         const std::string lower = toLower(t.text);
-        if (!saw_statement_keyword)
+        if (!saw_insert)
         {
-            saw_statement_keyword = true;
-            saw_insert = lower == "insert";
-            if (!saw_insert)
-                return tokens;
-            continue;
+            if (leading_with && depth == with_depth)
+            {
+                if (alias_follows)
+                {
+                    alias_follows = false;
+                    continue;
+                }
+                if (lower == "as")
+                {
+                    alias_follows = true;
+                    continue;
+                }
+                if (i + 1 < tokens.size() && tokens[i + 1].type == DB::TokenType::BareWord && toLower(tokens[i + 1].text) == "as")
+                    continue;
+            }
+            if (lower == "insert")
+            {
+                saw_insert = true;
+                continue;
+            }
+            if (!leading_with && lower == "with")
+            {
+                leading_with = true;
+                with_depth = depth;
+                continue;
+            }
+            if (!leading_with && !leading_explain && lower == "explain")
+            {
+                leading_explain = true;
+                continue;
+            }
+            /// Enumerating the statements that can follow is hopeless - `ParserExplainQuery` hands
+            /// `EXPLAIN AST ...` to the full `ParserQuery` - so keep walking only while the prefix
+            /// itself is unresolved. A `WITH` prefix has nothing left here: its aliases are already
+            /// consumed above, so any other bare word resolves the statement.
+            if (leading_explain && !leading_with)
+            {
+                /// The `EXPLAIN` kinds of `ParserExplainQuery`, spelled as individual words.
+                static const std::vector<std::string> explain_kind_words = {
+                    "ast", "syntax", "query", "tree", "pipeline", "plan", "estimate", "table", "override",
+                    "current", "transaction", "analyze", "whatif", "substrait"};
+                if (std::find(explain_kind_words.begin(), explain_kind_words.end(), lower) != explain_kind_words.end())
+                    continue;
+                /// The optional settings list between the kind and the explained query: each entry
+                /// is `name = value`, so a name is followed by `=` and a bare-word value precedes one.
+                if (i + 1 < tokens.size() && tokens[i + 1].type == DB::TokenType::Equals)
+                    continue;
+                if (i > 0 && tokens[i - 1].type == DB::TokenType::Equals)
+                    continue;
+            }
+            return tokens;
         }
         if (lower == "select" || lower == "with" || lower == "from")
         {
@@ -284,6 +341,36 @@ std::string stripExplicitFormat(const std::string & query, const std::vector<Tok
     return query.substr(0, clause->start) + query.substr(clause->end);
 }
 
+/// Faithful port of `detectIntoOutfile` from play.html: a real `INTO OUTFILE 'file'` clause is a
+/// `BareWord` `into` at bracket depth 0, immediately followed by a `BareWord` `outfile` and a
+/// string literal or a heredoc. The page sends such a query unframed and saves its result as a file.
+bool detectIntoOutfile(const std::vector<Tok> & all_tokens)
+{
+    const std::vector<Tok> tokens = tokensBeforeInlineInsertPayload(all_tokens);
+    int depth = 0;
+    for (size_t i = 0; i + 2 < tokens.size(); ++i)
+    {
+        const Tok & t = tokens[i];
+        if (isOpeningBracket(t.type))
+        {
+            ++depth;
+        }
+        else if (isClosingBracket(t.type))
+        {
+            if (depth > 0)
+                --depth;
+        }
+        else if (
+            depth == 0 && t.type == DB::TokenType::BareWord && toLower(t.text) == "into"
+            && tokens[i + 1].type == DB::TokenType::BareWord && toLower(tokens[i + 1].text) == "outfile"
+            && (tokens[i + 2].type == DB::TokenType::StringLiteral || tokens[i + 2].type == DB::TokenType::HereDoc))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Every case runs through BOTH tokenizations: the real `DB::Lexer` (the WASM path) and the fallback
 /// tokenizer (the no-WebAssembly path). The regex heuristic the fallback replaced reintroduced
 /// exactly the context bugs the walk fixes - `WITH 1 AS format SELECT format JSONCompactColumns
@@ -301,6 +388,12 @@ void expectStrip(const std::string & query, const std::string & expected)
 {
     EXPECT_EQ(stripExplicitFormat(query, tokenizeSignificant(query)), expected) << "query: " << query;
     EXPECT_EQ(stripExplicitFormat(query, fallbackTokenizeSignificant(query)), expected) << "fallback tokenizer, query: " << query;
+}
+
+void expectIntoOutfile(const std::string & query, bool expected)
+{
+    EXPECT_EQ(detectIntoOutfile(tokenizeSignificant(query)), expected) << "query: " << query;
+    EXPECT_EQ(detectIntoOutfile(fallbackTokenizeSignificant(query)), expected) << "fallback tokenizer, query: " << query;
 }
 
 }
@@ -328,6 +421,29 @@ TEST(PlayDetectExplicitFormat, RealFormatClause)
     expectFormat("SELECT 1 FORMAT JSON;", "JSON");
     /// The `SETTINGS` clause may follow the `FORMAT` clause.
     expectFormat("SELECT 1 FORMAT TSV SETTINGS max_threads = 1", "TSV");
+}
+
+TEST(PlayDetectExplicitFormat, LeadingWithAndExplainReadOnlyStatementsDoNotBecomeInsert)
+{
+    /// A prefix walk must stop after it has resolved `WITH` / `EXPLAIN` to any non-`INSERT`
+    /// statement. Otherwise an ordinary identifier named `insert` in a later table position makes
+    /// the walker treat the real trailing clause as inline insert input.
+    expectFormat("EXPLAIN AST DESCRIBE TABLE insert FORMAT TabSeparated", "TabSeparated");
+    expectFormat("WITH 1 AS x SHOW CREATE TABLE insert FORMAT TabSeparated", "TabSeparated");
+    expectFormat("WITH 1 AS x EXISTS TABLE insert FORMAT TabSeparated", "TabSeparated");
+    /// `EXPLAIN AST` is parsed by the full `ParserQuery`, so the statement it wraps can be any
+    /// kind at all. The walk must not depend on a list of statement starters.
+    expectFormat("EXPLAIN AST DETACH TABLE insert FORMAT TabSeparated", "TabSeparated");
+    expectFormat("EXPLAIN AST UNDROP TABLE insert FORMAT TabSeparated", "TabSeparated");
+    expectFormat("EXPLAIN AST ATTACH TABLE insert FORMAT TabSeparated", "TabSeparated");
+    /// The true wrapped `INSERT` case is still an input format, never an output clause.
+    expectFormat("EXPLAIN AST INSERT INTO t FORMAT TabSeparated", std::nullopt);
+    expectFormat("EXPLAIN INSERT INTO t FORMAT TabSeparated", std::nullopt);
+    expectFormat("WITH 1 AS x INSERT INTO t FORMAT TabSeparated", std::nullopt);
+    /// The settings list `ParserExplainQuery` accepts between the kind and the explained query
+    /// keeps the prefix unresolved.
+    expectFormat("EXPLAIN PLAN header = 1 INSERT INTO t FORMAT TabSeparated", std::nullopt);
+    expectFormat("EXPLAIN PLAN header = true INSERT INTO t FORMAT TabSeparated", std::nullopt);
 }
 
 TEST(PlayDetectExplicitFormat, QuotedFormatNameIsARealClause)
@@ -478,4 +594,39 @@ TEST(PlayDetectExplicitFormat, LargeQueryIsTokenizedWithoutALimit)
     expectFormat("SELECT '" + padding + " FORMAT JSON' AS s", std::nullopt);
     /// The strip is span-based, so it removes only that far-away clause.
     expectStrip("SELECT 1 /* " + padding + " */ FORMAT JSON", "SELECT 1 /* " + padding + " */ ");
+}
+
+TEST(PlayDetectIntoOutfile, RealClause)
+{
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv'", true);
+    expectIntoOutfile("select 1 into outfile 'a.csv'", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv';", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' FORMAT TSV", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' COMPRESSION 'gzip' LEVEL 3 FORMAT TSV", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' AND STDOUT", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' APPEND", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE 'a.csv' TRUNCATE", true);
+    expectIntoOutfile("SELECT 1 UNION ALL SELECT 2 INTO OUTFILE 'a.tsv' SETTINGS max_threads = 1", true);
+    expectIntoOutfile("SELECT (1) INTO OUTFILE 'a.csv'", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE $$a.csv$$", true);
+    expectIntoOutfile("SELECT 1 INTO OUTFILE $f$a.csv$f$", true);
+}
+
+TEST(PlayDetectIntoOutfile, NotAClause)
+{
+    expectIntoOutfile("", false);
+    expectIntoOutfile("SELECT 1", false);
+    expectIntoOutfile("SELECT 1 AS into", false);
+    /// A mention in a string literal or a comment.
+    expectIntoOutfile("SELECT 'INTO OUTFILE a.csv'", false);
+    expectIntoOutfile("SELECT 1 -- INTO OUTFILE 'a.csv'\n", false);
+    expectIntoOutfile("SELECT 1 /* INTO OUTFILE 'a.csv' */", false);
+    expectIntoOutfile("SELECT $$INTO OUTFILE 'a.csv'$$", false);
+    /// Only the top-level query has output options.
+    expectIntoOutfile("SELECT * FROM (SELECT 1 INTO OUTFILE 'a.csv')", false);
+    /// A table named `outfile` is not followed by a string literal.
+    expectIntoOutfile("INSERT INTO outfile VALUES (1)", false);
+    expectIntoOutfile("INSERT INTO outfile SELECT 'a.csv'", false);
+    /// Inline insert payload is data, not SQL.
+    expectIntoOutfile("INSERT INTO FUNCTION null('line String') FORMAT LineAsString\nSELECT 1 INTO OUTFILE 'a.csv'", false);
 }
