@@ -277,3 +277,41 @@ select * from table_1 order by x settings additional_result_filter='x in (select
 select count() as c from table_1 settings additional_result_filter='c in (select 4)';
 4
 select count() as c from table_1 settings additional_result_filter='c in (select 3)';
+-- additional_table_filters of a Merge table applies to all its tables, also next to a Distributed one
+-- { echoOn }
+select key, value from atf_merge order by key settings additional_table_filters = {'atf_merge' : 'value >= 20'};
+2	20
+5	50
+6	60
+select value >= 20, count() from atf_merge group by 1 order by 1 settings additional_table_filters = {'atf_merge' : 'value >= 20'};
+1	3
+select key, value from atf_merge order by key settings additional_table_filters = {'atf_merge' : 'value >= 20', 'atf_local' : 'value < 20'};
+2	20
+5	50
+6	60
+select count() from atf_merge2 settings additional_table_filters = {'atf_merge2' : 'value >= 20'};
+5
+select count() from merge(currentDatabase(), '^(atf_local|atf_remote_dist)$') as m settings additional_table_filters = {'m' : 'value >= 20'};
+3
+select count() from atf_merge_outer settings additional_table_filters = {'atf_merge_outer' : 'value >= 20'};
+3
+select count() from atf_merge_dist settings additional_table_filters = {'atf_merge_dist' : 'value >= 55'};
+2
+select count() > 0 from (explain select count() from atf_merge_dist settings additional_table_filters = {'atf_merge_dist' : 'value >= 20'}) where explain ilike '%MergingAggregated%';
+1
+-- the filter is applied once: a non-deterministic filter keeps about half of the rows
+-- { echoOn }
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'rand64() % 2 = 0'};
+1
+select count() between 45000 and 55000 from atf_merge_big array join [1] as one settings additional_table_filters = {'atf_merge_big' : 'rand64() % 2 = 0'};
+1
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'coin = 0'};
+1
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : '`tup.b` = 0'};
+1
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'arrayReduce(\'groupArraySample(1)\', [0, 1])[1] = 0'};
+1
+-- also when only the underlying table declares the ALIAS column
+-- { echoOn }
+select count() between 45000 and 55000 from atf_merge_phys settings additional_table_filters = {'atf_merge_phys' : 'coin = 0'};
+1

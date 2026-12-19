@@ -36,7 +36,6 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageDummy.h>
-#include <Storages/StorageExecutable.h>
 #include <Storages/StorageView.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageMerge.h>
@@ -271,50 +270,6 @@ bool containsNonDeterministicFunction(const QueryTreeNodePtr & node)
     for (const auto & child : node->getChildren())
     {
         if (containsNonDeterministicFunction(child))
-            return true;
-    }
-    return false;
-}
-
-/// Whether the `LATERAL` subquery contains a function whose value may differ between two evaluations
-/// within one query (`rand`, `generateUUIDv4`, `rowNumberInAllBlocks`, ...). Decorrelation evaluates the
-/// subquery once per distinct value of the correlated columns, not once per outer row, so two outer rows
-/// with the same correlated values would share one result. Unlike `containsNonDeterministicFunction`, this
-/// uses `isDeterministicInScopeOfQuery`, so `now` and server constants such as `hostName` are accepted.
-/// Table functions that generate random rows (`generateRandom`, `fuzzJSON`, `fuzzQuery`) count as well, and
-/// so do tables with their engines (`GenerateRandom`, `FuzzQuery`, `FuzzJSON`) and script-backed reads
-/// (the `executable` table function, `Executable` and `ExecutablePool` tables).
-bool containsFunctionVolatileInScopeOfQuery(const QueryTreeNodePtr & node)
-{
-    if (!node)
-        return false;
-
-    if (const auto * function_node = node->as<FunctionNode>())
-    {
-        if (auto function = function_node->getFunction();
-            function && (!function->isDeterministicInScopeOfQuery() || function->isStateful()))
-            return true;
-    }
-    else if (const auto * table_function_node = node->as<TableFunctionNode>())
-    {
-        if (const auto & table_function = table_function_node->getTableFunction();
-            table_function && !table_function->isDeterministicInScopeOfQuery())
-            return true;
-    }
-    else if (const auto * table_node = node->as<TableNode>())
-    {
-        /// Tables backed by the engines of the volatile table functions sample new rows on every read.
-        const auto & storage = table_node->getStorage();
-        if (typeid_cast<const StorageExecutable *>(storage.get()))
-            return true;
-        const auto storage_name = storage->getName();
-        if (storage_name == "GenerateRandom" || storage_name == "FuzzQuery" || storage_name == "FuzzJSON")
-            return true;
-    }
-
-    for (const auto & child : node->getChildren())
-    {
-        if (containsFunctionVolatileInScopeOfQuery(child))
             return true;
     }
     return false;
@@ -1277,31 +1232,6 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
             return;
         }
     }
-}
-
-/// AST-level counterpart of `containsFunctionVolatileInScopeOfQuery`, for filters that are not part of the
-/// query tree. A function that is not found in `FunctionFactory` is treated as volatile (fail-close).
-bool astContainsFunctionVolatileInScopeOfQuery(const ASTPtr & ast, const ContextPtr & context)
-{
-    if (!ast)
-        return false;
-
-    if (const auto * function = ast->as<ASTFunction>())
-    {
-        if (!function->name.empty() && function->name != "lambda")
-        {
-            auto builder = FunctionFactory::instance().tryGet(function->name, context);
-            if (!builder || !builder->isDeterministicInScopeOfQuery() || builder->isStateful())
-                return true;
-        }
-    }
-
-    for (const auto & child : ast->children)
-    {
-        if (astContainsFunctionVolatileInScopeOfQuery(child, context))
-            return true;
-    }
-    return false;
 }
 
 /// Whether a table read inside the `LATERAL` subquery gets a hidden filter (a row policy or

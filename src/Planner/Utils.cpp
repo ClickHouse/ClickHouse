@@ -26,6 +26,9 @@
 
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDummy.h>
+#include <Storages/StorageExecutable.h>
+
+#include <TableFunctions/ITableFunction.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionContainsColumnMatcher.h>
@@ -877,6 +880,65 @@ ASTPtr parseAdditionalResultFilter(const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks]);
     return additional_result_filter_ast;
+}
+
+bool containsFunctionVolatileInScopeOfQuery(const QueryTreeNodePtr & node)
+{
+    if (!node)
+        return false;
+
+    if (const auto * function_node = node->as<FunctionNode>())
+    {
+        if (auto function = function_node->getFunction();
+            function && (!function->isDeterministicInScopeOfQuery() || function->isStateful()))
+            return true;
+    }
+    else if (const auto * table_function_node = node->as<TableFunctionNode>())
+    {
+        if (const auto & table_function = table_function_node->getTableFunction();
+            table_function && !table_function->isDeterministicInScopeOfQuery())
+            return true;
+    }
+    else if (const auto * table_node = node->as<TableNode>())
+    {
+        /// Tables backed by the engines of the volatile table functions sample new rows on every read.
+        const auto & storage = table_node->getStorage();
+        if (typeid_cast<const StorageExecutable *>(storage.get()))
+            return true;
+        const auto storage_name = storage->getName();
+        if (storage_name == "GenerateRandom" || storage_name == "FuzzQuery" || storage_name == "FuzzJSON")
+            return true;
+    }
+
+    for (const auto & child : node->getChildren())
+    {
+        if (containsFunctionVolatileInScopeOfQuery(child))
+            return true;
+    }
+    return false;
+}
+
+bool astContainsFunctionVolatileInScopeOfQuery(const ASTPtr & ast, const ContextPtr & context)
+{
+    if (!ast)
+        return false;
+
+    if (const auto * function = ast->as<ASTFunction>())
+    {
+        if (!function->name.empty() && function->name != "lambda")
+        {
+            auto builder = FunctionFactory::instance().tryGet(function->name, context);
+            if (!builder || !builder->isDeterministicInScopeOfQuery() || builder->isStateful())
+                return true;
+        }
+    }
+
+    for (const auto & child : ast->children)
+    {
+        if (astContainsFunctionVolatileInScopeOfQuery(child, context))
+            return true;
+    }
+    return false;
 }
 
 bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsDAG::Node * filter_node, String & filter_column_name)

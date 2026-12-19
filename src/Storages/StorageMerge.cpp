@@ -231,6 +231,24 @@ bool isSubcolumnOfAliasColumn(const ColumnsDescription & storage_columns, const 
     return tryGetSubcolumnOfAliasColumn(storage_columns, name).has_value();
 }
 
+bool readsOnlyPhysicalColumns(const IAST & ast, const ColumnsDescription & columns)
+{
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+    {
+        /// A column named like a subcolumn of another column shadows that subcolumn.
+        if (columns.has(identifier->name()))
+            return columns.hasPhysical(identifier->name());
+        return columns.hasSubcolumn(GetColumnsOptions::AllPhysical, identifier->name());
+    }
+
+    for (const auto & child : ast.children)
+    {
+        if (!readsOnlyPhysicalColumns(*child, columns))
+            return false;
+    }
+    return true;
+}
+
 }
 
 StorageMerge::DatabaseNameOrRegexp::DatabaseNameOrRegexp(
@@ -990,6 +1008,7 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
 
     size_t selected_table_size = 0;
     bool any_child_conversion_breaks_order = false;
+    bool all_children_are_distributed = true;
     /// These are the types `convertAndFilterSourceStream` casts every child stream to, because the
     /// same snapshot builds the common header (see `read`). Aliases cross that boundary as well, so
     /// they are compared too; `Ephemeral` is not, since it is never read from a source table.
@@ -1007,6 +1026,8 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
             if (table && table.get() != this)
             {
                 ++selected_table_size;
+                if (!typeid_cast<const StorageDistributed *>(table.get()))
+                    all_children_are_distributed = false;
                 const auto table_metadata = table->getInMemoryMetadataPtr(local_context, false);
                 stage_in_source_tables = std::max(
                     stage_in_source_tables,
@@ -1045,6 +1066,10 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
     /// Gated on the effective stage, not on `to_stage`: a single-node `Distributed` child returns
     /// `Complete` even for a `FetchColumns` request, and that is deliberately kept above.
     if (stage > QueryProcessingStage::FetchColumns && any_child_conversion_breaks_order)
+        return QueryProcessingStage::FetchColumns;
+
+    /// The planner applies `additional_table_filters` of this table only at `FetchColumns`; past it only `Distributed` forwards it to its read.
+    if (stage > QueryProcessingStage::FetchColumns && query_info.additional_filter_ast && !all_children_are_distributed)
         return QueryProcessingStage::FetchColumns;
 
     return stage;
@@ -1674,6 +1699,15 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             /// own sort or aggregation, so this fails the query instead of returning wrong rows.
             if (common_processed_stage > QueryProcessingStage::FetchColumns)
             {
+                if (query_info.additional_filter_ast && !typeid_cast<const StorageDistributed *>(storage.get()))
+                    throw Exception(
+                        ErrorCodes::UNSUPPORTED_METHOD,
+                        "Table {} matched by the regexp of {} cannot apply the `additional_table_filters` of the `Merge` "
+                        "table. The query processing stage was chosen before this table was visible, most likely because "
+                        "it started matching the regexp while the query was being planned. Retry the query",
+                        storage->getStorageID().getNameForLogs(),
+                        storage_merge->getStorageID().getNameForLogs());
+
                 const auto & declared_columns = merge_storage_snapshot->metadata->getColumns();
                 const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
                 for (const auto & child_column : storage_metadata_snapshot->getColumns().get(order_relevant_columns))
@@ -2145,6 +2179,24 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     if (modified_query_info.planner_context)
         modified_query_info.planner_context = std::make_shared<PlannerContext>(modified_context, modified_query_info.planner_context);
 
+    /// A remote child (`isRemote`, also behind a wrapper or a `Merge`) builds the query it sends from this tree,
+    /// so at `FetchColumns` it must ask for the columns to read and nothing else. A `Merge` with only local tables
+    /// also reads this tree (`readRequiresAnalyzedQuery`) but sends no query, so it gets the tree as is.
+    const bool select_only_required_columns
+        = common_processed_stage == QueryProcessingStage::FetchColumns && storage->isRemote();
+
+    /// The planner applies this table's `additional_table_filters` above the read too, computing the ALIAS columns of both tables again.
+    if (select_only_required_columns && modified_query_info.additional_filter_ast
+        && (astContainsFunctionVolatileInScopeOfQuery(modified_query_info.additional_filter_ast, modified_context)
+            || !readsOnlyPhysicalColumns(*modified_query_info.additional_filter_ast, merge_storage_snapshot->metadata->getColumns())
+            || !readsOnlyPhysicalColumns(*modified_query_info.additional_filter_ast, storage_snapshot_->metadata->getColumns())
+            || containsFunctionVolatileInScopeOfQuery(buildFilterQueryTree(
+                modified_query_info.additional_filter_ast,
+                modified_query_info.table_expression,
+                modified_context,
+                modified_query_info.planner_context && modified_query_info.planner_context->isViewSourceInSubqueries()))))
+        modified_query_info.additional_filter_ast = nullptr;
+
     if (modified_query_info.table_expression)
     {
         auto replacement_table_expression = std::make_shared<TableNode>(storage, storage_lock, storage_snapshot_);
@@ -2152,11 +2204,6 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
         if (query_info.table_expression_modifiers)
             replacement_table_expression->setTableExpressionModifiers(*query_info.table_expression_modifiers);
 
-        /// A remote child (`isRemote`, also behind a wrapper or a `Merge`) builds the query it sends from this tree,
-        /// so at `FetchColumns` it must ask for the columns to read and nothing else. A `Merge` with only local tables
-        /// also reads this tree (`readRequiresAnalyzedQuery`) but sends no query, so it gets the tree as is.
-        const bool select_only_required_columns
-            = common_processed_stage == QueryProcessingStage::FetchColumns && storage->isRemote();
         modified_query_info.query_tree = replaceTableExpressionAndRemoveJoin(
             modified_query_info.query_tree,
             modified_query_info.table_expression,
