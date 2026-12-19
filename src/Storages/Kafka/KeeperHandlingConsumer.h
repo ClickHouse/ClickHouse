@@ -1,9 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <limits>
 #include <mutex>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 #include <IO/ReadBuffer.h>
 #include <Storages/Kafka/KafkaConsumer2.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
@@ -88,6 +92,11 @@ public:
     using MessageSinkFunction = std::function<bool(
         ReadBufferPtr, const MessageInfo &, bool /*has_more_polled_messages*/, bool /*stalled*/, bool /*replaying_intent*/, bool /*retry*/)>;
 
+    /// Appended to the `is_active` data by replicas able to publish demand.
+    static constexpr auto DEMAND_AWARE_SUFFIX = ":demand_aware";
+
+    ~KeeperHandlingConsumer();
+
     KeeperHandlingConsumer(
         const KafkaConsumer2Ptr & kafka_consumer_,
         const std::shared_ptr<zkutil::ZooKeeper> & keeper_,
@@ -128,7 +137,9 @@ public:
     /// rather than captured in the constructor because consumers are built once in
     /// `StorageKafka2::startup()` and reused across Keeper sessions, so a captured value would stay
     /// frozen for the lifetime of the attachment. 0 refreshes on every cycle.
-    std::optional<CannotPollReason> prepareToPoll(UInt64 locks_refresh_polls);
+    std::optional<CannotPollReason> prepareToPoll(UInt64 locks_refresh_polls, size_t retry_interval_ms);
+    void markDemandInKeeper(size_t retry_interval_ms);
+    void removeDemandInKeeper();
 
     /// Returns empty optional if polling it not possible or no messages were polled.
     /// Returns an OffsetGuard that rollbacks the offsets unless it is committed or deactivated.
@@ -174,7 +185,9 @@ private:
     struct ActiveReplicasInfo
     {
         UInt64 active_replica_count{0};
-        bool has_replica_without_locks{false};
+        std::vector<String> lockless_active_replicas;
+        std::unordered_map<String, String> demand_of_lockless;
+        std::unordered_set<String> demand_unaware_lockless;
         /// The fewest locks held by an active replica that holds some.
         size_t min_locks_of_replica_with_locks{std::numeric_limits<size_t>::max()};
     };
@@ -215,6 +228,20 @@ private:
     // Consecutive rounds, in which this consumer polled its assignment, with an active replica below its permanent quota
     size_t rounds_with_replica_below_quota{};
 
+    std::unordered_map<String, size_t> TSA_GUARDED_BY(topic_partition_locks_mutex) lockless_rounds_by_replica;
+
+    bool demand_published = false;
+
+    std::chrono::steady_clock::time_point last_demand_time{};
+
+    struct DemandState
+    {
+        String last_value;
+        size_t retention_ms = 1500;
+        std::chrono::steady_clock::time_point last_change{};
+    };
+    std::unordered_map<String, DemandState> TSA_GUARDED_BY(topic_partition_locks_mutex) demand_state_by_replica;
+
     std::atomic<UInt64> last_poll_timestamp = 0;
     std::atomic<UInt64> last_commit_timestamp = 0;
     std::atomic<UInt64> num_commits = 0;
@@ -235,9 +262,12 @@ private:
     void updatePermanentLocksLocked(const TopicPartitions & available_topic_partitions, size_t topic_partitions_count, size_t active_replica_count) TSA_REQUIRES(topic_partition_locks_mutex);
     void lockTemporaryLocksLocked(
         const TopicPartitions & available_topic_partitions,
-        bool has_replica_without_locks,
+        size_t node_quota,
         bool has_replica_below_quota,
-        bool polled_assignment) TSA_REQUIRES(topic_partition_locks_mutex);
+        bool polled_assignment,
+        const std::vector<String> & lockless_active_replicas,
+        const std::unordered_map<String, String> & demand_of_lockless,
+        const std::unordered_set<String> & demand_unaware_lockless) TSA_REQUIRES(topic_partition_locks_mutex);
 
     void rollbackToCommittedOffsets();
     /// Callable while an exception is propagating, where a throw would terminate the server.
