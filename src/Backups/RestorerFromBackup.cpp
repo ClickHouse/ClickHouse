@@ -47,13 +47,11 @@
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
-#include <Common/threadPoolCallbackRunner.h>
 
 #include <boost/algorithm/string/join.hpp>
 #include <boost/range/adaptor/map.hpp>
 #include <Poco/String.h>
 
-#include <future>
 #include <ranges>
 
 #include <boost/algorithm/string.hpp>
@@ -313,28 +311,15 @@ void RestorerFromBackup::setStage(const String & new_stage, const String & messa
 
 void RestorerFromBackup::schedule(std::function<void()> && task_, ThreadName thread_name_)
 {
-    if (exception_caught)
-        return;
-
-    checkIsQueryCancelled();
-
-    auto future = scheduleFromThreadPoolUnsafe<void>(
+    BackupMetadataFinder::schedule(
         [this, task = std::move(task_)]() mutable
         {
-            if (exception_caught)
-                return;
-            checkIsQueryCancelled();
-
             std::move(task)();
 
             if (after_task_callback)
                 after_task_callback();
         },
-        thread_pool,
         thread_name_);
-
-    std::lock_guard lock{mutex};
-    futures.push_back(std::move(future));
 }
 
 void RestorerFromBackup::findDatabasesAndTablesInBackup()
