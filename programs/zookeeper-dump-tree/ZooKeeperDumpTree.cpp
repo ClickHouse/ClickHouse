@@ -1,6 +1,7 @@
 #include <list>
 #include <iostream>
 #include <boost/program_options.hpp>
+#include <Common/EventNotifier.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/KeeperException.h>
@@ -34,6 +35,7 @@ int mainEntryClickHouseZooKeeperDumpTree(int argc, char ** argv)
 
         bool dump_ctime = options.contains("ctime");
 
+        DB::EventNotifier::init();
         zkutil::ZooKeeperPtr zookeeper = zkutil::ZooKeeper::createWithoutKillingPreviousSessions(options.at("address").as<std::string>());
 
         std::string initial_path = options.at("path").as<std::string>();
