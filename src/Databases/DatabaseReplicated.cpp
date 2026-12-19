@@ -3,6 +3,7 @@
 #include <DataTypes/DataTypeString.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <deque>
 #include <tuple>
@@ -58,6 +59,7 @@
 #include <Common/QueryScope.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/Hex.h>
 #include <Common/Macros.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -68,8 +70,10 @@
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/scope_guard_safe.h>
+#include <Common/SecretString.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/thread_local_rng.h>
+#include <Poco/RandomStream.h>
 
 
 namespace DB
@@ -215,6 +219,7 @@ DatabaseReplicated::DatabaseReplicated(
     const String & shard_name_,
     const String & replica_name_,
     DatabaseReplicatedSettings db_settings_,
+    bool loading_from_existing_metadata,
     ContextPtr context_)
     : DatabaseAtomic(name_, metadata_path_, uuid, "DatabaseReplicated (" + name_ + ")", context_)
     , zookeeper_name(zookeeper_name_)
@@ -235,7 +240,7 @@ DatabaseReplicated::DatabaseReplicated(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard and replica names should not contain '|'");
 
     if (!db_settings[DatabaseReplicatedSetting::collection_name].value.empty())
-        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value);
+        fillClusterAuthInfo(db_settings[DatabaseReplicatedSetting::collection_name].value, loading_from_existing_metadata);
 
     replica_group_name = context_->getConfigRef().getString("replica_group_name", "");
 
@@ -765,13 +770,49 @@ std::vector<ReplicasInfo> DatabaseReplicated::tryGetReplicasInfoBatch(std::span<
     return result;
 }
 
-void DatabaseReplicated::fillClusterAuthInfo(String collection_name)
+/// Makes a secret that no other server knows.
+static SecretString generateRandomClusterSecret()
+{
+    static constexpr size_t num_random_bytes = 32;
+
+    /// Gets bytes from operating system generator.
+    Poco::RandomInputStream random;
+    std::array<char, num_random_bytes * 2> hex{};
+    for (size_t i = 0; i < num_random_bytes; ++i)
+        writeHexByteLowercase(static_cast<UInt8>(random.get()), &hex[i * 2]);
+    return SecretString(std::string_view(hex.data(), hex.size()));
+}
+
+void DatabaseReplicated::fillClusterAuthInfo(String collection_name, bool loading_from_existing_metadata)
 {
     auto collection = NamedCollectionFactory::instance().get(collection_name);
 
+    /// A peer that knows `cluster_secret` can run a query as any user without a password.
+    /// So only the server config can set it. A user must not set it with `CREATE NAMED COLLECTION`.
+    /// Read the secret once, so the check and the stored value agree.
+    auto cluster_secret = collection->getOrDefault<SecretString>("cluster_secret");
+    if (!cluster_secret.empty() && collection->getSourceId() != NamedCollection::SourceId::CONFIG)
+    {
+        if (!loading_from_existing_metadata)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Named collection `{}` sets `cluster_secret`, but it is not defined in the server config. "
+                "A `Replicated` database accepts `cluster_secret` only from a named collection defined in the server config",
+                collection_name);
+
+        /// Stored metadata must still load.
+        /// A random secret keeps interserver mode, so a remote query never runs as `cluster_username`.
+        /// Other replicas do not know this secret, so they reject queries of this cluster.
+        LOG_WARNING(log,
+            "Named collection `{}` sets `cluster_secret`, but it is not defined in the server config. "
+            "The database ignores this `cluster_secret`, and queries to other replicas of the cluster `{}` will fail with an authentication error. "
+            "To fix it, drop this named collection, define it with the same name in the server config, and restart the server",
+            collection_name, getDatabaseName());
+        cluster_secret = generateRandomClusterSecret();
+    }
+
     cluster_auth_info.cluster_username = collection->getOrDefault<String>("cluster_username", "");
     cluster_auth_info.cluster_password = collection->getOrDefault<SecretString>("cluster_password");
-    cluster_auth_info.cluster_secret = collection->getOrDefault<SecretString>("cluster_secret");
+    cluster_auth_info.cluster_secret = std::move(cluster_secret);
     cluster_auth_info.cluster_secure_connection = collection->getOrDefault<bool>("cluster_secure_connection", false);
 }
 
@@ -3314,17 +3355,17 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
 
         const auto & initial_storage_settings = args.context->getDatabaseReplicatedSettings();
         DatabaseReplicatedSettings database_replicated_settings{initial_storage_settings};
+
+        /// Whether the definition is replayed from stored metadata (startup, short-syntax ATTACH, RESTORE)
+        /// rather than supplied by the user now. A full-syntax ATTACH is user input, validated like CREATE.
+        /// Not `args.internal`: wrappers such as `PARALLEL WITH` run fresh user statements as internal queries.
+        const bool loading_from_existing_metadata = args.is_metadata_replay
+            || args.create_query.attach_short_syntax
+            || args.is_restore_from_backup
+            || isLoadingFromExistingMetadata(args.mode);
+
         if (engine_define->settings)
-        {
-            /// Whether the definition is replayed from stored metadata (startup, short-syntax ATTACH, RESTORE)
-            /// rather than supplied by the user now. A full-syntax ATTACH is user input, validated like CREATE.
-            /// Not `args.internal`: wrappers such as `PARALLEL WITH` run fresh user statements as internal queries.
-            const bool loading_from_existing_metadata = args.is_metadata_replay
-                || args.create_query.attach_short_syntax
-                || args.is_restore_from_backup
-                || isLoadingFromExistingMetadata(args.mode);
             database_replicated_settings.loadFromQuery(*engine_define, loading_from_existing_metadata);
-        }
 
         return std::make_shared<DatabaseReplicated>(
             args.database_name,
@@ -3334,7 +3375,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
             zookeeper_path,
             shard_name,
             replica_name,
-            std::move(database_replicated_settings), args.context);
+            std::move(database_replicated_settings), loading_from_existing_metadata, args.context);
     };
     factory.registerDatabase("Replicated", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true, .supports_settings = true, .has_builtin_setting_fn = DatabaseReplicatedSettings::hasBuiltin}, Documentation{
         .description = R"DOCS_MD(
