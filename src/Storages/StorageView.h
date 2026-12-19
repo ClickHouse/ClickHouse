@@ -81,6 +81,9 @@ public:
 
     static ContextPtr getViewSubqueryContext(ContextPtr context, const StorageSnapshotPtr & storage_snapshot);
 
+    /// Whether the query of the view contains a table function with credentials that `SHOW CREATE` hides.
+    static bool readsTableFunctionWithStoredCredentials(const StorageInMemoryMetadata & metadata);
+
 protected:
     bool is_parameterized_view;
     /** The columns are not the ones of the query but chosen for it, e.g. by a table created from the `view` table function,
