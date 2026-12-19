@@ -1,0 +1,57 @@
+-- values
+1	1	text
+2	7	3
+3	-5	
+-- results
+numbers: same
+strings: same
+paths: same
+raw, has, length, type: same
+generic: same
+two columns: same
+the same call twice: same
+aliases: same
+group by: same
+group by the calls: same
+having: same
+order by: same
+where: same
+prewhere: same
+window: same
+subquery: same
+union: same
+join: same
+lambda: same
+lambda uses keys: same
+constant: same
+nested: same
+nullable: same
+projection: same
+remote: same
+rapidjson: same
+limit: same
+-- rewritten
+numbers: fused
+generic: fused
+group by: fused
+order by: fused
+subquery: fused
+two columns: fused
+lambda uses keys: fused
+-- not rewritten
+one call: not fused
+the same call twice: not fused
+one call of each column: not fused
+where: not fused
+prewhere: not fused
+constant document: not fused
+nested document: not fused
+non-constant path: not fused
+low cardinality result: not fused
+nullable column: not fused
+lambda: not fused
+projection: not fused
+remote: not fused
+call in a lambda: not fused
+-- disabled
+not fused

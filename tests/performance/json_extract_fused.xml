@@ -1,0 +1,27 @@
+<test>
+    <!-- Several JSON functions on the same column are evaluated with a single parsing of every document, see FuseJSONFunctionsPass.
+         Before, every call parsed the document again. -->
+    <create_query>CREATE TABLE json_extract_fused (data String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+
+    <fill_query>
+        INSERT INTO json_extract_fused
+        SELECT concat(
+            char(123), '"id": ', toString(number),
+            ', "name": "user', toString(number % 1000), '"',
+            ', "score": ', toString(number % 97),
+            ', "ratio": ', toString((number % 1000) / 7),
+            ', "active": ', if(number % 2 = 0, 'true', 'false'),
+            ', "tags": ["a", "b", "c"]',
+            ', "meta": ', char(123), '"country": "c', toString(number % 50), '", "level": ', toString(number % 7), char(125),
+            char(125))
+        FROM numbers(2000000)
+    </fill_query>
+
+    <query>SELECT sum(JSONExtractInt(data, 'id')), sum(JSONExtractInt(data, 'score')) FROM json_extract_fused FORMAT Null</query>
+    <query>SELECT sum(JSONExtractInt(data, 'id')), sum(JSONExtractInt(data, 'score')), sum(JSONExtractFloat(data, 'ratio')), countIf(JSONExtractBool(data, 'active')) FROM json_extract_fused FORMAT Null</query>
+    <query>SELECT sum(JSONExtractInt(data, 'id')), sum(JSONExtractInt(data, 'score')), sum(JSONExtractFloat(data, 'ratio')), countIf(JSONExtractBool(data, 'active')), uniq(JSONExtractString(data, 'name')), uniq(JSONExtractString(data, 'meta', 'country')), sum(JSONExtractInt(data, 'meta', 'level')), sum(JSONLength(data, 'tags')) FROM json_extract_fused FORMAT Null</query>
+    <query>SELECT JSONExtractString(data, 'meta', 'country') AS country, JSONExtractInt(data, 'meta', 'level') AS level, count(), sum(JSONExtractInt(data, 'score')), avg(JSONExtractFloat(data, 'ratio')) FROM json_extract_fused GROUP BY country, level FORMAT Null</query>
+    <query>SELECT JSONExtractInt(data, 'id'), JSONExtractString(data, 'name'), JSONExtractFloat(data, 'ratio'), JSONExtractRaw(data, 'tags') FROM json_extract_fused FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS json_extract_fused</drop_query>
+</test>
