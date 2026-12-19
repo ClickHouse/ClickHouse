@@ -1,0 +1,30 @@
+L2Distance
+1
+1
+2
+L2Distance with WHERE
+3
+3
+4
+cosineDistance
+3
+3
+4
+dotProduct DESC
+12
+12
+11
+L2Distance without an index
+1
+1
+2
+Serialized plan with additional_result_filter
+1
+1
+2
+1	12	2	1
+0	6	2	1
+Distributed
+1
+1
+2
