@@ -68,9 +68,11 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
         parser_type_for_column(num_columns, ParserType::Streaming),
         attempts_to_deduce_template(num_columns), attempts_to_deduce_template_cached(num_columns),
         rows_parsed_using_template(num_columns), keep_template_for_next_input(num_columns), templates(num_columns),
-        types(header_->getDataTypes()), serializations(header_->getSerializations())
+        types(header_->getDataTypes()), serializations(header_->getSerializations()), null_as_default_for_column(num_columns)
     , block_missing_values(getPort().getHeader().columns())
 {
+    for (size_t i = 0; i < num_columns; ++i)
+        null_as_default_for_column[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
 }
 
 /// Can be used in fileSegmentationEngine for parallel parsing of Values
@@ -349,7 +351,7 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
         else
         {
             const auto & serialization = serializations[column_idx];
-            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
+            if (format_settings.null_as_default && null_as_default_for_column[column_idx])
                 read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization, type.get());
             else
                 serialization->deserializeTextQuoted(column, *buf, format_settings);
@@ -621,7 +623,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             Exception::SuppressErrorCodesScope suppress_error_codes;
             const auto & serialization = serializations[column_idx];
             const auto & column_type = types[column_idx];
-            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(column_type))
+            if (format_settings.null_as_default && null_as_default_for_column[column_idx])
                 read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization, column_type.get());
             else
                 serialization->deserializeTextQuoted(column, *buf, format_settings);
