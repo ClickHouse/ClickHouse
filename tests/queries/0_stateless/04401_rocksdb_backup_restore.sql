@@ -1,4 +1,4 @@
--- Tags: use-rocksdb, no-fasttest
+-- Tags: use-rocksdb, no-fasttest, no-ordinary-database
 -- Tag no-fasttest: rocksdb engine is not enabled in fasttest build (ENABLE_LIBRARIES=0)
 
 -- EmbeddedRocksDB used to back up only table metadata, silently dropping all data on restore.
@@ -102,3 +102,120 @@ RESTORE TABLE 04401_rocksdb_big FROM Memory('04401_rocksdb_big_backup') FORMAT N
 SELECT count(), sum(k) FROM 04401_rocksdb_big;
 
 DROP TABLE 04401_rocksdb_big SYNC;
+
+-- A backup that leaves out the data of a table (EXCEPT DATA FROM TABLE) restores that table empty,
+-- and the other tables of the same RESTORE still get their data.
+DROP TABLE IF EXISTS 04401_rocksdb_except SYNC;
+DROP TABLE IF EXISTS 04401_rocksdb_except_mt SYNC;
+
+CREATE TABLE 04401_rocksdb_except (k UInt64, v String) ENGINE = EmbeddedRocksDB PRIMARY KEY k;
+CREATE TABLE 04401_rocksdb_except_mt (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO 04401_rocksdb_except VALUES (1, 'a'), (2, 'b'), (3, 'c');
+INSERT INTO 04401_rocksdb_except_mt VALUES (1), (2), (3);
+BACKUP TABLE 04401_rocksdb_except EXCEPT DATA FROM TABLE 04401_rocksdb_except, TABLE 04401_rocksdb_except_mt TO Memory('04401_rocksdb_except_backup') FORMAT Null;
+DROP TABLE 04401_rocksdb_except SYNC;
+DROP TABLE 04401_rocksdb_except_mt SYNC;
+RESTORE TABLE 04401_rocksdb_except, TABLE 04401_rocksdb_except_mt FROM Memory('04401_rocksdb_except_backup') FORMAT Null;
+SELECT count() FROM 04401_rocksdb_except;
+SELECT count() FROM 04401_rocksdb_except_mt;
+
+-- Such a backup has no data to restore, so restoring it into a non-empty table keeps the rows, like for MergeTree.
+INSERT INTO 04401_rocksdb_except VALUES (10, 'x'), (11, 'y');
+RESTORE TABLE 04401_rocksdb_except FROM Memory('04401_rocksdb_except_backup') FORMAT Null;
+SELECT count() FROM 04401_rocksdb_except;
+
+DROP TABLE 04401_rocksdb_except SYNC;
+DROP TABLE 04401_rocksdb_except_mt SYNC;
+
+-- The same for a materialized view with an inner EmbeddedRocksDB table.
+DROP TABLE IF EXISTS 04401_rocksdb_mv SYNC;
+DROP TABLE IF EXISTS 04401_rocksdb_mv_src SYNC;
+
+CREATE TABLE 04401_rocksdb_mv_src (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
+CREATE MATERIALIZED VIEW 04401_rocksdb_mv ENGINE = EmbeddedRocksDB PRIMARY KEY k AS SELECT k, v FROM 04401_rocksdb_mv_src;
+INSERT INTO 04401_rocksdb_mv_src VALUES (1, 'a'), (2, 'b');
+BACKUP TABLE 04401_rocksdb_mv_src, TABLE 04401_rocksdb_mv EXCEPT DATA FROM TABLE 04401_rocksdb_mv TO Memory('04401_rocksdb_mv_backup') FORMAT Null;
+DROP TABLE 04401_rocksdb_mv SYNC;
+DROP TABLE 04401_rocksdb_mv_src SYNC;
+RESTORE TABLE 04401_rocksdb_mv_src, TABLE 04401_rocksdb_mv FROM Memory('04401_rocksdb_mv_backup') FORMAT Null;
+SELECT count() FROM 04401_rocksdb_mv;
+SELECT count() FROM 04401_rocksdb_mv_src;
+
+DROP TABLE 04401_rocksdb_mv SYNC;
+DROP TABLE 04401_rocksdb_mv_src SYNC;
+
+-- The same for an APPEND refreshable materialized view with an inner EmbeddedRocksDB table.
+DROP TABLE IF EXISTS 04401_rocksdb_rmv SYNC;
+
+CREATE MATERIALIZED VIEW 04401_rocksdb_rmv REFRESH EVERY 1 YEAR APPEND ENGINE = EmbeddedRocksDB PRIMARY KEY k EMPTY
+    AS SELECT number AS k, toString(number) AS v FROM numbers(3);
+SYSTEM REFRESH VIEW 04401_rocksdb_rmv;
+SYSTEM WAIT VIEW 04401_rocksdb_rmv;
+SELECT count() FROM 04401_rocksdb_rmv;
+BACKUP TABLE 04401_rocksdb_rmv EXCEPT DATA FROM TABLE 04401_rocksdb_rmv TO Memory('04401_rocksdb_rmv_backup') FORMAT Null;
+DROP TABLE 04401_rocksdb_rmv SYNC;
+RESTORE TABLE 04401_rocksdb_rmv FROM Memory('04401_rocksdb_rmv_backup') FORMAT Null;
+-- A refresh may run after the restore and append the rows again.
+SELECT count() IN (0, 3) FROM 04401_rocksdb_rmv;
+
+DROP TABLE 04401_rocksdb_rmv SYNC;
+
+-- The same for a TimeSeries table with an inner EmbeddedRocksDB target.
+DROP TABLE IF EXISTS 04401_rocksdb_ts SYNC;
+
+SET allow_experimental_time_series_table = 1;
+CREATE TABLE 04401_rocksdb_ts ENGINE = TimeSeries METRIC FAMILIES ENGINE = EmbeddedRocksDB PRIMARY KEY metric_family;
+INSERT INTO FUNCTION timeSeriesMetricFamilies(currentDatabase(), '04401_rocksdb_ts') VALUES ('f', 'gauge', 'u', 'h');
+SELECT count() FROM timeSeriesMetricFamilies(currentDatabase(), '04401_rocksdb_ts');
+BACKUP TABLE 04401_rocksdb_ts EXCEPT DATA FROM TABLE 04401_rocksdb_ts TO Memory('04401_rocksdb_ts_backup') FORMAT Null;
+DROP TABLE 04401_rocksdb_ts SYNC;
+RESTORE TABLE 04401_rocksdb_ts FROM Memory('04401_rocksdb_ts_backup') FORMAT Null;
+SELECT count() FROM timeSeriesMetricFamilies(currentDatabase(), '04401_rocksdb_ts');
+
+DROP TABLE 04401_rocksdb_ts SYNC;
+
+-- A plain BACKUP leaves out the data of the TO target of a refreshable materialized view without APPEND. Restoring
+-- the target on its own, so that no refresh can run, gives an empty table.
+DROP TABLE IF EXISTS 04401_rocksdb_rmv_replace SYNC;
+DROP TABLE IF EXISTS 04401_rocksdb_rmv_target SYNC;
+
+CREATE TABLE 04401_rocksdb_rmv_target (k UInt64, v String) ENGINE = EmbeddedRocksDB PRIMARY KEY k;
+CREATE MATERIALIZED VIEW 04401_rocksdb_rmv_replace REFRESH EVERY 1 YEAR TO 04401_rocksdb_rmv_target EMPTY
+    AS SELECT number AS k, toString(number) AS v FROM numbers(3);
+INSERT INTO 04401_rocksdb_rmv_target VALUES (7, 'x');
+BACKUP TABLE 04401_rocksdb_rmv_replace, TABLE 04401_rocksdb_rmv_target TO Memory('04401_rocksdb_rmv_replace_backup') FORMAT Null;
+DROP TABLE 04401_rocksdb_rmv_replace SYNC;
+DROP TABLE 04401_rocksdb_rmv_target SYNC;
+RESTORE TABLE 04401_rocksdb_rmv_target FROM Memory('04401_rocksdb_rmv_replace_backup') FORMAT Null;
+SELECT count() FROM 04401_rocksdb_rmv_target;
+
+DROP TABLE 04401_rocksdb_rmv_target SYNC;
+
+-- Such a backup can also be restored into an existing table of another engine, which keeps its rows.
+DROP TABLE IF EXISTS 04401_rocksdb_xeng_src SYNC;
+DROP TABLE IF EXISTS 04401_rocksdb_xeng_dst SYNC;
+
+CREATE TABLE 04401_rocksdb_xeng_src (k UInt64, v String) ENGINE = EmbeddedRocksDB PRIMARY KEY k;
+CREATE TABLE 04401_rocksdb_xeng_dst (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
+INSERT INTO 04401_rocksdb_xeng_src VALUES (1, 'a'), (2, 'b');
+INSERT INTO 04401_rocksdb_xeng_dst VALUES (5, 'e');
+BACKUP TABLE 04401_rocksdb_xeng_src EXCEPT DATA FROM TABLE 04401_rocksdb_xeng_src TO Memory('04401_rocksdb_xeng_backup') FORMAT Null;
+RESTORE TABLE 04401_rocksdb_xeng_src AS 04401_rocksdb_xeng_dst FROM Memory('04401_rocksdb_xeng_backup') SETTINGS allow_different_table_def = 1 FORMAT Null;
+SELECT count() FROM 04401_rocksdb_xeng_dst;
+
+DROP TABLE 04401_rocksdb_xeng_src SYNC;
+DROP TABLE 04401_rocksdb_xeng_dst SYNC;
+
+-- The same for a TimeSeries table with an inner EmbeddedRocksDB target.
+DROP TABLE IF EXISTS 04401_rocksdb_ts_xeng_src SYNC;
+DROP TABLE IF EXISTS 04401_rocksdb_ts_xeng_dst SYNC;
+
+CREATE TABLE 04401_rocksdb_ts_xeng_src ENGINE = TimeSeries METRIC FAMILIES ENGINE = EmbeddedRocksDB PRIMARY KEY metric_family;
+CREATE TABLE 04401_rocksdb_ts_xeng_dst (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO 04401_rocksdb_ts_xeng_dst VALUES (5);
+BACKUP TABLE 04401_rocksdb_ts_xeng_src EXCEPT DATA FROM TABLE 04401_rocksdb_ts_xeng_src TO Memory('04401_rocksdb_ts_xeng_backup') FORMAT Null;
+RESTORE TABLE 04401_rocksdb_ts_xeng_src AS 04401_rocksdb_ts_xeng_dst FROM Memory('04401_rocksdb_ts_xeng_backup') SETTINGS allow_different_table_def = 1 FORMAT Null;
+SELECT count() FROM 04401_rocksdb_ts_xeng_dst;
+
+DROP TABLE 04401_rocksdb_ts_xeng_src SYNC;
+DROP TABLE 04401_rocksdb_ts_xeng_dst SYNC;

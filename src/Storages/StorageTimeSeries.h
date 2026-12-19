@@ -122,6 +122,7 @@ public:
     void alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
+    void backupWithoutData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup) override;
     void restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
 
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
