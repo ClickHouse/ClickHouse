@@ -18,7 +18,16 @@ struct CurrentMemoryTracker
 
     /// This function should be called after memory deallocation.
     [[nodiscard]] static AllocationTrace free(Int64 size);
+    /// Like `free`, but the allocation sample is decided by `sample_size` instead of `size`: for an allocation
+    /// of `sample_size` bytes, a part of which was already subtracted from the memory tracker before.
+    /// `onFree` of the result must be called with `sample_size`, so that it matches the sample of the allocation.
+    [[nodiscard]] static AllocationTrace freeWithSampleSize(Int64 size, Int64 sample_size);
     static void check();
+
+    /// The smallest distance from the amount of memory to the hard limit among the memory trackers
+    /// of the current thread and their parents (the query, the user, the server).
+    /// `std::numeric_limits<Int64>::max()` if none of them has a hard limit. It can be negative.
+    static Int64 getHeadroom();
 
     /// Throws MEMORY_LIMIT_EXCEEDED (if it's allowed to throw exceptions)
     static void injectFault();
@@ -35,4 +44,5 @@ struct CurrentMemoryTracker
 
 private:
     [[nodiscard]] static AllocationTrace allocImpl(Int64 size, bool enforce_memory_limit);
+    [[nodiscard]] static AllocationTrace freeImpl(Int64 size, Int64 sample_size);
 };
