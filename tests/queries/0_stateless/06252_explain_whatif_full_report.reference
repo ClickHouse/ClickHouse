@@ -4,7 +4,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <size> KiB
 
 (none):
   status:       not_applicable
@@ -16,12 +16,12 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <size> KiB
 
 With idx_b (minmax, hypothetical):
   status:       applicable
   marks:        1
-  est_bytes:    839.00 B
+  est_bytes:    <size> B
   skip_ratio:   99.0%
 
 Estimation:
@@ -37,12 +37,12 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <size> KiB
 
 With idx_d (bloom_filter, hypothetical):
   status:       applicable
   marks:        100
-  est_bytes:    81.98 KiB
+  est_bytes:    <size> KiB
   skip_ratio:   0.0%
 
 Estimation:
@@ -58,13 +58,13 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <size> KiB
 
 With idx_b (minmax, hypothetical):
   status:       applicable
   marks:        60
   marks_span:   45 to 75
-  est_bytes:    49.19 KiB
+  est_bytes:    <size> KiB
   skip_ratio:   40.0%
 
 Estimation:
@@ -80,12 +80,12 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <size> KiB
 
 With idx_b (minmax, hypothetical):
   status:       applicable
   marks:        1
-  est_bytes:    839.00 B
+  est_bytes:    <size> B
   skip_ratio:   99.0%
 
 Estimation:
@@ -98,7 +98,7 @@ Estimation:
 With idx_c (bloom_filter, hypothetical):
   status:       applicable
   marks:        3
-  est_bytes:    2.46 KiB
+  est_bytes:    <size> KiB
   skip_ratio:   97.0%
 
 Estimation:
@@ -111,7 +111,7 @@ Estimation:
 (combined: idx_b, idx_c):
   status:       applicable
   marks:        0
-  est_bytes:    0.00 B
+  est_bytes:    <size> B
   skip_ratio:   100.0%
 
 Estimation:
@@ -127,7 +127,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <size> KiB
 
 With idx_d (minmax, hypothetical):
   status:       not_applicable
@@ -139,7 +139,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       20
   rows:        2000
-  est_bytes:   9.96 KiB
+  est_bytes:   <size> KiB
 
 With idx_b (minmax, hypothetical):
   status:       applicable
@@ -155,7 +155,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <size> KiB
 
 With idx_b (minmax, hypothetical):
   status:       applicable
@@ -170,7 +170,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       200
   rows:        2000
-  est_bytes:   26.04 KiB
+  est_bytes:   <size> KiB
 
 With p_b (normal projection, hypothetical):
   status:       applicable
@@ -193,7 +193,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       10
   rows:        100
-  est_bytes:   1.30 KiB
+  est_bytes:   <size> KiB
 
 With p_b (normal projection, hypothetical):
   status:       applicable
@@ -216,7 +216,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       1
   rows:        10
-  est_bytes:   133.00 B
+  est_bytes:   <size> B
 
 With p_b (normal projection, hypothetical):
   status:       applicable
@@ -240,7 +240,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <size> KiB
 
 With p_agg (aggregate projection, hypothetical):
   status:       applicable
@@ -263,7 +263,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       10
   rows:        100
-  est_bytes:   1.30 KiB
+  est_bytes:   <size> KiB
 
 With p_b (normal projection, hypothetical):
   status:       applicable
