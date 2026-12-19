@@ -2132,6 +2132,8 @@ The server successfully detected this situation and will download merged part fr
     M(RuntimeFilterGranulesConsidered, "Number of granules examined for read time pruning by JOIN Runtime Filters", ValueType::Number) \
     M(RuntimeFilterGranulesDropped, "Number of granules pruned at read time by JOIN Runtime Filters. For a part whose index read result was built again because the filters became ready after it was built, it also counts the granules that the tasks of the part which started before had read", ValueType::Number) \
     M(RuntimeFilterIndexReadResultRebuilds, "Number of times the index read result of a part was built again because the JOIN Runtime Filters became ready after it was built", ValueType::Number) \
+    M(LowCardinalityDictionariesCheckedParts, "Number of parts whose `LowCardinality` dictionaries were checked against the filter of a query.", ValueType::Number) \
+    M(LowCardinalityDictionariesPrunedParts, "Number of parts skipped because no value in the dictionaries of one of their `LowCardinality` columns satisfies the filter of a query.", ValueType::Number) \
     M(RuntimeFilterLookupsBeforeBuildFinished, "Number of blocks looked up in a JOIN Runtime Filter whose build side had not finished yet, which pass through unfiltered", ValueType::Number) \
     \
     M(JoinBuildPostProcessingMicroseconds, "Elapsed time of post-processing steps after building the right JOIN side.", ValueType::Microseconds) \
