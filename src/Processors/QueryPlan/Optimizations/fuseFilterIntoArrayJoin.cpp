@@ -91,7 +91,7 @@ size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Node
 
     /// With short-circuit off, a FilterStep still masks a throwing atom by splitting the AND into sequential
     /// filters. The fused path runs the whole predicate at once, so don't fuse a multi-atom AND in this mode.
-    if (settings.short_circuit_function_evaluation_disabled
+    if (settings.short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::DISABLE
         && filter_node->type == ActionsDAG::ActionType::FUNCTION
         && filter_node->function_base && filter_node->function_base->getName() == "and")
         return 0;
