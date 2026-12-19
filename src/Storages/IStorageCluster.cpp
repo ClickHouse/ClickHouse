@@ -10,6 +10,7 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
+#include <Interpreters/ProcessList.h>
 #include <Planner/Utils.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
@@ -268,6 +269,8 @@ void ReadFromCluster::initializePipeline(QueryPipelineBuilder & pipeline, const 
     createExtension(nullptr);
 
     ProfileEvents::increment(ProfileEvents::Shards, max_replicas_to_use);
+    if (auto process_list_element = context->getProcessListElementSafe())
+        process_list_element->addShards(max_replicas_to_use);
 
     const auto table_read_on_replicas = storage->getTableReadOnReplicas();
 
