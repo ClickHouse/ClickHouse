@@ -144,12 +144,14 @@ def test_replicated_database_runs_as_initiator_user(started_cluster):
         node1.query("CREATE TABLE r.secret (x UInt8) ENGINE = MergeTree ORDER BY x")
         node1.query("CREATE TABLE r.secret_s (s String) ENGINE = MergeTree ORDER BY s")
         node1.query("CREATE TABLE r.owned (owner String, x UInt8) ENGINE = MergeTree ORDER BY x")
+        node1.query("CREATE TABLE r.owned_a (owner String, x UInt8) ENGINE = MergeTree ORDER BY x")
         node2.query("SYSTEM SYNC DATABASE REPLICA r")
         # The tables are not replicated: each replica fills its own copy when it executes the entry.
         for node in all_nodes:
             node.query("INSERT INTO r.secret VALUES (1), (42)")
             node.query("INSERT INTO r.secret_s VALUES ('CANARY')")
             node.query("INSERT INTO r.owned VALUES ('c', 1), ('other', 42)")
+            node.query("INSERT INTO r.owned_a VALUES ('d', 7), ('other', 42)")
             node.query("CREATE VIEW a.v AS SELECT x FROM r.secret")
 
         node1.query("CREATE USER u, p, n")
@@ -176,7 +178,12 @@ def test_replicated_database_runs_as_initiator_user(started_cluster):
         node1.query("GRANT TABLE ENGINE ON Memory TO c")
         node1.query("GRANT TABLE ENGINE ON MergeTree TO c")
         node1.query("CREATE ROW POLICY rc ON r.owned USING owner = currentUser() TO c")
-        for user in ["u", "p", "n", "q", "rq", "c"]:
+        node1.query("CREATE USER d")
+        node1.query("GRANT CREATE TABLE, INSERT, SELECT ON r.* TO d")
+        node1.query("GRANT TABLE ENGINE ON Memory TO d")
+        node1.query("GRANT TABLE ENGINE ON MergeTree TO d")
+        node1.query("CREATE ROW POLICY ra ON r.owned_a USING owner != authenticatedUser() TO d")
+        for user in ["u", "p", "n", "q", "rq", "c", "d"]:
             assert_eq_with_retry(node2, f"SHOW GRANTS FOR {user}", node1.query(f"SHOW GRANTS FOR {user}"))
         assert_eq_with_retry(node2, "SHOW CREATE USER q", node1.query("SHOW CREATE USER q"))
         assert_eq_with_retry(node2, "SHOW ROW POLICIES", node1.query("SHOW ROW POLICIES"))
@@ -206,6 +213,18 @@ def test_replicated_database_runs_as_initiator_user(started_cluster):
         copied = {(node.name, t): node.query(f"SELECT x FROM r.{t} ORDER BY x") for node in all_nodes for t in ["t7", "t8"]}
         assert copied == {key: expected for key in copied}
 
+        # The same for `authenticatedUser()`.
+        node1.query("CREATE TABLE r.t9 ENGINE = Memory AS SELECT x FROM r.owned_a", user="d")
+        node1.query(
+            "CREATE TABLE r.t10 (x UInt8) ENGINE = MergeTree ORDER BY x "
+            "SETTINGS disk = disk(type = local, path = '/var/lib/clickhouse/custom_disks/t10/') AS SELECT x FROM r.owned_a",
+            user="d",
+        )
+        expected = node1.query("SELECT x FROM r.owned_a ORDER BY x", user="d")
+        node2.query("SYSTEM SYNC DATABASE REPLICA r")
+        copied = {(node.name, t): node.query(f"SELECT x FROM r.{t} ORDER BY x") for node in all_nodes for t in ["t9", "t10"]}
+        assert copied == {key: expected for key in copied}
+
         for table, query, user in [
             ("t1", "CREATE TABLE r.t1 ENGINE = Memory AS SELECT x FROM a.v", "u"),
             ("t2", "CREATE TABLE r.t2 (x UInt8) ENGINE = Memory AS SELECT x FROM r.secret", "u"),
@@ -227,7 +246,8 @@ def test_replicated_database_runs_as_initiator_user(started_cluster):
     finally:
         node1.query("DROP ROW POLICY IF EXISTS rp, rpq ON r.secret")
         node1.query("DROP ROW POLICY IF EXISTS rc ON r.owned")
-        node1.query("DROP USER IF EXISTS u, p, n, q, c")
+        node1.query("DROP ROW POLICY IF EXISTS ra ON r.owned_a")
+        node1.query("DROP USER IF EXISTS u, p, n, q, c, d")
         node1.query("DROP ROLE IF EXISTS rq")
         for node in all_nodes:
             node.query("DROP DATABASE IF EXISTS r SYNC")
@@ -268,3 +288,36 @@ def test_replicated_database_refresh_under_row_policy(started_cluster):
             node.query("DROP DATABASE IF EXISTS r SYNC")
         node1.query("DROP ROW POLICY IF EXISTS rw, rd ON r.target")
         node1.query("DROP USER IF EXISTS w")
+
+
+def test_replicated_database_remote_read_from_local_host(started_cluster):
+    try:
+        node2.query("CREATE TABLE default.src_h (x UInt8) ENGINE = MergeTree ORDER BY x")
+        node2.query("INSERT INTO default.src_h VALUES (1), (2)")
+        for i, node in enumerate(all_nodes):
+            node.query("CREATE TABLE default.dist_h (x UInt8) ENGINE = Distributed(node2_with_secret, default, src_h)")
+            node.query(f"CREATE DATABASE r ENGINE = Replicated('/clickhouse/databases/r_local_host', 's1', 'r{i + 1}')")
+
+        node1.query("CREATE USER h HOST LOCAL")
+        node1.query("GRANT CREATE TABLE, INSERT, SELECT ON r.* TO h")
+        node1.query("GRANT TABLE ENGINE ON Memory TO h")
+        node1.query("GRANT SELECT ON default.dist_h TO h")
+        node1.query("GRANT SELECT ON default.src_h TO h")
+        assert_eq_with_retry(node2, "SHOW GRANTS FOR h", node1.query("SHOW GRANTS FOR h"))
+        assert_eq_with_retry(node2, "SHOW CREATE USER h", node1.query("SHOW CREATE USER h"))
+
+        # A `HOST LOCAL` user connects only from the node itself.
+        def query_as_h(query):
+            return node1.exec_in_container(["clickhouse", "client", "--user", "h", "--query", query])
+
+        expected = query_as_h("SELECT x FROM default.dist_h ORDER BY x")
+        query_as_h("CREATE TABLE r.th ENGINE = Memory AS SELECT x FROM default.dist_h")
+        node2.query("SYSTEM SYNC DATABASE REPLICA r")
+        for node in all_nodes:
+            assert node.query("SELECT x FROM r.th ORDER BY x") == expected
+    finally:
+        for node in all_nodes:
+            node.query("DROP DATABASE IF EXISTS r SYNC")
+            node.query("DROP TABLE IF EXISTS default.dist_h SYNC")
+        node2.query("DROP TABLE IF EXISTS default.src_h SYNC")
+        node1.query("DROP USER IF EXISTS h")

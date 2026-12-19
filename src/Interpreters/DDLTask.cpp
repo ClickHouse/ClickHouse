@@ -406,6 +406,23 @@ void DDLTaskBase::formatRewrittenQuery(ContextPtr context)
     query_for_logging = query->formatForLogging(context->getSettingsRef()[Setting::log_queries_cut_to_length]);
 }
 
+namespace
+{
+
+/// `setUser` sets only the access identity. A nested remote query authenticates `initial_user` at `initial_address`
+/// against the user's allowed hosts, and the replay is produced by this server.
+void setUserNamesOfReplay(const ContextMutablePtr & context, const String & user_name)
+{
+    context->setCurrentUserName(user_name);
+    context->setInitialUserName(user_name);
+    context->setAuthenticatedUserName(user_name);
+    const auto & initial_address = context->getClientInfo().initial_address;
+    if (!initial_address || initial_address->host().isWildcard())
+        context->setInitialAddress(Poco::Net::SocketAddress(Poco::Net::IPAddress("127.0.0.1"), 0));
+}
+
+}
+
 ContextMutablePtr DDLTaskBase::makeQueryContext(ContextPtr from_context, const ZooKeeperPtr & /*zookeeper*/)
 {
     auto query_context = Context::createCopy(from_context);
@@ -437,17 +454,12 @@ ContextMutablePtr DDLTaskBase::makeQueryContext(ContextPtr from_context, const Z
         query_context->setCurrentRoles(submitting_user_context->getCurrentRoles(), /* check_grants = */ false);
         /// The other replicas run the entry with these names, see the branch below.
         if (!entry.initiator_user.empty())
-        {
-            query_context->setCurrentUserName(entry.initiator_user);
-            query_context->setInitialUserName(entry.initiator_user);
-        }
+            setUserNamesOfReplay(query_context, entry.initiator_user);
     }
     else if (auto initiator_user_and_roles = resolveInitiatorUserAndRoles(from_context, /* throw_if_not_found= */ true))
     {
         query_context->setUser(initiator_user_and_roles->first, initiator_user_and_roles->second);
-        /// `setUser` does not set the user names in `ClientInfo`, which remote queries send to the shards.
-        query_context->setCurrentUserName(entry.initiator_user);
-        query_context->setInitialUserName(entry.initiator_user);
+        setUserNamesOfReplay(query_context, entry.initiator_user);
     }
 
     if (entry.settings)
