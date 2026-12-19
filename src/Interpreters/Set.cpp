@@ -1150,6 +1150,14 @@ MergeTreeSetIndex::MergeTreeSetIndex(
     else
         ordered_set = sortSetIndexColumns(ordered_set);
 
+    set_column_has_null.assign(tuple_size, false);
+    for (size_t i = 0; i < tuple_size; ++i)
+    {
+        const IColumn & column = *ordered_set[i];
+        for (size_t row = 0; row < column.size() && !set_column_has_null[i]; ++row)
+            set_column_has_null[i] = column.isNullAt(row);
+    }
+
     /// Only fixed-width key columns and tuples of them keep the cached ranges buffer small and bounded: their
     /// columns hold at most one value, so reuse cannot grow them. Variable-width columns
     /// (e.g. `ColumnString`) do not release reserved capacity on popBack, so caching them in
@@ -1269,6 +1277,13 @@ BoolMask MergeTreeSetIndex::checkInRange(
         range.right.update(key_range->right);
         range.left_included = key_range->left_included;
         range.right_included = key_range->right_included;
+
+        /// A NULL element compares only as `+inf`, while the range may hold its NULL at an included `-inf`.
+        if (set_column_has_null[i] && range.left.isNegativeInfinity() && range.left_included)
+        {
+            range.right.update(POSITIVE_INFINITY);
+            range.right_included = true;
+        }
     }
 
     if (tuple_size == 1)
@@ -1430,6 +1445,13 @@ BoolMask MergeTreeSetIndex::checkInRange(const Ranges & key_ranges, const DataTy
         range.right.update(key_range->right);
         range.left_included = key_range->left_included;
         range.right_included = key_range->right_included;
+
+        /// A NULL element compares only as `+inf`, while the range may hold its NULL at an included `-inf`.
+        if (set_column_has_null[i] && range.left.isNegativeInfinity() && range.left_included)
+        {
+            range.right.update(POSITIVE_INFINITY);
+            range.right_included = true;
+        }
     }
 
     if (tuple_size == 1)
