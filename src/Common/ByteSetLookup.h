@@ -115,22 +115,30 @@ public:
         return end;
     }
 
+    /// The distance between the bits of adjacent bytes in the result of `matchBlock`.
+    /// NEON has no instruction that gathers a bit per byte like `pmovmskb`, but `shrn` gathers four bits per byte.
+    static constexpr size_t MATCH_STRIDE = CH_SIMD_ARM ? 4 : 1;
+
     /// Tests the membership of the `BLOCK_SIZE` bytes at `pos`:
-    /// bit `i` of the result is set iff byte `i` is in the set.
+    /// bit `i * MATCH_STRIDE` of the result is set iff byte `i` is in the set, and the other bits are zero.
     /// All `BLOCK_SIZE` bytes must be readable.
-    ALWAYS_INLINE UInt32 matchBlock(const char * pos) const
+    ALWAYS_INLINE UInt64 matchBlock(const char * pos) const
     {
 #if defined(__SSSE3__) || CH_SIMD_ARM
         if (vectorized)
         {
             UInt8x16 bytes;
             SIMD::load(bytes, pos);
+#if CH_SIMD_ARM
+            return getNibbleMask(containsVector(bytes)) & 0x1111111111111111;
+#else
             return SIMD::bitMask16(containsVector(bytes));
+#endif
         }
 #endif
-        UInt32 mask = 0;
+        UInt64 mask = 0;
         for (size_t i = 0; i < BLOCK_SIZE; ++i)
-            mask |= static_cast<UInt32>(contains(pos[i])) << i;
+            mask |= static_cast<UInt64>(contains(pos[i])) << (i * MATCH_STRIDE);
         return mask;
     }
 
