@@ -5,8 +5,9 @@
 namespace DB
 {
 
-/// Compares fields in terms of sorting order, considering direction.
-bool less(const Field & lhs, const Field & rhs, int direction);
+/// Compares fields in terms of sorting order, considering direction. NaN is placed as `nulls_direction` says:
+/// above every value for 1 (as `accurateLess` orders it), below every value otherwise.
+bool less(const Field & lhs, const Field & rhs, int direction, int nulls_direction = 1);
 bool equals(const Field & lhs, const Field & rhs);
 
 /// Whether `value` is a valid value of a fill column of type `type`: it fits the range of the storage type and,
@@ -29,7 +30,7 @@ class FillingRow
     Field doLongJump(const FillColumnDescription & descr, size_t column_ind, const Field & to);
 
     /// Resets the keys after `pos` to FROM, or to `next_original_row` without FROM. Returns whether the row goes before it:
-    /// never if equal to it in all keys, or up to `pos` with a first differing later key (neither NULL nor NaN) that is not less.
+    /// never if equal to it in all keys, or up to `pos` with a first differing later key (not NULL) that is not less.
     [[nodiscard]] bool resetKeysAfter(size_t pos, const FillingRow & next_original_row);
 
     void checkGeneratedValueFitsColumnType(const Field & value, size_t column_ind) const;
@@ -70,6 +71,7 @@ public:
     [[nodiscard]] bool isNull() const;
 
     [[nodiscard]] int getDirection(size_t index) const { return sort_description[index].direction; }
+    [[nodiscard]] int getNullsDirection(size_t index) const { return sort_description[index].nulls_direction; }
     FillColumnDescription & getFillDescription(size_t index) { return sort_description[index].fill_description; }
     [[nodiscard]] const FillColumnDescription & getFillDescription(size_t index) const { return sort_description[index].fill_description; }
 
