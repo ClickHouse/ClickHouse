@@ -20,8 +20,7 @@ struct GroupByModifierTransform : public IAccumulatingTransform
         AggregatingTransformParamsPtr params_,
         bool use_nulls_,
         std::unordered_map<String, Field> constant_key_values_ = {}, // STYLE_CHECK_ALLOW_STD_CONTAINERS
-        size_t removed_constant_keys_ = 0,
-        bool synthesize_constant_levels_ = false);
+        size_t removed_constant_keys_ = 0);
 
 protected:
     void consume(Chunk chunk) override;
@@ -62,14 +61,12 @@ protected:
 
     bool saw_input = false;
 
-    /// The removable constant grouping keys and their values, indexed by position in `keys`
-    /// (empty when the key is not a removable constant), and by column position in
-    /// `intermediate_header`.
+    /// The constant grouping keys that the equivalent GROUPING SETS query drops, and their
+    /// values, indexed by position in `keys` (empty when the key is not such a constant), and
+    /// by column position in `intermediate_header`. The empty-input synthesis enumerates the
+    /// grouping levels made only of them.
     std::vector<std::optional<Field>> constant_key_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS
     std::vector<std::optional<Field>> constant_key_values_by_column; // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    /// Whether the empty-input synthesis enumerates the constant-only grouping levels (the
-    /// analyzer keeps constant keys; the legacy analyzer drops them into keyless aggregation).
-    bool synthesize_constant_levels = false;
 
     /// The number of GROUP BY keys that the analyzer removed as constants before this step.
     size_t removed_constant_keys = 0;
@@ -92,8 +89,7 @@ public:
         AggregatingTransformParamsPtr params,
         bool use_nulls_,
         std::unordered_map<String, Field> constant_key_values_ = {}, // STYLE_CHECK_ALLOW_STD_CONTAINERS
-        size_t removed_constant_keys_ = 0,
-        bool synthesize_constant_levels_ = false);
+        size_t removed_constant_keys_ = 0);
     String getName() const override { return "RollupTransform"; }
 
 protected:

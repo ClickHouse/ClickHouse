@@ -79,11 +79,36 @@ SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1,
          empty_result_for_aggregation_by_empty_set = 1;
 
 -- The constant keys of a serialized plan ride with the Rollup/Cube steps: the deserialized
--- transform synthesizes the same constant-key level and grand total as a locally built one.
+-- transform synthesizes the same constant-key levels and grand total as a locally built one.
 SELECT grouping('k'), count() FROM t_dist_empty GROUP BY ROLLUP('k') ORDER BY ALL
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1,
          distributed_plan_fallback_to_local_execution = 0,
          empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), count() FROM t_dist_empty GROUP BY CUBE('k') ORDER BY ALL
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1,
+         distributed_plan_fallback_to_local_execution = 0,
+         empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+
+-- The constant-only level of a mixed key list survives a serialized plan as well.
+SELECT grouping('k'), grouping(k), count() FROM t_dist_empty GROUP BY ROLLUP('k', k) ORDER BY ALL
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1,
+         distributed_plan_fallback_to_local_execution = 0,
+         empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), grouping(k), count() FROM t_dist_empty GROUP BY CUBE('k', k) ORDER BY ALL
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1,
+         distributed_plan_fallback_to_local_execution = 0,
+         empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+
+-- A serialized plan honors the constant-keys suppression like a local one: no rows.
+SELECT grouping('k'), count() FROM t_dist_empty GROUP BY ROLLUP('k') ORDER BY ALL
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1,
+         distributed_plan_fallback_to_local_execution = 0,
+         empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+;
 
 -- A Variant constant key serializes through its column path, like any other key.
 CREATE TABLE t_variant_key (n UInt64) ENGINE = MergeTree ORDER BY n;
@@ -96,50 +121,142 @@ SETTINGS allow_suspicious_types_in_group_by = 1,
 DROP TABLE t_variant_key;
 DROP TABLE t_dist_empty;
 
--- Regression: constant-only grouping keys honor the constant-keys suppression setting.
+-- Regression: constant grouping keys honor the constant-keys suppression setting, like the
+-- equivalent GROUPING SETS query: no row at all over an empty input, with or without
+-- `group_by_use_nulls`.
 SELECT count() FROM
 (
     SELECT count() FROM numbers(0) GROUP BY ROLLUP('constant')
     SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
 );
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k'), ()) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k') ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k') ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k'), ()) ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+;
 
--- With the suppression off, the constant-key level keeps its zero-count row next to the
--- grand total, exactly like the equivalent GROUPING SETS query.
+-- With the suppression off, every constant-only level keeps its zero-count row, exactly like
+-- the equivalent GROUPING SETS query, with or without `group_by_use_nulls`.
 SELECT count() FROM
 (
     SELECT count() FROM numbers(0) GROUP BY ROLLUP('constant')
     SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0
 );
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k'), ()) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k') ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k') ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k'), ()) ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
 
--- A mixed key list synthesizes the constant-only subtotal and the grand total.
+-- Two constant keys: every level made only of constants.
+
+SELECT grouping('k'), grouping('j'), count() FROM numbers(0) GROUP BY ROLLUP('k', 'j') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), grouping('j'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', 'j'), ('k'), ()) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), grouping('j'), count() FROM numbers(0) GROUP BY CUBE('k', 'j') ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), grouping('j'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', 'j'), ('k'), ('j'), ()) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), grouping('j'), count() FROM numbers(0) GROUP BY ROLLUP('k', 'j') ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), grouping('j'), count() FROM numbers(0) GROUP BY CUBE('k', 'j') ORDER BY ALL
+SETTINGS group_by_use_nulls = 1, empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+
+-- A mixed key list reports its constant-only levels at both values of the suppression setting:
+-- the GROUPING SETS equivalent drops the constant key from its sets as well, and the levels
+-- that keep the column key aggregate over no rows.
 SELECT count() FROM
 (
     SELECT count() FROM numbers(0) GROUP BY ROLLUP('constant', number)
     SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1
 );
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY ROLLUP('k', number) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', number), ('k'), ()) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY CUBE('k', number) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', number), ('k'), (number), ()) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY ROLLUP('k', number) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', number), ('k'), ()) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY CUBE('k', number) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', number), ('k'), (number), ()) ORDER BY ALL
+SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 1;
+;
 
--- The constant-key grouping set and the grand total, against the GROUPING SETS equivalent.
-SELECT grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP('k') ORDER BY ALL
-SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
-SELECT grouping('k'), count() FROM numbers(0) GROUP BY CUBE('k') ORDER BY ALL
-SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
-SELECT grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS (('k'), ()) ORDER BY ALL
-SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+-- With `group_by_use_nulls` the key outside a synthesized level is NULL, as in a GROUPING SETS row.
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY ROLLUP('k', number) ORDER BY ALL
+SETTINGS group_by_use_nulls = 1
+;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY CUBE('k', number) ORDER BY ALL
+SETTINGS group_by_use_nulls = 1
+;
+SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', number), ('k'), ()) ORDER BY ALL
+SETTINGS group_by_use_nulls = 1
+;
 
--- Without aggregate functions the planner keeps constant keys for GROUPING SETS as well
--- (see `AggregateFunctionOfGroupByKeysPass`), so the empty-set row of the GROUPING SETS query
--- is reported, while the modifier produces no rows over an empty input: its only non-keyless
--- sets are made of constants, which the constant-keys suppression suppresses together with the
--- grand total (see `addCubeOrRollupStepIfNeeded`).
+-- A constant key that no constant-only level contains adds no row: `ROLLUP(number, 'k')`
+-- rolls up to `(number)` and `()`, and only the grand total aggregates without keys. The CUBE
+-- has the `('k')` subset as well.
+SELECT grouping(number), grouping('k'), count() FROM numbers(0) GROUP BY ROLLUP(number, 'k') ORDER BY ALL
+;
+SELECT grouping(number), grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS ((number, 'k'), (number), ()) ORDER BY ALL
+;
+SELECT grouping(number), grouping('k'), count() FROM numbers(0) GROUP BY CUBE(number, 'k') ORDER BY ALL
+;
+SELECT grouping(number), grouping('k'), count() FROM numbers(0) GROUP BY GROUPING SETS ((number, 'k'), (number), ('k'), ()) ORDER BY ALL
+;
+
+-- Without aggregate functions the planner keeps the constant keys in the GROUPING SETS query
+-- as well, so its constant grouping set stays keyed and only the empty set reports a row over
+-- an empty input: one row for each of the three queries.
 SELECT grouping('k') FROM numbers(0) GROUP BY ROLLUP('k');
 SELECT grouping('k') FROM numbers(0) GROUP BY CUBE('k');
 SELECT grouping('k') FROM numbers(0) GROUP BY GROUPING SETS (('k'), ());
-
--- The constant-only subtotal of a mixed key list.
-SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY ROLLUP('k', number) ORDER BY ALL
-SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
-SELECT grouping('k'), grouping(number), count() FROM numbers(0) GROUP BY GROUPING SETS (('k', number), ('k'), ()) ORDER BY ALL
-SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
 
 -- The old analyzer removes every constant GROUP BY key before the modifier step: all the
 -- grouping sets then aggregate without keys, and the keyless row is reported once per set,

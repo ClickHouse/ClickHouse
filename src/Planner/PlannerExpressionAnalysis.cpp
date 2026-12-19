@@ -100,60 +100,6 @@ std::optional<FilterAnalysisResult> analyzeFilter(
     return result;
 }
 
-bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
-{
-    const auto & source_expression = root.getSourceExpression();
-    if (!source_expression)
-        return true;
-
-    std::stack<const IQueryTreeNode *> nodes;
-    nodes.push(source_expression.get());
-
-    /// Constants share their source expressions, so the number of paths can be exponential in the number of nodes.
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
-    while (!nodes.empty())
-    {
-        const auto * node = nodes.top();
-        nodes.pop();
-
-        if (!visited_nodes.insert(node).second)
-            continue;
-
-        if (node->getNodeType() == QueryTreeNodeType::QUERY)
-            /// Allow removing constants from scalar subqueries. We send them to all the shards.
-            continue;
-
-        const auto * constant_node = node->as<ConstantNode>();
-        const auto * function_node = node->as<FunctionNode>();
-        if (constant_node)
-        {
-            /// Not recursive: a chain of folded constants can be deep.
-            if (const auto & constant_source_expression = constant_node->getSourceExpression())
-                nodes.push(constant_source_expression.get());
-        }
-        else if (function_node)
-        {
-            if (!function_node->isOrdinaryCall())
-            {
-                /// Non-ordinary functions (window, aggregate, lambda) cannot be server constants,
-                /// so it is safe to remove them from GROUP BY. We cannot call getFunctionOrThrow()
-                /// on them (it would throw), but we also don't need to — they won't produce
-                /// server-specific values. Skip examining their children.
-                continue;
-            }
-
-            /// Do not allow removing constants like `hostName()`
-            if (function_node->getFunctionOrThrow()->isServerConstant())
-                return false;
-
-            for (const auto & child : function_node->getArguments())
-                nodes.push(child.get());
-        }
-    }
-
-    return true;
-}
-
 /** Construct aggregation analysis result if query tree has GROUP BY or aggregates.
   * Actions before aggregation are added into actions chain, if result is not null optional.
   */
@@ -742,6 +688,60 @@ LimitRangeAnalysisResult analyzeLimitRange(const QueryNode & query_node,
     return LimitRangeAnalysisResult{std::move(before_limit_range_actions)};
 }
 
+}
+
+bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
+{
+    const auto & source_expression = root.getSourceExpression();
+    if (!source_expression)
+        return true;
+
+    std::stack<const IQueryTreeNode *> nodes;
+    nodes.push(source_expression.get());
+
+    /// Constants share their source expressions, so the number of paths can be exponential in the number of nodes.
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_nodes;
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.top();
+        nodes.pop();
+
+        if (!visited_nodes.insert(node).second)
+            continue;
+
+        if (node->getNodeType() == QueryTreeNodeType::QUERY)
+            /// Allow removing constants from scalar subqueries. We send them to all the shards.
+            continue;
+
+        const auto * constant_node = node->as<ConstantNode>();
+        const auto * function_node = node->as<FunctionNode>();
+        if (constant_node)
+        {
+            /// Not recursive: a chain of folded constants can be deep.
+            if (const auto & constant_source_expression = constant_node->getSourceExpression())
+                nodes.push(constant_source_expression.get());
+        }
+        else if (function_node)
+        {
+            if (!function_node->isOrdinaryCall())
+            {
+                /// Non-ordinary functions (window, aggregate, lambda) cannot be server constants,
+                /// so it is safe to remove them from GROUP BY. We cannot call getFunctionOrThrow()
+                /// on them (it would throw), but we also don't need to — they won't produce
+                /// server-specific values. Skip examining their children.
+                continue;
+            }
+
+            /// Do not allow removing constants like `hostName()`
+            if (function_node->getFunctionOrThrow()->isServerConstant())
+                return false;
+
+            for (const auto & child : function_node->getArguments())
+                nodes.push(child.get());
+        }
+    }
+
+    return true;
 }
 
 PlannerExpressionsAnalysisResult buildExpressionAnalysisResult(const QueryTreeNodePtr & query_tree,

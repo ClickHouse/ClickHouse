@@ -64,8 +64,7 @@ RollupStep::RollupStep(
     bool final_,
     bool use_nulls_,
     std::unordered_map<String, Field> constant_key_values_, // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    size_t removed_constant_keys_,
-    bool synthesize_constant_levels_)
+    size_t removed_constant_keys_)
     : ITransformingStep(input_header_, std::make_shared<const Block>(generateOutputHeader(params_.getHeader(*input_header_, final_), params_.keys, use_nulls_)), getTraits())
     , params(std::move(params_))
     , keys_size(params.keys_size)
@@ -73,7 +72,6 @@ RollupStep::RollupStep(
     , use_nulls(use_nulls_)
     , constant_key_values(std::move(constant_key_values_))
     , removed_constant_keys(removed_constant_keys_)
-    , synthesize_constant_levels(synthesize_constant_levels_)
 {
     /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
     /// rows. This step only merges the resulting states into the `ROLLUP` levels (see
@@ -94,7 +92,7 @@ void RollupStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
             return addGroupingSetForTotals(header, params.keys, use_nulls, settings, keys_size);
 
         auto transform_params = std::make_shared<AggregatingTransformParams>(header, std::move(params), true);
-        return std::make_shared<RollupTransform>(header, std::move(transform_params), use_nulls, constant_key_values, removed_constant_keys, synthesize_constant_levels);
+        return std::make_shared<RollupTransform>(header, std::move(transform_params), use_nulls, constant_key_values, removed_constant_keys);
     });
 }
 

@@ -24,13 +24,11 @@ GroupByModifierTransform::GroupByModifierTransform(
     AggregatingTransformParamsPtr params_,
     bool use_nulls_,
     std::unordered_map<String, Field> constant_key_values_, // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    size_t removed_constant_keys_,
-    bool synthesize_constant_levels_)
+    size_t removed_constant_keys_)
     : IAccumulatingTransform(std::move(header), std::make_shared<const Block>(generateOutputHeader(params_->getHeader(), params_->params.keys, use_nulls_)))
     , params(std::move(params_))
     , use_nulls(use_nulls_)
     , finalized_header(params->getHeader())
-    , synthesize_constant_levels(synthesize_constant_levels_)
     , removed_constant_keys(removed_constant_keys_)
 {
     keys.reserve(params->params.keys_size);
@@ -40,10 +38,10 @@ GroupByModifierTransform::GroupByModifierTransform(
     intermediate_header = getOutputPort().getHeader();
     intermediate_header.erase(0);
 
-    /// The planner keeps the removable constant GROUP BY keys for ROLLUP and CUBE (the grouping
-    /// levels must survive) and passes their values here, so an empty input can synthesize the
-    /// sets that lose these keys. The aggregation header is materialized, so the values cannot be
-    /// recovered from the columns.
+    /// The planner passes the constant GROUP BY keys that the equivalent GROUPING SETS query
+    /// drops, with their values: an empty input synthesizes the grouping levels made only of
+    /// them. The aggregation header is materialized, so the values cannot be recovered from the
+    /// columns.
     constant_key_values.resize(keys.size());
     constant_key_values_by_column.resize(intermediate_header.columns());
     for (size_t i = 0; i < params->params.keys.size(); ++i)
@@ -193,9 +191,8 @@ RollupTransform::RollupTransform(
     AggregatingTransformParamsPtr params_,
     bool use_nulls_,
     std::unordered_map<String, Field> constant_key_values_, // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    size_t removed_constant_keys_,
-    bool synthesize_constant_levels_)
-    : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_), removed_constant_keys_, synthesize_constant_levels_)
+    size_t removed_constant_keys_)
+    : GroupByModifierTransform(std::move(header), params_, use_nulls_, std::move(constant_key_values_), removed_constant_keys_)
     , aggregates_mask(getAggregatesMask(params->getHeader(), params->params.aggregates))
 {
     /// The grouping sets of a ROLLUP over `n` keys are its `n` prefixes and the empty set.
@@ -243,7 +240,7 @@ Chunk RollupTransform::generate()
         if (!synthesizing)
         {
             synthesizing = true;
-            synthesis_level = synthesize_constant_levels ? leadingConstantKeys() : 0;
+            synthesis_level = leadingConstantKeys();
             set_counter = keys.size() - synthesis_level;
         }
 

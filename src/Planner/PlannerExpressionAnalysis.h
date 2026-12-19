@@ -214,6 +214,12 @@ private:
     LimitRangeAnalysisResult limit_range_analysis_result;
 };
 
+class ConstantNode;
+
+/// Whether a constant GROUP BY key may be dropped from a query that is sent to other servers:
+/// its value must not depend on the server (unlike `hostName()`).
+bool canRemoveConstantFromGroupByKey(const ConstantNode & root);
+
 /// Build expression analysis result for query tree, join tree input columns and planner context.
 /// `source_constants` (see `JoinTreeQueryPlan::source_constants`) are constant columns the chain
 /// keeps flowing rather than fold-and-drop, so a distributed shard delivers what the initiator expects.
