@@ -36,11 +36,10 @@ void setCommonHeaders(Poco::Net::HTTPRequest & http_request, const AIRequest & a
 
 }
 
-OpenAIProvider::OpenAIProvider(const String & endpoint_, std::string_view api_key_, HTTPHeaderEntries custom_headers_)
+OpenAIProvider::OpenAIProvider(const String & endpoint, std::string_view api_key_, HTTPHeaderEntries custom_headers_)
     : IAIProvider(std::move(custom_headers_))
-    , endpoint(endpoint_)
     , api_key(api_key_)
-    , uri(endpoint_)
+    , uri(endpoint)
 {
 }
 
