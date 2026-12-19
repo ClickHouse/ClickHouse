@@ -75,6 +75,7 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsASTFunction tags_partition_by;
     extern const TimeSeriesSettingsUInt64 tags_index_granularity;
     extern const TimeSeriesSettingsMap tags_to_columns;
+    extern const TimeSeriesSettingsUInt64 ttl_seconds;
     extern const TimeSeriesSettingsUInt64 version;
 }
 
@@ -740,6 +741,38 @@ namespace
         return makeASTFunction("toStartOfInterval", std::move(time), makeASTFunction("toIntervalHour", make_intrusive<ASTLiteral>(static_cast<UInt64>(5))));
     }
 
+    /// The generated TTL expression of an inner table storing buckets: a row expires when all its timestamps
+    /// are older than `ttl_seconds`. The TTL counts from the end of the bucket: the column `bucket` if the
+    /// buckets are end-inclusive, otherwise `bucket` plus the step.
+    ASTPtr makeBucketTTLExpression(UInt64 ttl_seconds, UInt64 bucket_step_seconds, bool end_inclusive_buckets)
+    {
+        if (!end_inclusive_buckets)
+            ttl_seconds += bucket_step_seconds;
+        return makeASTOperator(
+            "plus",
+            makeASTFunction("toDateTime64",
+                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(0)),
+                make_intrusive<ASTLiteral>(String{"UTC"})),
+            makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(ttl_seconds)));
+    }
+
+    ASTPtr getSamplesTTLFromSettings(const TimeSeriesSettings & settings)
+    {
+        return makeBucketTTLExpression(
+            settings[TimeSeriesSetting::ttl_seconds],
+            settings[TimeSeriesSetting::samples_bucket_step_seconds],
+            settings.hasEndInclusiveBuckets());
+    }
+
+    ASTPtr getTagsTTLFromSettings(const TimeSeriesSettings & settings)
+    {
+        return makeBucketTTLExpression(
+            settings[TimeSeriesSetting::ttl_seconds],
+            settings[TimeSeriesSetting::tags_bucket_step_seconds],
+            settings.hasEndInclusiveBuckets());
+    }
+
     /// The generated TTL expression of an inner recent samples table: a row expires when all its samples are older than
     /// `recent_samples_ttl_seconds`. For a table with buckets of samples the TTL counts from the end of the bucket:
     /// the column `bucket` if the buckets are end-inclusive, otherwise `bucket` plus the step.
@@ -976,7 +1009,7 @@ namespace
         if (new_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS)
             old_settings.removeSetting("store_time_ranges");
         else
-            old_settings.removeSettings({"tags_bucket_step_seconds", "tags_partition_by"});
+            old_settings.removeSettings({"tags_bucket_step_seconds", "tags_partition_by", "ttl_seconds"});
 
         /// The settings of the buckets of samples exist from version MIN_WITH_BUCKETED_SAMPLES (see TimeSeriesVersion.h),
         /// so they aren't copied into a table pinned to an earlier version.
@@ -1414,6 +1447,10 @@ namespace
             || ((inner_table_kind == ViewTarget::RecentSamples) && new_settings[TimeSeriesSetting::recent_samples_partition_by].value))
             inner_engine.reset(inner_engine.partition_by);
 
+        if (((inner_table_kind == ViewTarget::Samples) || (inner_table_kind == ViewTarget::Tags))
+            && new_settings[TimeSeriesSetting::ttl_seconds].value)
+            inner_engine.reset(inner_engine.ttl_table);
+
         /// The names of the columns the keys of the old table can refer to which this table doesn't have.
         std::vector<std::string_view> missing_columns;
 
@@ -1562,6 +1599,14 @@ namespace
                             expected_inner_settings.emplace("ttl_group_by_only_fully_expired_parts", static_cast<UInt64>(1));
                         }
                     }
+
+                    if (settings[TimeSeriesSetting::ttl_seconds].value)
+                    {
+                        if (ttl_equals(getSamplesTTLFromSettings(settings)->formatWithSecretsOneLine()))
+                            inner_engine.reset(inner_engine.ttl_table);
+
+                        expected_inner_settings.emplace("ttl_only_drop_parts", static_cast<UInt64>(1));
+                    }
                 }
                 else
                 {
@@ -1612,9 +1657,19 @@ namespace
                     inner_engine.reset(inner_engine.order_by);
                 }
 
-                remove_settings({
+                std::unordered_map<std::string_view, Field> expected_inner_settings{
                     {"index_granularity", settings[TimeSeriesSetting::tags_index_granularity].value},
-                    {"allow_dimensions_outside_sorting_key", static_cast<UInt64>(1)}});
+                    {"allow_dimensions_outside_sorting_key", static_cast<UInt64>(1)}};
+
+                if (settings[TimeSeriesSetting::ttl_seconds].value)
+                {
+                    if (ttl_equals(getTagsTTLFromSettings(settings)->formatWithSecretsOneLine()))
+                        inner_engine.reset(inner_engine.ttl_table);
+
+                    expected_inner_settings.emplace("ttl_only_drop_parts", static_cast<UInt64>(1));
+                }
+
+                remove_settings(expected_inner_settings);
 
                 /// The partition key of a table with a row per time bucket is the `tags_partition_by` setting if set, otherwise the default one.
                 /// The tables of earlier versions were generated without a partition key.
@@ -2342,6 +2397,14 @@ namespace
                         set_partition_by(getDefaultSamplesPartitionKey(settings[TimeSeriesSetting::version]));
                     }
 
+                    if (settings[TimeSeriesSetting::ttl_seconds].value)
+                    {
+                        require_merge_tree("The setting `ttl_seconds`");
+                        if (!has_engine_setting("ttl_only_drop_parts"))
+                            set_engine_setting("ttl_only_drop_parts", 1);
+                        set_ttl(getSamplesTTLFromSettings(settings));
+                    }
+
                     /// The rules are added to the declared TTL. A declared `GROUP BY` rule would rewrite the same rows, so it is rejected.
                     /// The rules generated earlier are removed first, because another replica normalizes the definition again.
                     if (const auto downsampling_rules = getSamplesDownsamplingTTLRulesFromSettings(settings, inner_engine); !downsampling_rules.empty())
@@ -2464,6 +2527,14 @@ namespace
                     /// Otherwise a declared partition key is kept; if there is none, the default one is used. It is one partition per month,
                     /// as for the samples table: the tags of a month can be dropped together with its samples.
                     set_partition_by(getDefaultTagsPartitionKey(settings[TimeSeriesSetting::version]));
+                }
+
+                if (settings[TimeSeriesSetting::ttl_seconds].value)
+                {
+                    require_merge_tree("The setting `ttl_seconds`");
+                    if (!has_engine_setting("ttl_only_drop_parts"))
+                        set_engine_setting("ttl_only_drop_parts", 1);
+                    set_ttl(getTagsTTLFromSettings(settings));
                 }
                 break;
             }
