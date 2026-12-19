@@ -83,7 +83,8 @@ IMergingAlgorithm::Status MergingSortedAlgorithm::mergeBatchImpl(TSortingQueue &
                 current.impl->all_columns,
                 current.impl->getRow(),
                 insertable_rows,
-                current.impl->rows);
+                current.impl->rows,
+                source_extra_bytes_per_row[current.impl->order]);
 
             if (rows_before_flush < insertable_rows)
             {
