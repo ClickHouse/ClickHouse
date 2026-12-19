@@ -33,7 +33,7 @@ FileLazyMaterializingRows::FileLazyMaterializingRows(LazyFileRegistryPtr file_re
 {
 }
 
-void FileLazyMaterializingRows::filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes)
+void FileLazyMaterializingRows::filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes)
 {
     rows_in_files.clear();
 

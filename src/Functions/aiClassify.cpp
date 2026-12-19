@@ -37,11 +37,10 @@ class FunctionAiClassify final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiClassify";
 
-    explicit FunctionAiClassify(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiClassify(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiClassify) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiClassify);
         return std::make_shared<FunctionAiClassify>(context_);
     }
 
@@ -60,13 +59,13 @@ public:
     {
         FunctionArgumentDescriptors mandatory_args{
             {"text", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String"},
-            {"categories", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArrayOfStrings), &isColumnConst, "const Array(String)"},
+            {"categories", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArrayOfStrings), &isConstArgumentColumn, "const Array(String)"},
         };
         FunctionArgumentDescriptors optional_args{
-            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isColumnConst, "const Map(String, String)"},
+            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isConstArgumentColumn, "const Map(String, String)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
-        return wrapReturnTypeForNullablePrompt(arguments, 0, std::make_shared<DataTypeString>());
+        return wrapReturnTypeForNullablePrompt(arguments, 0, make_intrusive<DataTypeString>());
     }
 
 private:
@@ -170,7 +169,7 @@ private:
     /// practice the response parses as an object with a `category` key. Anything else (model ignored the schema,
     /// returned a bare label, or returned truncated/invalid JSON) falls through to `raw_response`. Parse errors are
     /// swallowed on purpose — the user will see the output anyway.
-    [[nodiscard]] String postProcessResponse(const String & raw_response) const override
+    [[nodiscard]] String postProcessResponse(const ColumnsWithTypeAndName & /*arguments*/, const String & raw_response) const override
     {
         if (raw_response.empty() || raw_response.front() != '{')
             return raw_response;
