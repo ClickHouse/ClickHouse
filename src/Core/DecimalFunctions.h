@@ -484,15 +484,22 @@ bool tryConvertTo(const DecimalType & decimal, UInt32 scale, To & result)
 /// to the same value, and this holds for exactly one of them. The ticks are restored by rounding rather than
 /// by the truncation of `convertToDecimal`: the nearest double to `0.29` lies below it, so truncating its
 /// product with the multiplier would restore `0.28` and reject a conversion that `To` represents as well as
-/// it can.
+/// it can. The whole part is scaled in `NativeType`: its product with the multiplier can exceed the range in
+/// which `Float64` is exact.
 template <is_floating_point To, typename DecimalType>
 bool convertsToFloatExactly(const DecimalType & decimal, UInt32 scale)
 {
     using NativeType = typename DecimalType::NativeType;
-    const Float64 multiplier = static_cast<Float64>(scaleMultiplier<NativeType>(scale));
-    const Float64 restored_ticks = std::round(static_cast<Float64>(convertTo<To>(decimal, scale)) * multiplier);
+    const NativeType multiplier = scaleMultiplier<NativeType>(scale);
+    const Float64 converted = static_cast<Float64>(convertTo<To>(decimal, scale));
+    const Float64 whole = std::trunc(converted);
+    NativeType restored_whole{};
+    NativeType restored_fractional{};
     NativeType restored{};
-    return accurate::convertNumeric(restored_ticks, restored) && restored == decimal.value;
+    return accurate::convertNumeric(whole, restored_whole)
+        && accurate::convertNumeric(std::round((converted - whole) * static_cast<Float64>(multiplier)), restored_fractional)
+        && tryMultiplyAdd(restored_whole, multiplier, restored_fractional, restored)
+        && restored == decimal.value;
 }
 
 template <bool is_multiply, bool is_division, typename T, typename U, template <typename> typename DecimalType>

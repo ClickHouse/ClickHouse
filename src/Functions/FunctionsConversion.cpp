@@ -485,6 +485,8 @@ FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_t
             || (to.isDate() && (which.isDate32() || which.isDateTime() || which.isDateTime64())));
     can_apply_accurate_cast |= (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
         && which.isStringOrFixedString() && to.isInteger();
+    can_apply_accurate_cast |= (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
+        && (which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64() || which.isInterval()) && (to.isInteger() || to.isFloat());
 
     if (requested_result_is_nullable && (which.isString() || (cast_type == CastType::accurateOrNull && which.isFixedString())))
     {
@@ -532,7 +534,9 @@ FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_t
             using LeftDataType = typename Types::LeftType;
             using RightDataType = typename Types::RightType;
 
-            if constexpr (IsDataTypeNumber<LeftDataType> || is_any_of<LeftDataType, DataTypeTime, DataTypeTime64>)
+            if constexpr (IsDataTypeNumber<LeftDataType> || is_any_of<LeftDataType, DataTypeTime, DataTypeTime64>
+                || (is_any_of<LeftDataType, DataTypeDate, DataTypeDate32, DataTypeDateTime, DataTypeDateTime64, DataTypeInterval>
+                    && IsDataTypeNumber<RightDataType>))
             {
                 if constexpr (IsDataTypeDateOrDateTimeOrTime<RightDataType>)
                 {
