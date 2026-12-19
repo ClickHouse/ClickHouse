@@ -37,14 +37,15 @@ SELECT status, element_count FROM system.dictionaries WHERE database = currentDa
 DROP DICTIONARY test_dict_array_no_shards_inc;
 DROP TABLE test_table_array_inc;
 
--- The values of every attribute kind after a load. The ids of the last 50000 rows repeat earlier ones with other
--- values of i32, s, n and ns, and the view orders the rows, so the first row of an id must win: each dictionary
--- has 150000 elements. With UPDATE_FIELD all 200000 rows are inserted as one block.
+-- The values of every attribute kind after a load. The rows with is_dup repeat the ids 0..49999 with other values of
+-- i32, s, n and ns, and the view puts each one right after the first row of its id, so the first row of an id must
+-- win and the inserted rows of a batch are not contiguous: each dictionary has 150000 elements. With UPDATE_FIELD
+-- all 200000 rows are inserted as one block.
 DROP TABLE IF EXISTS t_04146_load;
 CREATE TABLE t_04146_load
 (
     id UInt64, k String, u8 UInt8, i32 Int32, f64 Float64, d64 Decimal64(4), uu UUID, s String,
-    n Nullable(UInt64), ns Nullable(String), arr Array(UInt64), upd DateTime, ord UInt64
+    n Nullable(UInt64), ns Nullable(String), arr Array(UInt64), upd DateTime, ord UInt64, is_dup UInt8
 ) ENGINE = Memory;
 
 INSERT INTO t_04146_load
@@ -61,7 +62,8 @@ SELECT
     if(number >= 150000, 'dup', if(id % 5 = 0, NULL, concat('ns', toString(id % 97)))),
     range(id % 4),
     toDateTime('2026-01-01 00:00:00', 'UTC'),
-    number
+    if(number < 50000, number * 2, if(number < 150000, number + 50000, (number - 150000) * 2 + 1)),
+    number >= 150000
 FROM numbers(200000);
 
 DROP VIEW IF EXISTS v_04146_load;
@@ -115,22 +117,22 @@ SYSTEM RELOAD DICTIONARY d_04146_load_complex_shards;
 SELECT name, status, element_count FROM system.dictionaries WHERE database = currentDatabase() AND name LIKE 'd_04146_load%' ORDER BY name;
 
 SELECT 'upd', count() FROM t_04146_load
-WHERE ord < 150000 AND dictGet('d_04146_load_upd', ('k', 'u8', 'i32', 'f64', 'd64', 'uu', 's', 'arr'), id) = (k, u8, i32, f64, d64, uu, s, arr)
+WHERE NOT is_dup AND dictGet('d_04146_load_upd', ('k', 'u8', 'i32', 'f64', 'd64', 'uu', 's', 'arr'), id) = (k, u8, i32, f64, d64, uu, s, arr)
     AND isNotDistinctFrom(dictGet('d_04146_load_upd', 'n', id), n)
     AND isNotDistinctFrom(dictGet('d_04146_load_upd', 'ns', id), ns);
 
 SELECT 'shards', count() FROM t_04146_load
-WHERE ord < 150000 AND dictGet('d_04146_load_shards', ('k', 'u8', 'i32', 'f64', 'd64', 'uu', 's', 'arr'), id) = (k, u8, i32, f64, d64, uu, s, arr)
+WHERE NOT is_dup AND dictGet('d_04146_load_shards', ('k', 'u8', 'i32', 'f64', 'd64', 'uu', 's', 'arr'), id) = (k, u8, i32, f64, d64, uu, s, arr)
     AND isNotDistinctFrom(dictGet('d_04146_load_shards', 'n', id), n)
     AND isNotDistinctFrom(dictGet('d_04146_load_shards', 'ns', id), ns);
 
 SELECT 'complex_upd', count() FROM t_04146_load
-WHERE ord < 150000 AND dictGet('d_04146_load_complex_upd', ('u8', 'i32', 'f64', 'd64', 'uu', 's', 'arr'), (id, k)) = (u8, i32, f64, d64, uu, s, arr)
+WHERE NOT is_dup AND dictGet('d_04146_load_complex_upd', ('u8', 'i32', 'f64', 'd64', 'uu', 's', 'arr'), (id, k)) = (u8, i32, f64, d64, uu, s, arr)
     AND isNotDistinctFrom(dictGet('d_04146_load_complex_upd', 'n', (id, k)), n)
     AND isNotDistinctFrom(dictGet('d_04146_load_complex_upd', 'ns', (id, k)), ns);
 
 SELECT 'complex_shards', count() FROM t_04146_load
-WHERE ord < 150000 AND dictGet('d_04146_load_complex_shards', ('u8', 'i32', 'f64', 'd64', 'uu', 's', 'arr'), (id, k)) = (u8, i32, f64, d64, uu, s, arr)
+WHERE NOT is_dup AND dictGet('d_04146_load_complex_shards', ('u8', 'i32', 'f64', 'd64', 'uu', 's', 'arr'), (id, k)) = (u8, i32, f64, d64, uu, s, arr)
     AND isNotDistinctFrom(dictGet('d_04146_load_complex_shards', 'n', (id, k)), n)
     AND isNotDistinctFrom(dictGet('d_04146_load_complex_shards', 'ns', (id, k)), ns);
 
@@ -143,7 +145,7 @@ SELECT 'scan',
 FROM
 (
     SELECT sum(cityHash64(formatRow('TSV', id, k, u8, i32, f64, d64, uu, s, n, ns, arr))) AS expected
-    FROM t_04146_load WHERE ord < 150000
+    FROM t_04146_load WHERE NOT is_dup
 );
 
 DROP DICTIONARY d_04146_load_upd;
