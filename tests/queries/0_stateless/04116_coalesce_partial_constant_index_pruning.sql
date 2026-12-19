@@ -32,7 +32,8 @@ SETTINGS index_granularity = 64, index_granularity_bytes = 0,
     min_bytes_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0,
     max_bytes_to_merge_at_max_space_in_pool = 1,
-    add_minmax_index_for_numeric_columns = 0;
+    add_minmax_index_for_numeric_columns = 0,
+    default_compression_codec = 'ZSTD(1)'; -- `EXPLAIN` lists `a_idx` and `b_idx` in the order of their sizes; with `LZ4` the two differ by one byte, with `ZSTD(1)` by 16
 
 INSERT INTO tab
 SELECT number,
@@ -113,7 +114,8 @@ SETTINGS index_granularity = 64, index_granularity_bytes = 0,
     min_bytes_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0,
     max_bytes_to_merge_at_max_space_in_pool = 1,
-    add_minmax_index_for_numeric_columns = 0;
+    add_minmax_index_for_numeric_columns = 0,
+    default_compression_codec = 'ZSTD(1)'; -- `EXPLAIN` lists `a_idx` and `b_idx` in the order of their sizes; with `LZ4` the two differ by one byte, with `ZSTD(1)` by 16
 
 INSERT INTO tab4
 SELECT number,
