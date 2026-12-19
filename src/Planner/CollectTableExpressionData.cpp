@@ -42,10 +42,11 @@ namespace
 class CollectSourceColumnsVisitor : public InDepthQueryTreeVisitorWithContext<CollectSourceColumnsVisitor>
 {
 public:
-    explicit CollectSourceColumnsVisitor(PlannerContextPtr & planner_context_, bool keep_alias_columns_ = true)
+    explicit CollectSourceColumnsVisitor(PlannerContextPtr & planner_context_, bool keep_alias_columns_ = true, bool select_added_columns_ = true)
         : InDepthQueryTreeVisitorWithContext(planner_context_->getQueryContext())
         , planner_context(planner_context_)
         , keep_alias_columns(keep_alias_columns_)
+        , select_added_columns(select_added_columns_)
     {
     }
 
@@ -156,7 +157,7 @@ public:
                 alias_column_actions_dag.getOutputs() = std::move(outputs);
                 table_expression_data.addAliasColumn(column_node->getColumn(), column_identifier, std::move(alias_column_actions_dag), select_added_columns);
             }
-            else
+            else if (select_added_columns)
                 table_expression_data.markSelectedColumn(column_node->getColumn().name);
 
             return;
@@ -519,9 +520,9 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
     }
 }
 
-void collectSourceColumns(QueryTreeNodePtr & expression_node, PlannerContextPtr & planner_context, bool keep_alias_columns)
+void collectSourceColumns(QueryTreeNodePtr & expression_node, PlannerContextPtr & planner_context, bool keep_alias_columns, bool select_added_columns)
 {
-    CollectSourceColumnsVisitor collect_source_columns_visitor(planner_context, keep_alias_columns);
+    CollectSourceColumnsVisitor collect_source_columns_visitor(planner_context, keep_alias_columns, select_added_columns);
     collect_source_columns_visitor.visit(expression_node);
 }
 

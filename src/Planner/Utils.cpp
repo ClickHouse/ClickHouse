@@ -834,7 +834,7 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
         table_expression_required_names_without_filter.insert(table_expression_names.begin(), table_expression_names.end());
     }
 
-    collectSourceColumns(filter_query_tree, planner_context, false /*keep_alias_columns*/);
+    collectSourceColumns(filter_query_tree, planner_context, /*keep_alias_columns=*/ false, /*select_added_columns=*/ false);
     collectSets(filter_query_tree, *planner_context);
 
     ActionsDAG filter_actions_dag;
