@@ -48,6 +48,9 @@
 #include <Common/typeid_cast.h>
 #include <Common/setThreadName.h>
 
+#include <Parsers/ASTColumnsMatcher.h>
+#include <Parsers/ASTColumnsTransformers.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -55,7 +58,10 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/IAST.h>
 #include <Parsers/IdentifierQuotingStyle.h>
 #include <Parsers/parseQuery.h>
@@ -94,8 +100,10 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
+#include <Interpreters/misc.h>
 #include <Interpreters/createBlockSelector.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
@@ -137,8 +145,11 @@
 
 #include <base/range.h>
 
-#include <memory>
+#include <algorithm>
 #include <filesystem>
+#include <functional>
+#include <memory>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -1311,6 +1322,18 @@ void StorageDistributed::read(
 }
 
 
+namespace
+{
+
+/// Whether a regular insert can choose the shard for each row: without a sharding key it needs a single shard or a setting.
+bool canChooseShardForInsert(const Settings & settings, bool has_sharding_key, const Cluster & cluster)
+{
+    return settings[Setting::insert_shard_id] || settings[Setting::insert_distributed_one_random_shard] || has_sharding_key
+        || cluster.getLocalShardCount() + cluster.getRemoteShardCount() < 2;
+}
+
+}
+
 SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
     checkLocalShardAccess(AccessType::INSERT, local_context);
@@ -1331,7 +1354,7 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
     auto shard_num = cluster->getLocalShardCount() + cluster->getRemoteShardCount();
 
     /// If sharding key is not specified, then you can only write to a shard containing only one shard
-    if (!settings[Setting::insert_shard_id] && !settings[Setting::insert_distributed_one_random_shard] && !has_sharding_key && shard_num >= 2)
+    if (!canChooseShardForInsert(settings, has_sharding_key, *cluster))
     {
         throw Exception(ErrorCodes::STORAGE_REQUIRES_PARAMETER,
                         "Method write is not supported by storage {} with more than one shard and no sharding key provided", getName());
@@ -1415,6 +1438,166 @@ static void stripInitiatorOnlySettingsFromQueryText(ASTInsertQuery & query)
 }
 
 
+namespace
+{
+
+/// The aliases of a subquery are not visible outside of it. The alias of a table is a table name, not an expression.
+void collectAliases(const ASTPtr & ast, std::unordered_set<String> & aliases)
+{
+    if (!ast)
+        return;
+    if (const auto * table_expression = ast->as<ASTTableExpression>())
+    {
+        if (table_expression->table_function)
+            for (const auto & child : table_expression->table_function->children)
+                collectAliases(child, aliases);
+        return;
+    }
+    if (String alias = ast->tryGetAlias(); !alias.empty())
+        aliases.insert(alias);
+    if (ast->as<ASTSubquery>())
+        return;
+    for (const auto & child : ast->children)
+        collectAliases(child, aliases);
+}
+
+/// Finds a qualifier that names the source table (`src.x`, `db.src.x`, `src.*`, `db.src.COLUMNS(...)`),
+/// also inside the body of a SQL user defined function. The shard reads the source by its remote name,
+/// so such a qualifier would not resolve there and the query runs without the parallel mode instead.
+/// That changes the rows of an aggregation (one result instead of one per shard), so a name is taken as
+/// the source only when it surely is. Otherwise the parallel mode stays as it was.
+struct SourceQualifierFinder
+{
+    String database;
+    String table;
+    /// The names the shard keeps for the source (its alias, or the remote table name when it is the same),
+    /// so a qualifier equal to one of them still resolves there.
+    std::unordered_set<String> kept_names;
+    /// The analyzer takes a name that is a column or a subcolumn of the source before a table qualifier.
+    ColumnsDescription source_columns;
+    /// The source columns, including the virtual ones. The analyzer takes such a name before a function of the same name.
+    std::unordered_set<String> column_names;
+    /// The aliases of the expressions in scope. The analyzer takes such a name before a function or a table of the same name.
+    std::unordered_set<String> aliases;
+    /// The SQL user defined functions on the current call chain, to stop on a recursive function.
+    std::unordered_set<String> functions_in_progress;
+
+    [[nodiscard]] bool isSourceName(const std::vector<String> & parts, size_t min_extra_parts, const std::unordered_set<String> & lambda_arguments) const
+    {
+        /// The first part is a lambda argument, as in `src -> src.x`, so the name does not refer to the table.
+        if (parts.empty() || lambda_arguments.contains(parts[0]) || aliases.contains(parts[0]))
+            return false;
+
+        /// A tuple column named like the source table, as in `src.x` for the field `x` of the column `src`, or `src.*`.
+        String full_name;
+        for (const auto & part : parts)
+            full_name += (full_name.empty() ? "" : ".") + part;
+        if (source_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, full_name))
+            return false;
+
+        String prefix;
+        for (size_t i = 0; i + min_extra_parts < parts.size(); ++i)
+        {
+            prefix += (i ? "." : "") + parts[i];
+            if ((prefix == table || prefix == database + "." + table) && !kept_names.contains(prefix))
+                return true;
+        }
+        return false;
+    }
+
+    bool hasInFunctionBody(const String & name)
+    {
+        if (!functions_in_progress.insert(name).second)
+            return false;
+        auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+        const auto * create_function = user_defined_function ? user_defined_function->as<ASTCreateSQLFunctionQuery>() : nullptr;
+        /// The lambda arguments of the query do not reach the body of the function.
+        const bool found = create_function && find(create_function->function_core, {});
+        functions_in_progress.erase(name);
+        return found;
+    }
+
+    bool find(const ASTPtr & ast, const std::unordered_set<String> & lambda_arguments)
+    {
+        if (!ast)
+            return false;
+
+        /// A qualifier in a subquery refers to the tables of the subquery, unless the subquery is correlated.
+        if (ast->as<ASTSubquery>())
+            return false;
+
+        auto has_qualifier = [&](const ASTPtr & qualifier_ast)
+        {
+            const auto * qualifier = qualifier_ast ? qualifier_ast->as<ASTIdentifier>() : nullptr;
+            return qualifier && isSourceName(qualifier->name_parts, 0, lambda_arguments);
+        };
+
+        if (const auto * asterisk = ast->as<ASTQualifiedAsterisk>())
+        {
+            if (has_qualifier(asterisk->qualifier))
+                return true;
+        }
+        else if (const auto * regexp_matcher = ast->as<ASTQualifiedColumnsRegexpMatcher>())
+        {
+            if (has_qualifier(regexp_matcher->qualifier))
+                return true;
+        }
+        else if (const auto * list_matcher = ast->as<ASTQualifiedColumnsListMatcher>())
+        {
+            if (has_qualifier(list_matcher->qualifier))
+                return true;
+        }
+        else if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && !ast->as<ASTTableIdentifier>())
+        {
+            if (isSourceName(identifier->name_parts, 1, lambda_arguments))
+                return true;
+        }
+        else if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
+        {
+            /// `APPLY f` keeps the function name out of the tree.
+            if (!apply->func_name.empty() && !aliases.contains(apply->func_name) && hasInFunctionBody(apply->func_name))
+                return true;
+        }
+        else if (const auto * function = ast->as<ASTFunction>())
+        {
+            if (function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
+            {
+                auto inner_lambda_arguments = lambda_arguments;
+                if (const auto * arguments = function->arguments->children[0]->as<ASTFunction>(); arguments && arguments->arguments)
+                    for (const auto & argument : arguments->arguments->children)
+                        if (const auto * argument_identifier = argument->as<ASTIdentifier>())
+                            inner_lambda_arguments.insert(argument_identifier->name());
+                return find(function->arguments->children[1], inner_lambda_arguments);
+            }
+
+            /// The right side of IN is a table, as in `x IN src.lookup` for the table `lookup` of the database `src`.
+            if (function->name.ends_with("in") || function->name.ends_with("In"))
+                if (function->arguments && function->arguments->children.size() == 2
+                    && function->arguments->children[1]->as<ASTIdentifier>())
+                    return find(function->arguments->children[0], lambda_arguments);
+
+            /// A lambda alias, as in `WITH y -> y + 1 AS f`, is called before a function of the same name.
+            if (!aliases.contains(function->name) && hasInFunctionBody(function->name))
+                return true;
+
+            /// A function passed by name, as in `arrayMap(f, arr)`. Only an argument that is not a column, an alias or a lambda argument.
+            if (function->arguments)
+                for (const auto & argument : function->arguments->children)
+                    if (const auto * argument_identifier = argument->as<ASTIdentifier>(); argument_identifier
+                        && !argument->as<ASTTableIdentifier>() && !argument_identifier->compound()
+                        && !column_names.contains(argument_identifier->name()) && !aliases.contains(argument_identifier->name())
+                        && !lambda_arguments.contains(argument_identifier->name())
+                        && hasInFunctionBody(argument_identifier->name()))
+                        return true;
+        }
+
+        return std::any_of(
+            ast->children.begin(), ast->children.end(), [&](const ASTPtr & child) { return find(child, lambda_arguments); });
+    }
+};
+
+}
+
 std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistributedTables(const StorageDistributed & src_distributed, const ASTInsertQuery & query, ContextPtr local_context) const
 {
     const auto & settings = local_context->getSettingsRef();
@@ -1428,6 +1611,43 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     auto * select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0)->as<ASTSelectQuery>();
     auto new_select_query = boost::dynamic_pointer_cast<ASTSelectQuery>(select->clone());
     select_with_union_query->list_of_selects->children.push_back(new_select_query);
+
+    if (const auto * source = getTableExpression(*select, 0))
+    {
+        const DatabaseAndTableWithAlias source_name(*source);
+        /// A qualifier naming the Distributed table does not exist on the shard, so run the query without the parallel mode.
+        /// Skip that when the regular insert cannot write to this table: the parallel mode then stays as it was.
+        const bool regular_insert_possible
+            = !remote_table_function_ptr && canChooseShardForInsert(settings, has_sharding_key, *getCluster());
+        SourceQualifierFinder finder{
+            .database = source_name.database.empty() ? local_context->getCurrentDatabase() : source_name.database,
+            .table = source_name.table,
+            .kept_names = {},
+            .source_columns = {},
+            .column_names = {},
+            .aliases = {},
+            .functions_in_progress = {}};
+        if (!source_name.alias.empty())
+            finder.kept_names.insert(source_name.alias);
+        /// A table function source is named by the table the query refers to, see below.
+        if (src_distributed.remote_table_function_ptr || src_distributed.getRemoteTableName() == source_name.table)
+            finder.kept_names.insert(source_name.table);
+        if (!src_distributed.remote_table_function_ptr && src_distributed.getRemoteTableName() == source_name.table
+            && src_distributed.getRemoteDatabaseName() == finder.database)
+            finder.kept_names.insert(finder.database + "." + source_name.table);
+        if (regular_insert_possible)
+        {
+            const auto source_metadata = src_distributed.getInMemoryMetadataPtr(local_context, false);
+            finder.source_columns = source_metadata->getColumns();
+            for (const auto & column : finder.source_columns)
+                finder.column_names.insert(column.name);
+            for (const auto & column : source_metadata->virtuals)
+                finder.column_names.insert(column.name);
+            collectAliases(new_select_query, finder.aliases);
+        }
+        if (regular_insert_possible && finder.find(new_select_query, {}))
+            return {};
+    }
 
     if (src_distributed.remote_table_function_ptr)
     {
