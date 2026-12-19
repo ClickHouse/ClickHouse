@@ -1748,6 +1748,83 @@ TEST(T64Test, SimdTransposeMatchesScalar)
         ASSERT_EQ(memcmp(dst_scalar, dst_simd, sizeof(dst_scalar)), 0) << "reverseTransposeMatrixBytes mismatch at iteration " << it;
     }
 }
+
+/// `reverseTransposeByteRows` against the matrix path it replaces, for every type and width it takes.
+TEST(T64Test, ByteRowsMatchScalar)
+{
+    namespace tt = DB::T64Transpose;
+
+    std::mt19937_64 rng(0xB17E5ULL); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
+    constexpr size_t iterations = 64;
+
+    auto check = [&]<typename T>(T, const char * type_name)
+    {
+        constexpr UInt32 type_bits = 8 * sizeof(T);
+        /// 0: common bits as the codec sets them for a range of one sign, 1: arbitrary, 2: as for a signed range crossing zero.
+        constexpr size_t modes = std::is_signed_v<T> ? 3 : 2;
+
+        for (UInt32 num_bits = 9; num_bits <= type_bits; ++num_bits)
+        {
+            const UInt32 full_bytes = num_bits / 8;
+            const UInt32 part_bits = num_bits % 8;
+            const UInt64 above = num_bits < 64 ? ~0ULL << num_bits : 0;
+
+            for (size_t it = 0; it < iterations; ++it)
+            {
+                /// Exactly the bytes of one matrix, so that a sanitizer sees a read past them.
+                std::vector<UInt64> src(num_bits);
+                for (auto & plane : src)
+                    plane = rng();
+
+                const size_t mode = it % modes;
+                T common_negative = 0;
+                T common_positive = 0;
+                T sign_bit = 0;
+                if (mode == 0)
+                {
+                    common_negative = static_cast<T>(rng() & above);
+                }
+                else if (mode == 1)
+                {
+                    common_negative = static_cast<T>(rng());
+                    common_positive = static_cast<T>(rng());
+                    sign_bit = rng() % 2 ? static_cast<T>(1ULL << (rng() % type_bits)) : T(0);
+                }
+                else
+                {
+                    common_negative = static_cast<T>(rng() & above);
+                    common_positive = static_cast<T>(rng() & above);
+                    sign_bit = static_cast<T>(1ULL << (num_bits - 1));
+                }
+
+                UInt64 matrix[64] = {};
+                memcpy(matrix, src.data(), full_bytes * 64);
+                if (part_bits)
+                {
+                    memcpy(&matrix[8 * full_bytes], src.data() + 8 * full_bytes, part_bits * sizeof(UInt64));
+                    tt::scalar::reverseTranspose64x8(&matrix[8 * full_bytes]);
+                }
+
+                std::vector<T> expected(64);
+                std::vector<T> actual(64);
+                tt::scalar::reverseTransposeMatrixBytes<T>(
+                    matrix, reinterpret_cast<char *>(expected.data()), 64, common_negative, common_positive, sign_bit);
+                tt::simd::reverseTransposeByteRows<T>(
+                    reinterpret_cast<const char *>(src.data()), reinterpret_cast<char *>(actual.data()), num_bits,
+                    common_negative, common_positive, sign_bit);
+                ASSERT_EQ(memcmp(expected.data(), actual.data(), 64 * sizeof(T)), 0)
+                    << type_name << ", num_bits " << num_bits << ", mode " << mode << ", iteration " << it;
+            }
+        }
+    };
+
+    check(UInt16{}, "UInt16");
+    check(Int16{}, "Int16");
+    check(UInt32{}, "UInt32");
+    check(Int32{}, "Int32");
+    check(UInt64{}, "UInt64");
+    check(Int64{}, "Int64");
+}
 #endif
 
 TEST(CompressionCodecMultipleTest, UnconfiguredNestedCodec)

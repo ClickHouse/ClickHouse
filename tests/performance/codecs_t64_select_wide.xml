@@ -1,0 +1,54 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+        <use_query_cache>0</use_query_cache>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>table_settings</name>
+            <values>
+                <value>min_bytes_for_wide_part=0, min_rows_for_wide_part=0, merge_selector_base=1000</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>case</name>
+            <values>
+                <value>uint64_62_bits</value>
+                <value>uint64_27_bits</value>
+                <value>uint32_20_bits</value>
+                <value>uint16_12_bits</value>
+                <value>int64_crossing_22_bits</value>
+                <value>int32_crossing_14_bits</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <!-- The byte variant of T64 with more than 8 varying bits in every block. -->
+    <create_query>CREATE TABLE t64_wide_uint64_62_bits (n UInt64 CODEC(T64)) ENGINE = MergeTree ORDER BY tuple() SETTINGS {table_settings}</create_query>
+    <create_query>CREATE TABLE t64_wide_uint64_27_bits (n UInt64 CODEC(T64)) ENGINE = MergeTree ORDER BY tuple() SETTINGS {table_settings}</create_query>
+    <create_query>CREATE TABLE t64_wide_uint32_20_bits (n UInt32 CODEC(T64)) ENGINE = MergeTree ORDER BY tuple() SETTINGS {table_settings}</create_query>
+    <create_query>CREATE TABLE t64_wide_uint16_12_bits (n UInt16 CODEC(T64)) ENGINE = MergeTree ORDER BY tuple() SETTINGS {table_settings}</create_query>
+    <create_query>CREATE TABLE t64_wide_int64_crossing_22_bits (n Int64 CODEC(T64)) ENGINE = MergeTree ORDER BY tuple() SETTINGS {table_settings}</create_query>
+    <create_query>CREATE TABLE t64_wide_int32_crossing_14_bits (n Int32 CODEC(T64)) ENGINE = MergeTree ORDER BY tuple() SETTINGS {table_settings}</create_query>
+
+    <!-- Values in [2^62, 2^63), like `hits.WatchID`. -->
+    <fill_query>INSERT INTO t64_wide_uint64_62_bits SELECT bitOr(toUInt64(4611686018427387904), intHash64(number) % 4611686018427387904) FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO t64_wide_uint64_27_bits SELECT intHash64(number) % 134217728 FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO t64_wide_uint32_20_bits SELECT intHash64(number) % 1048576 FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO t64_wide_uint16_12_bits SELECT intHash64(number) % 4096 FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO t64_wide_int64_crossing_22_bits SELECT toInt64(intHash64(number) % 4194304) - 2097152 FROM numbers(10000000)</fill_query>
+    <fill_query>INSERT INTO t64_wide_int32_crossing_14_bits SELECT toInt64(intHash64(number) % 16384) - 8192 FROM numbers(10000000)</fill_query>
+
+    <fill_query>OPTIMIZE TABLE t64_wide_{case} FINAL SETTINGS optimize_throw_if_noop=1</fill_query>
+
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_wide_uint64_62_bits) WHERE ignore(n) = 0 LIMIT 250000000) SETTINGS max_block_size = 1048576</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_wide_uint64_27_bits) WHERE ignore(n) = 0 LIMIT 400000000) SETTINGS max_block_size = 1048576</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_wide_uint32_20_bits) WHERE ignore(n) = 0 LIMIT 600000000) SETTINGS max_block_size = 1048576</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_wide_uint16_12_bits) WHERE ignore(n) = 0 LIMIT 900000000) SETTINGS max_block_size = 1048576</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_wide_int64_crossing_22_bits) WHERE ignore(n) = 0 LIMIT 300000000) SETTINGS max_block_size = 1048576</query>
+    <query>SELECT count() FROM (SELECT n FROM loop(t64_wide_int32_crossing_14_bits) WHERE ignore(n) = 0 LIMIT 650000000) SETTINGS max_block_size = 1048576</query>
+
+    <drop_query>DROP TABLE IF EXISTS t64_wide_{case} SYNC</drop_query>
+</test>
