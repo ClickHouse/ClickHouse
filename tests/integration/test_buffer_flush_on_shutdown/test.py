@@ -13,7 +13,7 @@ import pytest
 from helpers.cluster import ClickHouseCluster
 
 cluster = ClickHouseCluster(__file__)
-# La Casa Del Dolor's value: by default the DDL worker stops before the context shutdown, which the ON CLUSTER mutation case must avoid.
+# `shutdown_wait_backups_and_restores` is disabled: by default the DDL worker stops before the context shutdown, which the ON CLUSTER mutation case must avoid.
 node = cluster.add_instance(
     "node",
     main_configs=["configs/remote_servers.xml", "configs/no_wait_backups.xml"],
