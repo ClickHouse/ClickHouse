@@ -22,6 +22,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/KeeperPathOwner.h>
 
 #include <Compression/CompressionFactory.h>
 #include <Compression/CompressedWriteBuffer.h>
@@ -100,6 +101,9 @@ namespace FailPoints
 {
     extern const char keepermap_fail_drop_data[];
     extern const char keeper_map_delete_pause_before_multi[];
+    extern const char keeper_path_pause_before_creating_object[];
+    extern const char keeper_path_pause_before_using_object[];
+    extern const char keeper_path_fail_to_publish_table_name[];
     extern const char keepermap_create_pause_before_drop_lock_version[];
 }
 
@@ -107,6 +111,7 @@ namespace ErrorCodes
 {
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
+    extern const int FAULT_INJECTED;
     extern const int KEEPER_EXCEPTION;
     extern const int LOGICAL_ERROR;
     extern const int LIMIT_EXCEEDED;
@@ -444,7 +449,8 @@ StorageKeeperMap::StorageKeeperMap(
     std::string_view primary_key_,
     const std::string & zk_root_path_,
     UInt64 keys_limit_,
-    bool override_metadata)
+    bool override_metadata,
+    const KeeperPathClaim & keeper_path_claim)
     : StorageWithCommonVirtualColumns(table_id)
     , WithContext(context_->getGlobalContext())
     , zk_root_path(zkutil::extractZooKeeperPath(zk_root_path_, false))
@@ -455,6 +461,10 @@ StorageKeeperMap::StorageKeeperMap(
 {
     auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::StorageKeeperMap");
     std::string path_prefix = context_->getConfigRefSlow().getString("keeper_map_path_prefix", "");
+
+    /// The query that creates the table with a temporary name tells the name that the table is going to have.
+    if (!keeper_path_claim.table_name.empty() && keeper_path_claim.table_name != table_id.table_name)
+        published_table_name = keeper_path_claim.table_name;
 
     verifyTableId(table_id);
     setInMemoryMetadata(metadata.withVirtuals(createVirtuals()));
@@ -502,17 +512,59 @@ StorageKeeperMap::StorageKeeperMap(
 
     if (attach)
     {
-        /// A definition supplied by the user must match the stored one, as on `CREATE`. An unknown status means Keeper did not
-        /// answer, and the definition is not accepted unverified: the read below throws if Keeper is still unavailable.
-        if (fresh_definition)
+        /// A full-syntax ATTACH is a definition that the user supplies now, so its path is checked before anything is read
+        /// from it (see `KeeperPathOwner.h`). The table at the path could be dropped after the check, and another one could
+        /// be created there. It is not the table that the query was checked for. So the status of the table is accepted only
+        /// after the table has made sure that the table at the path is still the same, and an exception that is thrown
+        /// in between is not thrown if the table is another one: it can tell the definition that the path has.
+        KeeperPathObject table_in_keeper;
+        if (keeper_path_claim.check_access)
+            table_in_keeper = keeper_path_claim.check_access().object;
+        if (table_in_keeper.needsVerification())
+            FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
+
+        try
         {
-            const auto status = getTableStatus(context_);
-            if (status == TableStatus::INVALID_METADATA || status == TableStatus::UNKNOWN)
-                isMetadataStringCompatible(getClient()->get(zk_metadata_path), metadata_string, /*throw_on_error=*/ true);
+            /// The definition of the query is compared with the stored one only after the table has made sure that it is
+            /// of the table that the query was checked for: the status of the table below reports the definition of another table.
+            if (table_in_keeper.needsVerification())
+            {
+                auto client = getClient();
+                std::string stored_metadata_string;
+                const bool has_metadata = client->tryGet(zk_metadata_path, stored_metadata_string);
+                throwIfObjectAtKeeperPathIsReplaced(client, table_in_keeper);
+                if (has_metadata)
+                    isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
+            }
+
+            /// A definition supplied by the user must match the stored one, as on `CREATE`. An unknown status means Keeper
+            /// did not answer, and the definition is not accepted unverified: the read below throws if Keeper is still unavailable.
+            if (fresh_definition)
+            {
+                const auto status = getTableStatus(context_);
+                if (status == TableStatus::INVALID_METADATA || status == TableStatus::UNKNOWN)
+                    isMetadataStringCompatible(getClient()->get(zk_metadata_path), metadata_string, /*throw_on_error=*/ true);
+            }
+            checkTable<false>(context_);
         }
-        checkTable<false>(context_);
+        catch (...)
+        {
+            if (table_in_keeper.needsVerification())
+                throwIfObjectAtKeeperPathIsReplaced(getClient(), table_in_keeper);
+            throw;
+        }
+
+        if (table_in_keeper.needsVerification())
+            throwIfObjectAtKeeperPathIsReplaced(getClient(), table_in_keeper);
         return;
     }
+
+    /// The table keeps its name in the node that it registers itself with, and the table that creates the path
+    /// also writes it to the root node. It is the name that the users know the table by. See `KeeperPathOwner.h`.
+    const String name_for_keeper = formatKeeperPathOwner(
+        KeeperPathKind::KeeperMapTable,
+        table_id.database_name,
+        keeper_path_claim.table_name.empty() ? table_id.table_name : keeper_path_claim.table_name);
 
     const auto & settings = context_->getSettingsRef();
     ZooKeeperRetriesControl zk_retry{
@@ -523,19 +575,6 @@ StorageKeeperMap::StorageKeeperMap(
             settings[Setting::keeper_retry_initial_backoff_ms],
             settings[Setting::keeper_retry_max_backoff_ms],
             context_->getProcessListElement()}};
-
-    zk_retry.retryLoop(
-        [&]
-        {
-            auto client = getClient();
-
-            if (zk_root_path != "/" && !client->exists(zk_root_path))
-            {
-                LOG_TRACE(log, "Creating root path {}", zk_root_path);
-                client->createAncestors(zk_root_path);
-                client->createIfNotExists(zk_root_path, "");
-            }
-        });
 
     int32_t drop_lock_version = -1;
     for (size_t i = 0; i < 1000; ++i)
@@ -551,9 +590,62 @@ StorageKeeperMap::StorageKeeperMap(
 
                 if (exists)
                 {
-                    isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
+                    /// The path was checked before the table was looked for there, and another query could create
+                    /// the table in between. So a definition that turns out to be one more table over the path
+                    /// is checked now, when the table is known to exist. See `KeeperPathOwner.h`.
+                    KeeperPathObject table_in_keeper;
+                    if (keeper_path_claim.check_access)
+                        table_in_keeper = keeper_path_claim.check_access().object;
 
-                    auto code = client->tryCreate(zk_table_path, "", zkutil::CreateMode::Persistent);
+                    /// The table could be dropped after the check, and another one could be created at its path.
+                    /// It is not the table that the query was checked for, so the next attempt checks the path again.
+                    auto check_path_again = [&]
+                    {
+                        LOG_INFO(log, "The table at the path {} has been replaced by another one, will check the path again", zk_root_path);
+                    };
+
+                    if (table_in_keeper.needsVerification())
+                    {
+                        FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
+
+                        /// The definition that is compared with the one of the query is the one of the table
+                        /// that the query was checked for: what was read before the check could be of another table.
+                        if (!client->tryGet(zk_metadata_path, stored_metadata_string))
+                        {
+                            check_path_again();
+                            return;
+                        }
+                    }
+
+                    try
+                    {
+                        isMetadataStringCompatible(stored_metadata_string, metadata_string, /*throw_on_error=*/ true);
+                    }
+                    catch (...)
+                    {
+                        /// The exception tells the definition that the path has.
+                        if (isSameObjectAtKeeperPath(client, table_in_keeper))
+                            throw;
+
+                        check_path_again();
+                        return;
+                    }
+
+                    /// The table registers itself by a request that makes sure by itself that the table at the path
+                    /// is the one that the query was checked for, see `addKeeperPathObjectChecks`. So it is either
+                    /// registered with this table, with its name, or not registered at all.
+                    Coordination::Requests register_requests;
+                    const size_t num_checks_of_table = addKeeperPathObjectChecks(register_requests, client, table_in_keeper);
+                    register_requests.push_back(zkutil::makeCreateRequest(zk_table_path, name_for_keeper, zkutil::CreateMode::Persistent));
+
+                    Coordination::Responses register_responses;
+                    auto code = client->tryMulti(register_requests, register_responses);
+
+                    if (isKeeperPathObjectCheckFailed(code, register_responses, num_checks_of_table))
+                    {
+                        check_path_again();
+                        return;
+                    }
 
                     /// A table on the same Keeper path already exists, we just appended our table id to subscribe as a new replica
                     /// We still don't know if the table matches the expected metadata so table_is_valid is not changed
@@ -655,20 +747,43 @@ StorageKeeperMap::StorageKeeperMap(
                     }
                 }
 
-                /// Root path may have been removed by dropTableData above.
-                if (zk_root_path != "/" && !client->exists(zk_root_path))
+                /// The path is checked once more, now for the request that creates the table: an object could be created
+                /// above the path, and nodes inside it, after the query has checked it. See `KeeperPathOwner.h`.
+                KeeperPathConditions keeper_path_conditions;
+                if (keeper_path_claim.check_access)
+                    keeper_path_conditions = keeper_path_claim.check_access();
+
+                /// The root node keeps the name of the table that creates the path.
+                Coordination::Requests create_requests;
+                if (keeper_path_conditions.is_checked)
                 {
+                    /// A path that is checked gets the nodes above it and the root node from the request that creates
+                    /// the table, so that nothing is written inside the path of an object that has been created above.
+                    /// A node that exists is the root of the table only if it has nothing inside. So it is removed
+                    /// and created again by the same request: a node with other nodes inside cannot be removed.
+                    addKeeperPathConditions(create_requests, client, keeper_path_conditions);
+                    if (client->exists(zk_root_path))
+                        create_requests.push_back(zkutil::makeRemoveRequest(zk_root_path, -1));
+                    create_requests.push_back(zkutil::makeCreateRequest(zk_root_path, name_for_keeper, zkutil::CreateMode::Persistent));
+                }
+                else if (zk_root_path != "/" && !client->exists(zk_root_path))
+                {
+                    /// The root path does not exist yet, or it has been removed by dropTableData above.
+                    LOG_TRACE(log, "Creating root path {}", zk_root_path);
                     client->createAncestors(zk_root_path);
                     client->createIfNotExists(zk_root_path, "");
                 }
 
-                Coordination::Requests create_requests{
-                    zkutil::makeCreateRequest(zk_metadata_path, metadata_string, zkutil::CreateMode::Persistent),
-                    zkutil::makeCreateRequest(zk_data_path, metadata_string, zkutil::CreateMode::Persistent),
-                    zkutil::makeCreateRequest(zk_dropped_lock_version_path, "", zkutil::CreateMode::Persistent),
-                    zkutil::makeCreateRequest(zk_tables_path, "", zkutil::CreateMode::Persistent),
-                    zkutil::makeCreateRequest(zk_table_path, "", zkutil::CreateMode::Persistent),
-                };
+                create_requests.push_back(zkutil::makeCreateRequest(zk_metadata_path, metadata_string, zkutil::CreateMode::Persistent));
+                create_requests.push_back(zkutil::makeCreateRequest(zk_data_path, metadata_string, zkutil::CreateMode::Persistent));
+                create_requests.push_back(zkutil::makeCreateRequest(zk_dropped_lock_version_path, "", zkutil::CreateMode::Persistent));
+                create_requests.push_back(zkutil::makeCreateRequest(zk_tables_path, "", zkutil::CreateMode::Persistent));
+                create_requests.push_back(zkutil::makeCreateRequest(zk_table_path, name_for_keeper, zkutil::CreateMode::Persistent));
+
+                if (zk_root_path != "/" && !keeper_path_conditions.is_checked)
+                    create_requests.push_back(zkutil::makeSetRequest(zk_root_path, name_for_keeper, -1));
+
+                FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_creating_object);
 
                 Coordination::Responses create_responses;
                 auto code = client->tryMulti(create_requests, create_responses);
@@ -676,6 +791,14 @@ StorageKeeperMap::StorageKeeperMap(
                 {
                     LOG_INFO(
                         log, "It looks like a table on path {} was created by another server at the same moment, will retry", zk_root_path);
+                    return;
+                }
+
+                /// The root node of a path that is checked has got nodes inside.
+                /// The next attempt checks the path again, which tells what is wrong with it.
+                if (keeper_path_conditions.is_checked && code == Coordination::Error::ZNOTEMPTY)
+                {
+                    LOG_INFO(log, "The root node {} has got nodes inside from another query at the same moment, will retry", zk_root_path);
                     return;
                 }
 
@@ -1532,7 +1655,14 @@ StorageKeeperMap::TableStatus StorageKeeperMap::getTableStatus(const ContextPtr 
 {
     std::lock_guard lock{init_mutex};
     if (table_status != TableStatus::UNKNOWN)
+    {
+        if (table_status == TableStatus::VALID && name_in_keeper_is_outdated)
+        {
+            std::lock_guard name_lock(name_in_keeper_mutex);
+            writeNameToKeeper();
+        }
         return table_status;
+    }
 
     [&]
     {
@@ -1597,6 +1727,13 @@ StorageKeeperMap::TableStatus StorageKeeperMap::getTableStatus(const ContextPtr 
 
                 table_status = TableStatus::VALID;
             });
+
+            /// A table created by a version that does not write the name, or renamed while Keeper was not available.
+            if (table_status == TableStatus::VALID)
+            {
+                std::lock_guard name_lock(name_in_keeper_mutex);
+                writeNameToKeeper();
+            }
         }
         catch (const Coordination::Exception & e)
         {
@@ -1747,7 +1884,93 @@ void StorageKeeperMap::checkTableCanBeRenamed(const StorageID & new_name) const
 void StorageKeeperMap::rename(const String & /*new_path_to_table_data*/, const StorageID & new_table_id)
 {
     checkTableCanBeRenamed(new_table_id);
+
+    /// A rename in a database with UUIDs does not call this method, and the database does the same around the rename.
+    NamesOfRenamedTablesInKeeper names_in_keeper(getContext());
+    names_in_keeper.withdraw(shared_from_this());
+
     renameInMemory(new_table_id);
+
+    names_in_keeper.publish();
+}
+
+void StorageKeeperMap::withdrawNameInKeeper() const
+{
+    /// The name is read and written under the mutex: the last write has the last name.
+    std::lock_guard lock(name_in_keeper_mutex);
+
+    /// From now on the node is written without the name, by whoever writes it.
+    name_in_keeper_is_withdrawn = true;
+
+    try
+    {
+        writeNameToKeeperOrThrow();
+    }
+    catch (...)
+    {
+        /// The table is not going to be renamed. A request that has failed could reach Keeper,
+        /// so the name is written once more: `name_in_keeper_is_outdated` is set.
+        name_in_keeper_is_withdrawn = false;
+        throw;
+    }
+}
+
+void StorageKeeperMap::updateNameInKeeper(bool is_renamed) const
+{
+    /// The name is read and written under the mutex: the last write has the last name.
+    std::lock_guard lock(name_in_keeper_mutex);
+
+    /// The table has been renamed, so the users know it by the name that it has.
+    if (is_renamed)
+        published_table_name.clear();
+
+    name_in_keeper_is_withdrawn = false;
+    writeNameToKeeper();
+}
+
+void StorageKeeperMap::writeNameToKeeper() const
+{
+    try
+    {
+        writeNameToKeeperOrThrow();
+    }
+    catch (...)
+    {
+        LOG_WARNING(log, "Cannot update the name of the table in Keeper (the node {}): {}", zk_table_path, getCurrentExceptionMessage(false));
+    }
+}
+
+void StorageKeeperMap::writeNameToKeeperOrThrow() const
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::writeNameToKeeper");
+
+    /// A table that is being renamed has no name in Keeper: its node is empty,
+    /// as the node of a table of a version that does not write the name.
+    String name_for_keeper;
+    if (!name_in_keeper_is_withdrawn)
+    {
+        const auto table_id = getStorageID();
+        name_for_keeper = formatKeeperPathOwner(
+            KeeperPathKind::KeeperMapTable,
+            table_id.database_name,
+            published_table_name.empty() ? table_id.table_name : published_table_name);
+    }
+
+    /// If the write fails, it is repeated when the table is used the next time.
+    name_in_keeper_is_outdated = true;
+
+    fiu_do_on(FailPoints::keeper_path_fail_to_publish_table_name,
+    {
+        if (!name_in_keeper_is_withdrawn)
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before the name of the table is written to Keeper");
+    });
+
+    auto client = getClient();
+    String name_in_keeper;
+    if (client->tryGet(zk_table_path, name_in_keeper) && name_in_keeper != name_for_keeper)
+        client->set(zk_table_path, name_for_keeper);
+
+    name_in_keeper_is_outdated = false;
 }
 
 void StorageKeeperMap::checkMutationIsPossible(const MutationCommands & commands, const Settings & /*settings*/) const
@@ -1981,6 +2204,30 @@ StoragePtr create(const StorageFactory::Arguments & args)
     if (primary_key_names.size() != 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "StorageKeeperMap requires one column in primary key");
 
+    /// The path may be the one of another table. Only a definition that the user supplies now is checked.
+    /// A path that is not valid is refused by the constructor.
+    /// The table repeats the check before it creates the path, and if it finds out that it is one more table
+    /// over a path that is in use.
+    KeeperPathClaim keeper_path_claim{.table_name = args.getPublishedTableName(), .check_access = {}};
+    if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
+    {
+        const String path = zkutil::extractZooKeeperPath(zk_root_path, /* check_starts_with_slash= */ false);
+        if (path.starts_with('/'))
+        {
+            keeper_path_claim.check_access = [local_context = args.getLocalContext(),
+                zookeeper_name = zkutil::extractZooKeeperName(zk_root_path),
+                path_with_prefix = StorageKeeperMap::getRootPathWithPrefix(
+                    args.getContext()->getConfigRef().getString("keeper_map_path_prefix", ""), path),
+                database_name = args.table_id.database_name,
+                table_name = args.getPublishedTableName()]
+            {
+                return checkAccessToKeeperPath(
+                    local_context, zookeeper_name, path_with_prefix, KeeperPathKind::KeeperMapTable, database_name, table_name);
+            };
+            keeper_path_claim.check_access();
+        }
+    }
+
     // used in private build
 #if CLICKHOUSE_CLOUD
     const auto & client_info = args.getLocalContext()->getClientInfo();
@@ -1990,7 +2237,7 @@ StoragePtr create(const StorageFactory::Arguments & args)
 #endif
 
     return std::make_shared<StorageKeeperMap>(
-        args.getContext(), args.table_id, metadata, args.query.attach, isFreshDefinition(args.mode), primary_key_names[0], zk_root_path, keys_limit, override_metadata); // STYLE_CHECK_ALLOW_ATTACH_FLAG
+        args.getContext(), args.table_id, metadata, args.query.attach, isFreshDefinition(args.mode), primary_key_names[0], zk_root_path, keys_limit, override_metadata, keeper_path_claim); // STYLE_CHECK_ALLOW_ATTACH_FLAG
 }
 
 }

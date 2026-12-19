@@ -45,6 +45,7 @@
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/DDLTask.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Databases/IDatabase.h>
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedCatalogIntentions.h>
@@ -271,6 +272,7 @@ static TableZnodeInfo extractZooKeeperPathAndReplicaNameFromEngineArgs(
     auto expand_macro = [&] (ASTLiteral * ast_zk_path, ASTLiteral * ast_replica_name, String zookeeper_path, String replica_name, bool validate) -> TableZnodeInfo
     {
         TableZnodeInfo res = TableZnodeInfo::resolve(zookeeper_path, replica_name, table_id, query, mode, local_context, validate);
+        res.is_default_path = zookeeper_path == local_context->getServerSettings()[ServerSetting::default_replica_path].toString();
         ast_zk_path->value = res.full_path_for_metadata;
         ast_replica_name->value = res.replica_name_for_metadata;
         return res;
@@ -709,6 +711,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     /// Extract zookeeper path and replica name from engine arguments.
     TableZnodeInfo zookeeper_info;
 
+    /// The claim of a replicated table to its path in Keeper. See `KeeperPathOwner.h`.
+    KeeperPathClaim keeper_path_claim{.table_name = args.getPublishedTableName(), .check_access = {}};
+
     if (replicated)
     {
         /// Only a freshly supplied definition is validated: a CREATE, a RESTORE or a full-definition ATTACH.
@@ -726,6 +731,33 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         // '\t' and '\n' will interrupt parsing 'source replica' in ReplicatedMergeTreeLogEntryData::readText
         if (zookeeper_info.replica_name.contains('\t') || zookeeper_info.replica_name.contains('\n'))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Replica name must not contain '\\t' or '\\n'");
+
+        /// The path may be the one of another table. Only a definition that the user supplies now is checked,
+        /// and it is checked before anything is read from the path or written to it.
+        /// The table repeats the check before it creates the path, and if it finds out that it is one more replica
+        /// of a table that exists.
+        if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
+        {
+            /// The other replicas of a `Replicated` database replay the query without the user and expand the macros
+            /// of the path by themselves, so this replica cannot check the path that they use. The default path
+            /// is the choice of the administrator, and the default one has the UUID of the table.
+            const bool is_replicated_database = args.getLocalContext()->isDDLOrOnClusterInternal()
+                && DatabaseCatalog::instance().getDatabase(args.table_id.database_name)->getEngineName() == "Replicated";
+            if (is_replicated_database && zookeeper_info.path_depends_on_host && !zookeeper_info.is_default_path)
+                checkAccessToKeeperPathOfEveryReplica(
+                    args.getLocalContext(), zookeeper_info.full_path, args.table_id.database_name, args.getPublishedTableName());
+
+            keeper_path_claim.check_access = [local_context = args.getLocalContext(),
+                zookeeper_name = zookeeper_info.zookeeper_name,
+                path = zookeeper_info.path,
+                database_name = args.table_id.database_name,
+                table_name = args.getPublishedTableName()]
+            {
+                return checkAccessToKeeperPath(
+                    local_context, zookeeper_name, path, KeeperPathKind::ReplicatedTable, database_name, table_name);
+            };
+            keeper_path_claim.check_access();
+        }
 
         arg_cnt = engine_args.size(); /// Update `arg_cnt` here because extractZooKeeperPathAndReplicaNameFromEngineArgs() could add arguments.
         arg_num = 2;                  /// zookeeper_path and replica_name together are always two arguments.
@@ -1445,7 +1477,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             merging_params,
             std::move(storage_settings),
             need_check_table_structure,
-            create_query_zk_retries_info);
+            create_query_zk_retries_info,
+            keeper_path_claim);
     }
 
     return std::make_shared<StorageMergeTree>(

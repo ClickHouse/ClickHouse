@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/Cluster.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Interpreters/PartLog.h>
 #include <Parsers/SyncReplicaMode.h>
 #include <QueryPipeline/Pipe.h>
@@ -114,7 +115,8 @@ public:
         const MergingParams & merging_params_,
         std::unique_ptr<MergeTreeSettings> settings_,
         bool need_check_structure,
-        const ZooKeeperRetriesInfo & create_query_zookeeper_retries_info_);
+        const ZooKeeperRetriesInfo & create_query_zookeeper_retries_info_,
+        const KeeperPathClaim & keeper_path_claim = {});
 
     void startup() override;
 
@@ -208,6 +210,20 @@ public:
     void checkTableCanBeRenamed(const StorageID & new_name) const override;
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
+
+    /// The replica keeps the name that the users know the table by in a node of its own in Keeper, and the name tells
+    /// who uses the path of the table, see `name_in_keeper_mutex`. These two are for a rename of the table,
+    /// see `NamesOfRenamedTablesInKeeper`. A rename in a database with UUIDs does not call `rename`,
+    /// so the database calls them around such a rename.
+    ///
+    /// Before the rename: takes the name out of the node. Throws if the node cannot be written.
+    void withdrawNameInKeeper();
+    /// After the rename, or instead of it if the table is not renamed (`is_renamed` is false): writes the name
+    /// that the table has. Does not throw: a write that has failed is repeated, see `name_in_keeper_is_outdated`.
+    void updateNameInKeeper(bool is_renamed);
+
+    /// The node of a replica with the path `replica_path_` that keeps the name of the table.
+    static String getNameNodePath(const String & replica_path_);
 
     ActionLock getActionLock(StorageActionBlockType action_type) override;
 
@@ -409,6 +425,37 @@ private:
     zkutil::ZooKeeperPtr current_zookeeper;        /// Use only the methods below.
     mutable std::mutex current_zookeeper_mutex;    /// To recreate the session in the background thread.
 
+    /// The replica keeps the name that the users know the table by in a node of its own in Keeper (`table_name`):
+    /// the name tells who may use the path of the table, see `KeeperPathOwner.h`. The node is created by the request
+    /// that creates the replica, and it is written when the replica is activated in a session of Keeper and when the table
+    /// is renamed. It is written under this mutex, so that the last write has the last name.
+    ///
+    /// The name is not kept in the address of the replica (the node `host`), though the address has the name too.
+    /// The address is written only when the replica is activated, and the version of its node tells that the replica
+    /// has been activated again: an `INSERT` with a quorum and the cleanup of the lost replicas rely on it.
+    /// So a rename must not write the address.
+    mutable std::mutex name_in_keeper_mutex;
+    /// A write of the name has failed. It is repeated when the replica is activated in the next session of Keeper,
+    /// or when the session of the replica is checked the next time, see `ReplicatedMergeTreeRestartingThread`.
+    std::atomic<bool> name_in_keeper_is_outdated{false};
+    /// The table is being renamed: the node is written without the name, see `withdrawNameInKeeper`.
+    bool is_name_withdrawn TSA_GUARDED_BY(name_in_keeper_mutex) = false;
+    /// The name that the table is going to be renamed to, for a table that is being created with a temporary name
+    /// (see `KeeperPathClaim`). It is the name that the users know the table by, until the table is renamed.
+    String published_table_name TSA_GUARDED_BY(name_in_keeper_mutex);
+
+    /// What the node has: the name that the users know the table by, or nothing if the table is being renamed.
+    String getNameForKeeper() const TSA_REQUIRES(name_in_keeper_mutex);
+    /// Writes the node with `zookeeper`. The node of a replica that a version that does not keep the name has created
+    /// is created, unless the replica is being dropped (it has no node `host` then). Throws if the node cannot be written.
+    void writeNameToKeeper(const zkutil::ZooKeeperPtr & zookeeper) TSA_REQUIRES(name_in_keeper_mutex);
+    /// Writes the node, if the replica has a session of Keeper. Does not throw.
+    void tryWriteNameToKeeper() TSA_REQUIRES(name_in_keeper_mutex);
+    /// When the replica is activated in a session of Keeper.
+    void writeNameToKeeperOnActivation();
+    /// Repeats a write of the name that has failed.
+    void repeatWriteOfNameToKeeper();
+
     zkutil::ZooKeeperPtr tryGetZooKeeper() const;
     zkutil::ZooKeeperPtr getZooKeeper() const;
     /// Get connection from global context and reconnect if needed.
@@ -584,14 +631,29 @@ private:
     /** Creates the minimum set of nodes in ZooKeeper and create first replica.
       * Returns true if was created, false if exists.
       */
-    bool createTableIfNotExists(const StorageMetadataPtr & metadata_snapshot, const ZooKeeperRetriesInfo & zookeeper_retries_info);
-    bool createTableIfNotExistsAttempt(const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element) const;
+    /// `keeper_path_claim` tells the name of the table to record in the path, and how the path is checked before it is created.
+    bool createTableIfNotExists(
+        const StorageMetadataPtr & metadata_snapshot,
+        const ZooKeeperRetriesInfo & zookeeper_retries_info,
+        const KeeperPathClaim & keeper_path_claim);
+    bool createTableIfNotExistsAttempt(
+        const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element, const KeeperPathClaim & keeper_path_claim) const;
 
     /**
      * Creates a replica in ZooKeeper and adds to the queue all that it takes to catch up with the rest of the replicas.
      */
-    void createReplica(const StorageMetadataPtr & metadata_snapshot, const ZooKeeperRetriesInfo & zookeeper_retries_info);
-    void createReplicaAttempt(const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element) const;
+    /// `table_in_keeper` is the table that the query that adds a replica was checked for: the replica is created
+    /// only in this table, see `addKeeperPathObjectChecks`.
+    void createReplica(
+        const StorageMetadataPtr & metadata_snapshot,
+        const ZooKeeperRetriesInfo & zookeeper_retries_info,
+        const KeeperPathObject & table_in_keeper = {});
+    void createReplicaAttempt(
+        const StorageMetadataPtr & metadata_snapshot, QueryStatusPtr process_list_element, const KeeperPathObject & table_in_keeper) const;
+
+    /// Removes the flag `force_restore_data` of the replica. `table_in_keeper` is the table that a full-syntax ATTACH
+    /// was checked for: the flag is removed only from this table, see `addKeeperPathObjectChecks`.
+    void removeForceRestoreDataFlag(const zkutil::ZooKeeperPtr & zookeeper, const KeeperPathObject & table_in_keeper) const;
 
     /** Create nodes in the ZK, which must always be, but which might not exist when older versions of the server are running.
       */
@@ -789,6 +851,8 @@ private:
       * If `to_detached`, the part is placed in the `detached` directory.
       * If quorum != 0, then the node for tracking the quorum is updated.
       * Returns false if part is already fetching right now.
+      * `source_table_in_keeper` is the table that the query that fetches a part to `detached` was checked for:
+      * the part is not kept if the table at the path is not this one anymore, see `isSameObjectAtKeeperPath`.
       */
     bool fetchPart(
         const String & part_name,
@@ -798,7 +862,8 @@ private:
         bool to_detached,
         size_t quorum,
         zkutil::ZooKeeper::Ptr zookeeper_ = nullptr,
-        bool try_fetch_shared = true);
+        bool try_fetch_shared = true,
+        const KeeperPathObject & source_table_in_keeper = {});
 
     /** Download the specified part from the specified replica.
       * Used for replace local part on the same s3-shared part in hybrid storage.
@@ -935,6 +1000,19 @@ private:
         const String & from,
         bool fetch_part,
         ContextPtr query_context) override;
+
+    /// What `fetchPartition` does after the path `from` in Keeper is checked for the query: it reads from the table
+    /// at this path, which is `source_table_in_keeper` as long as it is not replaced, see `isSameObjectAtKeeperPath`.
+    void fetchPartitionFromPath(
+        const ASTPtr & partition,
+        const StorageMetadataPtr & metadata_snapshot,
+        const String & from_,
+        const String & from_zookeeper_name,
+        String from,
+        bool fetch_part,
+        const zkutil::ZooKeeperPtr & zookeeper,
+        const KeeperPathObject & source_table_in_keeper,
+        ContextPtr query_context);
     void forgetPartition(const ASTPtr & partition, ContextPtr query_context) override;
 
 

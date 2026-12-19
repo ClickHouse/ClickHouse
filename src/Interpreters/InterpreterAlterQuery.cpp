@@ -908,6 +908,12 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
                 || !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty()))
             run_as_submitting_user = true;
+        else if (command.type == ASTAlterCommand::MOVE_PARTITION && command.move_destination_type == DataDestinationType::SHARD
+            && getContext()->getAccessControl().doesKeeperPathOfAnotherObjectRequireAlterGrant())
+        {
+            /// The access to the path of the destination in Keeper is checked for the user, see `checkAccessToKeeperPath`.
+            run_as_submitting_user = true;
+        }
         else if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
             run_as_submitting_user = true;
     }

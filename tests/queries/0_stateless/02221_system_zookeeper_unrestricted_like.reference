@@ -37,6 +37,7 @@ pinned_part_uuids
 queue
 quorum
 replicas
+table_name
 table_shared_id
 temp
 -------------------------
@@ -79,5 +80,6 @@ pinned_part_uuids
 queue
 quorum
 replicas
+table_name
 table_shared_id
 temp

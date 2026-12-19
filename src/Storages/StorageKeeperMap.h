@@ -2,6 +2,7 @@
 
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/IKeyValueEntity.h>
+#include <Interpreters/KeeperPathOwner.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
@@ -37,7 +38,8 @@ public:
         std::string_view primary_key_,
         const std::string & root_path_,
         UInt64 keys_limit_,
-        bool override_metadata);
+        bool override_metadata,
+        const KeeperPathClaim & keeper_path_claim = {});
 
     void readImpl(
         QueryPlan & query_plan,
@@ -67,6 +69,15 @@ public:
 
     void checkTableCanBeRenamed(const StorageID & new_name) const override;
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
+
+    /// The node that the table registers itself with in Keeper has the name of the table, and the name tells who uses
+    /// the path of the table. These two are for a rename of the table, see `NamesOfRenamedTablesInKeeper`.
+    ///
+    /// Before the rename: removes the name from the node. Throws if the node cannot be written.
+    void withdrawNameInKeeper() const;
+    /// After the rename, or instead of it if the table is not renamed (`is_renamed` is false): writes the name
+    /// that the table has. Does not throw: a write that has failed is repeated when the table is used.
+    void updateNameInKeeper(bool is_renamed) const;
 
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
     void mutate(const MutationCommands & commands, ContextPtr context) override;
@@ -177,6 +188,22 @@ private:
     mutable zkutil::ZooKeeperPtr zookeeper_client{nullptr};
 
     mutable std::mutex init_mutex;
+
+    /// The name of the table in its node in Keeper is written under this mutex, so that the last write has the last name.
+    mutable std::mutex name_in_keeper_mutex;
+    /// The last write of the name has failed. It is repeated when the table is used.
+    mutable std::atomic<bool> name_in_keeper_is_outdated{false};
+    /// The name that the table is going to be renamed to, for a table that is being created with a temporary name
+    /// (see `KeeperPathClaim`). It is the name of the table in Keeper until the table is renamed.
+    mutable String published_table_name TSA_GUARDED_BY(name_in_keeper_mutex);
+    /// The table is being renamed: its node in Keeper is written without the name, see `withdrawNameInKeeper`.
+    mutable bool name_in_keeper_is_withdrawn TSA_GUARDED_BY(name_in_keeper_mutex) = false;
+
+    /// Writes the name that the users know the table by to the node of the table in Keeper, if the node has another one.
+    /// It is also called when the table is checked in Keeper for the first time, and when the table is used
+    /// after a write that has failed. Does not throw.
+    void writeNameToKeeper() const TSA_REQUIRES(name_in_keeper_mutex);
+    void writeNameToKeeperOrThrow() const TSA_REQUIRES(name_in_keeper_mutex);
 
     mutable TableStatus table_status{TableStatus::UNKNOWN};
 

@@ -1,0 +1,19 @@
+--- the root node of the path has the name of the table
+KeeperMap
+database: default
+table: victim
+
+--- the path of another table
+(ACCESS_DENIED)
+--- a path inside the path of another table, and a path that has other paths inside
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+--- a path that nothing uses
+--- a host of an ON CLUSTER query does not know the user
+an object with another name uses this path
+--- with the grant on the table that uses the path
+k	hidden
+(ACCESS_DENIED)
+--- a table with the name that a table of another host has works with the same data
+(ACCESS_DENIED)
+k	hidden

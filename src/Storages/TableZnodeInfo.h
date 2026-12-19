@@ -55,6 +55,13 @@ struct TableZnodeInfo
     /// E.g. path = "/clickhouse/tables/{uuid}/{shard}", path_prefix_to_drop = "/clickhouse/tables/{uuid}".
     String path_prefix_for_drop;
 
+    /// The path has macros that another host can expand differently: `{shard}`, `{replica}`, `{server_uuid}`,
+    /// the macros from the configuration of the server.
+    bool path_depends_on_host = false;
+
+    /// The path is `default_replica_path` of the server. Not set by `resolve`.
+    bool is_default_path = false;
+
     /// `validate_substitutions` rejects a {database}/{table} value that would not stay a single safe
     /// ZooKeeper path component. It must be requested only for a freshly supplied definition: enabling
     /// it while merely re-deriving the path of an existing table (a short ATTACH, a Replicated-database

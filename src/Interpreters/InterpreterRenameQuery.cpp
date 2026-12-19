@@ -5,6 +5,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterRenameQuery.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageTimeSeries.h>
@@ -550,7 +551,23 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
         /// Views from the same database are checked too: their stored query keeps the old database name.
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
 
+        /// The tables that keep their names in Keeper take them out of it before the rename, and write the new ones
+        /// after it, see `NamesOfRenamedTablesInKeeper`. A table has to be loaded for it, and the tables of a database
+        /// with `lazy_load_tables` are not, so those of them that keep their names in Keeper are loaded here.
+        /// It is done before anything is renamed: if a table cannot be loaded, or cannot take its name out of Keeper,
+        /// the database is not renamed. These are requests to Keeper for every such table, so they are done here,
+        /// without the mutex of the database. The iterator waits for the tables that the server is still loading
+        /// after its start. An external database has no such tables, and listing its tables may query a remote catalog.
+        NamesOfRenamedTablesInKeeper names_in_keeper(getContext());
+        if (!db->isExternal())
+        {
+            for (auto iterator = db->getTablesIterator(getContext()); iterator->isValid(); iterator->next())
+                names_in_keeper.withdraw(iterator->table());
+        }
+
         db->renameDatabase(getContext(), new_name);
+
+        names_in_keeper.publish();
     }
 
     return {};

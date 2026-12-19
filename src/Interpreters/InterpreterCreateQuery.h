@@ -273,6 +273,9 @@ private:
     bool load_database_without_tables = false;
     bool need_ddl_guard = true;
     bool is_restore_from_backup = false;
+    /// The name that the table gets when the query is finished, if the table is created with a temporary name
+    /// and renamed afterwards, see `doCreateOrReplaceTable`.
+    String name_to_publish_table_with;
     bool sql_security_processed = false;
     bool is_metadata_replay = false;
     bool is_system_log_table = false;

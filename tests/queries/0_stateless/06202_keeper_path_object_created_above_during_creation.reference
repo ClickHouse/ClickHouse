@@ -1,0 +1,22 @@
+--- a replicated table inside the log of a replicated table that is created after the check
+(BAD_ARGUMENTS)
+1
+0
+--- a Replicated database inside the replicas of a replicated table that is created after the check
+(BAD_ARGUMENTS)
+r1
+0
+--- a KeeperMap table inside the log of a replicated table that is created after the check
+(BAD_ARGUMENTS)
+0
+--- a KeeperMap table takes an empty node above the path of a replicated table after the check
+(BAD_ARGUMENTS)
+data
+metadata
+k	v
+0
+--- a replicated table is created inside an empty node that a KeeperMap table is going to take
+(BAD_ARGUMENTS)
+inner
+1
+0

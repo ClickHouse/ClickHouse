@@ -69,9 +69,15 @@ public:
         LoadingStrictnessLevel mode;
         const String & comment;
         bool is_restore_from_backup = false;
+        /// Not empty if the table is created with a temporary name, which `table_id` has, and renamed to this name
+        /// afterwards, as `CREATE OR REPLACE TABLE` and `CREATE TABLE ... AS SELECT` do.
+        String published_table_name = {};
 
         [[nodiscard]] ContextMutablePtr getContext() const;
         [[nodiscard]] ContextMutablePtr getLocalContext() const;
+
+        /// The name that the users know the table by.
+        [[nodiscard]] const String & getPublishedTableName() const;
 
         /// A disk or a storage policy the table definition names. Refused, unless loading from existing metadata, when the
         /// query may not use it (see `DiskFromAST::ensureDiskIsAllowed`).
@@ -141,7 +147,8 @@ public:
         const ColumnsDescription & columns,
         const ConstraintsDescription & constraints,
         LoadingStrictnessLevel mode,
-        bool is_restore_from_backup = false) const;
+        bool is_restore_from_backup = false,
+        const String & published_table_name = {}) const;
 
     /// Throw if the CREATE query uses a clause that the table engine does not support. `get` runs the same checks.
     void checkEngineFeatures(

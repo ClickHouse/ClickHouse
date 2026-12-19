@@ -1,11 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
 #include <optional>
 #include <span>
 
 #include <Databases/DatabaseAtomic.h>
 #include <Databases/DatabaseReplicatedSettings.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/QueryFlags.h>
 #include <Parsers/SyncReplicaMode.h>
@@ -133,6 +135,17 @@ public:
     String getReplicaGroupName() const { return replica_group_name; }
     String getFullReplicaName() const;
     static String getFullReplicaName(const String & shard, const String & replica);
+
+    /// Whether `value` is what the root node of the path of a database in Keeper holds.
+    static bool isRootNodeValue(const String & value);
+    /// The node of the path of a database that keeps the name of the database:
+    /// the one of the replica that has written it last, because a database may have different names on its replicas.
+    static String getDatabaseNameNodePath(const String & zookeeper_path);
+
+    /// Sets the check that the query creating the database does of the path in Keeper. The database repeats it
+    /// when it is initialized: before it creates the path, and if it finds out that it is one more replica
+    /// of a database that exists. See `KeeperPathOwner.h`.
+    void setCheckOfAccessToKeeperPath(std::function<KeeperPathConditions()> check) { check_access_to_keeper_path = std::move(check); }
     static std::pair<String, String> parseFullReplicaName(const String & name);
 
     const String & getZooKeeperName() const { return zookeeper_name; }
@@ -196,11 +209,21 @@ private:
     using Shards = std::vector<Shard>;
 
     void tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessLevel mode);
-    void initDatabaseReplica(const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode);
+
+    /// The check of the path in Keeper of the query that creates the database. It is used by the first initialization only.
+    std::function<KeeperPathConditions()> check_access_to_keeper_path;
+    /// `database_in_keeper` is the database that the query that adds a replica was checked for: what the query writes
+    /// to the path until the replica is created, it writes only to this database, see `addKeeperPathObjectChecks`.
+    void initDatabaseReplica(
+        const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode, const KeeperPathObject & database_in_keeper = {});
     Coordination::Requests buildDatabaseNodesInZooKeeper();
-    bool createDatabaseNodesInZooKeeper(const ZooKeeperPtr & current_zookeeper);
-    static bool looksLikeReplicatedDatabasePath(const ZooKeeperPtr & current_zookeeper, const String & path);
-    void createReplicaNodesInZooKeeper(const ZooKeeperPtr & current_zookeeper);
+    /// The nodes that a replica has when it is created.
+    Coordination::Requests buildReplicaNodesInZooKeeper(const String & max_log_ptr_at_creation_) const;
+    bool createDatabaseNodesInZooKeeper(
+        const ZooKeeperPtr & current_zookeeper, const std::function<KeeperPathConditions()> & check_access_to_path);
+    static bool looksLikeReplicatedDatabasePath(
+        const ZooKeeperPtr & current_zookeeper, const String & path, const KeeperPathObject & database_in_keeper = {});
+    void createReplicaNodesInZooKeeper(const ZooKeeperPtr & current_zookeeper, const KeeperPathObject & database_in_keeper);
     /// For Replicated database will return ATTACH for MVs with inner table
     ASTPtr tryGetCreateOrAttachTableQuery(const String & name, ContextPtr context) const;
 
@@ -350,6 +373,33 @@ private:
     /// making it inconsistent with tables_metadata_digest. We skip digest checks
     /// while any restart is in progress to avoid false LOGICAL_ERROR exceptions in debug builds.
     std::atomic<int> tables_being_restarted{0};
+
+    /// The name of the database in Keeper (the node `first_replica_database_name`) tells who may use the path
+    /// of the database, see `KeeperPathOwner.h`. A name that the database does not have anymore must not be there.
+    /// So with `access_control_improvements.keeper_path_of_another_object_requires_alter_grant` the database takes its name
+    /// out of Keeper before it is renamed, and it is not renamed if it cannot. After the rename it writes the name
+    /// that it has, and a write that has failed is repeated when the database looks at its log the next time
+    /// (see `DatabaseReplicatedDDLWorker::scheduleTasks`), and when the server starts. In between the database
+    /// has no name in Keeper, and its path requires the grant on everything.
+    /// Without the setting the names are not checked, and the database only writes its name after the rename.
+    /// A failure of this write does not fail the rename, which is done by then, and the write is repeated the same way.
+    ///
+    /// The name is written under this mutex: the last write has the last name.
+    mutable std::mutex name_in_keeper_mutex;
+    /// The database is being renamed: whoever writes the node writes it without the name.
+    bool is_name_in_keeper_withdrawn TSA_GUARDED_BY(name_in_keeper_mutex) = false;
+    /// Until the name that the database has is written.
+    std::atomic_bool name_in_keeper_is_outdated = false;
+
+    /// Writes the name that the database has to Keeper, or no name if it is taken out. Throws if it cannot.
+    void writeNameToKeeper(const ZooKeeperPtr & current_zookeeper) TSA_REQUIRES(name_in_keeper_mutex);
+    /// Before a rename: takes the name out of Keeper. Throws if it cannot.
+    void withdrawNameInKeeper();
+    /// After a rename, or instead of it if the database is not renamed: writes the name that the database has.
+    /// Throws if it cannot, and then the write is repeated.
+    void publishNameInKeeper();
+    /// Repeats a write of the name that has failed. Does not throw.
+    void repeatWriteOfNameToKeeper();
 
     /// If `cluster_secret` is used, the connection handshake depends on the database name.
     /// Thus cluster object should be protected by `mutex` to synchronize with concurrent `RENAME DATABASE ...` query.

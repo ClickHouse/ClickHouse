@@ -267,6 +267,7 @@ TableZnodeInfo TableZnodeInfo::resolve(
     Macros::MacroExpansionInfo replica_info = info;
     res.full_path = context->getMacros()->expand(res.full_path, info);
     bool expanded_uuid_in_path = info.expanded_uuid;
+    res.path_depends_on_host = info.expanded_other;
     note_substitution(info, path_substituted);
 
     replica_info.table_id.uuid = UUIDHelpers::Nil;

@@ -1,4 +1,5 @@
 #include <Core/UUID.h>
+#include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Common/CurrentThread.h>
 #include <DataTypes/DataTypeString.h>
@@ -34,6 +35,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterSetQuery.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Interpreters/ReplicatedDatabaseQueryStatusSource.h>
@@ -73,6 +75,7 @@
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
+#include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/SecretString.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -96,6 +99,9 @@ namespace Setting
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsSetOperationMode intersect_default_mode;
     extern const SettingsSetOperationMode union_default_mode;
+    extern const SettingsUInt64 keeper_max_retries;
+    extern const SettingsUInt64 keeper_retry_initial_backoff_ms;
+    extern const SettingsUInt64 keeper_retry_max_backoff_ms;
 }
 
 namespace ServerSetting
@@ -138,10 +144,15 @@ namespace ErrorCodes
     extern const int KEEPER_EXCEPTION;
     extern const int SYNTAX_ERROR;
     extern const int FAULT_INJECTED;
+    extern const int UNFINISHED;
     }
 namespace FailPoints
 {
     extern const char database_replicated_startup_pause[];
+    extern const char keeper_path_pause_before_creating_object[];
+    extern const char keeper_path_pause_before_using_object[];
+    extern const char keeper_path_fail_to_withdraw_database_name[];
+    extern const char keeper_path_fail_to_publish_database_name[];
     extern const char database_replicated_drop_before_removing_keeper_failed[];
     extern const char database_replicated_drop_after_removing_keeper_failed[];
     extern const char database_replicated_force_metadata_digest_check[];
@@ -832,14 +843,39 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
             throw Exception(ErrorCodes::NO_ZOOKEEPER, "Can't create replicated database without ZooKeeper");
         }
 
+        /// The query that creates the database is gone after the first initialization.
+        const auto check_access_to_path = std::exchange(check_access_to_keeper_path, {});
+
         auto current_zookeeper = getZooKeeper();
+        bool is_first_replica = false;
         if (!expectsExistingState(mode) && !current_zookeeper->exists(zookeeper_path))
         {
             /// Create new database, multiple nodes can execute it concurrently
-            createDatabaseNodesInZooKeeper(current_zookeeper);
+            is_first_replica = createDatabaseNodesInZooKeeper(current_zookeeper, check_access_to_path);
         }
 
-        initDatabaseReplica(current_zookeeper, mode);
+        /// The path was checked before the database was looked for there, and another query could create the database
+        /// in between. So a definition that turns out to be one more replica is checked now, when the database
+        /// is known to exist and nothing of this replica is written yet.
+        KeeperPathObject database_in_keeper;
+        if (!is_first_replica && check_access_to_path)
+        {
+            database_in_keeper = check_access_to_path().object;
+            FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_using_object);
+        }
+
+        try
+        {
+            initDatabaseReplica(current_zookeeper, mode, database_in_keeper);
+        }
+        catch (...)
+        {
+            /// The database could be dropped after the check, and another one could be created at its path.
+            /// It is not the database that the query was checked for, and what is thrown can tell what it has:
+            /// its replicas and their addresses. So it is not thrown then.
+            throwIfObjectAtKeeperPathIsReplaced(current_zookeeper, database_in_keeper);
+            throw;
+        }
     }
     catch (...)
     {
@@ -852,9 +888,25 @@ void DatabaseReplicated::tryConnectToZooKeeperAndInitDatabase(LoadingStrictnessL
     }
 }
 
-void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode)
+void DatabaseReplicated::initDatabaseReplica(
+    const ZooKeeperPtr & current_zookeeper, LoadingStrictnessLevel mode, const KeeperPathObject & database_in_keeper)
 {
     bool is_create_query = mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::RESTORE;
+
+    /// What a query that adds a replica writes to the nodes of a replica that exists, it writes only to the database
+    /// that the query was checked for: the request makes sure of it by itself, see `addKeeperPathObjectChecks`.
+    auto write = [&](const Coordination::RequestPtr & request)
+    {
+        Coordination::Requests requests;
+        const size_t num_checks_of_database = addKeeperPathObjectChecks(requests, current_zookeeper, database_in_keeper);
+        requests.push_back(request);
+
+        Coordination::Responses responses;
+        const auto code = current_zookeeper->tryMulti(requests, responses);
+        if (isKeeperPathObjectCheckFailed(code, responses, num_checks_of_database))
+            throwObjectAtKeeperPathIsReplaced(database_in_keeper);
+        zkutil::KeeperMultiException::check(code, requests, responses);
+    };
 
     String replica_host_id;
     bool replica_exists_in_zk = current_zookeeper->tryGet(replica_path, replica_host_id);
@@ -907,7 +959,7 @@ void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookee
                 zookeeper_path,
                 replica_host_id,
                 host_id);
-            current_zookeeper->set(replica_path, host_id, -1);
+            write(zkutil::makeSetRequest(replica_path, host_id, -1));
             createEmptyLogEntry(current_zookeeper);
         }
 
@@ -915,7 +967,7 @@ void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookee
         /// So not to break compatibility, we need to update host_id to secure one if cluster_auth_info.cluster_secure_connection is true.
         if (host_id != host_id_default && replica_host_id == host_id_default)
         {
-            current_zookeeper->set(replica_path, host_id, -1);
+            write(zkutil::makeSetRequest(replica_path, host_id, -1));
             createEmptyLogEntry(current_zookeeper);
         }
 
@@ -924,13 +976,13 @@ void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookee
         if (!current_zookeeper->tryGet(replica_path + "/replica_group", zk_replica_group_name))
         {
             /// Replica groups were introduced in 23.10, so the node might not exist
-            current_zookeeper->create(replica_path + "/replica_group", replica_group_name, zkutil::CreateMode::Persistent);
+            write(zkutil::makeCreateRequest(replica_path + "/replica_group", replica_group_name, zkutil::CreateMode::Persistent));
             if (!replica_group_name.empty())
                 createEmptyLogEntry(current_zookeeper);
         }
         else if (zk_replica_group_name != replica_group_name)
         {
-            current_zookeeper->set(replica_path + "/replica_group", replica_group_name, -1);
+            write(zkutil::makeSetRequest(replica_path + "/replica_group", replica_group_name, -1));
             createEmptyLogEntry(current_zookeeper);
         }
 
@@ -944,7 +996,7 @@ void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookee
     if (is_create_query)
     {
         /// Create replica nodes in ZooKeeper. If newly initialized nodes already exist, reuse them.
-        createReplicaNodesInZooKeeper(current_zookeeper);
+        createReplicaNodesInZooKeeper(current_zookeeper, database_in_keeper);
     }
     else if (!replica_exists_in_zk)
     {
@@ -958,10 +1010,10 @@ void DatabaseReplicated::initDatabaseReplica(const ZooKeeperPtr & current_zookee
 
     /// If not exist, create a node with the database name for introspection.
     /// Technically, the database may have different names on different replicas, but this is not a usual case and we only save the first one
-    const String db_name_path = zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME);
-    auto error_code = current_zookeeper->trySet(db_name_path, getDatabaseName());
-    if (error_code == Coordination::Error::ZNONODE)
-        current_zookeeper->tryCreate(db_name_path, getDatabaseName(), zkutil::CreateMode::Persistent);
+    {
+        std::lock_guard lock(name_in_keeper_mutex);
+        writeNameToKeeper(current_zookeeper);
+    }
 
     is_readonly = false;
 }
@@ -984,28 +1036,106 @@ Coordination::Requests DatabaseReplicated::buildDatabaseNodesInZooKeeper()
     ops.emplace_back(
         zkutil::makeCreateRequest(zookeeper_path + "/logs_to_keep", std::to_string(logs_to_keep), zkutil::CreateMode::Persistent));
 
+    /// The name of the database is written by the request that creates the path. A path of a database without the name
+    /// is the path of a database of a version that does not write it, and what such a path belongs to is not known
+    /// (see `KeeperPathOwner.h`). Another replica that is created at the same moment must not see the path this way:
+    /// it finds the path right after this request, and it is one more replica of a database with this name.
+    ops.emplace_back(zkutil::makeCreateRequest(
+        zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME), getDatabaseName(), zkutil::CreateMode::Persistent));
+
     return ops;
 }
 
-bool DatabaseReplicated::createDatabaseNodesInZooKeeper(const zkutil::ZooKeeperPtr & current_zookeeper)
+Coordination::Requests DatabaseReplicated::buildReplicaNodesInZooKeeper(const String & max_log_ptr_at_creation_) const
 {
-    current_zookeeper->createAncestors(zookeeper_path);
+    /// Write host name to replica_path, it will protect from multiple replicas with the same name
+    const auto host_id = getHostID(getContext(), db_uuid, cluster_auth_info.cluster_secure_connection);
 
-    Coordination::Requests ops = buildDatabaseNodesInZooKeeper();
+    return {
+        zkutil::makeCreateRequest(replica_path, host_id, zkutil::CreateMode::Persistent),
+        zkutil::makeCreateRequest(replica_path + "/log_ptr", "0", zkutil::CreateMode::Persistent),
+        zkutil::makeCreateRequest(replica_path + "/digest", "0", zkutil::CreateMode::Persistent),
+        zkutil::makeCreateRequest(replica_path + "/replica_group", replica_group_name, zkutil::CreateMode::Persistent),
 
-    Coordination::Responses responses;
-    auto res = current_zookeeper->tryMulti(ops, responses);
-    if (res == Coordination::Error::ZOK)
-        return true;    /// Created new database (it's the first replica)
-    if (res == Coordination::Error::ZNODEEXISTS)
-        return false;   /// Database exists, we will add new replica
-
-    /// Other codes are unexpected, will throw
-    zkutil::KeeperMultiException::check(res, ops, responses);
-    UNREACHABLE();
+        /// Previously, this method was not idempotent and max_log_ptr_at_creation could be stored in memory.
+        /// we need to store max_log_ptr_at_creation in ZooKeeper to make this method idempotent during replica creation.
+        zkutil::makeCreateRequest(replica_path + "/max_log_ptr_at_creation", max_log_ptr_at_creation_, zkutil::CreateMode::Persistent),
+    };
 }
 
-bool DatabaseReplicated::looksLikeReplicatedDatabasePath(const ZooKeeperPtr & current_zookeeper, const String & path)
+bool DatabaseReplicated::createDatabaseNodesInZooKeeper(
+    const zkutil::ZooKeeperPtr & current_zookeeper, const std::function<KeeperPathConditions()> & check_access_to_path)
+{
+    for (size_t i = 0; i < 1000; ++i)
+    {
+        /// The path is checked once more, now for the request that creates it: an object could be created above the path
+        /// after the query has checked it. A path that is checked gets the nodes above it from the same request,
+        /// so that nothing is written inside the path of such an object. See `KeeperPathOwner.h`.
+        KeeperPathConditions keeper_path_conditions;
+        if (check_access_to_path)
+            keeper_path_conditions = check_access_to_path();
+
+        Coordination::Requests ops;
+        if (keeper_path_conditions.is_checked)
+            addKeeperPathConditions(ops, current_zookeeper, keeper_path_conditions);
+        else
+            current_zookeeper->createAncestors(zookeeper_path);
+
+        for (auto & op : buildDatabaseNodesInZooKeeper())
+            ops.emplace_back(std::move(op));
+
+        /// A path that is checked gets the first replica from the same request. A database that has no replica yet
+        /// is not held by anything: a replica that another query adds and drops takes the database out of Keeper
+        /// along with it, and one more query can create another database at the path. So a replica that is added
+        /// by a request of its own could become a replica of a database that the query has not created. The nodes
+        /// are the ones that `createReplicaNodesInZooKeeper` finds as the nodes of a replica that is just created.
+        if (keeper_path_conditions.is_checked)
+        {
+            /// The number of the last entry of the log of a database that is just created, see `buildDatabaseNodesInZooKeeper`.
+            for (auto & op : buildReplicaNodesInZooKeeper("1"))
+                ops.emplace_back(std::move(op));
+        }
+
+        FailPointInjection::pauseFailPoint(FailPoints::keeper_path_pause_before_creating_object);
+
+        Coordination::Responses responses;
+        auto res = current_zookeeper->tryMulti(ops, responses);
+        if (res == Coordination::Error::ZOK)
+            return true;    /// Created new database (it's the first replica)
+
+        if (res == Coordination::Error::ZNODEEXISTS)
+        {
+            /// Database exists, we will add new replica
+            if (!keeper_path_conditions.is_checked || current_zookeeper->exists(zookeeper_path))
+                return false;
+
+            /// A node above the path, or an object there, has been created at the same moment.
+            /// The next attempt checks the path again, which tells if something is wrong with it.
+            LOG_INFO(log, "The nodes above the path {} were changed by another query at the same moment, will retry", zookeeper_path);
+            continue;
+        }
+
+        /// Other codes are unexpected, will throw
+        zkutil::KeeperMultiException::check(res, ops, responses);
+        UNREACHABLE();
+    }
+
+    throw Exception(ErrorCodes::UNFINISHED,
+        "Cannot create the database in Keeper: the nodes above its path {} were changing all the time", zookeeper_path);
+}
+
+bool DatabaseReplicated::isRootNodeValue(const String & value)
+{
+    return value.starts_with(REPLICATED_DATABASE_MARK);
+}
+
+String DatabaseReplicated::getDatabaseNameNodePath(const String & zookeeper_path)
+{
+    return zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME);
+}
+
+bool DatabaseReplicated::looksLikeReplicatedDatabasePath(
+    const ZooKeeperPtr & current_zookeeper, const String & path, const KeeperPathObject & database_in_keeper)
 {
     Coordination::Stat stat;
     String maybe_database_mark;
@@ -1017,7 +1147,10 @@ bool DatabaseReplicated::looksLikeReplicatedDatabasePath(const ZooKeeperPtr & cu
         return false;
 
     /// Old versions did not have REPLICATED_DATABASE_MARK. Check specific nodes exist and add mark.
+    /// A query that adds a replica writes the mark only to the database that it was checked for,
+    /// see `addKeeperPathObjectChecks`.
     Coordination::Requests ops;
+    addKeeperPathObjectChecks(ops, current_zookeeper, database_in_keeper);
     ops.emplace_back(zkutil::makeCheckRequest(path + "/log", -1));
     ops.emplace_back(zkutil::makeCheckRequest(path + "/replicas", -1));
     ops.emplace_back(zkutil::makeCheckRequest(path + "/counter", -1));
@@ -1090,13 +1223,13 @@ bool DatabaseReplicated::waitForReplicaToProcessAllEntries(UInt64 timeout_ms, Sy
     }
 }
 
-void DatabaseReplicated::createReplicaNodesInZooKeeper(const zkutil::ZooKeeperPtr & current_zookeeper)
+void DatabaseReplicated::createReplicaNodesInZooKeeper(
+    const zkutil::ZooKeeperPtr & current_zookeeper, const KeeperPathObject & database_in_keeper)
 {
-    if (!looksLikeReplicatedDatabasePath(current_zookeeper, zookeeper_path))
+    if (!looksLikeReplicatedDatabasePath(current_zookeeper, zookeeper_path, database_in_keeper))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot add new database replica: provided path {} "
                         "already contains some data and it does not look like Replicated database path.", zookeeper_path);
 
-    /// Write host name to replica_path, it will protect from multiple replicas with the same name
     const auto host_id = getHostID(getContext(), db_uuid, cluster_auth_info.cluster_secure_connection);
 
     const std::vector<String> check_paths = {
@@ -1139,6 +1272,11 @@ void DatabaseReplicated::createReplicaNodesInZooKeeper(const zkutil::ZooKeeperPt
             }
         }
 
+        /// The replica was created by a request that has failed for this server, or by the request that has created
+        /// the database, and the database is not dropped from Keeper as long as it has a replica. So if the database
+        /// is the one that the query was checked for, the replica is a replica of it.
+        throwIfObjectAtKeeperPathIsReplaced(current_zookeeper, database_in_keeper);
+
         LOG_DEBUG(log, "Newly initialized replica nodes found in ZooKeeper, reusing them");
         createEmptyLogEntry(current_zookeeper);
         return;
@@ -1149,20 +1287,20 @@ void DatabaseReplicated::createReplicaNodesInZooKeeper(const zkutil::ZooKeeperPt
         Coordination::Stat stat;
         const String max_log_ptr_str = current_zookeeper->get(zookeeper_path + "/max_log_ptr", &stat);
 
-        const Coordination::Requests ops = {
-            zkutil::makeCreateRequest(replica_path, host_id, zkutil::CreateMode::Persistent),
-            zkutil::makeCreateRequest(replica_path + "/log_ptr", "0", zkutil::CreateMode::Persistent),
-            zkutil::makeCreateRequest(replica_path + "/digest", "0", zkutil::CreateMode::Persistent),
-            zkutil::makeCreateRequest(replica_path + "/replica_group", replica_group_name, zkutil::CreateMode::Persistent),
-
-            /// Previously, this method was not idempotent and max_log_ptr_at_creation could be stored in memory.
-            /// we need to store max_log_ptr_at_creation in ZooKeeper to make this method idempotent during replica creation.
-            zkutil::makeCreateRequest(replica_path + "/max_log_ptr_at_creation", max_log_ptr_str, zkutil::CreateMode::Persistent),
-            zkutil::makeCheckRequest(zookeeper_path + "/max_log_ptr", stat.version),
-        };
+        /// The replica is created only in the database that the query was checked for. See `KeeperPathOwner.h`.
+        Coordination::Requests ops;
+        const size_t num_checks_of_database = addKeeperPathObjectChecks(ops, current_zookeeper, database_in_keeper);
+        for (auto & op : buildReplicaNodesInZooKeeper(max_log_ptr_str))
+            ops.emplace_back(std::move(op));
+        ops.emplace_back(zkutil::makeCheckRequest(zookeeper_path + "/max_log_ptr", stat.version));
 
         Coordination::Responses ops_responses;
         const auto code = current_zookeeper->tryMulti(ops, ops_responses);
+
+        /// The database has been dropped since the query was checked, and another one could be created at its path.
+        /// Nothing is written to it.
+        if (isKeeperPathObjectCheckFailed(code, ops_responses, num_checks_of_database))
+            throwObjectAtKeeperPathIsReplaced(database_in_keeper);
 
         if (code == Coordination::Error::ZOK)
         {
@@ -2798,8 +2936,141 @@ void DatabaseReplicated::drop(ContextPtr context_)
 void DatabaseReplicated::renameDatabase(ContextPtr query_context, const String & new_name)
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseReplicated::renameDatabase");
+
+    const auto & settings = query_context->getSettingsRef();
+    const ZooKeeperRetriesInfo retries_info{
+        settings[Setting::keeper_max_retries],
+        settings[Setting::keeper_retry_initial_backoff_ms],
+        settings[Setting::keeper_retry_max_backoff_ms],
+        query_context->getProcessListElement()};
+
+    /// Writes the name that the database has. By then the rename is done, or it has failed with its own exception,
+    /// and a failure of this write does not undo it. So the failure is not thrown: the write is repeated,
+    /// see `repeatWriteOfNameToKeeper`.
+    auto publish_name = [&]
+    {
+        try
+        {
+            ZooKeeperRetriesControl publish_retries{"DatabaseReplicated::publishNameInKeeper", log, retries_info};
+            publish_retries.retryLoop([&] { publishNameInKeeper(); });
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Cannot write the name of the database to Keeper after a rename, the write will be repeated");
+        }
+    };
+
+    /// The name of the database in Keeper tells who may use its path. A rename cannot change the name of the database
+    /// and the name in Keeper at once, and a request to Keeper can fail. So when the names are checked, the name is taken
+    /// out of Keeper before the rename, and the name that the database has is written after it: a name that the database
+    /// does not have anymore is not there at any moment. See the comment of `name_in_keeper_mutex`.
+    if (!query_context->getAccessControl().doesKeeperPathOfAnotherObjectRequireAlterGrant())
+    {
+        /// The names are not checked: the database only writes its name after the rename.
+        DatabaseAtomic::renameDatabase(query_context, new_name);
+        publish_name();
+        return;
+    }
+
+    /// A database that cannot start is not renamed, see `DatabaseAtomic::renameDatabase`.
+    /// It is found out before the name is taken out.
+    waitDatabaseStarted();
+
+    /// If the name cannot be taken out, the database is not renamed.
+    ZooKeeperRetriesControl withdraw_retries{"DatabaseReplicated::withdrawNameInKeeper", log, retries_info};
+    withdraw_retries.retryLoop([&] { withdrawNameInKeeper(); });
+
+    /// The name that the database has after that: the new one, or the one that it had if it is not renamed.
+    /// Until it is written, the database has no name in Keeper.
+    SCOPE_EXIT({ publish_name(); });
+
     DatabaseAtomic::renameDatabase(query_context, new_name);
-    getZooKeeper()->set(zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME), getDatabaseName());
+}
+
+void DatabaseReplicated::writeNameToKeeper(const ZooKeeperPtr & current_zookeeper)
+{
+    /// A database that is being renamed has no name in Keeper.
+    const String name = is_name_in_keeper_withdrawn ? String() : getDatabaseName();
+    const String db_name_path = zkutil::joinZooKeeperPath(zookeeper_path, FIRST_REPLICA_DATABASE_NAME);
+
+    /// Until the name is written.
+    name_in_keeper_is_outdated = true;
+
+    auto error_code = current_zookeeper->trySet(db_name_path, name);
+    if (error_code == Coordination::Error::ZNONODE)
+    {
+        /// The path of a database of a version that does not write the name.
+        error_code = current_zookeeper->tryCreate(db_name_path, name, zkutil::CreateMode::Persistent);
+
+        /// Another replica has created the node at the same moment.
+        if (error_code == Coordination::Error::ZNODEEXISTS)
+            error_code = current_zookeeper->trySet(db_name_path, name);
+
+        /// If there is no path at all, there is nothing to write the name to.
+        if (error_code == Coordination::Error::ZNONODE)
+            error_code = Coordination::Error::ZOK;
+    }
+    if (error_code != Coordination::Error::ZOK)
+        throw Coordination::Exception::fromPath(error_code, db_name_path);
+
+    name_in_keeper_is_outdated = false;
+}
+
+void DatabaseReplicated::withdrawNameInKeeper()
+{
+    fiu_do_on(FailPoints::keeper_path_fail_to_withdraw_database_name,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before the name of the database is taken out of Keeper");
+    });
+
+    std::lock_guard lock(name_in_keeper_mutex);
+
+    /// From now on the node is written without the name, by whoever writes it.
+    is_name_in_keeper_withdrawn = true;
+
+    try
+    {
+        writeNameToKeeper(getZooKeeper());
+    }
+    catch (...)
+    {
+        /// The database is not going to be renamed. A request that has failed could reach Keeper,
+        /// so the name is written once more: `name_in_keeper_is_outdated` is set.
+        is_name_in_keeper_withdrawn = false;
+        throw;
+    }
+}
+
+void DatabaseReplicated::publishNameInKeeper()
+{
+    std::lock_guard lock(name_in_keeper_mutex);
+
+    is_name_in_keeper_withdrawn = false;
+    name_in_keeper_is_outdated = true;
+
+    fiu_do_on(FailPoints::keeper_path_fail_to_publish_database_name,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before the name of the database is written to Keeper");
+    });
+
+    writeNameToKeeper(getZooKeeper());
+}
+
+void DatabaseReplicated::repeatWriteOfNameToKeeper()
+{
+    if (!name_in_keeper_is_outdated)
+        return;
+
+    try
+    {
+        std::lock_guard lock(name_in_keeper_mutex);
+        if (name_in_keeper_is_outdated)
+            writeNameToKeeper(getZooKeeper());
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot write the name of the database to Keeper, the write will be repeated");
+    }
 }
 
 void DatabaseReplicated::onDatabaseRenamed()
@@ -3406,6 +3677,21 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
         info.level = 0;
         replica_name = args.context->getMacros()->expand(replica_name, info);
 
+        /// The path may be the one of another database. Only a definition that the user supplies now is checked:
+        /// a `CREATE`, a full-syntax `ATTACH` and a `RESTORE`, whose backup may be written by the user.
+        /// The database repeats the check before it creates the path, and if it finds out that it is one more replica
+        /// of a database that exists.
+        std::function<KeeperPathConditions()> check_access_to_keeper_path;
+        if (!args.isLoadingFromExistingMetadata() && !args.create_query.attach_short_syntax)
+        {
+            check_access_to_keeper_path = [context = args.context, zookeeper_name, zookeeper_path, database_name = args.database_name]
+            {
+                return checkAccessToKeeperPath(
+                    context, zookeeper_name, zookeeper_path, KeeperPathKind::ReplicatedDatabase, database_name, /* table_name= */ {});
+            };
+            check_access_to_keeper_path();
+        }
+
         const auto & initial_storage_settings = args.context->getDatabaseReplicatedSettings();
         DatabaseReplicatedSettings database_replicated_settings{initial_storage_settings};
 
@@ -3420,7 +3706,7 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
         if (engine_define->settings)
             database_replicated_settings.loadFromQuery(*engine_define, loading_from_existing_metadata);
 
-        return std::make_shared<DatabaseReplicated>(
+        auto database = std::make_shared<DatabaseReplicated>(
             args.database_name,
             args.metadata_path,
             args.uuid,
@@ -3429,6 +3715,8 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
             shard_name,
             replica_name,
             std::move(database_replicated_settings), loading_from_existing_metadata, args.context);
+        database->setCheckOfAccessToKeeperPath(std::move(check_access_to_keeper_path));
+        return database;
     };
     factory.registerDatabase("Replicated", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true, .supports_settings = true, .has_builtin_setting_fn = DatabaseReplicatedSettings::hasBuiltin}, Documentation{
         .description = R"DOCS_MD(

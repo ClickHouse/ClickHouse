@@ -12,6 +12,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
+#include <Interpreters/KeeperPathOwner.h>
 #include <Interpreters/Context.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageTimeSeries.h>
@@ -289,6 +290,20 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     String old_metadata_path = getObjectMetadataPath(table_name);
     String new_metadata_path = to_database.getObjectMetadataPath(to_table_name);
 
+    /// Renaming a table to its own name is a no-op, so it must not touch the names in Keeper below.
+    if (inside_database && table_name == to_table_name)
+        return;
+
+    /// The tables that keep their names in Keeper take them out of it before the rename, and write the new ones after it.
+    /// These are requests to Keeper, so they are done without the locks of the databases: the names are taken out here,
+    /// before the locks and before anything is renamed, and the object is destroyed after the locks are released.
+    NamesOfRenamedTablesInKeeper names_in_keeper(local_context);
+    if (auto table_to_rename = tryGetTableNoWait(table_name))
+        names_in_keeper.withdraw(table_to_rename);
+    if (exchange)
+        if (auto other_table_to_rename = other_db.tryGetTableNoWait(to_table_name))
+            names_in_keeper.withdraw(other_table_to_rename);
+
     auto detach = [](DatabaseAtomic & db, const String & table_name_, bool has_symlink) TSA_REQUIRES(db.mutex)
     {
         auto it = db.table_name_to_path.find(table_name_);
@@ -331,9 +346,6 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
 
     String table_data_path;
     String other_table_data_path;
-
-    if (inside_database && table_name == to_table_name)
-        return;
 
     std::unique_lock<std::mutex> db_lock;
     std::unique_lock<std::mutex> other_db_lock;
@@ -413,6 +425,14 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     attach(other_db, to_table_name, table_data_path, table);
     if (exchange)
         attach(*this, table_name, other_table_data_path, other_table);
+
+    /// The tables that keep their names in Keeper write the new ones. It is a request to Keeper,
+    /// so it is done without the locks of the databases.
+    if (other_db_lock.owns_lock())
+        other_db_lock.unlock();
+    db_lock.unlock();
+
+    names_in_keeper.publish();
 }
 
 void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const StoragePtr & table,

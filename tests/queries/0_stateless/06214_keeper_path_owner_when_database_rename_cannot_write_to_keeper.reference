@@ -1,0 +1,22 @@
+--- a database that cannot take its name out of Keeper is not renamed
+(FAULT_INJECTED)
+database_old
+in Keeper: database_old
+--- a database that could not write its name after the rename has no name in Keeper
+database_new
+in Keeper: no name
+--- so the grant on the name that it had is not for its path, nor is the right to create a database with that name
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- nor is the grant on the name that it has, until the database writes this name
+(ACCESS_DENIED)
+database_new
+in Keeper: no name
+--- the database repeats the write when it looks at its log the next time
+database_new
+in Keeper: database_new
+--- the name that it had is still not for its path
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- and the grant on the name that it has is
+2
