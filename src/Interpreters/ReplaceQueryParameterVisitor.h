@@ -9,6 +9,7 @@ namespace DB
 
 class ASTQueryParameter;
 class ASTSetQuery;
+class Block;
 class Field;
 class SettingsChanges;
 
@@ -17,8 +18,9 @@ class SettingsChanges;
 class ReplaceQueryParameterVisitor
 {
 public:
-    explicit ReplaceQueryParameterVisitor(const NameToNameMap & parameters)
+    explicit ReplaceQueryParameterVisitor(const NameToNameMap & parameters, const Block * arguments_ = nullptr)
         : query_parameters(parameters)
+        , arguments(arguments_)
     {}
 
     void visit(ASTPtr & ast);
@@ -32,6 +34,8 @@ public:
 
 private:
     const NameToNameMap & query_parameters;
+    /// The constants the values of a parameterized-view call were printed from, by parameter name; null otherwise.
+    const Block * arguments;
     size_t num_replaced_parameters = 0;
 
     const String & getParamValue(const String & name);
