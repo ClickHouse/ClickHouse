@@ -311,14 +311,14 @@ ArrowFlight::Status AuthMiddlewareFactory::startCall(grpc::ServerContext & conte
         if (session_id.empty())
             session->makeSessionContext();
         else
-            session->makeSessionContext(session_id, parseSessionTimeout(server.context()->getConfigRef(), session_timeout), session_check == "1");
+            session->makeSessionContext(session_id, parseSessionTimeout(server.context()->getConfigRefSlow(), session_timeout), session_check == "1");
 
         if (auth)
             token = token_storage.getToken(username, password);
 
         auto parsed_session_timeout = session_id.empty()
             ? std::chrono::steady_clock::duration{0}
-            : parseSessionTimeout(server.context()->getConfigRef(), session_timeout);
+            : parseSessionTimeout(server.context()->getConfigRefSlow(), session_timeout);
 
         middleware = std::make_unique<AuthMiddleware>(session, token, username, calls_data, session_id, session_close == "1" && server.config().getBool("enable_arrow_close_session", true), parsed_session_timeout);
     }

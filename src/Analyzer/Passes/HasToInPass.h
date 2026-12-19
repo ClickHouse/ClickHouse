@@ -7,6 +7,7 @@ namespace DB
 
 /** Rewrite 'has(const_array, x)' to 'in(x, const_array)' when the first argument is a constant array,
   * and likewise 'notHas(const_array, x)' to 'notIn(x, const_array)'.
+  * A `Nullable` needle gets `nullIn`/`notNullIn`, a `LowCardinality` needle is cast to its dictionary type.
   * The has() implementation has to handle both const/non-const arrays and it uses Field.
   * With a medium to large array, has() is significantly slower than in() implementation.
   */
