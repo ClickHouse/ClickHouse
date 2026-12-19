@@ -1230,17 +1230,21 @@ public:
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
             if (unlikely(isOutOfLUTRange(v)))
             {
-                /// Mirror the in-range formula in day-number space (toDayNum(i + (8 - dow)) / 7), using floor
-                /// division so a pre-epoch week number rounds towards -inf; otherwise dateDiff('week', ...) undercounts.
+                /// The in-range formula below, with the day number computed without the LUT.
                 const Int64 day_index = outOfRangeDayIndex(v);
                 const UInt8 day_of_week = outOfRangeValues(v).day_of_week;
                 const Int64 shifted = day_index + (8 - day_of_week) - daynum_offset_epoch;
                 return static_cast<Int32>(shifted >= 0 ? shifted / 7 : -((-shifted + 6) / 7));
             }
 
+        /// The day number of the next Monday, divided by 7 and rounded towards -inf. Truncation would give the week
+        /// before the epoch week the same number, so `dateDiff('week', ...)` would undercount across 1969-12-29.
+        /// The LUT index is never negative, so shift it by whole weeks and divide unsigned: a branch on the sign
+        /// makes the loop over a column about three times slower.
+        static constexpr UInt32 epoch_weeks = (daynum_offset_epoch + 6) / 7;
         const LUTIndex i = toLUTIndex(v);
-        /// We add 8 to avoid underflow at beginning of unix epoch.
-        return toDayNum(i + (8 - toDayOfWeek(i))) / 7;
+        const UInt32 next_monday_index = (i + (8 - toDayOfWeek(i))).toUnderType();
+        return static_cast<Int32>((next_monday_index + epoch_weeks * 7 - daynum_offset_epoch) / 7) - static_cast<Int32>(epoch_weeks);
     }
 
     /// Get year that contains most of the current week. Week begins at monday.
