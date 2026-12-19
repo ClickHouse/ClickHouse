@@ -1,0 +1,13 @@
+<test>
+    <create_query>
+        CREATE TABLE skip_index_or_coarse (id UInt64, x UInt64, y UInt64, v UInt64,
+            INDEX ix x TYPE minmax GRANULARITY 4, INDEX iy y TYPE minmax GRANULARITY 4)
+        ENGINE = MergeTree ORDER BY id SETTINGS add_minmax_index_for_numeric_columns = 0
+    </create_query>
+    <fill_query>INSERT INTO skip_index_or_coarse SELECT number, number, number, intHash64(number) FROM numbers(100000000)</fill_query>
+
+    <query>SELECT sum(v) FROM skip_index_or_coarse WHERE x = 30000000 OR y = 70000000 SETTINGS use_query_condition_cache = 0</query>
+    <query>SELECT sum(v) FROM skip_index_or_coarse WHERE x = 30000000 OR y = 70000000 SETTINGS use_query_condition_cache = 0, use_skip_indexes_on_data_read = 0</query>
+
+    <drop_query>DROP TABLE IF EXISTS skip_index_or_coarse</drop_query>
+</test>
