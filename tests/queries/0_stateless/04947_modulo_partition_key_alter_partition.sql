@@ -31,8 +31,8 @@ ALTER TABLE mod_wide DROP PARTITION 37528;
 SELECT 'wide key', count() FROM mod_wide;
 DROP TABLE mod_wide;
 
--- A projection part has no partition value of its own; `system.projection_parts` renders its parent's,
--- so it needs the same adjusted key.
+-- A projection part has no partition value of its own; `system.projection_parts` and
+-- `system.projection_parts_columns` render its parent's, so they need the same adjusted key.
 CREATE TABLE mod_proj (c0 Int128, c1 Int32) ENGINE = MergeTree ORDER BY tuple() PARTITION BY (CAST(37528, 'UInt64') % c0);
 ALTER TABLE mod_proj ADD PROJECTION p (SELECT c1 ORDER BY c1);
 INSERT INTO mod_proj VALUES (167682982, 1);
