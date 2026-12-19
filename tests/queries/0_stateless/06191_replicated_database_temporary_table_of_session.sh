@@ -75,6 +75,20 @@ run_in_session "common table expression in a scalar subquery of a table function
     "CREATE TABLE $db.t_cte_scalar ENGINE = Memory AS WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT count() AS c FROM numbers(assumeNotNull((SELECT x FROM shadowed)))"
 ${CLICKHOUSE_CLIENT} -q "SELECT c FROM $db.t_cte_scalar"
 
+run_in_session "common table expression in a subquery" \
+    "CREATE TABLE $db.t_cte_subquery ENGINE = Memory AS WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT x FROM (SELECT x FROM shadowed)"
+${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.t_cte_subquery"
+refused "common table expression hidden from a subquery" t_cte_hidden \
+    "SET enable_global_with_statement = 0; CREATE TABLE $db.t_cte_hidden ENGINE = Memory AS WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT x FROM (SELECT x FROM shadowed)"
+refused "common table expression hidden by the settings of a subquery" t_cte_hidden_settings \
+    "CREATE TABLE $db.t_cte_hidden_settings ENGINE = Memory AS WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT x FROM (SELECT x FROM shadowed SETTINGS enable_global_with_statement = 0)"
+run_in_session "common table expression hidden from a subquery on cluster" \
+    "SET enable_global_with_statement = 0; CREATE TABLE $db_atomic.t_cte_hidden_oc ON CLUSTER test_shard_localhost ENGINE = Memory AS WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT x FROM (SELECT x FROM shadowed)"
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '$db_atomic' AND name = 't_cte_hidden_oc'"
+run_in_session "common table expression of the subquery itself" \
+    "SET enable_global_with_statement = 0; CREATE TABLE $db.t_cte_own ENGINE = Memory AS SELECT x FROM (WITH shadowed AS (SELECT toUInt8(6) AS x) SELECT x FROM shadowed)"
+${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.t_cte_own"
+
 run_in_session "database that is not replicated" \
     "CREATE TABLE $db_atomic.t ENGINE = Memory AS SELECT x FROM shadowed"
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db_atomic.t"

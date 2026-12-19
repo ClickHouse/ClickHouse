@@ -72,6 +72,22 @@ bool isTableOfKeyedRecursiveCTE(const String & keyed_cte_name, const String & na
 
 }
 
+ContextPtr ApplyWithSubqueryVisitor::getScopeContext(const IAST & query, const ContextPtr & context)
+{
+    if (const auto * select = query.as<ASTSelectQuery>())
+        return getSubqueryContext(select->settings(), context);
+    if (const auto * union_query = query.as<ASTSelectWithUnionQuery>(); union_query && union_query->list_of_selects)
+        return getSetOperationContext(union_query->list_of_selects->children, union_query->settings_ast, context);
+    if (const auto * intersect_except = query.as<ASTSelectIntersectExceptQuery>())
+        return getSetOperationContext(intersect_except->getListOfSelects(), nullptr, context);
+    return context;
+}
+
+bool ApplyWithSubqueryVisitor::seesEnclosingWithStatement(const ContextPtr & context)
+{
+    return context->getSettingsRef()[Setting::enable_global_with_statement];
+}
+
 void ApplyWithSubqueryVisitor::visit(ASTPtr & ast, size_t max_expanded_ast_elements)
 {
     ExpandedASTBudget budget(max_expanded_ast_elements, *ast);

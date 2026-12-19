@@ -20,6 +20,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
+#include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/Context.h>
@@ -149,6 +150,7 @@ public:
     TemporaryTablesOfQuery collectTemporaryTables(ASTPtr & select, ASTPtr & columns, ASTPtr & table_function)
     {
         collect_temporary_tables = true;
+        scope_context = context;
         with_names_hide_tables = true;
         if (select)
             visit(select);
@@ -198,9 +200,15 @@ private:
     mutable std::set<String> temporary_tables;
     mutable bool join_get_with_computed_table = false;
     mutable bool eval = false;
+    /// The context of the query being collected, with the `SETTINGS` clauses of it and of the enclosing queries applied.
+    mutable ContextPtr scope_context;
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
+        auto enclosing_scope_context = scope_context;
+        if (collect_temporary_tables)
+            scope_context = ApplyWithSubqueryVisitor::getScopeContext(select, scope_context);
+
         for (auto & child : select.list_of_selects->children)
         {
             if (child->as<ASTSelectQuery>())
@@ -212,6 +220,8 @@ private:
             else if (child->as<ASTSelectWithUnionQuery>())
                 tryVisit<ASTSelectWithUnionQuery>(child);
         }
+
+        scope_context = enclosing_scope_context;
     }
 
     void visit(ASTSelectQuery & select, ASTPtr &) const
@@ -223,6 +233,14 @@ private:
         /// and are forgotten when the walk leaves it: another select query of the same `UNION`, or
         /// a sibling subquery, may use the same name for a table, which has to be qualified.
         auto enclosing_with_aliases = with_aliases;
+        auto enclosing_scope_context = scope_context;
+        if (collect_temporary_tables)
+        {
+            scope_context = ApplyWithSubqueryVisitor::getScopeContext(select, scope_context);
+            /// The analyzer resolves the names of the common table expressions of the enclosing queries as tables here.
+            if (!ApplyWithSubqueryVisitor::seesEnclosingWithStatement(scope_context))
+                with_aliases.clear();
+        }
         addWithAliases(select);
 
         /// The right argument of IN may refer to an alias of an expression defined elsewhere
@@ -248,6 +266,7 @@ private:
 
         expression_aliases = std::move(enclosing_query_aliases);
         with_aliases = std::move(enclosing_with_aliases);
+        scope_context = enclosing_scope_context;
     }
 
     /// Add the names of the common table expressions declared by the `WITH` clause of the select query.
@@ -394,6 +413,10 @@ private:
 
     void visit(ASTSelectIntersectExceptQuery & select, ASTPtr &) const
     {
+        auto enclosing_scope_context = scope_context;
+        if (collect_temporary_tables)
+            scope_context = ApplyWithSubqueryVisitor::getScopeContext(select, scope_context);
+
         for (auto & child : select.getListOfSelects())
         {
             if (child->as<ASTSelectQuery>())
@@ -403,6 +426,8 @@ private:
             else if (child->as<ASTSelectWithUnionQuery>())
                 tryVisit<ASTSelectWithUnionQuery>(child);
         }
+
+        scope_context = enclosing_scope_context;
     }
 
     void visit(ASTTablesInSelectQuery & tables, ASTPtr &) const

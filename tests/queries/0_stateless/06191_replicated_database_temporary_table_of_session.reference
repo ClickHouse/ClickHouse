@@ -14,6 +14,16 @@ common table expression: OK
 5
 common table expression in a scalar subquery of a table function: OK
 5
+common table expression in a subquery: OK
+5
+common table expression hidden from a subquery: is a temporary table of the session
+0
+common table expression hidden by the settings of a subquery: is a temporary table of the session
+0
+common table expression hidden from a subquery on cluster: is a temporary table of the session
+0
+common table expression of the subquery itself: OK
+6
 database that is not replicated: OK
 1
 materialized view on cluster: is a temporary table of the session
