@@ -16,6 +16,14 @@ OK
 OK
 -- type change, granted subcolumn
 ACCESS_DENIED SELECT(p) ON t
+-- add, then rename it
+OK
+-- add, then change its type
+OK
+-- add a nested column, then rename its element
+OK
+-- add an existing column if not exists, then rename it
+ACCESS_DENIED SELECT(secret) ON t
 -- alias table, type change
 ACCESS_DENIED SELECT(secret) ON ta
 -- alias chain, rename
@@ -30,10 +38,13 @@ t	secret	String
 t	other2	LowCardinality(String)
 t	p	Tuple(secret String, pub String)
 t	e	Enum8(\'a\' = 1, \'b\' = 2)
+t	d	UInt8
+t	f	UInt16
+t	n.b	Array(UInt32)
 ta	id	UInt64
 ta	secret	String
 ta	other2	String
 ta	p	Tuple(secret String, pub String)
 -- data
-1	S1	o1	('PS1','P1')	a
+1	S1	o1	('PS1','P1')	a	0	0	[]
 1	S1	o1	('PS1','P1')

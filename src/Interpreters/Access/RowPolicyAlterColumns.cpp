@@ -173,14 +173,33 @@ void checkSelectBeforeAlter(const StorageID & table_id, const ColumnsDescription
         return;
 
     Names names;
+    /// a column that an earlier command of this alter adds holds no values yet
+    NameSet added;
     for (const auto & command : commands)
     {
         if (command.ignore)
             continue;
-        if (command.type == AlterCommand::RENAME_COLUMN)
-            names.push_back(command.column_name);
+        if (command.type == AlterCommand::ADD_COLUMN)
+        {
+            Names created{command.column_name};
+            /// a nested column also creates the names of its elements
+            if (command.data_type && isNested(command.data_type))
+                for (const auto & element : typeid_cast<const DataTypeNestedCustomName &>(*command.data_type->getCustomName()).getNames())
+                    created.push_back(Nested::concatenateName(command.column_name, element));
+            for (auto & name : created)
+                if (!columns.has(name))
+                    added.insert(std::move(name));
+        }
+        else if (command.type == AlterCommand::RENAME_COLUMN)
+        {
+            if (added.erase(command.column_name))
+                added.insert(command.rename_to);
+            else
+                names.push_back(command.column_name);
+        }
         /// a conversion can move values between subcolumns, e.g. a cast through an unnamed tuple maps elements by position
-        else if (command.type == AlterCommand::MODIFY_COLUMN && command.data_type && !command.add_enum_values)
+        else if (command.type == AlterCommand::MODIFY_COLUMN && command.data_type && !command.add_enum_values
+            && !added.contains(command.column_name))
         {
             if (const auto * column = columns.tryGet(command.column_name); !column || !column->type->equals(*command.data_type))
                 names.push_back(command.column_name);
