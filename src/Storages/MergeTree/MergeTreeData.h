@@ -141,7 +141,8 @@ struct DataPartsLock
     DataPartsLock(const DataPartsLock &) = delete;
     DataPartsLock & operator=(const DataPartsLock &) = delete;
     DataPartsLock(DataPartsLock &&) = default;
-    DataPartsLock & operator=(DataPartsLock &&) = default;
+    /// Overwriting a held lock would unlock it without invalidating its snapshot.
+    DataPartsLock & operator=(DataPartsLock &&) = delete;
 
 private:
     std::optional<Stopwatch> wait_watch;
