@@ -4513,11 +4513,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                         subquery_node = resolved_identifier_node->as<QueryNode>();
                         union_node = resolved_identifier_node->as<UnionNode>();
 
-                        if (subquery_node)
-                            subquery_node->setIsCTE(false);
-                        else
-                            union_node->setIsCTE(false);
-
                         IdentifierResolveScope & subquery_scope = createIdentifierResolveScope(resolved_identifier_node, &scope /*parent_scope*/);
                         subquery_scope.subquery_depth = scope.subquery_depth + 1;
 
@@ -4538,6 +4533,12 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
                         ctes_in_resolve_process.erase(original_cte_node);
                         cte_definitions_in_resolve_process.erase(original_cte_node.get());
+
+                        /// Resolved as a CTE, so that a recursive one binds its self-reference, then used as a plain subquery.
+                        if (subquery_node)
+                            subquery_node->setIsCTE(false);
+                        else
+                            union_node->setIsCTE(false);
                     }
                     else if (table_node != nullptr && table_node->isMaterializedCTE())
                     {
@@ -9148,6 +9149,7 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
     std::optional<RecursiveCTETable> recursive_cte_table;
     TableNodePtr recursive_cte_table_node;
+    std::optional<String> duplicate_column_name;
 
     if (union_node_typed.isCTE() && union_node_typed.isRecursiveCTE())
     {
@@ -9180,6 +9182,26 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
         auto temporary_table_columns = non_recursive_query_is_query_node
             ? non_recursive_query->as<QueryNode &>().getProjectionColumns()
             : non_recursive_query->as<UnionNode &>().computeProjectionColumns();
+
+        /// Every union in WITH RECURSIVE gets here, also one that does not read itself and repeats a column name.
+        /// The working table needs unique names, so repeated ones are renamed, and rejected below if it is read.
+        UnorderedSetWithMemoryTracking<String> temporary_table_column_names;
+        UnorderedMapWithMemoryTracking<String, size_t> last_suffix_by_name;
+        for (auto & column : temporary_table_columns)
+        {
+            if (temporary_table_column_names.insert(column.name).second)
+                continue;
+
+            if (!duplicate_column_name)
+                duplicate_column_name = column.name;
+
+            String unique_name;
+            size_t & suffix = last_suffix_by_name[column.name];
+            do
+                unique_name = fmt::format("{}_{}", column.name, ++suffix);
+            while (!temporary_table_column_names.insert(unique_name).second);
+            column.name = std::move(unique_name);
+        }
 
         /// USING KEY: key columns must be a subset of the CTE projection columns.
         for (const auto & key_column_name : union_node_typed.getRecursiveCTEKeyColumns())
@@ -9323,8 +9345,12 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
         /// Initial resolve with column types from the non-recursive query.
         resolve_recursive_queries_with_current_types();
 
+        /// A union that does not read itself keeps the column types of an ordinary union.
+        bool reads_itself = isStorageUsedInTree(final_temporary_table_storage, union_node.get())
+            || (final_settled_table_storage && isStorageUsedInTree(final_settled_table_storage, union_node.get()));
+
         /// Iteratively widen column types via getLeastSupertype, re-resolving the recursive queries each time.
-        for (size_t step = 0; step < max_widening_steps; ++step)
+        for (size_t step = 0; reads_itself && step < max_widening_steps; ++step)
         {
             bool types_changed = false;
             for (size_t i = 1; i < queries_nodes.size(); ++i)
@@ -9397,6 +9423,13 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
     if (is_recursive_cte)
     {
+        if (duplicate_column_name)
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "Recursive CTE '{}' has more than one column named '{}'. In scope {}",
+                union_node_typed.getCTEName(),
+                *duplicate_column_name,
+                scope.scope_node->formatASTForErrorMessage());
+
         if (union_node_typed.getUnionMode() != SelectUnionMode::UNION_ALL)
             throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
             "Recursive CTE subquery {} with {} union mode is unsupported, only UNION ALL union mode is supported",
