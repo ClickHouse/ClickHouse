@@ -22,6 +22,8 @@ namespace Poco::JSON { class Object; }
 namespace DB
 {
 
+class HiddenSecretsCollector;
+
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -374,6 +376,8 @@ public:
         /// (the `parenthesized` flag), so that `(a)` and `a` produce the same text. Used to store
         /// and to compare table definition expressions - see `formatIgnoringRedundantParentheses`.
         bool ignore_redundant_parentheses = false;
+        /// With `show_secrets` off, the values that are hidden are recorded there.
+        HiddenSecretsCollector * hidden_secrets = nullptr;
 
         explicit FormatSettings(
             bool one_line_,

@@ -549,7 +549,10 @@ std::optional<String> maskSecretValues(std::string_view text, const Secrets & se
         for (size_t position = text.find(secret); position < limit; position = text.find(secret, position + 1))
         {
             const size_t end = position + secret.size();
-            if (whole_words && ((position > 0 && isWordCharASCII(text[position - 1])) || (end < text.size() && isWordCharASCII(text[end]))))
+            /// A value that starts or ends with a non-word character, like `\t` escaped, cannot be a part of a longer word on that side.
+            if (whole_words
+                && ((position > 0 && isWordCharASCII(secret.front()) && isWordCharASCII(text[position - 1]))
+                    || (end < text.size() && isWordCharASCII(secret.back()) && isWordCharASCII(text[end]))))
                 continue;
             ranges.emplace_back(position, end);
         }
