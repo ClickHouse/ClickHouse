@@ -41682,47 +41682,47 @@
     },
     {
       "fileId": "ffeb8b93b92a1bdd964cf391ce450e9a1bff2e72c82e03bf946a6832bc32d2cf",
-      "versionId": "8e549f8902b57a28528ccf0acfe24d2673105cc7b44f81eb72cf9aeed23651d3",
+      "versionId": "69e74d2704fcfd61c4a881ab87047aae4188d385a35dbb57c642981b7597caac",
       "translations": {
         "ru": {
-          "updatedAt": "2026-11-25T16:59:38.903Z",
+          "updatedAt": "2026-12-19T01:56:25.423Z",
           "fileName": "ru/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "8efedf996b0203417792006af91860d06e5d0a1f71731dc319f3f39c5c5a0c88"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:38.919Z",
-          "fileName": "es/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "06a9e1f242453e51778821653bed427aa34ae509d4d26afd32c540231dd551ea"
+          "postProcessHash": "736e28ad92329172468b54e68201ae5e13f1e84baf5306d745f8ad5a76fa438c"
         },
         "fr": {
-          "updatedAt": "2026-11-25T16:59:38.922Z",
+          "updatedAt": "2026-12-19T01:56:25.424Z",
           "fileName": "fr/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "55fde4676cccff08248de0d1b89e99097c22189cb376123a1bf3c49052994b61"
+          "postProcessHash": "2f0c1529e241150144b4fd34c3c3a8b56524f1824577ba8a5ad8c8897eee964e"
         },
         "ja": {
-          "updatedAt": "2026-11-25T16:59:38.937Z",
+          "updatedAt": "2026-12-19T01:56:25.424Z",
           "fileName": "ja/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "21f90c2030a37f19878c0223247024e2dd76783cdbe6ce955cf761e674ae995d"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:38.940Z",
-          "fileName": "zh/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "91da2e805af3977ecc3ced86e9c1a0d52e4c6c4cb5fd54069b085b384a653830"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:38.942Z",
-          "fileName": "ar/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "482f1567ef02524a342af1f29479d60648cccefd6bb8b881422fb44c21a00ae6"
+          "postProcessHash": "9c883222f78a07b4f124aa8d773ad258f882c7359c2276ac9148b0bfb306f8f8"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.057Z",
+          "updatedAt": "2026-12-19T01:56:25.425Z",
           "fileName": "pt-BR/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "a0c49ae9b4d262ebd37bcde7856898a806ef5e908a0a7cdd2750755cd28e5812"
+          "postProcessHash": "b402617a1bc984dfee927b2cb01d81e6bbe4477f8f8da0ab58fbe17001168298"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.069Z",
+          "updatedAt": "2026-12-19T01:56:25.425Z",
           "fileName": "ko/integrations/language-clients/third-party/client-libraries.mdx",
-          "postProcessHash": "29eb829865bb897349be9ae7b1a7d723612d415fadb4fcbc5d23b14612e3ad8d"
+          "postProcessHash": "51b37f63051ee383e9367a7105eb71419ad2a09c4723cdad60007f8a5fed96d7"
+        },
+        "ar": {
+          "updatedAt": "2026-12-19T01:56:25.426Z",
+          "fileName": "ar/integrations/language-clients/third-party/client-libraries.mdx",
+          "postProcessHash": "c666f901cb1b3fbdbe3f00bd4099d1f461be40bc4ee625fe9c3c7be1cf73b867"
+        },
+        "zh": {
+          "updatedAt": "2026-12-19T01:56:25.427Z",
+          "fileName": "zh/integrations/language-clients/third-party/client-libraries.mdx",
+          "postProcessHash": "cbed44dd62f2ed0a49a85f4f4b7a4deac186e6fbedb377395a87764de2aa3a1e"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T01:56:25.427Z",
+          "fileName": "es/integrations/language-clients/third-party/client-libraries.mdx",
+          "postProcessHash": "5fac1bb4d9cc096986b6825bf09302eff2b2d017edb6476ad2f2beabad056a50"
         }
       },
       "fileName": "integrations/language-clients/third-party/client-libraries.mdx"
@@ -55774,51 +55774,50 @@
     },
     {
       "fileId": "b440dbd2f94f71721eb83f34ab92270aba21132484fc61d702fca57087400b43",
-      "versionId": "a135a39b3ba5ffa04f53f2d32d11a2438952e97b89492f3d327bdcd284bb7887",
+      "versionId": "ebd32fe718ee6086b48b4b5ea924671c44665a33627255b43f8e5b1d460125fd",
       "translations": {
-        "es": {
-          "updatedAt": "2026-08-14T10:41:06.901Z",
-          "fileName": "es/reference/functions/aggregate-functions/index.mdx",
-          "postProcessHash": "38f63697ebf99d034a7c365ccd8930b144633086daa8fea0eaaf76979aaf506f"
-        },
-        "ja": {
-          "updatedAt": "2026-08-14T10:41:06.901Z",
-          "fileName": "ja/reference/functions/aggregate-functions/index.mdx",
-          "postProcessHash": "7d58527c35ce3779c96cd0d5792ec0e58ebf64ee5f1da7a7c321b2c94c42d1b0"
-        },
         "ko": {
-          "updatedAt": "2026-08-14T10:41:06.902Z",
+          "updatedAt": "2026-12-19T01:56:25.426Z",
           "fileName": "ko/reference/functions/aggregate-functions/index.mdx",
-          "postProcessHash": "39e299fd1f3d87b4504dba2c5bc698d3ee3d2db850ca85881f161d27ccf4ea6d"
+          "postProcessHash": "143a80f142280a2862ac0dc1430bb0b1a35df5f6806b7fca5b3b6f2f6b81a56f"
         },
         "pt-BR": {
-          "updatedAt": "2026-08-14T10:41:06.902Z",
+          "updatedAt": "2026-12-19T01:56:25.427Z",
           "fileName": "pt-BR/reference/functions/aggregate-functions/index.mdx",
-          "postProcessHash": "feba572e9ccd91be9700e78b4c686294a66b2896f3b0774149dfa045bd9fa5f0"
-        },
-        "ru": {
-          "updatedAt": "2026-08-14T10:41:06.902Z",
-          "fileName": "ru/reference/functions/aggregate-functions/index.mdx",
-          "postProcessHash": "ec9f7b48a52f928a5d758621c8e6988911240772dd1b52ef58759642e0f21777"
+          "postProcessHash": "877ca5dba40d3da7fa9ba21bdf1374bdeb71d9bed24a97ba1c006ff5cb633d1f"
         },
         "zh": {
-          "updatedAt": "2026-08-14T10:41:06.902Z",
+          "updatedAt": "2026-12-19T01:56:25.428Z",
           "fileName": "zh/reference/functions/aggregate-functions/index.mdx",
-          "postProcessHash": "ef3a2d4a1a3b7af9f52a288692f88e4d2d633edb386fd9d16f12fc4fd7fbb5cc"
+          "postProcessHash": "a9ccdb6533c9bef6ae7a8a95bbc05ffd5eac3642ede3ffac2724d709de29a7cc"
+        },
+        "ru": {
+          "updatedAt": "2026-12-19T01:56:25.428Z",
+          "fileName": "ru/reference/functions/aggregate-functions/index.mdx",
+          "postProcessHash": "9eb4316bdaab2b826bdc6cd6d768ce992282656af06b217d90ddb3aa01b8bf8d"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T01:56:25.428Z",
+          "fileName": "es/reference/functions/aggregate-functions/index.mdx",
+          "postProcessHash": "9ad0b0d0ff17e7c0d8595bd49d0c18340eadd34f9726f910c5a262d32fcdc64f"
         },
         "ar": {
-          "updatedAt": "2026-08-14T10:41:06.902Z",
+          "updatedAt": "2026-12-19T01:56:25.429Z",
           "fileName": "ar/reference/functions/aggregate-functions/index.mdx",
-          "postProcessHash": "933ed76332308749bd18da9a9a0581cdc3c4886c6e110db84ca240f8106150af"
+          "postProcessHash": "e7911d52feb97a60af6d574ad4600cdb791115065b13486bfff40f50679661af"
         },
         "fr": {
-          "updatedAt": "2026-08-14T10:41:06.902Z",
+          "updatedAt": "2026-12-19T01:56:25.429Z",
           "fileName": "fr/reference/functions/aggregate-functions/index.mdx",
-          "postProcessHash": "8cb7cd0e3817ede67a54aa7db0fcf0c6e09cbe5b6c4279bca8fcd1f9f33fd56f"
+          "postProcessHash": "06035986646dc4bad87595f3c3e9c865f289a46b88ce159b0ae12a4e55e3538e"
+        },
+        "ja": {
+          "updatedAt": "2026-12-19T01:56:25.430Z",
+          "fileName": "ja/reference/functions/aggregate-functions/index.mdx",
+          "postProcessHash": "ed9dd8ab511671b8cac2c626c2c3aa4b37ff18de80e01732237d35db91e47223"
         }
       },
-      "fileName": "reference/functions/aggregate-functions/index.mdx",
-      "staged": false
+      "fileName": "reference/functions/aggregate-functions/index.mdx"
     },
     {
       "fileId": "ef4407b543d60480a95898a81ed81a44bf46d514265ddba6fbb7f3f18ffcef4a",
