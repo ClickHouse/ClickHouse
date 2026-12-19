@@ -139,11 +139,6 @@ public:
         source = source_;
     }
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::COLUMN;
-    }
-
     [[nodiscard]] DataTypePtr getResultType() const override
     {
         return column.type;
