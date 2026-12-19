@@ -320,7 +320,7 @@ public:
     /// map reads keys relative to the key range. Sets the key type and the key range of the table, and returns whether it did.
     bool tryConvertToFixedHashMap(bool is_signed);
 
-    /// For a direct-addressed map, returns a function that tells which values of a column are keys of the map, for a
+    /// For a single-level direct-addressed map, returns a function that tells which values of a column are keys of the map, for a
     /// `SharedFixedHashTableRuntimeFilter`. For any other map, returns an empty function.
     std::function<ColumnPtr(const ColumnWithTypeAndName &)> makeSharedRuntimeFilter(bool build_signed) const;
 

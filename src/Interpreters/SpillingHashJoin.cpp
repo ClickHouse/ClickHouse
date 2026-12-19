@@ -601,8 +601,13 @@ void SpillingHashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_ro
 
 void SpillingHashJoin::takeOverJoinBloomFilters()
 {
-    if (!keep_left_block_order)
-        hash_join->takeOverJoinBloomFilters();
+    if (keep_left_block_order)
+    {
+        if (!table_join->getSharedRuntimeFilterDescriptors().empty())
+            LOG_TRACE(log, "The join does not take over runtime filters: it may spill to a MergeJoin, which builds no join Bloom filter");
+        return;
+    }
+    hash_join->takeOverJoinBloomFilters();
 }
 
 bool SpillingHashJoin::hasPostBuildPhase() const

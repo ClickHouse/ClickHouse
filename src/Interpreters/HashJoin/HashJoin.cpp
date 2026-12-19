@@ -2373,14 +2373,7 @@ void HashJoin::publishSharedRuntimeFilters()
     if (!table_join->oneDisjunct())
         return;
 
-    const Type key_type = keyType();
-    const bool is_fixed_hash_table =
-        key_type == Type::key8 || key_type == Type::key16 ||
-        key_type == Type::range8_key32 || key_type == Type::range16_key32 ||
-        key_type == Type::range17_key32 || key_type == Type::range18_key32 ||
-        key_type == Type::range8_key64 || key_type == Type::range16_key64 ||
-        key_type == Type::range17_key64 || key_type == Type::range18_key64;
-    if (!is_fixed_hash_table)
+    if (!HashJoinTable::isDirectAddressed(keyType()))
         return;
 
     /// For a single distinct build key, the existing `== const` runtime filter specialization
@@ -2547,7 +2540,11 @@ void HashJoin::takeOverJoinBloomFilters()
     /// after the build, in `HashJoinBloomFilter::create`.
     const Type key_type = keyType();
     if (key_type == Type::hashed || key_type == Type::two_level_hashed)
+    {
+        if (!table_join->getSharedRuntimeFilterDescriptors().empty())
+            LOG_TRACE(log, "{}The join does not take over runtime filters: its hash table keeps only key hashes", instance_log_id);
         return;
+    }
     join_bloom_filter_candidates = leaveBloomFiltersToJoin(*table_join, right_table_keys, /*decides_from_probed_rows=*/true);
 }
 

@@ -180,9 +180,17 @@ VectorWithMemoryTracking<JoinBloomFilterCandidate>
 leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows)
 {
     VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates;
-    if (table_join.getSharedRuntimeFilterDescriptors().empty() || !table_join.oneDisjunct()
-        || table_join.strictness() == JoinStrictness::Asof)
+    if (table_join.getSharedRuntimeFilterDescriptors().empty())
         return candidates;
+    const auto log = getLogger("JoinBloomFilter");
+    if (!table_join.oneDisjunct() || table_join.strictness() == JoinStrictness::Asof)
+    {
+        LOG_TRACE(
+            log,
+            "The join does not take over runtime filters: {}",
+            table_join.oneDisjunct() ? "it is an ASOF join" : "its ON clause has several disjuncts");
+        return candidates;
+    }
 
     auto query_context = CurrentThread::get().tryGetQueryContext();
     if (!query_context)
@@ -195,18 +203,28 @@ leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, 
 
     for (const auto & descriptor : table_join.getSharedRuntimeFilterDescriptors())
     {
-        if (!descriptor.stream_bloom_filter_bytes_if_left_to_join || (decides_from_probed_rows && !descriptor.checks_probed_rows))
-            continue;
         const auto key_name = std::ranges::find(key_names, descriptor.build_key_name);
-        if (key_name == key_names.end())
-            continue;
-        const auto key_value_type = removeLowCardinalityAndNullable(right_keys.getByName(*key_name).type);
+        const char * skip_reason = nullptr;
+        if (!descriptor.stream_bloom_filter_bytes_if_left_to_join)
+            skip_reason = "the planner keeps the stream filter";
+        else if (decides_from_probed_rows && !descriptor.checks_probed_rows)
+            skip_reason = "it does not check the probe input of the join";
+        else if (key_name == key_names.end())
+            skip_reason = "its build key is not a key of the ON clause";
         /// Build and probe must hash the same representation of each value.
-        if (!removeLowCardinalityAndNullable(descriptor.filter_type)->equals(*key_value_type))
-            continue;
-        if (!AdaptiveSetRuntimeFilter::isDataTypeSupported(descriptor.filter_type)
+        else if (!removeLowCardinalityAndNullable(descriptor.filter_type)
+                      ->equals(*removeLowCardinalityAndNullable(right_keys.getByName(*key_name).type)))
+            skip_reason = "its type differs from the type of the build key";
+        /// A dense bitset takes the place of the Bloom filter for these types.
+        else if (
+            !AdaptiveSetRuntimeFilter::isDataTypeSupported(descriptor.filter_type)
             || DenseBitsetRuntimeFilter::isDataTypeSupported(descriptor.filter_type))
-            continue; /// A dense bitset takes the place of the Bloom filter for these types.
+            skip_reason = "the stream filter of its type is never a Bloom filter";
+        if (skip_reason)
+        {
+            LOG_TRACE(log, "The join does not take over the runtime filter {}: {}", descriptor.filter_key, skip_reason);
+            continue;
+        }
 
         lookup->leaveBloomFilterToJoin(descriptor.filter_key);
         candidates.push_back({.descriptor = descriptor, .key_position = static_cast<size_t>(key_name - key_names.begin())});
