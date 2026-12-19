@@ -7,7 +7,7 @@ y
 2500-01-01                                        2500-01-02
 -- the same as an image: the descriptions of the points
 <svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#d9b300}.l0{stroke:#d9b300}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <path class="grid" d="M25 100H288M25 40H288"/>
 <path class="axis" d="M25 100H288M25 100v4M156.5 100v4M288 100v4"/>
@@ -31,7 +31,7 @@ y
    1800-05-08                1800-05-22
 -- three points over two centuries as an image
 <svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#d9b300}.l0{stroke:#d9b300}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <path class="grid" d="M25 116H288M25 40H288"/>
 <path class="axis" d="M25 116H288M144.66 116v4M264.73 116v4"/>
