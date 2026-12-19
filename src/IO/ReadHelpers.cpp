@@ -1323,7 +1323,7 @@ template void readCSVStringInto<String, true, false>(String & s, ReadBuffer & bu
 template void readCSVStringInto<PaddedPODArray<UInt8>, false, false>(PaddedPODArray<UInt8> & s, ReadBuffer & buf, const FormatSettings::CSV & settings);
 
 
-template <typename Vector, typename ReturnType>
+template <typename Vector, typename ReturnType, bool fail_on_bad_escape_sequence>
 ReturnType readJSONStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::JSON & settings)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
@@ -1368,7 +1368,7 @@ ReturnType readJSONStringInto(Vector & s, ReadBuffer & buf, const FormatSettings
 
         if (*buf.position() == '\\')
         {
-            if constexpr (throw_exception)
+            if constexpr (throw_exception || !fail_on_bad_escape_sequence)
                 parseJSONEscapeSequence<Vector, ReturnType>(s, buf, !settings.throw_on_bad_escape_sequence);
             else if (!parseJSONEscapeSequence<Vector, ReturnType>(s, buf, !settings.throw_on_bad_escape_sequence))
                 return ReturnType(false);
@@ -1386,6 +1386,8 @@ void readJSONString(String & s, ReadBuffer & buf, const FormatSettings::JSON & s
 
 template void readJSONStringInto<PaddedPODArray<UInt8>, void>(PaddedPODArray<UInt8> & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
 template bool readJSONStringInto<PaddedPODArray<UInt8>, bool>(PaddedPODArray<UInt8> & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
+template bool readJSONStringInto<PaddedPODArray<UInt8>, bool, true>(
+    PaddedPODArray<UInt8> & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
 template void readJSONStringInto<NullOutput>(NullOutput & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
 template void readJSONStringInto<String>(String & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
 template bool readJSONStringInto<String, bool>(String & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
