@@ -1,0 +1,73 @@
+distributed
+0	0
+1	2
+2	2
+distributed, no local replica
+0	0
+1	2
+2	2
+the argument that is chosen is the second one
+0	0
+1	0
+2	2
+parallel replicas
+0	0
+1	1
+2	1
+NOT IN
+0	668
+1	664
+2	664
+a tuple
+0	0
+1	2
+2	2
+a union
+0	0
+1	2
+2	4
+the subquery is inside another IN
+0	0
+1	2
+2	2
+two levels of subqueries
+0	0
+1	2
+2	2
+IN is a key
+0	1996
+1	4
+IN is inside a lambda
+0	0
+1	2
+2	2
+the unused column is an aggregate function
+0	0
+1	2
+2	2
+WITH TOTALS
+0	0
+1	2
+2	2
+
+0	4
+the outer query is a subquery
+4
+a shard does not calculate the column that is not used
+0	0
+1	2
+2	2
+a shard does not calculate the column that is not used, IN is only in WHERE
+4
+a shard reads a Distributed table
+0	0
+1	2
+2	2
+two shards read a Distributed table
+0	0
+1	4
+2	4
+a Merge table over a Distributed table
+0	0
+1	2
+2	2
