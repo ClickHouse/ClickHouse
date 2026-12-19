@@ -75,11 +75,9 @@ static constexpr size_t RANGE_COPY_MIN_ELEMENTS_PER_RANGE = 8;
 namespace
 {
 
-/// Writes the positions of the elements of the result rows [begin, end) to `out`, the row `i` of the result is the row
-/// `source_row(i)` of the column with `offsets_data`. An empty row writes a position too: the next row overwrites it,
-/// or it lands in the padding of the `PaddedPODArray` of the positions.
-/// Not inlined, so that the offset of its loop does not depend on the caller. `source_row` is taken and returned by
-/// value, so that the state of a cursor stays in registers.
+/// Writes the positions of the elements of the result rows [begin, end) to `out`. An empty row writes a position too,
+/// which the next row overwrites or which lands in the padding of `out`.
+/// Not inlined, so its loop's alignment does not depend on the caller; `source_row` by value keeps a cursor in registers.
 template <typename Index, typename SourceRow>
 NO_INLINE SourceRow fillNestedIndexes(const ColumnArray::Offset * offsets_data, size_t begin, size_t end, Index * out, SourceRow source_row)
 {
