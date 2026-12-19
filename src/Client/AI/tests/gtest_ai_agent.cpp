@@ -4,6 +4,7 @@
 #if USE_CLIENT_AI
 
 #include <Client/AI/AIAgent.h>
+#include <IO/WriteBufferFromString.h>
 
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeString.h>
@@ -13,7 +14,6 @@
 #include <algorithm>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <variant>
 
 using namespace DB;
@@ -133,7 +133,7 @@ struct AgentWithMock
     std::shared_ptr<QueryContextBuffer> buffer = std::make_shared<QueryContextBuffer>();
     /// The record of the mock transport owned by the agent.
     std::shared_ptr<MockTransportRecord> transport = std::make_shared<MockTransportRecord>();
-    std::ostringstream output;
+    WriteBufferFromOwnString output;
     std::unique_ptr<AIAgent> agent;
 
     /// By default the hooks are empty: the tools fail with an error result when called, which is
@@ -151,7 +151,8 @@ struct AgentWithMock
             hooks,
             buffer,
             output,
-            /*use_colors=*/ false);
+            /*use_colors=*/ false,
+            /*terminal_fd=*/ -1);
     }
 };
 
@@ -737,7 +738,7 @@ TEST(AIAgent, TurnStopsWhenTheSessionWasReplaced)
     ASSERT_EQ(ran.size(), 1u);
     EXPECT_EQ(ran[0], "SELECT 1");
     EXPECT_EQ(harness.transport->conversations.size(), 1u);
-    EXPECT_NE(harness.output.str().find("re-established"), String::npos);
+    EXPECT_NE(harness.output.stringView().find("re-established"), String::npos);
 }
 
 TEST(AIAgent, ModelIsNotCalledAgainAfterTheSessionWasReplaced)
@@ -758,8 +759,8 @@ TEST(AIAgent, ModelIsNotCalledAgainAfterTheSessionWasReplaced)
     harness.agent->chat("read once");
 
     EXPECT_EQ(harness.transport->conversations.size(), 1u);
-    EXPECT_EQ(harness.output.str().find("done"), String::npos);
-    EXPECT_NE(harness.output.str().find("re-established"), String::npos);
+    EXPECT_EQ(harness.output.stringView().find("done"), String::npos);
+    EXPECT_NE(harness.output.stringView().find("re-established"), String::npos);
 }
 
 TEST(AIAgent, TurnGoesOnWhileTheSessionIsTheSame)
@@ -774,7 +775,7 @@ TEST(AIAgent, TurnGoesOnWhileTheSessionIsTheSame)
     harness.agent->chat("read once");
 
     EXPECT_EQ(harness.transport->conversations.size(), 2u);
-    EXPECT_NE(harness.output.str().find("done"), String::npos);
+    EXPECT_NE(harness.output.stringView().find("done"), String::npos);
 }
 
 TEST(AIAgent, HistoryIsTrimmedWhenOneStepReturnsManyLargeResults)
@@ -1049,7 +1050,7 @@ TEST(AIAgent, RecentQueryContextDoesNotCrowdOutTheQuestion)
     auto values = ColumnString::create();
     for (size_t row = 0; row < 2 * QueryContextBuffer::head_rows; ++row)
         values->insert(String(QueryContextBuffer::max_line_bytes, '&'));
-    Block result{ColumnWithTypeAndName{std::move(values), std::make_shared<DataTypeString>(), "value"}};
+    Block result{ColumnWithTypeAndName{std::move(values), DB::make_intrusive<DataTypeString>(), "value"}};
 
     for (size_t i = 0; i < QueryContextBuffer::max_entries; ++i)
     {

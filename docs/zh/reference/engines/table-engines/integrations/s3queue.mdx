@@ -431,10 +431,12 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 ## 虚拟列 {#virtual-columns}
 
-* `_path` — 文件路径。
-* `_file` — 文件名。
-* `_size` — 文件大小。
-* `_time` — 文件创建时间。
+* `_path` (`LowCardinality(String)`) — 文件路径。
+* `_file` (`LowCardinality(String)`) — 文件名。
+* `_size` (`Nullable(UInt64)`) — 文件大小。
+* `_time` (`Nullable(DateTime)`) — 文件的最后修改时间。
+* `_etag` (`LowCardinality(String)`) — 文件的 ETag (如果对象存储提供) 。
+* `_tags` (`Map(String, String)`) — 文件的标签。仅当查询该列时，才会从对象存储中拉取标签。
 
 有关虚拟列的更多信息，请参见[此处](/zh/reference/engines/table-engines/index#table_engines-virtual_columns)。
 

@@ -47,7 +47,7 @@ Prepara una cuenta nueva de AWS, un proyecto de GCP o una suscripción de Azure 
   </Step>
 
   <Step title="Configuración de la cuenta, el proyecto o la suscripción" id="account-setup">
-    La configuración inicial de BYOC se puede realizar mediante una [plantilla de CloudFormation (AWS)](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml), un [módulo de Terraform (GCP)](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/gcp) o un [módulo de Terraform (Azure)](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/azure). Crea una identidad con privilegios elevados (rol de IAM/cuenta de servicio/entidad de servicio), lo que permite a los controladores de BYOC de ClickHouse Cloud administrar su infraestructura.
+    La configuración inicial de BYOC se puede realizar mediante una [plantilla de CloudFormation (AWS)](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml), un [módulo de Terraform (GCP)](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google) o un [módulo de Terraform (Azure)](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm). Crea una identidad con privilegios elevados (rol de IAM/cuenta de servicio/entidad de servicio), lo que permite a los controladores de BYOC de ClickHouse Cloud administrar su infraestructura.
 
     <Warning>
       **Aplique los artefactos de onboarding exactamente como se proporcionan.** No cambie nada en la plantilla de CloudFormation ni en el módulo de Terraform —incluido cambiar el nombre de los recursos o añadir parámetros como `PermissionsBoundary`— sin la aprobación explícita de ClickHouse. La automatización de ClickHouse depende de los recursos exactos que crean estos artefactos; las personalizaciones compatibles se exponen como parámetros. En particular, en AWS el rol de IAM debe conservar su nombre predeterminado, `ClickHouseManagementRole`, sin prefijo ni sufijo, a menos que ClickHouse haya aceptado explícitamente otro nombre de antemano. El módulo de Terraform expone técnicamente una entrada `role_name`, pero la automatización de ClickHouse debe configurarse para que coincida, por lo que cambiarla sin coordinación (o cambiar el nombre del rol en la plantilla de CloudFormation, que no dispone de dicho parámetro) genera una pila que se aplica correctamente, pero cuyo aprovisionamiento de infraestructura falla, porque ClickHouse no puede asumir el rol esperado.
@@ -63,23 +63,28 @@ Prepara una cuenta nueva de AWS, un proyecto de GCP o una suscripción de Azure 
       Los buckets de almacenamiento, la VPC/VNet, el clúster de Kubernetes y los recursos de computación necesarios para ejecutar ClickHouse no se incluyen en esta configuración inicial. Se aprovisionarán en el siguiente paso.
     </Note>
 
+    <Note>
+      Antes de `v3.0.0`, los módulos de Terraform para todas las nubes se publicaban desde un único repositorio, [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding), como `modules/aws`, `modules/gcp` y `modules/azure`. Ahora cada nube tiene su propio módulo en el Terraform Registry ([`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws), [`ClickHouse/byoc-onboarding/google`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google) y [`ClickHouse/byoc-onboarding/azurerm`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm)), y `v3.0.0` crea los mismos recursos que `v2.5.1`. Para migrar, sustituya el `source` de su bloque de módulo actual por la dirección del registro, añada un argumento `version` y ejecute `terraform init`. No cambie el nombre del bloque de módulo, de modo que las direcciones de los recursos en su estado de Terraform se mantengan iguales. Si no puede acceder al Terraform Registry, el README de cada módulo explica cómo obtenerlo directamente desde GitHub.
+    </Note>
+
 #### Módulo de Terraform para AWS {#terraform-module-aws}
 
-    Si prefiere usar Terraform en lugar de CloudFormation para las implementaciones de AWS, use el módulo [terraform-byoc-onboarding](https://github.com/ClickHouse/terraform-byoc-onboarding):
+    Si prefiere usar Terraform en lugar de CloudFormation para las implementaciones de AWS, use el módulo [`ClickHouse/byoc-onboarding/aws`](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws):
 
     ```hcl
     module "clickhouse_onboarding" {
-      source      = "github.com/ClickHouse/terraform-byoc-onboarding.git//modules/aws?ref=<version>"
+      source      = "ClickHouse/byoc-onboarding/aws"
+      version     = "<version>"
       external_id = "<external-id-provided-by-clickhouse>"
     }
     ```
 
-    Sustituya `<version>` por la etiqueta más reciente de la [página de releases](https://github.com/ClickHouse/terraform-byoc-onboarding/releases) del módulo; utilice siempre la release más reciente.
+    Sustituya `<version>` por la versión más reciente del [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/aws) o de la [página de releases](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/releases) del módulo; utilice siempre la release más reciente.
 
     El módulo genera `clickhouse_management_role_arn`. En el flujo estándar, no es necesario realizar ninguna acción con él: el onboarding continúa en la ClickHouse Cloud console. No obstante, téngalo a mano: ClickHouse se lo solicitará si su configuración se desvía de los valores predeterminados (por ejemplo, si se coordina un nombre de rol personalizado).
 
     <Note>
-      Anteriormente, el módulo se distribuía como un archivo tarball en `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`. Esa URL sigue disponible, pero está obsoleta; utilice el módulo de GitHub anterior.
+      Anteriormente, el módulo se distribuía como un archivo tarball en `https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/tf/byoc.tar.gz`. Esa URL sigue disponible, pero está obsoleta; utilice el módulo de Terraform Registry anterior.
     </Note>
 
 #### ID externo de AWS {#aws-external-id}

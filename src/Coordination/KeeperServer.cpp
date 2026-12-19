@@ -782,6 +782,14 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
     });
 
     state_manager->getLogStore()->setRaftServer(raft_instance);
+    /// The local logs are not preprocessed until the commit index reaches the last local log index, which a discard lowers.
+    /// A follower also lowers it on the next append request. A node that becomes leader before one arrives commits only its
+    /// own config entry at `last_log_index + 1`, which does not reach the old index, so without this it rejects writes.
+    state_manager->getLogStore()->setDiscardAllCallback([this](uint64_t last_log_index)
+    {
+        if (last_log_index < last_log_idx_on_disk)
+            last_log_idx_on_disk = last_log_index;
+    });
 
     nuraft::raft_server::limits raft_limits;
     raft_limits.reconnect_limit_ = getValueOrMaxInt32AndLogWarning(coordination_settings[CoordinationSetting::raft_limits_reconnect_limit], "raft_limits_reconnect_limit", log);
@@ -813,6 +821,8 @@ void KeeperServer::startup(const Poco::Util::AbstractConfiguration & config, boo
     state_machine->setLogStore(state_manager->getLogStore().get());
 
     auto log_store = state_manager->load_log_store();
+    /// A snapshot install can stop after saving the snapshot and before discarding a log that does not continue it.
+    state_machine->discardLogNotContinuingSnapshot();
     last_log_idx_on_disk = log_store->next_slot() - 1;
     LOG_TRACE(log, "Last local log idx {}", last_log_idx_on_disk.load());
 
@@ -942,7 +952,7 @@ RaftAppendResult KeeperServer::putRequestBatch(const KeeperRequestsForSessions &
 
 bool KeeperServer::isLeader() const
 {
-    return raft_instance->is_leader();
+    return raft_instance && raft_instance->is_leader();
 }
 
 bool KeeperServer::isObserver() const
@@ -1356,7 +1366,7 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
 
         try
         {
-            state_machine->parseRequestBatch(entry->get_buf(), /*final=*/false);
+            state_machine->parseRequestBatch(entry->get_buf(), /*final=*/false, nullptr, nullptr, entry.get());
         }
         catch (...)
         {
@@ -1384,7 +1394,8 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
 
                 KeeperStateMachine::ZooKeeperLogSerializationVersion serialization_version = {};
                 size_t patched_fields_offset = 0;
-                auto batch = state_machine->parseRequestBatch(*entry_buf, /*final=*/false, &serialization_version, &patched_fields_offset);
+                auto batch = state_machine->parseRequestBatch(
+                    *entry_buf, /*final=*/false, &serialization_version, &patched_fields_offset, entry.get());
 
                 /// Take a run of consecutive zxids for the batch; request i gets zxid first_zxid + i.
                 batch->first_zxid = state_machine->getNextZxid();
@@ -1429,7 +1440,7 @@ nuraft::cb_func::ReturnCode KeeperServer::callbackFunc(nuraft::cb_func::Type typ
                 chassert(entry->get_val_type() == nuraft::app_log);
 
                 auto & entry_buf = entry->get_buf();
-                auto batch = state_machine->parseRequestBatch(entry_buf, true);
+                auto batch = state_machine->parseRequestBatch(entry_buf, true, nullptr, nullptr, entry.get());
                 state_machine->rollbackRequestBatch(*batch, true);
                 return nuraft::cb_func::ReturnCode::Ok;
             }

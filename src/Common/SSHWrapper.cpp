@@ -1,4 +1,5 @@
 #include <Common/SSHWrapper.h>
+#include <base/clickhouseGetEnv.h>
 
 # if USE_SSH
 #    include <Common/Crypto/OpenSSLInitializer.h>
@@ -71,7 +72,7 @@ constexpr std::string_view GLOBAL_SSH_CONFIG_FILE = "/etc/ssh/ssh_config";
 
 String getHomeDirectory()
 {
-    const char * home_directory = std::getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
+    const char * home_directory = clickhouseGetEnv("HOME");
     if (home_directory && *home_directory)
         return home_directory;
 
@@ -213,7 +214,7 @@ std::optional<String> expandSSHConfigEnvironmentVariables(std::string_view value
         }
 
         String variable_name = String(value.substr(variable_begin, variable_end - variable_begin));
-        const char * variable_value = std::getenv(variable_name.c_str()); // NOLINT(concurrency-mt-unsafe)
+        const char * variable_value = clickhouseGetEnv(variable_name.c_str());
         if (variable_value == nullptr)
             return std::nullopt;
         result += variable_value;
@@ -234,7 +235,7 @@ std::optional<String> getAgentSocketPath(ssh_session session, const ExpansionTok
         return String{};
     if (socket_path == "SSH_AUTH_SOCK")
     {
-        const char * environment_socket_path = std::getenv("SSH_AUTH_SOCK"); // NOLINT(concurrency-mt-unsafe)
+        const char * environment_socket_path = clickhouseGetEnv("SSH_AUTH_SOCK");
         return environment_socket_path ? String(environment_socket_path) : String{};
     }
 
