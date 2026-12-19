@@ -819,8 +819,10 @@ def test_no_key_found_disk(cluster, broken_s3):
             id Int64
         ) ENGINE=MergeTree()
         ORDER BY id
+        -- min_bytes_for_full_part_storage=0: the test removes the `.bin` objects of the part, and on object
+        -- storage a small part is in packed storage by default, with no separate `.bin` objects.
         SETTINGS
-            storage_policy='s3'
+            storage_policy='s3', min_bytes_for_full_part_storage=0
         """
     )
 
@@ -856,10 +858,7 @@ def test_no_key_found_disk(cluster, broken_s3):
 
     assert len(remote_pathes) > 0
 
-    # path_prefix = os.path.join('/', cluster.minio_bucket)
     for path in remote_pathes:
-        # name = os.path.relpath(path, path_prefix)
-        # assert False, f"deleting full {path} prefix {path_prefix} name {name}"
         assert cluster.minio_client.stat_object(cluster.minio_bucket, path).size > 0
         cluster.minio_client.remove_object(cluster.minio_bucket, path)
         with pytest.raises(Exception) as exc_info:
