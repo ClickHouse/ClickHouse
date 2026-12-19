@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: use-xray, no-parallel, no-fasttest, no-llvm-coverage, long
+# Tags: use-xray, no-parallel, no-fasttest, no-llvm-coverage
 # no-parallel: avoid other tests interfering with the global system.instrumentation table
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -38,7 +38,7 @@ statements_nr=${#statements[@]}
 
 function send_requests()
 {
-    for i in $(seq 1 40); do
+    for i in $(seq 1 100); do
         query_id="${query_id_prefix}_${i}_${RANDOM}"
         statement=${statements[$(($RANDOM % $statements_nr))]}
         $CLICKHOUSE_CLIENT --query-id=$query_id -q "$statement" 2> /dev/null >&1

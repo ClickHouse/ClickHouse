@@ -3,7 +3,7 @@
 DROP TABLE IF EXISTS test_simple_key;
 CREATE TABLE test_simple_key (x Int32)
 ENGINE = MergeTree ORDER BY tuple() PARTITION BY x
-SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 1;
 INSERT INTO test_simple_key SELECT number FROM numbers(15);
 EXPLAIN indexes = 1
 SELECT x FROM test_simple_key WHERE x + 2 = 9 ORDER BY x;
@@ -13,7 +13,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_simple_key)
         Indexes:
-          Min-Max
+          MinMax
             Keys:
               x
             Condition: (plus(x, 2) in [9, 9])
@@ -34,7 +34,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_simple_key)
         Indexes:
-          Min-Max
+          MinMax
             Keys:
               x
             Condition: (plus(x, 2) in [10, +Inf))
@@ -55,7 +55,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_simple_key)
         Indexes:
-          Min-Max
+          MinMax
             Keys:
               x
             Condition: (plus(x, 2) in (-Inf, 8])
@@ -76,7 +76,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_simple_key)
         Indexes:
-          Min-Max
+          MinMax
             Keys:
               x
             Condition: (plus(x, 2) not in [9, 9])
@@ -92,7 +92,7 @@ Expression (Project names)
 DROP TABLE IF EXISTS test_composite_key;
 CREATE TABLE test_composite_key (x Int32)
 ENGINE = MergeTree ORDER BY tuple() PARTITION BY x * x
-SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 1;
 INSERT INTO test_composite_key SELECT number FROM numbers(15);
 EXPLAIN indexes = 1
 SELECT x FROM test_composite_key WHERE x * x + 2 = 11 ORDER BY x;
@@ -102,7 +102,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_composite_key)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 15/15
             Granules: 15/15
@@ -121,7 +121,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_composite_key)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 15/15
             Granules: 15/15
@@ -140,7 +140,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_composite_key)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 15/15
             Granules: 15/15
@@ -159,7 +159,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_composite_key)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 15/15
             Granules: 15/15
@@ -173,7 +173,7 @@ Expression (Project names)
 DROP TABLE IF EXISTS test_composite_key2;
 CREATE TABLE test_composite_key2 (x Int32)
 ENGINE = MergeTree ORDER BY tuple() PARTITION BY if(x >= 0, -x, x)
-SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 1;
 INSERT INTO test_composite_key2 SELECT -number FROM numbers(10);
 INSERT INTO test_composite_key2 SELECT number FROM numbers(10);
 EXPLAIN indexes = 1
@@ -184,7 +184,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_composite_key2)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 20/20
             Granules: 20/20
@@ -203,7 +203,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_composite_key2)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 20/20
             Granules: 20/20
@@ -222,7 +222,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_composite_key2)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 20/20
             Granules: 20/20
@@ -241,7 +241,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_composite_key2)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 20/20
             Granules: 20/20
@@ -255,7 +255,7 @@ Expression (Project names)
 DROP TABLE IF EXISTS test_det_function;
 CREATE TABLE test_det_function (x Int32)
 ENGINE = MergeTree ORDER BY tuple() PARTITION BY x
-SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 1;
 INSERT INTO test_det_function SELECT number FROM numbers(15);
 EXPLAIN indexes = 1
 SELECT x FROM test_det_function WHERE cityHash64(x) % 5 = 3 ORDER BY x;
@@ -265,7 +265,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_det_function)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 15/15
             Granules: 15/15
@@ -284,7 +284,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_det_function)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 15/15
             Granules: 15/15
@@ -303,7 +303,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_det_function)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 15/15
             Granules: 15/15
@@ -322,7 +322,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_det_function)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 15/15
             Granules: 15/15
@@ -341,7 +341,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_det_function)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 15/15
             Granules: 15/15
@@ -365,7 +365,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_strings)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 6/6
             Granules: 6/6
@@ -384,7 +384,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_strings)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 6/6
             Granules: 6/6
@@ -403,7 +403,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_strings)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 6/6
             Granules: 6/6
@@ -422,7 +422,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_strings)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 6/6
             Granules: 6/6
@@ -441,7 +441,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_strings)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 6/6
             Granules: 6/6
@@ -460,7 +460,7 @@ Expression ((Project names + Projection))
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test_strings)
     Indexes:
-      Min-Max
+      MinMax
         Condition: true
         Parts: 6/6
         Granules: 6/6
@@ -482,7 +482,7 @@ Expression ((Project names + Projection))
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test_monotonic_datetime)
     Indexes:
-      Min-Max
+      MinMax
         Condition: true
         Parts: 3/3
         Granules: 3/3
@@ -513,7 +513,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_partition_key_to_year_month)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 4/4
             Granules: 4/4
@@ -535,7 +535,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_partition_key_to_year_month)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 4/4
             Granules: 4/4
@@ -557,7 +557,7 @@ Expression (Project names)
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_partition_key_to_year_month)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 4/4
             Granules: 4/4
@@ -571,7 +571,7 @@ Expression (Project names)
 DROP TABLE IF EXISTS test_nondeterministic_function;
 CREATE TABLE test_nondeterministic_function (x Int32)
 ENGINE = MergeTree ORDER BY tuple() PARTITION BY x
-SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 1;
 INSERT INTO test_nondeterministic_function SELECT number FROM numbers(15);
 -- No atom created for partition pruning
 EXPLAIN indexes = 1
@@ -582,7 +582,7 @@ Expression ((Project names + Projection))
       Filter ((WHERE + Change column names to column identifiers))
         ReadFromMergeTree (default.test_nondeterministic_function)
         Indexes:
-          Min-Max
+          MinMax
             Condition: true
             Parts: 15/15
             Granules: 15/15
