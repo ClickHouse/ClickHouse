@@ -343,6 +343,7 @@ StorageMaterializedView::StorageMaterializedView(
     }
 
     const bool is_fresh_definition = isFreshDefinition(mode);
+    const bool loading_existing_view = expectsExistingState(mode) && !is_fresh_definition;
     if (query.refresh_strategy && query.refresh_strategy->isIncremental() && is_fresh_definition)
     {
         /// A replacement builds a fresh cursor, so the next refresh would replay the source and duplicate rows.
@@ -454,12 +455,17 @@ StorageMaterializedView::StorageMaterializedView(
                 refresh_settings_overrides = *overrides;
 #endif
 
-        refresher = RefreshTask::create(this, getContext(), *query.refresh_strategy, std::move(refresh_settings_overrides), expectsExistingState(mode), refresh_coordinated, query.is_create_empty, is_create_or_replace_temp, is_restore_from_backup);
+        /// `EMPTY` seeds the schedule on creation. On reload the refresher recovers the saved schedule
+        /// or refills a volatile target. A backup can also omit the target data.
+        const bool skip_initial_refresh = query.is_create_empty && !loading_existing_view && !is_restore_from_backup;
+        refresher = RefreshTask::create(
+            this, getContext(), *query.refresh_strategy, std::move(refresh_settings_overrides), expectsExistingState(mode),
+            refresh_coordinated, skip_initial_refresh, is_create_or_replace_temp, is_restore_from_backup);
     }
 
     if (!fixed_uuid)
     {
-        if (expectsExistingState(mode) && !isFreshDefinition(mode))
+        if (loading_existing_view)
         {
             /// Old versions of ClickHouse (when refreshable MV was experimental) could add useless
             /// UUIDs to attach queries. A definition written now is checked as for `CREATE`.

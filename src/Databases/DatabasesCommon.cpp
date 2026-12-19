@@ -400,7 +400,9 @@ void cleanupObjectDefinitionFromTemporaryFlags(ASTCreateQuery & query)
     query.as_table.clear();
     query.if_not_exists = false;
     query.is_populate = false;
-    query.is_create_empty = false;
+    /// A refreshable materialized view can be recreated from `SHOW CREATE` with the same initial refresh policy.
+    if (!(query.is_materialized_view && query.refresh_strategy))
+        query.is_create_empty = false;
     query.replace_view = false;
     query.replace_table = false;
     query.create_or_replace = false;
