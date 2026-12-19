@@ -497,6 +497,9 @@ public:
     MutationCommands getMutationCommands(const MergeTreeData::DataPartPtr & part, Int64 desired_mutation_version,
                                          Strings & mutation_ids) const;
 
+    /// Whether an ALTER created at or after the newest `MATERIALIZE TTL` of `mutation_ids` has its metadata applied here.
+    bool hasAlterMutationAppliedSinceMaterializeTTL(const Strings & mutation_ids, int32_t metadata_version) const;
+
     /// Adds the number of rows affected by each delete and update command of mutations while mutating a part by this replica.
     void addAffectedRowsToMutations(const AffectedRowsByMutationCommandsMap & affected_rows);
 
