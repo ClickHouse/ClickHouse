@@ -361,6 +361,9 @@ private:
     /// The target, after checking the grants that `commands` need on it, the same as for the target directly.
     StoragePtr getTargetTableForMutationCommands(const MutationCommands & commands, const ContextPtr & local_context) const;
 
+    /// `alter` of this alias, forwarded to it by the aliases in `aliases`.
+    void forwardAlter(const AlterCommands & params, ContextPtr local_context, DDLGuardPtr & ddl_guard, std::vector<StorageID> aliases);
+
 protected:
     String target_database;
     String target_table;

@@ -161,7 +161,7 @@ namespace ErrorCodes
 
 InterpreterInsertQuery::InterpreterInsertQuery(
     const ASTPtr & query_ptr_, ContextMutablePtr context_, bool allow_materialized_, bool no_squash_, bool no_destination_, bool async_insert_,
-    bool is_initial_insert_, bool positional_arguments_already_resolved_)
+    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_)
     : WithMutableContext(context_)
     , logger(getLogger("InterpreterInsertQuery"))
     , query_ptr(query_ptr_)
@@ -171,6 +171,8 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , async_insert(async_insert_)
     , is_initial_insert(is_initial_insert_)
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
+    , query_snapshot_store(std::move(query_snapshot_store_))
+    , query_snapshot_participant(std::move(query_snapshot_participant_))
 {
     checkStackSize();
     if (auto quota = getContext()->getQuota())
@@ -661,8 +663,10 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table, query_ptr, std::make_shared<const Block>(std::move(query_sample_block)),
         async_insert, /*skip_destination_table*/ no_destination, max_insert_threads,
-        context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1);
+        context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1, query_snapshot_store);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
+    if (query.returning)
+        returning_metadata = insert_dependencies->getDestinationMetadata();
 
     const auto & settings = context->getSettingsRef();
 
@@ -929,7 +933,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
             };
         }
 
-        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline(read_in_order);
+        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline(read_in_order, query_snapshot_participant);
         select_ignores_quota = interpreter_select_analyzer.ignoreQuota();
         return select_pipeline;
     }();
@@ -1292,6 +1296,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         insert_threads,
         context);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
+    if (query.returning)
+        returning_metadata = insert_dependencies->getDestinationMetadata();
 
     QueryPipeline pipeline
         = buildPushPipelineFromDependencies(
@@ -1912,8 +1918,8 @@ BlockIO InterpreterInsertQuery::execute()
 
 void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StoragePtr & table, BlockIO & res)
 {
-    if (!returning_output)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING has no output for the inserted data");
+    if (!returning_output || !returning_metadata)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING has no output or metadata for the inserted data");
 
     if (!res.pipeline.completed())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING is not completed");
@@ -1927,7 +1933,7 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
 
     /// The RETURNING query reads the inserted data instead of the table,
     /// the same way as a materialized view reads the inserted blocks instead of its source table.
-    auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+    /// The table may have been altered since the data was built, so its structure is described by `returning_metadata`.
     std::shared_ptr<StorageValues> inserted_data_storage;
 
     /// `EXPLAIN PIPELINE` only prints the pipeline, which is not executed. Building the RETURNING query must not run the insert
@@ -1937,11 +1943,11 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
     {
         auto empty_block = inserted_data.getHeader().cloneEmpty();
         insert_for_explain = std::move(inserted_data);
-        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), metadata_snapshot->getColumns(), std::move(empty_block));
+        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), returning_metadata->getColumns(), std::move(empty_block));
     }
     else
     {
-        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), metadata_snapshot->getColumns(), std::move(inserted_data));
+        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), returning_metadata->getColumns(), std::move(inserted_data));
     }
 
     auto select_context = Context::createCopy(context);
