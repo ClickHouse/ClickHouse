@@ -175,6 +175,13 @@ TEST(URIForAccessCheck, AzureSystemContainer)
         "http://localhost:10000/devstoreaccount1/$logs/a.tsv");
 }
 
+/// A scheme-only account URL has no authority, so only the grant on the whole source passes.
+TEST(URIForAccessCheck, AzureSchemeOnly)
+{
+    EXPECT_EQ(DB::ITableFunction::getAzureURIForAccessCheck("http:/", "a.csv"), "");
+    EXPECT_EQ(DB::ITableFunction::getAzureURIForAccessCheck("https:/", "dir/a.csv"), "");
+}
+
 /// The scheme and the host are matched in lower case, the path as written.
 TEST(URIForAccessCheck, AzureUpperCaseHost)
 {
