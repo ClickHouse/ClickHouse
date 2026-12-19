@@ -2391,4 +2391,8 @@ String unescapeDotInJSONKey(const String & key);
   */
 bool parseComplexEscapeSequence(String & s, ReadBuffer & buf);
 
+/// Same, but appends to a byte vector and throws if the escape sequence is incomplete.
+template <typename Vector>
+void parseComplexEscapeSequenceInto(Vector & s, ReadBuffer & buf);
+
 }
