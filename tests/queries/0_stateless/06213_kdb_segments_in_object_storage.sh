@@ -6,6 +6,7 @@
 # with the lists of symbols and the file `par.txt`, and a line of `par.txt` is the URL of a segment.
 # The tables are written to local files, the files of their partitions are put into the bucket of the tests,
 # and what is read from there is compared with what is read from the local files.
+# The grants that a query needs for a segment are in the test 06216_kdb_segments_in_object_storage_grants.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -18,7 +19,6 @@ mkdir -p "$DIR"
 BUCKET="http://localhost:11111/test"
 PREFIX="${CLICKHOUSE_TEST_UNIQUE_NAME:?}"
 SEGMENT="$BUCKET/$PREFIX/db"
-USER="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 # The files of the columns of strings have `#` in their names, which is not a part of a path in a URL as it is.
 function url_of_object()
@@ -173,36 +173,6 @@ mkdir -p "$DIR/segment_secret"
 echo "ftp://user:password_of_segment@host/db?X-Amz-Signature=signature_of_segment" > "$DIR/segment_secret/par.txt"
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "SELECT count() FROM kdb('$DIR/segment_secret', 'trade')" 2>&1 | grep -c -E "password_of_segment|signature_of_segment"
 
-# A query reads a segment in the storage with its own rights: `par.txt` can be written by everyone who can write to the directory.
-function as_user()
-{
-    $CLICKHOUSE_CLIENT --user "$USER" --enable_kdb 1 -q "$1" 2>&1 | grep -o -E "^[0-9]+$|necessary to have the grant [A-Z ]+ ON [A-Z0-9]+|\([A-Z_]+\)$" | head -n 1
-}
-
-echo "--- The grants"
-$CLICKHOUSE_CLIENT -q "
-    DROP USER IF EXISTS $USER;
-    CREATE USER $USER;
-    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO $USER;
-    GRANT CREATE TEMPORARY TABLE ON *.* TO $USER;
-    GRANT READ ON FILE TO $USER"
-as_user "SELECT count() FROM kdb('$DIR/hdb', 'trade')"
-as_user "SELECT count() FROM ${CLICKHOUSE_DATABASE}.trade"
-as_user "SELECT count() FROM kdb('$DIR/src', 'trade')"
-$CLICKHOUSE_CLIENT -q "GRANT READ ON S3('$BUCKET/another_${PREFIX}/.*') TO $USER"
-as_user "SELECT count() FROM kdb('$DIR/hdb', 'trade')"
-$CLICKHOUSE_CLIENT -q "GRANT READ ON S3('$BUCKET/${PREFIX}/db/.*') TO $USER"
-as_user "SELECT count() FROM kdb('$DIR/hdb', 'trade')"
-as_user "SELECT count() FROM ${CLICKHOUSE_DATABASE}.trade"
-as_user "SELECT count() FROM kdb('$DIR/mixed', 'trade')"
-# A query needs the grant for every segment in the storage, also when the partitions that it reads are in one of them:
-# the partitions of a table are found by listing all segments.
-as_user "SELECT count() FROM kdb('$DIR/two', 'trade') WHERE date = '2024-01-02'"
-$CLICKHOUSE_CLIENT -q "GRANT READ ON S3('$BUCKET/${PREFIX}/db2/.*') TO $USER"
-as_user "SELECT count() FROM kdb('$DIR/two', 'trade') WHERE date = '2024-01-02'"
-as_user "SELECT count() FROM kdb('$DIR/two', 'trade')"
-
-$CLICKHOUSE_CLIENT -q "DROP USER $USER"
 for object in "${OBJECTS[@]}"
 do
     delete_object "$object"
