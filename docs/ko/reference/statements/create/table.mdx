@@ -323,6 +323,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 
 `boolean_expr_1`에는 임의의 불리언 표현식이 올 수 있습니다. 테이블에 제약 조건이 정의되어 있으면 `INSERT` 쿼리에서 각 행마다 모든 제약 조건을 검사합니다. 제약 조건 중 하나라도 충족되지 않으면 서버는 제약 조건 이름과 검사 표현식을 포함한 예외를 발생시킵니다.
 
+`CHECK` 제약 조건 표현식에는 서브쿼리와 테이블 이름을 사용할 수 없습니다. 단, `IN` 연산자의 오른쪽에는 두 가지 예외가 허용됩니다. 하나는 `CONSTRAINT c CHECK x IN (SELECT ...)`와 같은 직접 서브쿼리이고, 다른 하나는 `CONSTRAINT c CHECK x IN set_table`와 같이 집합이 이미 구축된 `Set` 테이블의 이름입니다. `CONSTRAINT c CHECK x IN other_table`처럼 이 위치에 다른 엔진의 테이블 이름을 사용하는 것은 허용되지 않습니다. 이 위치에 오는 단독 식별자는 테이블의 컬럼과 이름이 같더라도 항상 테이블 이름으로 간주됩니다. 제약 조건은 식별자가 현재 데이터베이스(current database)로 한정된 상태로 저장되므로, `CONSTRAINT c CHECK x IN arr`도 테이블 기반 집합으로 처리되어 마찬가지로 거부됩니다(해당 이름의 `Set` 테이블이 존재하는 경우는 제외). 배열 컬럼(array column)에 값이 포함되어 있는지 검사하려면 `CONSTRAINT c CHECK has(arr, x)`를 사용하십시오. 그 밖의 모든 서브쿼리(`x = (SELECT 1)`와 같은 스칼라 하위 쿼리(Scalar Subquery), `IN` 피연산자 내부에 더 깊이 중첩된 서브쿼리, SQL 사용자 정의 함수(user-defined function)의 body 안에 숨겨진 서브쿼리 포함)는 `CREATE TABLE`, 전체 정의를 포함한 `ATTACH TABLE t (...) ENGINE = ...`, `ALTER TABLE ... ADD|MODIFY CONSTRAINT` 실행 시 `BAD_ARGUMENTS` 예외와 함께 거부됩니다. 메타데이터에 이미 이러한 제약 조건이 포함된 테이블은 정상적으로 로딩되지만, `INSERT` 시 제약 조건이 컴파일될 때 동일한 예외가 발생합니다.
+
 제약 조건을 너무 많이 추가하면 대규모 `INSERT` 쿼리의 성능에 부정적인 영향을 줄 수 있습니다.
 
 모든 테이블의 기존 제약 조건은 [`system.constraints`](/ko/reference/system-tables/constraints) 테이블에서 확인할 수 있습니다.
@@ -403,7 +405,7 @@ ORDER BY (name_len, name);
 
 <a id="adaptive-codec-selection" />
 
-기본적으로 ClickHouse는 자가 관리형 버전에서 `lz4` 압축을 사용하고, ClickHouse Cloud에서는 `zstd`를 사용합니다. `CREATE TABLE` 쿼리에서 각 컬럼의 압축 메서드를 지정할 수도 있습니다:
+기본적으로 ClickHouse는 `ZSTD(3)`로 데이터를 압축합니다. `MergeTree` 테이블의 파트 중 기록 시점의 크기가 100 MiB 미만인 파트는 더 빠른 `LZ4`로 압축되며, 이후 머지를 거쳐 크기가 커지면 `ZSTD(3)`로 재압축됩니다([compression](/ko/reference/settings/server-settings/settings/other#compression) 서버 설정 참조). `CREATE TABLE` 쿼리에서 각 컬럼의 압축 메서드를 지정할 수도 있습니다:
 
 ```sql
 CREATE TABLE codec_example
