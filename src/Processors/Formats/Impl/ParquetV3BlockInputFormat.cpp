@@ -859,8 +859,8 @@ void ParquetFullyCachedInputFormat::copyColumnsFromCacheInParallel(
     /// parsing threads of each reader is a single thread: then nothing is started, and the copies stay on this thread.
     if (!parser_shared_resources)
         return;
-    const size_t max_threads = parser_shared_resources->getParsingThreadsPerReader();
-    if (max_threads <= 1)
+    const size_t threads_per_reader = parser_shared_resources->getParsingThreadsPerReader();
+    if (threads_per_reader <= 1)
         return;
 
     VectorWithMemoryTracking<size_t> columns;
@@ -872,7 +872,7 @@ void ParquetFullyCachedInputFormat::copyColumnsFromCacheInParallel(
         columns.push_back(idx);
         bytes_to_copy += reader.estimateCachedColumnMemoryBytes(row_group, row_subgroup, idx);
     }
-    const size_t num_threads = std::min({max_threads, columns.size(), static_cast<size_t>(bytes_to_copy / min_bytes_to_copy_from_cache_per_thread)});
+    const size_t num_threads = std::min({threads_per_reader, columns.size(), static_cast<size_t>(bytes_to_copy / min_bytes_to_copy_from_cache_per_thread)});
     if (num_threads <= 1)
         return;
 
