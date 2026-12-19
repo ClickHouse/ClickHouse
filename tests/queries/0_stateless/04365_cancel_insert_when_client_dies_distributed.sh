@@ -31,7 +31,7 @@ function insert_data
     local FIFO="$CLICKHOUSE_TMP/deduptest_dist_feed_$$"
     rm -f "$FIFO"
     mkfifo "$FIFO"
-    $CLICKHOUSE_CLIENT --allow_repeated_settings --send_logs_level=fatal --max_block_size=10000 --max_insert_block_size=10000 --query_id="$ID" \
+    $CLICKHOUSE_CLIENT --allow_repeated_settings --send_logs_level=fatal --max_block_size=10000 --max_insert_block_size=10000 --pipeline_executor=v1 --query_id="$ID" \
         -q 'insert into dedup_dist settings min_insert_block_size_rows=110000, distributed_foreground_insert=1 format TSV' \
         < "$FIFO" &
     local CLIENT_PID=$!

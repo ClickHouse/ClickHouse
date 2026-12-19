@@ -4,6 +4,7 @@
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
+#include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -158,6 +159,14 @@ void addSort(QueryPlan & plan, const String & column_name, size_t max_block_size
 void addLimit(QueryPlan & plan, UInt64 limit)
 {
     plan.addStep(std::make_unique<LimitStep>(plan.getCurrentHeader(), limit, 0));
+}
+
+void addExternalLimitBy(QueryPlan & plan, const String & key_name, size_t group_length, size_t max_block_size)
+{
+    LimitByStep::Settings settings;
+    settings.max_block_size = max_block_size;
+    settings.max_bytes_before_external_limit_by = 1;
+    plan.addStep(std::make_unique<LimitByStep>(plan.getCurrentHeader(), settings, group_length, /*group_offset_=*/ 0, Names{key_name}));
 }
 
 void addAggregatingStep(
@@ -383,6 +392,14 @@ std::shared_ptr<Processors> repartition(ContextPtr context, size_t streams, Load
 {
     auto plan = readNumbers(streams, load, streams);
     addFunction(plan, context, "murmurHash3_64", "number", "digest");
+    return finish(context, std::move(plan));
+}
+
+std::shared_ptr<Processors> externalLimitBy(ContextPtr context, size_t streams, Load load)
+{
+    auto plan = readNumbers(streams, load);
+    addFunction(plan, context, "modulo", "number", "key", {100000});
+    addExternalLimitBy(plan, "key", 2, load.rows_per_chunk);
     return finish(context, std::move(plan));
 }
 
