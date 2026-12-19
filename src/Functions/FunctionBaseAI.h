@@ -22,8 +22,7 @@ class SipHash;
 namespace DB
 {
 
-/// Reasoning models count reasoning tokens against the limit, so 1024 truncated their replies.
-/// A request above the model's output limit is rejected, and older models (`gpt-3.5-turbo`, `gpt-4-turbo`, Claude 3) allow 4096.
+/// Many older models reject values above 4096, which is why it was chosen.
 static constexpr UInt64 DEFAULT_AI_MAX_TOKENS = 4096;
 
 /// Logical type of an AI-function parameter. The parameter map is `Map(String, String)`, so every
