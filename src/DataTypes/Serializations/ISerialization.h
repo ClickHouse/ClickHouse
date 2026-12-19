@@ -2,6 +2,7 @@
 
 #include <base/defines.h>
 #include <Columns/IColumn_fwd.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <DataTypes/Serializations/SerializationSubstream.h>
 #include <Core/MergeTreeSerializationEnums.h>
 #include <Core/Types.h>
@@ -9,6 +10,7 @@
 #include <base/demangle.h>
 #include <Common/typeid_cast.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/PODArray_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/MarkInCompressedFile.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
@@ -39,7 +41,6 @@ class ProtobufReader;
 class ProtobufWriter;
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class ISerialization;
 using SerializationPtr = std::shared_ptr<const ISerialization>;
@@ -75,7 +76,8 @@ struct ISerializationSubcolumnCreator
 
     [[nodiscard]] virtual DataTypePtr create(const DataTypePtr & prev) const = 0;
     [[nodiscard]] virtual SerializationPtr create(const SerializationPtr & prev_serialization, const DataTypePtr & prev_type) const = 0;
-    [[nodiscard]] virtual ColumnPtr create(const ColumnPtr & prev) const = 0;
+    /// `prev_type` is the type of `prev`, before `create(prev_type)` wraps it; may be null.
+    [[nodiscard]] virtual ColumnPtr create(const ColumnPtr & prev, const DataTypePtr & prev_type) const = 0;
 
     /// A creator wraps whichever subcolumn was selected beneath it, but `create` receives only that
     /// subcolumn's type, column and serialization, which cannot tell a null map from any other `UInt8`.
@@ -158,11 +160,10 @@ public:
     virtual KindStack getKindStack() const { return {Kind::DEFAULT}; }
     SerializationPtr getPtr() const { return shared_from_this(); }
 
-    /// Wrap the base (`type->createColumn()`) column into the column layout this serialization deserializes
-    /// into. Each layer composes on top of the nested one, so this reproduces the serialization's kind stack
-    /// (Sparse/Replicated/Detached) and any custom wrapping (e.g. a per-part value broadcast as a ColumnConst).
-    /// Default: identity.
-    virtual MutableColumnPtr wrapColumnForDeserialization(MutableColumnPtr column) const { return column; }
+    /// Create an empty column of `type` in the layout this serialization deserializes into. Each layer composes on
+    /// top of the nested one, so this reproduces the serialization's kind stack (Sparse/Replicated/Detached) and any
+    /// custom layout (e.g. a per-part value broadcast as a `ColumnConst`). Default: `type.createColumn()`.
+    virtual MutableColumnPtr createColumnForDeserialization(const IDataType & type) const;
 
     static KindStack getKindStack(const IColumn & column);
     static String kindToString(Kind kind);
@@ -170,6 +171,9 @@ public:
     static KindStack stringToKindStack(const String & str);
     /// Check if provided kind stack contains specific kind.
     static bool hasKind(const KindStack & kind_stack, Kind kind);
+    /// Throws INCORRECT_DATA if the stack does not start with Default, is not in the canonical order
+    /// (repeats are not in this order), or has a kind that is not in `allowed_kinds`.
+    static void checkKindStack(const KindStack & kind_stack, KindSet allowed_kinds);
 
     /** Binary serialization for range of values in column - for writing to disk/network, etc.
       *
@@ -260,6 +264,8 @@ public:
         double map_buckets_coefficient = 1.0;
         /// Minimum average map size to apply bucketing; if avg size is below this, a single bucket is used.
         size_t map_buckets_min_avg_size = 0;
+        /// In Compact parts, the SHARED typed paths of Object are stored separately if there are at most this many.
+        size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
         /// Type of MergeTree data part we serialize/deserialize data from if any.
         MergeTreeDataPartType data_part_type = MergeTreeDataPartType::Unknown;
 
@@ -269,9 +275,6 @@ public:
         /// When not set, all substreams are enumerated unconditionally.
         using CheckStreamExistsCallback = std::function<bool(const SubstreamPath &)>;
         CheckStreamExistsCallback check_stream_exists_callback;
-
-        /// Current level of array. Needed to differentiate stream names of nested array offsets.
-        size_t array_level = 0;
     };
 
     virtual void enumerateStreams(
@@ -362,6 +365,8 @@ public:
         /// Serialization version of the typed shared data of Object. 0 is reserved, so the field is not value-initialized.
         MergeTreeObjectTypedSharedDataSerializationVersion object_typed_shared_data_serialization_version
             = MergeTreeObjectTypedSharedDataSerializationVersion::V1;
+        /// In Compact parts, the SHARED typed paths of Object are stored separately if there are at most this many.
+        size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
 
         /// Type of MergeTree data part we serialize data from if any.
         /// Some serializations may differ from type part for more optimal deserialization.
@@ -525,6 +530,10 @@ public:
 
     /// Serialize one value of a column at specified row number.
     virtual void serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings &) const = 0;
+    /// `serializeBinary` of the rows from `begin` to `end`, one after another.
+    virtual void serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings & settings) const;
+    /// Whether `serializeBinaryRange` is faster than `serializeBinary` of each row.
+    [[nodiscard]] virtual bool hasFastSerializeBinaryRange() const;
     /// Deserialize one value and insert into a column.
     /// If method will throw an exception, then column will be in same state as before call to method.
     virtual void deserializeBinary(IColumn & column, ReadBuffer & istr, const FormatSettings &) const = 0;
@@ -532,6 +541,21 @@ public:
     /// Method that is used to serialize value for generic hash calculation of a value in the column.
     /// Note that this method should respect compatibility.
     virtual void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const;
+
+    /// `serializeForHashCalculation` of the rows from `begin` to `end`, stopping after the row that takes `ostr.count` to
+    /// `max_bytes` or past. Before each row, writes zero bytes until `ostr.count` is a multiple of `row_alignment`.
+    /// Appends `ostr.count` after each row to `row_ends` and returns the row after the last one written.
+    [[nodiscard]] virtual size_t serializeRangeForHashCalculation(
+        const IColumn & column,
+        size_t begin,
+        size_t end,
+        WriteBuffer & ostr,
+        size_t max_bytes,
+        size_t row_alignment,
+        PaddedPODArray<UInt64> & row_ends) const;
+
+    /// Writes zero bytes until `ostr.count` is a multiple of `row_alignment`, a power of two of at most 8.
+    static void alignRowForHashCalculation(WriteBuffer & ostr, size_t row_alignment);
 
     /** Text serialization with escaping but without quoting.
       */
@@ -611,6 +635,20 @@ public:
 
     static String getFileNameForStream(const NameAndTypePair & column, const SubstreamPath & path, const StreamFileNameSettings & settings);
     static String getFileNameForStream(const String & name_in_storage, const SubstreamPath & path, const StreamFileNameSettings & settings);
+
+    /// The part of a stream file name that depends on the column only. A part writer asks for the streams of
+    /// one column for every granule, and makes this part once.
+    struct StreamFileNamePrefix
+    {
+        String escaped_name;
+        /// For a column of a Nested, whose offsets streams are shared: the escaped name of the Nested.
+        std::optional<String> escaped_nested_name;
+    };
+
+    static StreamFileNamePrefix getStreamFileNamePrefix(const String & name_in_storage, const StreamFileNameSettings & settings);
+
+    /// Puts into `file_name` what `getFileNameForStream(name_in_storage, path, settings)` returns, reusing its memory.
+    static void getFileNameForStream(const StreamFileNamePrefix & prefix, const SubstreamPath & path, const StreamFileNameSettings & settings, String & file_name);
     static String getFileNameForRenamedColumnStream(const NameAndTypePair & column_from, const NameAndTypePair & column_to, const String & file_name);
     static String getFileNameForRenamedColumnStream(const String & name_from, const String & name_to, const String & file_name);
 
@@ -640,6 +678,10 @@ public:
     /// `path`, as it does when the rest of the name was resolved dynamically (see `makeSubcolumnInfo`).
     static SubstreamData
     createFromPath(const SubstreamPath & path, size_t prefix_len, const Substream * selected_terminal = nullptr);
+
+    /// True if the last element of the prefix is declared in the type - a Tuple element, a Variant element or
+    /// a JSON typed path - rather than generated by the serialization (`sizeN`, `null`, ...).
+    static bool isDeclaredSubstream(const SubstreamPath & path, size_t prefix_len);
 
     /// Returns true if subcolumn doesn't actually stores any data in column and doesn't require a separate stream
     /// for writing/reading data. For example, it's a null-map subcolumn of Variant type (it's always constructed from discriminators);.

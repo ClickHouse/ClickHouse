@@ -96,9 +96,9 @@ Veja também:
 
 Habilita ou desabilita a otimização da consulta trivial `SELECT ... FROM table GROUP BY key_expr LIMIT n` (sem cláusulas `HAVING`/`ORDER BY`/`QUALIFY`/`LIMIT BY`/`DISTINCT`/de janela e sem modificadores de `GROUP BY`), limitando a agregação a `n + offset` chaves distintas.
 
-Quando não há funções de agregação na projeção, o limite é aplicado definindo `max_rows_to_group_by = n + offset` com `group_by_overflow_mode = 'any'` (essa forma também se aplica aos shards de consultas distribuídas). Quando há funções de agregação na projeção, o limite só é aplicado se o servidor executar a agregação completa localmente: assim que qualquer thread de agregação ultrapassa o limite, todas as threads passam a ficar restritas a um único conjunto compartilhado de `n + offset` chaves mantidas, de modo que os valores agregados das chaves retornadas continuam exatos.
+Quando não há funções de agregação na projeção, a agregação de uma consulta desse tipo (inclusive de uma subconsulta desse tipo e também nos shards de consultas distribuídas) funciona como se `max_rows_to_group_by = n + offset` e `group_by_overflow_mode = 'any'` estivessem definidos. As configurações em si não são alteradas, portanto as agregações nas views e subconsultas lidas pela consulta não são afetadas, a menos que elas próprias tenham esse formato. Quando há funções de agregação na projeção, o limite só é aplicado se o servidor executar a agregação completa localmente: assim que qualquer thread de agregação ultrapassa o limite, todas as threads passam a ficar restritas a um único conjunto compartilhado de `n + offset` chaves mantidas, de modo que os valores agregados das chaves retornadas continuam exatos.
 
-A otimização é suprimida quando o usuário definiu explicitamente `group_by_overflow_mode` com um valor diferente de `any` (para preservar o contrato explícito de `throw`/`break`), quando o usuário já definiu um `max_rows_to_group_by` mais restritivo e quando [exact&#95;rows&#95;before&#95;limit](/pt-BR/reference/settings/session-settings/other#exact_rows_before_limit) está habilitado (o limite faria com que `rows_before_limit_at_least` informasse no máximo `n + offset`).
+A otimização é suprimida quando o usuário definiu explicitamente `group_by_overflow_mode` com um valor diferente de `any` (para preservar o contrato explícito de `throw`/`break`), quando o usuário já definiu um `max_rows_to_group_by` mais restritivo, em uma subconsulta correlacionada e em uma consulta com uma subconsulta correlacionada na projeção, com [make&#95;distributed&#95;plan](/pt-BR/reference/settings/session-settings/other#make_distributed_plan) (inclusive quando apenas uma consulta externa a habilita) e quando [exact&#95;rows&#95;before&#95;limit](/pt-BR/reference/settings/session-settings/other#exact_rows_before_limit) está habilitado (o limite faria com que `rows_before_limit_at_least` informasse no máximo `n + offset`).
 
 A forma com funções de agregação exclui, na mesma consulta, o heap top-K de `GROUP BY` de [enable&#95;group&#95;by&#95;top&#95;k&#95;optimization](/pt-BR/reference/settings/session-settings/enable#enable_group_by_top_k_optimization). Como o heap é mais rápido, o corte só é aplicado quando o heap não se aplica: quando ele está desabilitado, quando `n + offset` excede [query&#95;plan&#95;max&#95;limit&#95;for&#95;top&#95;k&#95;optimization](/pt-BR/reference/settings/session-settings/query-plan#query_plan_max_limit_for_top_k_optimization), quando `max_rows_to_group_by` está definido ou quando o plano de consulta é serializado.
 
@@ -117,6 +117,27 @@ Otimizar a consulta trivial &#39;INSERT INTO table SELECT ... FROM TABLES&#39;
 
 Use esta configuração em conjunto com um valor explícito de `max_insert_threads`: a otimização limita o `SELECT` a
 `max_insert_threads` threads de leitura, o que altera o número de blocos produzidos pelo `SELECT`.
+
+## optimize_trivial_min_max_query {#optimize_trivial_min_max_query}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para responder `min`, `max` e `count` sobre tabelas Iceberg a partir das estatísticas nos arquivos de manifesto."}]}]} />
+
+Habilita ou desabilita a resposta a consultas no formato `SELECT min(c), max(c), count(), count(c) FROM table` (sem `WHERE`, `PREWHERE` e `GROUP BY`) a partir dos metadados da tabela, sem ler os dados.
+
+Atualmente compatível com tabelas Iceberg, usando os limites das colunas e as contagens de nulos armazenados nos arquivos de manifesto. A otimização só é aplicada quando o snapshot não tem arquivos de exclusão e todos os arquivos de dados contêm as estatísticas das colunas solicitadas: as contagens de nulos para `count(c)` e, além delas, os limites para `min(c)` e `max(c)`. `min` e `max` são compatíveis apenas com os tipos Iceberg `int`, `long`, `date`, `time`, `timestamp`, `timestamptz`, `timestamp_ns` e `timestamptz_ns`. Nos manifestos, os limites de outros tipos não são exatos: os limites de `string` e `binary` podem estar truncados, os de `decimal` podem estar arredondados e os de `float` e `double` não levam `NaN` em conta.
+
+A otimização pressupõe que o gravador da tabela armazenou limites estritos, isto é, o mínimo e o máximo exatos de cada coluna em cada arquivo de dados. A especificação Iceberg permite limites mais folgados: se um gravador armazenar um limite inferior abaixo do mínimo real ou um limite superior acima do máximo real, `min` e `max` retornarão o limite em vez do valor real. Desative a configuração para tabelas gravadas por esses gravadores.
+
+Valores possíveis:
+
+* 0 — Otimização desabilitada.
+* 1 — Otimização habilitada.
+
+Veja também:
+
+* [optimize&#95;trivial&#95;count&#95;query](/pt-BR/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)
 
 ## optimize_trivial_view_pushdown_to_distributed {#optimize_trivial_view_pushdown_to_distributed}
 
