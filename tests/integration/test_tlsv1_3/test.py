@@ -20,6 +20,9 @@ MAX_RETRY = 5
 ALLOWED_TLS13_SUITE = "TLS_AES_256_GCM_SHA384"
 EXCLUDED_TLS13_SUITE = "TLS_CHACHA20_POLY1305_SHA256"
 
+ALLOWED_GROUPS = ["secp384r1", "prime256v1"]
+EXCLUDED_GROUP = "X25519"
+
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
     "node",
@@ -38,6 +41,18 @@ instance_with_suites = cluster.add_instance(
         "configs/ssl_config.xml",
         "configs/ssl_config_tls13_suites.xml",
         "configs/ssl_config_tls13_client_suites.xml",
+        "certs/server-key.pem",
+        "certs/server-cert.pem",
+        "certs/ca-cert.pem",
+        "certs/dhparam4096.pem",
+    ],
+    user_configs=["configs/users_with_ssl_auth.xml"],
+)
+instance_with_groups = cluster.add_instance(
+    "node_with_groups",
+    main_configs=[
+        "configs/ssl_config.xml",
+        "configs/ssl_config_groups.xml",
         "certs/server-key.pem",
         "certs/server-cert.pem",
         "certs/ca-cert.pem",
@@ -326,5 +341,55 @@ def test_tls13_client_cipher_suites():
     # It offers only that suite, so a server restricted to another one is out of reach,
     # including its own.
     answer, error = query_over_secure_native_port(instance_with_suites, instance_with_suites)
+    assert answer.strip() != "1"
+    assert "handshake failure" in error, error
+
+
+def offer_single_group(node, group):
+    """Hand the HTTPS port exactly one key exchange group and report whether it was accepted.
+
+    Reads the negotiated suite rather than the exit status, because s_client also reports a
+    verification failure for the server certificate.
+    """
+    result = node.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"openssl s_client -connect 127.0.0.1:{HTTPS_PORT} -tls1_3 "
+            f"-groups {group} -brief </dev/null 2>&1 || true",
+        ]
+    )
+    return "Ciphersuite:" in result
+
+
+def test_ecdh_curve_groups():
+    # Without ecdhCurve the server keeps OpenSSL's default groups, so the excluded group has
+    # to be available there, or its refusal below would not be attributable to the setting.
+    assert offer_single_group(instance, EXCLUDED_GROUP)
+    for group in ALLOWED_GROUPS:
+        assert offer_single_group(instance, group), group
+
+    # A configured list accepts each listed group and refuses the others.
+    for group in ALLOWED_GROUPS:
+        assert offer_single_group(instance_with_groups, group), group
+    assert not offer_single_group(instance_with_groups, EXCLUDED_GROUP)
+
+
+def test_ecdh_curve_client_groups():
+    # node_with_groups restricts its server side to ALLOWED_GROUPS and its client side to
+    # EXCLUDED_GROUP, so the same node serves as the restricted server and the restricted client.
+
+    # A client that configures no groups has to reach the restricted server, or the refusal
+    # below would not be attributable to the client setting.
+    answer, error = query_over_secure_native_port(instance, instance_with_groups)
+    assert answer.strip() == "1", error
+
+    # The configured client still reaches a server that offers the group it asks for.
+    answer, error = query_over_secure_native_port(instance_with_groups, instance)
+    assert answer.strip() == "1", error
+
+    # It offers only that group, so a server restricted to other groups is out of reach,
+    # including its own.
+    answer, error = query_over_secure_native_port(instance_with_groups, instance_with_groups)
     assert answer.strip() != "1"
     assert "handshake failure" in error, error

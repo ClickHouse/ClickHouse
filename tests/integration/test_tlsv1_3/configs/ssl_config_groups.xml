@@ -1,0 +1,12 @@
+<clickhouse>
+    <!-- Merged after ssl_config.xml, whose <openSSL replace="replace"> would otherwise drop this. -->
+    <openSSL>
+        <server>
+            <!-- A list, to check that every listed group is accepted and nothing else is. -->
+            <ecdhCurve>secp384r1:prime256v1</ecdhCurve>
+        </server>
+        <client>
+            <ecdhCurve>X25519</ecdhCurve>
+        </client>
+    </openSSL>
+</clickhouse>
