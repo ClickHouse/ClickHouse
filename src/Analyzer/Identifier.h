@@ -5,8 +5,6 @@
 
 #include <fmt/format.h>
 
-#include <Common/StringUtils.h>
-
 namespace DB
 {
 
@@ -133,6 +131,9 @@ public:
         popLast();
     }
 
+    /// Lower-case every part (ASCII) in place. Parts are not split again, so a quoted part with a dot stays one part.
+    void toLowerASCII();
+
     void push_back(std::string && part) /// NOLINT
     {
         emplace_back(std::move(part));
@@ -165,16 +166,6 @@ inline bool operator==(const Identifier & lhs, const Identifier & rhs)
 inline bool operator!=(const Identifier & lhs, const Identifier & rhs)
 {
     return !(lhs == rhs);
-}
-
-/// The identifier with every part lower-cased (ASCII); the parts are kept, so a quoted part with a dot is not split again.
-inline Identifier lowerCaseIdentifierParts(const Identifier & identifier)
-{
-    std::vector<std::string> lowered_parts;
-    lowered_parts.reserve(identifier.getPartsSize());
-    for (const auto & part : identifier.getParts())
-        lowered_parts.push_back(toLowerCopyASCII(part));
-    return Identifier(std::move(lowered_parts));
 }
 
 inline std::ostream & operator<<(std::ostream & stream, const Identifier & identifier)

@@ -5,6 +5,7 @@
 
 #include <Common/FieldVisitorToString.h>
 #include <Common/SettingSource.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 
 #include <DataTypes/FieldToDataType.h>
@@ -195,9 +196,9 @@ QueryTreeBuilder::BuildState QueryTreeBuilder::getQueryBuildState(const ContextP
 
 Identifier QueryTreeBuilder::lowerIdentifier(Identifier identifier, BuildState state)
 {
-    if (!state.lower_case_identifiers)
-        return identifier;
-    return lowerCaseIdentifierParts(identifier);
+    if (state.lower_case_identifiers)
+        identifier.toLowerASCII();
+    return identifier;
 }
 
 String QueryTreeBuilder::lowerName(const String & name, BuildState state)

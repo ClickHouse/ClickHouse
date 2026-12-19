@@ -242,35 +242,37 @@ TEST(Identifier, IdentifierViewPopParts)
     }
 }
 
-TEST(Identifier, LowerCaseIdentifierParts)
+TEST(Identifier, ToLowerASCII)
 {
     {
         /// A compound identifier: every part is ASCII-lower-cased, the number of parts is unchanged.
         Identifier identifier(std::vector<std::string>{"MyDb", "MixedCase", "Col"});
-        Identifier lowered = lowerCaseIdentifierParts(identifier);
+        identifier.toLowerASCII();
 
-        ASSERT_EQ(lowered.getPartsSize(), 3u);
-        ASSERT_EQ(lowered[0], "mydb");
-        ASSERT_EQ(lowered[1], "mixedcase");
-        ASSERT_EQ(lowered[2], "col");
-        ASSERT_EQ(lowered.getFullName(), "mydb.mixedcase.col");
+        ASSERT_EQ(identifier.getPartsSize(), 3u);
+        ASSERT_EQ(identifier[0], "mydb");
+        ASSERT_EQ(identifier[1], "mixedcase");
+        ASSERT_EQ(identifier[2], "col");
+        ASSERT_EQ(identifier.getFullName(), "mydb.mixedcase.col");
     }
     {
         /// A part that contains a dot (a quoted identifier) is lower-cased but not re-split.
         Identifier identifier(std::vector<std::string>{"A.B", "C"});
-        Identifier lowered = lowerCaseIdentifierParts(identifier);
+        identifier.toLowerASCII();
 
-        ASSERT_EQ(lowered.getPartsSize(), 2u);
-        ASSERT_EQ(lowered[0], "a.b");
-        ASSERT_EQ(lowered[1], "c");
+        ASSERT_EQ(identifier.getPartsSize(), 2u);
+        ASSERT_EQ(identifier[0], "a.b");
+        ASSERT_EQ(identifier[1], "c");
+        ASSERT_EQ(identifier.getFullName(), "a.b.c");
     }
     {
         /// Bytes with the high bit set are not ASCII letters and stay as they are.
         Identifier identifier(std::vector<std::string>{"\xC3\x89\xC3\x80", "MiXeD\xC3\x89"});
-        Identifier lowered = lowerCaseIdentifierParts(identifier);
+        identifier.toLowerASCII();
 
-        ASSERT_EQ(lowered.getPartsSize(), 2u);
-        ASSERT_EQ(lowered[0], "\xC3\x89\xC3\x80");
-        ASSERT_EQ(lowered[1], "mixed\xC3\x89");
+        ASSERT_EQ(identifier.getPartsSize(), 2u);
+        ASSERT_EQ(identifier[0], "\xC3\x89\xC3\x80");
+        ASSERT_EQ(identifier[1], "mixed\xC3\x89");
+        ASSERT_EQ(identifier.getFullName(), "\xC3\x89\xC3\x80.mixed\xC3\x89");
     }
 }
