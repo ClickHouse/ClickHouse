@@ -24,6 +24,8 @@ constexpr size_t NUM_COLORS = 8;
 
 /// The colors are selected for each of the color schemes separately. The colors of the series are in the order
 /// that keeps the adjacent ones distinguishable with any kind of color vision, so the order matters.
+/// The first series, which is the only one of most charts, is of the yellow of ClickHouse; it is darker in the light theme,
+/// as on a white surface the yellow itself is hardly visible.
 struct Theme
 {
     const char * surface;
@@ -37,7 +39,7 @@ struct Theme
 /// The colors of the series of the light theme as numbers. A tile of a heatmap with several series
 /// is of a mix of their colors, which is calculated here, so it is the same in both themes.
 constexpr ChartColor SERIES_COLORS_FOR_MIX[NUM_COLORS] = {
-    {0x25, 0x7d, 0xe0}, {0xf4, 0x72, 0x30}, {0x00, 0xb8, 0x94}, {0xf2, 0xa6, 0x00},
+    {0xd9, 0xb3, 0x00}, {0x25, 0x7d, 0xe0}, {0xf4, 0x72, 0x30}, {0x00, 0xb8, 0x94},
     {0xee, 0x7f, 0xac}, {0x00, 0x8a, 0x17}, {0x6a, 0x4c, 0xe2}, {0xec, 0x46, 0x47}};
 
 constexpr Theme LIGHT_THEME
@@ -47,7 +49,7 @@ constexpr Theme LIGHT_THEME
     .secondary_text = "#666666",
     .grid = "#e7e7e7",
     .axis = "#c2c2c2",
-    .series = {"#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"},
+    .series = {"#d9b300", "#257de0", "#f47230", "#00b894", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"},
 };
 
 constexpr Theme DARK_THEME
@@ -57,7 +59,7 @@ constexpr Theme DARK_THEME
     .secondary_text = "#9c9c9c",
     .grid = "#303030",
     .axis = "#474747",
-    .series = {"#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"},
+    .series = {"#faff69", "#338ced", "#e76624", "#00a888", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"},
 };
 
 constexpr Float64 FONT_SIZE = 12;
