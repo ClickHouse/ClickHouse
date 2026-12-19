@@ -46,15 +46,19 @@ MergeSorter::MergeSorter(
     , limit(limit_)
     , mode(mode_)
     , group_limit(group_limit_)
-    , queue_variants(*header, description)
 {
     chassert(group_limit > 0);
     Chunks nonempty_chunks;
-    size_t chunks_size = chunks.size();
+    nonempty_chunks.reserve(chunks.size());
 
-    for (size_t chunk_index = 0; chunk_index < chunks_size; ++chunk_index)
+    sort_column_positions.reserve(description.size());
+    for (const auto & column_desc : description)
+        sort_column_positions.push_back(header->getPositionByName(column_desc.column_name));
+
+    VectorWithMemoryTracking<UInt8> replicated_sort_columns(description.size(), 0);
+
+    for (auto & chunk : chunks)
     {
-        auto & chunk = chunks[chunk_index];
         if (chunk.getNumRows() == 0)
             continue;
 
@@ -64,23 +68,60 @@ MergeSorter::MergeSorter(
         /// Merge cursors expect full columns.
         convertToFullIfConst(chunk);
 
-        size_t num_rows = chunk.getNumRows();
-        total_input_rows += num_rows;
-        auto columns = chunk.detachColumns();
-        /// Sort cursors compare materialized keys; replicated payloads retain their representation.
-        for (const auto & column_desc : description)
+        total_input_rows += chunk.getNumRows();
+        const auto & chunk_columns = chunk.getColumns();
+        for (size_t i = 0; i < sort_column_positions.size(); ++i)
         {
-            size_t column_number = header->getPositionByName(column_desc.column_name);
-            columns[column_number] = columns[column_number]->convertToFullColumnIfReplicated();
+            if (chunk_columns[sort_column_positions[i]]->isReplicated())
+            {
+                replicated_sort_columns[i] = 1;
+                has_replicated_sort_column = true;
+            }
         }
-        chunk.setColumns(std::move(columns), num_rows);
-
-        cursors.emplace_back(*header, chunk.getColumns(), chunk.getNumRows(), description, chunk_index);
 
         nonempty_chunks.emplace_back(std::move(chunk));
     }
 
+    SortDescription effective_description = description;
+    if (has_replicated_sort_column)
+    {
+        /// JIT sort description operates on raw contiguous buffers and does not support `ColumnReplicated`.
+        effective_description.compiled_sort_description = nullptr;
+        effective_description.compiled_sort_description_holder.reset();
+        for (auto & chunk : nonempty_chunks)
+        {
+            const auto & chunk_columns = chunk.getColumns();
+            bool needs_wrap = false;
+            for (size_t i = 0; i < sort_column_positions.size(); ++i)
+            {
+                if (replicated_sort_columns[i] && !chunk_columns[sort_column_positions[i]]->isReplicated())
+                {
+                    needs_wrap = true;
+                    break;
+                }
+            }
+            if (!needs_wrap)
+                continue;
+
+            const size_t num_rows = chunk.getNumRows();
+            auto columns = chunk.detachColumns();
+            /// If a sort column is replicated in any chunk, wrap non-replicated counterparts so
+            /// `compareAt` always dispatches through `ColumnReplicated`.
+            for (size_t i = 0; i < sort_column_positions.size(); ++i)
+            {
+                if (replicated_sort_columns[i] && !columns[sort_column_positions[i]]->isReplicated())
+                    columns[sort_column_positions[i]] = ColumnReplicated::create(columns[sort_column_positions[i]]);
+            }
+            chunk.setColumns(std::move(columns), num_rows);
+        }
+    }
+
     chunks.swap(nonempty_chunks);
+    cursors.reserve(chunks.size());
+    for (size_t chunk_index = 0; chunk_index < chunks.size(); ++chunk_index)
+        cursors.emplace_back(*header, chunks[chunk_index].getColumns(), chunks[chunk_index].getNumRows(), effective_description, chunk_index);
+
+    queue_variants = SortQueueVariants(*header, effective_description, has_replicated_sort_column);
 
     if (preferred_block_bytes && !chunks.empty())
     {
@@ -167,6 +208,7 @@ Chunk MergeSorter::read()
     {
         auto res = std::move(chunks[0]);
         chunks.clear();
+        materializeSortColumns(res);
         return res;
     }
 
@@ -180,7 +222,35 @@ Chunk MergeSorter::read()
         return mergeBatchImpl<Mode::PreserveRows>(queue);
     });
 
+    materializeSortColumns(result);
     return result;
+}
+
+void MergeSorter::materializeSortColumns(Chunk & chunk) const
+{
+    /// Downstream consumers (`AggregatingInOrderTransform`, `LimitTransform` ties comparison)
+    /// require non-replicated sort key columns in emitted chunks. Payload columns stay replicated.
+    if (!has_replicated_sort_column || !chunk.hasRows())
+        return;
+
+    const auto & existing_columns = chunk.getColumns();
+    bool needs_materialize = false;
+    for (size_t pos : sort_column_positions)
+    {
+        if (existing_columns[pos]->isReplicated())
+        {
+            needs_materialize = true;
+            break;
+        }
+    }
+    if (!needs_materialize)
+        return;
+
+    size_t num_rows = chunk.getNumRows();
+    auto columns = chunk.detachColumns();
+    for (size_t pos : sort_column_positions)
+        columns[pos] = columns[pos]->convertToFullColumnIfReplicated();
+    chunk.setColumns(std::move(columns), num_rows);
 }
 
 

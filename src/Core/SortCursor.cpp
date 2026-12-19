@@ -146,7 +146,8 @@ void SortCursorImpl::reset(const Columns & columns, const Block & block, UInt64 
     permutation = perm;
 }
 
-SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, const SortDescription & sort_description)
+SortQueueVariants::SortQueueVariants(
+    const DataTypes & sort_description_types, const SortDescription & sort_description, bool has_replicated_sort_columns)
 {
     bool has_collation = false;
     for (const auto & column_description : sort_description)
@@ -166,46 +167,49 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
     if (sort_description.size() == 1)
     {
         bool result = false;
-        if (!sort_description_types[0]->isNullable())
+        if (!has_replicated_sort_columns)
         {
-            TypeIndex column_type_index = sort_description_types[0]->getTypeId();
-            result = callOnIndexAndDataType<void>(
-                column_type_index,
-                [&](const auto & types)
-                {
-                    using Types = std::decay_t<decltype(types)>;
-                    using ColumnDataType = typename Types::LeftType;
-                    using QueueColumnType = typename SortQueueColumn<typename ColumnDataType::ColumnType>::Type;
-
-                    if constexpr (std::is_void_v<QueueColumnType>)
-                        return false;
-                    else
+            if (!sort_description_types[0]->isNullable())
+            {
+                TypeIndex column_type_index = sort_description_types[0]->getTypeId();
+                result = callOnIndexAndDataType<void>(
+                    column_type_index,
+                    [&](const auto & types)
                     {
-                        initializeQueues<SpecializedSingleColumnSortCursor<QueueColumnType>>();
-                        return true;
-                    }
-                });
-        }
-        else
-        {
-            DataTypePtr denull_type = removeNullable(sort_description_types[0]);
-            TypeIndex column_type_index = denull_type->getTypeId();
-            result = callOnIndexAndDataType<void>(
-                column_type_index,
-                [&](const auto & types)
-                {
-                    using Types = std::decay_t<decltype(types)>;
-                    using ColumnDataType = typename Types::LeftType;
-                    using QueueColumnType = typename SortQueueColumn<typename ColumnDataType::ColumnType>::Type;
+                        using Types = std::decay_t<decltype(types)>;
+                        using ColumnDataType = typename Types::LeftType;
+                        using QueueColumnType = typename SortQueueColumn<typename ColumnDataType::ColumnType>::Type;
 
-                    if constexpr (std::is_void_v<QueueColumnType>)
-                        return false;
-                    else
+                        if constexpr (std::is_void_v<QueueColumnType>)
+                            return false;
+                        else
+                        {
+                            initializeQueues<SpecializedSingleColumnSortCursor<QueueColumnType>>();
+                            return true;
+                        }
+                    });
+            }
+            else
+            {
+                DataTypePtr denull_type = removeNullable(sort_description_types[0]);
+                TypeIndex column_type_index = denull_type->getTypeId();
+                result = callOnIndexAndDataType<void>(
+                    column_type_index,
+                    [&](const auto & types)
                     {
-                        initializeQueues<SpecializedSingleNullableColumnSortCursor<QueueColumnType>>();
-                        return true;
-                    }
-                });
+                        using Types = std::decay_t<decltype(types)>;
+                        using ColumnDataType = typename Types::LeftType;
+                        using QueueColumnType = typename SortQueueColumn<typename ColumnDataType::ColumnType>::Type;
+
+                        if constexpr (std::is_void_v<QueueColumnType>)
+                            return false;
+                        else
+                        {
+                            initializeQueues<SpecializedSingleNullableColumnSortCursor<QueueColumnType>>();
+                            return true;
+                        }
+                    });
+            }
         }
 
         if (!result)
