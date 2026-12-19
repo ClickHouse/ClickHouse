@@ -62,6 +62,11 @@
 
 #include <fmt/ranges.h>
 
+#include "config.h"
+#if USE_AWS_S3
+#include <Storages/ObjectStorage/S3/Configuration.h>
+#endif
+
 namespace ProfileEvents
 {
     extern const Event ObjectStorageQueueCommitRequests;
@@ -153,6 +158,7 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsString after_processing_move_uri;
     extern const ObjectStorageQueueSettingsString after_processing_move_prefix;
     extern const ObjectStorageQueueSettingsBool after_processing_move_preserve_path;
+    extern const ObjectStorageQueueSettingsBool after_processing_move_preserve_tags;
     extern const ObjectStorageQueueSettingsString after_processing_move_access_key_id;
     extern const ObjectStorageQueueSettingsSecretString after_processing_move_secret_access_key;
     extern const ObjectStorageQueueSettingsString after_processing_move_connection_string;
@@ -183,6 +189,56 @@ namespace ErrorCodes
 
 namespace
 {
+    /// Concurrent inserts commit independently, so in an ordered queue without buckets one of them could move the processed
+    /// pointer past a file that another one reads again after a rewrite. Such a queue runs its threads in one insert.
+    bool runsParallelInserts(bool parallel_inserts, const ObjectStorageQueueMetadata & metadata)
+    {
+        const auto & table_metadata = metadata.getTableMetadata();
+        return parallel_inserts
+            && (table_metadata.getMode() != ObjectStorageQueueMode::ORDERED || metadata.useBucketsForProcessing());
+    }
+
+    /// What `after_processing = 'move'` needs of its destination: an S3 one or an Azure one, each given in full, or a prefix.
+    /// Checked when the settings are set, and again by every batch before it claims a file, because the action is shared
+    /// through the Keeper metadata by every table of the Keeper path, while the destination belongs to each table.
+    void checkMoveDestinationIsComplete(
+        bool move_uri,
+        bool move_access_key_id,
+        bool move_secret_access_key,
+        bool move_connection_string,
+        bool move_container,
+        bool move_prefix)
+    {
+        if (move_uri || move_access_key_id || move_secret_access_key)
+        {
+            if (!move_uri || !move_access_key_id || !move_secret_access_key)
+            {
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Move to S3 bucket requires all of settings: move_uri, move_access_key_id, move_secret_access_key");
+            }
+            if (move_connection_string || move_container)
+            {
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Unexpected Azure settings when S3 settings are provided:{}{}",
+                    move_connection_string ? " move_connection_string" : "",
+                    move_container ? " move_container" : "");
+            }
+        }
+        else if (move_connection_string || move_container)
+        {
+            if (!move_connection_string || !move_container)
+            {
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Move to Azure container requires all of settings: move_connection_string, move_container");
+            }
+        }
+        else if (!move_prefix)
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Move of processed objects requires specifying target bucket/container or prefix");
+        }
+    }
+
     /// The move uses only the destination of the storage type of the table, so only that one is checked.
     void checkMoveDestinationHost(
         ObjectStorageType type,
@@ -223,6 +279,14 @@ namespace
                 queue_settings[ObjectStorageQueueSetting::cleanup_interval_min_ms].value,
                 queue_settings[ObjectStorageQueueSetting::cleanup_interval_max_ms].value);
         }
+        /// Only the S3 move path reads and restates tags, so accepting either value elsewhere would be a no-op.
+        if (type != ObjectStorageType::S3 && queue_settings[ObjectStorageQueueSetting::after_processing_move_preserve_tags].changed)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Setting `after_processing_move_preserve_tags` is supported only for S3 object storage, not for {}",
+                type);
+        }
         if (queue_settings[ObjectStorageQueueSetting::after_processing] == ObjectStorageQueueAction::MOVE)
         {
             bool move_uri = !queue_settings[ObjectStorageQueueSetting::after_processing_move_uri].toString().empty();
@@ -232,39 +296,14 @@ namespace
             bool move_container = !queue_settings[ObjectStorageQueueSetting::after_processing_move_container].toString().empty();
             bool move_prefix = !queue_settings[ObjectStorageQueueSetting::after_processing_move_prefix].toString().empty();
 
-            if (move_uri || move_access_key_id || move_secret_access_key)
-            {
-                if (!move_uri || !move_access_key_id || !move_secret_access_key)
-                {
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Move to S3 bucket requires all of settings: move_uri, move_access_key_id, move_secret_access_key");
-                }
-                if (move_connection_string || move_container)
-                {
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Unexpected Azure settings when S3 settings are provided:{}{}",
-                        move_connection_string ? " move_connection_string" : "",
-                        move_container ? " move_container" : "");
-                }
-            }
-            else if (move_connection_string || move_container)
-            {
-                if (!move_connection_string || !move_container)
-                {
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Move to Azure container requires all of settings: move_connection_string, move_container");
-                }
-                /// A full user `ATTACH` is fresh input as well, so only a definition stored on this server is exempt.
-                if (!is_loading_from_existing_metadata)
-                    ObjectStorageQueuePostProcessor::checkAzureMoveDestination(
-                        queue_settings[ObjectStorageQueueSetting::after_processing_move_connection_string].toString(),
-                        queue_settings[ObjectStorageQueueSetting::after_processing_move_container].toString());
-            }
-            else if (!move_prefix)
-            {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Move of processed objects requires specifying target bucket/container or prefix");
-            }
+            checkMoveDestinationIsComplete(
+                move_uri, move_access_key_id, move_secret_access_key, move_connection_string, move_container, move_prefix);
+
+            /// A full user `ATTACH` is fresh input as well, so only a definition stored on this server is exempt.
+            if (move_connection_string && move_container && !move_uri && !is_loading_from_existing_metadata)
+                ObjectStorageQueuePostProcessor::checkAzureMoveDestination(
+                    queue_settings[ObjectStorageQueueSetting::after_processing_move_connection_string].toString(),
+                    queue_settings[ObjectStorageQueueSetting::after_processing_move_container].toString());
         }
 
         /// The host filter of `configuration` covers the source only, so the move destination is checked here.
@@ -366,6 +405,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         .after_processing_move_uri = (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_uri],
         .after_processing_move_prefix = (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_prefix],
         .after_processing_move_preserve_path = (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_preserve_path],
+        .after_processing_move_preserve_tags = (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_preserve_tags],
         .after_processing_move_access_key_id = (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_access_key_id],
         .after_processing_move_secret_access_key = (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_secret_access_key],
         .after_processing_move_connection_string = (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_connection_string],
@@ -386,6 +426,10 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     , use_hive_partitioning((*queue_settings_)[ObjectStorageQueueSetting::use_hive_partitioning])
 {
     auto component_guard = Coordination::setCurrentComponent("StorageObjectStorageQueue::StorageObjectStorageQueue");
+#if USE_AWS_S3
+    if (const auto * s3_configuration = dynamic_cast<const StorageS3Configuration *>(configuration.get()))
+        after_processing_settings.url_selects_version = !s3_configuration->url.version_id.empty();
+#endif
     const auto & read_path = configuration->getPathForRead();
     if (read_path.path.empty())
     {
@@ -401,7 +445,8 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     }
 
     /// A stored definition is not validated again.
-    const bool is_attach = !isFreshDefinition(mode);
+    const bool is_fresh_definition = isFreshDefinition(mode);
+    const bool is_attach = !is_fresh_definition;
     validateSettings(*queue_settings_, type, context_->getRemoteHostFilter(), is_attach, isLoadingFromExistingMetadata(mode));
 
     /// The object storage S3 client is built once here and reused by background threads, so the effective
@@ -430,8 +475,15 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     object_storage_context->setSetting(
         "s3_allow_server_credentials_in_user_queries",
         allow_server_credentials_in_user_queries_);
-
     object_storage = configuration->createObjectStorage(object_storage_context, /* is_readonly */true, std::nullopt);
+    /// Like `validateSettings`, check only a fresh definition: a stored one (startup, or a bare `ATTACH TABLE` after
+    /// `DETACH`) may predate the check, and `moveS3Objects` refuses such a move at processing time anyway.
+    if (is_fresh_definition && (*queue_settings_)[ObjectStorageQueueSetting::after_processing] == ObjectStorageQueueAction::MOVE)
+        ObjectStorageQueuePostProcessor::checkS3MoveDestination(
+            (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_uri],
+            (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_prefix],
+            (*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_preserve_path],
+            *object_storage);
     FormatFactory::instance().checkFormatName(configuration->format);
     configuration->check(context_);
 
@@ -517,8 +569,6 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
 
     ObjectStorageType storage_type = engine_name == "S3Queue" ? ObjectStorageType::S3 : ObjectStorageType::Azure;
 
-    const size_t task_count = parallel_inserts ? table_metadata.processing_threads_num.load() : 1;
-
     temp_metadata = std::make_unique<ObjectStorageQueueMetadata>(
         storage_type,
         zookeeper_name,
@@ -533,6 +583,9 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_bytes],
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_elements]);
 
+    const size_t task_count = runsParallelInserts(parallel_inserts, *temp_metadata)
+        ? temp_metadata->getTableMetadata().processing_threads_num.load()
+        : 1;
     setStreamingTasks(createStreamingTasks(task_count));
     max_files_override.reset();
 }
@@ -580,6 +633,7 @@ void StorageObjectStorageQueue::setStreamingTasks(StreamingTasks tasks)
             task->refresh_epoch = streaming_tasks.front()->refresh_epoch;
     }
     streaming_tasks = std::move(tasks);
+    streaming_tasks_count = streaming_tasks.size();
 }
 
 void StorageObjectStorageQueue::startup()
@@ -903,12 +957,23 @@ void ReadFromObjectStorageQueue::initializePipeline(QueryPipelineBuilder & pipel
         throw Exception(ErrorCodes::TABLE_IS_DROPPED, "Table {} is dropped or detached", storage->getStorageID());
 
     size_t processing_threads_num = metadata->getTableMetadata().processing_threads_num;
+    /// Each source of a committing `SELECT` commits on its own. In ordered mode a source must not move the pointer
+    /// of a bucket past a file that another source is still reading, because that file can turn out to be rewritten
+    /// and has to be read again. A bucket is held by one source for the whole query, but without buckets all sources
+    /// share the single pointer, so read with one source.
+    if (commit_once_processed
+        && metadata->getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED
+        && !metadata->useBucketsForProcessing())
+        processing_threads_num = 1;
 
     createIterator(nullptr);
 
     auto parser_shared_resources
         = std::make_shared<FormatParserSharedResources>(context->getSettingsRef(), /*num_streams_=*/processing_threads_num);
     auto progress = std::make_shared<ObjectStorageQueueSource::ProcessingProgress>();
+    /// The action and its settings are captured together, see `after_processing_publication_mutex`.
+    std::shared_lock after_processing_lock(storage->after_processing_publication_mutex);
+    const auto after_processing = metadata->getTableMetadata().after_processing.load();
     for (size_t i = 0; i < processing_threads_num; ++i)
         pipes.emplace_back(storage->createSource(
             i /* processor_id */,
@@ -922,7 +987,9 @@ void ReadFromObjectStorageQueue::initializePipeline(QueryPipelineBuilder & pipel
             storage->format_settings,
             commit_once_processed,
             /*is_direct_select=*/true,
+            after_processing,
             /*is_deduplication_v2=*/false));
+    after_processing_lock.unlock();
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
     if (pipe.empty())
@@ -946,6 +1013,7 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
     const std::optional<FormatSettings> & source_format_settings,
     bool commit_once_processed,
     bool is_direct_select,
+    ObjectStorageQueueAction after_processing,
     bool is_deduplication_v2,
     size_t max_processed_files_override)
 {
@@ -956,6 +1024,55 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         commit_settings_copy = commit_settings;
         after_processing_settings_copy = after_processing_settings;
     }
+    /// `alter` publishes the action together with its destination settings, so a batch of the altered table never captures
+    /// `MOVE` without its destination. But the action lives in the Keeper metadata, which is shared by every table of the
+    /// Keeper path, while the destination belongs to each table: an `ALTER` of another table can turn this one to `MOVE`
+    /// while its own destination is missing or incomplete, which is valid for the action it was created with. Such a batch
+    /// would read and insert its files and then fail to move them, before the commit, so that the rows are inserted again
+    /// on every poll. It is not started, and no file is claimed, until this table gets a usable destination of its own.
+    if (after_processing == ObjectStorageQueueAction::MOVE)
+    {
+        try
+        {
+            checkMoveDestinationIsComplete(
+                !after_processing_settings_copy.after_processing_move_uri.empty(),
+                !after_processing_settings_copy.after_processing_move_access_key_id.empty(),
+                !after_processing_settings_copy.after_processing_move_secret_access_key.empty(),
+                !after_processing_settings_copy.after_processing_move_connection_string.empty(),
+                !after_processing_settings_copy.after_processing_move_container.empty(),
+                !after_processing_settings_copy.after_processing_move_prefix.empty());
+            /// The move uses only the destination of the storage type of the table, or else the prefix.
+            const bool has_destination_of_its_type = type == ObjectStorageType::Azure
+                ? !after_processing_settings_copy.after_processing_move_container.empty()
+                : !after_processing_settings_copy.after_processing_move_uri.empty();
+            if (!has_destination_of_its_type && after_processing_settings_copy.after_processing_move_prefix.empty())
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Move of processed objects requires specifying target bucket/container or prefix");
+            /// The rest of what the move checks of its destination before it copies anything. `CREATE` checks the Azure
+            /// credentials only for `after_processing = 'move'`, so a table created with another action can have a destination
+            /// without them, and the list of allowed hosts can be tightened after the table is created.
+            if (type == ObjectStorageType::Azure && !after_processing_settings_copy.after_processing_move_container.empty())
+                ObjectStorageQueuePostProcessor::checkAzureMoveDestination(
+                    after_processing_settings_copy.after_processing_move_connection_string,
+                    after_processing_settings_copy.after_processing_move_container);
+            checkMoveDestinationHost(
+                type,
+                after_processing_settings_copy.after_processing_move_uri,
+                after_processing_settings_copy.after_processing_move_connection_string,
+                after_processing_settings_copy.after_processing_move_container,
+                local_context->getRemoteHostFilter());
+        }
+        catch (Exception & e)
+        {
+            e.addMessage(
+                "The queue has `after_processing = 'move'`, which is shared by all tables of its Keeper path, but the move "
+                "destination of table {} is not usable, so no file is processed. Set it with `ALTER TABLE ... MODIFY SETTING`",
+                getStorageID().getNameForLogs());
+            throw;
+        }
+    }
+
     if (max_processed_files_override)
         commit_settings_copy.max_processed_files_before_commit = max_processed_files_override;
     return std::make_shared<ObjectStorageQueueSource>(
@@ -970,6 +1087,7 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         parser_shared_resources,
         commit_settings_copy,
         after_processing_settings_copy,
+        after_processing,
         std::move(metadata),
         local_context,
         max_block_size,
@@ -1178,11 +1296,12 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     const auto & table_metadata = metadata->getTableMetadata();
     const size_t processing_threads_num = table_metadata.processing_threads_num;
-    const bool use_parallel_inserts = parallel_inserts;
-    const size_t threads = use_parallel_inserts ? 1 : processing_threads_num;
+    const bool runs_parallel_inserts = runsParallelInserts(parallel_inserts, *metadata);
+    /// A queue migrated to buckets keeps the single task it was created with, so that task runs all threads.
+    const size_t threads = runs_parallel_inserts && streaming_tasks_count > 1 ? 1 : processing_threads_num;
 
     LOG_TRACE(log, "Using {} processing threads (processing_threads_num: {}, parallel_inserts: {}, async deduplicate: {})",
-        threads, processing_threads_num, use_parallel_inserts, is_deduplication_v2);
+        threads, processing_threads_num, runs_parallel_inserts, is_deduplication_v2);
 
     while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch) && !restarting_streaming_tasks)
     {
@@ -1232,6 +1351,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
         Pipes pipes;
         std::vector<std::shared_ptr<ObjectStorageQueueSource>> sources;
+        std::vector<size_t> processor_ids;
 
         pipes.reserve(threads);
         sources.reserve(threads);
@@ -1240,10 +1360,14 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             = std::make_shared<FormatParserSharedResources>(queue_context->getSettingsRef(), /*num_streams_=*/threads);
 
         auto processing_progress = std::make_shared<ProcessingProgress>();
-        std::vector<size_t> processor_ids;
         processor_ids.reserve(threads);
+        /// One value for the whole batch, so an `ALTER` applies from the next batch on. The action and its settings are
+        /// captured together, see `after_processing_publication_mutex`.
+        std::shared_lock after_processing_lock(after_processing_publication_mutex);
+        const auto after_processing = table_metadata.after_processing.load();
         for (size_t i = 0; i < threads; ++i)
         {
+            /// Unique per source, so that concurrent inserts never share the buckets of an ordered queue.
             size_t processor_id = streaming_tasks_index * threads + i;
             processor_ids.push_back(processor_id);
             auto source = createSource(
@@ -1258,12 +1382,14 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                 parsing_format_settings,
                 /*commit_once_processed=*/false,
                 /*is_direct_select=*/false,
+                after_processing,
                 is_deduplication_v2,
                 effective_max_files);
 
             pipes.emplace_back(source);
             sources.emplace_back(source);
         }
+        after_processing_lock.unlock();
         auto pipe = Pipe::unitePipes(std::move(pipes));
 
         block_io.pipeline.complete(std::move(pipe));
@@ -1389,27 +1515,15 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 void StorageObjectStorageQueue::postProcess(
     const StoredObjects & successful_objects,
     UnorderedSetWithMemoryTracking<String> & post_processing_failed_paths,
-    const ObjectStorageQueueMetadata & metadata) const
+    const ObjectStorageQueueMetadata & metadata,
+    ObjectStorageQueueAction after_processing,
+    const AfterProcessingSettings & after_processing_settings_) const
 {
-    std::optional<ObjectStorageQueuePostProcessor> post_processor;
-
     LOG_TEST(log, "Executing post process for {} objects", successful_objects.size());
-    {
-        std::lock_guard lock(mutex);
-        post_processor.emplace(
-            getContext(),
-            type,
-            object_storage,
-            getName(),
-            getStorageID(),
-            metadata.getTableMetadata(),
-            after_processing_settings);
-    }
-
-    if (post_processor)
-    {
-        post_processor->process(successful_objects, post_processing_failed_paths);
-    }
+    ObjectStorageQueuePostProcessor post_processor(
+        getContext(), type, object_storage, getStorageID(), after_processing, after_processing_settings_,
+        metadata.getKeeperIdentity());
+    post_processor.process(successful_objects, post_processing_failed_paths);
 }
 
 void StorageObjectStorageQueue::commit(
@@ -1428,11 +1542,16 @@ void StorageObjectStorageQueue::commit(
 
     PartitionLastProcessedFileInfoMap last_processed_file_per_partition;
     auto created_nodes = std::make_shared<LastProcessedFileInfoMap>();
+    /// In ordered mode a file of another source that is read again bounds which key may move the pointer.
+    std::map<size_t, String> reread_paths_per_bucket;
+    if (metadata.getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED)
+        for (const auto & source : sources)
+            source->collectRereadPaths(reread_paths_per_bucket);
     for (auto & source : sources)
     {
         source->prepareCommitRequests(
             requests, insert_succeeded, successful_objects,
-            last_processed_file_per_partition, created_nodes, exception_message, error_code);
+            last_processed_file_per_partition, created_nodes, exception_message, error_code, reread_paths_per_bucket);
     }
 
     // Use partition-based processing for both HIVE and REGEX modes
@@ -1452,12 +1571,33 @@ void StorageObjectStorageQueue::commit(
 
     ProfileEvents::increment(ProfileEvents::ObjectStorageQueueCommitRequests, requests.size());
 
+    /// Post-processing runs before the Keeper requests on purpose: an object that is no longer the
+    /// generation that was ingested throws out of here, so the batch is not committed as processed.
     UnorderedSetWithMemoryTracking<String> post_processing_failed_paths;
 
-    if (!successful_objects.empty()
-        && metadata.getTableMetadata().after_processing != ObjectStorageQueueAction::KEEP)
+    /// The sources share one file iterator, whose `after_processing` decided how their files were read.
+    const auto after_processing = sources.empty() ? ObjectStorageQueueAction::KEEP : sources.front()->getAfterProcessing();
+    if (!successful_objects.empty() && after_processing != ObjectStorageQueueAction::KEEP)
     {
-        postProcess(successful_objects, post_processing_failed_paths, metadata);
+        try
+        {
+            /// The settings captured with the action by the sources, as a concurrent `ALTER` may have changed them since.
+            postProcess(successful_objects, post_processing_failed_paths, metadata, after_processing, sources.front()->getAfterProcessingSettings());
+        }
+        catch (...)
+        {
+            /// Exclusive mode keeps no processing nodes in Keeper, so the batch's files are released here.
+            if (mode == ObjectStorageQueueMode::EXCLUSIVE && ObjectStorageQueuePostProcessor::isChangedGeneration(getCurrentExceptionCode()))
+            {
+                const auto message = getCurrentExceptionMessage(false);
+                for (auto & source : sources)
+                    source->releaseAfterChangedGeneration(message);
+            }
+            /// Ordered mode must read the new generation before later keys move the pointer past it.
+            if (mode == ObjectStorageQueueMode::ORDERED && ObjectStorageQueuePostProcessor::isChangedGeneration(getCurrentExceptionCode()))
+                sources.front()->invalidateFileIterator();
+            throw;
+        }
     }
 
     /// In exclusive mode nothing is written to Keeper, but the after_processing action may have
@@ -1633,6 +1773,7 @@ UInt64 StorageObjectStorageQueue::generateCommitID()
     "after_processing_move_uri",
     "after_processing_move_prefix",
     "after_processing_move_preserve_path",
+    "after_processing_move_preserve_tags",
     "after_processing_move_access_key_id",
     "after_processing_move_secret_access_key",
     "after_processing_move_connection_string",
@@ -1669,6 +1810,7 @@ UInt64 StorageObjectStorageQueue::generateCommitID()
     "after_processing_move_uri",
     "after_processing_move_prefix",
     "after_processing_move_preserve_path",
+    "after_processing_move_preserve_tags",
     "after_processing_move_access_key_id",
     "after_processing_move_secret_access_key",
     "after_processing_move_connection_string",
@@ -1700,6 +1842,7 @@ UInt64 StorageObjectStorageQueue::generateCommitID()
     "after_processing_move_uri",
     "after_processing_move_prefix",
     "after_processing_move_preserve_path",
+    "after_processing_move_preserve_tags",
     "after_processing_move_access_key_id",
     "after_processing_move_secret_access_key",
     "after_processing_move_connection_string",
@@ -1725,9 +1868,12 @@ static void checkNormalizedSetting(const std::string & name)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Setting is not normalized: {}", name);
 }
 
-bool StorageObjectStorageQueue::isSettingChangeable(const std::string & name, ObjectStorageQueueMode mode)
+bool StorageObjectStorageQueue::isSettingChangeable(const std::string & name, ObjectStorageQueueMode mode, ObjectStorageType storage_type)
 {
     checkNormalizedSetting(name);
+
+    if (storage_type != ObjectStorageType::S3 && name == "after_processing_move_preserve_tags")
+        return false;
 
     if (mode == ObjectStorageQueueMode::UNORDERED)
         return changeable_settings_unordered_mode.contains(name);
@@ -1830,7 +1976,7 @@ void StorageObjectStorageQueue::checkAlterIsPossible(const AlterCommands & comma
         {
             /// `new_settings` contains a full set of settings, changed and non-changed together.
             /// So we check whether setting is allowed to be changed only if it is actually changed.
-            if (!isSettingChangeable(setting.name, mode))
+            if (!isSettingChangeable(setting.name, mode, type))
             {
                 throw Exception(
                     ErrorCodes::SUPPORT_IS_DISABLED,
@@ -2004,7 +2150,7 @@ void StorageObjectStorageQueue::alter(
         std::optional<ObjectStorageQueueSettings> settings_in_keeper;
         auto differs_from_queue = [&](const SettingChange & setting)
         {
-            if (!ObjectStorageQueueTableMetadata::isStoredInKeeper(setting.name) || !isSettingChangeable(setting.name, mode))
+            if (!ObjectStorageQueueTableMetadata::isStoredInKeeper(setting.name) || !isSettingChangeable(setting.name, mode, type))
                 return false;
             if (local_shared_metadata_settings.get(setting.name) != setting.value)
                 return true;
@@ -2015,7 +2161,11 @@ void StorageObjectStorageQueue::alter(
 
         for (auto & setting : new_settings)
         {
-            LOG_TEST(log, "New setting {}: {}", setting.name, setting.value);
+            /// The keys of the move destination must not get into the log.
+            if (setting.name == "after_processing_move_secret_access_key" || setting.name == "after_processing_move_connection_string")
+                LOG_TEST(log, "New setting {}: [HIDDEN]", setting.name);
+            else
+                LOG_TEST(log, "New setting {}: {}", setting.name, setting.value);
 
             auto inserted = new_settings_set.emplace(setting.name).second;
             if (!inserted)
@@ -2034,7 +2184,7 @@ void StorageObjectStorageQueue::alter(
             if (!setting_changed)
                 continue;
 
-            if (!isSettingChangeable(setting.name, mode))
+            if (!isSettingChangeable(setting.name, mode, type))
             {
                 throw Exception(
                     ErrorCodes::SUPPORT_IS_DISABLED,
@@ -2069,6 +2219,19 @@ void StorageObjectStorageQueue::alter(
             }
 
             changed_settings.push_back(setting);
+        }
+        /// A setting change can turn the definition into a flattened move to GCS, which CREATE refuses.
+        if (std::ranges::any_of(changed_settings, [](const SettingChange & change)
+            { return change.name == "after_processing" || change.name.starts_with("after_processing_move_"); }))
+        {
+            ObjectStorageQueueSettings effective_settings;
+            effective_settings.applyChanges(new_settings);
+            if (effective_settings[ObjectStorageQueueSetting::after_processing] == ObjectStorageQueueAction::MOVE)
+                ObjectStorageQueuePostProcessor::checkS3MoveDestination(
+                    effective_settings[ObjectStorageQueueSetting::after_processing_move_uri],
+                    effective_settings[ObjectStorageQueueSetting::after_processing_move_prefix],
+                    effective_settings[ObjectStorageQueueSetting::after_processing_move_preserve_path],
+                    *object_storage);
         }
         /// The number of streaming tasks changes, so they are re-created once the running ones finish.
         const bool recreate_streaming_tasks = parallel_inserts_changed || (processing_threads_num_changed && new_parallel_inserts);
@@ -2122,14 +2285,63 @@ void StorageObjectStorageQueue::alter(
         {
             if (!processing_threads_num_changed)
                 new_processing_threads_num = metadata->getTableMetadata().processing_threads_num;
-            new_streaming_tasks = createStreamingTasks(new_parallel_inserts ? new_processing_threads_num : 1);
+            new_streaming_tasks = createStreamingTasks(runsParallelInserts(new_parallel_inserts, *metadata) ? new_processing_threads_num : 1);
+        }
+
+        /// The companion settings of `after_processing` are published all at once, under one lock, and the action itself
+        /// is published in Keeper metadata while `after_processing_publication_mutex` is still held exclusively. A batch
+        /// captures both under the shared lock, so it gets either the old action with the old destination or the new action
+        /// with the new destination, never a mix (e.g. the old `MOVE` with the credentials that this `ALTER` clears).
+        AfterProcessingSettings previous_after_processing_settings;
+        std::unique_lock after_processing_publication_lock(after_processing_publication_mutex);
+        {
+            std::lock_guard lock(mutex);
+            previous_after_processing_settings = after_processing_settings;
+            AfterProcessingSettings new_after_processing_settings = after_processing_settings;
+            for (const auto & change : changed_settings)
+            {
+                if (change.name == "after_processing_retries")
+                    new_after_processing_settings.after_processing_retries = static_cast<UInt32>(change.value.safeGet<UInt32>());
+                else if (change.name == "after_processing_move_uri")
+                    new_after_processing_settings.after_processing_move_uri = change.value.safeGet<String>();
+                else if (change.name == "after_processing_move_prefix")
+                    new_after_processing_settings.after_processing_move_prefix = change.value.safeGet<String>();
+                else if (change.name == "after_processing_move_preserve_path")
+                    new_after_processing_settings.after_processing_move_preserve_path = change.value.safeGet<bool>();
+                else if (change.name == "after_processing_move_preserve_tags")
+                    new_after_processing_settings.after_processing_move_preserve_tags = change.value.safeGet<bool>();
+                else if (change.name == "after_processing_move_access_key_id")
+                    new_after_processing_settings.after_processing_move_access_key_id = change.value.safeGet<String>();
+                else if (change.name == "after_processing_move_secret_access_key")
+                    new_after_processing_settings.after_processing_move_secret_access_key = change.value.safeGet<String>();
+                else if (change.name == "after_processing_move_connection_string")
+                    new_after_processing_settings.after_processing_move_connection_string = change.value.safeGet<String>();
+                else if (change.name == "after_processing_move_container")
+                    new_after_processing_settings.after_processing_move_container = change.value.safeGet<String>();
+                else if (change.name == "after_processing_tag_key")
+                    new_after_processing_settings.after_processing_tag_key = change.value.safeGet<String>();
+                else if (change.name == "after_processing_tag_value")
+                    new_after_processing_settings.after_processing_tag_value = change.value.safeGet<String>();
+            }
+            after_processing_settings = std::move(new_after_processing_settings);
         }
 
         /// Alter settings which are stored in keeper.
-        ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
+        try
         {
-            metadata->alterSettings(changed_settings, local_context);
-        });
+            ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
+            {
+                metadata->alterSettings(changed_settings, local_context);
+            });
+        }
+        catch (...)
+        {
+            /// The `ALTER` failed, so the table keeps its old definition, including the old destination.
+            std::lock_guard lock(mutex);
+            after_processing_settings = std::move(previous_after_processing_settings);
+            throw;
+        }
+        after_processing_publication_lock.unlock();
 
         /// Alter settings which are not stored in keeper.
         for (const auto & change : changed_settings)
@@ -2158,26 +2370,6 @@ void StorageObjectStorageQueue::alter(
                 list_objects_batch_size = change.value.safeGet<UInt64>();
             else if (change.name == "enable_hash_ring_filtering")
                 enable_hash_ring_filtering = change.value.safeGet<bool>();
-            else if (change.name == "after_processing_retries")
-                after_processing_settings.after_processing_retries = static_cast<UInt32>(change.value.safeGet<UInt32>());
-            else if (change.name == "after_processing_move_uri")
-                after_processing_settings.after_processing_move_uri = change.value.safeGet<String>();
-            else if (change.name == "after_processing_move_prefix")
-                after_processing_settings.after_processing_move_prefix = change.value.safeGet<String>();
-            else if (change.name == "after_processing_move_preserve_path")
-                after_processing_settings.after_processing_move_preserve_path = change.value.safeGet<bool>();
-            else if (change.name == "after_processing_move_access_key_id")
-                after_processing_settings.after_processing_move_access_key_id = change.value.safeGet<String>();
-            else if (change.name == "after_processing_move_secret_access_key")
-                after_processing_settings.after_processing_move_secret_access_key = change.value.safeGet<String>();
-            else if (change.name == "after_processing_move_connection_string")
-                after_processing_settings.after_processing_move_connection_string = change.value.safeGet<String>();
-            else if (change.name == "after_processing_move_container")
-                after_processing_settings.after_processing_move_container = change.value.safeGet<String>();
-            else if (change.name == "after_processing_tag_key")
-                after_processing_settings.after_processing_tag_key = change.value.safeGet<String>();
-            else if (change.name == "after_processing_tag_value")
-                after_processing_settings.after_processing_tag_value = change.value.safeGet<String>();
             else if (change.name == "commit_on_select")
                 commit_on_select = change.value.safeGet<UInt64>();
             else if (change.name == "deduplication_v2")
@@ -2315,6 +2507,7 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
         settings[ObjectStorageQueueSetting::after_processing_move_uri] = after_processing_settings.after_processing_move_uri;
         settings[ObjectStorageQueueSetting::after_processing_move_prefix] = after_processing_settings.after_processing_move_prefix;
         settings[ObjectStorageQueueSetting::after_processing_move_preserve_path] = after_processing_settings.after_processing_move_preserve_path;
+        settings[ObjectStorageQueueSetting::after_processing_move_preserve_tags] = after_processing_settings.after_processing_move_preserve_tags;
         settings[ObjectStorageQueueSetting::after_processing_move_access_key_id] = after_processing_settings.after_processing_move_access_key_id;
         settings[ObjectStorageQueueSetting::after_processing_move_secret_access_key] = after_processing_settings.after_processing_move_secret_access_key;
         settings[ObjectStorageQueueSetting::after_processing_move_connection_string] = after_processing_settings.after_processing_move_connection_string;
