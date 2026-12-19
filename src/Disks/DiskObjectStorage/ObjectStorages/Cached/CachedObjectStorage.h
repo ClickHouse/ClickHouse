@@ -104,6 +104,8 @@ public:
 
     [[nodiscard]] bool isRemote() const override { return object_storage->isRemote(); }
 
+    void checkRemoteHostFilter(const RemoteHostFilter & filter) const override { object_storage->checkRemoteHostFilter(filter); }
+
     void removeCacheIfExists(const std::string & path_key_for_cache) override;
 
     [[nodiscard]] bool supportsCache() const override { return true; }
@@ -146,6 +148,15 @@ public:
     std::shared_ptr<const S3::Client> tryGetS3StorageClient() override
     {
         return object_storage->tryGetS3StorageClient();
+    }
+#endif
+
+#if USE_GOOGLE_CLOUD
+    /// `getType()` reports the wrapped storage's type, so a caller that dispatches on it -- the
+    /// distributed cache does -- reaches this object believing it is the GCS storage itself.
+    [[nodiscard]] std::shared_ptr<const GCSObjectStorageSettings> getGCSObjectStorageSettings() const override
+    {
+        return object_storage->getGCSObjectStorageSettings();
     }
 #endif
 
