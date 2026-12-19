@@ -1,0 +1,124 @@
+---
+title: 'Como renomear uma coluna que faz parte da sorting key ou da chave primária'
+sidebarTitle: 'Renomear uma coluna-chave com uma coluna ALIAS'
+slug: /resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column
+description: 'Uma coluna usada em ORDER BY, PRIMARY KEY ou PARTITION BY não pode ser renomeada. Adicione uma coluna ALIAS para consultá-la com um novo nome sem regravar os dados e continuar usando o índice primário.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Data Modelling', 'Errors and Exceptions']
+keywords: ['RENAME COLUMN', 'ALIAS', 'ORDER BY', 'PRIMARY KEY', 'ALTER_OF_COLUMN_IS_FORBIDDEN', 'sorting key']
+---
+
+Uma coluna usada na expressão `ORDER BY`, `PRIMARY KEY` ou `PARTITION BY` de uma tabela `MergeTree` não pode ser renomeada. Se você só precisa consultá-la com outro nome, adicione uma coluna [`ALIAS`](/pt-BR/reference/statements/create/table#alias) que faça referência a ela. Trata-se apenas de uma alteração de metadados: nenhum dado é regravado, a tabela não é recriada e os filtros aplicados ao alias usam o índice primário da mesma forma que os filtros aplicados à coluna original.
+
+## A restrição {#the-restriction}
+
+```sql
+CREATE TABLE app_logs
+(
+    svc String,
+    ts DateTime('UTC'),
+    message String
+)
+ENGINE = MergeTree
+ORDER BY (svc, ts);
+
+INSERT INTO app_logs
+SELECT
+    ['auth', 'billing', 'checkout', 'search'][number % 4 + 1],
+    toDateTime('2026-01-01 00:00:00', 'UTC') + number,
+    concat('message ', toString(number))
+FROM numbers(100000);
+
+ALTER TABLE app_logs RENAME COLUMN svc TO service_name;
+```
+
+```text
+Code: 524. DB::Exception: Trying to ALTER RENAME key svc column which is a part of key expression. (ALTER_OF_COLUMN_IS_FORBIDDEN)
+```
+
+A referência de [`RENAME COLUMN`](/pt-BR/reference/statements/alter/column#rename-column) menciona essa limitação.
+
+## Adicionar uma coluna ALIAS {#add-an-alias-column}
+
+```sql
+ALTER TABLE app_logs ADD COLUMN service_name String ALIAS svc;
+```
+
+O novo nome pode ser usado em qualquer parte de uma consulta:
+
+```sql
+SELECT service_name, count() AS rows, max(ts) AS last_ts
+FROM app_logs
+WHERE service_name = 'search'
+GROUP BY service_name;
+```
+
+```text
+   ┌─service_name─┬──rows─┬─────────────last_ts─┐
+1. │ search       │ 25000 │ 2026-01-02 03:46:39 │
+   └──────────────┴───────┴─────────────────────┘
+```
+
+## Filtros no alias usam o índice primário {#filters-on-the-alias-use-the-primary-index}
+
+O ClickHouse substitui uma coluna alias pela respectiva expressão antes de planejar a consulta. `EXPLAIN indexes = 1` mostra que a condição sobre `service_name` é aplicada à coluna-chave `svc`:
+
+```sql
+EXPLAIN indexes = 1
+SELECT ts, message
+FROM app_logs
+WHERE service_name = 'search';
+```
+
+```text
+Output: ts, message
+
+ReadFromMergeTree (default.app_logs)
+   Read type: Default
+   Parts: 1 | Granules: 3
+   Output: ts, message
+   Prewhere filter
+   Prewhere filter column:  svc = 'search'
+   Indexes:
+     PrimaryKey
+       Keys:
+         svc
+       Condition: (svc in ['search', 'search'])
+       Parts: 1/1
+       Granules: 3/12
+       Search Algorithm: binary search
+     Ranges: 1
+```
+
+O plano é idêntico ao da mesma consulta com `WHERE svc = 'search'`: são lidos 3 de 12 grânulos. O mesmo vale para a poda de partições quando o alias se refere a uma coluna da chave de partição e para `ORDER BY service_name, ts`, que lê os dados na ordem da sorting key.
+
+## O que o alias não altera {#what-the-alias-does-not-change}
+
+A coluna armazenada mantém o nome. `svc` continua sendo a coluna-chave na definição da tabela, e o novo nome é uma expressão baseada nela:
+
+```sql
+SELECT name, type, default_kind, default_expression, is_in_sorting_key
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'app_logs';
+```
+
+```text
+   ┌─name─────────┬─type────────────┬─default_kind─┬─default_expression─┬─is_in_sorting_key─┐
+1. │ svc          │ String          │              │                    │                 1 │
+2. │ ts           │ DateTime('UTC') │              │                    │                 1 │
+3. │ message      │ String          │              │                    │                 0 │
+4. │ service_name │ String          │ ALIAS        │ svc                │                 0 │
+   └──────────────┴─────────────────┴──────────────┴────────────────────┴───────────────────┘
+```
+
+Isso tem algumas consequências:
+
+* Ambos os nomes funcionam em consultas, portanto as consultas existentes que usam `svc` não são afetadas.
+* `SELECT *` não retorna colunas alias. Especifique a coluna na consulta ou habilite a configuração [`asterisk_include_alias_columns`](/pt-BR/reference/settings/session-settings/asterisk-include#asterisk_include_alias_columns), que faz com que `SELECT *` retorne tanto `svc` quanto `service_name`.
+* Não é possível inserir dados em uma coluna alias. `INSERT INTO app_logs (service_name, ts, message) ...` falha com `No such column service_name in table default.app_logs` (`NO_SUCH_COLUMN_IN_TABLE`). Os processos de gravação continuam usando `svc`.
+* O alias pode ser removido a qualquer momento com `ALTER TABLE app_logs DROP COLUMN service_name`, comando que também não altera os dados.
+
+## Se a coluna armazenada precisar ter o novo nome {#if-the-stored-column-must-have-the-new-name}
+
+Renomear a coluna-chave armazenada exige uma nova tabela. Crie-a com os nomes de colunas desejados, copie os dados com `INSERT INTO ... SELECT` e troque as duas tabelas com [`EXCHANGE TABLES`](/pt-BR/reference/statements/exchange). Interrompa as gravações na tabela antes de iniciar a cópia e só as retome após a troca: as linhas inseridas na tabela antiga nesse intervalo não estarão na nova.

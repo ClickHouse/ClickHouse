@@ -3,6 +3,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionBaseAI.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Functions/AI/IAIProvider.h>
 #include <Functions/AI/AIQuotaTracker.h>
 
@@ -83,13 +84,19 @@ public:
 
     static FunctionPtr create(ContextPtr context)
     {
-        context->checkAccess(AccessType::aiSimilarity);
         return std::make_shared<FunctionAiSimilarity>(context);
     }
 
-    explicit FunctionAiSimilarity(ContextPtr context_) : context(context_) { FunctionBaseAI::throwIfNotAllowed(context); }
+    explicit FunctionAiSimilarity(ContextPtr context_) : context(context_), access_check(context_) {}
 
     [[nodiscard]] String getName() const override { return name; }
+
+    void checkAccessOnBuild() const override
+    {
+        access_check.check(AccessType::aiSimilarity);
+        FunctionBaseAI::throwIfNotAllowed(context);
+    }
+
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
@@ -113,15 +120,15 @@ public:
         FunctionArgumentDescriptors mandatory_args{
             {"text1", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String"},
             {"text2", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringOrNullableString), nullptr, "String"},
-            {"model", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
+            {"model", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
         };
         FunctionArgumentDescriptors optional_args{
-            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isColumnConst, "const Map(String, String)"},
+            {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isConstArgumentColumn, "const Map(String, String)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
         /// Always Nullable. The score is NULL when an operand is NULL/empty, or its embedding could not be computed.
-        return makeNullable(std::make_shared<DataTypeFloat32>());
+        return makeNullable(make_intrusive<DataTypeFloat32>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -139,10 +146,15 @@ public:
         /// Shared with the submitted requests so each one is self-contained and nothing dangles
         /// even if this call stops waiting for a future it handed out.
         std::shared_ptr<IAIProvider> provider = createAIProvider(
-            getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
+            getContext(),
+            params.collection.provider,
+            params.collection.endpoint,
+            params.collection.api_key,
+            params.collection.api_version,
+            params.collection.headers);
         if (!provider->supportsEmbeddings())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "AI provider '{}' does not support embeddings", params.collection.provider);
+                "AI provider of named collection '{}' does not support embeddings", params.collection.collection_name);
 
         if (input_rows_count == 0)
             return result_type->createColumn();
@@ -198,7 +210,8 @@ public:
         FunctionBaseAI::EmbeddingResult embedding_result;
         FunctionBaseAI::embedTexts(
             provider, model, dimensions, getName(), getContext()->getCurrentQueryId(), getContext()->getClientInfo().initial_query_id,
-            inputs, max_batch_size, max_concurrent_requests, policy, quota_tracker, embedding_result);
+            inputs, max_batch_size, max_concurrent_requests, policy, quota_tracker, embedding_result,
+            FunctionBaseAI::getResultCache(getContext()), params.collection, getContext()->getUserID());
 
         const auto & embeddings = embedding_result.embeddings;
 
@@ -253,6 +266,7 @@ private:
     static constexpr size_t model_arg_index = 2;
 
     ContextPtr context;
+    FunctionAccessCheck access_check;
     [[nodiscard]] ContextPtr getContext() const { return context; }
 };
 
