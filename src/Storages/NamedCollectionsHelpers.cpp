@@ -407,7 +407,8 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> * complex_args,
     const StorageID * dependent_table_id,
     const ASTSetQuery * settings,
-    bool is_replayed_definition)
+    bool is_replayed_definition,
+    const GetNamedCollectionFn & get_named_collection)
 {
     if (asts.empty())
         return nullptr;
@@ -416,11 +417,16 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     if (!collection_name.has_value())
         return nullptr;
 
-    NamedCollectionPtr collection;
-    if (throw_unknown_collection)
-        collection = NamedCollectionFactory::instance().get(*collection_name, context);
-    else
-        collection = NamedCollectionFactory::instance().tryGet(*collection_name, context);
+    NamedCollectionFactory::checkAccess(*collection_name, context);
+
+    NamedCollectionPtr collection = get_named_collection ? get_named_collection(*collection_name) : nullptr;
+    if (!collection)
+    {
+        if (throw_unknown_collection)
+            collection = NamedCollectionFactory::instance().get(*collection_name, context);
+        else
+            collection = NamedCollectionFactory::instance().tryGet(*collection_name, context);
+    }
 
     if (!collection)
         return nullptr;

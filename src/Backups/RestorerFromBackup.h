@@ -91,6 +91,10 @@ private:
     void loadSystemAccessTables();
     void checkAccessForObjectsFoundInBackup() const;
 
+    /// Runs the checks of the definition of each database to create that its engine makes with the user, see
+    /// `DatabaseFactory::EngineFeatures::check_definition_fn`.
+    void checkDefinitionsOfDatabasesToCreate();
+
     /// Applies the settings constraints check of `CREATE [OR REPLACE] USER/ROLE/SETTINGS PROFILE` to the entities to restore.
     void checkSettingsOfAccessEntitiesToRestore() const;
 
