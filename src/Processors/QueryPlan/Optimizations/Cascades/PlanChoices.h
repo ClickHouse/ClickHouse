@@ -14,6 +14,7 @@ namespace DB
 
 class Memo;
 struct CostConfig;
+class QueryFoldedConstantsCache;
 
 /// One cost-based choice of the Cascades memo: which alternative of a group answers a required property set.
 /// The extraction of the best plan makes the same choice for the same key wherever the plan reaches the key,
@@ -43,31 +44,33 @@ String dumpTypedProperties(const ExpressionProperties & properties);
 
 /// Short checks of what a key or a plan is: four hex digits that do not depend on the group numbers or on the order of
 /// the memo, so a pin still finds its key when other parts of the memo change, and does not select a key that only has
-/// the same label. They use the output columns of the groups and the reads below them (the step type, the table and
-/// the columns of each read), not step descriptions, which are shorter in a query that runs than in `EXPLAIN`.
+/// the same label. A group is identified by its logical subtree: the content of its first logical step (every parameter
+/// of the step, see `calculateStepContentHash`) and the identities of its inputs, so two groups match only if they
+/// compute the same. Step descriptions are not used: a query that runs has shorter ones than `EXPLAIN`.
 class Fingerprints
 {
 public:
-    explicit Fingerprints(const Memo & memo_) : memo(memo_) {}
+    /// `folded_constants` makes a constant that the query folded from a non-deterministic expression (`now()`) count as
+    /// that expression, so `EXPLAIN` and the query that runs after it agree.
+    Fingerprints(const Memo & memo_, const QueryFoldedConstantsCache * folded_constants_)
+        : memo(memo_), folded_constants(folded_constants_)
+    {
+    }
 
-    /// The step type and output columns of the key's group, the tables read below it and the required properties, which
-    /// include the node count of a distributed key.
+    /// The logical subtree of the key's group with the required properties, which include the node count of a
+    /// distributed key.
     [[nodiscard]] String ofKey(const DecisionKey & key);
 
-    /// The step type and output columns of the root group and the tables read below it: the same for every planning of
-    /// the same query or subquery, and different for the plans of the `IN` subqueries of a query.
+    /// The logical subtree of the root group: the same for every planning of the same query or subquery, and different
+    /// for subqueries that compute different results.
     [[nodiscard]] String ofPlan(GroupId root_group_id);
 
 private:
-    struct GroupIdentity
-    {
-        UInt64 hash = 0;
-        VectorWithMemoryTracking<UInt64> leaves;  /// Sorted hashes of the reads below the group.
-    };
-    const GroupIdentity & identity(GroupId group_id);
+    UInt64 identity(GroupId group_id);
 
     const Memo & memo;
-    UnorderedMapWithMemoryTracking<GroupId, GroupIdentity> identities;
+    const QueryFoldedConstantsCache * folded_constants;
+    UnorderedMapWithMemoryTracking<GroupId, UInt64> identities;
 };
 
 /// Labels `D1`, `D2`, ... of every key that the extraction can reach from the root. The keys are numbered by a

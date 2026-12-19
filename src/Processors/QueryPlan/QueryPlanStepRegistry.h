@@ -47,6 +47,10 @@ public:
         const std::string & name,
         IQueryPlanStep::Deserialization & ctx) const;
 
+    /// Whether a step of this name is registered. A step can be serializable without being registered when plan
+    /// serialization writes it in its own way (`DelayedCreatingSets`).
+    [[nodiscard]] bool has(const std::string & name) const { return steps.contains(name); }
+
     /// The version to write for a stream serialized at `plan_version`: the newest one the peer's
     /// release knows.
     [[nodiscard]] UInt64 versionToWrite(const std::string & name, UInt64 plan_version) const;

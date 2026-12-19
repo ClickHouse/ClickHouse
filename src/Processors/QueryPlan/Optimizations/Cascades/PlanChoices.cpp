@@ -6,9 +6,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
-#include <Storages/IStorage.h>
-#include <Storages/StorageSnapshot.h>
+#include <Processors/QueryPlan/Optimizations/calculateStepContentHash.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -100,7 +98,7 @@ void updateWithString(SipHash & hash, const String & value)
 
 }
 
-const Fingerprints::GroupIdentity & Fingerprints::identity(GroupId group_id)
+UInt64 Fingerprints::identity(GroupId group_id)
 {
     if (auto it = identities.find(group_id); it != identities.end())
         return it->second;
@@ -108,48 +106,20 @@ const Fingerprints::GroupIdentity & Fingerprints::identity(GroupId group_id)
     const auto group = memo.getGroup(group_id);
     const auto & expression = group->logical_expressions.empty() ? *group->physical_expressions.front() : *group->logical_expressions.front();
 
-    SipHash columns_hash;
-    for (const auto & name : expression.getQueryPlanStep()->getOutputHeader()->getNames())
-        updateWithString(columns_hash, name);
-
-    GroupIdentity result;
-    if (expression.inputs.empty())
-    {
-        SipHash leaf_hash;
-        updateWithString(leaf_hash, expression.getQueryPlanStep()->getName());
-        /// The table tells apart reads of tables with the same columns.
-        if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(expression.getQueryPlanStep());
-            source && source->getStorageSnapshot())
-            updateWithString(leaf_hash, source->getStorageSnapshot()->storage.getStorageID().getFullTableName());
-        leaf_hash.update(columns_hash.get64());
-        result.leaves.push_back(leaf_hash.get64());
-    }
-    else
-    {
-        for (const auto & input : expression.inputs)
-        {
-            /// Copied: the recursion adds entries to `identities`.
-            const auto input_leaves = identity(input.group_id).leaves;
-            result.leaves.insert(result.leaves.end(), input_leaves.begin(), input_leaves.end());
-        }
-        std::sort(result.leaves.begin(), result.leaves.end());
-    }
-
-    /// The step type tells apart groups with the same columns over the same tables, such as an `Expression` that keeps
-    /// the columns of the aggregation below it.
     SipHash hash;
-    updateWithString(hash, expression.getQueryPlanStep()->getName());
-    hash.update(columns_hash.get64());
-    for (const auto leaf : result.leaves)
-        hash.update(leaf);
-    result.hash = hash.get64();
-    return identities.emplace(group_id, std::move(result)).first->second;
+    hash.update(QueryPlanOptimizations::calculateStepContentHash(*expression.getQueryPlanStep(), folded_constants));
+    hash.update(expression.inputs.size());
+    for (const auto & input : expression.inputs)
+        hash.update(identity(input.group_id));
+    const UInt64 result = hash.get64();
+    identities.emplace(group_id, result);
+    return result;
 }
 
 String Fingerprints::ofKey(const DecisionKey & key)
 {
     SipHash hash;
-    hash.update(identity(key.group_id).hash);
+    hash.update(identity(key.group_id));
     updateWithString(hash, dumpTypedProperties(key.required_properties));
     return formatFingerprint(hash.get64());
 }
@@ -157,7 +127,7 @@ String Fingerprints::ofKey(const DecisionKey & key)
 String Fingerprints::ofPlan(GroupId root_group_id)
 {
     SipHash hash;
-    hash.update(identity(root_group_id).hash);
+    hash.update(identity(root_group_id));
     return formatFingerprint(hash.get64());
 }
 

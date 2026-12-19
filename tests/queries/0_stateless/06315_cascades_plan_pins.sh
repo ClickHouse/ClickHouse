@@ -130,6 +130,12 @@ TWO_SUBQUERIES="SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_fact
 LOG=$(PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {}}';" run "$TWO_SUBQUERIES FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1)
 FINGERPRINTS=$(grep -o -E "Cascades plan with the fingerprint [0-9a-f]+ has no pins" <<< "$LOG" | awk '{ print $6 }')
 echo "plans: $(wc -l <<< "$FINGERPRINTS"), distinct fingerprints: $(sort -u <<< "$FINGERPRINTS" | wc -l)"
+# The same for two subqueries over one table that differ only in a predicate.
+TWO_PREDICATES="SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_fact WHERE v = 1 GROUP BY k HAVING count() > 0)
+    OR k IN (SELECT k FROM pins_fact WHERE v = 2 GROUP BY k HAVING count() > 0)"
+LOG=$(PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {}}';" run "$TWO_PREDICATES FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1)
+FINGERPRINTS=$(grep -o -E "Cascades plan with the fingerprint [0-9a-f]+ has no pins" <<< "$LOG" | awk '{ print $6 }')
+echo "plans: $(wc -l <<< "$FINGERPRINTS"), distinct fingerprints: $(sort -u <<< "$FINGERPRINTS" | wc -l)"
 
 echo "-- 5. errors"
 REPORT=$(report "$JOIN_SMALL")
