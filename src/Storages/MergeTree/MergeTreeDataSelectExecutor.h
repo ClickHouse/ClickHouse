@@ -271,6 +271,10 @@ public:
         const Settings & settings,
         LoggerPtr log);
 
+    /// Calls `analyze_part(part_index)` for the parts until one of the calls returns false or throws, in the threads
+    /// of the index analysis if more than one part has its primary index to load.
+    static void analyzePartsInParallel(const RangesInDataParts & parts, const Settings & settings, const std::function<bool(size_t)> & analyze_part);
+
     /// Apply snapshot, virtual-column, min-max and partition filters before range analysis.
     static RangesInDataParts filterParts(
         const RangesInDataParts & parts,
