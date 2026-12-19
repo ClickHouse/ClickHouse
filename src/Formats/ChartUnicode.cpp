@@ -50,6 +50,18 @@ constexpr char32_t RIGHT_HALF_BLOCK = U'▐';
 constexpr char32_t RIGHT_ONE_EIGHTH_BLOCK = U'▕';
 constexpr char32_t BRAILLE_PATTERN_BLANK = U'⠀';
 
+/// The box-drawing characters of a line, by the directions in which it goes from the center of the cell.
+/// A cell where the line only goes to one side, at its ends, has a whole horizontal line.
+constexpr UInt8 LINE_LEFT = 1;
+constexpr UInt8 LINE_RIGHT = 2;
+constexpr UInt8 LINE_UP = 4;
+constexpr UInt8 LINE_DOWN = 8;
+constexpr char32_t LINE_CHARACTERS[16] = {
+    U'─', U'─', U'─', U'─',
+    U'╵', U'╯', U'╰', U'┴',
+    U'╷', U'╮', U'╭', U'┬',
+    U'│', U'┤', U'├', U'┼'};
+
 /// The dots of a Braille pattern, by the row and the column of the dot.
 constexpr UInt8 BRAILLE_DOTS[4][2] = {{0x01, 0x08}, {0x02, 0x10}, {0x04, 0x20}, {0x40, 0x80}};
 constexpr UInt8 BRAILLE_UPPER_DOTS = 0x01 | 0x08 | 0x02 | 0x10;
@@ -157,6 +169,69 @@ public:
             {
                 error += dx;
                 y += step_y;
+            }
+        }
+    }
+
+    /// A line of box-drawing characters: a cell for every column, with the corners where the line goes up or down,
+    /// as it is drawn by hand. Its points are ordered by X. The line stays inside the plot: [left, right) and [top, bottom).
+    ///
+    /// The line enters a column at its left edge and leaves it at its right edge, at the heights of the line there,
+    /// and in between it goes through the points that are inside the column. The column has a vertical segment
+    /// from the highest of these heights to the lowest one, the entry is connected to it from the left
+    /// and the exit to the right. So a spike between two columns is not lost, and the adjacent columns are connected,
+    /// because the exit of one column is the entry of the next one.
+    void polyline(const ChartScene::Polyline & polyline, UInt8 color, Int64 left, Int64 top, Int64 right, Int64 bottom)
+    {
+        const auto & points = polyline.points;
+        if (points.empty() || left >= right || top >= bottom)
+            return;
+
+        auto column_of = [&](Float64 x) { return std::clamp(static_cast<Int64>(std::floor(x)), left, right - 1); };
+        auto row_of = [&](Float64 y) { return std::clamp(static_cast<Int64>(std::floor(y)), top, bottom - 1); };
+        auto less_x = [](const ChartScene::Point & point, Float64 x) { return point.x < x; };
+
+        /// The height of the line at the position, which is between the first and the last point.
+        auto y_at = [&](Float64 x)
+        {
+            auto it = std::lower_bound(points.begin(), points.end(), x, less_x);
+            if (it == points.end())
+                return points.back().y;
+            if (it == points.begin() || it->x == x)
+                return it->y;
+            auto previous = std::prev(it);
+            return previous->y + (it->y - previous->y) * (x - previous->x) / (it->x - previous->x);
+        };
+
+        Int64 first_column = column_of(points.front().x);
+        Int64 last_column = column_of(points.back().x);
+        for (Int64 column = first_column; column <= last_column; ++column)
+        {
+            Float64 begin = column == first_column ? points.front().x : static_cast<Float64>(column);
+            Float64 end = column == last_column ? points.back().x : static_cast<Float64>(column + 1);
+
+            Int64 entry = row_of(y_at(begin));
+            Int64 exit = row_of(y_at(end));
+            Int64 highest = std::min(entry, exit);
+            Int64 lowest = std::max(entry, exit);
+            for (auto it = std::lower_bound(points.begin(), points.end(), begin, less_x); it != points.end() && it->x <= end; ++it)
+            {
+                highest = std::min(highest, row_of(it->y));
+                lowest = std::max(lowest, row_of(it->y));
+            }
+
+            for (Int64 row = highest; row <= lowest; ++row)
+            {
+                UInt8 connections = 0;
+                if (row == entry && column != first_column)
+                    connections |= LINE_LEFT;
+                if (row == exit && column != last_column)
+                    connections |= LINE_RIGHT;
+                if (row != highest)
+                    connections |= LINE_UP;
+                if (row != lowest)
+                    connections |= LINE_DOWN;
+                put(column, row, LINE_CHARACTERS[connections], color);
             }
         }
     }
@@ -567,9 +642,23 @@ void renderChartUnicode(const ChartScene & scene, bool color, bool ascii, WriteB
     for (const auto & bar : scene.bars)
         canvas.bar(bar, colorOfSeries(bar.series));
 
+    /// The lines are of box-drawing characters. There are no such characters in ASCII,
+    /// and the lines are of the dots in the upper and the lower halves of the cells, as the points are.
     for (const auto & polyline : scene.polylines)
-        for (size_t i = 1; i < polyline.points.size(); ++i)
-            canvas.line(polyline.points[i - 1], polyline.points[i], colorOfSeries(polyline.series));
+    {
+        if (ascii)
+        {
+            for (size_t i = 1; i < polyline.points.size(); ++i)
+                canvas.line(polyline.points[i - 1], polyline.points[i], colorOfSeries(polyline.series));
+        }
+        else
+        {
+            canvas.polyline(
+                polyline, colorOfSeries(polyline.series),
+                static_cast<Int64>(std::floor(scene.plot_left + EPSILON)), static_cast<Int64>(std::floor(scene.plot_top + EPSILON)),
+                static_cast<Int64>(std::ceil(scene.plot_right - EPSILON)), static_cast<Int64>(std::ceil(scene.plot_bottom - EPSILON)));
+        }
+    }
 
     for (const auto & dot : scene.dots)
         if (dot.visible)

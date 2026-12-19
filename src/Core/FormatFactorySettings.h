@@ -2115,7 +2115,7 @@ The representation of the chart written by the [`Chart`](/reference/formats/Char
 
 Possible values:
 - `auto` — `unicode` if the output is a terminal, `svg` otherwise.
-- `unicode` — text made of Unicode block and Braille characters. It is colored with ANSI escape sequences according to the setting [`output_format_pretty_color`](#output_format_pretty_color), and it is made of ASCII characters only if the setting [`output_format_pretty_grid_charset`](#output_format_pretty_grid_charset) is `ASCII`.
+- `unicode` — text made of Unicode box-drawing, block and Braille characters. It is colored with ANSI escape sequences according to the setting [`output_format_pretty_color`](#output_format_pretty_color), and it is made of ASCII characters only if the setting [`output_format_pretty_grid_charset`](#output_format_pretty_grid_charset) is `ASCII`.
 - `svg` — a standalone SVG document.
 )", 0, \
         {"26.12", "auto", "auto", "New setting: the representation of the chart written by the `Chart` output format."}) \

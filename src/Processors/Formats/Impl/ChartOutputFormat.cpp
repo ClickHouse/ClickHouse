@@ -320,7 +320,7 @@ For the boundaries of the tiles to be at round numbers, the plot can be narrower
 
 The representation is set by `chart_output`:
 
-- `unicode`: text with Braille patterns for lines and points, block elements for bars, and box-drawing characters for axes.
+- `unicode`: text with box-drawing characters for lines and axes, Braille patterns for points, and block elements for bars.
   The series differ by color, which is done with ANSI escape sequences under the control of the setting
   [`output_format_pretty_color`](/reference/settings/formats/output-format#output_format_pretty_color):
   by default, they are used only if the output is a terminal.
@@ -332,9 +332,9 @@ The representation is set by `chart_output`:
   and the tiles of a heatmap without colors of nine characters from the lightest to the heaviest one: `.:-=+*#%@`.
   The text is made for a terminal, where all characters have the same width.
   Where the text is shown with a font whose Braille patterns are not as wide as its other characters,
-  which happens on web pages, the plot is not as wide as the axis and the labels under it.
+  which happens on web pages, the points of a scatter plot are not as wide as the axis and the labels under it.
   The empty places before Braille patterns are blank Braille patterns (U+2800) rather than spaces,
-  so at least the lines of the plot keep their shape there. For a web page, use the `svg` representation.
+  so at least the points of the plot keep their places relative to each other there. For a web page, use the `svg` representation.
 - `svg`: a standalone SVG document without scripts and external resources. It has a light and a dark theme,
   chosen by the preferences of the viewer, and shows the values under the mouse pointer.
 - `auto` (the default): `unicode` if the output is a terminal, and `svg` otherwise.
