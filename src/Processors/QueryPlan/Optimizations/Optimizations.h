@@ -362,11 +362,12 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
 /// `rewrite_read_filters`: whether the read's PREWHERE and the filters and expressions right above it are rewritten (the text
-/// index injection and the direct read). The steps above them are rewritten either way.
-void processAndOptimizeTextIndexFunctions(
+/// index injection, the direct read and the `bloom_sliced` hint). The steps above them are rewritten either way.
+void processAndOptimizeIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
+    bool direct_read_from_bloom_sliced_index,
     bool rewrite_read_filters,
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings);

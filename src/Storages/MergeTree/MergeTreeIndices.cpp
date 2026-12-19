@@ -713,6 +713,30 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
     registerValidator("text", textIndexValidator);
     registerPotentialSubstreams("text", textIndexPotentialSubstreams());
 
+    registerCreator("bloom_sliced", bloomSlicedIndexCreator, Documentation{
+        .description = R"(
+An experimental, hint-only index of bit-sliced Bloom signatures over the tokens of string rows. It prunes marks for token and substring predicates and is much smaller than the `text` index, at the cost of false positives. It never produces false negatives: the original predicate is always evaluated on the rows that remain. Creating it requires the `allow_experimental_bloom_sliced_index` setting.
+
+Supported column types: `String`, `FixedString`, `Nullable(String)`, `LowCardinality(String)`, `LowCardinality(Nullable(String))`. The index is always built for the whole part, so it has no `GRANULARITY`.
+
+Arguments (all optional):
+- `tokenizer` - the tokenizer, as for the `text` index. Default: `ngrams(3)`.
+- `preprocessor` - an expression over the indexed column that is applied before tokenizing, as for the `text` index.
+- `false_positive_rate` - the target probability that a mark is selected for a token absent from all its rows. It is a rate per mark, not per signature: it is converted to a rate per signature using the number of signatures per mark, and `bits` and `hashes` are derived from it. Must be in (0, 1). Default: 0.05.
+- `rows_per_signature` - the number of adjacent rows that share one signature. Larger values make the index smaller, but a match in one row selects all rows of its group, so pruning becomes less precise. Default: 16.
+- `bits` - the width of a signature in bits. Default: 8192.
+- `hashes` - the maximum number of hash functions per token. Default: 4.
+- `min_hashes` - the minimum number of hash functions per token. Default: 1. Rare tokens get more hash functions and frequent tokens fewer, between `min_hashes` and `hashes`; `min_hashes = hashes` gives a fixed number of hash functions.
+Specifying `bits` or `hashes` disables their derivation from `false_positive_rate`.
+
+Supported predicates: `hasToken`, `hasAllTokens`, `LIKE`, `startsWith`, `endsWith`, `match` and `multiMatchAny` with a single pattern when the tokens required by the regular expression can be extracted, and `AND`/`OR` combinations of them. `NOT` never excludes rows. With a `preprocessor` other than `lower` or `upper` of the column (including `lowerUTF8` and `upperUTF8`, whose full case mapping can change the length of a string), the index also records, for each chunk of rows, the original tokens whose preprocessed form is missing from the stored tokens, so that predicates on the original column stay correct; such tokens prune nothing in that chunk. `ILIKE` and `hasTokenCaseInsensitive` use the index only with a `preprocessor` that is `lower` or `upper` of the column and an ASCII needle. A `LIKE` pattern with a backslash escape of an ordinary character is not used for pruning. Other predicates do not use the index.
+)",
+        /// No `GRANULARITY` clause: bloom_sliced indexes are always built for the whole part and the granularity is ignored.
+        .syntax = "INDEX name expr TYPE bloom_sliced(tokenizer = ngrams(3), false_positive_rate = 0.05, rows_per_signature = 16)",
+        .related = {"text", "tokenbf_v1"}});
+    registerValidator("bloom_sliced", bloomSlicedIndexValidator);
+    registerPotentialSubstreams("bloom_sliced", bloomSlicedIndexPotentialSubstreams());
+
     /// Index type 'hypothesis' is no longer supported.
     /// To allow loading tables with old indexes, register a dummy index which allows attach but
     /// throws an exception when the user attempts to create or use it.

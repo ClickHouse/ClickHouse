@@ -45,9 +45,10 @@ struct MergeTreeIndexSubstream
         TextIndexPostings,
         TextIndexPositions,
         TextIndexDocLengths,
+        BloomSlicedIndexBitmaps,
     };
 
-    Type type;
+    Type type = Type::Regular;
     /// Suffix that is added to the end of index substream's filename.
     String suffix;
     /// Extension of the index substream's file with data. Encodes the serialization version (".idx", "idx2", etc.)
@@ -58,7 +59,10 @@ struct MergeTreeIndexSubstream
         /// Text index postings and positions are not compressed by write buffer,
         /// because the compression is implicitly applied during building them.
         /// Document lengths are quantized `SmallFloat` bytes, which also cannot be compressed efficiently.
-        return type != Type::TextIndexPostings && type != Type::TextIndexPositions && type != Type::TextIndexDocLengths;
+        return type != Type::TextIndexPostings
+            && type != Type::TextIndexPositions
+            && type != Type::TextIndexDocLengths
+            && type != Type::BloomSlicedIndexBitmaps;
     }
 
     /// Text index document lengths are read like a column, so they have a mark per data granule of the part.

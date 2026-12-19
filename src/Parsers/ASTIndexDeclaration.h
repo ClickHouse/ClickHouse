@@ -16,6 +16,11 @@ class ASTIndexDeclaration : public IAST
 public:
     static constexpr auto DEFAULT_INDEX_GRANULARITY = 1uz;
     static constexpr auto DEFAULT_TEXT_INDEX_GRANULARITY = 100'000'000uz;
+    /// A `bloom_sliced` index must stay a single granule for the whole part: the reader treats the bitmap
+    /// of granule zero as covering every row. A part with this index has at most `UInt32` max rows, and
+    /// every complete mark has at least one row, so a granularity of 2^32 marks is never reached and the
+    /// writer never starts a second granule. It is `UInt64`, not `size_t`: 2^32 does not fit a 32-bit `size_t` (wasm32).
+    static constexpr UInt64 DEFAULT_BLOOM_SLICED_INDEX_GRANULARITY = 4'294'967'296ull;
     static constexpr auto DEFAULT_VECTOR_SIMILARITY_INDEX_GRANULARITY = 100'000'000uz;
 
     ASTIndexDeclaration() : granularity(0) {}

@@ -379,10 +379,11 @@ void optimizeTreeSecondPass(
         /// After index analysis. Only the steps above the filters of a read: `applyParallelReplicas` may leave them on the
         /// initiator, where the pass after it does not reach them. The read and its filters are rewritten after
         /// `applyParallelReplicas`, by whoever reads the parts.
-        processAndOptimizeTextIndexFunctions(
+        processAndOptimizeIndexFunctions(
             stack,
             nodes,
             optimization_settings.direct_read_from_text_index,
+            optimization_settings.direct_read_from_bloom_sliced_index,
             /*rewrite_read_filters=*/ false,
             optimization_settings.find_single_node_read,
             extra_settings);
@@ -531,10 +532,11 @@ void optimizeTreeSecondPass(
     traverseQueryPlan(stack, root,
         [&](auto &)
         {
-            processAndOptimizeTextIndexFunctions(
+            processAndOptimizeIndexFunctions(
                 stack,
                 nodes,
                 optimization_settings.direct_read_from_text_index,
+                optimization_settings.direct_read_from_bloom_sliced_index,
                 /*rewrite_read_filters=*/ true,
                 optimization_settings.find_single_node_read,
                 extra_settings);

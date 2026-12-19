@@ -1,0 +1,10 @@
+-- text index not materialized: bloom_sliced hint kept
+1
+42
+-- text index materialized in some parts
+42
+107
+-- text index fully materialized: text index wins
+0
+42
+107

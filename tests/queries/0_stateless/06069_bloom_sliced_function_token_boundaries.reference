@@ -1,0 +1,9 @@
+ngrams hasAllTokens	1
+ngrams hasToken	1
+ngrams hasToken absent	0
+splitByString hasToken	1
+splitByString hasTokenCaseInsensitive	1
+splitByString hasAllTokens	1
+sparseGrams tombstones	1
+rename with the setting disabled	1
+rename of the column of an alias	1
