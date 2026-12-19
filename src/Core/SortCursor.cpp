@@ -181,7 +181,7 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                         return false;
                     else
                     {
-                        initializeQueues<SpecializedSingleColumnSortCursor<QueueColumnType>>();
+                        initializeQueues<SingleColumnSortCursor<QueueColumnType>>();
                         return true;
                     }
                 });
