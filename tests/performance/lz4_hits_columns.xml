@@ -25,6 +25,7 @@
         <value>SilverlightVersion4</value>
         <value>Title</value>
         <value>TraficSourceID</value>
+        <value>URL</value>
         <value>URLCategoryID</value>
         <value>UserAgent</value>
         <value>UserAgentMinor</value>
