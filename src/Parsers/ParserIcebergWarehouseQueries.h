@@ -16,11 +16,27 @@ protected:
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
+/// ALTER ICEBERG WAREHOUSE name SET role_arn = '...' [, ...]
+class ParserAlterIcebergWarehouseQuery : public IParserBase
+{
+protected:
+    [[nodiscard]] const char * getName() const override { return "ALTER ICEBERG WAREHOUSE query"; }
+    bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
+};
+
 /// DROP ICEBERG WAREHOUSE [IF EXISTS] name
 class ParserDropIcebergWarehouseQuery : public IParserBase
 {
 protected:
     [[nodiscard]] const char * getName() const override { return "DROP ICEBERG WAREHOUSE query"; }
+    bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
+};
+
+/// SHOW CREATE ICEBERG WAREHOUSE name
+class ParserShowCreateIcebergWarehouseQuery : public IParserBase
+{
+protected:
+    [[nodiscard]] const char * getName() const override { return "SHOW CREATE ICEBERG WAREHOUSE query"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 

@@ -44,7 +44,17 @@ public:
         /// The definition changed between the read and the write.
         Conflict,
     };
-    /// Checks storage access with the new credential before storing it.
+    /// Unset field keeps its stored value.
+    struct CredentialChanges
+    {
+        std::optional<IcebergRESTCatalogWarehouseCredential::Type> type;
+        std::optional<String> role_arn;
+        std::optional<String> external_id;
+        std::optional<String> role_session_name;
+    };
+    /// Changes only set fields. Checks storage access with new credential before storing it.
+    ReplaceCredentialResult updateCredential(const String & name, const CredentialChanges & changes);
+    /// Changes all fields.
     ReplaceCredentialResult replaceCredential(const String & name, const IcebergRESTCatalogWarehouseCredential & credential);
 
     enum class DropResult

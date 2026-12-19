@@ -13,16 +13,27 @@
 namespace DB
 {
 
-namespace
-{
-
-/// Values of these settings are hidden in logs.
-bool isSecretSetting(std::string_view name)
+bool isIcebergWarehouseSecretSetting(std::string_view name)
 {
     static const auto secret_settings = DataLake::settingsToHide();
     return secret_settings.contains(String(name));
 }
 
+void formatIcebergWarehouseSettings(const SettingsChanges & changes, WriteBuffer & ostr, const IAST::FormatSettings & settings)
+{
+    bool first = true;
+    for (const auto & change : changes)
+    {
+        if (!first)
+            ostr << ", ";
+        first = false;
+
+        formatSettingName(change.name, ostr);
+        if (settings.show_secrets || !isIcebergWarehouseSecretSetting(change.name))
+            ostr << " = " << applyVisitor(FieldVisitorToString(), change.value);
+        else
+            ostr << " = " << HIDDEN_SECRET_LITERAL;
+    }
 }
 
 ASTPtr ASTCreateIcebergWarehouseQuery::clone() const
@@ -32,7 +43,7 @@ ASTPtr ASTCreateIcebergWarehouseQuery::clone() const
 
 bool ASTCreateIcebergWarehouseQuery::hasSecretParts() const
 {
-    return std::ranges::any_of(changes, [](const auto & change) { return isSecretSetting(change.name); });
+    return std::ranges::any_of(changes, [](const auto & change) { return isIcebergWarehouseSecretSetting(change.name); });
 }
 
 void ASTCreateIcebergWarehouseQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const
@@ -41,20 +52,7 @@ void ASTCreateIcebergWarehouseQuery::formatImpl(WriteBuffer & ostr, const Format
     if (if_not_exists)
         ostr << "IF NOT EXISTS ";
     ostr << backQuoteIfNeed(warehouse_name) << " SETTINGS ";
-
-    bool first = true;
-    for (const auto & change : changes)
-    {
-        if (!first)
-            ostr << ", ";
-        first = false;
-
-        formatSettingName(change.name, ostr);
-        if (settings.show_secrets || !isSecretSetting(change.name))
-            ostr << " = " << applyVisitor(FieldVisitorToString(), change.value);
-        else
-            ostr << " = " << HIDDEN_SECRET_LITERAL;
-    }
+    formatIcebergWarehouseSettings(changes, ostr, settings);
 }
 
 }

@@ -237,7 +237,18 @@ IcebergRESTCatalogWarehouseRegistry::create(const String & name, IcebergRESTCata
 IcebergRESTCatalogWarehouseRegistry::ReplaceCredentialResult
 IcebergRESTCatalogWarehouseRegistry::replaceCredential(const String & name, const IcebergRESTCatalogWarehouseCredential & credential)
 {
-    auto component_guard = Coordination::setCurrentComponent("IcebergRESTCatalogWarehouseRegistry::replaceCredential");
+    return updateCredential(
+        name,
+        {.type = credential.type,
+         .role_arn = credential.role_arn,
+         .external_id = credential.external_id,
+         .role_session_name = credential.role_session_name});
+}
+
+IcebergRESTCatalogWarehouseRegistry::ReplaceCredentialResult
+IcebergRESTCatalogWarehouseRegistry::updateCredential(const String & name, const CredentialChanges & changes)
+{
+    auto component_guard = Coordination::setCurrentComponent("IcebergRESTCatalogWarehouseRegistry::updateCredential");
     auto zookeeper = keeper_config.getZooKeeper(*context);
     const auto path = keeper_config.warehousePath(name);
 
@@ -248,7 +259,19 @@ IcebergRESTCatalogWarehouseRegistry::replaceCredential(const String & name, cons
         return ReplaceCredentialResult::NotFound;
 
     auto definition = IcebergRESTCatalogWarehouseDefinition::fromKeeperData(data, path);
-    definition.credential = credential;
+    /// Settings of old type are removed.
+    if (changes.type && *changes.type != definition.credential.type)
+    {
+        definition.credential = {};
+        definition.credential.type = *changes.type;
+    }
+    if (changes.role_arn)
+        definition.credential.role_arn = *changes.role_arn;
+    if (changes.external_id)
+        definition.credential.external_id = *changes.external_id;
+    if (changes.role_session_name)
+        definition.credential.role_session_name = *changes.role_session_name;
+    definition.validate();
     validateServerCredentialLocation(definition);
     checkStorageAccess(name, definition);
 
