@@ -5,9 +5,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # `EXPLAIN cascades_choices = 1` prints the choices of the Cascades plan: for each key (a group and its required
-# properties) a label `D<n>`, the chosen alternative and the other alternatives. The parameter
-# `_internal_cascades_choose` replaces the choice of a key with another alternative. The digest and the labels
-# depend on the memo, so the test reads them from the report; it prints only the plan shapes and the results.
+# properties) a label `D<n>.<fingerprint>`, the chosen alternative and the other alternatives. The parameter
+# `_internal_cascades_choose` replaces the choice of a key with another alternative, for the plan `P<n>.<fingerprint>`.
+# The labels depend on the memo, so the test reads them from the report; it prints only the plan shapes and the results.
 
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE pins_fact (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
@@ -39,20 +39,21 @@ function report()
     run "EXPLAIN cascades_choices = 1 $1"
 }
 
-# The label of the key whose chosen alternative matches the pattern (the line after the key's header).
+# The label `D<n>.<fingerprint>` of the key whose chosen alternative matches the pattern (the line after the key's header).
 function label_of_chosen()
 {
-    awk -v pattern="$2" '/^ *D[0-9]+  group/ { label = $1; next } label != "" && $0 ~ pattern { print label; exit } { label = "" }' <<< "$1"
+    awk -v pattern="$2" '/^ *D[0-9]+\.[0-9a-f]+  group/ { label = $1; next } label != "" && $0 ~ pattern { print label; exit } { label = "" }' <<< "$1"
 }
 
-function digest_of()
+# The label `P<n>.<fingerprint>` of the plan, from the first line of its report.
+function plan_of()
 {
     head -n1 <<< "$1" | awk '{ print $2 }'
 }
 
 function pins()
 {
-    echo "SET param__internal_cascades_choose = '{\"version\": 1, \"digest\": \"$1\", \"pins\": {$2}}';"
+    echo "SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {\"$1\": {$2}}}';"
 }
 
 # Prints the join and aggregation strategies and the exchanges of the plan, in the order of the plan.
@@ -79,9 +80,11 @@ echo "-- 1. a broadcast join pinned to a shuffle join"
 REPORT=$(report "$JOIN_SMALL")
 LABEL=$(label_of_chosen "$REPORT" "^ *Broadcast HashJoin")
 echo "chosen: $(plan_shape "$JOIN_SMALL" | grep JoinLogical)"
-PINS=$(pins "$(digest_of "$REPORT")" "\"$LABEL\": \"Shuffle HashJoin\"")
+PINS=$(pins "$(plan_of "$REPORT")" "\"$LABEL\": \"Shuffle HashJoin\"")
 echo "pinned: $(plan_shape "$JOIN_SMALL" | grep JoinLogical)"
 report "$JOIN_SMALL" | grep -c -E "^pins: 1 applied|\[pinned\]"
+# A query that runs writes the pins it applies to its log.
+run "$JOIN_SMALL FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1 | grep -o -E "Pin D[0-9]+\.[0-9a-f]+: 'Shuffle HashJoin', the search chose 'Broadcast HashJoin'" | sed -E 's/D[0-9]+\.[0-9a-f]+/<label>/' | head -1
 same_result "$JOIN_SMALL"
 PINS=""
 
@@ -89,7 +92,7 @@ echo "-- 2. a shuffle join pinned to a broadcast join"
 REPORT=$(report "$JOIN_LARGE")
 LABEL=$(label_of_chosen "$REPORT" "^ *Shuffle HashJoin")
 echo "chosen: $(plan_shape "$JOIN_LARGE" | grep JoinLogical)"
-PINS=$(pins "$(digest_of "$REPORT")" "\"$LABEL\": \"Broadcast HashJoin\"")
+PINS=$(pins "$(plan_of "$REPORT")" "\"$LABEL\": \"Broadcast HashJoin\"")
 echo "pinned: $(plan_shape "$JOIN_LARGE" | grep JoinLogical)"
 same_result "$JOIN_LARGE"
 PINS=""
@@ -99,7 +102,7 @@ REPORT=$(report "$AGGREGATION")
 LABEL=$(label_of_chosen "$REPORT" "^ *Expression")
 echo "chosen:"
 plan_shape "$AGGREGATION"
-PINS=$(pins "$(digest_of "$REPORT")" "\"$LABEL\": \"GatherExchange\"")
+PINS=$(pins "$(plan_of "$REPORT")" "\"$LABEL\": \"GatherExchange\"")
 echo "pinned:"
 plan_shape "$AGGREGATION"
 same_result "$AGGREGATION"
@@ -107,17 +110,20 @@ PINS=""
 
 echo "-- 4. errors"
 REPORT=$(report "$JOIN_SMALL")
-DIGEST=$(digest_of "$REPORT")
+PLAN=$(plan_of "$REPORT")
 LABEL=$(label_of_chosen "$REPORT" "^ *Broadcast HashJoin")
 function error_of()
 {
     PINS=$(pins "$1" "$2")
-    run "EXPLAIN cascades_choices = 1 $JOIN_SMALL" 2>&1 | grep -o -E "is not a label of this memo|has no alternative 'No such join'|its alternatives are: [^.]*Shuffle HashJoin|was not used|^pins: not applied" | sort -u
+    run "EXPLAIN cascades_choices = 1 $JOIN_SMALL" 2>&1 | grep -o -E "is not a key label of the form|is not in this plan|has no alternative 'No such join'|its alternatives are: [^.]*Shuffle HashJoin|was not used|^pins: [0-9]+ applied" | sort -u
     PINS=""
 }
-error_of "$DIGEST" "\"D100000\": 1"
-error_of "$DIGEST" "\"$LABEL\": \"No such join\""
+error_of "$PLAN" "\"D1\": 1"
+error_of "$PLAN" "\"D100000.0000\": 1"
+error_of "$PLAN" "\"$LABEL\": \"No such join\""
 # The key of the shuffle join's input is reached only when the join is pinned to the shuffle join.
 SHUFFLE_INPUT=$(awk -v label="$LABEL" '$1 == label { found = 1; next } found && /Shuffle HashJoin  / { sub(/.*inputs /, ""); split($0, inputs, ", "); print inputs[1]; exit }' <<< "$REPORT")
-error_of "$DIGEST" "\"$SHUFFLE_INPUT\": 1"
-error_of "0000000000000000" "\"$LABEL\": \"Shuffle HashJoin\""
+SHUFFLE_INPUT=$(awk -v short="$SHUFFLE_INPUT" '{ label = $1; sub(/\..*/, "", label) } label == short && / group / { print $1; exit }' <<< "$REPORT")
+error_of "$PLAN" "\"$SHUFFLE_INPUT\": 1"
+# The pins of another plan are not applied to this one: the report has no `pins:` line.
+echo "other plan: $(error_of "P1.0000" "\"$LABEL\": \"Shuffle HashJoin\"" | wc -l) lines"

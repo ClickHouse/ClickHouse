@@ -1309,17 +1309,17 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 if (settings.cascades_choices > 0)
                 {
                     optimization_settings.cascades_choices_level = settings.cascades_choices;
-                    optimization_settings.cascades_choices_report = std::make_shared<String>();
+                    optimization_settings.cascades_choices_report = std::make_shared<QueryPlanOptimizationSettings::CascadesChoicesReport>();
                 }
                 plan.optimize(optimization_settings);
 
                 if (settings.cascades_choices > 0)
                 {
-                    if (optimization_settings.cascades_choices_report->empty())
+                    if (optimization_settings.cascades_choices_report->text.empty())
                         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Option 'cascades_choices' needs a plan of the Cascades optimizer "
                             "(make_distributed_plan = 1, enable_cascades_optimizer = 1)");
-                    buf << *optimization_settings.cascades_choices_report;
+                    buf << optimization_settings.cascades_choices_report->text;
                     break;
                 }
 

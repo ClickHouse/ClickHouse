@@ -439,26 +439,31 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
     const bool has_pins_parameter = query_parameters.contains(CascadesParams::CHOOSE);
     const DecisionKey root_key{subtree_root_group_id, required_properties};
     std::optional<DecisionLabels> labels;
-    String memo_digest;
+    std::optional<Fingerprints> fingerprints;
+    String plan_fingerprint;
     std::optional<PlanPins> pins;
     if (report_level > 0 || has_pins_parameter)
     {
         labels.emplace(memo, root_key);
-        memo_digest = computeMemoDigest(memo);
+        fingerprints.emplace(memo);
+        plan_fingerprint = fingerprints->ofPlan(subtree_root_group_id);
     }
     if (has_pins_parameter)
     {
-        pins = parsePlanPins(query_parameters.at(CascadesParams::CHOOSE), memo, *labels, memo_digest);
-        if (pins->digest_mismatch)
-            LOG_DEBUG(log, "The pins parameter has digest {}, this memo has {}; the pins are not applied", pins->digest, memo_digest);
+        pins = parsePlanPins(query_parameters.at(CascadesParams::CHOOSE), memo, *labels, *fingerprints, plan_fingerprint);
+        if (pins)
+            LOG_DEBUG(log, "Cascades plan with the fingerprint {} has {} pins", plan_fingerprint, pins->alternative_of_key.size());
+        else
+            LOG_DEBUG(log, "Cascades plan with the fingerprint {} has no pins in the pins parameter", plan_fingerprint);
     }
-    const bool pins_active = pins && pins->active();
+    const bool pins_active = pins.has_value();
     VectorWithMemoryTracking<ExtractedNode> extracted_nodes;
 
     auto label_of = [&](const DecisionKey & key)
     {
         auto label = labels ? labels->find(key) : std::nullopt;
-        return label ? DecisionLabels::format(*label) : fmt::format("group #{} {}", key.group_id, key.required_properties.dump());
+        return label ? DecisionLabels::format(*label, fingerprints->ofKey(key))
+                     : fmt::format("group #{} {}", key.group_id, key.required_properties.dump());
     };
 
     /// Select the pinned alternative of a key, or the cheapest implementation that is not on the current path.
@@ -474,7 +479,12 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "The pins form a cycle: the pinned alternative '{}' of {} is already on the plan above it",
                         getChoiceName(*it->second), label_of(key));
-                pins->used_keys.insert(key);
+                if (pins->used_keys.insert(key).second)
+                {
+                    const auto best = memo.getGroup(key.group_id)->getBestImplementation(key.required_properties, cost_config, active_path);
+                    LOG_DEBUG(log, "Pin {}: '{}', the search chose '{}'", pins->label_of_key.at(key), getChoiceName(*it->second),
+                        best.expression ? getChoiceName(*best.expression) : String("nothing"));
+                }
                 return {it->second, true};
             }
         }
@@ -617,8 +627,14 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
                     getChoiceName(*alternative));
 
     if (report_level > 0)
-        *optimization_settings.cascades_choices_report
-            += formatChoicesReport(memo, cost_config, *labels, extracted_nodes, memo_digest, pins, report_level);
+    {
+        auto & report = *optimization_settings.cascades_choices_report;
+        ++report.plans;
+        const String plan_label = fmt::format("P{}.{}", report.plans, plan_fingerprint);
+        if (!report.text.empty())
+            report.text += "\n";
+        report.text += formatChoicesReport(memo, cost_config, *labels, *fingerprints, extracted_nodes, plan_label, pins, report_level);
+    }
 
     return result;
 }

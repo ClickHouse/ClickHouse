@@ -2,6 +2,7 @@
 chosen: JoinLogical (Broadcast HashJoin
 pinned: JoinLogical (Shuffle HashJoin
 2
+Pin <label>: 'Shuffle HashJoin', the search chose 'Broadcast HashJoin'
 same result
 -- 2. a shuffle join pinned to a broadcast join
 chosen: JoinLogical (Shuffle HashJoin
@@ -16,8 +17,9 @@ Aggregating
 ShuffleExchange
 same result
 -- 4. errors
-is not a label of this memo
+is not a key label of the form
+is not in this plan
 has no alternative 'No such join'
 its alternatives are: 1 'Broadcast HashJoin swapped', 2 'Shuffle HashJoin swapped', 3 'Broadcast HashJoin', 4 'Shuffle HashJoin
 was not used
-pins: not applied
+other plan: 0 lines
