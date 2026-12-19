@@ -48,9 +48,11 @@ To use the gRPC interface set `grpc_port` in the main [server configuration](/co
              Supported levels: none, low, medium, high -->
         <compression_level>medium</compression_level>
 
-        <!-- Send/receive message size limits in bytes. -1 means unlimited -->
+        <!-- Send/receive message size limits in bytes. -1 means unlimited.
+             The receive limit also bounds the memory of a client before authentication,
+             because the credentials are inside the first message. It applies to the decompressed size. -->
         <max_send_message_size>-1</max_send_message_size>
-        <max_receive_message_size>-1</max_receive_message_size>
+        <max_receive_message_size>16777216</max_receive_message_size>
     </grpc>
 ```
 
