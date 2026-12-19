@@ -40,6 +40,8 @@ void ExpressionStatistics::dump(WriteBuffer & out) const
     for (const auto & column : column_statistics)
         out << "`" << column.first << "` NDV : " << column.second.num_distinct_values
             << " avg_bytes: " << column.second.avg_bytes << "\n";
+    for (const auto & [column_name, _] : distinct_values_from_metadata.columns)
+        out << "`" << column_name << "` distinct values from metadata on request\n";
     UnorderedSetWithMemoryTracking<const void *> visited_classes;
     for (const auto & [member, class_ptr] : equivalences.getMemberToClassMap())
     {
@@ -336,8 +338,9 @@ void fillMergeTreeReadBytes(ExpressionStatistics & statistics, const ReadFromMer
 /// The statistics of the input columns that a step with `actions` passes to its output without a name in the
 /// actions. See `ActionsDAG::updateHeader`: a column of the input that is not an input of `actions` goes to the
 /// output unchanged.
-static UnorderedMapWithMemoryTracking<String, ColumnStats> statsOfColumnsPassedWithoutName(
-    const UnorderedMapWithMemoryTracking<String, ColumnStats> & input_column_stats, const ActionsDAG & actions, const Block & output_header)
+template <typename Stats>
+static UnorderedMapWithMemoryTracking<String, Stats> statsOfColumnsPassedWithoutName(
+    const UnorderedMapWithMemoryTracking<String, Stats> & input_column_stats, const ActionsDAG & actions, const Block & output_header)
 {
     UnorderedSetWithMemoryTracking<String> names_in_actions;
     for (const auto * input : actions.getInputs())
@@ -345,7 +348,7 @@ static UnorderedMapWithMemoryTracking<String, ColumnStats> statsOfColumnsPassedW
     for (const auto * output : actions.getOutputs())
         names_in_actions.insert(output->result_name);
 
-    UnorderedMapWithMemoryTracking<String, ColumnStats> passed;
+    UnorderedMapWithMemoryTracking<String, Stats> passed;
     for (const auto & [column_name, stats] : input_column_stats)
     {
         if (!names_in_actions.contains(column_name) && output_header.has(column_name))
@@ -359,6 +362,17 @@ void remapColumnStatsOfStep(
 {
     auto passed = statsOfColumnsPassedWithoutName(mapped, actions, output_header);
     QueryPlanOptimizations::remapColumnStats(mapped, actions);
+    mapped.insert(passed.begin(), passed.end());
+}
+
+void remapDistinctValuesFromMetadataOfStep(
+    UnorderedMapWithMemoryTracking<String, String> & mapped, const ActionsDAG & actions, const Block & output_header)
+{
+    if (mapped.empty())
+        return;
+
+    auto passed = statsOfColumnsPassedWithoutName(mapped, actions, output_header);
+    QueryPlanOptimizations::remapDistinctValuesFromMetadata(mapped, actions);
     mapped.insert(passed.begin(), passed.end());
 }
 
@@ -495,6 +509,8 @@ std::optional<ExpressionStatistics> estimateStatistics(QueryPlan::Node & node)
                 remapColumnStatsOfStep(column_sizes, filter_step->getExpression(), *filter_step->getOutputHeader());
             }
             stats->column_statistics = std::move(relation_stats.column_stats);
+            /// Only a read that returns all rows of its parts has them: a filter has dropped them.
+            stats->distinct_values_from_metadata = std::move(relation_stats.distinct_values_from_metadata);
             for (const auto & [column_name, column_size] : column_sizes)
             {
                 auto & column_stats = stats->column_statistics[column_name];

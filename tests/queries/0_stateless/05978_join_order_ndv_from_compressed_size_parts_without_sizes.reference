@@ -1,0 +1,10 @@
+t_mostly_compact	Compact	100000
+t_mostly_compact	Wide	1000
+t_mostly_wide	Wide	100000
+t_mostly_wide	Compact	1000
+One key in the 1000 rows of the Wide part, with 100000 rows of unknown keys in the Compact part.
+The self-join has 1100000 rows	1100000
+It is not estimated as a join on a constant: the key has thousands of values rather than one	1
+Without the estimate: a join with a unique key	101000
+16 keys in the 100000 rows of the Wide part, with 1000 rows of unknown keys in the Compact part.
+The estimate stays that of the Wide part	1

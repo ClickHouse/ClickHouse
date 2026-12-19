@@ -1,0 +1,6 @@
+The rows of the key 1 repeat 128 times and the other rows are dropped: one key is left	1
+1 if the join is estimated at the same rows with the estimate from the compressed size and without it.
+The join above arrayJoin	Cascades	2	1
+The join above arrayJoin	regular	2	1
+The join of the table itself	Cascades	2	0
+The join of the table itself	regular	2	0

@@ -1,0 +1,6 @@
+Joins with the unique key: 1 if the join is estimated at the same rows with the estimate from the compressed size and without it.
+INTERSECT ALL of a measured key with the foreign key	2	1
+INTERSECT ALL of the foreign key with a measured key	2	1
+The foreign key itself	2	0
+UNION ALL of the foreign key with itself	2	1
+With the estimate, the join of the foreign key itself has at most the rows of its larger input	1

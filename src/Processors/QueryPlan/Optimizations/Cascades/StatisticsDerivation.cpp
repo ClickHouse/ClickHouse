@@ -194,8 +194,14 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
                     auto other_column = other.column_statistics.find(input_headers.at(input_index)->getByPosition(position).name);
                     if (other_column == other.column_statistics.end())
                         continue;
-                    output_column->second.num_distinct_values
-                        = std::min(output_column->second.num_distinct_values, other_column->second.num_distinct_values);
+                    /// A smaller count taken from the column of another input is as good as it is there, as for the
+                    /// keys of a join, see `updateJoinKeyDistinctCounts`.
+                    if (other_column->second.num_distinct_values < output_column->second.num_distinct_values)
+                    {
+                        output_column->second.num_distinct_values = other_column->second.num_distinct_values;
+                        if (!hasMeasuredDistinctCount(other_column->second))
+                            output_column->second.ndv_provenance.add(Unmodeled);
+                    }
                 }
             }
             /// Without the clamp a row-count reduction could leave a column NDV above the row count.
@@ -229,6 +235,14 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
     {
         group->statistics = ExpressionStatistics();
     }
+
+    /// The numbers of distinct values estimated from metadata describe the rows that a read returns. Only an
+    /// expression that keeps the rows passes them on (see `deriveExpressionStatistics`): any other step may drop,
+    /// repeat or change rows, also one that is added later, so it forgets them here. An expression with `arrayJoin`
+    /// repeats and drops rows as well, and the regular estimator takes it for an array join (`classifyUnaryStepStats`).
+    const auto * passing_expression = typeid_cast<const ExpressionStep *>(plan_step);
+    if (!passing_expression || !passing_expression->getTransformTraits().preserves_number_of_rows)
+        group->statistics->distinct_values_from_metadata.clear();
 
     LOG_TEST(log, "Derived statistics for group #{}:\n{}",
         group_id, group->statistics->dump());
@@ -357,17 +371,34 @@ ExpressionStatistics StatisticsDerivation::deriveJoinStatistics(
         auto left_column_statistics = left_statistics.column_statistics.find(left_column);
         auto right_column_statistics = right_statistics.column_statistics.find(right_column);
 
-        UInt64 left_number_of_distinct_values = 1;
-        UInt64 right_number_of_distinct_values = 1;
-        if (left_column_statistics != left_statistics.column_statistics.end())
-            left_number_of_distinct_values = left_column_statistics->second.num_distinct_values;
-        if (right_column_statistics != right_statistics.column_statistics.end())
-            right_number_of_distinct_values = right_column_statistics->second.num_distinct_values;
+        /// A key can have the effective number of distinct values estimated from metadata instead of a distinct
+        /// count (`ExpressionStatistics::distinct_values_from_metadata`). A key without statistics, or with NDV 0
+        /// (a read records it for a column without statistics), has no known number of distinct values; its row
+        /// count bounds it.
+        KeyDistinctValues key_distinct_values;
+        const auto add_key
+            = [&](const String & column, auto column_statistics, const ExpressionStatistics & side_statistics, UInt64 row_count)
+        {
+            if (const auto from_metadata = side_statistics.distinct_values_from_metadata.get(column))
+                key_distinct_values.add(from_metadata, *from_metadata, true, 0);
+            else if (column_statistics != side_statistics.column_statistics.end() && column_statistics->second.num_distinct_values > 0)
+                key_distinct_values.add(
+                    column_statistics->second.num_distinct_values,
+                    column_statistics->second.num_distinct_values,
+                    false,
+                    hasMeasuredDistinctCount(column_statistics->second) ? 0 : row_count);
+            else
+                key_distinct_values.add(std::nullopt, row_count, false, row_count);
+        };
+        add_key(left_column, left_column_statistics, left_statistics, left_row_count);
+        add_key(right_column, right_column_statistics, right_statistics, right_row_count);
 
         /// Estimate `JOIN` equality predicate selectivity as 1 / max(NDV(A), NDV(B)) based on assumption that distinct values have equal probabilities.
+        /// With a number of distinct values estimated from metadata, a key without a measured one takes its row
+        /// count, see `KeyDistinctValues::getNumberOfDistinctValues`.
         /// An empty relation or a supplied hint can carry NDV = 0; clamp to 1, otherwise the division
         /// would produce an infinite selectivity that poisons every cost downstream.
-        UInt64 max_number_of_distinct_values = std::max<UInt64>({left_number_of_distinct_values, right_number_of_distinct_values, 1});
+        UInt64 max_number_of_distinct_values = std::max<UInt64>(key_distinct_values.getNumberOfDistinctValues(), 1);
         Float64 predicate_selectivity = 1.0 / Float64(max_number_of_distinct_values);
 
         /// An input's key NDV is bounded by its own row count. The shared update then narrows only
@@ -455,6 +486,9 @@ ExpressionStatistics StatisticsDerivation::deriveJoinStatistics(
 
 ExpressionStatistics StatisticsDerivation::deriveReadStatistics(const ReadFromMergeTree & read_step)
 {
+    /// A read with a row estimate has taken its statistics from `estimateStatistics`, with the numbers of distinct
+    /// values estimated from the metadata of its parts (`ExpressionStatistics::distinct_values_from_metadata`). The
+    /// read here has no row estimate, so it gets none of them.
     ExpressionStatistics statistics;
     const auto & table_name = read_step.getStorageID().getTableName();
 
@@ -722,6 +756,8 @@ ExpressionStatistics StatisticsDerivation::deriveExpressionStatistics(const Expr
     ExpressionStatistics result_statistics = input_statistics;
     remapColumnStatsOfStep(
         result_statistics.column_statistics, expression_step.getExpression(), *expression_step.getOutputHeader());
+    remapDistinctValuesFromMetadataOfStep(
+        result_statistics.distinct_values_from_metadata.columns, expression_step.getExpression(), *expression_step.getOutputHeader());
     result_statistics.equivalences = remapEquivalences(input_statistics.equivalences, expression_step.getExpression());
     /// The expression can drop and add columns, so the row width is that of its output columns. A column that
     /// passes through keeps the value size that the column statistics hold; a computed column gets the size of
