@@ -50,7 +50,7 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
 
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
-    const ColumnDefaults & column_defaults, bool forbid_default_defaults = false);
+    const ColumnDefaults & column_defaults, bool forbid_default_defaults = false, const ColumnsDescription * columns = nullptr);
 
 /// Of `column_names`, the ones a read can fill from a `DEFAULT` that calls a non-deterministic function, such as `rand64`,
 /// itself or through the defaults of the columns it reads. Two reads of a part that lacks such a column fill it with
