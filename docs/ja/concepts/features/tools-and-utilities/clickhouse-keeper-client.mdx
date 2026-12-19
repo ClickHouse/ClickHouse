@@ -10,7 +10,7 @@ clickhouse-keeper とネイティブプロトコルでやり取りするため�
 
 ## オプション {#clickhouse-keeper-client}
 
-* `-q QUERY`, `--query=QUERY` — 実行するクエリ。このパラメーターを指定しない場合、`clickhouse-keeper-client` は対話型モードで起動します。
+* `-q QUERY`, `--query=QUERY` — 実行するクエリ。クエリは位置引数として渡すこともできます。このパラメーターを指定しない場合、`clickhouse-keeper-client` は対話型モードで起動します。
 * `-h HOST`, `--host=HOST` — サーバーのホスト。デフォルト値: `localhost`。
 * `-p N`, `--port=N` — サーバーのポート。デフォルト値: 9181
 * `-c FILE_PATH`, `--config-file=FILE_PATH` — 接続文字列の取得に使用する設定ファイルのパスを指定します。デフォルトでは、現在のディレクトリにある `config.xml`、`config.yaml`、`config.yml` のうち、最初に見つかったものが使用されます。
@@ -77,29 +77,39 @@ keeper foo bar
 2
 ```
 
+## 一時的なノードを維持する {#clickhouse-keeper-client-ephemeral-node}
+
+一時的なノードは、それを作成した session が有効な間だけ存在します。シェルスクリプトから一時的なノードを維持するには、クエリの末尾に `watch` を付けます。こうすると、watch が発火するまで処理がブロックされます。プロセスが終了して session の有効期限が切れると、ノードは削除されます:
+
+```bash
+clickhouse-keeper-client -h localhost -p 9181 --query "create /my_lock 'owner' EPHEMERAL; exists /my_lock w; watch w"
+```
+
+別のクライアントがそのノードを変更または削除すると watch が発火し、その時点でコマンドも終了します。
+
 ## コマンド {#clickhouse-keeper-client-commands}
 
-* `ls '[path]' [watch_id]` -- 指定した path のノードを一覧表示します (デフォルト: cwd) 。必要に応じて、`watch_id` で識別される children watch を設定します
-* `cd '[path]'` -- 作業 path を変更します (デフォルト `.`) 
-* `cp '<src>' '<dest>'`  -- &#39;src&#39; ノードを &#39;dest&#39; path にコピーします
-* `cpr '<src>' '<dest>'`  -- &#39;src&#39; ノードのサブツリーを &#39;dest&#39; path にコピーします
-* `mv '<src>' '<dest>'`  -- &#39;src&#39; ノードを &#39;dest&#39; path に移動します
-* `mvr '<src>' '<dest>'`  -- &#39;src&#39; ノードのサブツリーを &#39;dest&#39; path に移動します
+* `ls '[path]' [watch_id]` -- 指定した パス のノードを一覧表示します (デフォルト: cwd) 。必要に応じて、`watch_id` で識別される children watch を設定します
+* `cd '[path]'` -- 作業 パス を変更します (デフォルト `.`)
+* `cp '<src>' '<dest>'`  -- &#39;src&#39; ノードを &#39;dest&#39; パス にコピーします
+* `cpr '<src>' '<dest>'`  -- &#39;src&#39; ノードのサブツリーを &#39;dest&#39; パス にコピーします
+* `mv '<src>' '<dest>'`  -- &#39;src&#39; ノードを &#39;dest&#39; パス に移動します
+* `mvr '<src>' '<dest>'`  -- &#39;src&#39; ノードのサブツリーを &#39;dest&#39; パス に移動します
 * `exists '<path>' [watch_id]` -- ノードが存在する場合は `1`、存在しない場合は `0` を返します。必要に応じて、`watch_id` で識別される watch を設定します
-* `set '<path>' <value> [version]` -- ノードの値を更新します。version が一致する場合にのみ更新します (デフォルト: -1) 
+* `set '<path>' <value> [version]` -- ノードの値を更新します。version が一致する場合にのみ更新します (デフォルト: -1)
 * `create '<path>' <value> [mode]` -- 指定した値で新しいノードを作成します
 * `touch '<path>'` -- 値に空文字列を持つ新しいノードを作成します。ノードがすでに存在する場合でも例外をスローしません
 * `get '<path>' [watch_id]` -- ノードの値を返します。必要に応じて、`watch_id` で識別される data watch を設定します
-* `watch <watch_id> [timeout_seconds]` -- `watch_id` で識別される watch イベントを待機し、イベントタイプと path を出力します。`timeout_seconds` が指定されている場合は、指定した timeout 後にエラーを返します
-* `rm '<path>' [version]` -- version が一致する場合にのみノードを削除します (デフォルト: -1) 
-* `rmr '<path>' [limit]` -- サブツリーのサイズが limit より小さい場合、path を再帰的に削除します。確認が必要です (デフォルト limit = 100) 
+* `watch <watch_id> [timeout_seconds]` -- `watch_id` で識別される watch イベントを待機し、イベントタイプと パス を出力します。`timeout_seconds` が指定されている場合は、指定した タイムアウト 後にエラーを返します
+* `rm '<path>' [version]` -- version が一致する場合にのみノードを削除します (デフォルト: -1)
+* `rmr '<path>' [limit]` -- サブツリーのサイズが limit より小さい場合、パス を再帰的に削除します。確認が必要です (デフォルト limit = 100)
 * `flwc <command>` -- four-letter-word コマンドを実行します
-* `help` -- このメッセージを表示します
-* `get_direct_children_number '[path]'` -- 特定の path 配下にある直接の子ノード数を取得します
-* `get_all_children_number '[path]'` -- 特定の path 配下にあるすべての子ノード数を取得します
-* `get_stat '[path]'` -- ノードの stat を返します (デフォルト `.`) 
-* `find_super_nodes <threshold> '[path]'` -- 指定した path について、子ノード数が threshold を超えるノードを見つけます (デフォルト `.`) 
+* `help [command]` -- このメッセージ、または指定したコマンドのヘルプを表示します
+* `get_direct_children_number '[path]'` -- 特定の パス 配下にある直接の子ノード数を取得します
+* `get_all_children_number '[path]'` -- 特定の パス 配下にあるすべての子ノード数を取得します
+* `get_stat '[path]'` -- ノードの stat を返します (デフォルト `.`)
+* `find_super_nodes <threshold> '[path]'` -- 指定した パス について、子ノード数が threshold を超えるノードを見つけます (デフォルト `.`)
 * `delete_stale_backups` -- 現在は非アクティブなバックアップに使用されている ClickHouse ノードを削除します
-* `find_big_family [path] [n]` -- サブツリー内で family が最も大きい上位 n 個のノードを返します (デフォルト path = `.` and n = 10) 
+* `find_big_family [path] [n]` -- サブツリー内で family が最も大きい上位 n 個のノードを返します (デフォルト パス = `.` and n = 10)
 * `sync '<path>'` -- プロセス間および leader 間でノードを同期します
 * `reconfig <add|remove|set> "<arg>" [version]` -- Keeper クラスターを再構成します。/docs/en/guides/sre/keeper/clickhouse-keeper#reconfiguration を参照してください

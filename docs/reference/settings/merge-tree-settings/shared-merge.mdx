@@ -260,6 +260,13 @@ Timeout that merge worker thread will use if it is needed to update it's state a
 
 Time between runs of merge worker thread
 
+## shared_merge_tree_metadata_cache_hint_receive_timeout_ms {#shared_merge_tree_metadata_cache_hint_receive_timeout_ms}
+<SettingsInfoBlock type="UInt64" default_value="1000" />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "New setting. The previous value is the timeout that `shared_merge_tree_interserver_http_timeout_ms` gave to these requests."}]}]}/>
+
+Timeout for receiving a metadata cache hint for a part from another replica. After it the next replica is asked, and
+then the metadata is read from Keeper. Only available in ClickHouse Cloud
+
 ## shared_merge_tree_outdated_parts_group_size {#shared_merge_tree_outdated_parts_group_size}
 <SettingsInfoBlock type="UInt64" default_value="2" />
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.9"},{"label": "2"},{"label": "New setting"}]}]}/>

@@ -1,0 +1,13 @@
+point	1
+point_two	0
+map	1
+map_two	0
+variant_map	1
+variant_map_two	0
+variant_uuid	1
+variant_collision	1
+variant_nested	1
+lowcardinality	1
+lowcardinality_no_key	1
+array_tuple	1
+array_tuple_no_key	1
