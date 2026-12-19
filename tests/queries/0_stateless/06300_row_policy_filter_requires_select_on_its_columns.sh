@@ -118,7 +118,8 @@ stored p_correlated
 
 echo "-- an administrator's policy"
 ${CLICKHOUSE_CLIENT} --query "CREATE ROW POLICY adm ON customers USING startsWith(api_token, 'tok-A') TO ${reader}"
-run "${reader}" "SELECT id, name FROM customers ORDER BY id"
+# Query-based parallel replicas refuse this read: they check the reader's grants on the columns of the filter too.
+run "${reader}" "SELECT id, name FROM customers ORDER BY id SETTINGS parallel_replicas_plan_based = 1"
 run "${user}" "ALTER ROW POLICY adm ON customers TO ${user}"
 ${CLICKHOUSE_CLIENT} --query "SELECT apply_to_list = ['${reader}'] FROM system.row_policies WHERE database = currentDatabase() AND short_name = 'adm'"
 ${CLICKHOUSE_CLIENT} --query "CREATE ROW POLICY adm2 ON customers USING id = 1 TO ${reader}"
