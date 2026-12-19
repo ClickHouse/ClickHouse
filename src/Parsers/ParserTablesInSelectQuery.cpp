@@ -136,7 +136,7 @@ bool ParserTableExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         }
     }
 
-    /// STREAM [CURSOR '{...}']
+    /// STREAM
     if (ParserKeyword(Keyword::STREAM).ignore(pos, expected))
     {
         ParserStreamSettings stream_settings_p;
