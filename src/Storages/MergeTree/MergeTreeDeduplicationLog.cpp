@@ -479,6 +479,62 @@ void MergeTreeDeduplicationLog::setDeduplicationWindowSize(size_t deduplication_
     if (stopped)
         return;
 
+    /// `load` replays the logs with the new window, which can bring back block ids that are no longer in memory,
+    /// so the block ids that stay in the window are written to a new log, and all the older logs are dropped.
+    if (deduplication_window != 0 && deduplication_window != deduplication_window_)
+    {
+        size_t evicted = deduplication_map.size() > deduplication_window_ ? deduplication_map.size() - deduplication_window_ : 0;
+        size_t snapshot_log_number = current_log_number + 1;
+        MergeTreeDeduplicationLogNameDescription snapshot_log_description{getLogPath(logs_dir, snapshot_log_number), 0};
+        auto snapshot_writer = disk->writeFile(snapshot_log_description.path, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite);
+
+        /// The new log is added to `existing_logs` only when it is complete, so if anything fails, the old logs stay as they were.
+        try
+        {
+            for (const auto & [block_id, part_info] : deduplication_map)
+            {
+                if (evicted > 0)
+                {
+                    --evicted;
+                    continue;
+                }
+
+                MergeTreeDeduplicationLogRecord record;
+                record.operation = MergeTreeDeduplicationOp::ADD;
+                record.part_name = part_info.getPartNameAndCheckFormat(format_version);
+                record.block_id = block_id;
+                writeRecord(record, *snapshot_writer);
+                snapshot_log_description.entries_count++;
+            }
+
+            snapshot_writer->finalize();
+            snapshot_writer->sync();
+        }
+        catch (...)
+        {
+            snapshot_writer->cancel();
+            disk->removeFileIfExists(snapshot_log_description.path);
+            throw;
+        }
+
+        /// The current log is dropped below with the other old logs, so its writer is not needed anymore.
+        if (current_writer)
+            current_writer->cancel();
+        current_writer.reset();
+
+        existing_logs.emplace(snapshot_log_number, snapshot_log_description);
+        current_log_number = snapshot_log_number;
+
+        for (auto itr = existing_logs.begin(); itr != existing_logs.end() && itr->first < snapshot_log_number;)
+        {
+            LOG_DEBUG(getLogger("MergeTreeDeduplicationLog"), "Dropping outdated deduplication log {}", itr->second.path);
+            /// A writer that was canceled instead of finalized never published its path on an
+            /// object-storage disk, so the log this entry names may not exist.
+            disk->removeFileIfExists(itr->second.path);
+            itr = existing_logs.erase(itr);
+        }
+    }
+
     deduplication_window = deduplication_window_;
     rotate_interval = deduplication_window * 2;
 
