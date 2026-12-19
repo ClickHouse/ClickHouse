@@ -242,8 +242,7 @@ UInt64 getTagsBucketStepSeconds(const TimeSeriesSettings & settings)
     return settings.hasBucketedTags() ? settings[TimeSeriesSetting::tags_bucket_step_seconds].value : 0;
 }
 
-/// `merge_tree_min_read_task_size` of the tags lookup of a selector: the number of granules of the "tags" table holding 8192 rows,
-/// so that a lookup reading many small granules doesn't run in a stream per granule.
+/// A read task of the tags lookup covers at least 8192 rows, so that small granules don't give a stream per granule.
 UInt64 getMinReadTaskSizeForTagsLookup(const StoragePtr & tags_table)
 {
     static constexpr UInt64 min_rows_per_task = 8192;
@@ -1482,7 +1481,6 @@ void StorageTimeSeriesSelector::readImpl(
         time_ranges_table_id, metric_id_ranges, config.table_timestamp_type);
 
     /// `timeSeriesStoreTags` runs in the streams reading the tags table unless the time ranges table is joined.
-    /// A task reads at least 8192 rows of the tags table (see `getMinReadTaskSizeForTagsLookup`).
     if (!context->getSettingsRef().isChanged("merge_tree_min_read_task_size"))
     {
         const auto & tags_select_with_union = typeid_cast<const ASTSelectWithUnionQuery &>(*select_query_from_tags_table);

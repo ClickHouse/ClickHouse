@@ -74,9 +74,7 @@ namespace DB
 ///       `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type of the `id` column
 ///       in the inner columns of the "tags" table.
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
-///  17 - The default `index_granularity` of an inner "tags" table (the setting `tags_index_granularity`) is 1024 instead of 8192:
-///       a row of the table is one time series in one time bucket, so a granule of 8192 rows can hold all the time series
-///       of a bucket. Tables of earlier versions keep 8192 by default.
+///  17 - The default `index_granularity` of an inner "tags" table (the setting `tags_index_granularity`) is 1024 instead of 8192.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.

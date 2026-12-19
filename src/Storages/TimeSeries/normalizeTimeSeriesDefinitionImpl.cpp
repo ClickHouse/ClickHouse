@@ -667,8 +667,7 @@ namespace
         return result;
     }
 
-    /// The value of `index_granularity` of an inner samples or tags table generated for `settings`: the `*_index_granularity` setting
-    /// if set, otherwise the default of the setting for the version of the table, or the default of the earlier versions.
+    /// `index_granularity` of an inner samples or tags table: the `*_index_granularity` setting if set, else its default for the table's version.
     UInt64 getIndexGranularityFromSettings(const TimeSeriesSettings & settings, ViewTarget::Kind inner_table_kind)
     {
         chassert((inner_table_kind == ViewTarget::Samples) || (inner_table_kind == ViewTarget::RecentSamples) || (inner_table_kind == ViewTarget::Tags));
@@ -681,8 +680,7 @@ namespace
             return 8192;
         }
 
-        /// The rows of a table with buckets of samples are much bigger than the rows of the tables of earlier versions,
-        /// so the default for such a table is smaller.
+        /// The rows of a table with buckets of samples are much bigger, so its default is smaller.
         const bool is_samples = (inner_table_kind == ViewTarget::Samples);
         const auto & setting = settings[is_samples ? TimeSeriesSetting::samples_index_granularity : TimeSeriesSetting::recent_samples_index_granularity];
         if (setting.isChanged() || settings.hasBucketedSamples())
