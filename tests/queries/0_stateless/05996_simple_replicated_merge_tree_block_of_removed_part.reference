@@ -1,0 +1,12 @@
+blocks	2
+blocks after a partition is removed	1
+blocks, one refers to a removed part	2
+r1	5	25
+r1 after the data is inserted again	10	45
+r1 after the data is inserted once more	10	45
+blocks	2
+blocks after the table is truncated	0
+blocks, all refer to removed parts	2
+r1 after the data is inserted into r2	10	45
+r2	10	45
+blocks	2

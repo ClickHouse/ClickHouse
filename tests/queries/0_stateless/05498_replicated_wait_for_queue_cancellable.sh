@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: replica, zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: replica, zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the replication queue (`system.replication_queue`)
 # no-replicated-database: creates two explicit replicas (r1, r2) sharing one ZooKeeper path
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

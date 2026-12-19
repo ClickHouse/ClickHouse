@@ -1,0 +1,19 @@
+The INSERT is repeated on another replica
+r1	0
+r2	1
+r1	1
+r1	all_0_0_0	1
+r2	all_0_0_0	1
+The INSERT is repeated on the same replica
+r1	1
+r1	2
+r2	2
+r1	all_0_0_0	1
+r1	all_2_2_0	1
+r2	all_0_0_0	1
+r2	all_2_2_0	1
+The INSERT is not repeated: the part is removed from the common set of parts
+r1	2
+r2	2
+r1	3
+r2	3

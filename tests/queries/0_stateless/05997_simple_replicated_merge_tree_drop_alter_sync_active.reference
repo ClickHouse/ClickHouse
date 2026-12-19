@@ -1,0 +1,6 @@
+r2	100
+r1 after DROP PARTITION that waits for all replicas	75
+r1 after DROP PARTITION	50
+r1 after DETACH PARTITION	25
+r1 after TRUNCATE	0
+r2	0

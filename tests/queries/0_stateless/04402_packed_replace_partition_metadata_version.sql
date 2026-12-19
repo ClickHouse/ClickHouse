@@ -1,4 +1,5 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `REPLACE PARTITION` and `ATTACH PARTITION FROM` are not supported
 -- REPLACE PARTITION into a ReplicatedMergeTree table sets metadata_version_to_write, so
 -- cloneAndLoadDataPart writes metadata_version.txt into the cloned part after freeze. For packed
 -- part storage this write needs an active packed transaction; otherwise writeFile throws

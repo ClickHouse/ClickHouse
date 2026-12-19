@@ -1770,13 +1770,20 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
 
     auto & engine_name = storage.engine->name;
 
-    /// Replace ReplicatedMergeTree to ordinary MergeTree to avoid inconsistency of metadata in zookeeper.
+    /// Replace ReplicatedMergeTree (and SimpleReplicatedMergeTree, which has the same arguments) to ordinary MergeTree
+    /// to avoid inconsistency of metadata in zookeeper. A fuzzed copy (for example, of an `ATTACH TABLE` with a full
+    /// definition, which does not check that the replica exists) would otherwise use the same replica, and the server
+    /// would fail to start with `DUPLICATE_INTERSERVER_IO_ENDPOINT`.
     /// A `Shared` engine stays shared, on the default path: the original's would make the copy one of its replicas
-    const bool is_replicated = startsWith(engine_name, "Replicated");
-    if (is_replicated || (startsWith(engine_name, "Shared") && endsWith(engine_name, "MergeTree")))
+    size_t replicated_prefix_size = 0;
+    if (startsWith(engine_name, "Replicated"))
+        replicated_prefix_size = strlen("Replicated");
+    else if (startsWith(engine_name, "SimpleReplicated"))
+        replicated_prefix_size = strlen("SimpleReplicated");
+    if (replicated_prefix_size || (startsWith(engine_name, "Shared") && endsWith(engine_name, "MergeTree")))
     {
-        if (is_replicated)
-            engine_name = engine_name.substr(strlen("Replicated"));
+        if (replicated_prefix_size)
+            engine_name = engine_name.substr(replicated_prefix_size);
         /// Drop the Keeper path and replica name only when given: without them (default path), the arguments
         /// are the engine's own (version, sign, columns to sum), which the plain engine needs too
         auto * engine = storage.engine;
@@ -1932,7 +1939,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
     /// The Keeper path gets a random suffix, so unlike the corpus paths stripped above, fuzzed copies of
     /// a table do not collide. The default path is no option: its `{uuid}` is rejected outside ON CLUSTER.
     if (!engine_swapped && endsWith(engine_name, "MergeTree") && !startsWith(engine_name, "Shared")
-        && !startsWith(engine_name, "Replicated") && fuzz_rand() % 30 == 0)
+        && !startsWith(engine_name, "Replicated") && !startsWith(engine_name, "SimpleReplicated") && fuzz_rand() % 30 == 0)
     {
         engine_swapped = true;
         engine_name = String(has_shared_engines && fuzz_rand() % 2 == 0 ? "Shared" : "Replicated") + engine_name;

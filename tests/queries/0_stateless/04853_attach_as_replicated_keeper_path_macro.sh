@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-ordinary-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-ordinary-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `ATTACH TABLE ... AS REPLICATED` and `ATTACH TABLE ... AS NOT REPLICATED` are not supported
 # Rows needing a per-copy unique database name, which a .sql file cannot interpolate.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

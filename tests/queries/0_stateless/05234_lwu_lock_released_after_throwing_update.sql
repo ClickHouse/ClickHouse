@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 
 -- A lightweight UPDATE that fails while its pipeline runs must release the lightweight update lock.
 -- The follow-up updates use lock_acquire_timeout = 0, so they fail at once if the lock is still held.

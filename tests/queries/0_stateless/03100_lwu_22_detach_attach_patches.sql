@@ -1,4 +1,5 @@
--- Tags: no-replicated-database
+-- Tags: no-replicated-database, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- no-replicated-database: fails due to additional shard.
 
 DROP TABLE IF EXISTS t_detach_attach_patches SYNC;

@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 
 -- A lightweight update does not recalculate the TTL infos of the parts it patches, so it refuses to change
 -- a column that a TTL expression depends on. Updates of the other columns still work.

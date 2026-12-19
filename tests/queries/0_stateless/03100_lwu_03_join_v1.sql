@@ -1,4 +1,5 @@
--- Tags: no-parallel-replicas, no-replicated-database, long
+-- Tags: no-parallel-replicas, no-replicated-database, long, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 -- Clone of 03100_lwu_03_join with the legacy patch part format (`patch_parts_version = 'v1'`).
 -- no-parallel-replicas: profile events may differ with parallel replicas.
 -- no-replicated-database: fails due to additional shard.

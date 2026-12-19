@@ -1,0 +1,13 @@
+A repeated insert waits for the quorum of the data that was inserted before
+r1	1
+r2	0
+r1	1
+r2	1
+The quorum is reached if the part was merged, and another replica has only the source parts
+r1	1	2
+r2	2	2
+r1	2
+r2	2
+The new data is on one replica only
+r1	3
+r2	3

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-fasttest, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: zero-copy replication and `MOVE PART TO SHARD` are not supported
 # Tag no-fasttest: needs the `s3_no_cache` storage policy, and the move advances on a three second background poll.
 # Tag no-replicated-database: the tables use explicit Keeper paths and replica names.
 # Tag no-shared-merge-tree: SharedMergeTree does not move parts between shards.

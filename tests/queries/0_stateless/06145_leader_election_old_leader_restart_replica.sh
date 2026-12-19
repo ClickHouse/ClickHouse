@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
 # zookeeper: the test edits the `leader_election` node of a replicated table in Keeper by hand.
 # no-shared-merge-tree: `leader_election` is a `ReplicatedMergeTree` node that the substituted engine never creates.
 # no-replicated-database: the node is addressed by the table's literal ZooKeeper path, which a `Replicated` database rewrites.
+# no-simple-replicated-merge-tree: `SimpleReplicatedMergeTree` has no `leader_election` node.
 
 # A replica that finds a leader of a version before 20.6 in Keeper refuses to start (`zkutil::checkNoOldLeaders`).
 # `CREATE TABLE` reports that, and the table stays registered. When such a table is started again by

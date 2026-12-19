@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: replica, no-fasttest, no-shared-merge-tree
+# Tags: replica, no-fasttest, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: `SYSTEM STOP REPLICATION QUEUES` does not keep an `ALTER` of the structure of the table from being applied
 # no-fasttest: Mutation load can be slow
 # no-shared-merge-tree -- have separate test for it
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

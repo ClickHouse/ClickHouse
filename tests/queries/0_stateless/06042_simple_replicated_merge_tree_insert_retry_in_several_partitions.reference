@@ -1,0 +1,11 @@
+rows on the second replica	0
+r2	1	1
+r2	2	2
+r2	1_0_0_0	1
+r2	2_2_2_0	1
+rows on the second replica	2
+r1	1	1
+r1	2	2
+r1	1_0_0_0	1
+r1	2_2_2_0	1
+rows on the second replica	2

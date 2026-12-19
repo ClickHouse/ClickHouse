@@ -1,0 +1,57 @@
+ADD COLUMN
+r1	1	10	7
+r1	2	20	7
+r1	3	30	7
+r1	4	40	100
+r2	1	10	7
+r2	2	20	7
+r2	3	30	7
+r2	4	40	100
+MODIFY COLUMN with a mutation
+r1	UInt64	100
+r2	UInt64	100
+RENAME COLUMN
+r1	150	321
+r2	150	321
+A merge of the parts with the old and the new names of the column
+r1	150	321
+r2	150	321
+DROP COLUMN
+r1	1	10
+r1	2	20
+r1	3	30
+r1	4	40
+r1	5	50
+r2	1	10
+r2	2	20
+r2	3	30
+r2	4	40
+r2	5	50
+ADD INDEX, MATERIALIZE INDEX, MODIFY ORDER BY
+r1	key, k2
+r2	key, k2
+r1	idx	minmax
+r2	idx	minmax
+The structure is the same on the replicas
+r1	key	UInt64
+r1	renamed	UInt64
+r1	k2	UInt64
+r2	key	UInt64
+r2	renamed	UInt64
+r2	k2	UInt64
+The settings of a table are not replicated
+r1	parts_to_throw_insert = 12345
+r2	
+A new replica is created with the current structure
+r3	1	10	0
+r3	2	20	0
+r3	3	30	0
+r3	4	40	0
+r3	5	50	0
+The structure of a replica is restored after it is attached
+r2	1	x
+r2	2	x
+r2	3	x
+r2	4	x
+r2	5	x
+r2	6	y

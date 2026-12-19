@@ -1,0 +1,11 @@
+t_compact	Compact
+t_wide	Wide
+t_compact	1	1	1
+t_wide	1	1	1
+t_compact	k	UInt64
+t_compact	u2	UInt64
+t_compact	v	UInt8
+t_wide	k	UInt64
+t_wide	u2	UInt64
+t_wide	v	UInt8
+unfinished mutations	0

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: lightweight updates are not supported
 # no-replicated-database: the UPDATE must run on the replica whose fetches are stopped.
 # no-shared-merge-tree: the test relies on part fetches between ReplicatedMergeTree replicas.
 

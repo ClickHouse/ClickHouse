@@ -55,6 +55,10 @@ void createTimeSeriesInnerTable(
     if ((inner_table_kind == ViewTarget::Samples) || (inner_table_kind == ViewTarget::RecentSamples))
         create_context->setSetting("enable_subcolumn_codecs", true);
 
+    /// The engines of the inner tables are the engines of the definition of the `TimeSeries` table: all inner tables
+    /// have the same replication type, see `normalizeTimeSeriesDefinition`. They are not replaced.
+    create_context->setSetting("replace_replicated_merge_tree_with_simple_replicated_merge_tree", false);
+
     auto manual_create_query = getInnerTableCreateQuery(
         inner_table_kind, inner_table_uuid, inner_columns,
         inner_storage_def, time_series_storage_id, version);

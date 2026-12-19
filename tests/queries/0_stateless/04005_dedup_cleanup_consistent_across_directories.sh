@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database, no-fasttest, no-shared-merge-tree, no-async-insert
+# Tags: zookeeper, no-replicated-database, no-fasttest, no-shared-merge-tree, no-async-insert, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test reads the nodes of `ReplicatedMergeTree` in Keeper
 # Tag no-replicated-database: Requires investigation
 # no-shared-merge-tree: relies on zookeeper structure of rmt
 # Tag no-async-insert: relies on synchronous inserts

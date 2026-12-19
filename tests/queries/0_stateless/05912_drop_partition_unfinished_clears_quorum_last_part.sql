@@ -1,4 +1,5 @@
--- Tags: replica, no-shared-merge-tree, no-replicated-database, no-async-insert
+-- Tags: replica, no-shared-merge-tree, no-replicated-database, no-async-insert, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `MOVE PARTITION TO TABLE` is not supported
 -- Tag no-shared-merge-tree: SharedMergeTree has no insert quorum.
 -- Tag no-replicated-database: two explicit replicas share one ZooKeeper path.
 -- Tag no-async-insert: a sequential quorum insert cannot be asynchronous.

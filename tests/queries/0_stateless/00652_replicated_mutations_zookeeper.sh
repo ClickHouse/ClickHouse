@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: replica, no-replicated-database, no-fasttest, no-shared-merge-tree
+# Tags: replica, no-replicated-database, no-fasttest, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test uses the identifiers of mutations, and the identifier of a mutation of this engine is its block number
 # Tag no-replicated-database: Old syntax is not allowed
 # no-shared-merge-tree: implemented separate test
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: replica, no-shared-merge-tree
+# Tags: replica, no-shared-merge-tree, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test grants the table engine by its name, and the engine of the table is another one
 # no-shared-merge-tree: `ReplicatedMergeTree` is replaced with `SharedMergeTree`, which the test user has no `TABLE ENGINE` grant for
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

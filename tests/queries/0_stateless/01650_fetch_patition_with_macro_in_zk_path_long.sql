@@ -1,4 +1,5 @@
--- Tags: long, no-shared-merge-tree
+-- Tags: long, no-shared-merge-tree, no-simple-replicated-merge-tree
+-- Tag no-simple-replicated-merge-tree: `FETCH PARTITION` is not supported
 
 DROP TABLE IF EXISTS test_01640;
 DROP TABLE IF EXISTS restore_01640;
