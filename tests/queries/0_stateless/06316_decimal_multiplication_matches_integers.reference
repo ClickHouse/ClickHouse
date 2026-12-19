@@ -1,5 +1,5 @@
 The values are of all the magnitudes
-70000	33858	16413	1	1	1	1	1	1	1
+20000	9662	4676	1	1	1	1	1	1	1
 Two columns: the number of the rows that differ from the product of integers
 0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
 A column and a constant, of the same width, narrower and wider
@@ -9,4 +9,4 @@ A decimal with an integer: the type of the decimal, checked for an overflow, wit
 The result of the width of the widest argument: the same, modulo two to the power of the width
 0	0	0	0	0	0	0	0	0
 The same with the check, for the values that fit
-0	0	0	0	0	0	0	0	0	35183	35142	33324	33892
+0	0	0	0	0	0	0	0	0	10067	10028	9495	9637

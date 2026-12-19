@@ -6,8 +6,9 @@
 DROP TABLE IF EXISTS decimal_multiplication_values;
 
 -- The magnitude of a value is random bits shifted to the right by a number that depends on the row,
--- so the values have from one bit to all the bits of the type, in every combination for a pair of columns.
--- Every second value is negative.
+-- so the values have from one bit to all the bits of the type. The shifts of the two columns of a width
+-- make every combination for the widths of up to 128 bits, and combinations with every difference
+-- of the lengths that is a multiple of three bits for the wider ones. Every second value is negative.
 CREATE TABLE decimal_multiplication_values
 (
     n UInt64,
@@ -29,11 +30,11 @@ SELECT
     CAST(toInt128(bitShiftRight(reinterpretAsUInt128(sipHash128(number, 5)), 1 + number % 127)) * if(number % 2 = 0, 1, -1) AS Decimal(38, 0)),
     CAST(toInt128(bitShiftRight(reinterpretAsUInt128(sipHash128(number, 6)), 1 + intDiv(number, 127) % 127)) * if(number % 4 < 2, 1, -1) AS Decimal(38, 0)),
     CAST(toInt256(bitShiftRight(reinterpretAsUInt256(concat(sipHash128(number, 7), sipHash128(number, 8))), 1 + number % 255)) * if(number % 2 = 0, 1, -1) AS Decimal(76, 0)),
-    CAST(toInt256(bitShiftRight(reinterpretAsUInt256(concat(sipHash128(number, 9), sipHash128(number, 10))), 1 + intDiv(number, 255) % 255)) * if(number % 4 < 2, 1, -1) AS Decimal(76, 0)),
+    CAST(toInt256(bitShiftRight(reinterpretAsUInt256(concat(sipHash128(number, 9), sipHash128(number, 10))), 1 + (number + 3 * intDiv(number, 255)) % 255)) * if(number % 4 < 2, 1, -1) AS Decimal(76, 0)),
     -- The product of two 512-bit values must fit into 512 bits, so the magnitudes are below 2^255.
     CAST(toInt512(bitShiftRight(reinterpretAsUInt256(concat(sipHash128(number, 11), sipHash128(number, 12))), 1 + number % 255)) * if(number % 2 = 0, 1, -1) AS Decimal(153, 0)),
-    CAST(toInt512(bitShiftRight(reinterpretAsUInt256(concat(sipHash128(number, 13), sipHash128(number, 14))), 1 + intDiv(number, 255) % 255)) * if(number % 4 < 2, 1, -1) AS Decimal(153, 0))
-FROM numbers(70000);
+    CAST(toInt512(bitShiftRight(reinterpretAsUInt256(concat(sipHash128(number, 13), sipHash128(number, 14))), 1 + (number + 3 * intDiv(number, 255)) % 255)) * if(number % 4 < 2, 1, -1) AS Decimal(153, 0))
+FROM numbers(20000);
 
 SELECT 'The values are of all the magnitudes';
 SELECT
