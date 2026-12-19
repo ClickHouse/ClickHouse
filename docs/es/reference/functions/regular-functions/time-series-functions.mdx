@@ -191,9 +191,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 ```
 
 ```response title=Response
-┌─dest_group─┬─src_group─┬─result_group─┬─timeSeriesGroupToTags(result_group)───────────────────────┐
-│          1 │         2 │            3 │ [('__name__','http_codes'),('env','dev'),('region','eu')] │
-└────────────┴───────────┴──────────────┴───────────────────────────────────────────────────────────┘
+┌─dest_group─┬─src_group─┬─result_group─┬─timeSeriesGroupToTags(result_group)─────────────────┐
+│          1 │         2 │            3 │ {'__name__':'http_codes','env':'dev','region':'eu'} │
+└────────────┴───────────┴──────────────┴─────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesCopyTags {#timeSeriesCopyTags}
@@ -238,9 +238,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 ```
 
 ```response title=Response
-┌─dest_group─┬─src_group─┬─result_group─┬─timeSeriesGroupToTags(result_group)────────────────────────┐
-│          1 │         2 │            3 │ [('__name__','http_codes'),('code','404'),('region','eu')] │
-└────────────┴───────────┴──────────────┴────────────────────────────────────────────────────────────┘
+┌─dest_group─┬─src_group─┬─result_group─┬─timeSeriesGroupToTags(result_group)──────────────────┐
+│          1 │         2 │            3 │ {'__name__':'http_codes','code':'404','region':'eu'} │
+└────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
@@ -397,9 +397,9 @@ timeSeriesGroupToTags(group)
 
 **Valor devuelto**
 
-Devuelve un array de pares `(tag_name, tag_value)`.
-El array devuelto siempre está ordenado por `tag_name` y nunca contiene el mismo `tag_name` más de una vez.
-[`Array(Tuple(String, String))`](/es/reference/data-types/array)
+Devuelve un mapa que asocia los nombres de las etiquetas con sus valores.
+El mapa devuelto siempre está ordenado por nombre de etiqueta y nunca contiene el mismo nombre de etiqueta más de una vez.
+[`Map(String, String)`](/es/reference/data-types/map)
 
 **Ejemplos**
 
@@ -413,9 +413,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 ```
 
 ```response title=Response
-┌─group─┬─sorted_tags────────────────────────────────────────────────────────┬─same_group─┬─throwIf(notEquals(same_group, group))─┐
-│     1 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │          1 │                                     0 │
-└───────┴────────────────────────────────────────────────────────────────────┴────────────┴───────────────────────────────────────┘
+┌─group─┬─sorted_tags──────────────────────────────────────────────────┬─same_group─┬─throwIf(notEquals(same_group, group))─┐
+│     1 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │          1 │                                     0 │
+└───────┴──────────────────────────────────────────────────────────────┴────────────┴───────────────────────────────────────┘
 ```
 
 ## timeSeriesIdToGroup {#timeSeriesIdToGroup}
@@ -458,9 +458,9 @@ SELECT 8374283493092 AS id,
 ```
 
 ```response title=Response
-┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─group─┬─timeSeriesGroupToTags(group)───────────────────────────────────────┐
-│ 8374283493092 │ 8374283493092 │                               0 │     1 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │
-└───────────────┴───────────────┴─────────────────────────────────┴───────┴────────────────────────────────────────────────────────────────────┘
+┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─group─┬─timeSeriesGroupToTags(group)─────────────────────────────────┐
+│ 8374283493092 │ 8374283493092 │                               0 │     1 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
+└───────────────┴───────────────┴─────────────────────────────────┴───────┴──────────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesIdToTags {#timeSeriesIdToTags}
@@ -486,9 +486,9 @@ timeSeriesIdToTags(id)
 
 **Valor devuelto**
 
-Devuelve un array de pares `(tag_name, tag_value)`.
-El array devuelto siempre está ordenado por `tag_name` y nunca contiene el mismo `tag_name` más de una vez.
-[`Array(Tuple(String, String))`](/es/reference/data-types/array)
+Devuelve un mapa que asocia los nombres de las etiquetas con sus valores.
+El mapa devuelto siempre está ordenado por nombre de etiqueta y nunca contiene el mismo nombre de etiqueta más de una vez.
+[`Map(String, String)`](/es/reference/data-types/map)
 
 **Ejemplos**
 
@@ -502,9 +502,9 @@ SELECT 8374283493092 AS id,
 ```
 
 ```response title=Response
-┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)────────────────────────────────────────┐
-│ 8374283493092 │ 8374283493092 │                               0 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │
-└───────────────┴───────────────┴─────────────────────────────────┴────────────────────────────────────────────────────────────────────┘
+┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)──────────────────────────────────┐
+│ 8374283493092 │ 8374283493092 │                               0 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
+└───────────────┴───────────────┴─────────────────────────────────┴──────────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesJoinTags {#timeSeriesJoinTags}
@@ -549,9 +549,9 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1'
 ```
 
 ```response title=Response
-┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)─────────────────────────────────────────────────────────────┐
-│     1 │            2 │ [('__name__','up'),('foo','a,b,c'),('job','api-server'),('src1','a'),('src2','b'),('src3','c')] │
-└───────┴──────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)─────────────────────────────────────────────────┐
+│     1 │            2 │ {'__name__':'up','foo':'a,b,c','job':'api-server','src1':'a','src2':'b','src3':'c'} │
+└───────┴──────────────┴─────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesMetricTypeToSuffixes {#timeSeriesMetricTypeToSuffixes}
@@ -559,6 +559,7 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1'
 Introducido en: v26.8.0
 
 Devuelve los sufijos de los nombres de métricas de una familia de métricas del tipo de Prometheus especificado.
+El sufijo vacío de los tipos `histogram` y `gaugehistogram` corresponde a un histograma nativo, que es una única serie con el mismo nombre que su familia.
 
 **Sintaxis**
 
@@ -583,9 +584,9 @@ SELECT timeSeriesMetricTypeToSuffixes('histogram') AS suffixes;
 ```
 
 ```response title=Response
-┌─suffixes────────────────────┐
-│ ['_bucket','_count','_sum'] │
-└─────────────────────────────┘
+┌─suffixes───────────────────────┐
+│ ['','_bucket','_count','_sum'] │
+└────────────────────────────────┘
 ```
 
 ## timeSeriesPrometheusValueToString {#timeSeriesPrometheusValueToString}
@@ -704,7 +705,7 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 ```response title=Response
 ┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)─┐
-│     1 │            2 │ [('env','dev')]                     │
+│     1 │            2 │ {'env':'dev'}                       │
 └───────┴──────────────┴─────────────────────────────────────┘
 ```
 
@@ -752,7 +753,7 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 ```response title=Response
 ┌─group_of_3─┬─group_of_2─┬─timeSeriesGroupToTags(group_of_2)─┬─group_of_1─┬─timeSeriesGroupToTags(group_of_1)─┬─empty_group─┬─timeSeriesGroupToTags(empty_group)─┐
-│          1 │          2 │ [('env','dev'),('region','eu')]   │          3 │ [('region','eu')]                 │           0 │ []                                 │
+│          1 │          2 │ {'env':'dev','region':'eu'}       │          3 │ {'region':'eu'}                   │           0 │ {}                                 │
 └────────────┴────────────┴───────────────────────────────────┴────────────┴───────────────────────────────────┴─────────────┴────────────────────────────────────┘
 ```
 
@@ -797,9 +798,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 ```
 
 ```response title=Response
-┌─group_of_3─┬─group_of_1─┬─timeSeriesGroupToTags(group_of_1)────┬─empty_group─┬─timeSeriesGroupToTags(empty_group)─┐
-│          1 │          2 │ [('__name__','http_requests_count')] │           0 │ []                                 │
-└────────────┴────────────┴──────────────────────────────────────┴─────────────┴────────────────────────────────────┘
+┌─group_of_3─┬─group_of_1─┬─timeSeriesGroupToTags(group_of_1)──┬─empty_group─┬─timeSeriesGroupToTags(empty_group)─┐
+│          1 │          2 │ {'__name__':'http_requests_count'} │           0 │ {}                                 │
+└────────────┴────────────┴────────────────────────────────────┴─────────────┴────────────────────────────────────┘
 ```
 
 ## timeSeriesReplaceTag {#timeSeriesReplaceTag}
@@ -845,9 +846,9 @@ SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('servi
 ```
 
 ```response title=Response
-┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)────────────────────────────────────┐
-│     1 │            2 │ [('__name__','up'),('foo','a'),('job','api-server'),('service','a:c')] │
-└───────┴──────────────┴────────────────────────────────────────────────────────────────────────┘
+┌─group─┬─result_group─┬─timeSeriesGroupToTags(result_group)────────────────────────────┐
+│     1 │            2 │ {'__name__':'up','foo':'a','job':'api-server','service':'a:c'} │
+└───────┴──────────────┴────────────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesSliceSortedArray {#timeSeriesSliceSortedArray}
@@ -856,9 +857,10 @@ Introducido en: v26.11.0
 
 Devuelve las muestras de una serie temporal cuyas marcas de tiempo están en el intervalo `[min_time, max_time]`.
 
-Las muestras se pasan como un array de tuplas `(timestamp, value)` ordenado por marca de tiempo; por ejemplo, un valor de la
-columna `samples` de la tabla de muestras de una tabla `TimeSeries`, o un resultado de la función de agregación `timeSeriesGroupArray`.
-La función localiza el intervalo solicitado en el array mediante una búsqueda binaria, por lo que el array debe estar ordenado por marca de tiempo.
+Las muestras se pasan como un array de tuplas ordenado por marca de tiempo cuyo primer elemento es la marca de tiempo; por ejemplo, los pares `(timestamp, value)`
+de la columna `samples` de la tabla de muestras de una tabla `TimeSeries` o un resultado de la función de agregación `timeSeriesGroupArray`,
+o las tuplas de histograma de la columna `histograms` de la tabla de muestras. La función localiza el intervalo solicitado en el array
+mediante una búsqueda binaria sobre las marcas de tiempo, por lo que el array debe estar ordenado por marca de tiempo.
 
 Si el array no está ordenado, el resultado no está definido: la función devuelve alguna parte del array, que puede
 incluir muestras fuera del intervalo y omitir muestras dentro de él. La función no comprueba que el array esté ordenado.
@@ -877,13 +879,13 @@ timeSeriesSliceSortedArray(sorted_samples, min_time, max_time)
 
 **Argumentos**
 
-* `sorted_samples` — Muestras de una serie temporal ordenadas por marca de tiempo. Si el array no está ordenado, el resultado no está definido. [`Array(Tuple(DateTime64, Float*))`](/es/reference/data-types/array) o [`Array(Tuple(DateTime, Float*))`](/es/reference/data-types/array) o [`Array(Tuple(UInt32, Float*))`](/es/reference/data-types/array)
+* `sorted_samples` — Muestras de una serie temporal ordenadas por marca de tiempo: tuplas cuyo primer elemento es la marca de tiempo, p. ej., pares `(timestamp, value)` o tuplas de histograma. Si el array no está ordenado, el resultado no está definido. [`Array(Tuple(DateTime64, ...))`](/es/reference/data-types/array) o [`Array(Tuple(DateTime, ...))`](/es/reference/data-types/array) o [`Array(Tuple(UInt32, ...))`](/es/reference/data-types/array)
 * `min_time` — Inicio del intervalo (inclusivo). Se convierte al tipo de las marcas de tiempo. [`DateTime64`](/es/reference/data-types/datetime64) o [`DateTime`](/es/reference/data-types/datetime) o [`UInt32`](/es/reference/data-types/int-uint) o [`(U)Int*`](/es/reference/data-types/int-uint) o [`Float*`](/es/reference/data-types/float) o [`Decimal*`](/es/reference/data-types/decimal)
 * `max_time` — Fin del intervalo (inclusivo). Se convierte al tipo de las marcas de tiempo. [`DateTime64`](/es/reference/data-types/datetime64) o [`DateTime`](/es/reference/data-types/datetime) o [`UInt32`](/es/reference/data-types/int-uint) o [`(U)Int*`](/es/reference/data-types/int-uint) o [`Float*`](/es/reference/data-types/float) o [`Decimal*`](/es/reference/data-types/decimal)
 
 **Valor devuelto**
 
-Devuelve las muestras cuyas marcas de tiempo están en el intervalo `[min_time, max_time]`, en el mismo orden que en `sorted_samples`. [`Array(Tuple(T1, T2))`](/es/reference/data-types/array)
+Devuelve las muestras cuyas marcas de tiempo están en el intervalo `[min_time, max_time]`, en el mismo orden y con el mismo tipo de array que `sorted_samples`. [`Array(Tuple(T1, ...))`](/es/reference/data-types/array)
 
 **Ejemplos**
 
@@ -931,7 +933,7 @@ timeSeriesStoreTags(id, tags_array, separate_tag_name_1, separate_tag_value_1, .
 **Argumentos**
 
 * `id` — Identificador de una serie temporal. Puede ser de cualquier tipo comparable. Se omiten las filas con identificadores NULL. [`Any`](/es/reference/data-types/index)
-* `tags_array` — Array de pares (tag&#95;name, tag&#95;value). [`Array(Tuple(String, String))`](/es/reference/data-types/array) o [`NULL`](/es/reference/syntax#null)
+* `tags_array` — Array de pares (tag&#95;name, tag&#95;value) o un Map que asocia nombres de etiquetas con sus valores. [`Array(Tuple(String, String))`](/es/reference/data-types/array) o [`Map(String, String)`](/es/reference/data-types/map) o [`NULL`](/es/reference/syntax#null)
 * `separate_tag_name_i` — El nombre de una etiqueta. [`String`](/es/reference/data-types/string) o [`FixedString`](/es/reference/data-types/fixedstring)
 * `separate_tag_value_i` — El valor de una etiqueta. [`String`](/es/reference/data-types/string) o [`FixedString`](/es/reference/data-types/fixedstring) o [`Nullable(String)`](/es/reference/data-types/nullable)
 
@@ -952,9 +954,9 @@ SELECT 8374283493092 AS id,
 ```
 
 ```response title=Response
-┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)────────────────────────────────────────┬─timeSeriesGroupToTags(timeSeriesIdToGroup(same_id))────────────────┐
-│ 8374283493092 │ 8374283493092 │                               0 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │
-└───────────────┴───────────────┴─────────────────────────────────┴────────────────────────────────────────────────────────────────────┴────────────────────────────────────────────────────────────────────┘
+┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)──────────────────────────────────┬─timeSeriesGroupToTags(timeSeriesIdToGroup(same_id))──────────┐
+│ 8374283493092 │ 8374283493092 │                               0 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
+└───────────────┴───────────────┴─────────────────────────────────┴──────────────────────────────────────────────────────────────┴──────────────────────────────────────────────────────────────┘
 ```
 
 ## timeSeriesTagsToGroup {#timeSeriesTagsToGroup}
@@ -978,7 +980,7 @@ timeSeriesTagsToGroup(tags_array, tag_name_1, tag_value_1, tag_name2, tag_value2
 
 **Argumentos**
 
-* `tags_array` — Array de pares (tag&#95;name, tag&#95;value). [`Array(Tuple(String, String))`](/es/reference/data-types/array) o [`NULL`](/es/reference/syntax#null)
+* `tags_array` — Array de pares (tag&#95;name, tag&#95;value) o un Map de nombres de etiqueta a valores de etiqueta. [`Array(Tuple(String, String))`](/es/reference/data-types/array) o [`Map(String, String)`](/es/reference/data-types/map) o [`NULL`](/es/reference/syntax#null)
 * `tag_name_i` — El nombre de una etiqueta. [`String`](/es/reference/data-types/string) o [`FixedString`](/es/reference/data-types/fixedstring)
 * `tag_value_i` — El valor de una etiqueta. [`String`](/es/reference/data-types/string) o [`FixedString`](/es/reference/data-types/fixedstring) o [`Nullable(String)`](/es/reference/data-types/nullable)
 
@@ -1000,9 +1002,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 ```
 
 ```response title=Response
-┌─group1─┬─group2─┬─empty_group─┬─same_group2─┬─throwIf(notEquals(same_group2, group2))─┬─timeSeriesGroupToTags(group2)──┐
-│      1 │      2 │           0 │           2 │                                       0 │ [('__name__','http_failures')] │
-└────────┴────────┴─────────────┴─────────────┴─────────────────────────────────────────┴────────────────────────────────┘
+┌─group1─┬─group2─┬─empty_group─┬─same_group2─┬─throwIf(notEquals(same_group2, group2))─┬─timeSeriesGroupToTags(group2)─┐
+│      1 │      2 │           0 │           2 │                                       0 │ {'__name__':'http_failures'}  │
+└────────┴────────┴─────────────┴─────────────┴─────────────────────────────────────────┴───────────────────────────────┘
 ```
 
 ## timeSeriesTagsToMap {#timeSeriesTagsToMap}
