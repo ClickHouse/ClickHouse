@@ -1,0 +1,18 @@
+--- the values that the parser reads go through a JSON AST
+CREATE DICTIONARY d (`k` UInt64) PRIMARY KEY k SOURCE(NULL()) LIFETIME(MIN 0 MAX 0) LAYOUT(FLAT()) SETTINGS(x = {'a':'b'}, max_threads = 2, s = 'str', f = 1.5, n = NULL, b = true, i = -1, e = {})	1
+--- a value of a map that is not a string
+The value of the setting `x` of a dictionary must be a literal or a map from strings to strings
+--- a key of a map that is not a string
+The value of the setting `x` of a dictionary must be a literal or a map from strings to strings
+--- an element of a map that is not a pair
+The value of the setting `x` of a dictionary must be a literal or a map from strings to strings
+--- a map as the value of a map
+The value of the setting `x` of a dictionary must be a literal or a map from strings to strings
+--- an array
+The value of the setting `max_threads` of a dictionary must be a literal or a map from strings to strings
+--- a tuple
+The value of the setting `max_threads` of a dictionary must be a literal or a map from strings to strings
+--- nothing is created
+0
+--- the rejected queries are logged, and without the password of the source
+1	0
