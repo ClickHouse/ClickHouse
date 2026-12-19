@@ -1,0 +1,57 @@
+both sides
+1
+2
+3
+4
+1
+2
+3
+4
+50
+54
+2
+2
+3
+3
+right side
+2
+3
+8
+9
+0
+2
+3
+9
+11
+2
+3
+right side of the outermost JOIN
+48	2	2
+51	3	3
+aggregate function
+3
+2
+2	Ksenia
+3	Alice
+2	48
+2	48
+window function
+1
+2
+3
+3
+1
+2
+through another alias
+2
+2	3
+3	4
+9
+11
+an expression over the left table is the key
+2	Ksenia
+3	Alice
+4	Bob
+2	3	Alice
+3	4	Bob
+no column in the left table
