@@ -5,6 +5,7 @@
 #include <Interpreters/AggregateDescription.h>
 #include <Analyzer/TableQualifiers.h>
 #include <Core/Block.h>
+#include <Core/SerializationVersions.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/JSONBuilder.h>

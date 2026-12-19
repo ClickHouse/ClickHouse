@@ -29,7 +29,7 @@ PACKET_DATA = 2
 
 BINARY_TYPE_UINT8 = 0x01
 
-# Query plan serialization versions that add fields (see Core/ProtocolDefines.h).
+# Query plan serialization versions that add fields (see `Core/QueryPlanProtocolDefines.h`).
 WITH_FORMAT = 23  # plan format after the version
 WITH_ACTIONS_DAG_VERSION = 23  # version at the start of a top-level ActionsDAG
 

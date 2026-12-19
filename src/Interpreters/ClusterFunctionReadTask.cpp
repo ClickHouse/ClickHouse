@@ -4,6 +4,7 @@
 #include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
 #include <Core/Settings.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/SerializationVersions.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>

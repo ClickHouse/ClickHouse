@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/ProtocolDefines.h>
 #include <Core/SerializationVersions.h>
 #include <base/types.h>
 

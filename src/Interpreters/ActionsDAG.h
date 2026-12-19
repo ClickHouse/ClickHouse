@@ -10,7 +10,6 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Names.h>
-#include <Core/SerializationVersions.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypePtr_fwd.h>
@@ -21,6 +20,7 @@
 namespace DB
 {
 
+class ActionsDAGSerializationVersion;
 class IExecutableFunction;
 using ExecutableFunctionPtr = std::shared_ptr<IExecutableFunction>;
 

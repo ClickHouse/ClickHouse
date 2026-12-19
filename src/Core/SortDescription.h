@@ -4,7 +4,6 @@
 
 
 #include <Core/Field.h>
-#include <Core/SerializationVersions.h>
 #include <Common/IntervalKind.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/IDataType.h>
@@ -25,6 +24,7 @@ namespace JSONBuilder
 }
 
 class Block;
+class QueryPlanSerializationVersion;
 
 struct FillColumnDescription
 {

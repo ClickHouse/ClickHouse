@@ -29,6 +29,7 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Parsers/NullsAction.h>
 #include <Interpreters/Context.h>
+#include <Core/SerializationVersions.h>
 #include <Core/Settings.h>
 #include <IO/WriteBuffer.h>
 #include <IO/ReadBuffer.h>

@@ -27,7 +27,7 @@ CLICKHOUSE_DATABASE = os.environ.get("CLICKHOUSE_DATABASE", "default")
 CLIENT_NAME = "query plan missing inputs test"
 REVISION = 54482
 
-# Plan serialization version gates for header fields (see Core/ProtocolDefines.h).
+# Plan serialization version gates for header fields (see `Core/QueryPlanProtocolDefines.h`).
 WITH_EXECUTION_LIMITS = 11  # max_threads + concurrency_control
 WITH_STEP_VERSIONS = 19     # per-step version
 WITH_FORMAT = 23            # plan format after the version
