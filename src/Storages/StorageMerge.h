@@ -19,6 +19,8 @@ using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 
 struct QueryPlanResourceHolder;
 
+struct DistributedPlanLocalObject;
+
 class ReadFromMergeTree;
 
 struct RowPolicyFilter;
@@ -373,6 +375,8 @@ private:
         bool forget_aggregation_buckets = false;
         /// Set when the child's plan applies the child's row policy itself (interpreter plan, or the read's row-level filter).
         bool applies_row_policy = false;
+        /// The child's own record of the objects of the initiator it resolved, see `getChildPlanOptimizationSettings`.
+        std::shared_ptr<const DistributedPlanLocalObject> distributed_plan_local_object = nullptr;
     };
 
     /// Answer of `getExpandableReads`, unset until it is asked for. The parallel-replicas pass asks first
