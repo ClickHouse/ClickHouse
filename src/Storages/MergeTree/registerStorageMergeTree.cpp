@@ -1095,6 +1095,19 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// After the constraints, so a forbidden `storage_policy` is reported as such and not as an unknown policy.
         if ((*storage_settings)[MergeTreeSetting::storage_policy].changed)
             (void)args.getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
+        /// Validate that every `storage_policy` specified in the query refers to an existing policy.
+        /// A query may set `storage_policy` more than once (e.g. `storage_policy = 'nonexistent',
+        /// storage_policy = 'default'`): only the last value takes effect, but all of them are persisted
+        /// in the table metadata and would make the server fail to load the table on the next restart.
+        /// Validating each occurrence here rejects such tables at creation time.
+        if (is_fresh_definition && args.storage_def->settings)
+        {
+            for (const auto & change : args.storage_def->settings->changes)
+            {
+                if (change.name == "storage_policy")
+                    (void)args.getStoragePolicy(change.value.safeGet<String>());
+            }
+        }
         /// The disk itself was checked when the `disk` setting was resolved, with the exemptions of the `system` database.
         if ((*storage_settings)[MergeTreeSetting::disk].changed && !isLoadingFromExistingMetadata(args.mode)
             && !args.query.attach_short_syntax)
