@@ -316,6 +316,7 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
         /// Resolving against `s3_base` replaces the stored `url`, which could send the stored credentials to another host.
         checkNamedCollectionOverride(collection, "url", context, s3TableEngineSecretArguments());
         url_overridden_by_base_setting = collection_url;
+        url_resolved_by_base_setting = true;
     }
 
     auto filename = collection.getOrDefault<String>("filename", "");
@@ -847,6 +848,13 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         engine_args_to_idx = {{"access_key_id", 1}, {"secret_access_key", 2}, {"session_token", 3}, {"format", 4}, {"structure", 5}, {"compression_method", 6}, {"partition_strategy", 7}, {"partition_columns_in_data_file", 8}, {"storage_class_name", 9}};
     }
 
+    if (auto it = engine_args_to_idx.find("structure"); it != engine_args_to_idx.end())
+    {
+        structure_argument_position = it->second;
+        engine_needs_compression_method_in_place_of_structure
+            = engine_args_to_idx.contains("partition_strategy") && !engine_args_to_idx.contains("compression_method");
+    }
+
     /// This argument is always the first
     String url_str = checkAndGetLiteralArgument<String>(args[0], "url");
 
@@ -858,6 +866,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     {
         StorageURL::overrideURLInEngineArgs(args, resolved_url, context, /*skip_userinfo=*/ true);
         url_str = std::move(resolved_url);
+        url_resolved_by_base_setting = true;
     }
 
     String endpoint_settings_url;

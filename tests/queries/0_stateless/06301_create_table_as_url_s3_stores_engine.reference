@@ -1,0 +1,89 @@
+--- the definitions
+t_cosn	S3	CREATE TABLE db.t_cosn (`x` UInt32, `s` String) ENGINE = COSN(\'http://localhost:11111/test/db/a.csv\', \'CSV\')
+t_gcs	S3	CREATE TABLE db.t_gcs (`x` UInt32, `s` String) ENGINE = GCS(\'http://localhost:11111/test/db/a.csv\', \'CSV\')
+t_hdfs	HDFS	CREATE TABLE db.t_hdfs (`x` UInt32) ENGINE = HDFS(\'hdfs://localhost:12222/a.tsv\', \'TSV\')
+t_oss	S3	CREATE TABLE db.t_oss (`x` UInt32, `s` String) ENGINE = OSS(\'http://localhost:11111/test/db/a.csv\', \'CSV\')
+t_s3	S3	CREATE TABLE db.t_s3 (`x` UInt32, `s` String) ENGINE = S3(\'http://localhost:11111/test/db/a.csv\', \'CSV\')
+t_s3_collection	S3	CREATE TABLE db.t_s3_collection (`x` UInt32, `s` String) ENGINE = S3(s3_conn, filename = \'db/a.csv\', format = \'CSV\')
+t_s3_collection_relative	S3	CREATE TABLE db.t_s3_collection_relative (`x` UInt32, `s` String) AS s3(nc_db_relative, structure = \'x UInt32, s String\')
+t_s3_inferred	S3	CREATE TABLE db.t_s3_inferred (`c1` Nullable(Int64), `c2` Nullable(String)) ENGINE = S3(\'http://localhost:11111/test/db/a.csv\', \'NOSIGN\', \'CSV\')
+t_s3_keys	S3	CREATE TABLE db.t_s3_keys (`x` UInt32, `s` String) ENGINE = S3(\'http://localhost:11111/test/db/a.csv\', \'test\', \'[HIDDEN]\', \'CSV\', \'none\')
+t_s3_kv	S3	CREATE TABLE db.t_s3_kv (`x` UInt32, `s` String) ENGINE = S3(\'http://localhost:11111/test/db/a.csv\', \'CSV\', format = \'CSV\')
+t_s3_list	Proxy	CREATE TABLE db.t_s3_list (`x` UInt32, `s` String) AS s3(\'http://localhost:11111/test/db/a.csv\', \'CSV\')
+t_s3_partition	S3	CREATE TABLE db.t_s3_partition (`x` UInt32, `s` String) ENGINE = S3(\'http://localhost:11111/test/db/a.csv\', \'test\', \'[HIDDEN]\', \'[HIDDEN]\', \'CSV\', \'auto\', \'wildcard\')
+t_s3_relative	S3	CREATE TABLE db.t_s3_relative (`x` UInt32, `s` String) AS s3(\'a.csv\', \'CSV\', \'x UInt32, s String\')
+t_s3_settings	S3	CREATE TABLE db.t_s3_settings (`x` UInt32, `s` String) AS s3(\'http://localhost:11111/test/db/a.csv\', \'CSV\', \'x UInt32, s String\', SETTINGS input_format_csv_skip_first_lines = 1)
+t_url	URL	CREATE TABLE db.t_url (`x` UInt32, `s` String) ENGINE = URL(\'http://127.0.0.1:PORT/?query=SELECT+number+AS+x,+number+AS+s+FROM+system.numbers+LIMIT+2+FORMAT+CSV\', \'CSV\')
+t_url_collection	URL	CREATE TABLE db.t_url_collection (`x` UInt32, `s` String) ENGINE = URL(nc_db, url = \'http://127.0.0.1:PORT/?query=SELECT+number+AS+x,+number+AS+s+FROM+system.numbers+LIMIT+2+FORMAT+CSV\', format = \'CSV\')
+t_url_file	File	CREATE TABLE db.t_url_file (`x` UInt32) AS url(\'file://FILE\', \'CSV\', \'x UInt32\')
+t_url_headers	URL	CREATE TABLE db.t_url_headers (`x` UInt32, `s` String) ENGINE = URL(\'http://127.0.0.1:PORT/?query=SELECT+number+AS+x,+number+AS+s+FROM+system.numbers+LIMIT+2+FORMAT+CSV\', \'CSV\', headers(\'X-Test\' = \'[HIDDEN]\'))
+t_url_inferred	URL	CREATE TABLE db.t_url_inferred (`x` Nullable(Int64), `s` Nullable(Int64)) ENGINE = URL(\'http://127.0.0.1:PORT/?query=SELECT+number+AS+x,+number+AS+s+FROM+system.numbers+LIMIT+2+FORMAT+CSVWithNames\', \'CSVWithNames\')
+t_url_list	URL	CREATE TABLE db.t_url_list (`x` UInt32, `s` String) AS url(\'http://127.0.0.1:PORT/?query=SELECT+number+AS+x,+number+AS+s+FROM+system.numbers+LIMIT+2+FORMAT+CSV\', \'CSV\', \'x UInt32, s String\')
+t_url_password	URL	CREATE TABLE db.t_url_password (`x` UInt32) ENGINE = URL(\'http://[HIDDEN]@127.0.0.1:1/data.csv\', \'CSV\')
+t_url_relative	URL	CREATE TABLE db.t_url_relative (`x` UInt32) AS url(\'data.csv\', \'CSV\', \'x UInt32\')
+CREATE TABLE db.t_s3_keys
+(
+    `x` UInt32,
+    `s` String
+)
+ENGINE = S3('http://localhost:11111/test/db/a.csv', 'test', '[HIDDEN]', 'CSV', 'none')
+--- t_url
+0	0
+1	1
+0	0
+1	1
+--- t_url_inferred
+0	0
+1	1
+0	0
+1	1
+--- t_url_headers
+0	0
+1	1
+0	0
+1	1
+--- t_s3
+1	a
+2	b
+1	a
+2	b
+--- t_s3_inferred
+1	a
+2	b
+1	a
+2	b
+--- t_s3_kv
+1	a
+2	b
+1	a
+2	b
+--- t_s3_collection
+1	a
+2	b
+1	a
+2	b
+--- the engine table holds its named collection
+NAMED_COLLECTION_IS_USED
+--- the definitions after the tables are attached again
+t_cosn	S3	CREATE TABLE db.t_cosn (`x` UInt32, `s` String) ENGINE = COSN(\'http://localhost:11111/test/db/a.csv\', \'CSV\')
+t_gcs	S3	CREATE TABLE db.t_gcs (`x` UInt32, `s` String) ENGINE = GCS(\'http://localhost:11111/test/db/a.csv\', \'CSV\')
+t_hdfs	HDFS	CREATE TABLE db.t_hdfs (`x` UInt32) ENGINE = HDFS(\'hdfs://localhost:12222/a.tsv\', \'TSV\')
+t_oss	S3	CREATE TABLE db.t_oss (`x` UInt32, `s` String) ENGINE = OSS(\'http://localhost:11111/test/db/a.csv\', \'CSV\')
+t_s3	S3	CREATE TABLE db.t_s3 (`x` UInt32, `s` String) ENGINE = S3(\'http://localhost:11111/test/db/a.csv\', \'CSV\')
+t_s3_collection	S3	CREATE TABLE db.t_s3_collection (`x` UInt32, `s` String) ENGINE = S3(s3_conn, filename = \'db/a.csv\', format = \'CSV\')
+t_s3_collection_relative	S3	CREATE TABLE db.t_s3_collection_relative (`x` UInt32, `s` String) AS s3(nc_db_relative, structure = \'x UInt32, s String\')
+t_s3_inferred	S3	CREATE TABLE db.t_s3_inferred (`c1` Nullable(Int64), `c2` Nullable(String)) ENGINE = S3(\'http://localhost:11111/test/db/a.csv\', \'NOSIGN\', \'CSV\')
+t_s3_keys	S3	CREATE TABLE db.t_s3_keys (`x` UInt32, `s` String) ENGINE = S3(\'http://localhost:11111/test/db/a.csv\', \'test\', \'[HIDDEN]\', \'CSV\', \'none\')
+t_s3_kv	S3	CREATE TABLE db.t_s3_kv (`x` UInt32, `s` String) ENGINE = S3(\'http://localhost:11111/test/db/a.csv\', \'CSV\', format = \'CSV\')
+t_s3_list	Proxy	CREATE TABLE db.t_s3_list (`x` UInt32, `s` String) AS s3(\'http://localhost:11111/test/db/a.csv\', \'CSV\')
+t_s3_partition	S3	CREATE TABLE db.t_s3_partition (`x` UInt32, `s` String) ENGINE = S3(\'http://localhost:11111/test/db/a.csv\', \'test\', \'[HIDDEN]\', \'[HIDDEN]\', \'CSV\', \'auto\', \'wildcard\')
+t_s3_relative	S3	CREATE TABLE db.t_s3_relative (`x` UInt32, `s` String) AS s3(\'a.csv\', \'CSV\', \'x UInt32, s String\')
+t_s3_settings	S3	CREATE TABLE db.t_s3_settings (`x` UInt32, `s` String) AS s3(\'http://localhost:11111/test/db/a.csv\', \'CSV\', \'x UInt32, s String\', SETTINGS input_format_csv_skip_first_lines = 1)
+t_url	URL	CREATE TABLE db.t_url (`x` UInt32, `s` String) ENGINE = URL(\'http://127.0.0.1:PORT/?query=SELECT+number+AS+x,+number+AS+s+FROM+system.numbers+LIMIT+2+FORMAT+CSV\', \'CSV\')
+t_url_collection	URL	CREATE TABLE db.t_url_collection (`x` UInt32, `s` String) ENGINE = URL(nc_db, url = \'http://127.0.0.1:PORT/?query=SELECT+number+AS+x,+number+AS+s+FROM+system.numbers+LIMIT+2+FORMAT+CSV\', format = \'CSV\')
+t_url_file	File	CREATE TABLE db.t_url_file (`x` UInt32) AS url(\'file://FILE\', \'CSV\', \'x UInt32\')
+t_url_headers	URL	CREATE TABLE db.t_url_headers (`x` UInt32, `s` String) ENGINE = URL(\'http://127.0.0.1:PORT/?query=SELECT+number+AS+x,+number+AS+s+FROM+system.numbers+LIMIT+2+FORMAT+CSV\', \'CSV\', headers(\'X-Test\' = \'[HIDDEN]\'))
+t_url_inferred	URL	CREATE TABLE db.t_url_inferred (`x` Nullable(Int64), `s` Nullable(Int64)) ENGINE = URL(\'http://127.0.0.1:PORT/?query=SELECT+number+AS+x,+number+AS+s+FROM+system.numbers+LIMIT+2+FORMAT+CSVWithNames\', \'CSVWithNames\')
+t_url_list	URL	CREATE TABLE db.t_url_list (`x` UInt32, `s` String) AS url(\'http://127.0.0.1:PORT/?query=SELECT+number+AS+x,+number+AS+s+FROM+system.numbers+LIMIT+2+FORMAT+CSV\', \'CSV\', \'x UInt32, s String\')
+t_url_password	URL	CREATE TABLE db.t_url_password (`x` UInt32) ENGINE = URL(\'http://[HIDDEN]@127.0.0.1:1/data.csv\', \'CSV\')
+t_url_relative	URL	CREATE TABLE db.t_url_relative (`x` UInt32) AS url(\'data.csv\', \'CSV\', \'x UInt32\')

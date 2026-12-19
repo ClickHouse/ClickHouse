@@ -11,6 +11,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -118,8 +119,46 @@ VectorWithMemoryTracking<size_t> TableFunctionURL::skipAnalysisForArguments(cons
 
 void TableFunctionURL::parseArguments(const ASTPtr & ast, ContextPtr context)
 {
+    if (!ast->children.empty())
+        definition_arguments = ast->children.front()->children;
+
     /// Clone ast function, because we can modify it's arguments like removing headers.
     ITableFunctionFileLike::parseArguments(ast->clone(), context);
+}
+
+void TableFunctionURL::evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const
+{
+    /// `parseArguments` evaluates the arguments in a copy, so it leaves the expressions in the definition.
+    if (ast_function.arguments)
+        evaluateConstantArgumentsWithNames(ast_function.arguments->children, context, {"headers"});
+}
+
+ASTPtr TableFunctionURL::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    /// For another backend the `URL` engine needs its own grant; a relative URL and a `*` path are another table there.
+    if (!columns_inferred_from_this_call || delegate || is_relative_url
+        || (configuration.http_method.empty() && urlPathHasListableGlobs(filename)))
+        return nullptr;
+
+    ASTs arguments;
+    for (const auto & argument : definition_arguments)
+        arguments.push_back(argument->clone());
+
+    /// url(url[, format[, structure[, compression_method]]][, headers(...)]): the engine has no `structure`.
+    size_t positional = 0;
+    for (auto it = arguments.begin(); it != arguments.end(); ++it)
+    {
+        const auto * function = (*it)->as<ASTFunction>();
+        if (function && (function->name == "equals" || function->name == "headers"))
+            continue;
+        if (++positional == 3)
+        {
+            arguments.erase(it);
+            break;
+        }
+    }
+    removeNamedArgument(arguments, "structure");
+    return makeTableEngineDefinition("URL", std::move(arguments));
 }
 
 void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & context)

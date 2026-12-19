@@ -11,6 +11,9 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
@@ -302,6 +305,7 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseA
     /// e.g. `s3(endpoint, ..., SETTINGS setting=value, ..., setting=value)`
     /// We do similarly for some other table functions
     /// whose storage implementation supports storage settings (for example, MySQL).
+    bool has_settings = false;
     for (auto it = args.begin(); it != args.end(); ++it)
     {
         ASTSetQuery * settings_ast = (*it)->as<ASTSetQuery>();
@@ -309,10 +313,45 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseA
         {
             settings->loadFromQuery(*settings_ast);
             args.erase(it);
+            has_settings = true;
             break;
         }
     }
     parseArgumentsImpl(args, context);
+    if (!has_settings)
+        parsed_arguments = args;
+}
+
+template <typename Definition, typename Configuration, bool is_data_lake>
+void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::evaluateArgumentsOfTableDefinition(
+    ASTFunction & ast_function, const ContextPtr & context) const
+{
+    /// `parseArguments` evaluates the arguments in a copy, so it leaves the expressions in the definition.
+    if (ast_function.arguments)
+        evaluateConstantArgumentsWithNames(ast_function.arguments->children, context, {"headers", "extra_credentials"});
+}
+
+template <typename Definition, typename Configuration, bool is_data_lake>
+ASTPtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    /// A data lake engine creates the table in the storage. `SETTINGS` in the call do not act, in the engine they would.
+    /// The function resolves a relative URL at each load, the engine once.
+    if (is_data_lake || !columns_inferred_from_this_call || !parsed_arguments || configuration->url_resolved_by_base_setting)
+        return nullptr;
+
+    ASTs arguments;
+    for (const auto & argument : *parsed_arguments)
+        arguments.push_back(argument->clone());
+
+    if (const auto position = configuration->structure_argument_position)
+    {
+        if (configuration->engine_needs_compression_method_in_place_of_structure)
+            arguments[*position] = make_intrusive<ASTLiteral>("auto");
+        else
+            arguments.erase(arguments.begin() + *position);
+    }
+    removeNamedArgument(arguments, "structure");
+    return makeTableEngineDefinition(Definition::storage_engine_name, std::move(arguments));
 }
 
 template <typename Definition, typename Configuration, bool is_data_lake>
