@@ -2299,6 +2299,7 @@ ExpressionActionsPtr getCombinedIndicesExpression(
     if (!key && combined_expr_list->children.empty())
         return nullptr;
 
+    /// `context` is the storage (global) context, so the key types match KeyDescription::data_types.
     return analyzeExpressionToActions(combined_expr_list, VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(columns, virtuals), context);
 }
 
