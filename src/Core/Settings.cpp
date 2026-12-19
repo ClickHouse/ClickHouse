@@ -2966,20 +2966,18 @@ See also:
 - [`EXPLAIN PIPELINE`](/reference/statements/explain#explain-pipeline)
 )", 0, \
         {"24.3", false, true, "Enable by default"}) \
-    DECLARE(Bool, log_query_plans, false, R"(
-Write the query plan that was executed, together with its per-step runtime statistics, to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log). The column has the `JSON` type, so the statistics are stored as numbers and can be aggregated by a query rather than only read.
+    DECLARE(Bool, log_query_plans, true, R"(
+Write the query plan that was executed, together with its per-step runtime statistics, to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log). The column is a `JSON` document whose paths are the parts of the plan, so the statistics are stored as numbers and can be filtered on and aggregated by a query rather than only read, for example `arrayExists(j -> j.Probe.WallClockTimeNs::UInt64 > 1e9, query_plan.Joins[])`.
 
-The plan carries the same information [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze) shows — the tree of steps, what each step does, and per-step rows, bytes, wall-clock time and parallelism.
+The plan carries the statistics [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze) shows — the tree of steps, their types, the kind, strictness and algorithm of each join, the index and projection analysis, and per-step rows, bytes, wall-clock time and parallelism. It does not carry the text a step describes itself with, such as its description, its filter condition or the output columns: rendering that text costs every captured query a pass over the whole plan.
 
-Only `SELECT` queries executed with the analyzer (`enable_analyzer = 1`, the default) are captured, and only where the row itself is written, so [`log_queries`](/reference/settings/session-settings/log#log_queries) must also be enabled. A query that failed during execution is captured with the plan it was running but without statistics. The column is empty on `QueryStart` rows, because no plan exists yet when they are written.
+Only `SELECT` queries executed with the analyzer (`enable_analyzer = 1`, the default) are captured, and only where the row itself is written, so [`log_queries`](/reference/settings/session-settings/log#log_queries) must also be enabled. A query that failed during execution is captured with the plan it was running but without statistics. The document is empty on `QueryStart` rows, because no plan exists yet when they are written.
 
-The plan is masked with the [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) of the server, like the `query` column. A query in which a rule matches, in its text or in a query parameter, stores no plan, because constant folding can carry the masked text into the plan in a form no rule matches. Otherwise every text the plan holds, such as filter conditions, `IN` lists and output column names, is masked before it is stored, and the credentials in it, such as those of a URL, are hidden like in the `query` column. A query with secret arguments, such as the key of `encrypt`, stores no plan either, because they cannot be reliably hidden inside it.
+The plan is masked with the [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) of the server, like the `query` column. A query in which a rule matches, in its text or in a query parameter, stores no plan, because constant folding can carry the masked text into the plan in a form no rule matches. Otherwise every text the plan holds, such as the names of indexes and the input columns of a join, is masked before it is stored, and the credentials in it, such as those of a URL, are hidden like in the `query` column. A query with secret arguments, such as the key of `encrypt`, stores no plan either, because they cannot be reliably hidden inside it.
 
-Enabling this setting makes the captured query collect per-processor timings, which is the same instrumentation [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles) uses, so it is not free. Queries that are not captured are unaffected. Use [`log_query_plans_probability`](/reference/settings/session-settings/log-query#log_query_plans_probability) to capture only a random sample of queries.
+Capturing a query costs a small fixed amount per query, for building and storing its plan; the per-call timings of [`log_query_plans_time`](/reference/settings/session-settings/log-query#log_query_plans_time) and [`log_query_plans_stage_time`](/reference/settings/session-settings/log-query#log_query_plans_stage_time) cost more and are separate settings. Queries that are not captured are unaffected. Use [`log_query_plans_probability`](/reference/settings/session-settings/log-query#log_query_plans_probability) to capture only a random sample of queries.
 
 That cost is decided before the query runs, so a captured query pays it even where its row is dropped afterwards by [`log_queries_min_type`](/reference/settings/session-settings/log#log_queries_min_type) or [`log_queries_min_query_duration_ms`](/reference/settings/session-settings/log#log_queries_min_query_duration_ms) — neither is knowable that early. A query answered from the [query cache](/concepts/features/performance/caches/query-cache) executes no plan and so has none to store.
-
-It also causes step descriptions produced by plan optimizations (for example merged expressions) to be retained rather than discarded, which makes them visible in `system.processors_profile_log.plan_step_description` as well.
 
 See also:
 
@@ -2988,6 +2986,7 @@ See also:
 - [`log_query_plans_time`](/reference/settings/session-settings/log-query#log_query_plans_time)
 - [`log_query_plans_join_matches`](/reference/settings/session-settings/log-query#log_query_plans_join_matches)
 )", EXPERIMENTAL, \
+        {"27.1", false, true, "Capture the query plan by default."}, \
         {"26.11", false, false, "New setting to capture the query plan actually executed, together with per-step runtime statistics."}) \
     DECLARE(Float, log_query_plans_probability, 1., R"(
 Captures the query plan, as enabled by [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), only for a sample of queries selected randomly with the specified probability. A query that is not selected does not pay the profiling cost of [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), and its `system.query_log` rows are still written, with an empty `query_plan` column.
@@ -3013,6 +3012,14 @@ Collecting them costs memory and CPU in proportion to the number of processor ta
 Has no effect unless `log_query_plans` is enabled and the query is captured.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to collect per-step wall-clock time and concurrency levels for the query plan written to `system.query_log`."}) \
+    DECLARE(Bool, log_query_plans_stage_time, false, R"(
+When [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) captures a query, measure the time of each stage of its steps in `system.query_log.query_plan`: its wall-clock time, the time during which at least one processor of the stage was working, `WallClockTimeNs`, and the time of each of its processors, `ProcessorTimeNs`. Together they give how parallel the stage ran.
+
+They are measured on every call of a processor, which costs a few clock reads and atomic operations per call. That is negligible next to the work of a call, except in pipelines whose calls do almost no work, such as those of very small blocks. When disabled, `WallClockTimeNs` is absent, and so is `ProcessorTimeNs`, unless the processors are timed anyway for [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles); the number of processors of each stage, `Processors`, is filled either way.
+
+Has no effect unless `log_query_plans` is enabled and the query is captured.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to measure the time of the stages of a query whose plan is written to `system.query_log`."}) \
     DECLARE(Bool, log_query_plans_join_matches, false, R"(
 When [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) captures a query, make its joins do the extra bookkeeping needed for the matched rows metrics in the cases where they cannot be derived from what the join produces anyway, the same as the `matches` setting of [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze-join-steps). Where the metrics can be derived, they are stored without this setting.
 
@@ -3576,9 +3583,9 @@ Maximum length, in bytes, of a query plan step description. Longer descriptions 
     DECLARE(UInt64, log_query_plans_max_size, 1048576, R"(
 Maximum size, in bytes, of the document written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) by [`log_query_plans`](/reference/settings/session-settings/log#log_query_plans).
 
-A query decides how much text its own plan contains: a large `IN` list, a long alias or a folded constant are all rendered into it. This bounds what one query can store on its row, and the document is written into a buffer of this size, so it also bounds what rendering one plan can allocate.
+A query decides how large its own plan is: the number of its steps, and the input columns of its joins, whose names can hold the text of an expression, such as a long literal. This bounds what one query can store on its row, and the document is written into a buffer of this size, so it also bounds what writing one plan can allocate.
 
-A plan that does not fit is not stored truncated, because half a document is not a plan. The column holds the reason instead, as `{"Error": ...}`.
+A plan that does not fit is not stored truncated, because half a document is not a plan. The row has no plan, as when the plan is not logged for another reason, and the server log says why.
 
 `0` means no limit.
 )", EXPERIMENTAL, \

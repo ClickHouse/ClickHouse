@@ -162,7 +162,7 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
         throw Exception(ErrorCodes::LOGICAL_ERROR, "BlockNestedLoopJoinStep expects two input pipelines, got {}", pipelines.size());
 
     /// The step never swaps its inputs, so the kind it executes is the one it was built with.
-    QueryExecutionCounters::addExecutedJoin(kind, strictness, "BLOCK_NESTED_LOOP");
+    QueryExecutionCounters::addExecutedJoin(kind, strictness, executed_algorithm);
 
     ///  (build) ┐                                     (probe) ─> Probe ────────╖
     ///          ╞> Resize ─> BlockNestedLoopBuild ─> Resize(1) ─╖   Unmatched ─╢
@@ -370,6 +370,7 @@ StepAnalyzer BlockNestedLoopJoinStep::makeAnalyzer() const
     join_inputs.is_block_nested_loop = true;
     join_inputs.block_nested_loop_kind = getKind();
     join_inputs.block_nested_loop_strictness = getStrictness();
+    join_inputs.executed_algorithm = [] { return String(executed_algorithm); };
 
     analyzer.finish = [inputs = std::move(join_inputs)](const StepStatsContext & context, StepAnalysisReport report)
     {

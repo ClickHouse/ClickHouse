@@ -40,30 +40,30 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT
     log_comment,
-    JSONExtractBool(plan, 'Collected', 'Time'),
-    JSONExtractBool(plan, 'Collected', 'JoinMatches'),
-    -- Whether any step reports the `Time` and `Concurrency` groups, which come from the work intervals.
-    arrayExists(n -> JSONHas(n, 'Statistics', 'Time'), JSONExtractArrayRaw(plan, 'Nodes')),
-    arrayExists(n -> JSONHas(n, 'Statistics', 'Concurrency'), JSONExtractArrayRaw(plan, 'Nodes')),
+    toUInt8(plan.Collected.Time::Bool),
+    toUInt8(plan.Collected.JoinMatches::Bool),
+    -- Whether any step measured a `Time` and a `Concurrency`, which come from the work intervals.
+    arrayExists(s -> s.Statistics.Time.StepTimeNs::Nullable(UInt64) > 0, steps),
+    arrayExists(s -> s.Statistics.Concurrency.Branch.Denominator::Nullable(Float64) > 0, steps),
     -- The query-level split of the execution time comes from the work intervals too.
-    JSONHas(plan, 'ExecutionTimeBreakdown'),
-    JSONExtractUInt(plan, 'ExecutionTimeBreakdown', 'InStepsNs') > 0,
+    plan.ExecutionTimeBreakdown.InStepsNs::Nullable(UInt64) + plan.ExecutionTimeBreakdown.IdleNs::Nullable(UInt64) > 0,
+    plan.ExecutionTimeBreakdown.InStepsNs::Nullable(UInt64) > 0,
     -- Which table ends up on the build side is the optimiser's choice, so the count is not pinned.
-    JSONExtractUInt(join_stats, 'Right', 'Matched') > 0
+    join_step.Build.Matched::Nullable(UInt64) > 0
 FROM
 (
     SELECT
         log_comment,
-        toJSONString(query_plan) AS plan,
-        JSONExtractRaw(
-            arrayFilter(n -> JSONExtractString(n, 'NodeType') = 'Join', JSONExtractArrayRaw(plan, 'Nodes'))[1],
-            'Statistics') AS join_stats
+        query_plan AS plan,
+        -- Every step: joins and aggregations are stored apart from the other steps.
+        arrayConcat(plan.Nodes[], plan.Joins[], plan.Aggregations[]) AS steps,
+        arrayFilter(n -> n.NodeType::String = 'Join', plan.Joins[])[1] AS join_step
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05315_default', '05315_time', '05315_matches', '05315_both')
 )
 ORDER BY log_comment;
 
-SELECT 'off', count(), anyLast(toJSONString(query_plan))
+SELECT 'off', count(), anyLast(toString(query_plan))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05315_off';
 

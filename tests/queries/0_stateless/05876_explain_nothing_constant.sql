@@ -12,5 +12,5 @@ EXPLAIN SELECT CAST(NULL, 'Nullable(Tuple(Nothing))'), [CAST(NULL, 'Nullable(Tup
 
 SELECT tuple([][1]) FORMAT Null SETTINGS log_query_plans = 1, log_comment = '05876_tuple_nothing';
 SYSTEM FLUSH LOGS query_log;
-SELECT count(), anyLast(toJSONString(query_plan)) != '{}' FROM system.query_log
+SELECT count(), anyLast(notEmpty(query_plan.Nodes)) FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05876_tuple_nothing';

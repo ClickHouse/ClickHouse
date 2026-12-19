@@ -297,7 +297,9 @@ AnalyzedStepData analyzeJoinStep(const StepStatsContext & context, StepAnalysisR
         if (auto * spill_group = findGroup(report, MetricGroupKey::Spill))
             reshapeSpillGroup(*spill_group);
 
-        return buildAnalyzedStepData(context, std::move(report));
+        AnalyzedStepData result = buildAnalyzedStepData(context, std::move(report));
+        result.join_algorithm = join_inputs.executed_algorithm();
+        return result;
     }
 
     if (!join_inputs.join)
@@ -333,6 +335,8 @@ AnalyzedStepData analyzeJoinStep(const StepStatsContext & context, StepAnalysisR
     }
 
     AnalyzedStepData result = buildAnalyzedStepData(context, std::move(report));
+    result.join_sides_swapped = swapped;
+    result.join_algorithm = join_inputs.executed_algorithm();
 
     inlineGroupIntoStage(result, MetricGroupKey::Build, JoinStep::JoinStage::Build);
     inlineGroupIntoStage(result, MetricGroupKey::Probe, JoinStep::JoinStage::Probe);

@@ -3,7 +3,7 @@
 -- Verifies the part of `system.query_log.query_plan` that a plain SELECT never reaches: the
 -- sub-plans a step holds, which the capture reaches through `getBuiltChildPlans`. A `Merge` table
 -- produces one per underlying table, and they are a separate naming scope, so this covers the
--- per-plan pretty-name lookup and the single `Output` taken from the root of the outer plan.
+-- per-plan pretty-name lookup.
 --
 -- Rows are matched on `log_comment` rather than on the query text, so that the query itself stays
 -- exactly what is being described, and on `currentDatabase()` so a parallel run cannot be seen.
@@ -27,20 +27,15 @@ SYSTEM FLUSH LOGS query_log;
 SELECT
     'child_plans',
     count(),
-    anyLast(isValidJSON(toJSONString(query_plan))),
+    anyLast(query_plan.Version::UInt64),
     -- The step that owns the sub-plans, and one entry per underlying table below it. Without the
     -- recursion into the sub-plans the tree would stop at ReadFromMerge.
-    anyLast(position(toJSONString(query_plan), 'ReadFromMerge"')) > 0,
-    anyLast(countSubstrings(toJSONString(query_plan), '"NodeType":"ReadFromMergeTree"')),
-    -- Written once: the document takes its output columns from the root of the outer plan, and a
-    -- sub-plan root adds none of its own.
-    anyLast(countSubstrings(toJSONString(query_plan), '"Output":')),
-    -- Both sub-plans describe their own filter, and they do it through the names captured before
-    -- the pipeline was built: an unresolved name would read as a column identifier, not as `MOD`.
-    anyLast(countSubstrings(toJSONString(query_plan), 'Filter column: ')),
-    anyLast(position(toJSONString(query_plan), 'MOD 3 = 0')) > 0,
+    anyLast(arrayExists(n -> n.NodeType = 'ReadFromMerge', query_plan.Nodes[])),
+    anyLast(arrayCount(n -> n.NodeType = 'ReadFromMergeTree', query_plan.Nodes[])),
+    -- Both sub-plans have their own filter.
+    anyLast(arrayCount(n -> n.NodeType = 'Filter', query_plan.Nodes[])),
     -- Statistics reach the steps inside a sub-plan too.
-    anyLast(countSubstrings(toJSONString(query_plan), '"WallClockTimeNs"')) > 2
+    anyLast(arrayCount(n -> arrayExists(s -> s.Name = 'Main' AND s.Processors::UInt64 > 0, n.Stages[]), query_plan.Nodes[])) > 2
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05046_merge';
 

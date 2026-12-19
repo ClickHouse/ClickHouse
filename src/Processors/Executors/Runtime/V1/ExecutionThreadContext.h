@@ -64,6 +64,11 @@ public:
     const bool profile_processors;
     const bool trace_processors;
     const bool collect_work_intervals;
+    /// Whether each processor call updates the wall clock of its stage for the step profiler.
+    const bool time_stages;
+    /// Whether each processor call is timed, adding to `IProcessor::elapsed_ns`: for `processors_profile_log`,
+    /// for the work intervals, or for the time of each processor in the stages of the step profiler.
+    const bool time_processors;
 
     void wait(std::atomic_bool & finished);
     void wakeUp();

@@ -15,17 +15,43 @@
 namespace DB
 {
 
-class QueryPlan;
 class AnalyzeStepsStats;
-struct ExplainPlanOptions;
-struct PrettyNamesPerPlan;
 
+/// The kinds of step that the logged plan keeps in an array of their own, with the fields only
+/// that kind has, so that a query about one kind reads only its array.
+enum class CapturedStepKind : uint8_t
+{
+    Other,
+    /// A step that reports join statistics: `JoinStep`, `FilledJoinStep`, `BlockNestedLoopJoinStep`.
+    Join,
+    /// `AggregatingStep`, `AggregatingProjectionStep`, `MergingAggregatedStep`.
+    Aggregation,
+};
+
+/// What a join step is, as `EXPLAIN` describes it, and which of its inputs it builds from and which
+/// it probes with.
+struct CapturedJoin
+{
+    /// As the join runs it: `Left` keeps the rows of the probe side.
+    String kind;
+    String strictness;
+    /// `PlanStepIndex::NONE` for a side that is not a step of the plan, such as the storage a
+    /// `FilledJoinStep` builds from.
+    UInt64 build_child = 0;
+    UInt64 probe_child = 0;
+};
+
+/// One step of the plan: what it is, the steps below it, and what it measured. Not how it
+/// describes itself: rendering that text takes reading the whole plan for readable column names,
+/// which would cost every logged query more than the statistics do.
 struct CapturedStep
 {
     UInt64 id = 0;
     String type;
-    String description;
-    VectorWithMemoryTracking<String> details;
+    CapturedStepKind kind = CapturedStepKind::Other;
+
+    /// Set for a step of the `Join` kind.
+    std::optional<CapturedJoin> join;
 
     /// Ids of this step's children, and of the roots of any plans it has already built
     /// (`getBuiltChildPlans`).
@@ -45,6 +71,9 @@ struct CollectedStatistics
     bool work_intervals = false;
     /// The extra bookkeeping in joins behind the matched rows metrics that cannot be derived.
     bool join_matches = false;
+    /// The time of each stage, its wall clock `WallClockTimeNs` and that of each processor `ProcessorTimeNs`,
+    /// updated on every processor call.
+    bool stage_time = false;
 };
 
 /// A whole query: its own steps and the totals.
@@ -52,8 +81,6 @@ struct CapturedPlan
 {
     /// Id of the root node
     UInt64 root_id = 0;
-    /// Output columns
-    VectorWithMemoryTracking<String> output;
     /// Execution totals
     std::optional<UInt64> execution_time_ns;
     std::optional<UInt64> max_threads;
@@ -72,18 +99,11 @@ struct CapturedPlan
     /// The walk must have been taken after the plan's pipeline was built and while the plan is
     /// still alive: `buildQueryPipeline` optimizes the plan, so the shape that will run is only
     /// visible afterwards, as are the index analysis and the child plans built along the way.
-    /// `pretty_names` is the one input that has to have been read *before* the pipeline was
-    /// built, since building it moves the `ActionsDAG` out of every expression step.
     ///
     /// `steps_to_stats` fills the statistics in as the plan is read, for a caller that already
     /// has them. The logged plan does not: it captures before the query runs and fills them in
     /// afterwards, through `QueryPlanLogCapture::captureStatistics`.
-    static CapturedPlan capture(
-        const PlanWalk & walk,
-        const ExplainPlanOptions & options,
-        size_t max_description_length,
-        const AnalyzeStepsStats * steps_to_stats,
-        const PrettyNamesPerPlan * pretty_names);
+    static CapturedPlan capture(const PlanWalk & walk, const AnalyzeStepsStats * steps_to_stats);
 };
 
 }

@@ -1,20 +1,20 @@
 #pragma once
 
-/// Keys of the plan document stored in `system.query_log.query_plan`, shared by the code that writes
-/// it (`FlatJSONPlanRenderer`, `indexStatsToJSON`, `projectionStatsToJSON`) and the code that reads
-/// it (`planToString`), so that a key cannot be renamed on one side only. The keys of metric groups and
-/// metrics come from `jsonKey`. The index and projection keys are also those of `EXPLAIN json = 1`.
+#include <string_view>
+
+/// Names of the fields of `system.query_log.query_plan`, shared by the code that writes it
+/// (`FlatJSONPlanRenderer`) and the code that reads it (`planToString`), so that a field cannot be renamed on
+/// one side only. The fields of the statistics come from `PlanStatisticsLayout.h`. The keys of
+/// `EXPLAIN json = 1` for indexes and projections (`indexStatsToJSON`, `projectionStatsToJSON`) are here too.
 namespace DB::PlanJSONKeys
 {
 
-/// The document.
+/// The plan.
 constexpr const char * version = "Version";
 constexpr const char * root = "Root";
 constexpr const char * execution_time_ns = "ExecutionTimeNs";
 constexpr const char * max_threads = "MaxThreads";
-constexpr const char * output = "Output";
 constexpr const char * nodes = "Nodes";
-constexpr const char * error = "Error";
 
 /// How the query's execution time divides, when the work intervals were collected.
 constexpr const char * execution_time_breakdown = "ExecutionTimeBreakdown";
@@ -31,20 +31,30 @@ constexpr const char * collected_join_matches = "JoinMatches";
 /// A node: one step of the plan.
 constexpr const char * node_type = "NodeType";
 constexpr const char * node_id = "NodeId";
-constexpr const char * description = "Description"; /// also of an index and of a projection
-constexpr const char * details = "Details";
 constexpr const char * statistics = "Statistics";
 constexpr const char * indexes = "Indexes";
 constexpr const char * projections = "Projections";
 constexpr const char * children = "Children";
 
-/// The stages of a step, under `Statistics`.
+/// A join, a row of `Joins`, besides its statistics.
+constexpr const char * join_kind = "Kind";
+constexpr const char * join_strictness = "Strictness";
+constexpr const char * join_algorithm = "Algorithm";
+constexpr const char * build = "Build";
+constexpr const char * probe = "Probe";
+constexpr const char * build_child = "Build.Child";
+constexpr const char * probe_child = "Probe.Child";
+constexpr const char * child = "Child";
+/// A side of a join besides its metrics.
+constexpr const char * input_columns = "InputColumns";
+
+/// A stage of a step, an element of its `Stages`.
 constexpr const char * stages = "Stages";
-constexpr const char * name = "Name"; /// also of an index and of a projection
+/// The stage of a step without named stages, the field of a join that holds it.
+constexpr std::string_view main_stage = "Main";
 constexpr const char * group_id = "GroupId";
 constexpr const char * wall_clock_time_ns = "WallClockTimeNs";
 constexpr const char * processors = "Processors";
-constexpr const char * metrics = "Metrics";
 constexpr const char * processor_time_ns = "ProcessorTimeNs";
 
 /// The `Time` and `Concurrency` groups, which hold a value for the step and one for its branch.
@@ -59,25 +69,38 @@ constexpr const char * branch = "Branch";
 constexpr const char * numerator = "Numerator";
 constexpr const char * denominator = "Denominator";
 
-/// An index of a read.
+/// An index or a projection of a read in `system.query_log.query_plan`, as a row of `Indexes` or
+/// `Projections`, besides `type` and `name`.
+constexpr const char * index_initial_parts = "InitialParts";
+constexpr const char * index_selected_parts = "SelectedParts"; /// also of a projection
+constexpr const char * index_initial_granules = "InitialGranules";
+constexpr const char * index_selected_granules = "SelectedGranules";
+constexpr const char * projection_selected_marks = "SelectedMarks";
+constexpr const char * projection_selected_ranges = "SelectedRanges";
+constexpr const char * projection_selected_rows = "SelectedRows";
+constexpr const char * projection_filtered_parts = "FilteredParts";
+
+/// An index of a read, in `EXPLAIN json = 1`.
 constexpr const char * type = "Type";
-constexpr const char * keys = "Keys";
-constexpr const char * condition = "Condition";
+constexpr const char * name = "Name"; /// also of a projection
+constexpr const char * description = "Description"; /// `EXPLAIN` only, also of a projection
+constexpr const char * keys = "Keys"; /// `EXPLAIN` only
+constexpr const char * condition = "Condition"; /// `EXPLAIN` only, also of a projection
 constexpr const char * search_algorithm = "Search Algorithm";
 constexpr const char * initial_parts = "Initial Parts";
 constexpr const char * selected_parts = "Selected Parts";
 constexpr const char * initial_granules = "Initial Granules";
 constexpr const char * selected_granules = "Selected Granules";
 
-/// What each replica contributed to a distributed index analysis.
+/// What each replica contributed to a distributed index analysis, in `EXPLAIN json = 1`.
 constexpr const char * distributed = "Distributed";
-constexpr const char * address = "Address";
+constexpr const char * address = "Address"; /// `EXPLAIN` only
 constexpr const char * parts_send = "Parts send";
 constexpr const char * parts_received = "Parts received";
 constexpr const char * granules_send = "Granules send";
 constexpr const char * granules_received = "Granules received";
 
-/// A projection of a read, besides `name`, `description`, `condition`, `search_algorithm` and
+/// A projection of a read in `EXPLAIN json = 1`, besides `name`, `description`, `condition`, `search_algorithm` and
 /// `selected_parts`.
 constexpr const char * selected_marks = "Selected Marks";
 constexpr const char * selected_ranges = "Selected Ranges";

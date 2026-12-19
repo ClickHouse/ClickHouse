@@ -2,8 +2,8 @@
 
 -- A join reports metrics of its own -- how many rows each side saw, how large the hash table grew --
 -- only when the query runs with the join analyze mode on, which `log_query_plans` turns on. The
--- plan stored for a query with a join therefore carries a `Left`, a `Right` and a `HashTable` group
--- alongside its I/O and its timings.
+-- plan stored for a query with a join therefore fills the `Build`, `Probe` and `HashTable` of its
+-- `Joins` row alongside its I/O and its timings.
 --
 -- The mode has to be set before the interpreter is built, because every join reads it while the
 -- planner constructs it; a join built without it does not even allocate the counters. That makes
@@ -32,36 +32,27 @@ SYSTEM FLUSH LOGS query_log;
 SELECT
     'join_stats',
     count(),
-    -- The join's own groups, which exist only when the analyze mode is on.
-    anyLast(JSONHas(join_stats, 'Left')),
-    anyLast(JSONHas(join_stats, 'Right')),
-    anyLast(JSONHas(join_stats, 'HashTable')),
     -- Counts are asserted as invariants rather than as values. Which table ends up on the build
     -- side is the optimiser's choice, and the test harness randomises settings that influence it,
-    -- so pinning `Right.Rows` to the size of one table passes or fails depending on the draw.
-    anyLast(JSONExtractUInt(join_stats, 'Right', 'Rows')) > 0,
-    anyLast(JSONExtractUInt(join_stats, 'HashTable', 'UniqueKeys')) > 0,
-    anyLast(JSONExtractUInt(join_stats, 'HashTable', 'Memory')) > 0,
-    -- How many rows the probe side sees is not pinned: a runtime filter built from the right side
+    -- so pinning `Build.Rows` to the size of one table passes or fails depending on the draw.
+    -- Without the analyze mode, the join's own statistics would all be absent.
+    anyLast(n.Build.Rows::UInt64) > 0,
+    anyLast(n.HashTable.UniqueKeys::UInt64) > 0,
+    anyLast(n.HashTable.Memory::UInt64) > 0,
+    -- How many rows the probe side sees is not pinned: a runtime filter built from the build side
     -- prunes the left scan first, so the count depends on an optimisation, not on the join. What
     -- must hold is that the join cannot match more rows than it probed.
-    anyLast(JSONExtractUInt(join_stats, 'Left', 'Matched'))
-        <= anyLast(JSONExtractUInt(join_stats, 'Left', 'Rows')),
-    -- A hash join splits into two named stages, which are also only labelled in analyze mode.
-    anyLast(position(JSONExtractRaw(join_stats, 'Stages'), '"build"')) > 0,
-    anyLast(position(JSONExtractRaw(join_stats, 'Stages'), '"probe"')) > 0
-FROM
-(
-    SELECT JSONExtractRaw(
-        arrayFilter(n -> JSONExtractString(n, 'NodeType') = 'Join',
-                    JSONExtractArrayRaw(toJSONString(query_plan), 'Nodes'))[1],
-        'Statistics') AS join_stats
-    FROM system.query_log
-    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05048_hash'
-);
+    anyLast(n.Probe.Matched::Nullable(UInt64)) <= anyLast(n.Probe.Rows::UInt64),
+    anyLast(n.Probe.Rows::UInt64) > 0,
+    -- A hash join splits into two stages, which are also only told apart in analyze mode.
+    anyLast(n.Build.Processors::UInt64) > 0,
+    anyLast(n.Probe.Processors::UInt64) > 0
+FROM system.query_log ARRAY JOIN query_plan.Joins[] AS n
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05048_hash' AND n.NodeType = 'Join';
 
--- Nothing is captured at all with the setting off, so no counters were collected either.
-SELECT 'off', count(), anyLast(toJSONString(query_plan))
+-- Nothing is captured at all with the setting off, so no counters were collected either: the
+-- column holds the empty document.
+SELECT 'off', count(), anyLast(toString(query_plan))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05048_off';
 

@@ -18,12 +18,11 @@ FROM
 (
     SELECT
         q.query_id AS query_id,
-        arraySum(arrayMap(stage -> JSONExtractUInt(stage, 'Processors'), JSONExtractArrayRaw(node, 'Statistics', 'Stages')))
-            AS plan_processors
+        arraySum(s -> s.Processors::UInt64, node.Stages[]) AS plan_processors
     FROM system.query_log AS q
-    ARRAY JOIN JSONExtractArrayRaw(toJSONString(q.query_plan), 'Nodes') AS node
+    ARRAY JOIN q.query_plan.Nodes[] AS node
     WHERE q.event_date >= yesterday() AND q.current_database = currentDatabase() AND q.log_comment = '06040_sort'
-        AND q.type = 'QueryFinish' AND JSONExtractString(node, 'NodeType') = 'Sorting'
+        AND q.type = 'QueryFinish' AND node.NodeType::String = 'Sorting'
 ) AS plan
 INNER JOIN
 (

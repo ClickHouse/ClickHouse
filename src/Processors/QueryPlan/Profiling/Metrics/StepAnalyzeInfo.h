@@ -30,6 +30,8 @@ enum class MetricGroupKey : UInt8
     InputLeft,
     InputRight,
     RuntimeFilter,
+    /// The rows a runtime filter checked, as opposed to the probe stage of a join. Displayed as `Probe` too.
+    FilterProbe,
 };
 
 enum class MetricKey : UInt8

@@ -49,9 +49,13 @@ ExecutionThreadContext::ExecutionThreadContext(size_t thread_number_, bool profi
     , profile_processors(profile_processors_)
     , trace_processors(trace_processors_)
     , collect_work_intervals(step_profiler && step_profiler->needCollectWorkIntervals())
+    , time_stages(step_profiler && step_profiler->needTimeStages())
+    , time_processors(profile_processors || collect_work_intervals || time_stages)
 {
     if (collect_work_intervals)
         work_intervals.reserve(1024ul);
+    if (step_profiler && time_processors)
+        step_profiler->markProcessorsTimed();
 }
 
 void ExecutionThreadContext::wait(std::atomic_bool & finished)
@@ -204,7 +208,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
     const auto * step = processor->getQueryPlanStep();
 
     StepWallClock * clock = nullptr;
-    if (step_profiler && step)
+    if (time_stages && step)
     {
         auto & cached_clock = processor->query_plan_step_wall_clock_ptr;
         if (!cached_clock)
@@ -218,7 +222,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
 #ifndef NDEBUG
     execution_time_watch.emplace();
 #else
-    if (profile_processors || step_profiler)
+    if (time_processors)
         execution_time_watch.emplace();
 #endif
 
@@ -237,7 +241,7 @@ bool ExecutionThreadContext::executeTask(ISpillable * spill_target)
 
     UInt64 elapsed_ns = 0;
 
-    if (profile_processors || step_profiler)
+    if (time_processors)
     {
         elapsed_ns = execution_time_watch->elapsedNanoseconds();
         processor->elapsed_ns += elapsed_ns;

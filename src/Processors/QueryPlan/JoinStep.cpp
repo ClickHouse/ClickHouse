@@ -389,6 +389,7 @@ StepAnalyzer JoinStep::makeAnalyzer() const
     join_inputs.has_estimation = true;
     join_inputs.estimation = getEstimation();
     join_inputs.input_columns = QueryPlanFormat::collectJoinInputColumns(*this);
+    join_inputs.executed_algorithm = [join_ptr = join] { return join_ptr->getAlgorithm(); };
 
     analyzer.finish = [inputs = std::move(join_inputs)](const StepStatsContext & context, StepAnalysisReport report)
     {
@@ -763,6 +764,7 @@ StepAnalyzer FilledJoinStep::makeAnalyzer() const
     /// A filled join always keeps the storage on the right and never carries an estimation.
     JoinAnalysisInputs join_inputs;
     join_inputs.join = join;
+    join_inputs.executed_algorithm = [join_ptr = join] { return join_ptr->getAlgorithm(); };
 
     analyzer.finish = [inputs = std::move(join_inputs)](const StepStatsContext & context, StepAnalysisReport report)
     {
