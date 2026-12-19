@@ -159,7 +159,7 @@ TEST(BackupMetadataHandler, CapturesFileCallbackExceptionAndShortCircuits)
 
     Poco::XML::SAXParser parser;
     parser.setContentHandler(&handler);
-    /// The exception must NOT propagate through the expat-based parser.
+    /// The exception must NOT propagate through the parser.
     EXPECT_NO_THROW(parser.parseMemoryNP(two_files_xml.data(), two_files_xml.size()));
 
     /// The first file threw; the second must be short-circuited.

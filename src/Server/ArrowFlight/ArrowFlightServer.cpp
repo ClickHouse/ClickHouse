@@ -1593,10 +1593,13 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         protocol::CancelFlightInfoResult result;
         result.set_status(protocol::CANCEL_STATUS_NOT_CANCELLABLE);
 
-        if (!query_id.empty())
+        /// The queries of the session are registered under the session context's user, whose name another user can reuse.
+        const auto user_id = session->sessionOrGlobalContext()->getUserID();
+        auto & process_list = server.context()->getProcessList();
+        const auto own_query = (!query_id.empty() && user_id) ? process_list.tryGetOwnRunningQuery(query_id, *user_id) : std::nullopt;
+        if (own_query)
         {
-            auto & process_list = server.context()->getProcessList();
-            auto cancel_result = process_list.sendCancelToQuery(query_id, auth.getUsername());
+            auto cancel_result = process_list.sendCancelToQuery(query_id, own_query->user, *user_id);
             if (cancel_result == CancellationCode::CancelSent)
             {
                 result.set_status(protocol::CANCEL_STATUS_CANCELLED);
