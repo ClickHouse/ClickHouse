@@ -1,0 +1,47 @@
+---
+title: 'Azure customized setup'
+slug: /cloud/reference/byoc/onboarding/customization-azure
+sidebarTitle: 'Azure customized setup'
+keywords: ['BYOC', 'cloud', 'bring your own cloud', 'onboarding', 'Azure', 'VNet']
+description: 'Deploy ClickHouse BYOC into your existing Azure virtual network'
+doc_type: 'reference'
+---
+
+import { PrivatePreviewBadge } from "/snippets/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx";
+
+## Customer-managed VNet (BYO-VNet) for Azure {#customer-managed-vnet-azure}
+
+<PrivatePreviewBadge/>
+
+<Note>
+Bring-your-own virtual network (BYO-VNet) for Azure is in private preview. Contact ClickHouse Support to enable it for your organization before following the steps below.
+</Note>
+
+If you prefer to deploy ClickHouse BYOC into an existing Azure virtual network (VNet) instead of having ClickHouse Cloud provision a new one, follow the steps below. This approach provides greater control over your network configuration and allows you to integrate ClickHouse BYOC into your existing network infrastructure. ClickHouse only reads the VNet and joins its subnets — it never creates, modifies, or deletes the network — so the onboarding role does not need `Microsoft.Network` write access.
+
+<Steps>
+<Step title="Configure your existing virtual network" id="configure-existing-vnet">
+Pre-create the following subnets in a single VNet, in the region where the BYOC infrastructure will run. All four subnets must belong to the same VNet.
+
+| Subnet | Purpose | Minimum size | Delegation | Other requirements |
+|--------|---------|--------------|------------|--------------------|
+| node | AKS node pool | `/27` | none | egress path attached (see next step) |
+| pod | AKS pods (Azure CNI) | `/25` | `Microsoft.ContainerService/managedClusters` | egress path attached (see next step) |
+| apiserver | AKS API Server VNet Integration | `/28` | `Microsoft.ContainerService/managedClusters` | dedicated to this purpose; no other resources |
+| privatelink | Private Link Service for private connectivity | `/28` | none | `privateLinkServiceNetworkPolicies = Disabled` |
+
+Pods receive real VNet IP addresses with Azure CNI, so every ClickHouse replica consumes addresses from the pod subnet. The sizes above are the minimums validated during onboarding; choose larger subnets for deployments you expect to grow.
+
+Ensure the Kubernetes **service CIDR** (default `10.0.0.0/16` unless you override it) does **not** overlap the VNet address space or any of the subnets above, or in-cluster service IPs will collide with pod and node IPs.
+</Step>
+<Step title="Ensure network connectivity" id="ensure-network-connectivity">
+**Egress**
+Both the node **and** pod subnets need an outbound path, matching the cluster's outbound type:
+
+- `userAssignedNATGateway` (default): attach a NAT gateway to **both** the node and pod subnets. AKS rejects cluster creation if the pod subnet is not associated with a NAT gateway.
+- `userDefinedRouting`: attach a route table with a `0.0.0.0/0` route to your firewall or network virtual appliance on both subnets.
+
+Outbound internet access (directly or via the NAT gateway / firewall) is required so that ClickHouse BYOC components can register with the Tailscale control plane — which provides secure, zero-trust networking for private management operations without inbound public access — and pull container images that are not mirrored into the BYOC registry. A VNet with no outbound path will not finish provisioning.
+
+**DNS Resolution**
+Ensure your VNet has working DNS resolution and doesn't block, interfere with, or overwrite standard DNS names. ClickHouse BYOC relies on DNS to resolve Tailscale control servers and ClickHouse service endpoints. If DNS is unavailable or misconfigured, BYOC services may fail to connect or operate properly.
