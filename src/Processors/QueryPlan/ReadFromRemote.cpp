@@ -250,12 +250,13 @@ ReadFromRemote::ReadFromRemote(
 
 void ReadFromRemote::enableMemoryBoundMerging()
 {
-    DB::enableMemoryBoundMerging(stage, &shards, *context);
+    DB::enableMemoryBoundMerging(stage, aggregation_in_order_enforced ? nullptr : &shards, *context);
 }
 
 void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting)
 {
-    DB::enforceAggregationInOrder(stage, &shards, sort_description, use_explicit_sorting, *context);
+    DB::enforceAggregationInOrder(stage, aggregation_in_order_enforced ? nullptr : &shards, sort_description, use_explicit_sorting, *context);
+    aggregation_in_order_enforced = true;
 }
 
 /// The `SELECT` query for modification. Under `EXPLAIN`, the explained query is copied first if it is shared.
