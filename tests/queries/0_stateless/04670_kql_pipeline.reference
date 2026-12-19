@@ -57,6 +57,9 @@ x	a	z
 y	b	x
 20	10
 10	20
+-- native argMax / argMin --
+2	1
+1	2
 -- distinct / count --
 1
 2

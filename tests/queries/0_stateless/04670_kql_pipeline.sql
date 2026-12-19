@@ -64,6 +64,16 @@ datatable (A:long, B:long, V:long) [1, 2, 10, 2, 1, 20]
 | summarize arg_min(A, V), arg_min(B, V)
 | project arg_min_A, arg_min_B;
 
+-- Native ClickHouse argMax/argMin use the second argument to choose the row.
+-- Their default names must continue to come from the first argument.
+print '-- native argMax / argMin --';
+datatable (A:long, B:long, V:long) [1, 2, 10, 2, 1, 20]
+| summarize argMax(A, V), argMax(B, V)
+| project arg_max_A, arg_max_B;
+datatable (A:long, B:long, V:long) [1, 2, 10, 2, 1, 20]
+| summarize argMin(A, V), argMin(B, V)
+| project arg_min_A, arg_min_B;
+
 print '-- distinct / count --';
 datatable (N:long) [1, 1, 2] | distinct N | sort by N asc;
 datatable (N:long) [1, 1, 2] | count;

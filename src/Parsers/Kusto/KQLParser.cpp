@@ -1694,12 +1694,14 @@ KQLNamedExpression KQLParser::parseNamedExpression()
     size_t expression_start = index;
     named.expression = parseExpression();
 
-    /// Name the KQL aggregates at their call sites, so native `uniqExact` calls
-    /// keep their existing result names. Parentheses and unary `+` preserve the call.
+    /// Name KQL aggregates at their call sites before translation loses the KQL spelling.
+    /// Native `uniqExact`, `argMax` and `argMin` must keep their existing result names.
+    /// Parentheses and unary `+` preserve the call.
     if (in_aggregation && named.alias.empty())
     {
         const auto * function = named.expression->as<ASTFunction>();
-        if (function && (function->name == "uniqExact" || function->name == "uniqExactIf"))
+        if (function && (function->name == "uniqExact" || function->name == "uniqExactIf"
+                         || function->name == "argMax" || function->name == "argMin"))
         {
             while (tokens[expression_start].type == KQLTokenType::OpeningRoundBracket
                    || tokens[expression_start].type == KQLTokenType::Plus)
@@ -1707,13 +1709,17 @@ KQLNamedExpression KQLParser::parseNamedExpression()
 
             const String original_name(tokens[expression_start].text());
             const String name = Poco::toLower(original_name);
-            if (!scope.functions.contains(original_name)
-                && ((name == "count_distinct" && function->name == "uniqExact")
-                    || (name == "count_distinctif" && function->name == "uniqExactIf")))
+            const bool is_count_distinct = (name == "count_distinct" && function->name == "uniqExact")
+                || (name == "count_distinctif" && function->name == "uniqExactIf");
+            const bool is_kql_arg_min_max = (name == "arg_max" && function->name == "argMax")
+                || (name == "arg_min" && function->name == "argMin");
+
+            if (!scope.functions.contains(original_name) && (is_count_distinct || is_kql_arg_min_max))
             {
                 named.alias = name + "_";
-                if (function->arguments && !function->arguments->children.empty())
-                    if (const auto * identifier = function->arguments->children.front()->as<ASTIdentifier>())
+                const size_t name_argument_index = is_kql_arg_min_max ? 1 : 0;
+                if (function->arguments && function->arguments->children.size() > name_argument_index)
+                    if (const auto * identifier = function->arguments->children[name_argument_index]->as<ASTIdentifier>())
                         named.alias += identifier->shortName();
             }
         }
