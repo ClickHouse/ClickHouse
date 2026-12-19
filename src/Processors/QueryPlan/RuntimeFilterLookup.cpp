@@ -37,7 +37,6 @@
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <Interpreters/HashJoin/KeyGetter.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/RuntimeBloomFilterHash.h>
 #include <Interpreters/PreparedSets.h>
@@ -1400,18 +1399,12 @@ ColumnPtr JoinBloomFilter::find(const ColumnWithTypeAndName & values, std::optio
     else
     {
         const auto & strings = assert_cast<const ColumnString &>(*column);
-        const char * chars = reinterpret_cast<const char *>(strings.getChars().data());
-        /// Each batch writes the first `count` entries of both arrays before reading them.
-        std::array<UInt128, HASH_BATCH_SIZE> keys_of_batch; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-        std::array<UInt64, HASH_BATCH_SIZE> hashes; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-        /// Shift the offsets pointer so `PackedStringJoinKey::buildRange` indexes only this batch's skip mask.
-        const std::array<UInt8, HASH_BATCH_SIZE> no_skip{};
-        for (size_t begin = 0; begin < rows; begin += HASH_BATCH_SIZE)
+        /// Each batch writes the first `count` hashes before reading them.
+        std::array<UInt64, RuntimeBloomFilterHash::max_packed_strings> hashes; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+        for (size_t begin = 0; begin < rows; begin += hashes.size())
         {
-            const size_t count = std::min(HASH_BATCH_SIZE, rows - begin);
-            PackedStringJoinKey::buildRange(chars, strings.getOffsets().data() + begin, 0, count, keys_of_batch.data(), no_skip.data());
-            for (size_t i = 0; i < count; ++i)
-                hashes[i] = RuntimeBloomFilterHash::ofPackedString(keys_of_batch[i]);
+            const size_t count = std::min(hashes.size(), rows - begin);
+            RuntimeBloomFilterHash::ofPackedStrings(strings, begin, count, hashes.data());
             found_count += bloom_filter->findHashes(hashes.data(), count, mask + begin);
         }
     }
