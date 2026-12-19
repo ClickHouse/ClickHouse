@@ -20,7 +20,6 @@
 
 #include "Poco/TextEncoding.h"
 #include "Poco/XML/XML.h"
-#include "Poco/XML/XMLStream.h"
 #include "Poco/XML/XMLString.h"
 
 
@@ -80,12 +79,16 @@ namespace XML
         const std::string & getIndent() const;
         /// Returns the string used for one indentation step.
 
-        void writeNode(XMLByteOutputStream & ostr, const Node * pNode);
-        /// Writes the XML for the given node to the specified stream.
+        void writeNodeToString(std::string & str, const Node * pNode);
+        /// Appends the XML for the given node to the specified string.
 
         void writeNode(const std::string & systemId, const Node * pNode);
-        /// Writes the XML for the given node to the file specified in systemId,
-        /// using a standard file output stream (Poco::FileOutputStream).
+        /// Writes the XML for the given node to the file specified in systemId.
+        /// The file is created, or truncated if it exists, before the node is written.
+        /// If the node cannot be written, the file keeps the XML up to the error.
+        ///
+        /// Throws the exception that corresponds to the error (FileAccessDeniedException
+        /// and the like) if the file cannot be opened or written.
 
     private:
         std::string _encodingName;

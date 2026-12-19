@@ -77,6 +77,7 @@ set_source_files_properties(${GENERATED_LICENSES_SRC} PROPERTIES COMPILE_FLAGS -
 # A copy in the source tree may remain from the time when the file was committed.
 list (REMOVE_ITEM storages_system_sources StorageSystemChangelog.generated.cpp)
 list (APPEND storages_system_sources ${GENERATED_CHANGELOG_SRC})
+set_source_files_properties(${GENERATED_CHANGELOG_SRC} PROPERTIES COMPILE_FLAGS -Wno-overlength-strings)
 
 list (SORT storages_system_sources) # Reproducible build
 add_library(clickhouse_storages_system ${storages_system_sources})
