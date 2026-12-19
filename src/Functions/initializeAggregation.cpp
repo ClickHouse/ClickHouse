@@ -89,9 +89,9 @@ public:
         }
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            places[i] = arena->alignedAlloc(size_of_data, align_of_data);
             try
             {
+                places[i] = arena->alignedAlloc(size_of_data, align_of_data);
                 agg_func.create(places[i]);
             }
             catch (...)
