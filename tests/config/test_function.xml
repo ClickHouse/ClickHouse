@@ -45,6 +45,18 @@
         <command_argument>{ print $1 + p }</command_argument>
         <execute_direct>1</execute_direct>
     </function>
+    <!-- `p` is repeated after `q`, so the function has two parameters. The script does not exist: tests call it on zero rows, which does not start it. -->
+    <function>
+        <type>executable</type>
+        <name>test_function_with_repeated_parameter</name>
+        <return_type>String</return_type>
+        <argument>
+            <type>UInt64</type>
+        </argument>
+        <format>TabSeparated</format>
+        <command>test_function_with_repeated_parameter.sh {p:UInt64} {q:UInt64} {p:UInt64}</command>
+        <execute_direct>1</execute_direct>
+    </function>
     <!-- What the server sees of the filesystem: see `filesystem_isolation` in `config.d/filesystem_isolation.xml`. -->
     <function>
         <type>executable</type>
