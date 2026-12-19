@@ -138,8 +138,10 @@ def test_takeover_after_query_end():
         create resource if not exists io_s3 (write disk s3_inner, read disk s3_inner);
         create workload if not exists wl_a settings max_bytes_per_second = 200000, max_burst_bytes = 100000;
         create workload if not exists wl_b;
+        -- min_bytes_for_full_part_storage = 0: the test looks for the cache key of `s.bin`, and on object
+        -- storage a small part is in packed storage by default, in a single object.
         create table if not exists data_takeover (s String) engine = MergeTree order by tuple()
-        settings storage_policy = 'cached_s3', min_bytes_for_wide_part = 0, index_granularity = 64;
+        settings storage_policy = 'cached_s3', min_bytes_for_wide_part = 0, index_granularity = 64, min_bytes_for_full_part_storage = 0;
         """
     )
     node.query("truncate table data_takeover")

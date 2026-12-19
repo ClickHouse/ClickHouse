@@ -26,8 +26,10 @@
 #include <Functions/IFunction.h>
 #include <Common/CurrentThread.h>
 #include <Common/assert_cast.h>
-#include <stack>
-#include <unordered_set>
+#include <Common/StackWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace ProfileEvents
 {
@@ -213,7 +215,7 @@ bool canReplaceColumnWithConstantAfterFilter(
     return true;
 }
 
-std::vector<ConstantColumnPosition> getConstantColumnPositionsAfterFilter(
+VectorWithMemoryTracking<ConstantColumnPosition> getConstantColumnPositionsAfterFilter(
     const ActionsDAG::Node * column_node,
     const ActionsDAG::Node * constant_node,
     const ActionsDAG & dag,
@@ -226,7 +228,7 @@ std::vector<ConstantColumnPosition> getConstantColumnPositionsAfterFilter(
     if (!hasConstantColumn(constant_node))
         return {};
 
-    std::vector<ConstantColumnPosition> positions;
+    VectorWithMemoryTracking<ConstantColumnPosition> positions;
     const auto & outputs = dag.getOutputs();
     for (size_t output_position = 0; output_position < outputs.size(); ++output_position)
     {
@@ -244,22 +246,25 @@ std::vector<ConstantColumnPosition> getConstantColumnPositionsAfterFilter(
     return positions;
 }
 
-std::vector<ConstantColumnPosition> collectConstantColumnsAfterFilter(
+VectorWithMemoryTracking<ConstantColumnPosition> collectConstantColumnsAfterFilter(
     const ActionsDAG & dag,
     const String & filter_column_name,
     const Block & transformed_header)
 {
-    std::vector<ConstantColumnPosition> result;
-    std::unordered_set<size_t> added_positions;
+    VectorWithMemoryTracking<ConstantColumnPosition> result;
+    UnorderedSetWithMemoryTracking<size_t> added_positions;
 
     const auto * filter = &dag.findInOutputs(filter_column_name);
-    std::stack<const ActionsDAG::Node *> nodes;
+    StackWithMemoryTracking<const ActionsDAG::Node *> nodes;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
     nodes.push(filter);
 
     while (!nodes.empty())
     {
         const auto * node = unwrapAlias(nodes.top());
         nodes.pop();
+        if (!visited.insert(node).second)
+            continue;
 
         if (node->type != ActionsDAG::ActionType::FUNCTION || !node->function_base)
             continue;
@@ -275,7 +280,7 @@ std::vector<ConstantColumnPosition> collectConstantColumnsAfterFilter(
         if (function_name != "equals" || node->children.size() != 2)
             continue;
 
-        std::vector<ConstantColumnPosition> constant_columns;
+        VectorWithMemoryTracking<ConstantColumnPosition> constant_columns;
         if (hasConstantColumn(node->children[1]))
             constant_columns = getConstantColumnPositionsAfterFilter(node->children[0], node->children[1], dag, transformed_header);
         if (constant_columns.empty() && hasConstantColumn(node->children[0]))
@@ -327,22 +332,32 @@ static Block checkAndRemoveFilterColumn(Block result, const String & filter_colu
     return result;
 }
 
-/// constant folding in prepare misses an empty set behind a Nullable argument - no constness at 0 rows
-static bool isAlwaysFalseByEmptySetImpl(const ActionsDAG::Node * node)
-{
-    while (node->type == ActionsDAG::ActionType::ALIAS)
-        node = node->children.at(0);
+using AlwaysFalseByEmptySet = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool>;
 
+static bool isAlwaysFalseByEmptySetCached(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked);
+
+static bool isAlwaysFalseByEmptySetImpl(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked)
+{
     if (node->type != ActionsDAG::ActionType::FUNCTION)
         return false;
+
+    auto is_always_false = [&](const ActionsDAG::Node * child) { return isAlwaysFalseByEmptySetCached(child, checked); };
+
+#if USE_EMBEDDED_COMPILER
+    if (node->is_function_compiled)
+        return ActionsDAG::isCompiledAlwaysFalse(*node, is_always_false);
+#endif
 
     const auto & function_name = node->function_base->getName();
 
     if (function_name == "and")
-        return std::any_of(node->children.begin(), node->children.end(), isAlwaysFalseByEmptySetImpl);
+        return std::any_of(node->children.begin(), node->children.end(), is_always_false);
 
-    /// notIn over an empty set is always true, and the -IgnoreSet variants must not fold
-    if (function_name != "in" && function_name != "globalIn")
+    if (function_name == "or")
+        return std::all_of(node->children.begin(), node->children.end(), is_always_false);
+
+    /// The negative variants never make the filter always false, and the -IgnoreSet variants must not fold
+    if (function_name != "in" && function_name != "globalIn" && function_name != "nullIn" && function_name != "globalNullIn")
         return false;
 
     const IColumn * set_column = node->children[1]->column.get();
@@ -357,6 +372,7 @@ static bool isAlwaysFalseByEmptySetImpl(const ActionsDAG::Node * node)
         return false;
 
     auto future_set = column_set->getData();
+    /// The set of an `ENGINE = Set` table can still grow while the query runs.
     if (!future_set || future_set->isMutableDuringQuery())
         return false;
 
@@ -364,9 +380,25 @@ static bool isAlwaysFalseByEmptySetImpl(const ActionsDAG::Node * node)
     return set && set->getTotalRowCount() == 0;
 }
 
+/// constant folding in prepare misses an empty set behind a Nullable argument - no constness at 0 rows
+static bool isAlwaysFalseByEmptySetCached(const ActionsDAG::Node * node, AlwaysFalseByEmptySet & checked)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.at(0);
+
+    /// A node shared by several branches of an `or` must give the same answer on every visit.
+    if (auto it = checked.find(node); it != checked.end())
+        return it->second;
+
+    bool always_false = isAlwaysFalseByEmptySetImpl(node, checked);
+    checked.emplace(node, always_false);
+    return always_false;
+}
+
 bool FilterTransform::isAlwaysFalseByEmptySet(const ActionsDAG & dag, const String & filter_column_name)
 {
-    return isAlwaysFalseByEmptySetImpl(&dag.findInOutputs(filter_column_name));
+    AlwaysFalseByEmptySet checked;
+    return isAlwaysFalseByEmptySetCached(&dag.findInOutputs(filter_column_name), checked);
 }
 
 Block FilterTransform::transformHeader(
@@ -561,7 +593,7 @@ namespace
 /// Compose `filter` (a dense mask over this chunk's pre-filter rows) into the chunk's
 /// `ChunkInfoRowNumbers.applied_filter`, mirroring `DeletionVectorTransform`, so physical row
 /// numbers survive filtering. No-op when the chunk carries no such info.
-void updateRowNumbersInfo(const Chunk & chunk, const IColumn::Filter & filter)
+void updateRowNumbersInfo(const Chunk & chunk, IColumn::FilterView filter)
 {
     auto row_numbers_info = chunk.getChunkInfos().get<ChunkInfoRowNumbers>();
     if (!row_numbers_info)
@@ -593,7 +625,7 @@ void updateRowNumbersInfo(const Chunk & chunk, const IColumn::Filter & filter)
         /// First filtering on this chunk: the mask directly becomes the applied filter.
         /// `IColumnFilter` (PaddedPODArray) is noncopyable, so copy explicitly via `assign`.
         applied_filter.emplace();
-        applied_filter->assign(filter);
+        applied_filter->assign(filter.begin(), filter.end());
     }
 }
 
@@ -754,7 +786,7 @@ void FilterTransform::doTransform(Chunk & chunk)
     if (update_row_numbers_info && chunk.getChunkInfos().get<ChunkInfoRowNumbers>())
     {
         auto mask_column = FilterDescription::preprocessFilterColumn(filter_column);
-        const IColumn::Filter & mask = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
+        IColumn::FilterView mask = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
         updateRowNumbersInfo(chunk, mask);
     }
 

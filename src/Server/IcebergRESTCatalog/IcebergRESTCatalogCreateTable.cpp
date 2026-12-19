@@ -45,7 +45,10 @@ void collectAndValidateNestedFields(const Poco::Dynamic::Var & type, std::set<In
     if (type.isString())
     {
         /// Reuse type validation logic in IcebergSchemaProcessor.
-        IcebergSchemaProcessor::getSimpleType(type.extract<String>());
+        const auto & name = type.extract<String>();
+        if (IcebergSchemaProcessor::getSimpleType(name)->onlyNull())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "Iceberg type '{}' requires format-version 3, but only format-version 2 tables can be created", name);
         return;
     }
 
@@ -67,6 +70,15 @@ void collectAndValidateNestedFields(const Poco::Dynamic::Var & type, std::set<In
             /// Validate the struct field's name, required, and type.
             validateString(*field_object, f_name);
             validateBoolean(*field_object, f_required);
+
+            /// Readers use `initial-default` for data files written before column. Format version 2 has no column defaults.
+            /// TODO: with format version 3, allow defaults and keep `initial-default` of an existing column.
+            for (const auto & key : {f_initial_default, f_write_default})
+                if (!field_object->isNull(key))
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Field '{}' has '{}', which requires format-version 3, but only format-version 2 is supported",
+                        field_object->getValue<String>(f_name), key);
 
             /// Validate nested fields.
             collectAndValidateNestedFields(getValue(*field_object, f_type), ids);
@@ -92,21 +104,6 @@ void collectAndValidateNestedFields(const Poco::Dynamic::Var & type, std::set<In
     }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown nested type '{}' in schema", kind);
-}
-
-/// Validates the schema of a new table and marks it as schema 0.
-/// Returns its field ids.
-std::set<Int64> prepareInitialSchema(Poco::JSON::Object::Ptr schema)
-{
-    if (!schema)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be an object");
-    if (schema->optValue<String>(f_type, f_struct) != f_struct)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be a struct type");
-    std::set<Int64> ids;
-    collectAndValidateNestedFields(Poco::Dynamic::Var(schema), ids);
-    schema->set(f_type, f_struct);
-    schema->set(f_schema_id, 0);
-    return ids;
 }
 
 void validateTransform(const String & transform)
@@ -213,6 +210,20 @@ Int64 getLastPartitionId(const Poco::JSON::Object & spec)
 
 }
 
+std::set<Int64> validateSchema(Poco::JSON::Object::Ptr schema)
+{
+    if (!schema)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be an object");
+    if (schema->optValue<String>(f_type, f_struct) != f_struct)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'schema' must be a struct type");
+    std::set<Int64> ids;
+    collectAndValidateNestedFields(Poco::Dynamic::Var(schema), ids);
+    schema->set(f_type, f_struct);
+    if (auto violation = IcebergSchemaProcessor::findSchemaViolation(*schema, /*is_table_schema=*/ true))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid 'schema': {}", *violation);
+    return ids;
+}
+
 /// Builds the metadata of a new table from the create-table request.
 Poco::JSON::Object::Ptr buildInitialTableMetadata(
     const String & uuid,
@@ -230,7 +241,8 @@ Poco::JSON::Object::Ptr buildInitialTableMetadata(
         properties.erase(it);
     }
 
-    const auto field_ids = prepareInitialSchema(schema);
+    const auto field_ids = validateSchema(schema);
+    schema->set(f_schema_id, 0);
     prepareInitialPartitionSpec(partition_spec, field_ids);
     prepareInitialSortOrder(write_order, field_ids);
 

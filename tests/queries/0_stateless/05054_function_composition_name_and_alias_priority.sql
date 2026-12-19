@@ -11,7 +11,61 @@ SELECT __compose(1, 2);
 SELECT arrayMap(__compose(_1, 1), [1, 2]);
 -- The operator keeps working while such a function exists.
 SELECT arrayMap(plus(_, 1) | multiply(_, 2), [1, 2, 3]);
+-- The operator is not a call of such a function for the query cache either.
+SELECT arrayMap(plus(_, 1) | multiply(_, 2), [1, 2, 3]) SETTINGS use_query_cache = 1, query_cache_nondeterministic_function_handling = 'throw';
+-- Also where DDL puts the bodies of SQL functions in place of their calls.
+DROP VIEW IF EXISTS v_05054;
+DROP VIEW IF EXISTS v_05054_body;
+DROP VIEW IF EXISTS v_05054_call;
+DROP VIEW IF EXISTS v_05054_rec;
+DROP VIEW IF EXISTS v_05054_cap;
+DROP ROW POLICY IF EXISTS rp_05054 ON t_05054;
+DROP TABLE IF EXISTS t_05054;
+DROP FUNCTION IF EXISTS f_05054_body;
+DROP FUNCTION IF EXISTS f_05054_cap;
+CREATE VIEW v_05054_call AS SELECT __compose(10, 20) AS c;
+CREATE OR REPLACE FUNCTION __compose AS (x, y) -> (z -> 0);
+CREATE VIEW v_05054 AS SELECT arrayMap(plus(_, 1) | multiply(_, 2), [1, 2, 3]) AS c;
+CREATE FUNCTION f_05054_body AS (a) -> arrayMap(plus(_, 1) | multiply(_, 2), a);
+CREATE VIEW v_05054_body AS SELECT f_05054_body([1, 2, 3]) AS c;
+CREATE TABLE t_05054 (a Array(UInt32), d Array(UInt32) DEFAULT arrayMap(plus(_, 1) | multiply(_, 2), a), e Array(UInt32)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_05054 (a) VALUES ([1, 2, 3]), ([5, 5, 5]);
+ALTER TABLE t_05054 UPDATE e = arrayMap(plus(_, 1) | multiply(_, 2), a) WHERE 1 SETTINGS mutations_sync = 2;
+-- A row policy filter cannot contain arrayJoin or a column matcher, and the body of such a function is not a part of it.
+CREATE OR REPLACE FUNCTION __compose AS (x, y) -> arrayJoin([x, y]);
+CREATE ROW POLICY rp_05054 ON t_05054 FOR SELECT USING arrayMap(plus(_, 1) | multiply(_, 2), a) = [4, 6, 8] TO CURRENT_USER;
+CREATE OR REPLACE FUNCTION __compose AS (x, y) -> tuple(COLUMNS('a'));
+SELECT a, d, e FROM t_05054 SETTINGS log_comment = '05054_policy_read';
+DROP ROW POLICY rp_05054 ON t_05054;
+-- The operator in the body of such a function is not a recursive call.
+CREATE OR REPLACE FUNCTION __compose AS (x, y) -> arrayMap(plus(_, 1) | multiply(_, 2), [x, y]);
+SELECT __compose(1, 2);
+CREATE VIEW v_05054_rec AS SELECT __compose(1, 2) AS c;
+-- A lambda argument renamed in the body of a SQL function: the operator in the lambda is not a call either.
+CREATE FUNCTION f_05054_cap AS (y) -> arrayMap(x -> arrayMap(plus(_, 1) | multiply(_, 2), [x + y]), [1]);
+CREATE VIEW v_05054_cap AS SELECT f_05054_cap(x) AS c FROM (SELECT 2 AS x);
 DROP FUNCTION __compose;
+SELECT * FROM v_05054;
+SELECT * FROM v_05054_body;
+SELECT * FROM v_05054_call;
+SELECT * FROM v_05054_rec;
+SELECT * FROM v_05054_cap;
+SELECT a, d, e FROM t_05054 ORDER BY a;
+-- The operator is not a use of such a function in the query log either.
+SYSTEM FLUSH LOGS query_log;
+SELECT has(used_sql_user_defined_functions, '__compose') FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND is_initial_query
+    AND query NOT LIKE '%system.query_log%'
+    AND (query LIKE '%CREATE ROW POLICY rp_05054 ON%' OR query LIKE '%CREATE VIEW v_05054_cap AS%' OR log_comment = '05054_policy_read')
+ORDER BY event_time_microseconds;
+DROP VIEW v_05054;
+DROP VIEW v_05054_body;
+DROP VIEW v_05054_call;
+DROP VIEW v_05054_rec;
+DROP VIEW v_05054_cap;
+DROP TABLE t_05054;
+DROP FUNCTION f_05054_body;
+DROP FUNCTION f_05054_cap;
 
 -- A name bound in the query keeps priority over the placeholder syntax, including a lambda
 -- bound with `WITH`, which lives in the function lookup rather than the expression lookup.

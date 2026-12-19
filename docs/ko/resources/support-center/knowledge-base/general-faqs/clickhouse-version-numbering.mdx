@@ -1,0 +1,95 @@
+---
+title: 'ClickHouse 버전 번호는 어떻게 구성됩니까?'
+sidebarTitle: 'ClickHouse 버전 번호'
+slug: /resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering
+description: 'ClickHouse 버전을 구성하는 네 개의 숫자(연도, 월, 패치, 빌드)의 의미, 안정 릴리스와 LTS 릴리스의 차이, 지원되는 버전, 그리고 revision의 의미를 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Concepts', 'Server Admin', 'Deployments and Scaling']
+keywords: ['version', 'versioning', 'LTS', 'stable', 'release', 'patch release', 'revision', 'supported versions']
+---
+
+ClickHouse 버전은 `YY.M.patch.build` 형식의 네 개 숫자로 구성되며, 앞의 두 숫자는 날짜를 나타냅니다. 예를 들어 릴리스 태그 `v26.8.2.7-lts`는 2026년 8월에 릴리스된 버전 `26.8`의 두 번째 패치 릴리스입니다. 태그의 접미사는 릴리스 유형을 나타냅니다.
+
+## 버전의 구성 요소 {#the-parts-of-a-version}
+
+```text
+v26.8.2.7-lts
+ │  │ │ │ └── type: stable or lts
+ │  │ │ └──── build: number of commits since the previous release of this version
+ │  │ └────── patch: patch release within the version, starting at 1
+ │  └──────── M: month of the release, 1 to 12, without a leading zero
+ └─────────── YY: last two digits of the year of the release
+```
+
+* `YY.M`은 버전을 나타내며, 예를 들어 `26.8`과 같은 형식입니다. 새 버전은 약 한 달에 한 번 릴리스되며, 새로운 기능은 새 버전을 통해서만 추가됩니다. 새 버전에는 하위 호환되지 않는 변경 사항이 포함될 수도 있으며, 이러한 변경 사항은 [변경 로그](/ko/resources/changelogs/oss/2026)에서 해당 버전 항목의 맨 위에 나열됩니다.
+* `patch`는 해당 버전의 패치 릴리스가 나올 때마다 증가합니다. 패치 릴리스에는 개발 브랜치에서 백포트된 버그 수정 및 보안 수정이 포함되며, 호환되지 않는 변경 사항은 포함되지 않습니다. 패치 릴리스는 정해진 일정 없이, 수정 사항이 해당 버전에 백포트되면 배포됩니다.
+* `build`는 두 릴리스 사이의 커밋 수를 나타내므로, 패치 릴리스마다 처음부터 다시 셉니다. 한 버전의 첫 번째 릴리스는 전체 개발 사이클을 집계하므로 빌드 번호가 크고(`v26.8.1.2041-lts`), 이후 패치 릴리스는 빌드 번호가 작습니다(`v26.8.2.7-lts`). 빌드 번호 자체에는 별다른 의미가 없으므로, 두 버전의 순서를 판단하려면 `YY`, `M`, `patch`를 비교하십시오.
+
+[업그레이드 가이드](/ko/guides/oss/update)에서는 동일한 `YY.M` 내에서의 업그레이드를 마이너 버전 업그레이드라고 하지만, 이 문서에서는 패치 릴리스라고 합니다.
+
+## 안정 및 LTS 릴리스 {#stable-and-lts-releases}
+
+릴리스 유형은 두 가지입니다.
+
+* `stable`: 매월 출시되는 일반 버전입니다(예: `v26.11.1.2942-stable`).
+* `lts`(장기 지원, long-term support): 3월과 8월, 즉 `YY.3`과 `YY.8`에 출시되는 버전입니다(예: `v26.8.2.7-lts`).
+
+LTS 버전은 3월 또는 8월에 출시되는 일반 월간 버전과 동일합니다. 차이는 패치 릴리스가 제공되는 기간에 있습니다.
+
+* 가장 최근 3개 버전에는 패치 릴리스가 제공되므로, 안정 버전은 약 3개월 동안 지원됩니다.
+* 가장 최근 2개 LTS 버전에도 패치 릴리스가 제공되며, 각 버전은 최소 12개월 동안 지원됩니다.
+
+현재 지원되는 버전 목록은 ClickHouse 리포지토리의 [`SECURITY.md`](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md)에서 확인할 수 있습니다. 이 목록에서 제외된 버전에는 보안 수정을 포함한 어떠한 수정도 제공되지 않습니다. 두 유형 중 무엇을 선택할지에 대한 권장 사항은 [운영 환경에서 사용할 ClickHouse 버전은?](/ko/resources/support-center/knowledge-base/setup-installation/production)을 참조하십시오.
+
+ClickHouse Cloud 서비스는 자동으로 업그레이드되며, 업그레이드 일정은 [업그레이드](/ko/products/cloud/features/admin-features/upgrades)에 설명되어 있습니다.
+
+## 서버 버전 확인 {#find-the-version-of-your-server}
+
+```sql
+SELECT version();
+```
+
+```text
+   ┌─version()────┐
+1. │ 26.12.1.1315 │
+   └──────────────┘
+```
+
+릴리스 유형을 포함한 전체 태그는 [`system.build_options`](/ko/reference/system-tables/build_options)에서 확인할 수 있습니다.
+
+```sql
+SELECT
+    name,
+    value
+FROM system.build_options
+WHERE name IN ('VERSION_DESCRIBE', 'GIT_HASH')
+ORDER BY name;
+```
+
+```text
+   ┌─name─────────────┬─value────────────────────────────────────┐
+1. │ GIT_HASH         │ 87018c8b9f5587c2176975180c2b63e09d57ee33 │
+2. │ VERSION_DESCRIBE │ v26.12.1.1315-testing                    │
+   └──────────────────┴──────────────────────────────────────────┘
+```
+
+이 출력은 개발 빌드에서 생성된 것이므로 유형이 `stable`이나 `lts`가 아닌 `testing`입니다. `GIT_HASH`는 해당 바이너리를 빌드한 커밋입니다.
+
+## 버전과 revision은 서로 다른 숫자입니다 {#version-and-revision-are-different-numbers}
+
+서버에는 revision도 있습니다.
+
+```sql
+SELECT
+    version(),
+    revision();
+```
+
+```text
+   ┌─version()────┬─revision()─┐
+1. │ 26.12.1.1315 │      54517 │
+   └──────────────┴────────────┘
+```
+
+revision은 버전 번호가 변경될 때마다 증가하는 별도의 내부 카운터입니다. 버전 문자열에 포함되지 않으며 빌드 번호와도 관련이 없습니다. revision은 `system.query_log`를 비롯한 로그 테이블(log tables)의 `revision` 컬럼에서 볼 수 있으며, 해당 행을 기록한 바이너리가 무엇인지 나타냅니다. 사용자나 지원팀에 현재 실행 중인 릴리스를 알려야 할 때는 `version()`을 사용하십시오.
