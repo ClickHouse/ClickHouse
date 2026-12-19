@@ -1,0 +1,19 @@
+SET async_insert = 0;
+
+-- A shared block would retain 128 UInt8 results, or 32 MiB for this single chunk.
+CREATE TABLE checked_blocks
+(
+    LOCAL TYPE Checked AS UInt64
+{% for i in range(128) %}
+        CHECK VALUE != {{ 2 * i + 1 }}
+{% endfor %}
+    , x Checked
+) ENGINE = Memory;
+
+INSERT INTO checked_blocks SELECT number * 2 FROM numbers(262144)
+SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 262144,
+    min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0,
+    compile_expressions = 0, max_untracked_memory = 1, max_memory_usage = '24Mi';
+
+SELECT count(), min(x), max(x) FROM checked_blocks;
+DROP TABLE checked_blocks;

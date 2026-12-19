@@ -1,8 +1,11 @@
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/ColumnsDescription.h>
 
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Core/Block.h>
+#include <DataTypes/IDataType.h>
 #include <Interpreters/ComparisonGraph.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/TreeCNFConverter.h>
@@ -17,6 +20,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -34,6 +38,11 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageSet.h>
+
+#include <algorithm>
+#include <optional>
+#include <string_view>
+#include <tuple>
 
 namespace DB
 {
@@ -143,6 +152,41 @@ void checkExpressionDoesntContainSubqueries(const ASTPtr & expr, const ContextPt
             "Subqueries and table names are not allowed in CHECK constraints, except a direct subquery or a Set table on the right-hand side of an IN operator. "
             "A bare identifier on the right-hand side of IN is a table name, even if a column with that name exists; "
             "use has(arr, x) to test membership in an array column");
+}
+
+/// An inherited comparison always has the same result type and evaluation order
+/// for the same operator, physical integer type and literal.
+const ColumnWithTypeAndName * getComparisonInput(const ASTFunction & function, const Block & columns)
+{
+    if (!function.arguments || function.arguments->children.size() != 2 || function.parameters
+        || function.getKind() != ASTFunction::Kind::ORDINARY_FUNCTION || function.isWindowFunction()
+        || function.getNullsAction() != NullsAction::EMPTY)
+        return nullptr;
+    static constexpr std::string_view comparisons[]{"equals", "notEquals", "less", "greater", "lessOrEquals", "greaterOrEquals"};
+    if (!std::ranges::contains(comparisons, function.name))
+        return nullptr;
+    const auto * id = function.arguments->children[0]->as<ASTIdentifier>();
+    const auto * literal = function.arguments->children[1]->as<ASTLiteral>();
+    if (!id || !id->isShort() || !isValidIdentifier(id->name()) || !literal || literal->value.getType() != Field::Types::UInt64
+        || !literal->unique_column_name.empty())
+        return nullptr;
+    const auto * column = columns.findByName(id->name());
+    return column && isNativeInteger(column->type) ? column : nullptr;
+}
+
+std::optional<ActionsDAG> bindComparison(const ActionsDAG & source, const ColumnWithTypeAndName & input, const String & result_name)
+{
+    auto bound = ActionsDAG::buildFilterActionsDAG(
+        {source.getOutputs().front()}, {{source.getInputs().front()->result_name, input}});
+    if (!bound || bound->getOutputs().size() != 1 || bound->getOutputs().front()->result_name != result_name)
+        return {};
+
+    /// Restore the analyzer's action order and its [result, unchanged input] output layout.
+    auto dag = ActionsDAG::cloneSubDAG(bound->getOutputs(), /* remove_aliases */ false);
+    if (dag.getInputs().size() != 1 || dag.getInputs().front()->result_name != input.name)
+        return {};
+    dag.getOutputs().push_back(dag.getInputs().front());
+    return dag;
 }
 
 }
@@ -286,6 +330,9 @@ ConstraintsExpressions ConstraintsDescription::getExpressions(const DB::ContextP
     /// not the path `x.y` of `a`.
     ColumnsDescription columns_description(source_columns_);
 
+    /// Only keep uncompiled DAGs while building this insert. Each column gets its own actions.
+    MapWithMemoryTracking<std::tuple<String, TypeIndex, UInt64>, std::shared_ptr<const ActionsDAG>> patterns;
+    const ExpressionActionsSettings settings(context, CompileExpressions::yes);
     ConstraintsExpressions res;
     res.reserve(constraints.size());
     for (const auto & constraint : constraints)
@@ -297,6 +344,25 @@ ConstraintsExpressions ConstraintsDescription::getExpressions(const DB::ContextP
             /// The DDL paths reject such constraints already (see `validateNoSubqueries`); this covers
             /// metadata that was created before that validation existed.
             checkExpressionDoesntContainSubqueries(expr, context);
+            std::shared_ptr<const ActionsDAG> * pattern = nullptr;
+            const auto * function = expr->as<ASTFunction>();
+            const auto * input = constraint_ptr->from_local_type && constraints.size() > 1 && function
+                ? getComparisonInput(*function, available_columns) : nullptr;
+            if (input)
+            {
+                const auto value = function->arguments->children[1]->as<ASTLiteral &>().value.safeGet<UInt64>();
+                pattern = &patterns[{function->name, input->type->getTypeId(), value}];
+                if (*pattern)
+                {
+                    if (auto dag = bindComparison(**pattern, *input, expr->getColumnName()))
+                    {
+                        res.push_back(std::make_shared<ExpressionActions>(std::move(*dag), settings));
+                        continue;
+                    }
+                    pattern = nullptr;
+                }
+            }
+
             /// Do not build `IN (subquery)` sets eagerly here: the constraint actions are
             /// compiled while the INSERT pipeline is being constructed (in the
             /// `CheckConstraintsTransform` constructor), before the sample-block handshake.
@@ -310,9 +376,21 @@ ConstraintsExpressions ConstraintsDescription::getExpressions(const DB::ContextP
             /// can be evaluated on a block that contains only the top-level columns.
             auto extract_subcolumns_dag = createSubcolumnsExtractionActions(
                 available_columns, constraint_dag.getRequiredColumnsNames(), context, &columns_description);
-            res.push_back(std::make_shared<ExpressionActions>(
+            auto actions = std::make_shared<ExpressionActions>(
                 ActionsDAG::merge(std::move(extract_subcolumns_dag), std::move(constraint_dag)),
-                ExpressionActionsSettings(context, CompileExpressions::yes)));
+                settings, /* project_inputs */ false, pattern);
+            if (pattern)
+            {
+                /// When JIT replaces nodes, ExpressionActions supplies the original DAG.
+                /// Otherwise keep the actions alive while their DAG is used as a pattern.
+                if (!*pattern)
+                    *pattern = std::shared_ptr<const ActionsDAG>(actions, &actions->getActionsDAG());
+                const auto & dag = **pattern;
+                if (dag.getInputs().size() != 1 || dag.getInputs().front()->result_name != input->name
+                    || dag.getOutputs().size() != 2 || dag.getOutputs().back() != dag.getInputs().front())
+                    pattern->reset();
+            }
+            res.push_back(std::move(actions));
         }
     }
     return res;

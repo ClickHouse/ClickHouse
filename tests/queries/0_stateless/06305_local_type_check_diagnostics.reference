@@ -1,0 +1,3 @@
+Constraint `udt_b_check_2` is violated at row 2. Expression: (b < 100). Column values: b = 100
+Constraint `ordered` is violated at row 2. Expression: (a < c). Column values: a = 4, c = 3
+Constraint `udt_b_check_1` is violated at row 6. Expression: (b > 0). Column values: b = 0
