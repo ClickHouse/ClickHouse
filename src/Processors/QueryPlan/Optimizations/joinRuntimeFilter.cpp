@@ -894,10 +894,8 @@ void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node)
         if (dag)
         {
             auto & keys = at_join_input ? keys_at_join_input : keys_below;
-            for (const auto & dag_node : dag->getNodes())
-                if (dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base
-                    && dag_node.function_base->getName() == "__applyFilter" && dag_node.children.front()->column)
-                    keys.emplace(dag_node.children.front()->column->getDataAt(0));
+            for (const auto & [_, filter_key] : findApplyFilterCalls(*dag))
+                keys.emplace(filter_key);
         }
 
         for (const auto * child : current->children)
