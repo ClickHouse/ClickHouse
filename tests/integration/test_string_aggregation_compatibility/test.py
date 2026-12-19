@@ -23,7 +23,7 @@ node268 = cluster.add_instance(
 # (its `serialize_string_in_memory_with_zero_byte` setting is on by default) and is at revision 54497:
 # the last boundary of `DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD` before
 # the one of the keys without the byte. It also uses `nullable_prealloc_serialized` for a nullable key
-# (below revision 54504).
+# (below revision 54512).
 node2611 = cluster.add_instance(
     "node2611",
     image="clickhouse/clickhouse-server",
@@ -385,7 +385,7 @@ def test_fixed_and_string_keys_aggregation_compatibility(started_cluster):
 def test_nullable_fixed_and_string_keys_aggregation_compatibility(started_cluster):
     # As `test_fixed_and_string_keys_aggregation_compatibility`, with a `Nullable(String)` key: a current server
     # takes `keys64_packed_string` with a byte of null flags, while the 26.11 node, at revision 54497, uses
-    # `nullable_prealloc_serialized`, so revision 54504 fences it off.
+    # `nullable_prealloc_serialized`, so revision 54512 fences it off.
     def create_tables(table, node, other_node_name):
         node.query(
             f"DROP TABLE IF EXISTS {table} SYNC; CREATE TABLE {table} (k UInt64, s Nullable(String)) ENGINE = MergeTree ORDER BY k"

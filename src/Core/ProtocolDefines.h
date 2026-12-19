@@ -30,10 +30,10 @@ static constexpr auto DBMS_MIN_REVISION_WITH_SERVER_LOGS = 54406;
 /// 54500: the `String` values inside the keys of the serialized methods have no zero byte at the end.
 /// A peer below this revision serializes them with the byte unless its `serialize_string_in_memory_with_zero_byte`
 /// setting is off, and the hash of the serialized key numbers the two-level buckets.
-/// 54504: these methods also take nullable keys. A peer below this revision uses
+/// 54512: these methods also take nullable keys. A peer below this revision uses
 /// `nullable_prealloc_serialized` for them. A serialized plan is fenced by its setting
 /// `enable_nullable_fixed_and_packed_string_keys_in_aggregation` instead.
-static constexpr auto DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD = 54504;
+static constexpr auto DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD = 54512;
 static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_DEFAULTS_METADATA = 54410;
 
 static constexpr auto DBMS_MIN_REVISION_WITH_LOW_CARDINALITY_TYPE = 54405;
@@ -464,7 +464,7 @@ static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54503;
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54504;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54512;
 
 /// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
 /// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules above
