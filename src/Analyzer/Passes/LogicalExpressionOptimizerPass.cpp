@@ -46,6 +46,7 @@ namespace Setting
     extern const SettingsUInt64 optimize_and_compare_chain_max_hash_work;
     extern const SettingsBool optimize_redundant_comparisons;
     extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
+    extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 }
 
 namespace ErrorCodes
@@ -524,9 +525,25 @@ static ValueComparisonResult invertComparisonResult(ValueComparisonResult result
     }
 }
 
+/// A comparison parses a string as `DateTime` or `DateTime64` according to `cast_string_to_date_time_mode`, also inside a
+/// tuple, but a set and the conversion below use the basic parser: e.g. `'20260102'` is a date for the former and a Unix
+/// timestamp for the latter.
+static bool isParsedDifferentlyByComparison(
+    const ConstantNode * constant_node, const DataTypePtr & expr_type, const Field & converted_value, const ContextPtr & context)
+{
+    const auto & constant_type = constant_node->getResultType();
+    if (!anyInTypeTree(*constant_type, [](const IDataType & type) { return isStringOrFixedString(type); })
+        || !anyInTypeTree(*expr_type, [](const IDataType & type) { return isDateTimeOrDateTime64(type); }))
+        return false;
+
+    auto format_settings = getFormatSettings(context);
+    format_settings.date_time_input_format = context->getSettingsRef()[Setting::cast_string_to_date_time_mode];
+    return tryConvertFieldToType(constant_node->getValue(), *expr_type, constant_type.get(), format_settings) != converted_value;
+}
+
 /// Try to convert a constant to the expression's (column) type using strict (lossless) conversion.
 /// Returns the converted Field if successful, or std::nullopt if the conversion is lossy or fails.
-static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant_node, const DataTypePtr & expr_type)
+static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant_node, const DataTypePtr & expr_type, const ContextPtr & context)
 {
     const auto & from_type = constant_node->getResultType();
 
@@ -535,7 +552,7 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
 
     /// The constant becomes a bound the fold compares exactly, so a lossy conversion forgoes the fold.
     auto converted = tryConvertFieldToTypeExact(constant_node->getValue(), *expr_type, from_type.get());
-    if (converted.isNull())
+    if (converted.isNull() || isParsedDifferentlyByComparison(constant_node, expr_type, converted, context))
         return std::nullopt;
 
     return converted;
@@ -987,7 +1004,7 @@ static AddComparisonFilterResult addComparisonFilter(
         return AddComparisonFilterResult::ADDED;
     }
 
-    new_filter.converted_value = tryConvertToColumnType(new_filter.constant_node, expr_type);
+    new_filter.converted_value = tryConvertToColumnType(new_filter.constant_node, expr_type, context);
 
     /// Step 2: for integer columns, try boundary folding / float-literal rewriting.
     if (enable_pruning)
@@ -1215,7 +1232,7 @@ static void convertNotEqualsChainToNotIn(
 
             /// The set converts each element to the expression's type, while the comparison it
             /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
-            if (!tryConvertToColumnType(literal, expr_type))
+            if (!tryConvertToColumnType(literal, expr_type, context))
                 all_constants_convert_losslessly = false;
         }
 
@@ -3070,7 +3087,7 @@ private:
                 /// The set converts each element to the expression's type, while the comparison it
                 /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
                 /// A NULL constant is excluded above, so it never reaches this check.
-                if (!tryConvertToColumnType(literal, expr_type))
+                if (!tryConvertToColumnType(literal, expr_type, getContext()))
                     all_constants_convert_losslessly = false;
 
                 if (anyInTypeTree(*literal->getResultType(), loses_type_in_field))

@@ -19,7 +19,6 @@
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/URI.h>
-#include <Poco/URIStreamFactory.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/config_version.h>
 

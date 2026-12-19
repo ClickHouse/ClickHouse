@@ -538,6 +538,38 @@ void ColumnNullable::doInsertManyFrom(const IColumn & src, size_t position, size
     }
 }
 
+void ColumnNullable::insertRangesFrom(std::span<const SourceRange> ranges)
+{
+    static constexpr size_t max_ranges_on_stack = 256;
+    PODArrayWithStackMemory<SourceRange, max_ranges_on_stack * sizeof(SourceRange)> nested_ranges(ranges.size());
+    bool has_null = false;
+    for (size_t i = 0; i < ranges.size(); ++i)
+    {
+        const auto & source = assert_cast<const ColumnNullable &>(*ranges[i].column);
+        nested_ranges[i] = {.column = &source.getNestedColumn(), .start = ranges[i].start, .length = ranges[i].length};
+        if (const auto source_null_map = source.tryGetNullMapData())
+            has_null |= !memoryIsZero(source_null_map->data(), ranges[i].start, ranges[i].start + ranges[i].length);
+    }
+
+    if (has_null)
+        materializeNullMap();
+
+    nested_column->insertRangesFrom({nested_ranges.data(), nested_ranges.size()});
+
+    if (hasNullMap())
+    {
+        auto & dst_null_map = getNullMapData();
+        for (const auto & range : ranges)
+        {
+            const auto & source = assert_cast<const ColumnNullable &>(*range.column);
+            if (const auto source_null_map = source.tryGetNullMapData())
+                dst_null_map.insert(source_null_map->data() + range.start, source_null_map->data() + range.start + range.length);
+            else
+                dst_null_map.resize_fill(dst_null_map.size() + range.length, 0);
+        }
+    }
+}
+
 void ColumnNullable::insertFromNotNullable(const IColumn & src, size_t n)
 {
     nested_column->insertFrom(src, n);
