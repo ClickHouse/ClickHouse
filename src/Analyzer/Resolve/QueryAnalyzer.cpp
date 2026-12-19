@@ -4554,7 +4554,22 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
                         if (!mat_subquery_is_resolved)
                         {
-                            ctes_in_resolve_process.insert(resolved_identifier_node);
+                            /// Not `resolved_identifier_node`: the guard only sees the map nodes.
+                            auto cte_definition = findCTEDefinitionInScopes(materialized_cte_ptr->cte_name, scope);
+                            if (cte_definition)
+                            {
+                                ctes_in_resolve_process.insert(cte_definition);
+                                cte_definitions_in_resolve_process.insert(cte_definition.get());
+                            }
+
+                            /// Also on exception: `if` and `multiIf` resolve the live branch after the dead one throws.
+                            SCOPE_EXIT({
+                                if (cte_definition)
+                                {
+                                    ctes_in_resolve_process.erase(cte_definition);
+                                    cte_definitions_in_resolve_process.erase(cte_definition.get());
+                                }
+                            });
 
                             IdentifierResolveScope & mat_subquery_scope = createIdentifierResolveScope(mat_subquery, &scope);
                             mat_subquery_scope.subquery_depth = scope.subquery_depth + 1;
@@ -4563,8 +4578,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                                 resolveQuery(mat_subquery, mat_subquery_scope);
                             else
                                 resolveUnion(mat_subquery, mat_subquery_scope);
-
-                            ctes_in_resolve_process.erase(resolved_identifier_node);
 
                             checkMaterializedCTESubqueryIsNotCorrelated(mat_subquery, materialized_cte_ptr->cte_name, scope.scope_node);
                         }
@@ -7140,6 +7153,22 @@ void QueryAnalyzer::resolveArrayJoin(QueryTreeNodePtr & array_join_node, Identif
             "ARRAY JOIN requires at least one expression after resolving COLUMNS");
 
     array_join_nodes = std::move(array_join_column_expressions);
+}
+
+QueryTreeNodePtr QueryAnalyzer::findCTEDefinitionInScopes(const std::string & cte_name, IdentifierResolveScope & scope) const
+{
+    for (auto * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
+    {
+        auto it = current_scope->cte_name_to_query_node.find(cte_name);
+        if (it == current_scope->cte_name_to_query_node.end())
+            continue;
+
+        for (auto node_it = it->second.rbegin(); node_it != it->second.rend(); ++node_it)
+            if (!ctes_in_resolve_process.contains(*node_it))
+                return *node_it;
+    }
+
+    return {};
 }
 
 void QueryAnalyzer::checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const
