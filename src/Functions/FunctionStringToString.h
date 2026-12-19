@@ -56,7 +56,7 @@ public:
     {
         /// In case of default implementation for Dynamic always return String even for FixedString types
         /// to avoid Dynamic result of this function.
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

@@ -158,7 +158,7 @@ git merge "origin/$BASE_BRANCH"
 
 If there are merge conflicts, resolve them autonomously — this skill runs unattended, so never stop to ask:
 1. List conflicted files: `git diff --name-only --diff-filter=U`
-2. For each conflicted file, use a Task agent with `subagent_type=general-purpose` to resolve:
+2. For each conflicted file, resolve it (trivial conflicts directly, large ones with a `general-purpose` subagent):
    - Read the conflicted file
    - Analyze conflict markers
    - Resolve intelligently: the PR's changes should generally take precedence for the code the PR modifies, while master's changes take precedence for unrelated areas

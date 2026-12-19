@@ -58,6 +58,11 @@ add_library(gRPC::grpc++ ALIAS _ch_contrib_grpc)
 add_library(gRPC::grpc ALIAS _ch_contrib_grpc)
 
 include(google_cloud_cpp_common)
+
+# `google::cloud::internal::GetEnv`, the function through which the SDK reads its variables: `GOOGLE_APPLICATION_CREDENTIALS`
+# and the location of the `gcloud` configuration (the Application Default Credentials, documented as what GCS uses when no
+# credentials are given), the endpoint of an emulator, `GOOGLE_CLOUD_UNIVERSE_DOMAIN`.
+clickhouse_allow_getenv("${GOOGLE_CLOUD_CPP_DIR}/google/cloud/internal/getenv.cc")
 include(google_cloud_cpp_grpc_utils)
 
 # KMS
