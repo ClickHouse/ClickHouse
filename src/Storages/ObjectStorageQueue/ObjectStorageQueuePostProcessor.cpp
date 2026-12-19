@@ -468,7 +468,7 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(
             auto s3_settings = std::make_unique<S3Settings>();
             auto contextPtr = getContext();
             s3_settings->loadFromConfig(
-                contextPtr->getConfigRef(),
+                contextPtr->getConfigRefSlow(),
                 /* config_prefix */ "s3",
                 contextPtr->getSettingsRef()
             );
