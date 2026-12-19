@@ -3,14 +3,20 @@
 #include "config.h"
 
 #include <Common/Exception.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogJSON.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 
 #include <Poco/JSON/Array.h>
+#include <Poco/String.h>
 
+#include <algorithm>
+#include <initializer_list>
 #include <set>
+#include <string_view>
 #include <vector>
 
 namespace DB
@@ -106,16 +112,112 @@ void collectAndValidateNestedFields(const Poco::Dynamic::Var & type, std::set<In
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown nested type '{}' in schema", kind);
 }
 
-void validateTransform(const String & transform)
+/// Returns true when a transform accepts a primitive type. Rules are from `canTransform` of Iceberg Java.
+/// `transform_function` is name of ClickHouse function that implements transform. For example, `icebergDay` for `day` and `days`.
+bool canTransform(const String & transform_function, const String & type)
 {
-    /// TODO: Validate the transform works with the source column type.
-    /// For example, reject the `day` transform on a string column.
+    /// Type name without parameters. For example, `decimal` for `decimal(9,2)` and `fixed` for `fixed[16]`.
+    const auto type_name = std::string_view(type).substr(0, type.find_first_of("(["));
+
+    auto is_one_of = [&](std::initializer_list<std::string_view> names) { return std::ranges::contains(names, type_name); };
+    const bool is_date = type_name == "date";
+    const bool is_timestamp = is_one_of({"timestamp", "timestamptz", "timestamp_ns", "timestamptz_ns"});
+
+    if (transform_function == "icebergYear" || transform_function == "icebergMonth" || transform_function == "icebergDay")
+        return is_date || is_timestamp;
+    if (transform_function == "icebergHour")
+        return is_timestamp;
+    if (transform_function == "icebergTruncate")
+        return is_one_of({"int", "long", "decimal", "string", "binary"});
+    if (transform_function == "icebergBucket")
+        return is_date || is_timestamp || is_one_of({"int", "long", "decimal", "time", "string", "uuid", "fixed", "binary"});
+
+    /// `identity` and `void` accept every primitive type.
+    return true;
+}
+
+/// Returns name of ClickHouse function that implements a transform.
+String getTransformFunction(const String & transform)
+{
 #if USE_AVRO
-    if (!parseTransformAndArgument(transform))
+    const auto parsed = parseTransformAndArgument(transform);
+    if (!parsed)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown transform '{}'", transform);
+    return parsed->transform_name;
 #else
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Cannot validate transform '{}': ClickHouse was built without Avro support", transform);
 #endif
+}
+
+/// Adds columns inside nested type `type`. `parent_id` is field id of column that has this type.
+void collectColumns(const Poco::JSON::Object & type, std::optional<Int64> parent_id, SchemaColumns & columns)
+{
+    const String name_prefix = parent_id ? columns.at(*parent_id).name + "." : "";
+
+    /// Add one column, then columns inside it.
+    auto add_column = [&](
+        const Poco::JSON::Object & holder,
+        SchemaColumnKind column_kind,
+        const String & id_key,
+        const String & type_key,
+        const String & short_name,
+        bool required)
+    {
+        const auto id = getInteger(holder, id_key);
+        const auto [it, inserted] = columns.try_emplace(id);
+        if (!inserted)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate field id {} in schema", id);
+        auto & column = it->second;
+        column.kind = column_kind;
+        column.name = name_prefix + short_name;
+        column.required = required;
+        column.parent_id = parent_id;
+        column.is_primitive = !holder.isObject(type_key);
+
+        if (column.is_primitive)
+        {
+            column.type = getString(holder, type_key);
+            column.full_type = column.type;
+        }
+        else
+        {
+            const auto nested_type = getObject(holder, type_key);
+            column.type = getString(*nested_type, f_type);
+            column.full_type = toJSONString(*nested_type);
+            collectColumns(*nested_type, id, columns);
+        }
+    };
+
+    const auto kind = getString(type, f_type);
+    if (kind == f_struct)
+    {
+        for (const auto & element : *getArray(type, f_fields))
+        {
+            const auto & field = *element.extract<Poco::JSON::Object::Ptr>();
+            add_column(field, SchemaColumnKind::StructField, f_id, f_type, field.getValue<String>(f_name), field.getValue<bool>(f_required));
+        }
+    }
+    else if (kind == f_list)
+    {
+        add_column(type, SchemaColumnKind::ListElement, f_element_id, f_element, "element", type.getValue<bool>(f_element_required));
+    }
+    else if (kind == f_map)
+    {
+        /// Map key is always required.
+        add_column(type, SchemaColumnKind::MapKey, f_key_id, f_key, "key", true);
+        add_column(type, SchemaColumnKind::MapValue, f_value_id, f_value, "value", type.getValue<bool>(f_value_required));
+    }
+}
+
+/// Returns true when column, or a column that contains it, is a list element, map key or map value.
+bool isInsideListOrMap(const SchemaColumns & columns, Int64 id)
+{
+    for (std::optional<Int64> current_id = id; current_id; current_id = columns.at(*current_id).parent_id)
+    {
+        if (columns.at(*current_id).kind != SchemaColumnKind::StructField)
+            return true;
+    }
+    return false;
 }
 
 enum class SpecKind
@@ -124,13 +226,72 @@ enum class SpecKind
     SortOrder,
 };
 
-/// Checks the members of every field for the given spec kind.
-std::vector<Poco::JSON::Object::Ptr> getAndValidateSpecFields(const Poco::JSON::Object & spec, SpecKind kind, const std::set<Int64> & schema_ids)
+void validateTransformAndSourceColumn(const Poco::JSON::Object & field, SpecKind kind, const SchemaColumns & columns)
+{
+    const auto transform = field.getValue<String>(f_transform);
+    const auto transform_function = getTransformFunction(transform);
+    const auto source_id = getInteger(field, f_source_id);
+    const bool is_partition_field = kind == SpecKind::Partition;
+
+    /// A `void` partition field is always null, so it needs no source column.
+    if (is_partition_field && Poco::toLower(transform) == "void")
+        return;
+
+    const auto source = columns.find(source_id);
+    if (source == columns.end())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown source-id {}", source_id);
+    const auto & column = source->second;
+
+    if (!column.is_primitive)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Source column '{}' must have a primitive type", column.name);
+
+    if (!canTransform(transform_function, column.type))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Transform '{}' does not accept type '{}' of column '{}'", transform, column.type, column.name);
+
+    /// A partition field has one value per row. A column inside a list or a map has many.
+    if (is_partition_field && isInsideListOrMap(columns, source_id))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Source column '{}' of a partition field cannot be inside a list or a map", column.name);
+}
+
+void validatePartitionFieldName(const Poco::JSON::Object & field, const SchemaColumns & columns)
+{
+    const auto name = field.getValue<String>(f_name);
+
+    /// Schema can drop source column of a `void` field. Such a field can have any name.
+    const auto source_id = getInteger(field, f_source_id);
+    if (!columns.contains(source_id))
+        return;
+
+    /// Readers show partition fields next to columns. So a field can share its name only with its source column.
+    for (const auto & [column_id, column] : columns)
+    {
+        const bool is_source = column_id == source_id;
+        if (column.name == name && !is_source)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Partition field name '{}' is name of a column that is not source of this field", name);
+    }
+}
+
+void validateSortDirection(const Poco::JSON::Object & field)
+{
+    const auto direction = field.getValue<String>(f_direction);
+    if (direction != "asc" && direction != "desc")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'direction' must be 'asc' or 'desc', got '{}'", direction);
+    const auto null_order = field.getValue<String>(f_null_order);
+    if (null_order != "nulls-first" && null_order != "nulls-last")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "'null-order' must be 'nulls-first' or 'nulls-last', got '{}'", null_order);
+}
+
+/// Checks the members of every field for the given spec kind. `schema` is a valid schema.
+std::vector<Poco::JSON::Object::Ptr> getAndValidateSpecFields(const Poco::JSON::Object & spec, SpecKind kind, const Poco::JSON::Object & schema)
 {
     const auto required_field_members = kind == SpecKind::Partition
         ? std::vector<String>{f_name, f_transform}
         : std::vector<String>{f_transform, f_direction, f_null_order};
 
+    const auto columns = getSchemaColumns(schema);
+
+    SetWithMemoryTracking<String> partition_field_names;
     std::vector<Poco::JSON::Object::Ptr> fields;
     for (const auto & field : *getArray(spec, f_fields))
     {
@@ -139,29 +300,21 @@ std::vector<Poco::JSON::Object::Ptr> getAndValidateSpecFields(const Poco::JSON::
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Every spec field must be an object");
         const auto & field_object = field.extract<Poco::JSON::Object::Ptr>();
 
-        /// Validate spec references a real column.
-        /// TODO: Create currently accepts partition transforms on nested fields.
-        /// For example, the key of a `map<string, int>` column.
-        /// However, `ChunkPartitioner` on the insert path throws when writing to such a table.
-        /// We need to either reject nested source-ids or teach `ChunkPartitioner` to find nested fields.
-        const auto source_id = getInteger(*field_object, f_source_id);
-        if (!schema_ids.contains(source_id))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown source-id {}", source_id);
-
         /// Validate all required field members.
         for (const auto & key : required_field_members)
             validateString(*field_object, key);
 
-        validateTransform(field_object->getValue<String>(f_transform));
-
-        if (kind == SpecKind::SortOrder)
+        validateTransformAndSourceColumn(*field_object, kind, columns);
+        if (kind == SpecKind::Partition)
         {
-            const auto direction = field_object->getValue<String>(f_direction);
-            if (direction != "asc" && direction != "desc")
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "'direction' must be 'asc' or 'desc', got '{}'", direction);
-            const auto null_order = field_object->getValue<String>(f_null_order);
-            if (null_order != "nulls-first" && null_order != "nulls-last")
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "'null-order' must be 'nulls-first' or 'nulls-last', got '{}'", null_order);
+            const auto name = field_object->getValue<String>(f_name);
+            if (!partition_field_names.insert(name).second)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate partition field name '{}'", name);
+            validatePartitionFieldName(*field_object, columns);
+        }
+        else
+        {
+            validateSortDirection(*field_object);
         }
 
         fields.push_back(field_object);
@@ -181,22 +334,24 @@ void makeEmptySpecIfMissing(Poco::JSON::Object::Ptr & spec)
 
 /// Validates the first partition spec of a new table, marks it as spec 0, and assigns `field-id` 1000, 1001, etc.
 /// Ignores any `field-id` sent by the client.
-void prepareInitialPartitionSpec(Poco::JSON::Object::Ptr & spec, const std::set<Int64> & schema_ids)
+void prepareInitialPartitionSpec(Poco::JSON::Object::Ptr & spec, const Poco::JSON::Object & schema)
 {
     makeEmptySpecIfMissing(spec);
     spec->set(f_spec_id, 0);
     Int64 field_id = PARTITION_FIELD_ID_START;
-    for (auto & field : getAndValidateSpecFields(*spec, SpecKind::Partition, schema_ids))
+    for (auto & field : getAndValidateSpecFields(*spec, SpecKind::Partition, schema))
         field->set(f_field_id, field_id++);
 }
 
 /// Validates the first sort order of a new table and sets its `order-id`.
-void prepareInitialSortOrder(Poco::JSON::Object::Ptr & spec, const std::set<Int64> & schema_ids)
+void prepareInitialSortOrder(Poco::JSON::Object::Ptr & order, const Poco::JSON::Object & schema)
 {
-    makeEmptySpecIfMissing(spec);
-    /// Per the spec, an unsorted order gets 0. Otherwise the first sorted order gets 1.
-    const Int64 order_id = getAndValidateSpecFields(*spec, SpecKind::SortOrder, schema_ids).empty() ? 0 : 1;
-    spec->set(f_order_id, order_id);
+    makeEmptySpecIfMissing(order);
+    validateSortOrder(*order, schema);
+
+    /// Per Iceberg spec, an unsorted order gets 0. Otherwise the first sorted order gets 1.
+    const bool is_unsorted = getArray(*order, f_fields)->size() == 0;
+    order->set(f_order_id, is_unsorted ? 0 : 1);
 }
 
 /// Returns the largest partition `field-id`, or 999 if the spec has no fields.
@@ -224,6 +379,40 @@ std::set<Int64> validateSchema(Poco::JSON::Object::Ptr schema)
     return ids;
 }
 
+SchemaColumns getSchemaColumns(const Poco::JSON::Object & schema)
+{
+    SchemaColumns columns;
+    collectColumns(schema, /*parent_id=*/ {}, columns);
+    return columns;
+}
+
+void validatePartitionSpec(const Poco::JSON::Object & spec, const Poco::JSON::Object & schema)
+{
+    /// A spec of an existing table keeps field ids of client, so they must be unique.
+    SetWithMemoryTracking<Int64> field_ids;
+    for (const auto & field : getAndValidateSpecFields(spec, SpecKind::Partition, schema))
+    {
+        const auto field_id = getOptionalInteger(*field, f_field_id);
+        if (!field_id)
+            continue;
+
+        checkPartitionFieldId(*field_id);
+        if (!field_ids.insert(*field_id).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate field-id {} in partition spec", *field_id);
+    }
+}
+
+void checkPartitionFieldId(Int64 field_id)
+{
+    if (!std::in_range<Int32>(field_id))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Partition field-id {} is not a 32-bit integer", field_id);
+}
+
+void validateSortOrder(const Poco::JSON::Object & order, const Poco::JSON::Object & schema)
+{
+    getAndValidateSpecFields(order, SpecKind::SortOrder, schema);
+}
+
 /// Builds the metadata of a new table from the create-table request.
 Poco::JSON::Object::Ptr buildInitialTableMetadata(
     const String & uuid,
@@ -243,8 +432,8 @@ Poco::JSON::Object::Ptr buildInitialTableMetadata(
 
     const auto field_ids = validateSchema(schema);
     schema->set(f_schema_id, 0);
-    prepareInitialPartitionSpec(partition_spec, field_ids);
-    prepareInitialSortOrder(write_order, field_ids);
+    prepareInitialPartitionSpec(partition_spec, *schema);
+    prepareInitialSortOrder(write_order, *schema);
 
     const Int64 last_column_id = field_ids.empty() ? 0 : *field_ids.rbegin();
     const auto last_partition_id = getLastPartitionId(*partition_spec);
