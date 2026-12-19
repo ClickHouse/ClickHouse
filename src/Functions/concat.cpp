@@ -1,7 +1,14 @@
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
+#include <Core/Settings.h>
 #include <Formats/FormatSettings.h>
 #include <Columns/ColumnStringHelpers.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -10,13 +17,26 @@
 #include <Functions/GatherUtils/Sources.h>
 #include <Functions/IFunction.h>
 #include <Functions/formatString.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/Context.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
+#include <optional>
 #include <ranges>
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool function_concat_appends_elements_to_arrays_and_tuples;
+}
+
+namespace ErrorCodes
+{
+    extern const int NO_COMMON_TYPE;
+}
 
 using namespace GatherUtils;
 
@@ -193,7 +213,66 @@ private:
 };
 
 
+ColumnWithTypeAndName wrapAsElement(const ColumnWithTypeAndName & arg, bool into_array, size_t input_rows_count)
+{
+    DataTypePtr type = into_array ? DataTypePtr(make_intrusive<DataTypeArray>(arg.type)) : make_intrusive<DataTypeTuple>(DataTypes{arg.type});
+    if (!arg.column)
+        return {nullptr, type, arg.name};
+
+    auto wrap = [into_array](const ColumnPtr & column) -> ColumnPtr
+    {
+        if (!into_array)
+            return ColumnTuple::create(Columns{column});
+        auto offsets = ColumnArray::ColumnOffsets::create(column->size());
+        auto & offsets_data = offsets->getData();
+        for (size_t i = 0; i < offsets_data.size(); ++i)
+            offsets_data[i] = i + 1;
+        return ColumnArray::create(column, std::move(offsets));
+    };
+
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(arg.column.get()))
+        return {ColumnConst::create(wrap(column_const->getDataColumnPtr()), input_rows_count), type, arg.name};
+    return {wrap(arg.column), type, arg.name};
+}
+
+/// `concat` with a leading array (tuple): `arrayConcat` (`tupleConcat`) of the arguments, each non-array (non-tuple) one as one element.
+class ConcatWithElements final : public IFunction
+{
+public:
+    ConcatWithElements(FunctionBasePtr inner_, VectorWithMemoryTracking<bool> is_element_, bool into_array_)
+        : inner(std::move(inner_)), is_element(std::move(is_element_)), into_array(into_array_) {}
+
+    [[nodiscard]] String getName() const override { return "concat"; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    /// A NULL value is an element of the result, it does not make the result NULL.
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    /// `inner` is built for the argument types as they are, `LowCardinality` included.
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const override { return inner->getResultType(); }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        ColumnsWithTypeAndName wrapped;
+        wrapped.reserve(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+            wrapped.push_back(is_element[i] ? wrapAsElement(arguments[i], into_array, input_rows_count) : arguments[i]);
+        return inner->execute(wrapped, result_type, input_rows_count, /* dry_run = */ false);
+    }
+
+private:
+    FunctionBasePtr inner;
+    VectorWithMemoryTracking<bool> is_element;
+    bool into_array;
+};
+
+
 /// Works with arrays via `arrayConcat`, maps via `mapConcat`, and tuples via `tupleConcat`.
+/// When the first argument is an array (a tuple), the other arguments are added to it as elements.
 /// Additionally, allows concatenation of arbitrary types that can be cast to string using the corresponding default serialization.
 class ConcatOverloadResolver final : public IFunctionOverloadResolver
 {
@@ -206,6 +285,7 @@ public:
         , array_concat(FunctionFactory::instance().getImpl("arrayConcat", context_))
         , map_concat(FunctionFactory::instance().getImpl("mapConcat", context_))
         , tuple_concat(FunctionFactory::instance().getImpl("tupleConcat", context_))
+        , appends_elements(context_ && context_->getSettingsRef()[Setting::function_concat_appends_elements_to_arrays_and_tuples])
     {
     }
 
@@ -231,6 +311,8 @@ public:
             return map_concat->build(arguments);
         if (!arguments.empty() && std::ranges::all_of(arguments, [](const auto & elem) { return isTuple(elem.type); }))
             return tuple_concat->build(arguments);
+        if (auto into_array = elementMode(arguments))
+            return buildWithElements(arguments, *into_array);
         return std::make_unique<FunctionToFunctionBaseAdaptor>(
             ConcatImpl::create(nullptr),
             DataTypes{std::from_range_t{}, arguments | std::views::transform([](auto & elem) { return elem.type; })},
@@ -248,11 +330,78 @@ public:
         return make_intrusive<DataTypeString>();
     }
 
+    /// In the element mode a later `Dynamic` or `Variant` argument is one element as it is, a NULL in it too.
+    bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & arguments, size_t argument_index) const override
+    {
+        return argument_index == 0 || !elementMode(arguments).has_value();
+    }
+
 private:
+    /// `true` for the array mode, `false` for the tuple mode, empty when no argument is added as an element.
+    std::optional<bool> elementMode(const ColumnsWithTypeAndName & arguments) const
+    {
+        if (!appends_elements || arguments.size() < 2)
+            return {};
+        if (std::ranges::all_of(arguments, [](const auto & elem) { return isArray(elem.type); })
+            || std::ranges::all_of(arguments, [](const auto & elem) { return isMap(elem.type); })
+            || std::ranges::all_of(arguments, [](const auto & elem) { return isTuple(elem.type); })
+            || std::ranges::any_of(arguments, [](const auto & elem) { return isNothing(elem.type); }))
+            return {};
+        if (isArray(arguments[0].type))
+            return true;
+        if (isTuple(removeNullable(arguments[0].type)))
+            return false;
+        return {};
+    }
+
+    FunctionBasePtr buildWithElements(const ColumnsWithTypeAndName & arguments, bool into_array) const
+    {
+        VectorWithMemoryTracking<bool> is_element(arguments.size());
+        ColumnsWithTypeAndName wrapped;
+        wrapped.reserve(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            const auto & arg = arguments[i];
+            is_element[i] = into_array ? !isArray(arg.type) : !isTuple(removeNullable(arg.type));
+            if (!is_element[i])
+                wrapped.push_back(arg);
+            else if (arg.column && isColumnConst(*arg.column))
+                wrapped.push_back(wrapAsElement(arg, into_array, arg.column->size()));
+            else
+                wrapped.push_back(wrapAsElement({nullptr, arg.type, arg.name}, into_array, 0));
+        }
+
+        FunctionBasePtr inner;
+        try
+        {
+            inner = (into_array ? array_concat : tuple_concat)->build(wrapped);
+        }
+        catch (Exception & e)
+        {
+            if (e.code() == ErrorCodes::NO_COMMON_TYPE)
+                e.addMessage(
+                    "while adding the arguments of function concat that follow {} to it as its elements; to concatenate all "
+                    "arguments as strings, disable the setting function_concat_appends_elements_to_arrays_and_tuples",
+                    into_array ? "an array" : "a tuple");
+            throw;
+        }
+
+        DataTypes argument_types;
+        argument_types.reserve(arguments.size());
+        for (const auto & arg : arguments)
+            argument_types.push_back(arg.type);
+        DataTypePtr result_type = inner->getResultType();
+        return std::make_unique<FunctionToFunctionBaseAdaptor>(
+            std::make_shared<ConcatWithElements>(std::move(inner), std::move(is_element), into_array),
+            std::move(argument_types),
+            std::move(result_type));
+    }
+
     FunctionOverloadResolverPtr to_string;
     FunctionOverloadResolverPtr array_concat;
     FunctionOverloadResolverPtr map_concat;
     FunctionOverloadResolverPtr tuple_concat;
+    bool appends_elements;
 };
 
 }
@@ -264,14 +413,24 @@ Concatenates the given arguments.
 
 Arguments which are not of types [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) are converted to strings using their default serialization.
 As this decreases performance, it is not recommended to use non-String/FixedString arguments.
+
+When there are two or more arguments and all of them are arrays, maps or tuples, they are concatenated as [`arrayConcat`](/reference/functions/regular-functions/array-functions#arrayConcat), [`mapConcat`](/reference/functions/regular-functions/tuple-map-functions#mapConcat) and [`tupleConcat`](/reference/functions/regular-functions/tuple-functions#tupleConcat) do.
+
+Since version 27.1, when the first argument is an array or a tuple, the other arguments are added to it:
+
+- If the first argument is an array, every other array is concatenated to it, and every other value becomes one element.
+- If the first argument is a tuple, every other tuple is concatenated to it, and every other value becomes one element.
+
+The elements added to an array must have a common supertype with the elements of the arrays.
+With the setting [`function_concat_appends_elements_to_arrays_and_tuples`](/reference/settings/session-settings#function_concat_appends_elements_to_arrays_and_tuples) set to `0`, such arguments are converted to strings, as in earlier versions.
 )";
     FunctionDocumentation::Syntax syntax = "concat([s1, s2, ...])";
     FunctionDocumentation::Arguments arguments = {
         {"s1, s2, ...", "Any number of values of arbitrary type.", {"Any"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {
-        "Returns the String created by concatenating the arguments. If any of arguments is `NULL`, the function returns `NULL`. If there are no arguments, it returns an empty string.",
-        {"Nullable(String)"}
+        "Returns the String created by concatenating the arguments. If any of arguments is `NULL`, the function returns `NULL`. If there are no arguments, it returns an empty string. Returns an array, a map or a tuple in the cases described above, where a `NULL` that is added as an element does not make the result `NULL`.",
+        {"Nullable(String)", "Array(T)", "Map(K, V)", "Tuple(T1, T2, ...)"}
     };
     FunctionDocumentation::Examples examples = {
     {
@@ -290,6 +449,24 @@ As this decreases performance, it is not recommended to use non-String/FixedStri
 ┌─concat(42, 144)─┐
 │ 42144           │
 └─────────────────┘
+        )"
+    },
+    {
+        "Adding an element to an array",
+        "SELECT [1, 2] || 3",
+        R"(
+┌─concat([1, 2], 3)─┐
+│ [1,2,3]           │
+└───────────────────┘
+        )"
+    },
+    {
+        "Adding an element to a tuple",
+        "SELECT (1, 2) || 3",
+        R"(
+┌─concat((1, 2), 3)─┐
+│ (1,2,3)           │
+└───────────────────┘
         )"
     }
     };
