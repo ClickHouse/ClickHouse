@@ -14,17 +14,20 @@ DROP TABLE IF EXISTS t_variant_tz_column;
 -- One alternative, no NULLs.
 CREATE TABLE t_variant_tz_one (dt Variant(DateTime, DateTime('UTC'))) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_variant_tz_one VALUES ('2001-02-16 20:38:40'::DateTime('UTC'));
-SELECT DISTINCT toTimeZone(dt, timeZone()) AS r, toTypeName(r) FROM remote('127.0.0.1', currentDatabase(), t_variant_tz_one) LIMIT 10;
+SELECT DISTINCT toTimeZone(dt, timeZone()) AS r, toTypeName(r) FROM remote('127.0.0.1', currentDatabase(), t_variant_tz_one) LIMIT 10
+SETTINGS to_timezone_requires_constant_timezone = 0;
 
 -- One alternative and NULLs.
 CREATE TABLE t_variant_tz_one_null (id UInt8, dt Variant(DateTime, DateTime('UTC'))) ENGINE = Memory;
 INSERT INTO t_variant_tz_one_null VALUES (1, '2001-02-16 20:38:40'::DateTime('UTC')), (2, NULL);
-SELECT id, toTimeZone(dt, timeZone()) AS r, toTypeName(r) FROM remote('127.0.0.1', currentDatabase(), t_variant_tz_one_null) ORDER BY id;
+SELECT id, toTimeZone(dt, timeZone()) AS r, toTypeName(r) FROM remote('127.0.0.1', currentDatabase(), t_variant_tz_one_null) ORDER BY id
+SETTINGS to_timezone_requires_constant_timezone = 0;
 
 -- Several alternatives.
 CREATE TABLE t_variant_tz_two (id UInt8, dt Variant(DateTime('Etc/GMT-5'), DateTime('UTC'))) ENGINE = Memory;
 INSERT INTO t_variant_tz_two VALUES (1, '2001-02-16 20:38:40'::DateTime('Etc/GMT-5')), (2, '2001-02-16 20:38:40'::DateTime('UTC'));
-SELECT id, toTimeZone(dt, timeZone()) AS r, variantType(r) FROM remote('127.0.0.1', currentDatabase(), t_variant_tz_two) ORDER BY id;
+SELECT id, toTimeZone(dt, timeZone()) AS r, variantType(r) FROM remote('127.0.0.1', currentDatabase(), t_variant_tz_two) ORDER BY id
+SETTINGS to_timezone_requires_constant_timezone = 0;
 
 -- A time zone column, no distributed query.
 CREATE TABLE t_variant_tz_column (id UInt8, dt Variant(DateTime('Etc/GMT-5'), DateTime('UTC')), tz String) ENGINE = Memory;
