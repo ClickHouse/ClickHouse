@@ -5,7 +5,6 @@
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
-#include <boost/algorithm/string/predicate.hpp>
 #include <Common/logger_useful.h>
 #include <Common/Macros.h>
 #include <Common/Throttler.h>
@@ -245,7 +244,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
             && !client_configuration.google_adc_client_secret.empty()
             && !client_configuration.google_adc_refresh_token.empty())
             || !client_configuration.google_service_account_key.empty();
-        if (boost::iequals(client_configuration.http_client, "gcp_oauth") && !has_explicit_gcp_adc)
+        if (equalsCaseInsensitive(client_configuration.http_client, "gcp_oauth") && !has_explicit_gcp_adc)
             client_configuration.http_client.clear();
     }
 
@@ -308,7 +307,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     context->getHTTPHeaderFilter().checkHeaders(headers);
 
     /// `gcp_oauth` adds an `Authorization` header to every request, so it must obey the same filter.
-    if (boost::iequals(client_configuration.http_client, "gcp_oauth"))
+    if (equalsCaseInsensitive(client_configuration.http_client, "gcp_oauth"))
     {
         HTTPHeaderEntries gcp_oauth_headers{{"Authorization", "Bearer"}};
         context->getHTTPHeaderFilter().checkHeaders(gcp_oauth_headers);

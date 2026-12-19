@@ -4,7 +4,7 @@
 #include <Processors/Formats/Framing/FramingFormatJSONEachPacket.h>
 #include <Common/Exception.h>
 
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -21,10 +21,10 @@ FramingFormatPtr createFramingFormat(
     const FormatSettings & format_settings,
     const FramingFormatParameters & parameters)
 {
-    if (boost::iequals(name, "None"))
+    if (equalsCaseInsensitive(name, "None"))
         return nullptr;
 
-    if (boost::iequals(name, "EventStream"))
+    if (equalsCaseInsensitive(name, "EventStream"))
     {
         if (!parameters.is_http)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -32,10 +32,10 @@ FramingFormatPtr createFramingFormat(
         return std::make_shared<FramingFormatEventStream>(out, format_settings);
     }
 
-    if (boost::iequals(name, "JSONEachPacketBase64"))
+    if (equalsCaseInsensitive(name, "JSONEachPacketBase64"))
         return std::make_shared<FramingFormatJSONEachPacket>(out, format_settings, /*base64_=*/ true);
 
-    if (boost::iequals(name, "JSONEachPacketString"))
+    if (equalsCaseInsensitive(name, "JSONEachPacketString"))
         return std::make_shared<FramingFormatJSONEachPacket>(out, format_settings, /*base64_=*/ false);
 
     throw Exception(ErrorCodes::UNKNOWN_FORMAT,

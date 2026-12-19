@@ -6,7 +6,7 @@
 #include <Core/UUID.h>
 #include <Parsers/IAST_fwd.h>
 
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 #include <boost/smart_ptr/atomic_shared_ptr.hpp>
 
 #include <memory>
@@ -39,7 +39,7 @@ public:
     struct Params
     {
         UUID user_id;
-        boost::container::flat_set<UUID> enabled_roles;
+        std::flat_set<UUID> enabled_roles;
 
         [[nodiscard]] auto toTuple() const { return std::tie(user_id, enabled_roles); }
         friend bool operator ==(const Params & lhs, const Params & rhs) { return lhs.toTuple() == rhs.toTuple(); }

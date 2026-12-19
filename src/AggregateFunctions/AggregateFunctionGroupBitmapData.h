@@ -3,7 +3,7 @@
 #include <array>
 #include <memory>
 #include <base/sort.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/HashTable/SmallTable.h>
 #include <Common/PODArray.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -43,7 +43,7 @@ enum BitmapKind
   * For a description of the roaring_bitmap_t, see: https://github.com/RoaringBitmap/CRoaring
   */
 template <typename T, UInt8 small_set_size>
-class RoaringBitmapWithSmallSet : private boost::noncopyable
+class RoaringBitmapWithSmallSet : private noncopyable
 {
 private:
     using UnsignedT = std::make_unsigned_t<T>;

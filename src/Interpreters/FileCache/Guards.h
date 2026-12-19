@@ -1,6 +1,6 @@
 #pragma once
 #include <mutex>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/ProfiledLocks.h>
 #include <Common/SharedMutex.h>
 #include <Common/SharedLockGuard.h>
@@ -53,7 +53,7 @@ namespace DB
  * "Read" lock is for read-only iteration of priority queue
  * (like collection of eviction candidates).
  */
-struct CachePriorityGuard : private boost::noncopyable
+struct CachePriorityGuard : private noncopyable
 {
     /// struct is used (not keyword `using`) to make CachePriorityGuard::Lock
     /// non-interchangable with other guards locks,
@@ -88,7 +88,7 @@ private:
 /// Makes cache growth atomic: `canFit` followed by the size/elements increment.
 /// Does not protect the counters themselves - decrements are lock-free (see the
 /// locking-order comment at the top of this file).
-struct CacheStateGuard : private boost::noncopyable
+struct CacheStateGuard : private noncopyable
 {
     struct Lock : public ProfiledExclusiveLock<std::timed_mutex>
     {
@@ -115,7 +115,7 @@ private:
 /**
  * Guard for cache metadata.
  */
-struct CacheMetadataGuard : private boost::noncopyable
+struct CacheMetadataGuard : private noncopyable
 {
     struct Lock : public ProfiledExclusiveLock<std::mutex>
     {
@@ -130,7 +130,7 @@ struct CacheMetadataGuard : private boost::noncopyable
 /**
  * Key guard. A separate guard for each cache key.
  */
-struct KeyGuard : private boost::noncopyable
+struct KeyGuard : private noncopyable
 {
     struct Lock : public ProfiledExclusiveLock<std::mutex>
     {
@@ -146,7 +146,7 @@ struct KeyGuard : private boost::noncopyable
 /**
  * Guard for a file segment.
  */
-struct FileSegmentGuard : private boost::noncopyable
+struct FileSegmentGuard : private noncopyable
 {
     struct Lock : public ProfiledExclusiveLock<std::mutex>
     {

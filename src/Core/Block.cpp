@@ -26,7 +26,7 @@
 #include <iterator>
 #include <ranges>
 
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <fmt/ranges.h>
 
 
@@ -590,7 +590,7 @@ std::optional<size_t> Block::findPositionByName(std::string_view name, bool case
 {
     if (case_insensitive)
     {
-        auto found = std::find_if(data.begin(), data.end(), [&](const auto & column) { return boost::iequals(column.name, name); });
+        auto found = std::find_if(data.begin(), data.end(), [&](const auto & column) { return equalsCaseInsensitive(column.name, name); });
         if (found == data.end())
         {
             return std::nullopt;

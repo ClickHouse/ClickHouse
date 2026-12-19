@@ -32,7 +32,7 @@ class VirtualColumnsDescription;
   * In 'columns' Nested data structures must be flattened.
   * You should subsequently call IStorage::startup method to work with table.
   */
-class StorageFactory : private boost::noncopyable, public IHints<>
+class StorageFactory : private noncopyable, public IHints<>
 {
 public:
 

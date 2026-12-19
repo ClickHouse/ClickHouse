@@ -1,5 +1,5 @@
 #include <Storages/ObjectStorage/Utils.h>
-#include <boost/algorithm/string/case_conv.hpp>
+#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include "config.h"
 
@@ -134,7 +134,7 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
 
 
         String format = position_deletes_object.file_format;
-        const String format_lower = boost::to_lower_copy(format);
+        const String format_lower = toLowerCopyASCII(format);
         if (format_lower != "parquet" && format_lower != "orc" && format_lower != "avro")
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS, "Position delete files are only supported in Parquet, ORC and Avro formats, but got {}", format);

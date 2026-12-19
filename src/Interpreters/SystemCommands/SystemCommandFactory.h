@@ -4,7 +4,7 @@
 #include <Interpreters/SystemCommands/ISystemCommand.h>
 #include <Parsers/ASTSystemQuery.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <unordered_map>
 
@@ -14,7 +14,7 @@ namespace DB
 
 /// The registry of all `SYSTEM` commands, one per `ASTSystemQuery::Type`.
 /// Every type except `UNKNOWN` and `END` must be registered: the constructor checks this.
-class SystemCommandFactory : private boost::noncopyable
+class SystemCommandFactory : private noncopyable
 {
 public:
     using Type = ASTSystemQuery::Type;

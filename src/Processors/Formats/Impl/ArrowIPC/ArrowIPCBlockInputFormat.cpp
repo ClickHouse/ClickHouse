@@ -40,7 +40,7 @@
 #include <Interpreters/convertFieldToType.h>
 #include <algorithm>
 #include <Common/assert_cast.h>
-#include <boost/algorithm/string/case_conv.hpp>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -151,7 +151,7 @@ void ArrowIPCBlockInputFormat::prepareReader()
     /// the file reader uses it below to skip the dictionaries of unrequested columns. Names are lower-cased
     /// when case-insensitive matching is on, matching the lookup in `decodeBatch`.
     const bool case_insensitive = format_settings.arrow.case_insensitive_column_matching;
-    auto normalize = [&](String s) -> String { if (case_insensitive) boost::to_lower(s); return s; };
+    auto normalize = [&](String s) -> String { if (case_insensitive) toLowerASCII(s); return s; };
     requested_top_level_fields.clear();
     for (const auto & header_column : getPort().getHeader())
     {
@@ -1079,7 +1079,7 @@ Chunk ArrowIPC::buildChunk(
     {
         name_to_index.emplace(decoded[i].name, i);
         if (case_insensitive)
-            lowercase_name_to_indices[boost::to_lower_copy(decoded[i].name)].push_back(i);
+            lowercase_name_to_indices[toLowerCopyASCII(decoded[i].name)].push_back(i);
     }
     /// The decoded column spelled like `name`, else, with case-insensitive matching, the only one that differs from it only by case.
     auto find_decoded = [&](const String & name) -> std::optional<size_t>
@@ -1088,7 +1088,7 @@ Chunk ArrowIPC::buildChunk(
             return it->second;
         if (!case_insensitive)
             return {};
-        auto it = lowercase_name_to_indices.find(boost::to_lower_copy(name));
+        auto it = lowercase_name_to_indices.find(toLowerCopyASCII(name));
         if (it == lowercase_name_to_indices.end())
             return {};
         if (it->second.size() > 1)

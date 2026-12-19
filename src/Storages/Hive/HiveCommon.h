@@ -81,7 +81,7 @@ public:
     using HiveTableMetadataPtr = std::shared_ptr<HiveTableMetadata>;
 
     /// Used for speeding up metadata query process.
-    class HiveTableMetadata : boost::noncopyable
+    class HiveTableMetadata : ::noncopyable
     {
     public:
         HiveTableMetadata(
@@ -151,7 +151,7 @@ private:
 };
 
 using HiveMetastoreClientPtr = std::shared_ptr<HiveMetastoreClient>;
-class HiveMetastoreClientFactory final : private boost::noncopyable
+class HiveMetastoreClientFactory final : private noncopyable
 {
 public:
     static HiveMetastoreClientFactory & instance();

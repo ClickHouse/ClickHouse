@@ -14,7 +14,7 @@
 #include <Common/Scheduler/ResourceLink.h>
 #include <Common/UntrackedMemoryRegistry.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <atomic>
 #include <functional>
@@ -210,7 +210,7 @@ private:
   *
   * This object should be used only via "CurrentThread", see CurrentThread.h
   */
-class ThreadStatus : public boost::noncopyable
+class ThreadStatus : public noncopyable
 {
 public:
     static constexpr UInt64 NO_OS_THREAD = 0;
@@ -372,7 +372,7 @@ public:
 
     /// While alive, `isQueryCanceled` returns false and `throwIfQueryCanceled` does nothing in the current thread or fiber.
     /// For code that must not be interrupted, like the finalization of a committed transaction.
-    class QueryCancellationBlocker : private boost::noncopyable
+    class QueryCancellationBlocker : private ::noncopyable
     {
     public:
         QueryCancellationBlocker();

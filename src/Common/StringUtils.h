@@ -360,6 +360,40 @@ inline void replaceAll(std::string & str, std::string_view what, std::string_vie
     }
 }
 
+/// Split `str` into the tokens between the characters for which `is_separator` returns true, replacing the contents of `out`.
+/// The same as `boost::split(out, str, is_separator, token_compress ? token_compress_on : token_compress_off)`:
+/// an empty string gives one empty token, and leading or trailing separators give empty tokens at the edges.
+/// With `token_compress`, adjacent separators are treated as one.
+template <typename Container, typename Predicate>
+requires std::is_invocable_r_v<bool, Predicate, char>
+Container & splitByPredicate(Container & out, std::string_view str, Predicate && is_separator, bool token_compress = false)
+{
+    using Token = typename Container::value_type;
+    out.clear();
+    const char * pos = str.data();
+    const char * end = pos + str.size();
+    while (true)
+    {
+        const char * separator = std::find_if(pos, end, is_separator);
+        out.insert(out.end(), Token(pos, separator - pos));
+        if (separator == end)
+            break;
+        pos = separator + 1;
+        if (token_compress)
+            while (pos != end && is_separator(*pos))
+                ++pos;
+    }
+    return out;
+}
+
+/// The same as `splitByPredicate` with a predicate that matches any of the characters of `separators`,
+/// i.e. `boost::split(out, str, boost::is_any_of(separators), ...)`.
+template <typename Container>
+Container & splitByAnyOf(Container & out, std::string_view str, std::string_view separators, bool token_compress = false)
+{
+    return splitByPredicate(out, str, [separators](char c) { return separators.contains(c); }, token_compress);
+}
+
 
 template <typename F>
 std::string trim(const std::string & str, F && predicate)

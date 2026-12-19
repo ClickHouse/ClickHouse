@@ -22,6 +22,7 @@
 #include <Common/FailPoint.h>
 #include <Common/randomSeed.h>
 #include <Common/ConcurrentBoundedQueue.h>
+#include <Common/StringUtils.h>
 #include <Common/saturatedDuration.h>
 #include <Core/ServerUUID.h>
 #include <Core/BackgroundSchedulePool.h>
@@ -32,8 +33,6 @@
 #include <Interpreters/FileCache/OvercommitFileCachePriority.h>
 #endif
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include <exception>
 #include <filesystem>
 #include <functional>
@@ -306,11 +305,11 @@ bool FileCache::CheckCacheProbability::doCheck()
 static std::set<std::string> parseSystemCacheExtensions(const String & raw)
 {
     std::vector<std::string> parts;
-    boost::split(parts, raw, [](char c) { return c == ',';});
+    splitByAnyOf(parts, raw, ",");
     std::set<std::string> result;
     for (auto & ext : parts)
     {
-        boost::trim(ext);
+        ext = std::string(trimWhitespace(ext));
         if (!ext.empty())
             result.insert(ext);
     }

@@ -9,7 +9,7 @@
 #include <vector>
 #include <Interpreters/StorageID.h>
 #include <base/defines.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Poco/Notification.h>
 #include <Poco/NotificationQueue.h>
 #include <Poco/Timestamp.h>
@@ -43,7 +43,7 @@ using BackgroundSchedulePoolWeakPtr = std::weak_ptr<BackgroundSchedulePool>;
   *  register a task in BackgroundSchedulePool and when you need to run the task,
   *  call schedule or scheduleAfter(duration) method.
   */
-class BackgroundSchedulePool : public std::enable_shared_from_this<BackgroundSchedulePool>, private boost::noncopyable
+class BackgroundSchedulePool : public std::enable_shared_from_this<BackgroundSchedulePool>, private noncopyable
 {
 public:
     friend class BackgroundSchedulePoolTaskInfo;
@@ -160,7 +160,7 @@ private:
 };
 
 
-class BackgroundSchedulePoolTaskInfo : public std::enable_shared_from_this<BackgroundSchedulePoolTaskInfo>, private boost::noncopyable
+class BackgroundSchedulePoolTaskInfo : public std::enable_shared_from_this<BackgroundSchedulePoolTaskInfo>, private noncopyable
 {
 public:
     /// Schedule for execution as soon as possible (if not already scheduled).

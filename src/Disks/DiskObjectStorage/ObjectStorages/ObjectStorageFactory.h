@@ -1,5 +1,5 @@
 #pragma once
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 
 namespace DB
@@ -17,7 +17,7 @@ enum class RemoteHostFilterCheck : uint8_t
     Enforce,
 };
 
-class ObjectStorageFactory final : private boost::noncopyable
+class ObjectStorageFactory final : private noncopyable
 {
 public:
     using Creator = std::function<ObjectStoragePtr(

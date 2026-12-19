@@ -13,7 +13,7 @@
 
 #include <Processors/ISource.h>
 
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 
 
 namespace DB
@@ -145,7 +145,9 @@ void PartitionedSink::validatePartitionKey(const String & str, bool allow_slash)
 
 String PartitionedSink::replaceWildcards(const String & haystack, const String & partition_id)
 {
-    return boost::replace_all_copy(haystack, PartitionedSink::PARTITION_ID_WILDCARD, partition_id);
+    String result = haystack;
+    replaceAll(result, PartitionedSink::PARTITION_ID_WILDCARD, partition_id);
+    return result;
 }
 
 PartitionedSink::~PartitionedSink()

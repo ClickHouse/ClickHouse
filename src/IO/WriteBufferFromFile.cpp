@@ -1,5 +1,6 @@
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <unistd.h>
 #include <cerrno>
 
 #include <Common/ProfileEvents.h>

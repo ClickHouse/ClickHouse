@@ -26,7 +26,7 @@
 #include <vector>
 #include <base/defines.h>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -548,7 +548,7 @@ private:
 
 /// Store and find per-query runtime filters that are used for optimizing some kinds of JOINs
 /// by early pre-filtering of the left side of the JOIN.
-struct IRuntimeFilterLookup : boost::noncopyable
+struct IRuntimeFilterLookup : noncopyable
 {
     virtual ~IRuntimeFilterLookup() = default;
 

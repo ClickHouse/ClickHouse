@@ -54,7 +54,7 @@ static ITransformingStep::Traits getTraits()
     };
 }
 
-class CreateSetAndFilterOnTheFlyStep::CrosswiseConnection : public boost::noncopyable
+class CreateSetAndFilterOnTheFlyStep::CrosswiseConnection : public noncopyable
 {
 public:
     using PortPair = std::pair<InputPort *, OutputPort *>;

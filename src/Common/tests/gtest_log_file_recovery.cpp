@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <Poco/Exception.h>
 #include <Poco/LogFile.h>

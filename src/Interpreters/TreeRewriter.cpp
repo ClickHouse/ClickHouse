@@ -60,13 +60,12 @@
 #include <Storages/StorageJoin.h>
 #include <Common/NamePrompter.h>
 #include <Common/checkStackSize.h>
+#include <Common/StringUtils.h>
 #include <Common/CurrentThread.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageView.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-
-#include <boost/algorithm/string.hpp>
 
 namespace DB
 {
@@ -864,12 +863,12 @@ void expandOrderByAll(ASTSelectQuery * select_query, [[maybe_unused]] const Tabl
 
         static const String all = "all";
         if (auto * identifier = expr->as<ASTIdentifier>(); identifier != nullptr)
-            if (boost::iequals(identifier->name(), all) || boost::iequals(identifier->alias, all))
+            if (equalsCaseInsensitive(identifier->name(), all) || equalsCaseInsensitive(identifier->alias, all))
                 throw Exception(ErrorCodes::UNEXPECTED_EXPRESSION,
                                 "Cannot use ORDER BY ALL to sort a column with name 'all', please disable setting `enable_order_by_all` and try again");
 
         if (auto * function = expr->as<ASTFunction>(); function != nullptr)
-            if (boost::iequals(function->alias, all))
+            if (equalsCaseInsensitive(function->alias, all))
                 throw Exception(ErrorCodes::UNEXPECTED_EXPRESSION,
                                 "Cannot use ORDER BY ALL to sort a column with name 'all', please disable setting `enable_order_by_all` and try again");
 

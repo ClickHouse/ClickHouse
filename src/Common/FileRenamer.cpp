@@ -8,8 +8,7 @@
 #include <chrono>
 #include <map>
 
-#include <boost/algorithm/string.hpp>
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -54,7 +53,7 @@ String FileRenamer::generateNewFilename(const String & filename) const
     // Replace placeholders with their actual values
     String new_name = rule;
     for (const auto & [placeholder, value] : placeholders)
-        boost::replace_all(new_name, placeholder, value);
+        replaceAll(new_name, placeholder, value);
 
     return new_name;
 }
@@ -77,10 +76,10 @@ bool FileRenamer::validateRenamingRule(const String & rule, bool throw_on_error)
 
     // Replace valid placeholders with empty strings and count remaining percentage signs.
     String replaced_rule = rule;
-    boost::replace_all(replaced_rule, "%a", "");
-    boost::replace_all(replaced_rule, "%f", "");
-    boost::replace_all(replaced_rule, "%e", "");
-    boost::replace_all(replaced_rule, "%t", "");
+    replaceAll(replaced_rule, "%a", "");
+    replaceAll(replaced_rule, "%f", "");
+    replaceAll(replaced_rule, "%e", "");
+    replaceAll(replaced_rule, "%t", "");
     if (std::count(replaced_rule.begin(), replaced_rule.end(), '%') % 2)
     {
         if (throw_on_error)

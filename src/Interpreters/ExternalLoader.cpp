@@ -108,7 +108,7 @@ namespace
 
 /** Reads configurations from configuration repository and parses it.
   */
-class ExternalLoader::LoadablesConfigReader : private boost::noncopyable
+class ExternalLoader::LoadablesConfigReader : private noncopyable
 {
 public:
     LoadablesConfigReader(const String & type_name_, LoggerPtr log_) : type_name(type_name_), log(log_) { }
@@ -435,7 +435,7 @@ private:
 /** Manages loading and reloading objects. Uses configurations from the class LoadablesConfigReader.
   * Supports parallel loading.
   */
-class ExternalLoader::LoadingDispatcher : private boost::noncopyable
+class ExternalLoader::LoadingDispatcher : private noncopyable
 {
 public:
     LoadingDispatcher(const String & type_name_, LoggerPtr log_, const ExternalLoader & external_loader_)
@@ -1472,7 +1472,7 @@ private:
 };
 
 
-class ExternalLoader::PeriodicUpdater : private boost::noncopyable
+class ExternalLoader::PeriodicUpdater : private noncopyable
 {
 public:
     static constexpr UInt64 check_period_sec = 5;

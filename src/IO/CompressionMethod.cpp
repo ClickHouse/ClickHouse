@@ -22,9 +22,6 @@
 
 #include "config.h"
 
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/predicate.hpp>
-
 #include <algorithm>
 #include <charconv>
 #include <span>
@@ -234,7 +231,7 @@ std::span<const std::string_view> getFileSuffixesForCompressionMethod(Compressio
 Strings getFileSuffixesForCompressionMethodHint(const std::string & hint)
 {
     std::string hint_lower = hint;
-    boost::algorithm::to_lower(hint_lower);
+    toLowerASCII(hint_lower);
 
     Strings result;
 
@@ -268,14 +265,14 @@ Strings getFileSuffixesForCompressionMethodHint(const std::string & hint)
 
 bool isCompressionMethodHintAuto(const std::string & hint)
 {
-    return hint.empty() || boost::algorithm::iequals(hint, "auto");
+    return hint.empty() || equalsCaseInsensitive(hint, "auto");
 }
 
 CompressionMethod chooseCompressionMethod(const std::string & path, const std::string & hint)
 {
     /// Both the autodetection gate below and the uncompressed fallback must agree on the spelling.
     std::string hint_lower = hint;
-    boost::algorithm::to_lower(hint_lower);
+    toLowerASCII(hint_lower);
 
     std::string file_extension;
     if (hint_lower.empty() || hint_lower == "auto")
@@ -292,7 +289,7 @@ CompressionMethod chooseCompressionMethod(const std::string & path, const std::s
     else
         method_str = std::move(file_extension);
 
-    boost::algorithm::to_lower(method_str);
+    toLowerASCII(method_str);
 
     for (auto method : compressing_methods)
         for (const auto & suffix : getFileSuffixesForCompressionMethod(method))

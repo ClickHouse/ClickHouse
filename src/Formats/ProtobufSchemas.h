@@ -7,7 +7,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -33,7 +33,7 @@ class FormatSchemaInfo;
   * is a distinct file for every distinct text, so the number of importers is bounded: the least recently
   * used one is evicted when there are more than `max_entries`. A schema that fails to compile is not kept.
   */
-class ProtobufSchemas : private boost::noncopyable
+class ProtobufSchemas : private noncopyable
 {
 public:
     enum class WithEnvelope : uint8_t

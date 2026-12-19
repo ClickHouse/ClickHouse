@@ -59,7 +59,7 @@ private:
 
 /** Client for getting the parts from the table *MergeTree.
   */
-class Fetcher final : private boost::noncopyable
+class Fetcher final : private noncopyable
 {
 public:
     explicit Fetcher(StorageReplicatedMergeTree & data_);

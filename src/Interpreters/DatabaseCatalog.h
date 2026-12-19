@@ -11,7 +11,7 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/escapeForFileName.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Poco/Logger.h>
 
 #include <array>
@@ -49,7 +49,7 @@ using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 /// Such table can be accessed from everywhere by its ID.
 /// Removes the table from database on destruction.
 /// TemporaryTableHolder object can be attached to a query or session Context, so table will be accessible through the context.
-struct TemporaryTableHolder : boost::noncopyable, WithContext
+struct TemporaryTableHolder : noncopyable, WithContext
 {
     using Creator = std::function<StoragePtr (const StorageID &)>;
 
@@ -96,7 +96,7 @@ struct GetDatabasesOptions
 
 /// For some reason Context is required to get Storage from Database object.
 /// This must not hold the Database mutex.
-class DatabaseCatalog : boost::noncopyable, WithMutableContext
+class DatabaseCatalog : noncopyable, WithMutableContext
 {
 public:
     /// Names of predefined databases.
@@ -433,7 +433,7 @@ private:
 /// Then we can either add DatabasePtr/StoragePtr to the created UUID mapping
 /// or remove the lock if creation failed.
 /// See also addUUIDMapping(...)
-class TemporaryLockForUUIDDirectory : private boost::noncopyable
+class TemporaryLockForUUIDDirectory : private noncopyable
 {
     UUID uuid = UUIDHelpers::Nil;
 public:

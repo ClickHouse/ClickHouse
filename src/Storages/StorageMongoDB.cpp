@@ -39,9 +39,6 @@
 #include <Storages/StorageMongoDB.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
-
 #include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
 
@@ -234,7 +231,7 @@ MongoDBConfiguration StorageMongoDB::getConfigurationFromCollection(MutableNamed
     }
     configuration.collection = named_collection->get<String>("collection");
     if (named_collection->has("oid_columns"))
-        boost::split(configuration.oid_fields, named_collection->get<String>("oid_columns"), boost::is_any_of(","));
+        splitByAnyOf(configuration.oid_fields, named_collection->get<String>("oid_columns"), ",");
 
     configuration.checkHosts(context);
     configuration.checkCollection();
@@ -301,16 +298,16 @@ static MongoDBConfiguration getConfigurationImpl(const StorageID * table_id, AST
         }
 
         if (engine_args.size() == 7)
-            boost::split(configuration.oid_fields,
-                checkAndGetLiteralArgument<String>(engine_args[6], "oid_columns"), boost::is_any_of(","));
+            splitByAnyOf(configuration.oid_fields,
+                checkAndGetLiteralArgument<String>(engine_args[6], "oid_columns"), ",");
     }
     else if (engine_args.size() == 2 || engine_args.size() == 3)
     {
         configuration.collection = checkAndGetLiteralArgument<String>(engine_args[1], "database");
         configuration.uri = std::make_shared<MongoDB::URI>(checkAndGetLiteralArgument<String>(engine_args[0], "host"));
         if (engine_args.size() == 3)
-            boost::split(configuration.oid_fields,
-                checkAndGetLiteralArgument<String>(engine_args[2], "oid_columns"), boost::is_any_of(","));
+            splitByAnyOf(configuration.oid_fields,
+                checkAndGetLiteralArgument<String>(engine_args[2], "oid_columns"), ",");
     }
     else
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,

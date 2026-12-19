@@ -4,7 +4,7 @@
 #include <Common/assert_cast.h>
 #include <IO/WriteBufferFromString.h>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <memory>
 #include <span>
@@ -109,7 +109,7 @@ inline constexpr bool isValidPostingListBlockCodecType(UInt64 value)
         || value == static_cast<UInt64>(IPostingListCodec::Type::PFor);
 }
 
-class PostingListCodecFactory : public boost::noncopyable
+class PostingListCodecFactory : public noncopyable
 {
 public:
     static std::unique_ptr<IPostingListCodec> createPostingListCodec(IPostingListCodec::Type type);

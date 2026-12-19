@@ -15,10 +15,9 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <base/range.h>
 #include <base/scope_guard.h>
+#include <Common/StringUtils.h>
 #include <base/simd.h>
 #include <base/simd_intrinsics.h>
-#include <boost/algorithm/string/replace.hpp>
-#include <boost/qvm/vec_traits.hpp>
 #include <fmt/ranges.h>
 #include <Common/TargetSpecific.h>
 #include <Common/logger_useful.h>
@@ -2009,10 +2008,16 @@ std::string PrewhereExprInfo::dump() const
     const char indent[] = "\n      ";
     for (size_t i = 0; i < steps.size(); ++i)
     {
+        String actions_dump = "nullptr";
+        if (steps[i]->actions)
+        {
+            actions_dump = steps[i]->actions->dumpActions();
+            replaceAll(actions_dump, "\n", indent);
+            actions_dump = indent + actions_dump;
+        }
+
         s << "STEP " << i << ":\n"
-            << "  ACTIONS: " << (steps[i]->actions ?
-                (indent + boost::replace_all_copy(steps[i]->actions->dumpActions(), "\n", indent)) :
-                "nullptr") << "\n"
+            << "  ACTIONS: " << actions_dump << "\n"
             << "  COLUMN: " << steps[i]->filter_column_name << "\n"
             << "  REMOVE_COLUMN: " << steps[i]->remove_filter_column << "\n"
             << "  NEED_FILTER: " << steps[i]->need_filter << "\n\n";

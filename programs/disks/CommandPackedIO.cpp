@@ -8,8 +8,6 @@
 #include <base/types.h>
 #include <Common/logger_useful.h>
 
-#include <boost/algorithm/string/split.hpp>
-
 namespace DB
 {
 
@@ -115,7 +113,7 @@ public:
         {
             String output_path = disk_to.getRelativeFromRoot(path_to.value());
             Strings files_order_hint;
-            boost::split(files_order_hint, file_order, isWhitespaceASCII);
+            splitByPredicate(files_order_hint, file_order, isWhitespaceASCII);
 
             if (recursive)
             {

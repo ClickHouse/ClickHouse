@@ -17,7 +17,7 @@
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
 
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 
 #include <algorithm>
 
@@ -153,6 +153,12 @@ void replaceMarkers(IAST & node)
     }
 }
 
+std::string replaceMarkersInQuery(std::string query)
+{
+    replaceAll(query, "marker", "replaced");
+    return query;
+}
+
 }
 
 TEST(ExpressionsInChildren, EveryExpressionIsReachableThroughChildren)
@@ -175,7 +181,7 @@ TEST(ExpressionsInChildren, MembersFollowReplacedChildren)
     for (const auto & query : queries)
     {
         ASTPtr ast = parse(query);
-        const ASTPtr expected = parse(boost::replace_all_copy(query, "marker", "replaced"));
+        const ASTPtr expected = parse(replaceMarkersInQuery(query));
 
         replaceMarkers(*ast);
         EXPECT_EQ(ast->formatWithSecretsOneLine(), expected->formatWithSecretsOneLine()) << query;
@@ -200,7 +206,7 @@ TEST(ExpressionsInChildren, CopyAndRoundTripsKeepTheTreeHash)
         const String formatted = ast->formatWithSecretsOneLine();
         EXPECT_EQ(parse(formatted)->getTreeHash(/*ignore_aliases=*/ false), hash) << query << "\nformatted: " << formatted;
         /// An expression is significant for the hash.
-        EXPECT_NE(parse(boost::replace_all_copy(query, "marker", "replaced"))->getTreeHash(/*ignore_aliases=*/ false), hash) << query;
+        EXPECT_NE(parse(replaceMarkersInQuery(query))->getTreeHash(/*ignore_aliases=*/ false), hash) << query;
     };
 
     for (const auto & query : queries)

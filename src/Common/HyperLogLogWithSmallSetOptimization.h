@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <Common/HyperLogLogCounter.h>
 #include <Common/HashTable/SmallTable.h>
@@ -22,7 +22,7 @@ template
     UInt8 K,
     typename Hash = IntHash32<Key>,
     typename DenominatorType = double>
-class HyperLogLogWithSmallSetOptimization : private boost::noncopyable
+class HyperLogLogWithSmallSetOptimization : private noncopyable
 {
 private:
     using Small = SmallSet<Key, small_set_size>;

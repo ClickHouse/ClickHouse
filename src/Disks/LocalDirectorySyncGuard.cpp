@@ -3,6 +3,7 @@
 #include <Disks/LocalDirectorySyncGuard.h>
 #include <IO/PlatformFileIO.h>
 #include <base/scope_guard.h>
+#include <unistd.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>

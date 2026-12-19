@@ -9,6 +9,7 @@
 #include <fstream>
 
 #include <base/types.h>
+#include <unistd.h>
 #include <Common/Stopwatch.h>
 #include <Common/formatReadable.h>
 #include <IO/readFloatText.h>

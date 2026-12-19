@@ -1,3 +1,4 @@
+#include <unistd.h>
 #include <functional>
 #include <iostream>
 #include <string_view>
@@ -45,8 +46,6 @@
 #include <Dictionaries/registerDictionaries.h>
 #include <Interpreters/SecretArgumentsRegistry.h>
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
-
-#include <boost/algorithm/string/split.hpp>
 
 namespace DB
 {
@@ -221,7 +220,7 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
 
                 /// Example: Europe/Amsterdam
                 Strings split;
-                boost::split(split, time_zone_name, [](char c){ return c == '/'; });
+                splitByAnyOf(split, time_zone_name, "/");
                 for (const auto & word : split)
                     if (!word.empty())
                         additional_names.insert(word);

@@ -4,7 +4,7 @@
 
 #if USE_DATASKETCHES
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <memory>
 #include <theta_sketch.hpp>
 #include <theta_union.hpp>
@@ -28,7 +28,7 @@ namespace ErrorCodes
 
 
 template <typename Key>
-class ThetaSketchData : private boost::noncopyable
+class ThetaSketchData : private noncopyable
 {
 private:
     /// Not std::allocator: operator new is tracked but, by default, never refused at the memory limit.

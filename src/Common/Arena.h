@@ -5,7 +5,7 @@
 #include <memory>
 #include <vector>
 #include <Core/Defines.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/Allocator.h>
 #include <Common/memcpySmall.h>
 #include <base/getPageSize.h>
@@ -28,7 +28,7 @@ namespace DB
   * - memory is allocated and freed by large MemoryChunks;
   * - freeing parts of data is not possible (but look at ArenaWithFreeLists if you need);
   */
-class Arena : private boost::noncopyable
+class Arena : private noncopyable
 {
 private:
     static constexpr size_t pad_right = PADDING_FOR_SIMD - 1;

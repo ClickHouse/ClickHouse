@@ -9,7 +9,7 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/HivePartitioningUtils.h>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 #include <boost/functional/hash.hpp>
 
 #include <Access/ContextAccess.h>
@@ -2490,7 +2490,7 @@ bool StorageFileSource::canSkipFileByCachedStatistics()
     /// Only a settled version token proves that the file was not rewritten since its statistics were kept.
     if (storage->use_table_fd || storage->archive_info || !current_file_version_settled || !current_file_cache_version
         || !format_filter_info || !format_filter_info->filter_actions_dag || format_filter_info->column_mapper
-        || !boost::iequals(storage->format_name, "Parquet") || !getContext()->getSettingsRef()[Setting::use_parquet_metadata_cache])
+        || !equalsCaseInsensitive(storage->format_name, "Parquet") || !getContext()->getSettingsRef()[Setting::use_parquet_metadata_cache])
         return false;
 
     if (!cached_statistics_filter_prepared)
@@ -3491,7 +3491,7 @@ bool ReadFromFile::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) c
 
 bool ReadFromFile::supportsMinMaxFromStatistics() const
 {
-    if (!(boost::iequals(storage->format_name, "Parquet") || boost::iequals(storage->format_name, "Vortex")) || storage->archive_info
+    if (!(equalsCaseInsensitive(storage->format_name, "Parquet") || equalsCaseInsensitive(storage->format_name, "Vortex")) || storage->archive_info
         || need_only_count)
         return false;
 
@@ -3541,8 +3541,8 @@ bool ReadFromFile::canUseLazyMaterialization() const
     /// The global row index requires per-row file row numbers (ChunkInfoRowNumbers), and the lazy
     /// branch requires reading an explicit set of rows (FormatFilterInfo::rows_to_read).
     /// Only the Parquet and Vortex readers support both.
-    if (!boost::iequals(storage->format_name, "Parquet")
-        && !boost::iequals(storage->format_name, "Vortex"))
+    if (!equalsCaseInsensitive(storage->format_name, "Parquet")
+        && !equalsCaseInsensitive(storage->format_name, "Vortex"))
         return false;
 
     /// A file descriptor (e.g. stdin) is consumed by the main read and cannot be reopened.

@@ -4,7 +4,7 @@
 #include <memory>
 #include <string>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <mysqlxx/Exception.h>
 #include <mysqlxx/SSLParams.h>
@@ -35,7 +35,7 @@ struct TransportError : public Exception
   * The socket is non-blocking. Every wait for it is bounded by the timeout, and when the transport is
   * cancellable the wait also ends once the query of the current thread is cancelled.
   */
-class Transport : private boost::noncopyable
+class Transport : private noncopyable
 {
 public:
     Transport();

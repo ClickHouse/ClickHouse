@@ -22,9 +22,6 @@
 
 #include <IO/ReadBufferFromString.h>
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
-
 namespace DB
 {
 
@@ -162,7 +159,7 @@ VectorWithMemoryTracking<size_t> parseShape(String shape_string)
     if (!shape_string.starts_with('(') || !shape_string.ends_with(')'))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Incorrect shape format: {}", shape_string);
     VectorWithMemoryTracking<std::string> result_str;
-    boost::split(result_str, std::string_view(shape_string.data() + 1, shape_string.size() - 2), boost::is_any_of(","));
+    splitByAnyOf(result_str, std::string_view(shape_string.data() + 1, shape_string.size() - 2), ",");
 
     VectorWithMemoryTracking<size_t> shape;
     if (result_str[result_str.size()-1].empty())

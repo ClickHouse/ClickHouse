@@ -14,7 +14,7 @@
 
 #include <Parsers/IAST_fwd.h>
 
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <atomic>
 #include <memory>
@@ -171,7 +171,7 @@ private:
     };
 
     /// Holds a thread and hierarchy of unified scheduler nodes for specific RESOURCE
-    class Resource : public std::enable_shared_from_this<Resource>, boost::noncopyable
+    class Resource : public std::enable_shared_from_this<Resource>, ::noncopyable
     {
     public:
         explicit Resource(const ASTPtr & resource_entity_);
@@ -303,7 +303,7 @@ private:
         VersionPtr current_version;
     };
 
-    struct Workload : boost::noncopyable
+    struct Workload : ::noncopyable
     {
         WorkloadResourceManager * resource_manager;
         ASTPtr workload_entity;

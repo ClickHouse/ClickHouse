@@ -3,7 +3,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <Common/CurrentMetrics.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -101,7 +101,7 @@ TemporaryFileProvider createTemporaryFileProvider(NoTemporaryFiles no_files);
  * Data can be nested, so parent scope accounts all data written by children.
  * Scopes are: global -> per-user -> per-query -> per-purpose (sorting, aggregation, etc).
  */
-class TemporaryDataOnDiskScope : boost::noncopyable, public std::enable_shared_from_this<TemporaryDataOnDiskScope>
+class TemporaryDataOnDiskScope : noncopyable, public std::enable_shared_from_this<TemporaryDataOnDiskScope>
 {
 public:
     /// Name of the gauge profile event reporting the current size of temporary data on disk for a query.
@@ -297,7 +297,7 @@ private:
 
 /// A temporary file of raw bytes in a scope. `TemporaryDataBuffer` stores compressed blocks, so offsets into the original
 /// data don't address it. It is accounted in the scope by the size declared at creation.
-class TemporaryDataRawFile : boost::noncopyable
+class TemporaryDataRawFile : noncopyable
 {
 public:
     /// Throws `TOO_MANY_ROWS_OR_BYTES` or `NOT_ENOUGH_SPACE` if `size` would exceed a limit of the scope or the free disk

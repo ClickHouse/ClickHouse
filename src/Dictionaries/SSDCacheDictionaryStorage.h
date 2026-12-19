@@ -8,6 +8,7 @@
 #include <pcg_random.hpp>
 #include <filesystem>
 #include <city.h>
+#include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <absl/container/flat_hash_map.h>
@@ -502,7 +503,7 @@ private:
 
 /// Logically represents multiple memory_buffer_blocks_size SSDCacheBlocks on file system
 template <typename SSDCacheKeyType>
-class SSDCacheFileBuffer : private boost::noncopyable
+class SSDCacheFileBuffer : private noncopyable
 {
     static constexpr auto BIN_FILE_EXT = ".bin";
 
@@ -868,7 +869,7 @@ public:
         current_block_index = 0;
     }
 private:
-    struct FileDescriptor : private boost::noncopyable
+    struct FileDescriptor : private ::noncopyable
     {
 
         FileDescriptor() = default;

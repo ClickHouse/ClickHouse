@@ -2,10 +2,9 @@
 
 #if USE_HIVE
 
-#include <boost/algorithm/string/case_conv.hpp>
-
 #include <fmt/core.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/Impl/NativeORCBlockInputFormat.h>
 #include <Storages/Hive/HiveSettings.h>
@@ -143,7 +142,7 @@ void HiveORCFile::prepareColumnMapping()
     {
         /// Column names in hive is case-insensitive.
         String column{type.getFieldName(pos)};
-        boost::to_lower(column);
+        toLowerASCII(column);
         orc_column_positions[column] = pos;
     }
 }
@@ -167,7 +166,7 @@ std::unique_ptr<IMergeTreeDataPart::MinMaxIndex> HiveORCFile::buildMinMaxIndex(c
     for (const auto & name_type : index_names_and_types)
     {
         String column{name_type.name};
-        boost::to_lower(column);
+        toLowerASCII(column);
         auto it = orc_column_positions.find(column);
         if (it == orc_column_positions.end())
         {
@@ -260,7 +259,7 @@ void HiveParquetFile::loadSplitMinMaxIndexesImpl()
     for (size_t pos = 0; pos < num_cols; ++pos)
     {
         String column = columns[pos].name;
-        boost::to_lower(column);
+        toLowerASCII(column);
         parquet_column_positions[column] = pos;
     }
 
@@ -277,7 +276,7 @@ void HiveParquetFile::loadSplitMinMaxIndexesImpl()
         for (; it != index_names_and_types.end(); ++j, ++it)
         {
             String column{it->name};
-            boost::to_lower(column);
+            toLowerASCII(column);
             auto mit = parquet_column_positions.find(column);
             if (mit == parquet_column_positions.end())
                 continue;

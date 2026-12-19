@@ -14,7 +14,7 @@
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 #if CLICKHOUSE_CLOUD
 #include <Server/CloudReadinessHandler.h>
 #endif
@@ -744,7 +744,7 @@ void addCatchAllQueryHandlerFactory(
                 /// ignore credentials (see `03362_basic_auth_interactive_not_with_authorization_never`);
                 /// let it through so a path-style request is handled the same way the query-string
                 /// route is, instead of falling through to `NotFoundHandler`.
-                if (!boost::iequals(scheme, "Basic") && !boost::iequals(scheme, "Negotiate") && !boost::iequals(auth_header, "never"))
+                if (!equalsCaseInsensitive(scheme, "Basic") && !equalsCaseInsensitive(scheme, "Negotiate") && !equalsCaseInsensitive(auth_header, "never"))
                     return false;
             }
 

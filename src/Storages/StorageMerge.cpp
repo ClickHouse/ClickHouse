@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <flat_set>
 #include <cmath>
 #include <functional>
 #include <iterator>
@@ -2842,7 +2843,7 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
 
 void ReadFromMerge::RowPolicyData::extendNames(Names & names) const
 {
-    boost::container::flat_set<std::string_view> names_set(names.begin(), names.end());
+    std::flat_set<std::string_view> names_set(names.begin(), names.end());
     NameSet added_names;
 
     for (const auto & req_column : filter_actions->getRequiredColumns())

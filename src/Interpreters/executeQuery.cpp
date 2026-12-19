@@ -151,8 +151,6 @@
 #include <mutex>
 #include <random>
 
-#include <boost/algorithm/string/predicate.hpp>
-
 namespace ProfileEvents
 {
     extern const Event Query;
@@ -3365,7 +3363,7 @@ static BlockIO executeQueryImpl(
             const auto client_interface = context->getClientInfo().interface;
 
             if (client_interface == ClientInfo::Interface::HTTP
-                && !boost::iequals(settings[Setting::framing_output_format].value, "None"))
+                && !equalsCaseInsensitive(settings[Setting::framing_output_format].value, "None"))
             {
                 const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(out_ast.get());
                 if (query_with_output && query_with_output->out_file)
@@ -4788,7 +4786,7 @@ std::pair<ASTPtr, BlockIO> executeQuery(
         String format_name = resolveOutputFormatName(context, ast_query_with_output);
 
         const bool ignore_null_for_explain = context->getSettingsRef()[Setting::ignore_format_null_for_explain];
-        if (boost::iequals(format_name, "Null") && !(ast->as<ASTExplainQuery>() && ignore_null_for_explain))
+        if (equalsCaseInsensitive(format_name, "Null") && !(ast->as<ASTExplainQuery>() && ignore_null_for_explain))
             res.null_format = true;
     }
 
@@ -4914,7 +4912,7 @@ FramingFormatPtr createFramingFormatIfApplicable(
         return nullptr;
 
     const String & framing_name = context->getSettingsRef()[Setting::framing_output_format].value;
-    if (boost::iequals(framing_name, "None"))
+    if (equalsCaseInsensitive(framing_name, "None"))
         return nullptr;
 
     FormatSettings format_settings = output_format_settings ? *output_format_settings : getFormatSettings(context);
@@ -5003,7 +5001,7 @@ void syncFramingQueuesWithSettings(const ContextMutablePtr & context, FramingQue
         return;
 
     const Settings & settings = context->getSettingsRef();
-    const bool framing_enabled = !boost::iequals(settings[Setting::framing_output_format].value, "None");
+    const bool framing_enabled = !equalsCaseInsensitive(settings[Setting::framing_output_format].value, "None");
 
     const auto client_logs_level = settings[Setting::send_logs_level];
     if (framing_enabled && client_logs_level != LogsLevel::none)
@@ -5312,7 +5310,7 @@ void executeQuery(
         /// back to a plain HTTP error body.
         const bool unusable_for_framed_exception = output_format && !output_format->getFraming()
             && context->getClientInfo().interface == ClientInfo::Interface::HTTP
-            && !boost::iequals(context->getSettingsRef()[Setting::framing_output_format].value, "None");
+            && !equalsCaseInsensitive(context->getSettingsRef()[Setting::framing_output_format].value, "None");
 
         if (!output_format || unusable_for_framed_exception)
         {
@@ -5518,7 +5516,7 @@ void executeQuery(
             format_name = resolveOutputFormatName(context, ast_query_with_output);
 
             const bool ignore_null_for_explain = context->getSettingsRef()[Setting::ignore_format_null_for_explain];
-            if (boost::iequals(format_name, "Null") && ast->as<ASTExplainQuery>() && ignore_null_for_explain)
+            if (equalsCaseInsensitive(format_name, "Null") && ast->as<ASTExplainQuery>() && ignore_null_for_explain)
                 format_name = context->getDefaultFormat();
 
             WriteBuffer * out_buf = &ostr;

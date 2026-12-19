@@ -26,7 +26,7 @@
 
 #include <algorithm>
 #include <array>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 #include <fmt/ranges.h>
 
 namespace DB::ErrorCodes
@@ -1812,7 +1812,7 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
     const ColumnWithTypeAndName & column = sample_block->getByPosition(pos);
     auto names_equal = [](std::string_view a, std::string_view b, bool case_insensitive)
     {
-        return case_insensitive ? boost::iequals(a, b) : a == b;
+        return case_insensitive ? equalsCaseInsensitive(a, b) : a == b;
     };
     /// Whether `path` is `prefix.<something>`.
     auto is_path_prefix = [&](std::string_view path, std::string_view prefix, bool case_insensitive)

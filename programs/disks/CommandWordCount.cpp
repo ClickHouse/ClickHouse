@@ -4,6 +4,7 @@
 #include <IO/WriteHelpers.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
+#include <unistd.h>
 
 namespace DB
 {

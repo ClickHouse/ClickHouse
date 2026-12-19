@@ -36,7 +36,7 @@
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
 
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
 
 #include <Poco/Event.h>
 #include <Poco/Net/HTTPResponse.h>
@@ -133,7 +133,7 @@ static String getSSEAndSignedHeaders(const Poco::Net::MessageHeader & message_he
         else if (header_name == "authorization")
         {
             std::vector<String> parts;
-            boost::split(parts, header_value, [](char c){ return c == ' '; });
+            splitByPredicate(parts, header_value, [](char c){ return c == ' '; });
             for (const auto & part : parts)
             {
                 if (part.starts_with("SignedHeaders="))
@@ -1000,7 +1000,7 @@ std::string getCredentialString(const Poco::Net::MessageHeader & headers)
         if (header_name == "authorization")
         {
             std::vector<String> parts;
-            boost::split(parts, header_value, [](char c){ return c == ' '; });
+            splitByPredicate(parts, header_value, [](char c){ return c == ' '; });
             for (const auto & part : parts)
             {
                 if (part.starts_with("Credential="))

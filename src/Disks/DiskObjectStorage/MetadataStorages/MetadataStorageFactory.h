@@ -4,12 +4,12 @@
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
 #include <Disks/DiskObjectStorage/Replication/ObjectStorageRouter.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
 
-class MetadataStorageFactory final : private boost::noncopyable
+class MetadataStorageFactory final : private noncopyable
 {
 public:
     using Creator = std::function<MetadataStoragePtr(

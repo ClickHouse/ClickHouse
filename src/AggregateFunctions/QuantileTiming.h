@@ -542,7 +542,7 @@ namespace detail
   * If there are not enough of them - allocates up to 20 KB of memory in addition.
   */
 template <typename>     /// Unused template parameter is for AggregateFunctionQuantile.
-class QuantileTiming : private boost::noncopyable
+class QuantileTiming : private noncopyable
 {
 private:
     union // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `tiny.count` is initialized in `QuantileTiming` ctor

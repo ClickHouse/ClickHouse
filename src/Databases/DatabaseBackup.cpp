@@ -3,7 +3,6 @@
 
 #include <filesystem>
 
-#include <boost/algorithm/string.hpp>
 #include <fmt/ranges.h>
 
 #include <Poco/Util/LayeredConfiguration.h>
@@ -141,7 +140,7 @@ constexpr std::string_view backup_metadata_sha256_setting = "backup_metadata_sha
     if (change.value.getType() != Field::Types::String)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `{}` must be a string", backup_metadata_sha256_setting);
 
-    boost::split(chain, change.value.safeGet<String>(), boost::is_any_of(","));
+    splitByAnyOf(chain, change.value.safeGet<String>(), ",");
     if (!std::ranges::all_of(chain, isSHA256))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Setting `{}` must list the SHA-256 of the metadata of the backup and of its base backups in lowercase hex, "
@@ -834,7 +833,7 @@ void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
     for (size_t i = 0; i < nested_args.size(); ++i)
     {
         const auto f = nested_args.at(i)->getFunction();
-        if (f && boost::iequals(f->name(), "headers"))
+        if (f && equalsCaseInsensitive(f->name(), "headers"))
             has_headers = true;
         if (f && (f->name() == "extra_credentials"
                   || (f->name() == "equals" && f->hasArguments() && f->arguments->size() == 2)))

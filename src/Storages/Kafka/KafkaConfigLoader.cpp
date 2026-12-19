@@ -27,8 +27,6 @@
 #include <base/EnumReflection.h>
 
 #include <Poco/URI.h>
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/replace.hpp>
 #include <fmt/ranges.h>
 
 #include <algorithm>
@@ -454,16 +452,16 @@ String normalizePropertyValue(const PropertyInfo & info, const String & raw_valu
     {
         case PropertyType::Boolean:
         {
-            if (boost::iequals(value, "true") || boost::iequals(value, "t") || value == "1")
+            if (equalsCaseInsensitive(value, "true") || equalsCaseInsensitive(value, "t") || value == "1")
                 return "true";
-            if (boost::iequals(value, "false") || boost::iequals(value, "f") || value == "0")
+            if (equalsCaseInsensitive(value, "false") || equalsCaseInsensitive(value, "f") || value == "0")
                 return "false";
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka property `{}` must be `true` or `false`, got `{}`", info.name, value);
         }
         case PropertyType::Integer:
         {
             /// The only number that has a name.
-            if (info.name == "request.required.acks" && boost::iequals(value, "all"))
+            if (info.name == "request.required.acks" && equalsCaseInsensitive(value, "all"))
                 return "-1";
 
             Int64 parsed = 0;
@@ -494,7 +492,7 @@ String normalizePropertyValue(const PropertyInfo & info, const String & raw_valu
         case PropertyType::Enum:
         {
             for (const auto allowed : splitList(info.values))
-                if (boost::iequals(value, allowed))
+                if (equalsCaseInsensitive(value, allowed))
                     return String(allowed);
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka property `{}` must be one of `{}`, got `{}`", info.name, info.values, value);
         }
@@ -511,7 +509,7 @@ String normalizePropertyValue(const PropertyInfo & info, const String & raw_valu
                     enable = item.front() == '+';
                     item = trimWhitespace(item.substr(1));
                 }
-                const auto it = std::ranges::find_if(all_flags, [&](std::string_view flag) { return boost::iequals(item, flag); });
+                const auto it = std::ranges::find_if(all_flags, [&](std::string_view flag) { return equalsCaseInsensitive(item, flag); });
                 if (it == all_flags.end())
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS, "Kafka property `{}` must be a list of `{}`, got `{}`", info.name, info.values, value);
@@ -603,7 +601,11 @@ void checkKafkaPropertyName(const String & key)
 
 String normalizeKafkaPropertyName(const String & key)
 {
-    return (key == "log_level") ? key : boost::replace_all_copy(key, "_", ".");
+    if (key == "log_level")
+        return key;
+    String res = key;
+    replaceAll(res, "_", ".");
+    return res;
 }
 
 String toKafkaPropertyName(const String & key)
@@ -1155,7 +1157,7 @@ void applyTableSettings(KafkaProperties & properties, const KafkaSettings & kafk
     if (!kafka_settings[KafkaSetting::kafka_security_protocol].value.empty())
         properties.set("security.protocol", kafka_settings[KafkaSetting::kafka_security_protocol].value);
     if (!kafka_settings[KafkaSetting::kafka_sasl_mechanism].value.empty()
-        && !boost::iequals(kafka_settings[KafkaSetting::kafka_sasl_mechanism].value, "AWS_MSK_IAM"))
+        && !equalsCaseInsensitive(kafka_settings[KafkaSetting::kafka_sasl_mechanism].value, "AWS_MSK_IAM"))
         properties.set("sasl.mechanism", kafka_settings[KafkaSetting::kafka_sasl_mechanism].value);
     if (!kafka_settings[KafkaSetting::kafka_sasl_username].value.empty())
         properties.set("sasl.username", kafka_settings[KafkaSetting::kafka_sasl_username].value);
@@ -1203,7 +1205,7 @@ bool resolveMSKIAM(KafkaProperties & properties, const KafkaSettings & kafka_set
     if (sasl_mechanism.empty())
         sasl_mechanism = properties.getString("sasl.mechanisms");
 
-    if (!boost::iequals(sasl_mechanism, "AWS_MSK_IAM"))
+    if (!equalsCaseInsensitive(sasl_mechanism, "AWS_MSK_IAM"))
         return false;
 
 #if USE_AWS_S3
@@ -1295,7 +1297,7 @@ std::vector<String> splitBrokerList(const String & broker_list, std::string_view
         if (const auto scheme_end = broker.find(separator); scheme_end != std::string_view::npos)
         {
             const auto scheme = broker.substr(0, scheme_end);
-            if (!boost::iequals(scheme, security_protocol))
+            if (!equalsCaseInsensitive(scheme, security_protocol))
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED,
                     "Kafka broker `{}` has the protocol `{}`, and Kafka property `security.protocol` is `{}`: "
@@ -1470,9 +1472,9 @@ Kafka::SASLConfig makeSASLConfig(
         LOG_WARNING(params.log, "No SASL mechanism is configured; defaulting to GSSAPI, like librdkafka");
     const String mechanism = properties.getString("sasl.mechanisms", "GSSAPI");
 
-    const bool is_plain = boost::iequals(mechanism, "PLAIN");
-    const bool is_scram_sha_256 = boost::iequals(mechanism, "SCRAM-SHA-256");
-    const bool is_scram_sha_512 = boost::iequals(mechanism, "SCRAM-SHA-512");
+    const bool is_plain = equalsCaseInsensitive(mechanism, "PLAIN");
+    const bool is_scram_sha_256 = equalsCaseInsensitive(mechanism, "SCRAM-SHA-256");
+    const bool is_scram_sha_512 = equalsCaseInsensitive(mechanism, "SCRAM-SHA-512");
     if (is_plain || is_scram_sha_256 || is_scram_sha_512)
     {
         const auto * username = properties.tryGet("sasl.username");
@@ -1491,7 +1493,7 @@ Kafka::SASLConfig makeSASLConfig(
             .password = *password};
     }
 
-    if (boost::iequals(mechanism, "GSSAPI"))
+    if (equalsCaseInsensitive(mechanism, "GSSAPI"))
     {
         initKerberos(properties, params.log);
         /// Without `sasl.kerberos.principal` the default principal of the credential cache is used.
@@ -1500,7 +1502,7 @@ Kafka::SASLConfig makeSASLConfig(
             .principal = properties.getString("sasl.kerberos.principal")};
     }
 
-    if (boost::iequals(mechanism, "OAUTHBEARER"))
+    if (equalsCaseInsensitive(mechanism, "OAUTHBEARER"))
         return makeOAuthBearerConfig(properties, params.log);
 
     throw Exception(

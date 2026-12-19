@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <memory>
 
 namespace DB
@@ -13,7 +13,7 @@ class ReadBuffer;
 /// Interface for accessing temporary files by some logical name (or id).
 /// While building query pipeline processors can lookup temporary files by some id and use them for writing and/or reading temporary data
 /// without knowing what exactly is behind the name: local file, memory buffer, object in cloud storage, etc.
-struct ITemporaryFileLookup : boost::noncopyable
+struct ITemporaryFileLookup : noncopyable
 {
     virtual ~ITemporaryFileLookup() = default;
 

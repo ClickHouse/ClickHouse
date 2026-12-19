@@ -22,6 +22,7 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
+#include <unistd.h>
 
 
 namespace DB

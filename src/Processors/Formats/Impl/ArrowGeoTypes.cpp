@@ -7,7 +7,7 @@
 #include <base/types.h>
 #include <Common/Exception.h>
 #include <Functions/geometryConverters.h>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -194,7 +194,7 @@ inline bool readWKTEmptyToken(ReadBuffer & in_buffer)
         token.push_back(ch);
         in_buffer.ignore();
     }
-    if (!boost::iequals(token, "EMPTY"))
+    if (!equalsCaseInsensitive(token, "EMPTY"))
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "Error while reading WKT format: expected '(' or EMPTY, got {}", token);
     return true;
@@ -396,10 +396,10 @@ GeometricObject parseWKTFormat(ReadBuffer & in_buffer, bool precise_float_parsin
         in_buffer.ignore();
     }
 
-    /// The keyword is matched case-insensitively with boost::iequals, like `readWKT`.
+    /// The keyword is matched case-insensitively with `equalsCaseInsensitive`, like `readWKT`.
     /// Diagnostics keep the original spelling.
     GeometricObject result;
-    if (boost::iequals(type, "POINT"))
+    if (equalsCaseInsensitive(type, "POINT"))
     {
         /// A ClickHouse Point is Tuple(Float64, Float64) with no empty representation, so
         /// "POINT EMPTY" is rejected here as it is in readWKT (#110692). Report it explicitly
@@ -411,35 +411,35 @@ GeometricObject parseWKTFormat(ReadBuffer & in_buffer, bool precise_float_parsin
         readCloseBracket(in_buffer);
         result = point;
     }
-    else if (boost::iequals(type, "LINESTRING"))
+    else if (equalsCaseInsensitive(type, "LINESTRING"))
     {
         if (readWKTEmptyToken(in_buffer))
             result = Geo::LineString{};
         else
             result = parseWKTLine(in_buffer, precise_float_parsing);
     }
-    else if (boost::iequals(type, "POLYGON"))
+    else if (equalsCaseInsensitive(type, "POLYGON"))
     {
         if (readWKTEmptyToken(in_buffer))
             result = Geo::Polygon{};
         else
             result = parseWKTPolygon(in_buffer, precise_float_parsing);
     }
-    else if (boost::iequals(type, "MULTIPOINT"))
+    else if (equalsCaseInsensitive(type, "MULTIPOINT"))
     {
         if (readWKTEmptyToken(in_buffer))
             result = Geo::MultiPoint{};
         else
             result = parseWKTMultiPoint(in_buffer, precise_float_parsing);
     }
-    else if (boost::iequals(type, "MULTILINESTRING"))
+    else if (equalsCaseInsensitive(type, "MULTILINESTRING"))
     {
         if (readWKTEmptyToken(in_buffer))
             result = Geo::MultiLineString{};
         else
             result = parseWKTMultiLineString(in_buffer, precise_float_parsing);
     }
-    else if (boost::iequals(type, "MULTIPOLYGON"))
+    else if (equalsCaseInsensitive(type, "MULTIPOLYGON"))
     {
         if (readWKTEmptyToken(in_buffer))
             result = Geo::MultiPolygon{};

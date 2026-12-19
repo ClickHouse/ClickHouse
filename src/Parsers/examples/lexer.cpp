@@ -1,6 +1,7 @@
 #include <map>
 #include <Parsers/Lexer.h>
 #include <base/types.h>
+#include <unistd.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/ReadHelpers.h>

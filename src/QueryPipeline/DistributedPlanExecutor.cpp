@@ -229,7 +229,7 @@ private:
 
 /// Simple implementation of streaming exchange for local execution.
 /// It just holds a queue of chunks in memory.
-class InMemoryExchange : boost::noncopyable
+class InMemoryExchange : noncopyable
 {
 public:
     explicit InMemoryExchange(const String & name_)
@@ -342,7 +342,7 @@ using InMemoryExchangePtr = std::shared_ptr<InMemoryExchange>;
 
 
 /// A map of in-memory exchanges addressed by their logical names
-class InMemoryExchanges : boost::noncopyable
+class InMemoryExchanges : noncopyable
 {
 public:
     InMemoryExchangePtr getExchange(const String & query_id, const String & exchange_id)

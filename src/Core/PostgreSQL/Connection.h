@@ -8,7 +8,7 @@
 #include <Core/Types.h>
 #include <Common/Logger.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <memory>
 
@@ -40,7 +40,7 @@ struct ConnectionInfo
     DB::VectorWithMemoryTracking<std::shared_ptr<DB::TemporarySecretFile>> tls_secret_files;
 };
 
-class Connection : private boost::noncopyable
+class Connection : private noncopyable
 {
 public:
     explicit Connection(

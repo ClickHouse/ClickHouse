@@ -36,8 +36,6 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StreamingSQLSecurity.h>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -349,9 +347,9 @@ Names StorageNATS::parseList(const String & list, char delim)
     Names result;
     if (list.empty())
         return result;
-    boost::split(result, list, [delim](char c) { return c == delim; });
+    splitByPredicate(result, list, [delim](char c) { return c == delim; });
     for (String & key : result)
-        boost::trim(key);
+        key = std::string(trimWhitespace(key));
 
     return result;
 }

@@ -12,7 +12,7 @@
 #include <memory>
 #include <optional>
 
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Poco/Timestamp.h>
 
 namespace DB
@@ -96,7 +96,7 @@ struct HardlinkedFiles
 /// This is an abstraction of storage for data part files.
 /// Ideally, it is assumed to contain read-only methods from IDisk.
 /// It is not fulfilled now, but let's try our best.
-class IDataPartStorage : public boost::noncopyable
+class IDataPartStorage : public noncopyable
 {
 public:
     virtual ~IDataPartStorage() = default;
@@ -420,7 +420,7 @@ using MutableDataPartStoragePtr = std::shared_ptr<IDataPartStorage>;
 /// A holder that encapsulates data part storage and
 /// gives access to const storage from const methods
 /// and to mutable storage from non-const methods.
-class DataPartStorageHolder : public boost::noncopyable
+class DataPartStorageHolder : public noncopyable
 {
 public:
     explicit DataPartStorageHolder(MutableDataPartStoragePtr storage_)

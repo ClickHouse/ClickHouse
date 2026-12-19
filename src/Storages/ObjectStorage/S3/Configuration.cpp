@@ -1,4 +1,5 @@
 #include <array>
+#include <iterator>
 #include <memory>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 
@@ -26,7 +27,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/IAST.h>
 
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <filesystem>
 #include <fmt/ranges.h>
 #include <Poco/String.h>
@@ -636,7 +637,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     if (count == 2)
     {
         auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/NOSIGN");
-        if (boost::iequals(second_arg, "NOSIGN"))
+        if (equalsCaseInsensitive(second_arg, "NOSIGN"))
             no_sign_request = true;
         else
             engine_args_to_idx = {{"format", 1}};
@@ -654,7 +655,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     else if (count == 3)
     {
         auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/access_key_id/NOSIGN");
-        if (boost::iequals(second_arg, "NOSIGN"))
+        if (equalsCaseInsensitive(second_arg, "NOSIGN"))
         {
             no_sign_request = true;
             engine_args_to_idx = {{"format", 2}};
@@ -683,7 +684,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
     else if (count == 4)
     {
         auto second_arg = checkAndGetLiteralArgument<String>(args[1], "access_key_id/NOSIGN");
-        if (boost::iequals(second_arg, "NOSIGN"))
+        if (equalsCaseInsensitive(second_arg, "NOSIGN"))
         {
             no_sign_request = true;
             if (with_structure)
@@ -721,7 +722,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         if (with_structure)
         {
             auto second_arg = checkAndGetLiteralArgument<String>(args[1], "NOSIGN/access_key_id");
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (equalsCaseInsensitive(second_arg, "NOSIGN"))
             {
                 no_sign_request = true;
                 engine_args_to_idx = {{"format", 2}, {"structure", 3}, {"compression_method", 4}};
@@ -1161,7 +1162,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
         {
             auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/NOSIGN");
             /// If there is NOSIGN, add format=auto before structure.
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (equalsCaseInsensitive(second_arg, "NOSIGN"))
                 args.push_back(format_literal);
             else if (checkAndGetLiteralArgument<String>(args[1], "format") == "auto")
                 args[1] = format_literal;
@@ -1177,7 +1178,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
         else if (count == 3)
         {
             auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/NOSIGN");
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (equalsCaseInsensitive(second_arg, "NOSIGN"))
             {
                 if (checkAndGetLiteralArgument<String>(args[2], "format") == "auto")
                     args[2] = format_literal;
@@ -1208,7 +1209,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
         else if (count == 4)
         {
             auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/NOSIGN");
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (equalsCaseInsensitive(second_arg, "NOSIGN"))
             {
                 if (checkAndGetLiteralArgument<String>(args[2], "format") == "auto")
                     args[2] = format_literal;
@@ -1248,7 +1249,7 @@ static void addStructureAndFormatToArgsIfNeededS3(
         else if (count == 5)
         {
             auto second_arg = checkAndGetLiteralArgument<String>(args[1], "format/NOSIGN");
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (equalsCaseInsensitive(second_arg, "NOSIGN"))
             {
                 if (checkAndGetLiteralArgument<String>(args[2], "format") == "auto")
                     args[2] = format_literal;

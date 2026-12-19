@@ -14,6 +14,7 @@
 #    include <IO/WriteBufferFromPocoSocket.h>
 #    include <IO/LimitReadBuffer.h>
 #    include <base/defines.h>
+#    include <unistd.h>
 #    include <Common/Hex.h>
 #    include <Poco/Net/NetException.h>
 #    include <Poco/Util/AbstractConfiguration.h>
@@ -35,7 +36,7 @@
 
 #    include <Compression/CompressionFactory.h>
 
-#    include <boost/algorithm/string/trim.hpp>
+#    include <Common/StringUtils.h>
 
 #    include <sys/socket.h>
 
@@ -461,7 +462,7 @@ Poco::Timespan KeeperTCPHandler::receiveHandshake(int32_t handshake_length, bool
     {
         String password{std::begin(passwd), std::end(passwd)};
         /// It was padded to Coordination::PASSWORD_LENGTH with '\0'
-        boost::trim_right_if(password, [](char c) { return c == '\0'; });
+        trimRight(password, '\0');
         AuthenticationData client_auth_data(auth_data->getType());
         client_auth_data.setPassword(password, /* second_factor */ {}, /* validate */ true);
         if (client_auth_data != *auth_data)

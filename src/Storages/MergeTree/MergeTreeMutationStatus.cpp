@@ -2,7 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/StackTrace.h>
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 
 namespace DB
 {
@@ -29,7 +29,7 @@ void checkMutationStatus(std::optional<MergeTreeMutationStatus> & status, const 
             "Exception happened during execution of mutation{} '{}' with part '{}' reason: '{}'. This error maybe retryable or not. "
             "In case of unretryable error, mutation can be killed with KILL MUTATION query \n\n{}\n",
             mutation_ids.size() > 1 ? "s" : "",
-            boost::algorithm::join(mutation_ids, ", "),
+            fmt::join(mutation_ids, ", "),
             status->latest_failed_part,
             status->latest_fail_reason, StackTrace().toString());
     }

@@ -6,8 +6,6 @@
 #include <algorithm>
 #include <ctime>
 #include <iterator>
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include <Poco/URI.h>
 #include <aws/core/utils/crypto/Hash.h>
 #include <Common/CurrentThread.h>
@@ -1702,7 +1700,7 @@ Model::PutObjectOutcome Client::putObjectWithGOOG4Signature(const Model::PutObje
 
     MapWithMemoryTracking<String, String> headers;
     for (const auto & [name, value] : translateHeadersToGCS(std::move(request_headers)))
-        headers[boost::algorithm::to_lower_copy(String(name))] = boost::algorithm::trim_copy(String(value));
+        headers[toLowerCopyASCII(name)] = String(trimWhitespace(value));
 
     headers.erase("content-length");
     headers["host"] = host;

@@ -2,6 +2,7 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -24,10 +25,9 @@
 #include <IO/ZstdInflatingReadBuffer.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
+#include <unistd.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
@@ -3889,7 +3889,7 @@ ChangelogFileDescriptionPtr Changelog::getChangelogFileDescription(const std::fi
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid changelog file {}", path.generic_string());
 
     Strings filename_parts;
-    boost::split(filename_parts, filename_with_extension_view.substr(0, first_dot), boost::is_any_of("_"));
+    splitByAnyOf(filename_parts, filename_with_extension_view.substr(0, first_dot), "_");
     if (filename_parts.size() < 3)
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid changelog {}", path.generic_string());
 

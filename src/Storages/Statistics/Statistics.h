@@ -5,7 +5,7 @@
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
 #include <Storages/StatisticsDescription.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <optional>
 
@@ -273,7 +273,7 @@ public:
 struct ColumnDescription;
 class ColumnsDescription;
 
-class MergeTreeStatisticsFactory : private boost::noncopyable
+class MergeTreeStatisticsFactory : private noncopyable
 {
 public:
     static MergeTreeStatisticsFactory & instance();

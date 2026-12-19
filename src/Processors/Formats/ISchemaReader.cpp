@@ -6,7 +6,7 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -237,10 +237,10 @@ Strings splitColumnNames(const String & column_names_str)
 
     Strings column_names;
     /// column_names_for_schema_inference is a string in format 'column1,column2,column3,...'
-    boost::split(column_names, column_names_str, boost::is_any_of(","));
+    splitByAnyOf(column_names, column_names_str, ",");
     for (auto & column_name : column_names)
     {
-        std::string col_name_trimmed = boost::trim_copy(column_name);
+        std::string col_name_trimmed = std::string(trimWhitespace(column_name));
         if (!col_name_trimmed.empty())
             column_name = col_name_trimmed;
     }

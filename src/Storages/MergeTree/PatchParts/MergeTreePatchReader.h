@@ -4,14 +4,14 @@
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Core/Block.h>
 #include <Common/CacheBase.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
 
 using MergeTreeReaderPtr = std::unique_ptr<IMergeTreeReader>;
 
-class MergeTreePatchReader : private boost::noncopyable
+class MergeTreePatchReader : private noncopyable
 {
 public:
     using ReadResult = MergeTreeRangeReader::ReadResult;

@@ -36,8 +36,7 @@
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
+#include <Common/StringUtils.h>
 
 #include <algorithm>
 #include <limits>
@@ -237,10 +236,10 @@ void checkServiceURLIsAllowed(const String & service_url, const ContextPtr & con
         rest = rest.substr(0, slash);
 
     std::vector<String> addresses;
-    boost::split(addresses, String{rest}, [](char c) { return c == ','; });
+    splitByPredicate(addresses, rest, [](char c) { return c == ','; });
     for (auto & address : addresses)
     {
-        boost::trim(address);
+        address = std::string(trimWhitespace(address));
         if (address.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid `pulsar_service_url` '{}': empty broker address", service_url);
 
@@ -699,9 +698,9 @@ UInt64 StoragePulsar::getSkipBrokenMessages() const
 Names StoragePulsar::parseTopics(String topic_list) const
 {
     Names result;
-    boost::split(result, topic_list, [](char c) { return c == ','; });
+    splitByPredicate(result, topic_list, [](char c) { return c == ','; });
     for (String & topic : result)
-        boost::trim(topic);
+        topic = std::string(trimWhitespace(topic));
     return result;
 }
 

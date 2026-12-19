@@ -25,9 +25,7 @@
 #include <Parsers/IAST.h>
 #include <Storages/ColumnsDescription.h>
 
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/predicate.hpp>
+#include <fmt/ranges.h>
 
 namespace DB
 {
@@ -100,7 +98,7 @@ std::pair<std::string_view, std::string_view> getColumnAndSubcolumnPair(std::str
         ErrorCodes::BAD_ARGUMENTS,
         "Column or subcolumn '{}' is not found, there are only columns: {}",
         name,
-        boost::join(storage_columns, ", "));
+        fmt::join(storage_columns, ", "));
 }
 
 std::string_view getColumnFromSubcolumn(std::string_view name, const NameSet & storage_columns)
@@ -632,7 +630,7 @@ std::unordered_set<String> getAllTableNames(const Block & block, bool to_lower_c
     {
         auto nested_table_name = Nested::extractTableName(name);
         if (to_lower_case)
-            boost::to_lower(nested_table_name);
+            toLowerASCII(nested_table_name);
 
         if (!nested_table_name.empty())
             nested_table_names.insert(std::move(nested_table_name));
@@ -684,7 +682,7 @@ const NestedColumnExtractHelper::Subcolumns & NestedColumnExtractHelper::subcolu
     SubcolumnResolution::forEachSubcolumn(root_data, [&](const auto & path, const auto & name)
     {
         if (subcolumns.path_by_name.try_emplace(name, path).second && case_insentive)
-            subcolumns.names_by_lowercase[boost::to_lower_copy(name)].push_back(name);
+            subcolumns.names_by_lowercase[toLowerCopyASCII(name)].push_back(name);
     });
 
     subcolumns.complete = true;
@@ -707,7 +705,7 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::resolveSubcolumn
             std::optional<String> match;
             for (const auto & candidate : declared_names)
             {
-                if (!boost::iequals(candidate, subcolumn_name) || candidate == match)
+                if (!equalsCaseInsensitive(candidate, subcolumn_name) || candidate == match)
                     continue;
                 if (match)
                     DataTypeTuple::throwAmbiguousCaseInsensitiveName(subcolumn_name, *match, candidate);
@@ -750,7 +748,7 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(co
     auto it = subcolumns.path_by_name.find(nested_names.second);
     if (it == subcolumns.path_by_name.end() && case_insentive)
     {
-        const auto folded = subcolumns.names_by_lowercase.find(boost::to_lower_copy(nested_names.second));
+        const auto folded = subcolumns.names_by_lowercase.find(toLowerCopyASCII(nested_names.second));
         if (folded != subcolumns.names_by_lowercase.end())
         {
             if (folded->second.size() > 1)

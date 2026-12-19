@@ -21,7 +21,7 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/String.h>
 
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
 #include <fmt/ranges.h>
 
 #include <algorithm>
@@ -116,7 +116,7 @@ String firstMetadataLocation(const String & location, const String & uuid, Compr
 IcebergNamespaceName splitNamespace(const String & value)
 {
     IcebergNamespaceName result;
-    boost::split(result, value, [](char c) { return c == NAMESPACE_LEVEL_SEPARATOR; });
+    splitByPredicate(result, value, [](char c) { return c == NAMESPACE_LEVEL_SEPARATOR; });
     return result;
 }
 

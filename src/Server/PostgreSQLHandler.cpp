@@ -30,8 +30,6 @@
 #include <Poco/Util/LayeredConfiguration.h>
 #include <Server/PostgreSQLQuoting.h>
 #include <Server/TCPServer.h>
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include <base/find_symbols.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
@@ -2359,7 +2357,7 @@ void throwIfInsertHasInlineData(const String & query, const Settings & settings)
     const auto * insert = ast->as<ASTInsertQuery>();
     if (const auto * explain = ast->as<ASTExplainQuery>(); explain && explain->getExplainedQuery())
         insert = explain->getExplainedQuery()->as<ASTInsertQuery>();
-    if (insert && insert->data && !boost::iequals(insert->format, "Values"))
+    if (insert && insert->data && !equalsCaseInsensitive(insert->format, "Values"))
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
             "Inline data after `INSERT ... FORMAT {}` is not supported over the PostgreSQL protocol, use `COPY ... FROM STDIN`",
             insert->format);
@@ -2726,11 +2724,11 @@ bool PostgreSQLHandler::isTransactionControlQuery(const String & query)
 {
     String normalized = query;
     /// Trim surrounding whitespace and a single trailing semicolon.
-    boost::trim(normalized);
+    normalized = String(trimWhitespace(normalized));
     if (!normalized.empty() && normalized.back() == ';')
     {
         normalized.pop_back();
-        boost::trim(normalized);
+        normalized = String(trimWhitespace(normalized));
     }
     Poco::toUpperInPlace(normalized);
 

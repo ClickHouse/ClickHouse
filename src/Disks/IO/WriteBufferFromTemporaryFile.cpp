@@ -3,6 +3,7 @@
 #include <Disks/TemporaryFileOnDisk.h>
 
 #include <fcntl.h>
+#include <unistd.h>
 #include <Common/ErrnoException.h>
 
 

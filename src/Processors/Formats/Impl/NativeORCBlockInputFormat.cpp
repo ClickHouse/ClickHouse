@@ -60,7 +60,7 @@
 #include <Common/AllocationInterceptors.h>
 
 
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 
 
 namespace DB
@@ -1286,14 +1286,14 @@ static const ORC::Type * traverseDownORCTypeByName(
         {
             auto target_copy = target_;
             if (fold)
-                boost::to_lower(target_copy);
+                toLowerASCII(target_copy);
 
             std::optional<size_t> match;
             for (size_t i = 0; i < type_->getSubtypeCount(); ++i)
             {
                 auto field_name = type_->getFieldName(i);
                 if (fold)
-                    boost::to_lower(field_name);
+                    toLowerASCII(field_name);
 
                 if (startsWith(target_copy, field_name) && (target_copy.size() == field_name.size() || target_copy[field_name.size()] == '.'))
                 {
@@ -3912,7 +3912,7 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         if (it == name_to_column_ptr.end() && case_insensitive_matching)
         {
             for (const auto & field_name : orc_field_names)
-                if (boost::iequals(field_name, name))
+                if (equalsCaseInsensitive(field_name, name))
                     return name_to_column_ptr.find(field_name);
         }
         return it;

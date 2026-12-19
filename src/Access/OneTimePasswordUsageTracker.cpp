@@ -10,7 +10,7 @@
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <boost/algorithm/hex.hpp>
+#include <Common/Hex.h>
 
 namespace DB
 {
@@ -83,7 +83,7 @@ bool OneTimePasswordUsageTracker::tryConsumeInKeeper(const String & user_name, U
     const auto user_name_digest = AuthenticationData::Util::encodeSHA256(user_name);
     String node_name;
     node_name.resize(user_name_digest.size() * 2);
-    boost::algorithm::hex(user_name_digest.begin(), user_name_digest.end(), node_name.data());
+    hexString<false>(reinterpret_cast<UInt8 *>(node_name.data()), user_name_digest.data(), user_name_digest.size());
     const String node_path = keeper_path + "/" + node_name;
     const String new_data = toString(time_step_start);
 

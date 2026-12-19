@@ -20,14 +20,13 @@
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/Geometry/WKT.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/trim.hpp>
-
+#include <algorithm>
 #include <cmath>
 
 namespace DB
@@ -81,8 +80,8 @@ void insertGeographyValue(IColumn & column, const DataTypePtr & type, const BigQ
         column_variant.insertIntoVariantFrom(*discriminator, *value_column, 0);
     };
 
-    auto shape = boost::to_lower_copy(text);
-    boost::trim_left(shape);
+    auto shape = toLowerCopyASCII(text);
+    shape.erase(shape.begin(), std::find_if_not(shape.begin(), shape.end(), isWhitespaceASCII));
 
     /// The reader reports a parse error as `CANNOT_PARSE_TEXT` with its own introduction; translate it.
     auto read_wkt = [&](auto & out)

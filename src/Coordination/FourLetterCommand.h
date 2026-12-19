@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <vector>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -43,7 +43,7 @@ protected:
     KeeperDispatcher & keeper_dispatcher;
 };
 
-struct FourLetterCommandFactory : private boost::noncopyable
+struct FourLetterCommandFactory : private noncopyable
 {
 public:
     using Commands = std::unordered_map<int32_t, FourLetterCommandPtr>;

@@ -23,8 +23,7 @@
 #include <Poco/Net/StreamSocket.h>
 #include <Poco/String.h>
 
-#include <boost/algorithm/string/replace.hpp>
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
 
 #include <atomic>
 #include <random>
@@ -265,7 +264,7 @@ public:
         if (nonce.empty())
             throw Exception(ErrorCodes::INCORRECT_DATA, "The DIGEST-MD5 challenge from HDFS has no nonce");
         VectorWithMemoryTracking<String> qops;
-        boost::split(qops, qop, [](char c) { return c == ','; });
+        splitByPredicate(qops, qop, [](char c) { return c == ','; });
         if (std::find(qops.begin(), qops.end(), "auth") == qops.end())
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "The HDFS server requires the quality of protection '{}' of DIGEST-MD5, but only 'auth' is supported", qop);
@@ -846,7 +845,7 @@ String RPCClient::getExpectedServerPrincipal(const Poco::Net::IPAddress & server
     {
         LOG_DEBUG(log, "Cannot resolve the name of HDFS {}: {}", server_address.toString(), getCurrentExceptionMessage(false));
     }
-    boost::replace_all(principal, "_HOST", Poco::toLower(canonical_host));
+    replaceAll(principal, "_HOST", Poco::toLower(canonical_host));
     return principal;
 }
 

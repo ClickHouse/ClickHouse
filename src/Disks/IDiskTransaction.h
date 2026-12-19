@@ -2,7 +2,7 @@
 
 #include <string>
 #include <vector>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Disks/IDisk.h>
 #include <sys/types.h>
 #include <Disks/DiskCommitTransactionOptions.h>
@@ -30,7 +30,7 @@ using RemoveBatchRequest = std::vector<RemoveRequest>;
 
 /// Simple interface batch execution of write disk operations.
 /// Method are almost equal to disk methods.
-struct IDiskTransaction : private boost::noncopyable
+struct IDiskTransaction : private noncopyable
 {
 public:
     virtual void commit() = 0;

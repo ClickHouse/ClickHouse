@@ -59,8 +59,7 @@
 #include <base/defines.h>
 #include <base/sleep.h>
 #include <base/types.h>
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 #include <sys/stat.h>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
@@ -1013,7 +1012,7 @@ bool mergeManifestsOnAppend(
     {
         auto properties = metadata->getObject(Iceberg::f_properties);
         if (properties && properties->has(Iceberg::f_manifest_merge_enabled)
-            && !boost::iequals(properties->getValue<String>(Iceberg::f_manifest_merge_enabled), "true"))
+            && !equalsCaseInsensitive(properties->getValue<String>(Iceberg::f_manifest_merge_enabled), "true"))
             return false;
         if (properties && properties->has(Iceberg::f_manifest_min_count_to_merge))
             min_count_to_merge = parseFromString<UInt64>(properties->getValue<String>(Iceberg::f_manifest_min_count_to_merge));

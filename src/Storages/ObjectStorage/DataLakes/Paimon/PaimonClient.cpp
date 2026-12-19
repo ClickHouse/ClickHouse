@@ -43,7 +43,6 @@
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/Utils.h>
 #include <Storages/ObjectStorage/Utils.h>
-#include <boost/graph/properties.hpp>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 

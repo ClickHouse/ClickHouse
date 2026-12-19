@@ -12,7 +12,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/logger_useful.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <IO/WithFileName.h>
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
 #include <generated/parquet_types.h>
@@ -54,7 +54,7 @@ struct ParquetMetadataCacheKeyHash
 };
 
 /// Min/max statistics ranges of filter columns, kept with the cached metadata of a file version.
-struct ParquetKeptStatistics : private boost::noncopyable
+struct ParquetKeptStatistics : private noncopyable
 {
     /// The ranges of one column for every non-empty row group of the file, in the type of the column.
     using Ranges = VectorWithMemoryTracking<Range>;
@@ -87,7 +87,7 @@ private:
 };
 
 /// Cache cell containing Parquet metadata. Immutable: adding column chunks replaces the cell.
-struct ParquetMetadataCacheCell : private boost::noncopyable
+struct ParquetMetadataCacheCell : private noncopyable
 {
     std::shared_ptr<const Parquet::FileFooter> footer;
     /// By Parquet column index, nullptr for the columns not parsed yet; parsed from `footer`.

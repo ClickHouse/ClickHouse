@@ -28,7 +28,7 @@
 #include <IO/WriteHelpers.h>
 #include <Processors/Formats/Impl/AvroConfluentSchemaRegistry.h>
 #include <Processors/Port.h>
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <DataFile.hh>
 #include <Encoder.hh>
 #include <Node.hh>
@@ -101,7 +101,7 @@ AvroSerializer::SchemaWithSerializeFn createDecimalSchemaWithSerializeFn(const D
 template <typename BigIntegerType>
 AvroSerializer::SchemaWithSerializeFn createBigIntegerSchemaWithSerializeFn(const DataTypePtr & data_type, size_t type_name_increment)
 {
-    auto schema = avro::FixedSchema(sizeof(BigIntegerType), boost::algorithm::to_lower_copy(data_type->getName()) + std::to_string(type_name_increment));
+    auto schema = avro::FixedSchema(sizeof(BigIntegerType), toLowerCopyASCII(data_type->getName()) + std::to_string(type_name_increment));
     return {schema, [](const IColumn & column, size_t row_num, avro::Encoder & encoder)
     {
         const auto & col = assert_cast<const ColumnVector<BigIntegerType> &>(column);

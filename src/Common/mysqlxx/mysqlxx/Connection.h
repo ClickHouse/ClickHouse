@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -47,7 +47,7 @@ class Transport;
   *
   * A connection is used by one thread at a time.
   */
-class Connection final : private boost::noncopyable
+class Connection final : private noncopyable
 {
 public:
     /// For delayed initialisation

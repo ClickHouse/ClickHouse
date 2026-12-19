@@ -12,7 +12,7 @@
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/StorageSnapshot.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -162,7 +162,7 @@ struct MergeTreeReadTaskInfo
 using MergeTreeReadTaskInfoPtr = std::shared_ptr<const MergeTreeReadTaskInfo>;
 
 /// A batch of work for MergeTreeSelectProcessor
-struct MergeTreeReadTask : private boost::noncopyable
+struct MergeTreeReadTask : private noncopyable
 {
 public:
     /// Extra params that required for creation of reader.

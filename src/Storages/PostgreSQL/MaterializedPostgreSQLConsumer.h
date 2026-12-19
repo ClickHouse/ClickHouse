@@ -49,7 +49,7 @@ private:
         const Names column_names;
         const ArrayInfo array_info;
 
-        struct Buffer : private boost::noncopyable
+        struct Buffer : private ::noncopyable
         {
             struct UnchangedToastValue
             {

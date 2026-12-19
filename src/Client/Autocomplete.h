@@ -17,7 +17,7 @@
 #include <base/defines.h>
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -29,7 +29,7 @@ struct Settings;
 /// query history (loaded in the background) and updates it with every query that finishes in this
 /// session, then predicts the next tokens for the line being typed. It is a separate source, on by
 /// default, layered on top of the static `Suggest` dictionary that drives Tab completion and inline hints.
-class Autocomplete : boost::noncopyable
+class Autocomplete : noncopyable
 {
 public:
     Autocomplete() = default;

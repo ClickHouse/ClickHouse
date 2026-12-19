@@ -9,7 +9,7 @@
 
 #include <Core/SettingsEnums.h>
 #include <Common/logger_useful.h>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 #include <aws/core/utils/logging/LogLevel.h>
 #include <Poco/Logger.h>
 
@@ -69,7 +69,7 @@ bool isWrongSigningRegionMuted(const std::string_view message)
     if (!message.starts_with(prefix))
         return false;
 
-    return boost::icontains(message, "x-amz-bucket-region");
+    return toLowerCopyASCII(message).contains("x-amz-bucket-region");
 }
 
     /// This is the way, how to mute scary logs from `AWSXMLClient::BuildAWSError`

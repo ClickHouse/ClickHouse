@@ -12,7 +12,7 @@
 #include <Common/setThreadName.h>
 #include <Core/Block.h>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <numeric>
 #include <optional>
 #include <Common/VectorWithMemoryTracking.h>
@@ -42,7 +42,7 @@ namespace DB::HashedDictionaryImpl
 
 /// Implementation parallel dictionary load for SHARDS
 template <DictionaryKeyType dictionary_key_type, typename DictionaryType>
-class HashedDictionaryParallelLoader : public boost::noncopyable
+class HashedDictionaryParallelLoader : public noncopyable
 {
 
 public:

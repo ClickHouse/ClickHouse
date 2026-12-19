@@ -15,7 +15,7 @@
 #include <IO/WriteHelpers.h>
 #include <base/range.h>
 
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 
 
 namespace DB
@@ -887,7 +887,7 @@ void BackupCoordinationOnCluster::prepareKeeperMapTables() const
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Path in Keeper {} is unexpectedly missing", tables[i]);
 
             std::vector<std::string> data;
-            boost::split(data, table_info.data, [](char c) { return c == '\n'; });
+            splitByPredicate(data, table_info.data, [](char c) { return c == '\n'; });
             keeper_map_table_infos.emplace_back(
                 std::move(data[0]),
                 BackupCoordinationKeeperMapTables::KeeperMapTableInfo{

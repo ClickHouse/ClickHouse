@@ -15,7 +15,6 @@
 #include <Core/SortDescription.h>
 #include <Core/UUID.h>
 #include <Interpreters/sortBlock.h>
-#include <boost/algorithm/string/predicate.hpp>
 
 #if USE_CLIENT_AI
 #include <Client/AI/AIAgent.h>
@@ -126,10 +125,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <csignal>
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/replace.hpp>
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string.hpp>
+#include <fmt/ranges.h>
 
 #include <Common/config_version.h>
 #include <Common/XDGBaseDirectories.h>
@@ -376,7 +372,7 @@ bool isTableNameArgument(std::string_view argument)
 
     const std::string_view first_word(argument.begin(), std::ranges::find_if(argument, isWhitespaceASCII));
 
-    return std::ranges::none_of(show_tables_clauses, [&](std::string_view clause) { return boost::iequals(first_word, clause); });
+    return std::ranges::none_of(show_tables_clauses, [&](std::string_view clause) { return equalsCaseInsensitive(first_word, clause); });
 }
 
 /// The failed query printed next to its error hides secrets, as `system.query_log` does. The inline data of an
@@ -433,7 +429,7 @@ static constexpr std::array query_construction_settings{"select", "filter", "ord
 
 ProgressOption toProgressOption(std::string progress)
 {
-    boost::to_upper(progress);
+    toUpperASCII(progress);
 
     if (progress == "OFF" || progress == "FALSE" || progress == "0" || progress == "NO")
         return ProgressOption::OFF;
@@ -1376,7 +1372,7 @@ try
                 current_format = id.name();
 
                 const bool ignore_null_for_explain = client_context->getSettingsRef()[Setting::ignore_format_null_for_explain];
-                if (boost::iequals(current_format, "Null") && parsed_query->as<ASTExplainQuery>() && ignore_null_for_explain)
+                if (equalsCaseInsensitive(current_format, "Null") && parsed_query->as<ASTExplainQuery>() && ignore_null_for_explain)
                     current_format = default_output_format;
             }
             else if (query_with_output->out_file)
@@ -4602,7 +4598,7 @@ bool ClientBase::processQueryText(const String & text)
     /// mode still parses `clear` as SQL and errors on mistakes (UNKNOWN_IDENTIFIER).
     /// The `/`-form is also offered by the completion of the line editor - keep the `/`-commands
     /// dispatched here in sync with `clientSlashCommands`.
-    if ((boost::iequals(trimmed_input, "clear") || boost::iequals(trimmed_input, "/clear"))
+    if ((equalsCaseInsensitive(trimmed_input, "clear") || equalsCaseInsensitive(trimmed_input, "/clear"))
         && (is_interactive || supportsLocalMetaCommands()))
     {
         if (stdout_is_a_tty)
@@ -4665,7 +4661,7 @@ bool ClientBase::processQueryText(const String & text)
     }
 
     // Handle `ls` metacommand
-    if (supportsLocalMetaCommands() && boost::iequals(trimmed_input, "ls"))
+    if (supportsLocalMetaCommands() && equalsCaseInsensitive(trimmed_input, "ls"))
     {
         // Rewrites `ls` into a query that returns the list of all files of the current working directory
         // TODO: Use the filesystem table engine once https://github.com/ClickHouse/ClickHouse/pull/53610 is merged
@@ -4682,9 +4678,9 @@ bool ClientBase::processQueryText(const String & text)
     {
         for (const std::string_view prefix : {"help", "/help", "man", "/man"})
         {
-            if (boost::iequals(trimmed_input, prefix))
+            if (equalsCaseInsensitive(trimmed_input, prefix))
                 return processHelpCommand({});
-            if (trimmed_input.size() > prefix.size() && boost::istarts_with(trimmed_input, prefix)
+            if (trimmed_input.size() > prefix.size() && equalsCaseInsensitive(std::string_view(trimmed_input).substr(0, prefix.size()), prefix)
                 && isWhitespaceASCII(trimmed_input[prefix.size()]))
                 return processHelpCommand(trimmed_input.substr(prefix.size()));
         }
@@ -4703,9 +4699,9 @@ bool ClientBase::processQueryText(const String & text)
         for (const std::string_view prefix : {"/dialect", "/language", "/lang"})
         {
             std::optional<String> dialect_name;
-            if (boost::iequals(trimmed_input, prefix))
+            if (equalsCaseInsensitive(trimmed_input, prefix))
                 dialect_name.emplace();
-            else if (trimmed_input.size() > prefix.size() && boost::istarts_with(trimmed_input, prefix)
+            else if (trimmed_input.size() > prefix.size() && equalsCaseInsensitive(std::string_view(trimmed_input).substr(0, prefix.size()), prefix)
                 && isWhitespaceASCII(trimmed_input[prefix.size()]))
                 dialect_name = trim(trimmed_input.substr(prefix.size()), [](char c) { return isWhitespaceASCII(c); });
 
@@ -4784,7 +4780,7 @@ String ClientBase::getPrompt() const
         display_name += dialect_indicator;
     }
 
-    boost::replace_all(pattern, "{display_name}", display_name);
+    replaceAll(pattern, "{display_name}", display_name);
 
     /// A custom prompt does not have to contain the display name (e.g. `--prompt '{user}@{host}'`),
     /// but the active dialect still has to be visible - append it before the trailing smiley, if any.
@@ -5986,7 +5982,7 @@ String ClientBase::runQueryForAI(const String & query, bool readonly, bool allow
         });
         if (statement_with_secrets)
             ai_query_context->recordError(
-                boost::algorithm::join(masked_statements, ";\n"),
+                fmt::format("{}", fmt::join(masked_statements, ";\n")),
                 errorMessageForAIContext(message, code, statement_with_secrets),
                 /*from_ai=*/ true);
         else

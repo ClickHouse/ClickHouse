@@ -14,7 +14,7 @@
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerUUID.h>
 #include <Core/ServerSettings.h>
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 
 
 namespace CurrentMetrics
@@ -369,7 +369,7 @@ void ReplicatedMergeTreeRestartingThread::activateReplica()
         if (existing_replica_host.empty())
             existing_replica_host = "without host node";
         else
-            boost::replace_all(existing_replica_host, "\n", ", ");
+            replaceAll(existing_replica_host, "\n", ", ");
 
         if (e.code == Coordination::Error::ZNODEEXISTS)
             throw Exception(ErrorCodes::REPLICA_IS_ALREADY_ACTIVE,

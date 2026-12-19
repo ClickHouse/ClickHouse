@@ -14,7 +14,7 @@
 #include <Backups/BackupCoordinationStage.h>
 #include <Backups/BackupConcurrencyCheck.h>
 #include <Poco/URI.h>
-#include <boost/algorithm/string/join.hpp>
+#include <fmt/ranges.h>
 
 
 namespace ProfileEvents
@@ -647,9 +647,9 @@ void BackupCoordinationStageSync::readCurrentState(Coordination::ZooKeeperWithFa
         std::set_difference(new_zk_nodes.begin(), new_zk_nodes.end(), zk_nodes.begin(), zk_nodes.end(), back_inserter(added_zk_nodes));
         std::set_difference(zk_nodes.begin(), zk_nodes.end(), new_zk_nodes.begin(), new_zk_nodes.end(), back_inserter(removed_zk_nodes));
         if (!added_zk_nodes.empty())
-            LOG_TRACE(log, "Detected new zookeeper nodes appeared in the stage folder: {}", boost::algorithm::join(added_zk_nodes, ", "));
+            LOG_TRACE(log, "Detected new zookeeper nodes appeared in the stage folder: {}", fmt::join(added_zk_nodes, ", "));
         if (!removed_zk_nodes.empty())
-            LOG_TRACE(log, "Detected that some zookeeper nodes disappeared from the stage folder: {}", boost::algorithm::join(removed_zk_nodes, ", "));
+            LOG_TRACE(log, "Detected that some zookeeper nodes disappeared from the stage folder: {}", fmt::join(removed_zk_nodes, ", "));
 
         zk_nodes = new_zk_nodes;
         new_state = state;

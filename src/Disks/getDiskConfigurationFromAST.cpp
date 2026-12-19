@@ -23,7 +23,6 @@
 #include <Poco/NumberParser.h>
 #include <Poco/String.h>
 #include <Common/StringUtils.h>
-#include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
 #include <optional>
@@ -231,7 +230,7 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
         else if (key == "no_sign_request")
             has_no_sign_request = parseDiskConfigurationBool(value_str) == true;
         else if (key == "http_client")
-            wants_gcp_oauth = boost::iequals(value_str, "gcp_oauth");
+            wants_gcp_oauth = equalsCaseInsensitive(value_str, "gcp_oauth");
         else if (key == "google_adc_client_id")
             has_google_adc_client_id = !value_str.empty();
         else if (key == "google_adc_client_secret")
@@ -439,7 +438,7 @@ bool resolvedS3BackendIsRestricted(const Poco::Util::AbstractConfiguration & con
     if (resolved_type != "s3" && !resolved_type.starts_with("s3_"))
         return false;
 
-    const bool resolved_wants_gcp_oauth = boost::iequals(config.getString("http_client", ""), "gcp_oauth");
+    const bool resolved_wants_gcp_oauth = equalsCaseInsensitive(config.getString("http_client", ""), "gcp_oauth");
     const bool resolved_has_role_arn = !config.getString("role_arn", "").empty();
     const bool resolved_has_key_pair
         = !config.getString("access_key_id", "").empty() && !config.getString("secret_access_key", "").empty();

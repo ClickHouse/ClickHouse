@@ -10,7 +10,7 @@
 
 #include <cuda_runtime_api.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <atomic>
 #include <memory>
@@ -53,7 +53,7 @@ struct GPUDeviceSettings
 /// pool that cuDF allocates from as well, the streams of the pool, and the pinned host memory. It is made at the start of
 /// the server when `enable_gpu` is set, from the `gpu_*` server settings, held in the global `Context`, and waits for
 /// the device and releases all of it at shutdown.
-class GPUDevice : private boost::noncopyable
+class GPUDevice : private noncopyable
 {
 public:
     explicit GPUDevice(const GPUDeviceSettings & settings);

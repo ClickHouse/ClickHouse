@@ -73,8 +73,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include <format>
 #include <memory>
 #include <optional>
@@ -1392,7 +1390,7 @@ void HTTPHandler::processQuery(
         bool content_disposition_configured = false;
         if (http_response_headers_override)
             for (const auto & header : *http_response_headers_override)
-                if (boost::iequals(header.first, "Content-Disposition"))
+                if (equalsCaseInsensitive(header.first, "Content-Disposition"))
                 {
                     content_disposition_configured = true;
                     break;
@@ -2398,7 +2396,7 @@ HTTPRequestHandlerFactoryPtr createPredefinedHandlerFactory(IServer & server,
     std::string predefined_query = config.getString(config_prefix + ".handler.query");
     /// Remove leading and trailing whitespace that may come from XML formatting in the config file.
     /// This prevents whitespace from being interpreted as data for binary formats like MsgPack.
-    boost::algorithm::trim(predefined_query);
+    predefined_query = std::string(trimWhitespace(predefined_query));
 
     /// The stored query is server-owned and can be accepted with parser limits higher than the defaults.
     /// Parse it without parser depth or backtrack limits while discovering its query parameters, just as it

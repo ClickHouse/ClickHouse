@@ -3,6 +3,7 @@
 #include <vector>
 #include <Compression/CompressedReadBuffer.h>
 #include <base/types.h>
+#include <unistd.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/AggregationCommon.h>

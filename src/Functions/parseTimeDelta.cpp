@@ -1,5 +1,4 @@
-#include <boost/convert.hpp>
-#include <boost/convert/strtol.hpp>
+#include <charconv>
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -207,8 +206,10 @@ namespace
                     /// convert float/integer string to float
                     Float64 base = 0;
                     std::string_view base_str = str.substr(token_front, token_tail - token_front);
-                    auto value = boost::convert<Float64>(base_str, boost::cnv::strtol());
-                    if (!value.has_value())
+                    const char * base_str_begin = base_str.data();
+                    const char * base_str_end = base_str_begin + base_str.size();
+                    auto [base_str_parsed_end, error] = std::from_chars(base_str_begin, base_str_end, base);
+                    if (error != std::errc{} || base_str_parsed_end != base_str_end)
                     {
                         throw Exception(
                             ErrorCodes::BAD_ARGUMENTS,
@@ -216,7 +217,6 @@ namespace
                             getName(),
                             String(base_str));
                     }
-                    base = value.get();
 
                     scanSpaces(str, token_tail, last_pos);
                     token_front = token_tail;

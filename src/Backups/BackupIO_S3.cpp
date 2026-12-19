@@ -23,7 +23,7 @@
 
 #include <aws/core/auth/AWSCredentials.h>
 
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 #include <filesystem>
 
@@ -175,7 +175,7 @@ private:
         const bool from_named_collection = named_collection_auth.has_value();
         /// A `gcp_oauth` is server-managed unless the named collection supplied it itself.
         const bool gcp_oauth_supplied_by_query = named_collection_auth
-            && boost::iequals(String((*named_collection_auth)[S3AuthSetting::http_client]), "gcp_oauth");
+            && equalsCaseInsensitive((*named_collection_auth)[S3AuthSetting::http_client].value, "gcp_oauth");
 
         Aws::Auth::AWSCredentials credentials{Aws::String(access_key_id), Aws::String(secret_access_key)};
         NormalizedHTTPHeaderEntries headers;
@@ -296,7 +296,7 @@ private:
         /// with it. Otherwise a server `<s3>` `gcp_oauth` plus a full ADC triple or a key would be treated as explicit and mint a
         /// server bearer token to the user-chosen endpoint. A query-supplied `gcp_oauth` is left in place (and
         /// reaches the central `getCredentialsProvider` rejection when it has no ADC triple).
-        if (boost::iequals(client_configuration.http_client, "gcp_oauth")
+        if (equalsCaseInsensitive(client_configuration.http_client, "gcp_oauth")
             && !gcp_oauth_supplied_by_query && context->shouldRestrictUserQueryS3Credentials())
         {
             client_configuration.http_client.clear();
@@ -332,7 +332,7 @@ private:
         credentials_configuration.forbid_implicit_credentials = context->shouldRestrictUserQueryS3Credentials();
 
         /// `gcp_oauth` adds an `Authorization` header to every request, so it must obey the same filter.
-        if (boost::iequals(client_configuration.http_client, "gcp_oauth"))
+        if (equalsCaseInsensitive(client_configuration.http_client, "gcp_oauth"))
         {
             HTTPHeaderEntries gcp_oauth_headers{{"Authorization", "Bearer"}};
             context->getHTTPHeaderFilter().checkHeaders(gcp_oauth_headers);

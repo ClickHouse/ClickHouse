@@ -665,7 +665,7 @@ private:
 /** Set of known objects (environment), that could be used in query.
   * Shared (global) part. Order of members (especially, order of destruction) is very important.
   */
-struct ContextSharedPart : boost::noncopyable
+struct ContextSharedPart : noncopyable
 {
     LoggerPtr log = getLogger("Context");
 

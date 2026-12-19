@@ -8,7 +8,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/SettingsTierType.h>
 
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 #include <optional>
 #include <unordered_map>
 
@@ -247,7 +247,7 @@ private:
     void checkProfileElements(const Settings & current_settings,
                               const SettingsProfileElements & profile_elements,
                               SettingSource source,
-                              boost::container::flat_set<UUID> & visited_profiles,
+                              std::flat_set<UUID> & visited_profiles,
                               bool skip_config_defined_profiles,
                               bool actor_is_config_defined,
                               const SettingsConstraints * resolved_constraints) const;

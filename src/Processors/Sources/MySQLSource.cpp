@@ -28,7 +28,7 @@
 #include <Common/logger_useful.h>
 #include <Common/ThreadStatus.h>
 #include <Processors/Sources/MySQLSource.h>
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 
 #include <fmt/ranges.h>
 
@@ -390,7 +390,7 @@ namespace
                     bool negative = time_str.starts_with("-");
                     if (negative) time_str = time_str.substr(1);
                     VectorWithMemoryTracking<String> hhmmss;
-                    boost::split(hhmmss, time_str, [](char c) { return c == ':'; });
+                    splitByPredicate(hhmmss, time_str, [](char c) { return c == ':'; });
                     Int64 v = 0;
 
                     if (hhmmss.size() == 3)

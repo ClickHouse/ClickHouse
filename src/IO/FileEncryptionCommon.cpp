@@ -11,7 +11,7 @@
 #    include <Common/safe_cast.h>
 
 #    include <cassert>
-#    include <boost/algorithm/string/predicate.hpp>
+#    include <Common/StringUtils.h>
 
 #    include <openssl/err.h>
 #    include <openssl/rand.h>
@@ -229,11 +229,11 @@ String toString(Algorithm algorithm)
 
 Algorithm parseAlgorithmFromString(const String & str)
 {
-    if (boost::iequals(str, "aes_128_ctr"))
+    if (equalsCaseInsensitive(str, "aes_128_ctr"))
         return Algorithm::AES_128_CTR;
-    if (boost::iequals(str, "aes_192_ctr"))
+    if (equalsCaseInsensitive(str, "aes_192_ctr"))
         return Algorithm::AES_192_CTR;
-    if (boost::iequals(str, "aes_256_ctr"))
+    if (equalsCaseInsensitive(str, "aes_256_ctr"))
         return Algorithm::AES_256_CTR;
     throw Exception(
         ErrorCodes::BAD_ARGUMENTS,

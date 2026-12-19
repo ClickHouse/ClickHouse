@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <atomic>
 
 #if USE_SSL
@@ -12,7 +12,7 @@
 namespace DB
 {
 
-struct OpenSSLInitializer : private boost::noncopyable
+struct OpenSSLInitializer : private noncopyable
 {
 public:
     /// Defined out of line: a static local in a header-defined function gives every shared

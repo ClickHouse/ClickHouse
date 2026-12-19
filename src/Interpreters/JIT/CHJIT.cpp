@@ -10,7 +10,7 @@
 #if defined(OS_LINUX)
 #include <sys/auxv.h>
 #endif
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LoopAnalysisManager.h>
@@ -229,7 +229,7 @@ private:
   * All allocated pages can be protected with protection_flags using protect method.
   * During destruction all allocated pages protection_flags will be reset.
   */
-class PageArena : private boost::noncopyable
+class PageArena : private noncopyable
 {
 public:
     PageArena() : page_size(::getPageSize()) {}

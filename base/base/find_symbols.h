@@ -477,9 +477,9 @@ inline size_t count_symbols(const char * begin, const char * end)
 }
 
 
-/// Slightly resembles boost::split. The drawback of boost::split is that it fires a false positive in clang static analyzer.
-/// See https://github.com/boostorg/algorithm/issues/63
-/// And https://bugs.llvm.org/show_bug.cgi?id=41141
+/// Split `what` by any of `symbols`, appending the tokens to `to`. Slightly resembles `splitByAnyOf` from `Common/StringUtils.h`,
+/// but does not clear `to`, gives no tokens for an empty string and no empty token after a trailing separator,
+/// and with `token_compress` skips all empty tokens.
 template <char... symbols, typename To>
 inline To & splitInto(To & to, std::string_view what, bool token_compress = false)
 {

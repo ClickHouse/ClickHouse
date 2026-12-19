@@ -26,12 +26,12 @@
 #include <Common/SipHash.h>
 #include <Common/KnownObjectNames.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/StringUtils.h>
 #include <Common/tryGetFileNameByFileDescriptor.h>
 #include <Core/Defines.h>
 #include <Core/FormatFactorySettings.h>
 #include <Core/Settings.h>
 
-#include <boost/algorithm/string/case_conv.hpp>
 #include <set>
 
 namespace DB
@@ -75,12 +75,12 @@ namespace ErrorCodes
 
 bool FormatFactory::exists(const String & name) const
 {
-    return dict.contains(boost::to_lower_copy(name));
+    return dict.contains(toLowerCopyASCII(name));
 }
 
 const FormatFactory::Creators & FormatFactory::getCreators(const String & name) const
 {
-    auto it = dict.find(boost::to_lower_copy(name));
+    auto it = dict.find(toLowerCopyASCII(name));
     if (dict.end() != it)
         return it->second;
     auto hints = this->getHints(name);
@@ -90,7 +90,7 @@ const FormatFactory::Creators & FormatFactory::getCreators(const String & name) 
 
 FormatFactory::Creators & FormatFactory::getOrCreateCreators(const String & name)
 {
-    String lower_case = boost::to_lower_copy(name);
+    String lower_case = toLowerCopyASCII(name);
     auto it = dict.find(lower_case);
     if (dict.end() != it)
         return it->second;
@@ -1067,7 +1067,7 @@ BucketSplitter FormatFactory::getSplitter(const String & format)
 
 bool FormatFactory::checkIfFormatHasSplitter(const String & format) const
 {
-    auto it = dict.find(boost::to_lower_copy(format));
+    auto it = dict.find(toLowerCopyASCII(format));
     return it != dict.end() && it->second.bucket_splitter_creator;
 }
 
@@ -1151,7 +1151,7 @@ void FormatFactory::setDocumentation(const String & name, Documentation document
     /// entry for such a format: it would make the format appear "known but not usable" (turning
     /// an `UNKNOWN_FORMAT` error into `FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT`) and would pollute
     /// `system.formats` with rows for formats that this build cannot read or write.
-    auto it = dict.find(boost::to_lower_copy(name));
+    auto it = dict.find(toLowerCopyASCII(name));
     if (it == dict.end())
         return;
     it->second.documentation = std::move(documentation);
@@ -1159,23 +1159,23 @@ void FormatFactory::setDocumentation(const String & name, Documentation document
 
 void FormatFactory::registerFileExtension(const String & extension, const String & format_name, bool used_for_format_inference)
 {
-    const auto lowercased_extension = boost::to_lower_copy(extension);
+    const auto lowercased_extension = toLowerCopyASCII(extension);
     if (used_for_format_inference)
         file_extension_formats[lowercased_extension] = format_name;
-    format_file_extensions[boost::to_lower_copy(format_name)].insert(lowercased_extension);
+    format_file_extensions[toLowerCopyASCII(format_name)].insert(lowercased_extension);
 }
 
 void FormatFactory::registerFormatAlias(const String & alias, const String & format_name)
 {
-    const auto lowercased_alias = boost::to_lower_copy(alias);
-    const auto lowercased_format_name = boost::to_lower_copy(format_name);
+    const auto lowercased_alias = toLowerCopyASCII(alias);
+    const auto lowercased_format_name = toLowerCopyASCII(format_name);
     format_aliases[lowercased_alias] = lowercased_format_name;
     format_alias_groups[lowercased_format_name].insert(lowercased_alias);
 }
 
 VectorWithMemoryTracking<String> FormatFactory::getFileExtensionsForFormat(const String & format_name) const
 {
-    const auto lowercased_format_name = boost::to_lower_copy(format_name);
+    const auto lowercased_format_name = toLowerCopyASCII(format_name);
 
     /// Interchangeable spellings of the same format (`JSONLines` for `JSONEachRow`, `TSV` for
     /// `TabSeparated`) are registered as independent formats: each spelling carries its own name
@@ -1243,7 +1243,7 @@ std::optional<String> FormatFactory::tryGetFormatFromFileName(String file_name)
         return std::nullopt;
 
     String file_extension = file_name.substr(pos + 1, String::npos);
-    boost::algorithm::to_lower(file_extension);
+    toLowerASCII(file_extension);
     auto it = file_extension_formats.find(file_extension);
     if (it == file_extension_formats.end())
         return std::nullopt;
@@ -1454,13 +1454,13 @@ String FormatFactory::getAdditionalInfoForSchemaCache(const String & name, const
 
 bool FormatFactory::isInputFormat(const String & name) const
 {
-    auto it = dict.find(boost::to_lower_copy(name));
+    auto it = dict.find(toLowerCopyASCII(name));
     return it != dict.end() && (it->second.input_creator || it->second.random_access_input_creator || it->second.random_access_input_creator_with_metadata);
 }
 
 bool FormatFactory::isOutputFormat(const String & name) const
 {
-    auto it = dict.find(boost::to_lower_copy(name));
+    auto it = dict.find(toLowerCopyASCII(name));
     return it != dict.end() && (it->second.output_creator || it->second.output_creator_with_encoding_runner);
 }
 
@@ -1504,7 +1504,7 @@ bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, c
 bool FormatFactory::checkParallelizeOutputAfterReading(
     const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_) const
 {
-    auto format_name = boost::to_lower_copy(name);
+    auto format_name = toLowerCopyASCII(name);
     const auto & settings = context->getSettingsRef();
     if (format_name == "parquet"
         && (format_settings_ ? format_settings_->parquet.preserve_order : settings[Setting::input_format_parquet_preserve_order]))
@@ -1525,7 +1525,7 @@ bool FormatFactory::checkParallelizeOutputAfterReadingForAnyFormat(
 
 void FormatFactory::checkFormatName(const String & name) const
 {
-    auto it = dict.find(boost::to_lower_copy(name));
+    auto it = dict.find(toLowerCopyASCII(name));
     if (it == dict.end())
         throw Exception(ErrorCodes::UNKNOWN_FORMAT, "Unknown format {}", name);
 }

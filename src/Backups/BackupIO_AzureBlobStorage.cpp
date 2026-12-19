@@ -15,7 +15,7 @@
 #include <Disks/DiskType.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <azure/storage/blobs/blob_options.hpp>
 #include <azure/core/context.hpp>
 #include <azure/core/url.hpp>
@@ -113,7 +113,7 @@ namespace
     String withBlobEndpoint(const String & connection_string, const String & service_url)
     {
         std::vector<String> parts;
-        boost::split(parts, connection_string, boost::is_any_of(";"));
+        splitByAnyOf(parts, connection_string, ";");
         String result;
         for (const auto & part : parts)
             if (!part.empty() && !part.starts_with("BlobEndpoint="))

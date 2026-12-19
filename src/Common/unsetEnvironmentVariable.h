@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-extern char ** environ;
+extern "C" char ** environ;
 
 /// Removes a variable from the environment of the process.
 /// `unsetenv` cannot be called instead: it is trapped by base/harmful, and our libc does not have it.

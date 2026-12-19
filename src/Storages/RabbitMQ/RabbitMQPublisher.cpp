@@ -3,7 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <base/sleep.h>
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
 
 
 namespace DB
@@ -45,7 +45,7 @@ RabbitMQPublisher::RabbitMQPublisher(
         for (const auto & header : routing_keys)
         {
             std::vector<String> matching;
-            boost::split(matching, header, [](char c){ return c == '='; });
+            splitByPredicate(matching, header, [](char c){ return c == '='; });
             key_arguments.addString(matching[0], matching[1]);
         }
     }

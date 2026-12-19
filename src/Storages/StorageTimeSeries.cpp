@@ -40,7 +40,7 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 #include <base/insertAtEnd.h>
 #include <mutex>
-#include <boost/algorithm/string.hpp>
+#include <Common/StringUtils.h>
 #include <base/EnumReflection.h>
 #include <fmt/ranges.h>
 
@@ -860,7 +860,7 @@ void StorageTimeSeries::backupData(BackupEntriesCollector & backup_entries_colle
         {
             auto table = getTargetTable(target_kind, backup_entries_collector.getContext());
             String kind_str{magic_enum::enum_name(target_kind)};
-            boost::algorithm::to_lower(kind_str);
+            toLowerASCII(kind_str);
             /// A table of an older version keeps the folder name "metrics", so an older server can restore the backup.
             if (target_kind == ViewTarget::MetricFamilies && getVersion() < TimeSeriesVersion::MIN_WITH_METRIC_FAMILIES_TARGET_NAME)
                 kind_str = "metrics";
@@ -883,7 +883,7 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
         {
             auto table = getTargetTable(target_kind, restorer.getContext());
             String kind_str{magic_enum::enum_name(target_kind)};
-            boost::algorithm::to_lower(kind_str);
+            toLowerASCII(kind_str);
             String target_data_path = joinBackupPath(data_path_in_backup, kind_str);
             /// Support legacy backups where the samples folder was named "data" instead of "samples".
             if (target_kind == ViewTarget::Samples && !restorer.getBackup()->hasFiles(target_data_path))

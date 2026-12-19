@@ -129,7 +129,7 @@ private:
 };
 
 
-class PeekableReadBufferCheckpoint : boost::noncopyable
+class PeekableReadBufferCheckpoint : noncopyable
 {
     PeekableReadBuffer & buf;
     bool auto_rollback;

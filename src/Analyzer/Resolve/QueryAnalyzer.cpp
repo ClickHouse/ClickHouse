@@ -100,7 +100,6 @@
 #include <base/types.h>
 #include <base/sanitizer_defs.h>
 
-#include <boost/algorithm/string/predicate.hpp>
 #include <map>
 #include <memory>
 #include <ranges>
@@ -1348,7 +1347,7 @@ void QueryAnalyzer::expandOrderByAll(QueryNode & query_tree_node_typed, const Se
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                                 "Expression nodes list expected 1 projection names. Actual: {}",
                                 projection_names.size());
-            if (boost::iequals(projection_names[0], "all"))
+            if (equalsCaseInsensitive(projection_names[0], "all"))
                 throw Exception(ErrorCodes::UNEXPECTED_EXPRESSION,
                                 "Cannot use ORDER BY ALL to sort a column with name 'all', please disable setting `enable_order_by_all` and try again");
         }

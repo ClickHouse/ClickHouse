@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/types.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <boost/dynamic_bitset.hpp>
 #include <boost/dynamic_bitset/dynamic_bitset.hpp>
 

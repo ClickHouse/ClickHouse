@@ -10,7 +10,6 @@
 #include <Storages/Kafka/Clients/Net/Transport.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
 #include <base/defines.h>
-#include <boost/algorithm/string/join.hpp>
 #include <fmt/ranges.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/DateLUT.h>
@@ -352,7 +351,7 @@ void KafkaConsumer::subscribe(const std::atomic<bool> & reading_cancelled)
 
     if (subscribed)
     {
-        LOG_TRACE(log, "Already subscribed to topics: [{}]", boost::algorithm::join(topics, ", "));
+        LOG_TRACE(log, "Already subscribed to topics: [{}]", fmt::join(topics, ", "));
 
         if (assignment.has_value())
             LOG_TRACE(log, "Already assigned to: {}", formatPartitions(assignment.value()));
@@ -369,7 +368,7 @@ void KafkaConsumer::subscribe(const std::atomic<bool> & reading_cancelled)
         return;
     }
 
-    LOG_TRACE(log, "Subscribing to topics: [{}]", boost::algorithm::join(topics, ", "));
+    LOG_TRACE(log, "Subscribing to topics: [{}]", fmt::join(topics, ", "));
 
     /// The consumer was marked dirty: it leaves the group and joins it again as a new member, which
     /// makes the group rebalance and resets the positions to the committed offsets.

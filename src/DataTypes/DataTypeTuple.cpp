@@ -21,7 +21,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
-#include <boost/algorithm/string.hpp>
 
 #include <ranges>
 
@@ -286,12 +285,12 @@ size_t DataTypeTuple::getPositionByName(std::string_view name, bool case_insensi
     {
         if (case_insensitive)
         {
-            if (boost::iequals(names[i], name))
+            if (equalsCaseInsensitive(names[i], name))
                 return i;
         }
         else
         {
-            if (boost::equals(names[i], name))
+            if (names[i] == name)
                 return i;
         }
     }
@@ -304,12 +303,12 @@ std::optional<size_t> DataTypeTuple::tryGetPositionByName(std::string_view name,
     {
         if (case_insensitive)
         {
-            if (boost::iequals(names[i], name))
+            if (equalsCaseInsensitive(names[i], name))
                 return i;
         }
         else
         {
-            if (boost::equals(names[i], name))
+            if (names[i] == name)
                 return i;
         }
     }
@@ -350,7 +349,7 @@ VectorWithMemoryTracking<std::optional<size_t>> DataTypeTuple::matchElementsByNa
         std::optional<size_t> match;
         for (size_t j = 0; j < from_names.size(); ++j)
         {
-            if (!boost::iequals(from_names[j], to_names[i]))
+            if (!equalsCaseInsensitive(from_names[j], to_names[i]))
                 continue;
             if (match)
             {

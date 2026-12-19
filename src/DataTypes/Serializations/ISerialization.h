@@ -16,7 +16,7 @@
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 
 #include <absl/functional/function_ref.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
@@ -122,7 +122,7 @@ protected:
  *  Currently there is only one special serialization: Sparse.
  *  Each serialization has its own implementation of IColumn as its in-memory representation.
  */
-class ISerialization : private boost::noncopyable, public std::enable_shared_from_this<ISerialization>
+class ISerialization : private noncopyable, public std::enable_shared_from_this<ISerialization>
 {
 protected:
     ISerialization() = default;

@@ -21,7 +21,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <boost/algorithm/string/case_conv.hpp>
+#include <Common/StringUtils.h>
 
 #include <vortex_ffi.h>
 
@@ -142,7 +142,7 @@ VortexScanPlan planVortexScan(
     auto normalize = [&](std::string name)
     {
         if (case_insensitive)
-            boost::to_lower(name);
+            toLowerASCII(name);
         return name;
     };
     UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<std::string>> fields_by_name;

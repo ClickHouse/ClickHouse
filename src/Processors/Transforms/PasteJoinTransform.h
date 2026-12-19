@@ -5,7 +5,7 @@
 #include <mutex>
 #include <utility>
 
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <IO/ReadBuffer.h>
 #include <Parsers/ASTTablesInSelectQuery.h>

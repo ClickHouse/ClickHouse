@@ -6,6 +6,7 @@
 #include <Core/Types.h>
 #include <base/types.h>
 #include <base/phdr_cache.h>
+#include <unistd.h>
 #include <random>
 #include <pcg_random.hpp>
 #include <thread>

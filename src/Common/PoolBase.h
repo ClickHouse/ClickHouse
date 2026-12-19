@@ -9,7 +9,7 @@
 #include <condition_variable>
 #include <vector>
 #include <Poco/Timespan.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <Common/logger_useful.h>
 #include <Common/CurrentThread.h>
@@ -91,7 +91,7 @@ private:
 template <typename TObject,
           typename TLocker = std::mutex,
           typename TWaiter = std::condition_variable>
-class PoolBase : private boost::noncopyable
+class PoolBase : private noncopyable
 {
 public:
     using Object = TObject;

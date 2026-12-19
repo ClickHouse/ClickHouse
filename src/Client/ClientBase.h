@@ -28,6 +28,7 @@
 
 #include <boost/program_options.hpp>
 
+#include <unistd.h>
 #include <atomic>
 #include <filesystem>
 #include <functional>
@@ -596,7 +597,7 @@ private:
 
 protected:
 
-    class QueryInterruptHandler : private boost::noncopyable
+    class QueryInterruptHandler : private ::noncopyable
     {
     public:
         /// Store how much interrupt signals can be before stopping the query

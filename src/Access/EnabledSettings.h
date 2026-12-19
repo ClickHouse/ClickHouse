@@ -3,7 +3,7 @@
 #include <Access/SettingsProfileElement.h>
 #include <base/defines.h>
 #include <Core/UUID.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 #include <mutex>
 
 
@@ -18,7 +18,7 @@ public:
     struct Params
     {
         UUID user_id;
-        boost::container::flat_set<UUID> enabled_roles;
+        std::flat_set<UUID> enabled_roles;
         SettingsProfileElements settings_from_enabled_roles;
         SettingsProfileElements settings_from_user;
 

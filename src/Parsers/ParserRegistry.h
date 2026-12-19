@@ -5,7 +5,7 @@
 #include <memory>
 #include <unordered_set>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
 
@@ -13,7 +13,7 @@ namespace DB
 {
 
 /// The only purpose of this registry is that system tables can iterate over all parsers and call IParserBase::getDocumentation()
-class ParserRegistry : private boost::noncopyable
+class ParserRegistry : private noncopyable
 {
 public:
     static ParserRegistry & instance();

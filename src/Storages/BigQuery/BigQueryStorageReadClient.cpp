@@ -20,9 +20,6 @@
 #include <Poco/Net/SSLManager.h>
 #include <Poco/URI.h>
 
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
-
 #include <openssl/bio.h>
 #include <openssl/pem.h>
 
@@ -111,7 +108,7 @@ String trustedCACertificates()
     {
         /// A list of directories separated by colons, as in `SSL_CERT_DIR`.
         Strings names;
-        boost::split(names, directories, boost::is_any_of(":"), boost::token_compress_on);
+        splitByAnyOf(names, directories, ":", true);
         for (const auto & name : names)
         {
             if (name.empty() || !std::filesystem::is_directory(name))

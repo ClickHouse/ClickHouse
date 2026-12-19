@@ -32,7 +32,7 @@
 #include <gtest/gtest.h>
 #include <Parsers/tests/gtest_common.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 
 
 namespace
@@ -51,7 +51,7 @@ static std::ostream & operator<<(std::ostream & ostr, const ParserTestCase & tes
     // New line characters are removed because at the time of writing this the unit test results are parsed from the
     // command line output, and multi-line string representations are breaking the parsing logic.
     std::string input_text{test_case.input_text};
-    boost::replace_all(input_text, "\n", "\\n");
+    replaceAll(input_text, "\n", "\\n");
     return ostr << "ParserTestCase input: " << input_text;
 }
 

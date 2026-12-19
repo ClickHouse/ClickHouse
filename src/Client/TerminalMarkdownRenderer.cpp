@@ -9,8 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/trim.hpp>
+#include <Common/StringUtils.h>
 
 
 namespace DB
@@ -1012,7 +1011,7 @@ private:
             code += code_lines[i];
         }
 
-        const bool is_sql = lang.empty() || boost::iequals(lang, "sql");
+        const bool is_sql = lang.empty() || equalsCaseInsensitive(lang, "sql");
         String rendered_code = (is_sql && config.highlight_sql) ? config.highlight_sql(code) : code;
 
         out += '\n';
@@ -1125,13 +1124,13 @@ private:
             }
             else if (line[i] == '|')
             {
-                cells.push_back(boost::trim_copy(cell));
+                cells.push_back(String(trimWhitespace(cell)));
                 cell.clear();
             }
             else
                 cell += line[i];
         }
-        cells.push_back(boost::trim_copy(cell));
+        cells.push_back(String(trimWhitespace(cell)));
         return cells;
     }
 

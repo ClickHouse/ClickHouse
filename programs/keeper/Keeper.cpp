@@ -31,6 +31,7 @@
 #include <Poco/Environment.h>
 #include <sys/stat.h>
 #include <pwd.h>
+#include <unistd.h>
 
 #include <Common/Jemalloc.h>
 

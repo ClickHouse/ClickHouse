@@ -5,6 +5,7 @@
 #include <Common/TerminalSize.h>
 #include <ICommand.h>
 #include <Common/logger_useful.h>
+#include <unistd.h>
 
 namespace DB
 {

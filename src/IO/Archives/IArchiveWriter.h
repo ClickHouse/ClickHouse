@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <base/types.h>
 #include <memory>
 
@@ -10,7 +10,7 @@ namespace DB
 class WriteBufferFromFileBase;
 
 /// Interface for writing an archive.
-class IArchiveWriter : public std::enable_shared_from_this<IArchiveWriter>, boost::noncopyable
+class IArchiveWriter : public std::enable_shared_from_this<IArchiveWriter>, noncopyable
 {
 public:
     /// Call finalize() before destructing IArchiveWriter.

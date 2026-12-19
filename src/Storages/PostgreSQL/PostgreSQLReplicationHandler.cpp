@@ -1,3 +1,4 @@
+#include <iterator>
 #include <random>
 #include <base/sort.h>
 
@@ -29,9 +30,7 @@
 #include <Interpreters/Context.h>
 #include <Databases/DatabaseOnDisk.h>
 
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/replace.hpp>
-#include <boost/algorithm/string/trim.hpp>
+#include <fmt/ranges.h>
 #include <Poco/String.h>
 
 
@@ -744,7 +743,7 @@ StorageInfo PostgreSQLReplicationHandler::loadFromSnapshot(postgres::Connection 
         for (const auto & column : table_structure->physical_columns->columns)
             allowed_columns.push_back(doubleQuoteStringPostgreSQL(column.name));
 
-        query_str = fmt::format("SELECT {} FROM ONLY {}", boost::algorithm::join(allowed_columns, ","), quoted_name);
+        query_str = fmt::format("SELECT {} FROM ONLY {}", fmt::join(allowed_columns, ","), quoted_name);
     }
 
     LOG_DEBUG(log, "Loading PostgreSQL table {}.{}", postgres_database, quoted_name);
@@ -1188,7 +1187,7 @@ Strings PostgreSQLReplicationHandler::getTableAllowedColumns(const std::string &
         if (column.size() > 1 && column.front() == '"' && column.back() == '"')
         {
             column = column.substr(1, column.size() - 2);
-            boost::replace_all(column, "\"\"", "\"");
+            replaceAll(column, "\"\"", "\"");
         }
         result.push_back(std::move(column));
     }
@@ -1240,7 +1239,7 @@ void PostgreSQLReplicationHandler::logPublishedButNotMaterialized(const std::set
     LOG_WARNING(log,
         "Publication {} contains tables that are not replicated, because they were never materialized "
         "(for example, their initial snapshot has failed): {}. To replicate them, run `ATTACH TABLE {}.<table>`",
-        doubleQuoteString(publication_name), boost::algorithm::join(published_but_not_materialized, ", "), backQuoteIfNeed(current_database_name));
+        doubleQuoteString(publication_name), fmt::join(published_but_not_materialized, ", "), backQuoteIfNeed(current_database_name));
 }
 
 
@@ -1286,7 +1285,7 @@ std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::se
 
         for (auto & table_name : expected_tables)
         {
-            boost::trim(table_name);
+            table_name = std::string(trimWhitespace(table_name));
         }
     }
 
@@ -1307,7 +1306,7 @@ std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::se
         WriteBufferFromOwnString buf;
         for (auto & part : parts)
         {
-            boost::trim(part);
+            part = std::string(trimWhitespace(part));
             /// `splitInto` keeps empty tokens, and the `part.back()` below needs a byte to read.
             if (part.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty element in tables list: {}", tables_list);
@@ -1317,11 +1316,11 @@ std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::se
             {
                 is_column = true;
                 std::string table_name = part.substr(0, bracket_pos);
-                boost::trim(table_name);
+                table_name = std::string(trimWhitespace(table_name));
                 buf << doubleQuoteWithSchema(table_name);
 
                 part = part.substr(bracket_pos + 1);
-                boost::trim(part);
+                part = std::string(trimWhitespace(part));
                 buf << '(';
                 /// A single-column subset carries both brackets in one element, so the closing one is
                 /// here rather than in a later element.
@@ -1329,7 +1328,7 @@ std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::se
                 {
                     is_column = false;
                     part = part.substr(0, part.size() - 1);
-                    boost::trim(part);
+                    part = std::string(trimWhitespace(part));
                     buf << doubleQuoteStringPostgreSQL(part);
                     buf << ')';
                 }
@@ -1342,7 +1341,7 @@ std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::se
             {
                 is_column = false;
                 part = part.substr(0, part.size() - 1);
-                boost::trim(part);
+                part = std::string(trimWhitespace(part));
                 buf << doubleQuoteStringPostgreSQL(part);
                 buf << ')';
             }

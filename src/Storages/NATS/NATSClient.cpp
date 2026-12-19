@@ -25,9 +25,6 @@
 #include <openssl/evp.h>
 #endif
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/trim.hpp>
-
 #include <algorithm>
 #include <cstring>
 #include <random>
@@ -118,7 +115,7 @@ void parseStatus(std::string_view headers, Message & message)
         message.status = static_cast<UInt16>(parseNumber(tokens[0], "status"));
         const auto description_start = line.find(tokens[0]) + 3;
         String description(line.substr(description_start, MAX_STATUS_DESCRIPTION_SIZE));
-        boost::algorithm::trim(description);
+        description = std::string(trimWhitespace(description));
         message.status_description = std::move(description);
     }
 }
@@ -156,7 +153,7 @@ String getCredentialsBlock(std::string_view content, size_t index)
         const size_t newline = std::min(content.find('\n', pos), content.size());
         String line(content.substr(pos, newline - pos));
         pos = newline + 1;
-        boost::algorithm::trim(line);
+        line = std::string(trimWhitespace(line));
         if (line.empty())
             continue;
         if (line.starts_with("---"))
@@ -271,8 +268,8 @@ bool subjectCovers(std::string_view pattern, std::string_view subject)
 {
     std::vector<std::string_view> pattern_tokens;
     std::vector<std::string_view> subject_tokens;
-    boost::split(pattern_tokens, pattern, [](char c) { return c == '.'; });
-    boost::split(subject_tokens, subject, [](char c) { return c == '.'; });
+    splitByPredicate(pattern_tokens, pattern, [](char c) { return c == '.'; });
+    splitByPredicate(subject_tokens, subject, [](char c) { return c == '.'; });
     for (size_t i = 0; i < pattern_tokens.size(); ++i)
     {
         if (pattern_tokens[i] == ">")
@@ -295,7 +292,7 @@ ServerAddress ServerAddress::parse(std::string_view url)
 {
     ServerAddress address;
     String trimmed(url);
-    boost::algorithm::trim(trimmed);
+    trimmed = std::string(trimWhitespace(trimmed));
     std::string_view rest = trimmed;
 
     if (rest.starts_with("tls://"))
@@ -581,8 +578,8 @@ void Connection::handshake(const ServerAddress & server)
         if (line.starts_with("-ERR"))
         {
             String message = line.substr(4);
-            boost::algorithm::trim(message);
-            boost::algorithm::trim_if(message, [](char c) { return c == '\''; });
+            message = std::string(trimWhitespace(message));
+            trim(message, '\'');
             fail(message);
         }
         if (line == "PING")
@@ -921,8 +918,8 @@ bool Connection::readOperation(Clock::time_point start_deadline)
     if (operation == "-ERR")
     {
         String message = line.substr(4);
-        boost::algorithm::trim(message);
-        boost::algorithm::trim_if(message, [](char c) { return c == '\''; });
+        message = std::string(trimWhitespace(message));
+        trim(message, '\'');
         /// The server keeps the connection after a permissions violation, but the operation has failed.
         if (message.starts_with("Permissions Violation"))
         {

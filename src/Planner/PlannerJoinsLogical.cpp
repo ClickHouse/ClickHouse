@@ -56,11 +56,12 @@
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/DirectJoinMergeTreeEntity.h>
 #include <Processors/QueryPlan/ReadFromTableStep.h>
+#include <Common/StringUtils.h>
 
 
+#include <iterator>
 #include <memory>
 #include <stack>
-#include <boost/algorithm/string.hpp>
 
 namespace DB
 {
@@ -563,8 +564,7 @@ String getQueryDisplayLabel(const QueryTreeNodePtr & node, bool display_internal
     if (const auto * table_node = node->as<TableNode>(); table_node && table_node->hasOriginalAST())
     {
         auto result = table_node->getOriginalAST()->formatForLogging();
-        boost::trim(result);
-        return result;
+        return String(trimWhitespace(result));
     }
 
     return {};

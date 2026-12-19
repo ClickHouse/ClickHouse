@@ -220,7 +220,7 @@ void SettingsConstraints::checkRemovedSettings(const SettingsProfileElements & o
     auto collect_names = [this](const SettingsProfileElements & elements)
     {
         std::unordered_set<String> names;
-        boost::container::flat_set<UUID> visited_profiles;
+        std::flat_set<UUID> visited_profiles;
         std::function<void(const SettingsProfileElements &)> collect = [&](const SettingsProfileElements & list)
         {
             for (const auto & element : list)
@@ -257,7 +257,7 @@ void SettingsConstraints::check(
     bool actor_is_config_defined,
     const SettingsConstraints * resolved_constraints) const
 {
-    boost::container::flat_set<UUID> visited_profiles;
+    std::flat_set<UUID> visited_profiles;
     checkProfileElements(
         current_settings, profile_elements, source, visited_profiles, skip_config_defined_profiles, actor_is_config_defined, resolved_constraints);
 }
@@ -266,7 +266,7 @@ void SettingsConstraints::checkProfileElements(
     const Settings & current_settings,
     const SettingsProfileElements & profile_elements,
     SettingSource source,
-    boost::container::flat_set<UUID> & visited_profiles,
+    std::flat_set<UUID> & visited_profiles,
     bool skip_config_defined_profiles,
     bool actor_is_config_defined,
     const SettingsConstraints * resolved_constraints) const

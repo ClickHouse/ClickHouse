@@ -9,12 +9,10 @@
 #include <Common/logger_useful.h>
 #include <Common/re2.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/StringUtils.h>
 #include <Core/SettingsFields.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/URI.h>
-#include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include <IO/S3/Client.h>
 #include <IO/S3/AwsFormat.h>
 #include <IO/S3/Credentials.h>
@@ -127,7 +125,7 @@ String extractRegionFromBroker(const String & broker_address)
         broker_host = broker_host.substr(0, colon_pos);
     }
 
-    boost::algorithm::to_lower(broker_host);
+    toLowerASCII(broker_host);
 
     static const RE2 region_pattern(R"(\.kafka(?:-serverless)?\.([a-z0-9-]+)\.(?:vpce\.)?amazonaws\.com(?:\.cn)?$)");
     std::string region;
@@ -154,7 +152,7 @@ static void prepareOAuthContext(
         {
             size_t comma = broker_list.find(',', start);
             String broker = broker_list.substr(start, comma == String::npos ? String::npos : comma - start);
-            boost::trim(broker);
+            broker = std::string(trimWhitespace(broker));
             effective_region = extractRegionFromBroker(broker);
             if (!effective_region.empty())
             {
@@ -206,7 +204,7 @@ static void prepareOAuthContext(
         context_holder->provider = provider;
         context_holder->region = effective_region;
     }
-    else if (!boost::iequals(context_holder->region, effective_region))
+    else if (!equalsCaseInsensitive(context_holder->region, effective_region))
     {
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,

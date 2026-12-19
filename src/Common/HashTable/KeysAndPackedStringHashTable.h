@@ -9,7 +9,7 @@
 
 #include <base/arithmeticOverflow.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <limits>
 #include <tuple>
@@ -83,7 +83,7 @@ template <
     typename KeysHash,
     typename Grower = HashTableGrowerWithPrecalculation<>,
     typename Allocator = HashTableAllocator>
-class KeysAndPackedStringHashTable : private boost::noncopyable
+class KeysAndPackedStringHashTable : private noncopyable
 {
 public:
     using Key = KeysAndPackedString<Keys>;
@@ -541,7 +541,7 @@ template <
     typename KeysHash,
     typename Allocator = HashTableAllocator,
     size_t bits_for_bucket = DEFAULT_BITS_FOR_BUCKET>
-class TwoLevelKeysAndPackedStringHashTable : private boost::noncopyable
+class TwoLevelKeysAndPackedStringHashTable : private noncopyable
 {
 public:
     using Impl = KeysAndPackedStringHashTable<Keys, TMapped, KeysHash, TwoLevelHashTableGrower<>, Allocator>;

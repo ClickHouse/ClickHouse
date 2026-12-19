@@ -8,7 +8,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #if defined(__ELF__)
 #include <Common/CompactSymbols.h>
 #endif
@@ -33,7 +33,7 @@ class MachO;
   * Used as a replacement for "dladdr" function which is extremely slow.
   * It works better than "dladdr" because it also allows to search private symbols, that are not participated in shared linking.
   */
-class SymbolIndex : private boost::noncopyable
+class SymbolIndex : private noncopyable
 {
 protected:
     SymbolIndex() { load(); }

@@ -73,7 +73,8 @@
 #include <IO/parseURI.h>
 
 #include <algorithm>
-#include <boost/algorithm/string/case_conv.hpp>
+#include <iterator>
+#include <Common/StringUtils.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
@@ -2942,7 +2943,7 @@ String StorageURL::resolveURLBase(const String & url, const String & base, const
         /// the leading slashes and resolve to an absolute local path, preserving the semantics
         /// that the `Filesystem` database had for absolute paths.
         String scheme = base.substr(0, scheme_end);
-        boost::to_lower(scheme);
+        toLowerASCII(scheme);
         if (scheme == "file")
         {
             auto non_slash = url.find_first_not_of('/');
@@ -3011,7 +3012,7 @@ String extractSchemeLower(const String & url)
     if (pos == String::npos)
         return {};
     String scheme = url.substr(0, pos);
-    boost::to_lower(scheme);
+    toLowerASCII(scheme);
     return scheme;
 }
 }
@@ -3079,7 +3080,7 @@ String getLocalPathFromFileURL(const String & url)
     if (scheme_pos != String::npos)
     {
         String scheme = url.substr(0, scheme_pos);
-        boost::to_lower(scheme);
+        toLowerASCII(scheme);
         if (scheme == "file")
             /// `file:///abs/path` -> `/abs/path` (absolute), `file://relative.csv` -> `relative.csv` (relative to user_files).
             return url.substr(scheme_pos + std::string_view("://").size());
@@ -3094,7 +3095,7 @@ AzureURLParts parseAzureURL(const String & url)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Malformed Azure URL: {}", url);
 
     String scheme = url.substr(0, scheme_pos);
-    boost::to_lower(scheme);
+    toLowerASCII(scheme);
     String rest = url.substr(scheme_pos + 3);
 
     /// Split off the query string (a SAS token such as `?sp=...&sig=...`) before parsing the host and
@@ -3132,7 +3133,7 @@ AzureURLParts parseAzureURL(const String & url)
 
         /// The Blob endpoint of an account is its `dfs` host with the service label replaced, in every Azure cloud and in Fabric.
         String blob_host = host;
-        boost::to_lower(blob_host);
+        toLowerASCII(blob_host);
         if (auto dfs_pos = blob_host.find(".dfs."); dfs_pos != String::npos)
             blob_host.replace(dfs_pos, std::string_view(".dfs.").size(), ".blob.");
         else if (!blob_host.contains('.'))

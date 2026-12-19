@@ -174,7 +174,7 @@ namespace
 /// The CPU slot that the current thread runs on. It is created and destroyed on that thread:
 /// a CPU lease charges the workload with the CPU time that the thread has spent in between.
 /// While the thread waits for a read (e.g. from object storage), `CPULeaseParkGuard` gives the slot to other threads.
-struct CPUSlotHolder : boost::noncopyable
+struct CPUSlotHolder : noncopyable
 {
     CPUSlotHolder(AcquiredSlotPtr slot_, bool preemptible)
         : slot(std::move(slot_))

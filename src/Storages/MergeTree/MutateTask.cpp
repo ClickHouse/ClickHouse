@@ -62,7 +62,6 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/Statistics/Statistics.h>
-#include <boost/algorithm/string/replace.hpp>
 #include <Common/FailPoint.h>
 #include <Common/Jemalloc.h>
 #include <Common/ThreadStatus.h>
@@ -74,6 +73,7 @@
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 
+#include <iterator>
 #include <span>
 
 
@@ -2521,7 +2521,9 @@ static NameToNameVector collectFilesForRenames(
                         auto storage_settings = source_part->storage.getSettings();
 
                         String full_stream_from = ISerialization::getFileNameForStream(command.column_name, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
-                        String full_stream_to = boost::replace_first_copy(full_stream_from, escaped_name_from, escaped_name_to);
+                        String full_stream_to = full_stream_from;
+                        if (size_t pos = full_stream_to.find(escaped_name_from); !escaped_name_from.empty() && pos != String::npos)
+                            full_stream_to.replace(pos, escaped_name_from.size(), escaped_name_to);
 
                         auto stream_from = IMergeTreeDataPart::getStreamNameForColumn(command.column_name, substream_path, ".bin", source_part->checksums, storage_settings);
                         if (!stream_from)

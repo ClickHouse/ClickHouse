@@ -3,9 +3,9 @@
 #if USE_HIVE
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/case_conv.hpp>
 #include <fmt/core.h>
+#include <fmt/ranges.h>
+#include <Common/StringUtils.h>
 #include <Poco/URI.h>
 #include <Common/logger_useful.h>
 #include <Common/CurrentMetrics.h>
@@ -496,7 +496,7 @@ void StorageHive::lazyInitialize()
         for (const auto & field : table_schema)
         {
             String name{field.name};
-            boost::to_lower(name);
+            toLowerASCII(name);
             text_input_field_names[i++] = std::move(name);
         }
     }
@@ -590,7 +590,7 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFilesFromPartition(
     PruneLevel prune_level) const
 {
     LOG_DEBUG(
-        log, "Collect hive files from partition {}, prune_level:{}", boost::join(partition.values, ","), pruneLevelToString(prune_level));
+        log, "Collect hive files from partition {}, prune_level:{}", fmt::join(partition.values, ","), pruneLevelToString(prune_level));
 
     /// Skip partition "__HIVE_DEFAULT_PARTITION__"
     bool has_default_partition = false;
@@ -671,7 +671,7 @@ HiveFilesWithSkipSplits StorageHive::collectHiveFilesFromPartition(
                 log,
                 "Append hive file {} from partition {}, prune_level:{}",
                 hive_file.file->getPath(),
-                boost::join(partition.values, ","),
+                fmt::join(partition.values, ","),
                 pruneLevelToString(prune_level));
             hive_files.push_back(std::move(hive_file));
         }

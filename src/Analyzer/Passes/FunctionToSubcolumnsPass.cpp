@@ -53,7 +53,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 #include <stack>
 
@@ -256,7 +256,7 @@ bool sourceHasColumnCaseInsensitive(const QueryTreeNodePtr & column_source, cons
         return false;
 
     for (const auto & column : storage_snapshot->getColumns(GetColumnsOptions::All))
-        if (boost::iequals(column.name, column_name))
+        if (equalsCaseInsensitive(column.name, column_name))
             return true;
 
     return false;

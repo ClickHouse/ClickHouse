@@ -4,7 +4,7 @@
 #include <Core/SettingsFields.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTFunction.h>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Backups/SettingsFieldOptionalBool.h>
 #include <Backups/SettingsFieldOptionalUUID.h>
@@ -32,20 +32,20 @@ namespace
             if (field.getType() == Field::Types::String)
             {
                 const String & str = field.safeGet<String>();
-                if (str == "1" || boost::iequals(str, "true") || boost::iequals(str, "create"))
+                if (str == "1" || equalsCaseInsensitive(str, "true") || equalsCaseInsensitive(str, "create"))
                 {
                     value = RestoreTableCreationMode::kCreate;
                     return;
                 }
 
-                if (str == "0" || boost::iequals(str, "false") || boost::iequals(str, "must exist") || boost::iequals(str, "must-exist"))
+                if (str == "0" || equalsCaseInsensitive(str, "false") || equalsCaseInsensitive(str, "must exist") || equalsCaseInsensitive(str, "must-exist"))
                 {
                     value = RestoreTableCreationMode::kMustExist;
                     return;
                 }
 
-                if (boost::iequals(str, "if not exists") || boost::iequals(str, "if-not-exists")
-                    || boost::iequals(str, "create if not exists") || boost::iequals(str, "create-if-not-exists"))
+                if (equalsCaseInsensitive(str, "if not exists") || equalsCaseInsensitive(str, "if-not-exists")
+                    || equalsCaseInsensitive(str, "create if not exists") || equalsCaseInsensitive(str, "create-if-not-exists"))
                 {
                     value = RestoreTableCreationMode::kCreateIfNotExists;
                     return;
@@ -113,20 +113,20 @@ namespace
             if (field.getType() == Field::Types::String)
             {
                 const String & str = field.safeGet<String>();
-                if (str == "1" || boost::iequals(str, "true") || boost::iequals(str, "create"))
+                if (str == "1" || equalsCaseInsensitive(str, "true") || equalsCaseInsensitive(str, "create"))
                 {
                     value = RestoreAccessCreationMode::kCreate;
                     return;
                 }
 
-                if (boost::iequals(str, "if not exists") || boost::iequals(str, "if-not-exists")
-                    || boost::iequals(str, "create if not exists") || boost::iequals(str, "create-if-not-exists"))
+                if (equalsCaseInsensitive(str, "if not exists") || equalsCaseInsensitive(str, "if-not-exists")
+                    || equalsCaseInsensitive(str, "create if not exists") || equalsCaseInsensitive(str, "create-if-not-exists"))
                 {
                     value = RestoreAccessCreationMode::kCreateIfNotExists;
                     return;
                 }
 
-                if (boost::iequals(str, "replace") || boost::iequals(str, "create or replace") || boost::iequals(str, "create-or-replace"))
+                if (equalsCaseInsensitive(str, "replace") || equalsCaseInsensitive(str, "create or replace") || equalsCaseInsensitive(str, "create-or-replace"))
                 {
                     value = RestoreAccessCreationMode::kReplace;
                     return;

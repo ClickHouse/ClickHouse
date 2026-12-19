@@ -6,6 +6,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ErrnoException.h>
 #include <base/defines.h>
+#include <unistd.h>
 #include <cerrno>
 
 

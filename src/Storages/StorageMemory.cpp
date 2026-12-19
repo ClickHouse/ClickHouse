@@ -8,7 +8,7 @@
 
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/DatabasesCommon.h>
 #include <Interpreters/MutationsInterpreter.h>
@@ -54,6 +54,7 @@
 #include <Common/FailPoint.h>
 #include <Common/FileChecker.h>
 #include <Common/formatReadable.h>
+#include <iterator>
 
 
 namespace DB
@@ -537,7 +538,7 @@ void StorageMemory::alter(const DB::AlterCommands & params, DB::ContextPtr conte
 
 namespace
 {
-    class MemoryBackup : public IBackupEntriesLazyBatch, boost::noncopyable
+    class MemoryBackup : public IBackupEntriesLazyBatch, ::noncopyable
     {
     public:
         MemoryBackup(

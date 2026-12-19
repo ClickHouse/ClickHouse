@@ -964,7 +964,7 @@ private:
     char padding[DB::CH_CACHE_LINE_SIZE] = {}; // to avoid false sharing
 };
 
-class ThreadMetricsGroup : public boost::noncopyable
+class ThreadMetricsGroup : public noncopyable
 {
 public:
     explicit ThreadMetricsGroup(size_t size = 0)

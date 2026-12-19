@@ -3,7 +3,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Core/UUID.h>
 #include <Core/Types.h>
-#include <boost/container/flat_set.hpp>
+#include <flat_set>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -53,7 +53,7 @@ struct RolesOrUsersSet
 
     /// Checks if a specified ID matches this RolesOrUsersSet.
     [[nodiscard]] bool match(const UUID & id) const;
-    [[nodiscard]] bool match(const UUID & user_id, const boost::container::flat_set<UUID> & enabled_roles) const;
+    [[nodiscard]] bool match(const UUID & user_id, const std::flat_set<UUID> & enabled_roles) const;
 
     /// Throws ACCESS_DENIED if any explicitly listed User belongs to the users.xml storage.
     void throwIfTargetingUsersFromUsersConfig(const AccessControl & access_control) const;
@@ -77,8 +77,8 @@ struct RolesOrUsersSet
     void removeDependencies(const std::unordered_set<UUID> & dependencies_ids);
 
     bool all = false;
-    boost::container::flat_set<UUID> ids;
-    boost::container::flat_set<UUID> except_ids;
+    std::flat_set<UUID> ids;
+    std::flat_set<UUID> except_ids;
 
 private:
     void init(const ASTRolesOrUsersSet & ast, const AccessControl * access_control = nullptr, const std::optional<UUID> & current_user_id = {});

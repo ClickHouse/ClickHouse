@@ -32,7 +32,7 @@
 #include <Storages/ObjectStorage/Utils.h>
 #include <Interpreters/DeltaMetadataLog.h>
 #include <Formats/FormatFilterInfo.h>
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 namespace CurrentMetrics
 {
@@ -849,7 +849,7 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     /// ORC and Avro read any mapper as Iceberg metadata, so only Parquet may be handed one.
     const auto & timestamp_ntz_paths = delta_transaction->getTimestampNtzPaths();
     FormatFilterInfoPtr format_filter_info;
-    if (!timestamp_ntz_paths.empty() && boost::iequals(configuration->format, "Parquet"))
+    if (!timestamp_ntz_paths.empty() && equalsCaseInsensitive(configuration->format, "Parquet"))
     {
         auto column_mapper = std::make_shared<ColumnMapper>();
         column_mapper->setLocalTimestampPaths(ColumnMapper::Paths(timestamp_ntz_paths.begin(), timestamp_ntz_paths.end()));

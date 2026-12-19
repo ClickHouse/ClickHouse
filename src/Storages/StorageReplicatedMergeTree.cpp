@@ -143,9 +143,7 @@
 #include <IO/SharedThreadPools.h>
 
 #include <base/types.h>
-#include <boost/algorithm/string.hpp>
-#include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/replace.hpp>
+#include <fmt/ranges.h>
 
 #include <algorithm>
 #include <ctime>
@@ -974,13 +972,13 @@ void StorageReplicatedMergeTree::waitMutationToFinishOnReplicas(
         if (only_active)
         {
             LOG_INFO(log, "Mutation {} is finished on all active replicas, will not wait for the inactive ones: {}. "
-                     "They will apply it when they become active", mutation_id, boost::algorithm::join(inactive_replicas, ", "));
+                     "They will apply it when they become active", mutation_id, fmt::join(inactive_replicas, ", "));
             return;
         }
 
         throw Exception(ErrorCodes::UNFINISHED,
                         "Mutation is not finished because some replicas are inactive right now: {}. Mutation will be done asynchronously",
-                        boost::algorithm::join(inactive_replicas, ", "));
+                        fmt::join(inactive_replicas, ", "));
     }
 }
 
@@ -3710,7 +3708,7 @@ bool StorageReplicatedMergeTree::executeReplaceRange(LogEntry & entry)
                     parts_to_remove_str += " ";
                 }
                 LOG_TRACE(log, "Replacing {} parts {}with {} parts {}", parts_to_remove.size(), parts_to_remove_str,
-                          final_parts.size(), boost::algorithm::join(final_part_names, ", "));
+                          final_parts.size(), fmt::join(final_part_names, ", "));
             }
         }
 
@@ -11771,7 +11769,7 @@ zkutil::EphemeralNodeHolderPtr StorageReplicatedMergeTree::lockSharedDataTempora
         return {};
 
     String id = part_id;
-    boost::replace_all(id, "/", "_");
+    replaceAll(id, "/", "_");
 
     String zc_zookeeper_path = getZeroCopyPartPath(*getSettings(), disk->getDataSourceDescription().name(), getTableSharedID(),
         part_name, zookeeper_path, getContext())[0];
@@ -11816,7 +11814,7 @@ void StorageReplicatedMergeTree::getLockSharedDataOps(
         return;
 
     String id = part.getUniqueId();
-    boost::replace_all(id, "/", "_");
+    replaceAll(id, "/", "_");
 
     Strings zc_zookeeper_paths = getZeroCopyPartPath(
         *getSettings(), part.getDataPartStorage().getDiskType(), getTableSharedID(),
@@ -11843,7 +11841,7 @@ void StorageReplicatedMergeTree::getLockSharedDataOps(
             LOG_DEBUG(log, "Locking shared node {} with hardlinks from the other shared node {}, "
                            "hardlinks: [{}]",
                       zookeeper_node, path_to_set_hardlinked_files,
-                      boost::algorithm::join(hardlinks, ","));
+                      fmt::join(hardlinks, ","));
         }
 
         getZeroCopyLockNodeCreateOps(
@@ -11871,7 +11869,7 @@ void StorageReplicatedMergeTree::lockSharedData(
         return;
 
     String id = part.getUniqueId();
-    boost::replace_all(id, "/", "_");
+    replaceAll(id, "/", "_");
 
     Strings zc_zookeeper_paths = getZeroCopyPartPath(
         *getSettings(), part.getDataPartStorage().getDiskType(), getTableSharedID(),
@@ -12094,7 +12092,7 @@ std::pair<bool, NameSet> getParentLockedBlobs(const ZooKeeperWithFaultInjectionP
 
             if (!files_not_to_remove_str.empty())
             {
-                boost::split(files_not_to_remove, files_not_to_remove_str, boost::is_any_of("\n "));
+                splitByAnyOf(files_not_to_remove, files_not_to_remove_str, "\n ");
                 LOG_TRACE(log, "Found files not to remove from parent part {}: [{}]", part_candidate_info_str, fmt::join(files_not_to_remove, ", "));
             }
             else
@@ -12135,7 +12133,7 @@ std::pair<bool, NameSet> StorageReplicatedMergeTree::unlockSharedDataByID(
         const String & replica_name_, const std::string & disk_type, const ZooKeeperWithFaultInjectionPtr & zookeeper_ptr, const MergeTreeSettings & settings,
         LoggerPtr logger, const String & zookeeper_path_old, MergeTreeDataFormatVersion data_format_version, const ContextPtr & local_context)
 {
-    boost::replace_all(part_id, "/", "_");
+    replaceAll(part_id, "/", "_");
 
     auto part_name = part_info.getPartNameV1();
 
@@ -12153,7 +12151,7 @@ std::pair<bool, NameSet> StorageReplicatedMergeTree::unlockSharedDataByID(
         if (!files_not_to_remove_str.empty())
         {
             NameSet path_files_not_to_remove;
-            boost::split(path_files_not_to_remove, files_not_to_remove_str, boost::is_any_of("\n "));
+            splitByAnyOf(path_files_not_to_remove, files_not_to_remove_str, "\n ");
             files_not_to_remove.insert(path_files_not_to_remove.begin(), path_files_not_to_remove.end());
         }
 
@@ -12795,7 +12793,7 @@ void StorageReplicatedMergeTree::getZeroCopyLockNodeCreateOps(
         requests.emplace_back(zkutil::makeCreateRequest(zookeeper_node, "", mode));
         if (!path_to_set_hardlinked_files.empty() && !hardlinked_files.empty())
         {
-            std::string data = boost::algorithm::join(hardlinked_files, "\n");
+            std::string data = fmt::format("{}", fmt::join(hardlinked_files, "\n"));
             /// List of files used to detect hardlinks. path_to_set_hardlinked_files --
             /// is a path to source part zero copy node. During part removal hardlinked
             /// files will be left for source part.
@@ -12807,7 +12805,7 @@ void StorageReplicatedMergeTree::getZeroCopyLockNodeCreateOps(
         Coordination::Requests ops;
         if (!path_to_set_hardlinked_files.empty() && !hardlinked_files.empty())
         {
-            std::string data = boost::algorithm::join(hardlinked_files, "\n");
+            std::string data = fmt::format("{}", fmt::join(hardlinked_files, "\n"));
             /// List of files used to detect hardlinks. path_to_set_hardlinked_files --
             /// is a path to source part zero copy node. During part removal hardlinked
             /// files will be left for source part.

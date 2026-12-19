@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <unistd.h>
 
-#include <boost/algorithm/string/split.hpp>
+#include <Common/StringUtils.h>
 
 #include <Columns/IColumn.h>
 
@@ -249,7 +249,7 @@ void registerStorageExecutable(StorageFactory & factory)
         auto script_name_with_arguments_value = checkAndGetLiteralArgument<String>(args.engine_args[0], "script_name_with_arguments_value");
 
         VectorWithMemoryTracking<String> script_name_with_arguments;
-        boost::split(script_name_with_arguments, script_name_with_arguments_value, [](char c) { return c == ' '; });
+        splitByPredicate(script_name_with_arguments, script_name_with_arguments_value, [](char c) { return c == ' '; });
 
         auto script_name = script_name_with_arguments[0];
         script_name_with_arguments.erase(script_name_with_arguments.begin());

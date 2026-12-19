@@ -13,8 +13,7 @@
 #include <Core/ProtocolDefines.h>
 #include <Common/Exception.h>
 
-#include <boost/algorithm/string/split.hpp>
-#include <boost/algorithm/string/classification.hpp>
+#include <Common/StringUtils.h>
 
 namespace DB
 {
@@ -71,7 +70,7 @@ TaskCollectors TaskCollectors::parse(std::string_view value)
 {
     TaskCollectors result;
     std::vector<std::string_view> names;
-    boost::split(names, value, boost::is_any_of(","));
+    splitByAnyOf(names, value, ",");
     for (auto name : names)
     {
         if (name == COLLECTOR_LOGS)

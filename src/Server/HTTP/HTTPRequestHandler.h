@@ -3,12 +3,12 @@
 #include <Server/HTTP/HTTPServerRequest.h>
 #include <Server/HTTP/HTTPServerResponse.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
 
-class HTTPRequestHandler : private boost::noncopyable
+class HTTPRequestHandler : private noncopyable
 {
 public:
     virtual ~HTTPRequestHandler() = default;

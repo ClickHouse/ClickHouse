@@ -49,7 +49,7 @@ struct StreamSourceAddress
 /// Index of a worker in `TaskToHostMap::getWorkerAddresses`.
 using WorkerIndex = size_t;
 
-class TaskToHostMap : public boost::noncopyable
+class TaskToHostMap : public noncopyable
 {
 public:
     TaskToHostMap(const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_);

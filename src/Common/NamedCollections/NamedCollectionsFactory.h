@@ -6,7 +6,7 @@
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/hashed_index.hpp>
 #include <boost/multi_index/composite_key.hpp>
@@ -60,7 +60,7 @@ using NamedCollectionDependencies = boost::multi_index_container<
     >
 >;
 
-class NamedCollectionFactory : boost::noncopyable
+class NamedCollectionFactory : noncopyable
 {
 public:
     static NamedCollectionFactory & instance();

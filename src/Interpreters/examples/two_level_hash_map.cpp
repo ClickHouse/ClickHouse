@@ -13,6 +13,7 @@
 #include <AggregateFunctions/UniquesHashSet.h>
 
 #include <base/types.h>
+#include <unistd.h>
 #include <IO/ReadBufferFromFile.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Common/HashTable/TwoLevelHashTable.h>

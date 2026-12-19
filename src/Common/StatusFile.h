@@ -2,7 +2,7 @@
 
 #include <string>
 #include <functional>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -13,7 +13,7 @@ class WriteBuffer;
 
 /** Provides that no more than one server works with one data directory.
   */
-class StatusFile : private boost::noncopyable
+class StatusFile : private noncopyable
 {
 public:
     using FillFunction = std::function<void(WriteBuffer &)>;

@@ -17,7 +17,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <boost/algorithm/string/replace.hpp>
+#include <Common/StringUtils.h>
 
 
 /// `BlockReaderFactory`, `BlockReaderRemote`, `BlockReaderLocal` and `BlockReaderLocalLegacy` in Hadoop.
@@ -316,7 +316,8 @@ private:
 /// The same as `BlockReaderFactory.requestFileDescriptors` in Hadoop.
 std::pair<FileDescriptor, FileDescriptor> requestShortCircuitFds(const BlockReaderContext & context, const DatanodeInfo & datanode, const ExtendedBlock & block, const Token & token)
 {
-    const String path = boost::replace_all_copy(context.settings->domain_socket_path, "_PORT", std::to_string(datanode.xfer_port));
+    String path = context.settings->domain_socket_path;
+    replaceAll(path, "_PORT", std::to_string(datanode.xfer_port));
     Poco::Net::StreamSocket socket(Poco::Net::SocketAddress::UNIX_LOCAL);
     connectSocket(socket, Poco::Net::SocketAddress(Poco::Net::SocketAddress::UNIX_LOCAL, path), context.settings->input_connect_timeout);
     socket.setReceiveTimeout(context.settings->input_read_timeout);
