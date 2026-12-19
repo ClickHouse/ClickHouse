@@ -40,7 +40,8 @@ public:
     /// Names of the partition spec fields. A manifest names its partition fields by them, not by the source columns.
     [[nodiscard]] const std::vector<String> & getPartitionFieldNames() const { return partition_field_names; }
 
-    /// Types of the keys `partitionChunk` returns: Iceberg `int` for `truncate[W]` of an `int` column, else the transform function's type.
+    /// Types of the keys `partitionChunk` returns: Iceberg `int` for `bucket[N]` and for `truncate[W]` of an `int` column,
+    /// else the transform function's type.
     [[nodiscard]] const DataTypes & getResultTypes() const { return result_data_types; }
 
     /// Types of the transform functions. They also hold the `long` keys older ClickHouse versions recorded for `int` columns.
