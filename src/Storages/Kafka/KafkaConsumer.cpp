@@ -509,7 +509,8 @@ void KafkaConsumer::doPoll(const std::atomic<bool> & reading_cancelled)
             /// interrupted.
             const Kafka::Net::InterruptionScope interruption(stopped);
             const Kafka::Net::InterruptionScope cancellation(reading_cancelled);
-            new_messages = consumer->poll(std::chrono::milliseconds(actual_poll_timeout_ms), batch_size);
+            new_messages = consumer->poll(
+                std::chrono::milliseconds(actual_poll_timeout_ms), poll_batch_size_override ? poll_batch_size_override : batch_size);
         }
         catch (const Kafka::Exception & e)
         {
