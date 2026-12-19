@@ -2,6 +2,7 @@
 #include <Storages/MergeTree/MutatePlainMergeTreeTask.h>
 
 #include <Storages/StorageMergeTree.h>
+#include <Storages/MergeTree/DeferredPartsSync.h>
 #include <Storages/MergeTree/MergedPartOffsets.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
@@ -163,6 +164,16 @@ bool MutatePlainMergeTreeTask::executeStep()
 #endif
                 if (data_part_storage.hasActiveTransaction())
                     data_part_storage.commitTransaction();
+
+                /// A mutation hardlinks or copies the files it does not rewrite, and `need_sync` reaches only the files it writes.
+                if (new_part->sync_before_commit
+                    && storage.getStoragePolicy()->getDiskByName(data_part_storage.getDiskName())->getDataSourceDescription().type
+                        == DataSourceType::Local)
+                {
+                    DeferredPartsSync part_sync;
+                    part_sync.add(new_part);
+                    part_sync.syncAll();
+                }
 
                 FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_before_rename_part);
 
