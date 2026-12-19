@@ -28,7 +28,7 @@ The following table describes each policy of the bootstrap IAM role, `ClickHouse
 | `ClickHouse-KMS-Policy` (optional, off by default) | Read key details. Create grants on keys. | Only KMS keys in the ClickHouse BYOC AWS account | EKS secret encryption |
 | `ClickHouse-KMSTDE-Policy` (optional, off by default) | Create KMS keys. Read keys and key policies. Turn on key rotation. Tag keys. No encrypt, decrypt, key policy change, or key deletion. | Tag `clickhouse-byoc=true`, which the role can add to any key whose key policy allows it | Keys for Transparent Data Encryption (TDE) |
 
-For the exact policy documents, see the [Terraform module](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/aws/main.tf) or the [CloudFormation template](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml).
+For the exact policy documents, see the [Terraform module](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/blob/main/main.tf) or the [CloudFormation template](https://s3.us-east-2.amazonaws.com/clickhouse-public-resources.clickhouse.cloud/cf-templates/byoc_v2.yaml).
 
 ## Additional IAM roles created by the controller {#additional-iam-roles-created-by-the-controller}
 
@@ -51,4 +51,4 @@ Each role has the prefix `<infra>-<region>-`. `<infra>` is the name of your BYOC
 | `clickhouse-scraper` | Assume a ClickHouse role. No other permissions. | Sends usage data for billing to ClickHouse |
 | `kube-metric-forwarder-asc` | Assume a ClickHouse role. No other permissions. | Sends Kubernetes metrics to ClickHouse for autoscaling |
 
-For the exact policy documents, see the [Terraform module](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/aws-per-infra-iam/main.tf).
+For the exact policy documents, see the [Terraform module](https://github.com/ClickHouse/terraform-aws-byoc-onboarding/blob/main/modules/per-infra-iam/main.tf).
