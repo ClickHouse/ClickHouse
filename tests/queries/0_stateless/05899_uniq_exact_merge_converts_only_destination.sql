@@ -55,10 +55,10 @@ SETTINGS enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold = 
 
 -- Without keys: the states of the threads, then the states of the streams.
 SELECT uniqExact(number) FROM numbers_mt(600000)
-SETTINGS max_threads = 32, max_block_size = 4096, optimize_uniq_exact_radix_partitioning = 0;
+SETTINGS max_threads = 32, max_block_size = 4096;
 
 SELECT uniqExact(number + shardNum() * 1000000) FROM remote('127.0.0.{1,2,3}', numbers(60000))
-SETTINGS max_threads = 4, optimize_uniq_exact_radix_partitioning = 0;
+SETTINGS max_threads = 4;
 
 -- One thread: nothing is merged.
 SELECT k = 0 AS hot, count(), sum(u), sum(c)

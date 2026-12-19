@@ -11,7 +11,6 @@ namespace DB
 {
 
 class IDataPartStorage;
-class IMergeTreeDataPart;
 
 /// Primitive file-I/O helpers for delete-bitmap files
 namespace DeleteBitmapFileOps
@@ -26,9 +25,9 @@ namespace DeleteBitmapFileOps
         std::string target;
 
         /// No committed transaction has csn 0, so a recorded version can only be an inherited one.
-        [[nodiscard]] bool isCarried() const { return version != 0; }
+        bool isCarried() const { return version != 0; }
 
-        [[nodiscard]] std::string fileName() const
+        std::string fileName() const
         {
             return isCarried()
                 ? DeleteBitmap::fileNameForCarriedTarget(version, target)
@@ -36,7 +35,7 @@ namespace DeleteBitmapFileOps
         }
 
         /// The `system.parts` form: the name without the prefix and suffix all of them share.
-        [[nodiscard]] std::string toString() const;
+        std::string toString() const;
 
         bool operator==(const BitmapFile & other) const = default;
     };
@@ -66,10 +65,6 @@ namespace DeleteBitmapFileOps
     /// Null when the file is absent -- the one outcome a caller interprets rather than treats as
     /// a failure.
     DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const BitmapFile & file);
-
-    /// Remove the bitmap files a mutation's clone took from its source, and from its `checksums.txt`.
-    /// Returns the removed files.
-    std::vector<BitmapFile> removeClonedBitmaps(IMergeTreeDataPart & clone);
 
 }
 

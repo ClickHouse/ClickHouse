@@ -609,7 +609,7 @@ CREATE TABLE sum_map
     `timeslot` DateTime,
     `statusMap` Nested(status UInt16, requests UInt64)
 )
-ENGINE = Log;
+ENGINE = Log
 
 INSERT INTO sum_map VALUES
     ('2000-01-01', '2000-01-01 00:00:00', [1, 2, 3], [10, 10, 10]),
@@ -657,7 +657,7 @@ CREATE TABLE sum_map
     `timeslot` DateTime,
     `statusMap` Nested(status UInt8, requests UInt8)
 )
-ENGINE = Log;
+ENGINE = Log
 
 INSERT INTO sum_map VALUES
     ('2000-01-01', '2000-01-01 00:00:00', [1, 2, 3], [10, 10, 10]),
@@ -690,11 +690,7 @@ SELECT sumMapFiltered([1, 4, 8])(statusMap.status, statusMap.requests) as summap
 
 Returns a value of the next event that matched an event chain.
 
-_Experimental function, `SET enable_funnel_functions = 1` to enable it._
-
-<Note>
-In versions 21.7 to 26.8, enable `sequenceNextNode` with `SET allow_experimental_funnel_functions = 1;`.
-</Note>
+_Experimental function, `SET allow_experimental_funnel_functions = 1` to enable it._
 
 **Syntax**
 
