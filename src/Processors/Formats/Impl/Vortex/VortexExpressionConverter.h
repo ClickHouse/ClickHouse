@@ -18,6 +18,7 @@ namespace DB
 {
 class RPNBuilderTreeNode;
 class RPNBuilderFunctionTreeNode;
+struct FormatTopKFilterInfo;
 }
 
 namespace DB::Vortex
@@ -62,6 +63,11 @@ public:
     /// subtree cannot be translated. Throws on logical errors and on a failure in the library.
     [[nodiscard]] VortexExpressionPtr tryConvert(const RPNBuilderTreeNode & node, bool allow_widening) const;
 
+    /// `column <= threshold` (`>=` for a descending sort) with the running threshold of the query's
+    /// top-K, which the scan reads anew each time it evaluates the comparison. Returns null when the
+    /// scan cannot compare the sort column exactly as the sort does.
+    [[nodiscard]] VortexExpressionPtr tryConvertTopKThreshold(const FormatTopKFilterInfo & top_k_filter) const;
+
 private:
     /// A column reference that passed every pushdown gate: it exists in both the header and the
     /// file, its null-ness is not substituted away, and - unless the caller opted out - the two
@@ -96,12 +102,12 @@ private:
     /// exactly or not at all. Returns null when the value does not fit, and the atom is then not
     /// pushed down. A floating-point zero always becomes `+0.0`, and `is_float_zero`, when given,
     /// tells whether the literal is such a zero.
-    VortexExpressionPtr makeLiteral(
+    static VortexExpressionPtr makeLiteral(
         const ArrowIPC::ArrowType & file_type,
         const DataTypePtr & cmp_type,
         const Field & value,
         const DataTypePtr & value_type,
-        bool * is_float_zero = nullptr) const;
+        bool * is_float_zero = nullptr);
 
     /// Vortex compares floating-point values in their total order, and equal only when the bits
     /// are: `-0.0` is less than `+0.0`, and `NaN` is greater (or, negative, less) than every
@@ -128,7 +134,8 @@ private:
     /// fit the header type, and an atom on that column must not hide such a row by filtering it out
     /// before it is decoded. So the atom is widened to also keep every day outside the decodable
     /// range: those rows reach the decoder and throw as without the pushdown, while the zones that
-    /// hold only decodable days are pruned as before. Returns `atom` unchanged when the decoder
+    /// hold only decodable days are pruned as before. The same for the seconds of a timestamp that
+    /// a `DateTime` header does not read as they are. Returns `atom` unchanged when the decoder
     /// cannot throw, and null when the widening is not allowed or the range is not known.
     [[nodiscard]] VortexExpressionPtr keepUndecodableRows(const ResolvedColumn & column, VortexExpressionPtr atom, bool allow_widening) const;
 

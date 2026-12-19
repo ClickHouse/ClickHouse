@@ -13,7 +13,6 @@
 
 
 #include "Poco/Util/Application.h"
-#include "Poco/Util/SystemConfiguration.h"
 #include "Poco/Util/MapConfiguration.h"
 #include "Poco/Util/PropertyFileConfiguration.h"
 #include "Poco/Util/IniFileConfiguration.h"
@@ -88,7 +87,6 @@ void Application::setup()
 {
 	poco_assert (_pInstance == 0);
 
-	_pConfig->add(new SystemConfiguration, PRIO_SYSTEM, false, false);
 	_pConfig->add(new MapConfiguration, PRIO_APPLICATION, true, false);
 
 	addSubsystem(new LoggingSubsystem);
