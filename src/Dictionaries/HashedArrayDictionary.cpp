@@ -717,8 +717,7 @@ void HashedArrayDictionary<dictionary_key_type, sharded>::updateData()
 namespace
 {
 
-/// Appends the values of the rows `rows` of the data of a column. A NULL gets the default value of the type,
-/// as it does when the value is read through `Field`.
+/// A NULL gets the default value of the type, as when the value is read through `Field`.
 template <typename Value>
 NO_INLINE void insertValuesOfRows(
     PaddedPODArray<Value> & values, const Value * data, const UInt8 * null_map, const UInt64 * rows, size_t rows_size)
@@ -765,8 +764,6 @@ void HashedArrayDictionary<dictionary_key_type, sharded>::blockToAttributes(cons
     Arena & arena = *string_arenas[shard];
     const size_t attributes_size = attributes.size();
 
-    /// The values are read from the data of the column when it has the type of the attribute, and through `Field` otherwise.
-    /// For a nullable attribute this is the nested column of a `Nullable` column, with its null map.
     auto get_values_column = [](const Attribute & attribute, const IColumn & attribute_column, const UInt8 *& null_map) -> const IColumn *
     {
         null_map = nullptr;
@@ -784,8 +781,7 @@ void HashedArrayDictionary<dictionary_key_type, sharded>::blockToAttributes(cons
         return &attribute_column;
     };
 
-    /// `String` values are copied to the arena right after the key of their row, in the order of the attributes,
-    /// so the arena gets the same allocations in the same order as when the rows are inserted one by one.
+    /// `String` values are copied to the arena in the key loop, so they follow the key of their row.
     struct StringAttributeToInsert
     {
         PaddedPODArray<std::string_view> * values;
@@ -816,8 +812,7 @@ void HashedArrayDictionary<dictionary_key_type, sharded>::blockToAttributes(cons
 
     Field column_value_to_insert;
 
-    /// The rows of a batch whose keys are inserted (the first row of a key wins). A batch bounds this list,
-    /// because the block of a dictionary with `update_field` has all rows of the dictionary.
+    /// The first row of a key wins. Batches bound this list: the block of an `update_field` dictionary has all rows.
     static constexpr size_t max_batch_rows = 65536;
     PaddedPODArray<UInt64> inserted_rows;
     inserted_rows.reserve(std::min(keys_size, max_batch_rows));
@@ -878,7 +873,6 @@ void HashedArrayDictionary<dictionary_key_type, sharded>::blockToAttributes(cons
         const UInt64 * rows = inserted_rows.data();
         const size_t rows_size = inserted_rows.size();
 
-        /// The values of the other attributes are appended column by column, with one dispatch by the type per attribute.
         for (size_t attribute_index = 0; attribute_index < attributes_size; ++attribute_index)
         {
             auto & attribute = attributes[attribute_index];
