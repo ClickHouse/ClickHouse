@@ -20,3 +20,20 @@ AMBIGUOUS_IDENTIFIER
 12
 -- arguments are query text: resolved in the query ignoring case
 77	1
+-- column grant: the granted column resolves through the fallback
+1
+-- column grant: a non-granted column is denied
+ACCESS_DENIED
+-- the exact lower-case table (no grant) hides the granted mixed-case sibling
+ACCESS_DENIED
+-- SQL SECURITY DEFINER view body is read as written; the view resolves through the fallback
+3
+-- database-level ambiguity: two databases differ only in case and both hold the table
+AMBIGUOUS_IDENTIFIER
+-- the shard query text carries the real table name, not the lower-cased one
+1	0
+-- real column name in query_log.columns
+1
+-- lower-case file resolves, a mixed-case file is not reachable (external db is not scanned)
+1
+UNKNOWN_TABLE

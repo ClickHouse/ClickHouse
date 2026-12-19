@@ -49,12 +49,27 @@ SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1;
 
--- Note: a `view()` subquery shipped to a shard via `remote()` / `cluster()` is read as written on the shard
--- (the initiator lower-cases the subquery, its own scope, before shipping it), so a mixed-case identifier inside
--- it that differs from the real column case fails with a clear error there, never a wrong result. This is a
--- documented limitation of `enable_case_insensitive_identifiers`; it is not asserted here because the exact
--- error (unknown identifier vs unknown table) depends on how the shipped subquery qualifies its tables.
+SELECT '-- a view() subquery inside cluster() is lower-cased on the initiator, then read as written on the shard';
+-- The initiator lower-cases the body before shipping it, so a mixed-case column cannot be read on the shard
+-- whatever case it is written in (a clear error, never a wrong result).
+SELECT count() FROM cluster('test_cluster_two_shards', view(SELECT Id FROM {CLICKHOUSE_DATABASE:Identifier}.t_base)); -- { serverError UNKNOWN_IDENTIFIER }
+SELECT count() FROM cluster('test_cluster_two_shards', view(SELECT id FROM {CLICKHOUSE_DATABASE:Identifier}.t_base)); -- { serverError UNKNOWN_IDENTIFIER }
 
+SELECT '-- distributed INSERT ... SELECT ships the original query text: real-case identifiers work, a different case fails on the shard';
+-- Source and destination share one cluster so parallel_distributed_insert_select ships the SELECT to each shard.
+CREATE TABLE t_src (Id UInt64, UserName String) ENGINE = MergeTree ORDER BY Id;
+INSERT INTO t_src VALUES (1, 'a'), (2, 'b');
+CREATE TABLE t_src_dist AS t_src ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_src);
+CREATE TABLE t_dst (Id UInt64, UserName String) ENGINE = MergeTree ORDER BY Id;
+CREATE TABLE t_dst_dist AS t_dst ENGINE = Distributed('test_shard_localhost', currentDatabase(), t_dst);
+INSERT INTO t_dst_dist SELECT Id, UserName FROM t_src_dist SETTINGS parallel_distributed_insert_select = 2;
+SELECT count() FROM t_dst;
+INSERT INTO t_dst_dist SELECT id, username FROM t_src_dist SETTINGS parallel_distributed_insert_select = 2; -- { serverError UNKNOWN_IDENTIFIER }
+
+DROP TABLE t_dst_dist;
+DROP TABLE t_dst;
+DROP TABLE t_src_dist;
+DROP TABLE t_src;
 DROP VIEW v_base;
 DROP TABLE t_dist2;
 DROP TABLE t_dist;

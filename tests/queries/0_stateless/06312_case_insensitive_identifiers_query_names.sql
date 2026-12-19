@@ -1,7 +1,5 @@
--- Tests for `enable_case_insensitive_identifiers` (analyzer only): the QueryTreeBuilder lower-cases
--- identifiers and aliases. This test covers only query-internal names and already-lower-case tables /
--- columns; the database / table / column case-insensitive lookup fallback is added by later tasks.
-SET enable_analyzer = 1;
+-- Tests for `enable_case_insensitive_identifiers`: the QueryTreeBuilder lower-cases identifiers and
+-- aliases. This test covers query-internal names and already-lower-case tables and columns.
 
 -- Unaliased identifiers and aliases come back lower-cased in the result header.
 SELECT 1 AS A, a + 1 FORMAT TSVWithNames SETTINGS enable_case_insensitive_identifiers = 1;

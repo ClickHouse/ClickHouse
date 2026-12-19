@@ -1,5 +1,5 @@
 -- Database and table name resolution with enable_case_insensitive_identifiers.
--- Columns here are lower-case only (the column fallback does not exist yet).
+-- Columns here are lower-case only.
 
 SET enable_case_insensitive_identifiers = 1;
 
@@ -86,8 +86,7 @@ SELECT count() FROM no_such_db_06313.t; -- { serverError UNKNOWN_DATABASE }
 SELECT count() FROM MixedCaseNoDb_06313.t; -- { serverError UNKNOWN_DATABASE }
 SELECT count() FROM no_such_table_06313; -- { serverError UNKNOWN_TABLE }
 -- Existing database, missing table: the exact database skips the fallback scan and the code stays UNKNOWN_TABLE.
-CREATE DATABASE IF NOT EXISTS db_exists_06313;
-SELECT count() FROM db_exists_06313.no_such_table; -- { serverError UNKNOWN_TABLE }
+SELECT count() FROM {CLICKHOUSE_DATABASE:Identifier}.no_such_table; -- { serverError UNKNOWN_TABLE }
 
 -- With the setting off every case mismatch is unknown; only the exact name resolves, with the same codes.
 SET enable_case_insensitive_identifiers = 0;
@@ -96,10 +95,9 @@ SELECT id FROM LOWER; -- { serverError UNKNOWN_TABLE }
 SELECT joinGet(mixedjoin, 'v', toUInt64(1)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT count() FROM no_such_db_06313.t; -- { serverError UNKNOWN_DATABASE }
 SELECT count() FROM no_such_table_06313; -- { serverError UNKNOWN_TABLE }
-SELECT count() FROM db_exists_06313.no_such_table; -- { serverError UNKNOWN_TABLE }
+SELECT count() FROM {CLICKHOUSE_DATABASE:Identifier}.no_such_table; -- { serverError UNKNOWN_TABLE }
 SELECT 'off_exact', id FROM lower;
 
-DROP DATABASE db_exists_06313;
 DROP DICTIONARY MixedDict_06313;
 DROP DICTIONARY lowdict_06313;
 DROP VIEW v_mixed;

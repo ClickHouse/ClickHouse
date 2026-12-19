@@ -2,7 +2,6 @@
 -- then ignoring case, and only then the next step is tried. Most queries here run with the setting off and on
 -- and must return the same.
 
-SET enable_analyzer = 1;
 SET allow_experimental_correlated_subqueries = 1;
 SET enable_json_type = 1, allow_experimental_dynamic_type = 1;
 

@@ -32,3 +32,6 @@ Id	UserName
 -- parallel replicas: select-list alias in GROUP BY over a view
 alice	1
 bob	1
+-- a view() subquery inside cluster() is lower-cased on the initiator, then read as written on the shard
+-- distributed INSERT ... SELECT ships the original query text: real-case identifiers work, a different case fails on the shard
+2

@@ -24,8 +24,8 @@ Id
 Total
 id	total
 1	30
--- ALIAS and DEFAULT expressions are read as written
-101	2
+-- ALIAS, DEFAULT and MATERIALIZED expressions are read as written
+101	2	3
 -- mutations read their expressions as written
 Id	Val	VAL
 1	11	100

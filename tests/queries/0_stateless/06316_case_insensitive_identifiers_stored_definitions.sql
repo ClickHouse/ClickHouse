@@ -46,11 +46,11 @@ INSERT INTO mv_src VALUES (1, 10), (1, 20);
 SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'mv_ci' ORDER BY position;
 SELECT id, total FROM mv_ci FORMAT TSVWithNames;
 
-SELECT '-- ALIAS and DEFAULT expressions are read as written';
-CREATE TABLE t_def (Id UInt64, ID UInt64, Computed UInt64 DEFAULT Id + 100, Doubled UInt64 ALIAS Id * 2) ENGINE = MergeTree ORDER BY tuple();
+SELECT '-- ALIAS, DEFAULT and MATERIALIZED expressions are read as written';
+CREATE TABLE t_def (Id UInt64, ID UInt64, Computed UInt64 DEFAULT Id + 100, Doubled UInt64 ALIAS Id * 2, Tripled UInt64 MATERIALIZED Id * 3) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_def (Id, ID) VALUES (1, 9);
--- `Id + 100` and `Id * 2` bind to the exact column `Id`, never the sibling `ID`.
-SELECT computed, doubled FROM t_def;
+-- `Id + 100`, `Id * 2` and `Id * 3` bind to the exact column `Id`, never the sibling `ID`.
+SELECT computed, doubled, tripled FROM t_def;
 
 SELECT '-- mutations read their expressions as written';
 CREATE TABLE t_mut (Id UInt64, Val UInt64, VAL UInt64) ENGINE = MergeTree ORDER BY Id;
