@@ -34,6 +34,6 @@ INSERT INTO qbit_from_integers SELECT 1, CAST([1, 2, 3, 4] AS Array(Int16));
 INSERT INTO qbit_from_integers VALUES (2, CAST([1, 2, 3, 4] AS Array(Int16)));
 INSERT INTO qbit_from_integers VALUES (3, CAST([-1, 2, -3, 4] AS Array(Int64)));
 INSERT INTO qbit_from_integers VALUES (4, CAST([1, 2, 3, 4] AS Array(UInt8)));
-INSERT INTO qbit_from_integers VALUES (5, [bitShiftLeft(toUInt128(511), 119), 0, 0, 0]); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+INSERT INTO qbit_from_integers VALUES (5, [bitShiftLeft(toUInt256(1), 200), 0, 0, 0]); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT * FROM qbit_from_integers ORDER BY id;
 DROP TABLE qbit_from_integers;
