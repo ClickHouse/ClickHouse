@@ -6,6 +6,7 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypePtr_fwd.h>
+#include <Interpreters/Context_fwd.h>
 
 namespace DB
 {
@@ -52,6 +53,12 @@ struct TypoCorrection
     static VectorWithMemoryTracking<String> collectIdentifierTypoHints(
         const Identifier & unresolved_identifier,
         const std::unordered_set<Identifier> & valid_identifiers);
+
+    /// Names of the user-defined, ordinary, aggregate and window functions.
+    static VectorWithMemoryTracking<String> collectFunctionNames(const ContextPtr & context);
+
+    /// Calls of the functions named as `unresolved_identifier`, ignoring case, e.g. `uptime()` for `uptime`.
+    static VectorWithMemoryTracking<String> collectFunctionCallHints(const Identifier & unresolved_identifier, const ContextPtr & context);
 };
 
 }
