@@ -130,7 +130,7 @@ public:
 
     [[nodiscard]] DataTypePtr getNormalizedStateType() const override
     {
-        return std::make_shared<DataTypeAggregateFunction>(
+        return make_intrusive<DataTypeAggregateFunction>(
             std::make_shared<AggregateFunctionGroupConvexHull>(this->argument_types, Array{}, correct_geometry),
             this->argument_types,
             Array{});
