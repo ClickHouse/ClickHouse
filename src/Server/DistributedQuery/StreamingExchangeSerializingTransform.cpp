@@ -108,12 +108,14 @@ bool hasStateColumns(const Block & header)
 StreamingExchangeSerializingTransform::StreamingExchangeSerializingTransform(
     SharedHeader input_header,
     CompressionCodecPtr codec_,
+    const DistributedPlanFormats & formats_,
     size_t max_held_state_packet_bytes_,
     size_t max_packet_body_bytes_,
     bool advisory_,
     size_t packet_target_bytes_)
     : IInflatingTransform(std::move(input_header), StreamingExchangeProtocol::packetStreamHeader())
     , codec(std::move(codec_))
+    , formats(formats_)
     , max_held_state_packet_bytes(max_held_state_packet_bytes_)
     , max_packet_body_bytes(std::max<size_t>(max_packet_body_bytes_, 1))
     , advisory(advisory_)
@@ -321,7 +323,7 @@ std::optional<Chunk> StreamingExchangeSerializingTransform::trySerialize(RowRang
         const Chunk piece = whole_chunk ? Chunk() : cutRows(input_chunk, range.start, range.length);
         BoundedCharsWriteBuffer out(chars, sizeof(StreamingExchangeProtocol::PacketHeader) + max_body_bytes);
         packet_offset = StreamingExchangeProtocol::writeDataPacket(
-            whole_chunk ? input_chunk : piece, getInputPort().getSharedHeader(), out, codec, &type_cache);
+            whole_chunk ? input_chunk : piece, getInputPort().getSharedHeader(), out, codec, formats, &type_cache);
         out.finalize();
     }
     catch (const WriteBuffer::CurrentBufferExhausted &)

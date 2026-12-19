@@ -19,6 +19,10 @@ class ReadBuffer;
 /// `BlockInfo` and no custom serialization, and every build reads it.
 constexpr UInt64 STATELESS_WORKER_PAYLOAD_NATIVE_REVISION = 0;
 
+/// Every request about a query carries the initiator's `formats_version`, and the worker answers in what that version reads: a new
+/// task status or payload goes only to an initiator whose version has it. An initiator that sends none reads what version 1 reads.
+constexpr UInt64 STATELESS_WORKER_FORMATS_VERSION_OF_INITIATOR_WITHOUT_ONE = 1;
+
 /// The range of the lease of a query on a worker (`open_query`): the coordinator renews it with status polls that return at
 /// least three times per lease.
 constexpr UInt64 MIN_QUERY_LEASE_MS = 1000;
@@ -69,10 +73,11 @@ struct DistributedQueryTaskStatus
     /// Size of the received payload carrying them, for logging. Not written.
     size_t query_condition_cache_payload_bytes = 0;
 
-    /// Writes the fixed part (status, error, progress, error code), a payload for each part that is set, and the end tag.
-    void write(WriteBuffer & out) const;
-    /// Reads the fixed part, then the payloads until the end tag.
-    void read(ReadBuffer & in, UInt64 version);
+    /// Writes the fixed part (status, error, progress, error code), a payload for each part that is set, and the end tag, in what
+    /// the initiator's `formats_version` reads.
+    void write(WriteBuffer & out, UInt64 formats_version) const;
+    /// Reads the fixed part, then the payloads until the end tag, as written for `formats_version`.
+    void read(ReadBuffer & in, UInt64 formats_version);
 
     void readPayload(UInt64 tag, ReadBuffer & payload);
 
@@ -116,8 +121,8 @@ struct DistributedQueryTaskStatuses
     bool query_known = true;
     VectorWithMemoryTracking<DistributedQueryTaskStatusEntry> entries;
 
-    void write(WriteBuffer & out) const;
-    void read(ReadBuffer & in);
+    void write(WriteBuffer & out, UInt64 formats_version) const;
+    void read(ReadBuffer & in, UInt64 formats_version);
 };
 
 }

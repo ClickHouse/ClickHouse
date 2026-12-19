@@ -10,6 +10,7 @@
 #include <Formats/NativeWriter.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnsNumber.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Common/Exception.h>
 
@@ -26,6 +27,7 @@ namespace ErrorCodes
 
 namespace
 {
+
 
 constexpr std::string_view COLLECTOR_LOGS = "logs";
 constexpr std::string_view COLLECTOR_QUERY_CONDITION_CACHE = "query_condition_cache";
@@ -100,8 +102,10 @@ String TaskCollectors::toString() const
     return result;
 }
 
-void DistributedQueryTaskStatus::write(WriteBuffer & out) const
+void DistributedQueryTaskStatus::write(WriteBuffer & out, UInt64 formats_version) const
 {
+    /// Throws `BAD_ARGUMENTS` for a version this server does not know.
+    getDistributedPlanFormats(formats_version);
     writeStringBinary(status, out);
     writeStringBinary(error_message, out);
     progress.write(out, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
@@ -113,11 +117,12 @@ void DistributedQueryTaskStatus::write(WriteBuffer & out) const
     writeVarUInt(TASK_STATUS_PAYLOAD_END, out);
 }
 
-void DistributedQueryTaskStatus::read(ReadBuffer & in, UInt64 version)
+void DistributedQueryTaskStatus::read(ReadBuffer & in, UInt64 formats_version)
 {
+    getDistributedPlanFormats(formats_version);
     readStringBinary(status, in);
     readStringBinary(error_message, in);
-    progress.read(in, version);
+    progress.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
     readIntBinary(error_code, in);
     forEachTaskStatusPayload(in);
 }
@@ -231,18 +236,18 @@ Strings readTaskIds(ReadBuffer & in)
     return task_ids;
 }
 
-void DistributedQueryTaskStatuses::write(WriteBuffer & out) const
+void DistributedQueryTaskStatuses::write(WriteBuffer & out, UInt64 formats_version) const
 {
     writeStringBinary(query_known ? STATUSES_QUERY_KNOWN : STATUSES_QUERY_LOST, out);
     writeVarUInt(entries.size(), out);
     for (const auto & entry : entries)
     {
         writeStringBinary(entry.task_id, out);
-        entry.status.write(out);
+        entry.status.write(out, formats_version);
     }
 }
 
-void DistributedQueryTaskStatuses::read(ReadBuffer & in)
+void DistributedQueryTaskStatuses::read(ReadBuffer & in, UInt64 formats_version)
 {
     String state;
     readStringBinary(state, in);
@@ -253,7 +258,7 @@ void DistributedQueryTaskStatuses::read(ReadBuffer & in)
     for (auto & entry : entries)
     {
         readStringBinary(entry.task_id, in);
-        entry.status.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
+        entry.status.read(in, formats_version);
     }
 }
 

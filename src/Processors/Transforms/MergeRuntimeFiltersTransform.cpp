@@ -73,6 +73,7 @@ MergeRuntimeFiltersTransform::MergeRuntimeFiltersTransform(
     const DataTypePtr & filter_column_target_type_,
     const RuntimeFilterGeometry & geometry_,
     RuntimeFilterLookupPtr filter_lookup_,
+    UInt64 native_revision_,
     size_t num_forward_destinations_,
     UInt64 max_received_state_bytes_)
     : IProcessor(InputPorts(num_inputs, partials_header), {partials_header})
@@ -82,6 +83,7 @@ MergeRuntimeFiltersTransform::MergeRuntimeFiltersTransform(
     , filter_column_target_type(filter_column_target_type_)
     , geometry(geometry_)
     , filter_lookup(std::move(filter_lookup_))
+    , native_revision(native_revision_)
     , num_forward_destinations(num_forward_destinations_)
     , max_received_state_bytes(max_received_state_bytes_)
     , received(num_inputs, false)
@@ -197,11 +199,11 @@ void MergeRuntimeFiltersTransform::consume()
         if (!accumulated)
         {
             accumulated = std::make_unique<AdaptiveSetRuntimeFilter>(
-                AdaptiveSetRuntimeFilter::deserialize(in, filter_column_target_type, geometry));
+                AdaptiveSetRuntimeFilter::deserialize(in, filter_column_target_type, geometry, native_revision));
         }
         else
         {
-            accumulated->mergeFrom(AdaptiveSetRuntimeFilter::deserialize(in, filter_column_target_type, geometry));
+            accumulated->mergeFrom(AdaptiveSetRuntimeFilter::deserialize(in, filter_column_target_type, geometry, native_revision));
         }
     }
     current_chunk.clear();
@@ -242,7 +244,7 @@ void MergeRuntimeFiltersTransform::finalize()
     }
 
     WriteBufferFromOwnString out;
-    accumulated->serialize(out);
+    accumulated->serialize(out, native_revision);
     accumulated.reset();
 
     /// Cannot trigger with a valid geometry; checks for a sizing bug.

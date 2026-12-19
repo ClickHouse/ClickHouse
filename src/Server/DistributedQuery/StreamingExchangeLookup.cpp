@@ -75,6 +75,7 @@ public:
         DistributedQueryCancellationPtr cancellation_,
         const String & auth_token_,
         CompressionCodecPtr codec_,
+        const DistributedPlanFormats & formats_,
         UInt64 max_packet_body_bytes_,
         size_t max_held_state_packet_bytes_)
         : query_id(query_id_)
@@ -83,6 +84,7 @@ public:
         , cancellation(std::move(cancellation_))
         , auth_token(auth_token_)
         , codec(std::move(codec_))
+        , formats(formats_)
         , max_packet_body_bytes(max_packet_body_bytes_)
         , max_held_state_packet_bytes(max_held_state_packet_bytes_)
     {
@@ -92,18 +94,18 @@ public:
     {
         auto stream_name = exchange_stream_id.toString();
         auto future_connection = connections->getConnection(query_id, stream_name);
-        return std::make_shared<StreamingExchangeSink>(input_header, future_connection, stream_name, advisory);
+        return std::make_shared<StreamingExchangeSink>(input_header, future_connection, stream_name, formats, advisory);
     }
 
     std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String &, bool advisory) override
     {
         return std::make_shared<StreamingExchangeSerializingTransform>(
-            std::move(input_header), codec, max_held_state_packet_bytes, max_packet_body_bytes, advisory);
+            std::move(input_header), codec, formats, max_held_state_packet_bytes, max_packet_body_bytes, advisory);
     }
 
     std::shared_ptr<IProcessor> createDeserializer(SharedHeader output_header, const String & exchange_id) override
     {
-        return std::make_shared<StreamingExchangeDeserializingTransform>(std::move(output_header), exchange_id);
+        return std::make_shared<StreamingExchangeDeserializingTransform>(std::move(output_header), exchange_id, formats);
     }
 
     std::shared_ptr<ISource>
@@ -123,6 +125,7 @@ public:
             it->second.host,
             it->second.port,
             cancellation,
+            formats,
             auth_token,
             output_is_serialized,
             advisory,
@@ -136,6 +139,7 @@ private:
     const DistributedQueryCancellationPtr cancellation;
     const String auth_token;
     const CompressionCodecPtr codec;
+    const DistributedPlanFormats formats;
     const UInt64 max_packet_body_bytes;
     const size_t max_held_state_packet_bytes;
 };
@@ -147,11 +151,12 @@ ExchangeLookupPtr createStreamingExchangeLookup(
     DistributedQueryCancellationPtr cancellation,
     const String & auth_token,
     CompressionCodecPtr codec,
+    const DistributedPlanFormats & formats,
     UInt64 max_packet_body_bytes,
     size_t max_held_state_packet_bytes)
 {
     return std::make_shared<StreamingExchangeLookup>(
-        query_id, connections, exchange_stream_sources, std::move(cancellation), auth_token, std::move(codec),
+        query_id, connections, exchange_stream_sources, std::move(cancellation), auth_token, std::move(codec), formats,
         max_packet_body_bytes, max_held_state_packet_bytes);
 }
 

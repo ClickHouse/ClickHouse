@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Block.h>
+#include <Core/DistributedPlanFormats.h>
 #include <IO/Progress.h>
 #include <Interpreters/ExpressionActionsSettings.h>
 
@@ -44,6 +45,8 @@ struct BuildQueryPipelineSettings
     QuerySnapshotParticipantPtr query_snapshot_participant;
     ParameterLookupPtr parameter_lookup;
     ExchangeLookupPtr exchange_lookup;
+    /// The formats of the data a distributed plan task exchanges, those of the version its initiator sent; the newest outside a task.
+    DistributedPlanFormats distributed_plan_formats = DBMS_DISTRIBUTED_PLAN_FORMATS;
     QueryConditionCacheSinkPtr query_condition_cache_sink; /// Set on stateless workers (a delta).
 
     size_t max_threads;

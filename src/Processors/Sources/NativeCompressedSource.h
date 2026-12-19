@@ -11,9 +11,10 @@ namespace DB
 class NativeCompressedSource final : public ISource
 {
 public:
-    NativeCompressedSource(SharedHeader header_, std::unique_ptr<ReadBuffer> in_, const String & stream_name_)
+    NativeCompressedSource(SharedHeader header_, std::unique_ptr<ReadBuffer> in_, const String & stream_name_, UInt64 native_revision_)
         : ISource(std::move(header_))
         , stream_name(stream_name_)
+        , native_revision(native_revision_)
         , in(std::move(in_))
     {
     }
@@ -24,6 +25,7 @@ private:
     Chunk generate() override;
 
     const String stream_name;
+    const UInt64 native_revision;
 
     std::unique_ptr<ReadBuffer> in;
     std::unique_ptr<CompressedReadBuffer> compressed_buf;
