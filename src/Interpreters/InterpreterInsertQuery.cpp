@@ -12,6 +12,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 #include <Common/FailPoint.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnNullable.h>
@@ -62,6 +63,8 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/StorageTimeSeries.h>
+#include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/logger_useful.h>
 #include <Common/checkStackSize.h>
@@ -566,8 +569,81 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
 /// Bounds the Alias chase, so a cyclic catalog state still terminates.
 constexpr size_t max_alias_chase_depth = 8;
 
-/// A `StorageAlias` chain is one destination; returns false when it is broken or too deep, counted as unresolvable.
-static bool collectDestinationIdentities(const StoragePtr & table, std::unordered_set<const IStorage *> & identities)
+/// The target tables of a `TimeSeries` table, written to through nested `INSERT`s (`TimeSeriesSink`).
+/// Returns false when one of them cannot be resolved.
+static bool tryGetTimeSeriesTargetTables(
+    const StorageTimeSeries & time_series, const ContextPtr & context, VectorWithMemoryTracking<StoragePtr> & target_tables)
+{
+    for (auto kind : StorageTimeSeries::getTargetKinds())
+    {
+        if (!time_series.hasTarget(kind))
+            continue;
+        auto target_table = time_series.tryGetTargetTable(kind, context);
+        if (!target_table)
+            return false;
+        target_tables.push_back(std::move(target_table));
+    }
+    return true;
+}
+
+/// Why the asynchronous insert queue route cannot write into `table`, or an empty string if it can.
+/// A `MergeTree`-family table is eligible. A `TimeSeries` table is eligible when each of its target tables is
+/// a local `MergeTree`-family table without dependent views: the flush writes the targets through the nested
+/// `INSERT`s of `TimeSeriesSink`, whose dependent views `InsertDependenciesBuilder` does not see. All the targets
+/// are checked, including those the insert does not write (`TimeSeriesSink` opens only the targets of the inserted
+/// columns): a conservative choice, so this check does not repeat the column logic of the sink.
+static std::string_view getAsyncInsertSelectIneligibleDestinationReason(const StoragePtr & table, const ContextPtr & context)
+{
+    /// `StorageAlias::isMergeTree` delegates to its target, so the alias needs no unwrapping.
+    if (table->isMergeTree())
+        return {};
+
+    const auto * time_series = typeid_cast<const StorageTimeSeries *>(table.get());
+    if (!time_series)
+        return "destination table is not a MergeTree-family table";
+
+    /// The flush calls `StorageTimeSeries::write`, which runs this check too; with `wait_for_async_insert = 0`
+    /// its exception would not reach the client, so it is raised here as the synchronous route raises it.
+    checkTimeSeriesVersionIsWritable(*time_series);
+
+    VectorWithMemoryTracking<StoragePtr> target_tables;
+    if (!tryGetTimeSeriesTargetTables(*time_series, context, target_tables))
+        return "a target table of the TimeSeries table cannot be resolved";
+
+    const auto access = context->getAccess();
+    for (const auto & target_table : target_tables)
+    {
+        /// A typed check, not `isMergeTree`: an `Alias` target delegates `isMergeTree` to its own target and
+        /// would forward the write through yet another nested `INSERT`. `castStorage` looks through proxies
+        /// such as a lazily loaded table, not through an `Alias`. `Skip`: deciding the route should not load a
+        /// target the insert may not write (`TimeSeriesSink` opens only the targets of the inserted columns).
+        /// A target that isn't loaded yet keeps the query synchronous, and that route loads it if it writes it.
+        if (!castStorage<MergeTreeData>(target_table, DeferredTable::Skip) || target_table->isRemote())
+            return "a target table of the TimeSeries table is not loaded, or is not a local MergeTree-family table";
+        if (!DatabaseCatalog::instance().getDependentViews(target_table->getStorageID()).empty())
+            return "a target table of the TimeSeries table has dependent views";
+        /// The nested `INSERT` of `TimeSeriesSink` checks the access to a target only in the flush, where a denial
+        /// would not reach the client with `wait_for_async_insert = 0`. Without a table-level grant the query stays
+        /// synchronous, which reports the denial (or succeeds with column-level grants) as before.
+        const auto target_id = target_table->getStorageID();
+        if (!access->isGranted(AccessType::INSERT, target_id.getDatabaseName(), target_id.getTableName()))
+            return "INSERT on a target table of the TimeSeries table is not granted at the table level";
+    }
+    return {};
+}
+
+/// A lazily loaded table is a `StorageTableProxy` over the storage it loads, and the pipeline can hold
+/// either one, so both identify the table. `resolveStorageProxy` never loads the table.
+static void addStorageIdentities(const StoragePtr & storage, std::unordered_set<const IStorage *> & identities)
+{
+    identities.insert(storage.get());
+    identities.insert(resolveStorageProxy(storage).get());
+}
+
+/// A `StorageAlias` chain is one destination, and so are the target tables of a `TimeSeries` table at its end;
+/// returns false when the chain is broken or too deep, or a target cannot be resolved, counted as unresolvable.
+static bool collectDestinationIdentities(
+    const StoragePtr & table, const ContextPtr & context, std::unordered_set<const IStorage *> & identities)
 {
     StoragePtr storage = table;
     for (size_t depth = 0; depth <= max_alias_chase_depth; ++depth)
@@ -578,6 +654,18 @@ static bool collectDestinationIdentities(const StoragePtr & table, std::unordere
         /// A cycle adds nothing new: everything reachable is already collected.
         if (!identities.insert(storage.get()).second)
             return true;
+
+        /// The flush relocks each target of a `TimeSeries` table, so a read of a target (directly or through
+        /// a table function such as `timeSeriesSamples`) is a read of the destination.
+        if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(storage.get()))
+        {
+            VectorWithMemoryTracking<StoragePtr> target_tables;
+            if (!tryGetTimeSeriesTargetTables(*time_series, context, target_tables))
+                return false;
+            for (const auto & target_table : target_tables)
+                addStorageIdentities(target_table, identities);
+            return true;
+        }
 
         const auto * alias = storage->as<StorageAlias>();
         if (!alias)
@@ -592,14 +680,17 @@ static bool collectDestinationIdentities(const StoragePtr & table, std::unordere
 /// because the queue route would let the SELECT side's lock outlive the wait for the flush's own lock,
 /// stalling a DDL write arriving in between). Reads the pipeline's storage holders rather than
 /// re-deriving the table set from the AST.
-static bool selectPipelineReadsDestinationTable(const QueryPipelineBuilder & pipeline, const StoragePtr & table)
+static bool selectPipelineReadsDestinationTable(
+    const QueryPipelineBuilder & pipeline, const StoragePtr & table, const ContextPtr & context)
 {
     std::unordered_set<const IStorage *> destination_identities;
-    if (!collectDestinationIdentities(table, destination_identities))
+    if (!collectDestinationIdentities(table, context, destination_identities))
         return true;
 
+    /// Checked as held and through a lazily loaded table's proxy, the same way `addStorageIdentities` records them.
     for (const auto & storage : pipeline.getResources().storage_holders)
-        if (destination_identities.contains(storage.get()))
+        if (destination_identities.contains(storage.get())
+            || destination_identities.contains(resolveStorageProxy(storage).get()))
             return true;
 
     return false;
@@ -639,7 +730,7 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
         needs_null_default_sync = !blocksHaveEqualStructure(
             query_sample_block,
             getSampleBlock(query, table, metadata_snapshot, context, no_destination, allow_materialized));
-        select_reads_destination = selectPipelineReadsDestinationTable(pipeline, table);
+        select_reads_destination = selectPipelineReadsDestinationTable(pipeline, table, context);
     }
 
     auto deduplicate_insert_select = isDeduplicationEnabledForInsertSelect(
@@ -677,10 +768,17 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
             reason = "insert_null_as_default widens the block to Nullable";
         else if (select_reads_destination)
             reason = "SELECT reads the destination table";
-        /// Views are excluded wholesale, not per view target: a diverted block leaves their sink chain
-        /// built but unfed. `isViewsInvolved` only sees the dependency graph `collectAllDependencies`
-        /// walked from `table`; an `Alias` destination hides its target's own dependent views behind
-        /// the nested `INSERT` its `AliasSink` runs at execution time, so that hop needs its own probe.
+        /// `TimeSeriesSink` drops the per-entry deduplication info of a flushed block, so a flush merging
+        /// several entries would deduplicate the reshaped target blocks as a whole, under the first entry's
+        /// `insert_deduplication_token` if any. Kept synchronous until the sink keeps the entries apart.
+        else if (deduplicate_insert_select && typeid_cast<const StorageTimeSeries *>(table.get()))
+            reason = "deduplication is enabled for an insert into a TimeSeries table";
+        /// Views are excluded wholesale, not per view target: a diverted block leaving their eagerly built
+        /// sink chain unfed, no longer applies since the fallback chain is built lazily; the exclusion is
+        /// kept deliberately, but its current reason is not recorded. `isViewsInvolved` only sees the
+        /// dependency graph `collectAllDependencies` walked from `table`; an `Alias` destination hides its
+        /// target's own dependent views behind the nested `INSERT` its `AliasSink` runs at execution time,
+        /// so that hop needs its own probe.
         else if (insert_dependencies->isViewsInvolved() || InsertDependenciesBuilder::forwardedInsertHidesDependentView(table))
             reason = "destination table has dependent views";
 
@@ -1855,9 +1953,9 @@ BlockIO InterpreterInsertQuery::execute()
             /// settings alike: throw, unless the user opted out of the exception.
             else if (AsynchronousInsertQueue::checkInsideTransaction(context))
                 reason = "query runs inside a transaction";
-            /// `StorageAlias::isMergeTree` delegates to its target, so the alias needs no unwrapping.
-            else if (!table->isMergeTree())
-                reason = "destination table is not a MergeTree-family table";
+            else if (auto destination_reason = getAsyncInsertSelectIneligibleDestinationReason(table, context);
+                     !destination_reason.empty())
+                reason = destination_reason;
             else if ((settings[Setting::insert_quorum].valueOr(0) > 1 || settings[Setting::insert_quorum].is_auto)
                 && !settings[Setting::insert_quorum_parallel])
                 reason = "insert_quorum is enabled without insert_quorum_parallel";

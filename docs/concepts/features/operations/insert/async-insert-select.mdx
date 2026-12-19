@@ -16,7 +16,7 @@ An `INSERT ... SELECT` takes the async queue route only when all of these hold:
 - `async_insert = 1`.
 - `async_insert_select_as_async_insert = 1` (the default). This is the master switch: with it off, `INSERT ... SELECT` is always synchronous regardless of `async_insert`. Setting `compatibility` to a version before 26.10 flips its default to `0`; an explicit `async_insert_select_as_async_insert = 1` opts back in.
 - The whole `SELECT` result is a single block no larger than `async_insert_max_data_size`.
-- The destination is a `MergeTree`-family table (an alias is followed to its target for this check).
+- The destination is a `MergeTree`-family table (an alias is followed to its target for this check), or a [`TimeSeries`](/reference/engines/table-engines/integrations/time-series) table (see [`TimeSeries` destinations](#time-series-destinations)).
 
 Even when all of the above hold, the insert falls back to the synchronous route in any of these cases:
 
@@ -32,6 +32,18 @@ Even when all of the above hold, the insert falls back to the synchronous route 
 A transaction is handled differently. When the query runs inside a transaction (explicit, or `implicit_transaction = 1`), the async route is unsupported and, by default, ClickHouse raises `NOT_IMPLEMENTED` rather than falling back. Only with `throw_on_unsupported_query_inside_transaction = 0` does the query fall back to a synchronous insert.
 
 Routing chosen before the async gate wins, so the `SELECT` side can rule the async route out on its own. With `parallel_distributed_insert_select` (on by default), an `INSERT ... SELECT` that reads from a cluster source such as `s3Cluster` into a replicated table runs on the distributed insert path and never reaches the async queue. Parallel replicas behave the same way.
+
+### `TimeSeries` destinations {#time-series-destinations}
+
+A `TimeSeries` table writes into its target tables through nested inserts, which run in the flush. On top of the rules above, an insert into a `TimeSeries` table falls back to the synchronous route in any of these cases:
+
+- A target table is not a local `MergeTree`-family table, for example an external target with another engine, or an alias. Every target of the table is checked, including the ones the insert doesn't write.
+- A target table has dependent materialized views.
+- The user has no table-level `INSERT` grant on a target table. A target is checked for access only in the flush, so without this rule a denial would not reach the client with `wait_for_async_insert = 0`.
+- The insert is deduplicated: [`deduplicate_insert_select`](/reference/settings/session-settings/deduplicate-insert#deduplicate_insert_select) resolves to deduplicating it, for example for a `SELECT` with `ORDER BY ALL` or with `insert_deduplication_token` set.
+- The `SELECT` reads a target table, directly or through a table function such as `timeSeriesSamples`.
+
+A table of a version that can't be written to raises the same exception as on the synchronous route.
 
 ## Return mode and waiting {#return-mode-and-waiting}
 
