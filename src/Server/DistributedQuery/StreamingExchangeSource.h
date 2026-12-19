@@ -24,9 +24,15 @@ using DistributedQueryCancellationPtr = std::shared_ptr<DistributedQueryCancella
 /// recorded there and reported by the source driving the plan (see `tryGenerate`). On a worker the
 /// state is null and a lost peer is a plain `EXCHANGE_PEER_DISCONNECTED` failure of the task.
 ///
+/// `advisory`: the consumer can do without the data (a runtime filter). A producer lost after the
+/// handshake ends the stream early. A failed connect or handshake still throws.
+///
 /// With `output_is_serialized` the source does not deserialize: it hands every packet on as one row
 /// of a `String` column, for the `StreamingExchangeDeserializingTransform` on every stream behind
 /// it, and only reads the end-of-stream marker itself.
+///
+/// A packet that states a body larger than `max_packet_body_bytes` is rejected. The body is allocated
+/// as its bytes arrive, so a large stated size alone does not allocate memory.
 class StreamingExchangeSource final : public ISource
 {
 public:
@@ -38,9 +44,13 @@ public:
         UInt16 port_,
         DistributedQueryCancellationPtr cancellation_,
         String auth_token_ = {},
-        bool output_is_serialized_ = false)
+        bool output_is_serialized_ = false,
+        bool advisory_ = false,
+        UInt64 max_packet_body_bytes_ = StreamingExchangeProtocol::DEFAULT_MAX_DATA_PACKET_BODY_BYTES)
         : ISource(output_is_serialized_ ? StreamingExchangeProtocol::packetStreamHeader() : header_)
         , output_is_serialized(output_is_serialized_)
+        , advisory(advisory_)
+        , max_packet_body_bytes(max_packet_body_bytes_)
         , host(std::move(host_))
         , port(port_)
         , query_id(std::move(query_id_))
@@ -63,10 +73,18 @@ public:
     void onUpdatePorts() override;
 
 private:
+    /// Wakes a handshake waiting in `waitForSocket`.
+    void onCancel() noexcept override;
+
     void onStart();
-    void connect();
-    void sendHello();
-    void receiveHello();
+    /// Handshake steps under one deadline (`HELLO_TIMEOUT_SECONDS` of `handshake_watch`); false if cancelled first.
+    bool connect(const Stopwatch & handshake_watch);
+    bool sendHello(const Stopwatch & handshake_watch);
+    bool receiveHello(const Stopwatch & handshake_watch);
+    /// Waits for `events` on the socket; false once cancelled, `Poco::TimeoutException` naming `what` past the deadline.
+    bool waitForSocket(Int16 events, const Stopwatch & handshake_watch, std::string_view what);
+    /// This source is cancelled, or on the initiator the query is, e.g. by a failure recorded elsewhere.
+    bool isQueryCancelled() const;
 
     /// Read as many bytes as we can from the socket without blocking and update position accordingly.
     void readFromSocket(char * buffer, size_t buffer_size, size_t & position);
@@ -76,7 +94,7 @@ private:
     /// Continue reading packet body until it is fully read.
     void tryReadBody();
 
-    /// `readChunk`, unless the peer went away and the query reports that instead (see the class comment).
+    /// `readChunk`, except that a lost peer may end the stream instead of throwing (see the class comment).
     std::optional<Chunk> tryGenerate() override;
 
     /// Read available data from the socket and deserialize a chunk when enough data was read.
@@ -87,6 +105,8 @@ private:
     void sendNoMoreDataNeeded();
 
     const bool output_is_serialized;
+    const bool advisory;
+    const UInt64 max_packet_body_bytes;
     const String host;
     const UInt16 port;
     const String query_id;
@@ -99,6 +119,7 @@ private:
     bool finished_reading = false;  /// All data has been read from socket.
     bool output_finished = false;   /// Output port is finished, do not need to receive more data.
     bool was_on_start_called = false;
+    bool handshake_completed = false;
 
     enum PacketReceiveState
     {
@@ -115,9 +136,15 @@ private:
 
     ColumnString::Chars current_packet_body;
     size_t current_packet_body_bytes_filled = 0;
+    /// The size of the whole packet being received: the header and the body.
+    size_t current_packet_bytes = 0;
+    /// The first allocation for a packet body; the buffer doubles as more bytes arrive.
+    static constexpr size_t INITIAL_RECEIVE_BUFFER_BYTES = 1024 * 1024;
 
     std::unique_ptr<Poco::Net::StreamSocket> socket;
     std::unique_ptr<ReadBufferFromMemory> packet_in;    /// One full packet
+    /// The types of the packets that this source has read, when it gives rows.
+    NativeReaderTypeCache type_cache;
     size_t rows_read = 0;
     size_t bytes_read = 0;
     /// Runs from a read that found no bytes until bytes arrive.
@@ -130,7 +157,7 @@ private:
 #endif
     /// Written by `onUpdatePorts` (possibly from another thread) to wake the waiting source
     /// when its output port is updated - in particular closed by a satisfied `LIMIT`
-    /// downstream; drained in `tryGenerate`.
+    /// downstream; drained in `tryGenerate`. Also written by `onCancel` and drained by `waitForSocket`.
     WakeupFd output_update_wakeup;
 
     LoggerPtr log = getLogger("StreamingExchangeSource");

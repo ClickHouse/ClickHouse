@@ -5,6 +5,8 @@
 #include <Common/ThreadStatus.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Backups/RestorerFromBackup.h>
 #include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
@@ -52,12 +54,48 @@ namespace ErrorCodes
 
 namespace
 {
+    void validateLambdaArgumentList(const ASTFunction & lambda_arguments_tuple)
+    {
+        UnorderedSetWithMemoryTracking<String> arguments;
+
+        for (const auto & argument : lambda_arguments_tuple.arguments->children)
+        {
+            const auto * argument_identifier = argument->as<ASTIdentifier>();
+
+            if (!argument_identifier)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lambda argument must be identifier");
+
+            if (argument_identifier->name_parts.size() > 1)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Lambda argument identifier must contain single part. Actual {}",
+                    argument_identifier->full_name);
+
+            const auto & argument_name = argument_identifier->name();
+            auto [_, inserted] = arguments.insert(argument_name);
+            if (!inserted)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Identifier {} already used as function parameter", argument_name);
+        }
+    }
+
+    void validateNestedLambdaArgumentLists(const IAST & node)
+    {
+        const auto * nested_lambda = node.as<ASTFunction>();
+
+        /// isASTLambdaFunction has established that the first argument is a `tuple` function carrying arguments.
+        if (nested_lambda && isASTLambdaFunction(*nested_lambda))
+            validateLambdaArgumentList(*nested_lambda->arguments->children[0]->as<ASTFunction>());
+
+        for (const auto & child : node.children)
+            validateNestedLambdaArgumentLists(*child);
+    }
+
     void validateSQLFunctionRecursiveness(const IAST & node, const String & function_to_create)
     {
         for (const auto & child : node.children)
         {
             auto function_name_opt = tryGetFunctionName(child);
-            if (function_name_opt && function_name_opt.value() == function_to_create)
+            if (function_name_opt && function_name_opt.value() == function_to_create
+                && !isFunctionComposition(child->as<ASTFunction &>()))
                 throw Exception(ErrorCodes::CANNOT_CREATE_RECURSIVE_FUNCTION, "You cannot create recursive function");
 
             validateSQLFunctionRecursiveness(*child, function_to_create);
@@ -85,25 +123,13 @@ namespace
             || tuple_function_arguments->parameters)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lambda must have valid arguments");
 
-        UnorderedSetWithMemoryTracking<String> arguments;
-
-        for (const auto & argument : tuple_function_arguments->arguments->children)
-        {
-            const auto * argument_identifier = argument->as<ASTIdentifier>();
-
-            if (!argument_identifier)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lambda argument must be identifier");
-
-            const auto & argument_name = argument_identifier->name();
-            auto [_, inserted] = arguments.insert(argument_name);
-            if (!inserted)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Identifier {} already used as function parameter", argument_name);
-        }
+        validateLambdaArgumentList(*tuple_function_arguments);
 
         ASTPtr function_body = lambda_function_expression_list[1];
         if (!function_body)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lambda must have valid function body");
 
+        validateNestedLambdaArgumentLists(*function_body);
         validateSQLFunctionRecursiveness(*function_body, name);
     }
 }
@@ -154,8 +180,28 @@ UserDefinedSQLFunctionFactory::UserDefinedSQLFunctionFactory()
     : WithContext(Context::getGlobalContextInstance())
 {}
 
-/// Checks that a specified function can be registered, throws an exception if not.
-static void checkCanBeRegistered(const ContextPtr & context, const String & function_name, const IAST & create_function_query, bool throw_if_exists)
+/// The shape of a definition that `UserDefinedSQLFunctionVisitor` relies on; `validateSQLFunction` adds the rules for new definitions.
+static void validateSQLFunctionShape(const IAST & function)
+{
+    const auto * lambda_function = function.as<ASTFunction>();
+    const auto * lambda_arguments = lambda_function && lambda_function->arguments && lambda_function->arguments->children.size() >= 2
+        ? lambda_function->arguments->children[0]->as<ASTFunction>()
+        : nullptr;
+
+    if (!lambda_arguments || !lambda_arguments->arguments
+        || !std::ranges::all_of(lambda_arguments->arguments->children, [](const ASTPtr & argument) { return argument->as<ASTIdentifier>() != nullptr; }))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid SQL user defined function: {}", function.formatForErrorMessage());
+
+    UnorderedSetWithMemoryTracking<String> argument_names;
+    for (const auto & argument : lambda_arguments->arguments->children)
+    {
+        const auto & argument_name = argument->as<ASTIdentifier &>().name();
+        if (!argument_names.insert(argument_name).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Identifier {} already used as function parameter", argument_name);
+    }
+}
+
+static void checkIsNotBuiltIn(const String & function_name)
 {
     if (FunctionFactory::instance().hasNameOrAlias(function_name))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The function '{}' already exists", function_name);
@@ -163,6 +209,20 @@ static void checkCanBeRegistered(const ContextPtr & context, const String & func
     if (AggregateFunctionFactory::instance().hasNameOrAlias(function_name))
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The aggregate function '{}' already exists", function_name);
 
+    if (WindowFunctionFactory::instance().hasNameOrAlias(function_name))
+        throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "The window function '{}' already exists", function_name);
+}
+
+static bool isBuiltInFunctionName(const String & function_name)
+{
+    return FunctionFactory::instance().hasNameOrAlias(function_name)
+        || AggregateFunctionFactory::instance().hasNameOrAlias(function_name)
+        || WindowFunctionFactory::instance().hasNameOrAlias(function_name);
+}
+
+/// Checks that a specified function can be registered, throws an exception if not.
+static void checkCanBeRegistered(const ContextPtr & context, const String & function_name, const IAST & create_function_query, bool throw_if_exists)
+{
     if (UserDefinedExecutableFunctionFactory::instance().has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "User defined executable function '{}' already exists", function_name);
 
@@ -170,13 +230,13 @@ static void checkCanBeRegistered(const ContextPtr & context, const String & func
         throw Exception(ErrorCodes::FUNCTION_ALREADY_EXISTS, "User defined wasm function '{}' already exists", function_name);
 
     if (const auto * create_sql_function_query = typeid_cast<const ASTCreateSQLFunctionQuery *>(&create_function_query))
-        validateSQLFunction(create_sql_function_query->function_core, function_name);
+        validateSQLFunctionShape(*create_sql_function_query->function_core);
 }
 
 static void checkCanBeUnregistered(const ContextPtr & context, const String & function_name)
 {
-    if (FunctionFactory::instance().hasNameOrAlias(function_name) ||
-        AggregateFunctionFactory::instance().hasNameOrAlias(function_name))
+    /// A stored function can have the name of a built-in (it can predate the built-in); it must stay droppable.
+    if (!context->getUserDefinedSQLObjectsStorage().has(function_name) && isBuiltInFunctionName(function_name))
         throw Exception(ErrorCodes::CANNOT_DROP_FUNCTION, "Cannot drop system function '{}'", function_name);
 
     if (UserDefinedExecutableFunctionFactory::instance().has(function_name, context)) // NOLINT(readability-static-accessed-through-instance)
@@ -219,6 +279,16 @@ bool UserDefinedSQLFunctionFactory::registerFunction(const ContextMutablePtr & c
     }
 
     return true;
+}
+
+bool UserDefinedSQLFunctionFactory::createFunction(const ContextMutablePtr & current_context, const String & function_name, ASTPtr create_function_query, bool throw_if_exists, bool replace_if_exists)
+{
+    if (const auto * create_sql_function_query = typeid_cast<const ASTCreateSQLFunctionQuery *>(create_function_query.get()))
+        validateSQLFunction(create_sql_function_query->function_core, function_name);
+
+    checkIsNotBuiltIn(function_name);
+
+    return registerFunction(current_context, function_name, std::move(create_function_query), throw_if_exists, replace_if_exists);
 }
 
 bool UserDefinedSQLFunctionFactory::unregisterFunction(const ContextMutablePtr & current_context, const String & function_name, bool throw_if_not_exists)
@@ -272,13 +342,16 @@ ASTPtr UserDefinedSQLFunctionFactory::get(const String & function_name) const
 ASTPtr UserDefinedSQLFunctionFactory::tryGet(const std::string & function_name) const
 {
     ASTPtr ast = getContext()->getUserDefinedSQLObjectsStorage().tryGet(function_name);
+    /// A definition stored under the name of a built-in is not used: the name means the built-in.
+    if (ast && isBuiltInFunctionName(function_name))
+        return nullptr;
     recordSQLUserDefinedFunctionUse(ast, function_name);
     return ast;
 }
 
 bool UserDefinedSQLFunctionFactory::has(const String & function_name) const
 {
-    return getContext()->getUserDefinedSQLObjectsStorage().has(function_name);
+    return getContext()->getUserDefinedSQLObjectsStorage().has(function_name) && !isBuiltInFunctionName(function_name);
 }
 
 VectorWithMemoryTracking<String> UserDefinedSQLFunctionFactory::getAllRegisteredNames() const
