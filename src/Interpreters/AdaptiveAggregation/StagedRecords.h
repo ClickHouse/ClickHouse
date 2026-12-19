@@ -76,8 +76,8 @@ inline constexpr size_t staged_max_sharing_slots = std::numeric_limits<StagedSlo
 /// `w` for slot 3 only when its rows with the smallest and the largest `w` differ.
 struct AdaptiveArgumentLayout
 {
-    /// The producers stage the normalized argument values (`LowCardinality` removed, constant, sparse and
-    /// replicated columns read as full ones), so the layout follows the types without `LowCardinality`.
+    /// The layout follows the form the instructions receive: `LowCardinality` removed, `Nullable(UInt8)` at the
+    /// `null_map_only_arguments` positions, constant, sparse and replicated columns read as full ones.
     /// `with_multiplicity` tells that a record may stand for several rows (see `multiplicity_offset`).
     /// `key_is_fixed_width` tells that the records store the key as a fixed-width value, not as its bytes.
     /// `aggregate_slots` gives the slot of each aggregate of an ordering group and `compared_aggregates` the
@@ -88,6 +88,7 @@ struct AdaptiveArgumentLayout
         const Block & header,
         const ColumnNumbers & keys_positions,
         const ColumnNumbersList & aggregates_positions,
+        const std::vector<UInt8> & null_map_only_arguments,
         bool with_multiplicity,
         bool key_is_fixed_width,
         std::span<const std::optional<size_t>> aggregate_slots,

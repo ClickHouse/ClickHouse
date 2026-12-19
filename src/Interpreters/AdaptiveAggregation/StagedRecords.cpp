@@ -8,6 +8,8 @@
 #include <Common/typeid_cast.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
 
 namespace DB
 {
@@ -15,9 +17,12 @@ namespace DB
 namespace
 {
 
-/// The type of the argument at `position` as the producers stage it, without `LowCardinality`.
-DataTypePtr stagedType(const Block & header, size_t position)
+/// The type of the argument at `position` as the producers stage it: without `LowCardinality`, or `Nullable(UInt8)`
+/// at the `null_map_only_arguments` positions.
+DataTypePtr stagedType(const Block & header, const std::vector<UInt8> & null_map_only_arguments, size_t position)
 {
+    if (null_map_only_arguments[position])
+        return makeNullable(make_intrusive<DataTypeUInt8>());
     return recursiveRemoveLowCardinality(header.getByPosition(position).type);
 }
 
@@ -122,6 +127,7 @@ private:
 void addSharingSlots(
     AdaptiveArgumentLayout & layout,
     const Block & header,
+    const std::vector<UInt8> & null_map_only_arguments,
     const ColumnNumbersList & aggregates_positions,
     std::span<const std::optional<size_t>> aggregate_slots,
     ArgumentSets & sets,
@@ -154,7 +160,7 @@ void addSharingSlots(
                 if (!staged_position)
                 {
                     staged_position = layout.num_positions++;
-                    auto type = stagedType(header, position);
+                    auto type = stagedType(header, null_map_only_arguments, position);
                     if (const auto & size = fixed_sizes[position])
                     {
                         sharing.fixed_fields.push_back(
@@ -203,6 +209,7 @@ std::unique_ptr<const AdaptiveArgumentLayout> AdaptiveArgumentLayout::build(
     const Block & header,
     const ColumnNumbers & keys_positions,
     const ColumnNumbersList & aggregates_positions,
+    const std::vector<UInt8> & null_map_only_arguments,
     bool with_multiplicity,
     bool key_is_fixed_width,
     std::span<const std::optional<size_t>> aggregate_slots,
@@ -213,7 +220,7 @@ std::unique_ptr<const AdaptiveArgumentLayout> AdaptiveArgumentLayout::build(
     /// fixed-width value, it holds the argument's exact bytes. Other key layouts may pack several fields or null
     /// markers, so their arguments need separate storage.
     std::optional<size_t> key_position;
-    if (keys_positions.size() == 1 && stagedType(header, keys_positions.front())->isValueRepresentedByNumber())
+    if (keys_positions.size() == 1 && stagedType(header, null_map_only_arguments, keys_positions.front())->isValueRepresentedByNumber())
         key_position = keys_positions.front();
     ArgumentSets sets(aggregates_positions, aggregate_slots, compared_aggregates, key_position);
     layout->num_positions = sets.positionsEnd();
@@ -228,7 +235,7 @@ std::unique_ptr<const AdaptiveArgumentLayout> AdaptiveArgumentLayout::build(
                 continue;
             staged[position] = 1;
 
-            auto type = stagedType(header, position);
+            auto type = stagedType(header, null_map_only_arguments, position);
             const auto column = type->createColumn();
             const IColumn * values = column.get();
             if (const auto * nullable = typeid_cast<const ColumnNullable *>(values))
@@ -251,7 +258,7 @@ std::unique_ptr<const AdaptiveArgumentLayout> AdaptiveArgumentLayout::build(
                 layout->variable_fields.push_back({.position = position, .type = std::move(type), .slot = sets.fieldSlot(position)});
         }
 
-    addSharingSlots(*layout, header, aggregates_positions, aggregate_slots, sets, fixed_sizes);
+    addSharingSlots(*layout, header, null_map_only_arguments, aggregates_positions, aggregate_slots, sets, fixed_sizes);
     fillMaskTables(*layout);
 
     layout->variable_fields_are_strings = std::ranges::all_of(layout->variable_fields, isStagedString, &Field::type)

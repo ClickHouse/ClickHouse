@@ -32,6 +32,7 @@
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/NullableUtils.h>
 #include <Functions/FunctionHelpers.h>
 #include <IO/Operators.h>
 #include <Interpreters/AggregationUtils.h>
@@ -771,6 +772,15 @@ AggregatedDataVariants::Type chooseMergeBlocksMethod(AggregatedDataVariants::Typ
     return method;
 }
 
+ColumnPtr nullMapOnlyArgument(const IColumn & column)
+{
+    auto null_map = getOuterNullMap(column);
+    if (!null_map)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "Expected an aggregate function argument that can contain NULL, got {}", column.getName());
+    return ColumnNullable::create(ColumnUInt8::create(column.size(), static_cast<UInt8>(0)), null_map);
+}
+
 }
 
 Aggregator::Aggregator(const Block & header_, const Params & params_)
@@ -974,6 +984,25 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (params.enable_adaptive_aggregator)
         adaptive_packed_key_bytes = std::accumulate(key_sizes.begin(), key_sizes.end(), size_t{0});
 
+    null_map_only_arguments.assign(header_.columns(), 0);
+    if (!params.only_merge)
+    {
+        std::vector<UInt8> read_otherwise(header_.columns(), 0);
+        for (size_t i = 0; i < params.aggregates_size; ++i)
+        {
+            const IAggregateFunction * function = aggregate_functions[i];
+            while (const auto * state = typeid_cast<const AggregateFunctionState *>(function))
+                function = state->getNestedFunction().get();
+            /// Compiled code reads the values of the arguments.
+            const bool null_map_only = aggregates_positions[i].size() == 1 && function->readsOnlyNullMap() && !function->isCompilable();
+            for (const auto position : aggregates_positions[i])
+                (null_map_only ? null_map_only_arguments : read_otherwise)[position] = 1;
+        }
+        for (size_t position = 0; position < null_map_only_arguments.size(); ++position)
+            if (read_otherwise[position] || !header_.getByPosition(position).type->isLowCardinalityNullable())
+                null_map_only_arguments[position] = 0;
+    }
+
     if (params.enable_adaptive_aggregator && params.aggregates_size)
     {
         /// A lone `count` stages count records, which combine without a row selection. Under the bucket
@@ -1009,6 +1038,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
             header_,
             keys_positions,
             aggregates_positions,
+            null_map_only_arguments,
             /*with_multiplicity=*/adaptive_row_selection && adaptive_row_selection->countsRows(),
             key_is_fixed_width,
             adaptive_row_selection ? std::span<const std::optional<size_t>>(adaptive_row_selection->aggregate_slots)
@@ -3090,6 +3120,8 @@ void Aggregator::prepareAggregateInstructions(
             if (dictionary_values && (typeid_cast<const ColumnString *>(dictionary_values) || typeid_cast<const ColumnFixedString *>(dictionary_values))
                 && low_cardinality->getDictionary().size() * 2 <= low_cardinality->size())
                 has_low_cardinality_argument = true;
+            else if (null_map_only_arguments[pos])
+                full_column = nullMapOnlyArgument(*full_column);
             else
                 full_column = recursiveRemoveLowCardinality(full_column);
 

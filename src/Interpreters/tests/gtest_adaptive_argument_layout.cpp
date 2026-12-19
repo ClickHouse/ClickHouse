@@ -9,6 +9,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 using namespace DB;
 
@@ -39,7 +40,14 @@ TEST(AdaptiveArgumentLayout, FixedSlotBytesAboveUInt32)
     }
 
     const auto layout = AdaptiveArgumentLayout::build(
-        header, {0}, positions, /*with_multiplicity=*/false, /*key_is_fixed_width=*/true, slots, {});
+        header,
+        {0},
+        positions,
+        /*null_map_only_arguments=*/std::vector<UInt8>(header.columns(), 0),
+        /*with_multiplicity=*/false,
+        /*key_is_fixed_width=*/true,
+        slots,
+        {});
     ASSERT_EQ(layout->sharing_slots.size(), 2u);
     const StagedRecordSlots record_slots(*layout);
     constexpr size_t slot_bytes = fields * field_bytes + sizeof(UInt64);

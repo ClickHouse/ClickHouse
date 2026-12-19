@@ -245,6 +245,10 @@ public:
     /// to `addBatchSinglePlace` for ranges of consecutive equal keys.
     virtual bool canOptimizeEqualKeysRanges() const { return true; }
 
+    /// Return true if the function reads its arguments only through their null maps, so that a caller may pass any
+    /// `ColumnNullable` with the same null map in place of an argument.
+    virtual bool readsOnlyNullMap() const { return false; }
+
     /// Which rows of a group the result depends on, so that a caller may add fewer rows than the group has
     /// (see `AggregateFunctionRowSelection`). Most combinators keep the default, every row, because they
     /// change which rows reach the nested function. `-Distinct` reports the distinct rows, whatever its
