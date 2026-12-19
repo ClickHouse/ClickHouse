@@ -286,6 +286,7 @@ namespace FailPoints
     extern const char rmt_mutate_pause_before_wait[];
     extern const char check_table_inject_retryable_zk_error[];
     extern const char check_table_inject_shutdown_abort[];
+    extern const char check_table_inject_no_keeper[];
 }
 
 namespace ErrorCodes
@@ -2011,7 +2012,7 @@ void StorageReplicatedMergeTree::paranoidCheckForCoveredPartsInZooKeeperOnStart(
     constexpr bool paranoid_check_for_covered_parts_default = false;
 #endif
 
-    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRef().getBool(
+    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRefSlow().getBool(
         "replicated_merge_tree_paranoid_check_on_startup", paranoid_check_for_covered_parts_default);
     if (!paranoid_check_for_covered_parts)
         return;
@@ -3102,7 +3103,7 @@ static void paranoidCheckForCoveredPartsInZooKeeper(
     constexpr bool paranoid_check_for_covered_parts_default = false;
 #endif
 
-    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRef().getBool(
+    bool paranoid_check_for_covered_parts = Context::getGlobalContextInstance()->getConfigRefSlow().getBool(
         "replicated_merge_tree_paranoid_check_on_drop_range", paranoid_check_for_covered_parts_default);
     if (!paranoid_check_for_covered_parts)
         return;
@@ -3961,7 +3962,7 @@ void StorageReplicatedMergeTree::cloneReplica(const String & source_replica, Coo
     Strings active_parts = get_part_set.getParts();
 
     /// Remove local parts if source replica does not have them, because such parts will never be fetched by other replicas.
-    static const auto test_delay = getContext()->getConfigRef().getUInt64("test.clone_replica.delay_before_removing_local_parts_ms", 0);
+    static const auto test_delay = getContext()->getConfigRefSlow().getUInt64("test.clone_replica.delay_before_removing_local_parts_ms", 0);
     if (test_delay)
         randomDelayForMaxMilliseconds(test_delay, log.load(), "cloneReplica: Before removing local parts");
 
@@ -9618,8 +9619,23 @@ bool StorageReplicatedMergeTree::haveCommittingOps(const CommittingBlocks & comm
 
 void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops, size_t backoff_ms, size_t sync_timeout_ms)
 {
+    /// Nothing sets an event on cancellation and the wait is not driven by the pipeline, so `KILL QUERY`
+    /// and `max_execution_time` are noticed only if the query status is asked explicitly, once per poll.
+    QueryStatusPtr process_list_element;
+    if (CurrentThread::isInitialized())
+    {
+        if (auto query_context = CurrentThread::get().tryGetQueryContext())
+            process_list_element = query_context->getProcessListElementSafe();
+    }
+
     while (true)
     {
+        /// Throws with `timeout_overflow_mode = 'break'` too: an update has no partial result to return,
+        /// and the rows that arrived during the wait would stay unpatched. The trailing
+        /// `waitForProcessingQueue` throws in the same query as well.
+        if (process_list_element)
+            process_list_element->checkTimeLimit(OverflowMode::THROW);
+
         std::optional<PartitionIdsHint> partition_ids_hint;
         auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
 
@@ -11540,6 +11556,16 @@ std::optional<CheckResult> StorageReplicatedMergeTree::checkDataNext(DataValidat
         if (aborted_by_shutdown)
             throw Exception(ErrorCodes::ABORTED, "Table shutdown was called");
 
+        /// A replica that started while Keeper was unavailable has no Keeper session. Without this
+        /// guard, part validation would fail with a non-retryable error that gets recorded as a
+        /// per-part check failure, causing `CHECK TABLE` to return 0 (false corruption alarm)
+        /// instead of failing the query. Throw `ABORTED` so the query fails and can be retried
+        /// once Keeper is back.
+        bool no_keeper = !tryGetZooKeeper();
+        fiu_do_on(FailPoints::check_table_inject_no_keeper, { no_keeper = true; });
+        if (no_keeper)
+            throw Exception(ErrorCodes::ABORTED, "Cannot check table without Keeper session");
+
         try
         {
             fiu_do_on(FailPoints::check_table_inject_retryable_zk_error,
@@ -13012,6 +13038,12 @@ void StorageReplicatedMergeTree::backupData(
         data_parts = getVisibleDataPartsVector(local_context);
 
     auto parts_backup_entries = backupParts(data_parts, /* data_path_in_backup */ "", backup_settings, local_context);
+
+    /// The post task below keeps these entries until all tables are collected.
+    size_t num_backup_entries = 0;
+    for (const auto & part_backup_entries : parts_backup_entries)
+        num_backup_entries += part_backup_entries.backup_entries.size();
+    backup_entries_collector.countBackupEntriesHeldByPostTask(num_backup_entries);
 
     auto coordination = backup_entries_collector.getBackupCoordination();
 

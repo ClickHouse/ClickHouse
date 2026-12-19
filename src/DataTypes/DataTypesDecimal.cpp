@@ -587,6 +587,44 @@ FOR_EACH_ARITHMETIC_TYPE(INVOKE);
 #undef INVOKE
 #undef DISPATCH
 
+template <typename ToDataType>
+void convertFromDecimal128OfWideScaleBatch(
+    const Decimal128 * __restrict from,
+    typename ToDataType::FieldType * __restrict to,
+    size_t size,
+    UInt32 scale,
+    const UInt8 * __restrict source_null_map)
+{
+    using ToFieldType = typename ToDataType::FieldType;
+
+    if (!source_null_map)
+    {
+        for (size_t i = 0; i < size; ++i)
+            [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, Decimal128, void, true>(from[i], scale, to[i]);
+        return;
+    }
+
+    /// See `convertFromDecimalBatch`.
+    bool all_converted = true;
+    for (size_t i = 0; i < size; ++i)
+        [[clang::always_inline]] all_converted &= DecimalUtils::convertToImpl<ToFieldType, Decimal128, bool, true>(from[i], scale, to[i]);
+    if (all_converted)
+        return;
+
+    for (size_t i = 0; i < size; ++i)
+    {
+        if (source_null_map[i])
+            to[i] = ToFieldType{};
+        else
+            DecimalUtils::convertToImpl<ToFieldType, Decimal128, void, true>(from[i], scale, to[i]);
+    }
+}
+
+#define DISPATCH(TO_DATA_TYPE) \
+    template void convertFromDecimal128OfWideScaleBatch<TO_DATA_TYPE>(const Decimal128 * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, const UInt8 * __restrict);
+FOR_EACH_INTEGER_DATA_TYPE(DISPATCH)
+#undef DISPATCH
+
 
 template <typename FromDataType, typename ToDataType, typename ReturnType>
 requires (is_arithmetic_v<typename FromDataType::FieldType> && IsDataTypeDecimal<ToDataType>)
