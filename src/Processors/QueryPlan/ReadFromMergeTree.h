@@ -377,7 +377,9 @@ public:
         bool report_index_usage,
         bool stop_at_first_match,
         /// The given ranges are already the result of the index analysis: keep them.
-        bool index_analysis_already_done = false);
+        bool index_analysis_already_done = false,
+        /// EXPLAIN WHATIF weighs the read: it counts as a read of a table with projections, so a row limit does not fail its analysis.
+        bool weighed_by_whatif = false);
 
 
     AnalysisResultPtr selectRangesToRead(bool find_exact_ranges = false) const;
@@ -527,6 +529,7 @@ public:
     MergeTreeData::MutationsSnapshotPtr getMutationsSnapshot() const { return mutations_snapshot; }
 
     const MergeTreeData & getMergeTreeData() const { return data; }
+    const MergeTreeSettingsPtr & getDataSettings() const { return data_settings; }
     const MergeTreeReaderSettings & getReaderSettings() const { return reader_settings; }
     size_t getMaxBlockSize() const { return block_size.max_block_size_rows; }
     size_t getNumStreams() const { return requested_num_streams; }
@@ -719,6 +722,7 @@ public:
     /// a hypothetical projection that the projection optimization also weighs
     void setHypotheticalProjection(std::shared_ptr<HypotheticalProjection> projection) { hypothetical_projection = std::move(projection); }
     const std::shared_ptr<HypotheticalProjection> & getHypotheticalProjection() const { return hypothetical_projection; }
+    void setWhatIfBaseline() { whatif_baseline = true; }
     bool isTopKPrewhereQueryConditionCacheAllowed() const { return allow_top_k_prewhere_query_condition_cache; }
     bool isQueryConditionCacheAllowed() const { return allow_query_condition_cache; }
 
@@ -1093,6 +1097,8 @@ private:
 
     std::optional<TopKFilterInfo> top_k_filter_info;
     std::shared_ptr<HypotheticalProjection> hypothetical_projection;
+    bool whatif_baseline = false;
+    bool isWeighedByWhatIf() const { return hypothetical_projection || whatif_baseline; }
 
     /// See enableSealGatedReading.
     struct SealGatedReading

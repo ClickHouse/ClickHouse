@@ -1,0 +1,12 @@
+-- the hypothetical projection: an estimate from a sample
+status: applicable
+verdict: chosen
+empirical_status: ok
+100	4954200
+-- the sample and the span against the read of the twin
+1	1	['p_b']
+-- only a hypothetical index
+status: applicable
+empirical_status: ok
+1
+-- the query itself still throws

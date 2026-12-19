@@ -409,6 +409,9 @@ WhatIfResult estimateHypotheticalObjects(
         interpreter.applyDistributedPlanFallbackIfNeeded();
         plan_context = interpreter.getContext();
         plan = std::move(interpreter).extractQueryPlan();
+        /// the row limit of the query bounds what the estimates read, it must not fail the analysis of the baseline
+        for (auto * baseline_read : collectReadSteps(plan.getRootNode()))
+            baseline_read->setWhatIfBaseline();
     }
 
     /// each plan of the statement runs an `IN` subquery only if no earlier plan built its set
@@ -501,6 +504,8 @@ WhatIfResult estimateHypotheticalObjects(
     if (!analysis_ptr)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN WHATIF: query analysis result is not available");
     const auto & analysis = *analysis_ptr;
+    /// the holder keeps the statement admitted to `max_concurrent_queries` of the table until it returns
+    const auto query_id_holder = analysis.checkLimits(*read_step->getContext(), data, *read_step->getDataSettings());
 
     const RangesInDataParts & baseline_parts = analysis.parts_with_ranges;
 
