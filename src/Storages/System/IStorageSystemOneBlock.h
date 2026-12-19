@@ -33,6 +33,10 @@ protected:
         return {};
     }
 
+    /// Access checks that must reject the query even when no row is read: the read is skipped without calling
+    /// `fillData` when a set of the pre-filter could not be built.
+    virtual void checkAccessRights(ContextPtr /*context*/) const {}
+
     virtual bool supportsColumnsMask() const { return false; }
 
     friend class ReadFromSystemOneBlock;
