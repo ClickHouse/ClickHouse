@@ -67,8 +67,12 @@ protected:
     virtual bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) = 0;
 
 private:
-    bool parseWithoutMemo(Pos & pos, ASTPtr & node, Expected & expected);
-    bool parseWithMemo(ParseMemo & memo, UInt64 parameters, Pos & pos, ASTPtr & node, Expected & expected);
+    /// It is inlined into `parse`: a call would be one more frame at every level of the recursion of the parsers,
+    /// and how deep a query can be nested on a small stack depends on it (see `utils/wasm-parser`).
+    ALWAYS_INLINE bool parseWithoutMemo(Pos & pos, ASTPtr & node, Expected & expected);
+
+    /// And it is not, so that what it needs takes no place in the frames of `parse` without a memo.
+    NO_INLINE bool parseWithMemo(UInt64 parameters, Pos & pos, ASTPtr & node, Expected & expected);
 };
 
 }
