@@ -124,10 +124,7 @@ EXCEPTIONS = {
 
     ("src/Parsers/ASTColumnDeclaration.h", "Storages/ColumnDefault.h"),
 
-    ("src/Parsers/ASTAlterQuery.cpp", "Storages/DataDestinationType.h"),
-    ("src/Parsers/ASTTTLElement.h", "Storages/DataDestinationType.h"),
 
-    ("src/Parsers/ASTTTLElement.h", "Storages/TTLMode.h"),
 
     ("src/Parsers/Prometheus/stepsInTimeSeriesRange.h", "Storages/TimeSeries/PrometheusQueryToSQL/ConverterDefs.h"),
 }
