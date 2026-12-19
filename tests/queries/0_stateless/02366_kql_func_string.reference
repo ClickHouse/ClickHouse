@@ -244,13 +244,13 @@ PINEAPPLE
 
 -- split (https://docs.microsoft.com/en-us/azure/data-explorer/kusto/query/splitfunction)
 ['aa','bb']
-bbb
+['bbb']
 ['']
 ['a','','b']
 ['aa','cc']
 ['aabbcc']
-
-
+[]
+[]
 
 -- strcat_delim (https://docs.microsoft.com/en-us/azure/data-explorer/kusto/query/strcat-delimfunction); TODO: only support string now.
 1-2-Ab
