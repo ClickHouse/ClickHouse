@@ -17,19 +17,18 @@ Docker pull コマンド:
 docker pull clickhouse/clickhouse-server
 ```
 
-<div id="versions">
-  ## バージョン
-</div>
+## バージョン {#versions}
 
 * `latest` タグは、最新の stable ブランチにおける最新リリースを指します。
 * `22.2` のようなブランチタグは、対応するブランチの最新リリースを指します。
 * `22.2.3` や `22.2.3.5` のようなフルバージョンのタグは、対応するリリースを指します。
-* `head` タグは、デフォルトブランチの最新コミットからビルドされます。
-* 各タグには、省略可能な `-alpine` 接尾辞があり、`alpine` ベースでビルドされていることを示します。
+* `head` タグは、デフォルトブランチの最新コミットから構築されます。
+* 接尾辞のないタグは、`FROM scratch` で構築されたイメージを指します。このイメージには ClickHouse と、その実行に必要な最小限のシステムファイルのみが含まれ、シェル、パッケージマネージャー、coreutils は含まれません。詳細は後述の[シェルを含まないイメージ](#image-without-a-shell)を参照してください。
+* 各タグには、省略可能な `-ubuntu` 接尾辞があり、`ubuntu` ベースで構築されたイメージを示します。このイメージにはシェルと一般的なツールが含まれており、シェルスクリプト `entrypoint.sh` を実行します。
+* 各タグには、省略可能な `-alpine` 接尾辞があり、`alpine` ベースで構築されていることを示します。
+* 各タグには、省略可能な `-distroless` 接尾辞があり、distroless ベースイメージ上で構築されたイメージを示します。このイメージは起動時から `clickhouse` ユーザー (uid 101) として実行されます。
 
-<div id="compatibility">
-  ### 互換性
-</div>
+### 互換性 {#compatibility}
 
 * amd64 イメージでは、[x86-64-v3 マイクロアーキテクチャレベル](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) (AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE) のサポートが必要です。2015 年以降のほぼすべての x86 CPU は x86-64-v3 をサポートしています。
 * arm64 イメージでは、[ARMv8.2-A アーキテクチャ](https://en.wikipedia.org/wiki/AArch64#ARMv8.2-A)のサポートに加えて、
@@ -40,13 +39,9 @@ docker pull clickhouse/clickhouse-server
   Docker バージョン &gt;= `20.10.10` が必要です。回避策として、
   代わりに `docker run --security-opt seccomp=unconfined` を使用することもできますが、セキュリティ上の影響があります。
 
-<div id="how-to-use-image">
-  ## このイメージの使い方
-</div>
+## このイメージの使い方 {#how-to-use-image}
 
-<div id="start-server-instance">
-  ### サーバーインスタンスを起動する
-</div>
+### サーバーインスタンスを起動する {#start-server-instance}
 
 ```bash
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
@@ -56,9 +51,7 @@ docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickh
 
 デフォルトでは、上記のサーバーインスタンスは、パスワードなしの `default` ユーザーで起動します。
 
-<div id="connect-to-it-from-native-client">
-  ### ネイティブクライアント を使って接続する
-</div>
+### ネイティブクライアント を使って接続する {#connect-to-it-from-native-client}
 
 ```bash
 docker run -it --rm --network=container:some-clickhouse-server --entrypoint clickhouse-client clickhouse/clickhouse-server
@@ -68,9 +61,7 @@ docker exec -it some-clickhouse-server clickhouse-client
 
 [ClickHouse client](/ja/concepts/features/interfaces/client) の詳細については、[ClickHouse client](/ja/concepts/features/interfaces/client) を参照してください。
 
-<div id="connect-to-it-using-curl">
-  ### curl を使って接続する
-</div>
+### curl を使って接続する {#connect-to-it-using-curl}
 
 ```bash
 echo "SELECT 'Hello, ClickHouse!'" | docker run -i --rm --network=container:some-clickhouse-server buildpack-deps:curl curl 'http://localhost:8123/?query=' -s --data-binary @-
@@ -78,18 +69,14 @@ echo "SELECT 'Hello, ClickHouse!'" | docker run -i --rm --network=container:some
 
 HTTP インターフェイスの詳細については、[ClickHouse HTTP インターフェイス](/ja/concepts/features/interfaces/http) をご覧ください。
 
-<div id="stopping-removing-container">
-  ### コンテナーの停止 / 削除
-</div>
+### コンテナーの停止 / 削除 {#stopping-removing-container}
 
 ```bash
 docker stop some-clickhouse-server
 docker rm some-clickhouse-server
 ```
 
-<div id="networking">
-  ### ネットワーク
-</div>
+### ネットワーク {#networking}
 
 <Note>
   事前定義されたユーザー `default` は、パスワードが設定されていない限りネットワークアクセスできません。
@@ -116,9 +103,7 @@ echo 'SELECT version()' | curl 'http://localhost:8123/' --data-binary @-
   上記の例のユーザー `default` は、localhost からのリクエストでのみ利用できます
 </Note>
 
-<div id="volumes">
-  ### ボリューム
-</div>
+### ボリューム {#volumes}
 
 通常、永続化するには、次のフォルダーをコンテナー内にマウントします。
 
@@ -138,9 +123,7 @@ docker run -d \
 * `/etc/clickhouse-server/users.d/*.xml` - ユーザー設定の調整用ファイル
 * `/docker-entrypoint-initdb.d/` - データベース初期化スクリプトを格納するフォルダー (以下を参照) 。
 
-<div id="linear-capabilities">
-  ## Linux capabilities
-</div>
+## Linux capabilities {#linear-capabilities}
 
 ClickHouse には高度な機能がいくつかあり、それらを利用するには一部の [Linux capabilities](https://man7.org/linux/man-pages/man7/capabilities.7.html) を有効にする必要があります
 
@@ -154,25 +137,44 @@ docker run -d \
 
 詳細については、[&quot;Docker で CAP&#95;IPC&#95;LOCK および CAP&#95;SYS&#95;NICE の capabilities を設定する&quot;](/ja/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker)
 
-<div id="configuration">
-  ## 設定
-</div>
+## リソース制限 {#resource-limits}
+
+サーバーは起動時に、いくつかのリソース制限 (`ulimit`) を調整します。サーバーは非特権の `clickhouse` ユーザーとして実行されるため、これらの値はコンテナのハードリミットまでしか引き上げられません。
+
+* 保留中のシグナル (`ulimit -i`) 。[サンプリングクエリプロファイラー](/ja/concepts/features/performance/troubleshoot/sampling-query-profiler)はサーバーのスレッドごとに複数のタイマーを保持し、各タイマーがこの制限にカウントされます。制限に達すると、サーバーは `CANNOT_CREATE_TIMER` を含む警告をログに記録し、該当するスレッドのプロファイリングを行いません。
+* スレッド (`ulimit -u`) 。制限が 30000 未満の場合、サーバーは警告を出力します。
+* オープンファイル (`ulimit -n`) 。サーバーは設定の `max_open_files` を使用し、これが設定されていない場合はハードリミットを使用します。
+* コアダンプのサイズ (`ulimit -c`) 。サーバーは設定の `core_dump.size_limit` を使用します。
+
+保留中のシグナルとスレッドの制限では、ホスト上の同一ユーザーのすべてのプロセスがカウントされます。これには他のコンテナ内のプロセスも含まれます。
+
+コンテナのハードリミットが低すぎる場合は、次のいずれかの対応を行ってください。1 つ目は、コンテナに制限を設定する方法です。
+
+```bash
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+または `SYS_RESOURCE` ケーパビリティを追加します。この場合、エントリーポイントが非特権の `clickhouse` ユーザーに切り替わる前に、自らハードリミットを引き上げます:
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+ケーパビリティがなくても、エントリーポイントは保留中のシグナル数のソフトリミットをハードリミットまで引き上げます。
+
+## 設定 {#configuration}
 
 このコンテナーでは、[HTTPインターフェイス](/ja/concepts/features/interfaces/http) 用にポート 8123、[ネイティブクライアント](/ja/concepts/features/interfaces/tcp) 用にポート 9000 を公開しています。
 
 ClickHouse の設定は、&quot;config.xml&quot; ファイルで指定します ([ドキュメント](/ja/concepts/features/configuration/server-config/configuration-files))
 
-<div id="start-server-instance-with-custom-config">
-  ### カスタム設定でサーバーインスタンスを起動する
-</div>
+### カスタム設定でサーバーインスタンスを起動する {#start-server-instance-with-custom-config}
 
 ```bash
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 -v /path/to/your/config.xml:/etc/clickhouse-server/config.xml clickhouse/clickhouse-server
 ```
 
-<div id="start-server-custom-user">
-  ### カスタムユーザーとしてサーバーを起動
-</div>
+### カスタムユーザーとしてサーバーを起動 {#start-server-custom-user}
 
 ```bash
 # $PWD/data/clickhouse should exist and be owned by current user
@@ -181,9 +183,7 @@ docker run --rm --user "${UID}:${GID}" --name some-clickhouse-server --ulimit no
 
 ローカルのディレクトリをマウントしてイメージを使用する場合は、適切なファイル所有権を保つため、ユーザーを指定する必要があることがほとんどです。`--user` 引数を使用し、`/var/lib/clickhouse` と `/var/log/clickhouse-server` をコンテナー内にマウントしてください。そうしないと、イメージがエラーを出して起動できません。
 
-<div id="start-server-from-root">
-  ### root からサーバーを起動する
-</div>
+### root からサーバーを起動する {#start-server-from-root}
 
 root からサーバーを起動すると、ユーザー名前空間が有効な場合に便利です。
 その場合は、次を実行します。
@@ -192,33 +192,29 @@ root からサーバーを起動すると、ユーザー名前空間が有効な
 docker run --rm -e CLICKHOUSE_RUN_AS_ROOT=1 --name clickhouse-server-userns -v "$PWD/logs/clickhouse:/var/log/clickhouse-server" -v "$PWD/data/clickhouse:/var/lib/clickhouse" clickhouse/clickhouse-server
 ```
 
-<div id="how-to-create-default-db-and-user">
-  ### 起動時に default データベースとユーザーを作成する方法
-</div>
+### 起動時に default データベースとユーザーを作成する方法 {#how-to-create-default-db-and-user}
 
-コンテナーの起動時に、ユーザー (既定では `default` ユーザーが使用されます) とデータベースを作成したい場合があります。これは、環境変数 `CLICKHOUSE_DB`、`CLICKHOUSE_USER`、`CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT`、`CLICKHOUSE_PASSWORD` を使用して行えます。
+コンテナーが初めてデータディレクトリを初期化する際にデータベースを作成するには、`CLICKHOUSE_DB` を設定します。ユーザーを設定するには、`CLICKHOUSE_USER` と `CLICKHOUSE_PASSWORD` を設定します。`CLICKHOUSE_USER` を省略した場合、イメージは `default` ユーザーを使用します。
+
+`CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` を指定すると、設定済みのユーザーがユーザーの作成や権限の付与を行えるようになります。以下の例では、このユーザーは `username` です。デフォルト以外のユーザー名またはパスワードを設定した場合、この変数を省略するか `0` に設定すると、SQL によるアクセス管理は無効になります。
 
 ```bash
 docker run --rm -e CLICKHOUSE_DB=my_database -e CLICKHOUSE_USER=username -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 -e CLICKHOUSE_PASSWORD=password -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
 
-<div id="managing-default-user">
-  #### `default` ユーザーの管理
-</div>
+#### `default` ユーザーの管理 {#managing-default-user}
 
-`CLICKHOUSE_USER`、`CLICKHOUSE_PASSWORD`、`CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` のいずれも設定されていない場合、ユーザー `default` のネットワークアクセスは既定で無効になっています。
+標準の設定では、`default` ユーザーをパスワードなしで使用し、`CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` を未設定のままにするか `0` に設定した場合、そのユーザーは SQL によるアクセス管理の権限を保持したまま、localhost からのみ接続できます。
 
-環境変数 `CLICKHOUSE_SKIP_USER_SETUP` を 1 に設定すると、`default` ユーザーを安全でない状態で利用可能にできます。
+`CLICKHOUSE_SKIP_USER_SETUP=1` を指定すると、ユーザー名、パスワード、アクセス管理フラグのいずれかを設定していても、ユーザー設定はスキップされます。この場合、標準の設定では `default` ユーザーとしてパスワードなしでネットワーク経由の接続が可能になります。
 
 ```bash
 docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
 
-<div id="how-to-extend-image">
-  ## このイメージを拡張する方法
-</div>
+## このイメージを拡張する方法 {#how-to-extend-image}
 
-このイメージから派生したイメージで追加の初期化を行うには、`/docker-entrypoint-initdb.d` 配下に 1 つ以上の `*.sql`、`*.sql.gz`、または `*.sh` スクリプトを追加します。entrypoint が `initdb` を呼び出した後、サービスを起動する前に追加の初期化を行うため、このディレクトリ内で見つかった `*.sql` ファイルを実行し、実行可能な `*.sh` スクリプトを実行し、実行可能でない `*.sh` スクリプトを source します。
+このイメージから派生したイメージで追加の初期化を行うには、`/docker-entrypoint-initdb.d` 配下に 1 つ以上の `*.sql`、`*.sql.gz`、または `*.sh` スクリプトを追加します。エントリーポイント が `initdb` を呼び出した後、サービスを起動する前に追加の初期化を行うため、このディレクトリ内で見つかった `*.sql` ファイルを実行し、実行可能な `*.sh` スクリプトを実行し、実行可能でない `*.sh` スクリプトを source します。
 
 <Note>
   `/docker-entrypoint-initdb.d` 配下のスクリプトは、ファイル名の**アルファベット順**で実行されます。スクリプト同士に依存関係がある場合 (たとえば、ビューを作成するスクリプトは、その参照先のテーブルを作成するスクリプトの後に実行する必要がある場合) は、ファイル名が正しい順序でソートされるようにしてください。
@@ -238,3 +234,45 @@ clickhouse client -n <<-EOSQL
     ORDER BY ();
 EOSQL
 ```
+
+## シェルを含まないイメージ {#image-without-a-shell}
+
+デフォルトのイメージ (接尾辞のないタグ) は `FROM scratch` で構築されています。このイメージに含まれるのは、静的リンクされた `clickhouse` バイナリ、その設定、および必要最小限のシステムファイル (CA 証明書、`/etc/passwd`) だけです。シェル、パッケージマネージャー、C ライブラリ、その他のプログラムは一切含まれていないため、パッチを適用し続ける必要があるソフトウェアは ClickHouse のみです。
+
+エントリーポイントのロジック (ディレクトリの準備、`CLICKHOUSE_USER` と `CLICKHOUSE_PASSWORD` によるユーザーの作成、`CLICKHOUSE_DB` の作成、`/docker-entrypoint-initdb.d` 内のスクリプトの実行) は、`clickhouse docker-init` としてバイナリに組み込まれており、同じ環境変数で設定します。`-ubuntu` イメージとの違いは次のとおりです。
+
+* `*.sql` および `*.sql.gz` の初期化スクリプトは通常どおり動作します。`*.sh` スクリプトにはシェルが必要です。実行可能スクリプトは直接実行され、実行可能でないスクリプトは (source されるのではなく) `sh -e` によって実行されます。そのため、`entrypoint.sh` で `set -e` を使用した場合と同様に、最初に失敗したコマンドで停止します。シェルが存在しない場合、コンテナは初期化を行わないまま起動することはなく、エラーで停止します。
+* `docker run clickhouse/clickhouse-server <command>` および `docker exec` で実行できるのは、`clickhouse-client` や `clickhouse-local` などの ClickHouse ツールのみです。
+
+トラブルシューティングなどでシェルが必要な場合は、シェルをコンテナにマウントしてください。マウントするシェルは静的リンクされている必要があります。たとえば、Debian や Ubuntu の `busybox-static` パッケージに含まれる `busybox` を使用できます。
+
+```bash
+docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
+# Or, to add a shell to a running server, for `docker exec` and the `*.sh` init scripts:
+docker run -d -v /bin/busybox:/bin/sh:ro --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+docker exec -it some-clickhouse-server /bin/sh
+```
+
+または、接尾辞 `-ubuntu` が付いたイメージを使用してください。
+
+### ユーザー定義関数と実行可能スクリプト {#user-defined-functions-and-executable-scripts}
+
+[実行可能ユーザー定義関数](/ja/reference/functions/regular-functions/udf#executable-user-defined-functions)、[`executable`](/ja/reference/functions/table-functions/executable) テーブル関数、[`Executable`](/ja/reference/engines/table-engines/special/executable) テーブルエンジン、および実行可能辞書は、`user_scripts_path` (`/var/lib/clickhouse/user_scripts/`) にあるプログラムを起動します。シェルなしのイメージにはシェルも、Python などのインタープリターも、C ライブラリも含まれていないため、実行できるのは静的リンクされたプログラムのみです。プログラムと関数の設定 (`*_function.*ml` に一致するファイル) をコンテナにマウントしてください:
+
+```bash
+docker run -d \
+    -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+    -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+    --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+スクリプトを使用する場合は、`-ubuntu` 接尾辞が付いたイメージをベースにイメージをビルドし、インタープリターをインストールします。
+
+```dockerfile
+FROM clickhouse/clickhouse-server:latest-ubuntu
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+サーバーの設定では、[`filesystem_isolation`](/ja/reference/settings/server-settings/settings/other#filesystem_isolation) が `best_effort` に設定されています。Docker では、コンテナに `CAP_SYS_ADMIN` が付与されていない限り、サーバーは必要な名前空間を作成できません。そのため、デフォルトではサーバーは分離なしで動作し、警告をログに出力します。コンテナに `CAP_SYS_ADMIN` が付与されており、かつセキュリティプロファイルでファイルシステムのマウントが許可されている場合は、サーバーが自身を分離します。この場合、スクリプトが使用するインタープリター、ライブラリ、データを `filesystem_isolation_paths` に列挙する必要があります。分離が有効な場合、[Driver-based ユーザー定義関数](/ja/reference/functions/regular-functions/udf#driver-based-executable-user-defined-functions)を使用するには、`dynamic_user_defined_executable_functions_path` を `<read_write_executable>` として宣言し、さらにドライバーが実行するツールを用意する必要があります。詳しくは [ファイルシステム分離を伴う実行可能 UDF](/ja/reference/functions/regular-functions/udf#filesystem-isolation) を参照してください。
