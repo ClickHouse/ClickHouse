@@ -17,6 +17,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import tempfile
 import time
 import traceback
 import urllib.parse
@@ -435,14 +436,23 @@ class PortPoolManager:
                 continue
             if is_port_free(port):
                 used_ports.append(port)
-                ports_data = {
-                    "used_ports": used_ports,
-                }
-                with open(cls.PORTS_FILE, "w", encoding="utf-8") as f:
-                    json.dump(ports_data, f, indent=2)
+                cls._save_ports(ports)
                 return port
 
         raise Exception(f"No free ports available in range {cls.START_PORT} - {cls.END_PORT}")
+
+    @classmethod
+    def _save_ports(cls, ports):
+        temp = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=cls.PORTS_FILE.parent, delete=False
+        )
+        try:
+            with temp:
+                json.dump(ports, temp, indent=2)
+            os.replace(temp.name, cls.PORTS_FILE)
+        except BaseException:
+            Path(temp.name).unlink(missing_ok=True)
+            raise
 
 
 def docker_exec(*args: str) -> Tuple[str, ...]:
