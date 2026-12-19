@@ -1,0 +1,29 @@
+-- the guess on both keys: the rows of the larger table
+Join: f[100000] ⋈ d[500]
+ResultRows: 100000
+100000
+-- the guess clamped to the rows of a filtered table: the rows of the larger table
+Join: f[1000] ⋈ d[500]
+ResultRows: 1000
+-- a measured count on one key and the guess on the other: the measured count
+Join: m[1000] ⋈ f[100000]
+ResultRows: 20000000
+20000000
+-- the span of the bounds on both keys
+Join: f[100000] ⋈ d[500]
+ResultRows: 10000000
+10000000
+-- three tables: the measured count of the key of the third table
+Join: f[100000] ⋈ d[500] ⋈ m[1000]
+ResultRows: 20000000
+Join: f[100000] ⋈ d[500]
+ResultRows: 100000
+Join: m[1000] ⋈ (f[100000] ⋈ d[500])
+ResultRows: 20000000
+Join: f[100000] ⋈ d[500]
+ResultRows: 100000
+20000000
+-- a guess does not lower the measured count of the other key
+Join: g[100] ⋈ d2[500]
+Join: m[1000] ⋈ d[500]
+100

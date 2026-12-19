@@ -9,9 +9,14 @@ void ColumnStats::addTransformation(ColumnStatsTransformation transformation)
     range_provenance.add(transformation);
 }
 
+bool ColumnStats::hasMeasuredDistinctCount() const
+{
+    return ndv_provenance.origin == ColumnStatsOrigin::MeasuredStatistics || ndv_provenance.origin == ColumnStatsOrigin::SyntheticOverride;
+}
+
 std::optional<UInt64> ColumnStats::distinctCount(DistinctCountGuarantee guarantee) const
 {
-    if (ndv_provenance.origin != ColumnStatsOrigin::MeasuredStatistics && ndv_provenance.origin != ColumnStatsOrigin::SyntheticOverride)
+    if (!hasMeasuredDistinctCount())
         return {};
 
     UInt16 kept_by = 0;
