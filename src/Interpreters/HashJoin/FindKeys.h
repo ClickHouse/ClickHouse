@@ -1,12 +1,20 @@
 #pragma once
 
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnsNumber.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
 #include <Interpreters/HashJoin/LookupMethod.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <type_traits>
 #include <utility>
 
-/// The key search of the hash join probe: `PrefetchingLookup`, and `findKeys`, which writes what any lookup method finds.
+namespace DB::ErrorCodes
+{
+extern const int LOGICAL_ERROR;
+}
+
+/// The key search of the hash join probe: `PrefetchingLookup`, `DictionaryLookup`, and `findKeys`, which writes what any lookup finds.
 namespace DB::JoinProbe
 {
 
@@ -108,6 +116,196 @@ struct PrefetchingLookup
             }
             else
                 on_row(i, ind, result);
+        }
+        return size;
+    }
+};
+
+/// Looks a `LowCardinality` key up at most once per dictionary position and block, with the map's key getter on the dictionary.
+/// The key stays `LowCardinality` only if `canSearchKeyByDictionary` holds, which guarantees the column type the getter reads.
+struct DictionaryLookup
+{
+    static constexpr bool retires_rows_in_order = true;
+
+    template <HashJoin::Type TYPE, typename>
+    static constexpr bool supports = isDictionarySearchMapType(TYPE);
+
+    static bool searches(HashJoin::Type key_type, const JoinOnKeyColumns & keys)
+    {
+        return !keys.key_columns.empty() && canSearchKeyByDictionary(key_type, *keys.key_columns[0]);
+    }
+
+    /// Kept for the rows of a block in `DisjunctState::key_getter`: whether each dictionary position was searched, and the result.
+    template <typename KeyGetter, typename FindResult>
+    struct State
+    {
+        KeyGetter key_getter;
+        const IColumn & indexes;
+        size_t index_size;
+        PaddedPODArray<UInt8> searched;
+        VectorWithMemoryTracking<FindResult> results;
+
+        State(KeyGetter && key_getter_, const ColumnLowCardinality & column, size_t dictionary_size)
+            : key_getter(std::move(key_getter_))
+            , indexes(column.getIndexes())
+            , index_size(column.getSizeOfIndexType())
+            , searched(dictionary_size, 0)
+            , results(dictionary_size)
+        {
+        }
+    };
+
+    template <typename KeyGetter, typename FindResult, bool is_asof_join>
+    NO_INLINE static std::shared_ptr<void> makeState(const FindKeysArgs & args, const UInt8 * skip_data)
+    {
+        const auto & column = assert_cast<const ColumnLowCardinality &>(*args.keys().key_columns[0]);
+        const IColumn * dictionary = column.getDictionary().getNestedNotNullableColumn().get();
+        ColumnRawPtrs key_columns = args.keys().key_columns;
+        key_columns[0] = dictionary;
+        auto state = std::make_shared<State<KeyGetter, FindResult>>(
+            createJoinKeyGetter<KeyGetter, is_asof_join>(key_columns, args.table.keySizes(), args.table.keyRange()),
+            column,
+            dictionary->size());
+        if constexpr (PreparedKeyGetter<KeyGetter>)
+        {
+            const auto positions = reachedPositions(column, skip_data, dictionary->size());
+            state->key_getter.prepareAscendingRows({positions.data(), positions.size()}, state->key_getter.skipOrAllSelected(nullptr));
+        }
+        return state;
+    }
+
+    template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
+    ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
+    {
+        using Map = const JoinMapOf<TYPE, Maps>;
+        using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
+        using FindResult = typename KeyGetter::FindResult;
+        constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
+
+        chassert(row_list == (args.rows.rows != nullptr));
+        const UInt8 * skip_data = nullptr;
+        if constexpr (!fast_path)
+        {
+            if (args.rows.size)
+                skip_data = skipBytesOf(args);
+        }
+
+        std::shared_ptr<void> & kept = args.disjunct.key_getter;
+        if (!kept)
+            kept = makeState<KeyGetter, FindResult, is_asof_join>(args, skip_data);
+        auto & state = *static_cast<State<KeyGetter, FindResult> *>(kept.get());
+
+        const Map & map = args.table.mapOf<TYPE, Maps>();
+
+        switch (state.index_size)
+        {
+            case sizeof(UInt8):
+                return searchRows<UInt8, fast_path, row_list>(args, map, state, skip_data, on_row);
+            case sizeof(UInt16):
+                return searchRows<UInt16, fast_path, row_list>(args, map, state, skip_data, on_row);
+            default:
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type for low cardinality column");
+        }
+    }
+
+private:
+    /// The dictionary positions, in increasing order, that a row of `column` reaches; with `skip`, only the rows where it is 0.
+    NO_INLINE static PaddedPODArray<UInt64>
+    reachedPositions(const ColumnLowCardinality & column, const UInt8 * skip, size_t dictionary_size)
+    {
+        PaddedPODArray<UInt8> reached(dictionary_size, 0);
+        const auto mark = [&]<typename Index>()
+        {
+            const Index * indexes = assert_cast<const ColumnVector<Index> &>(column.getIndexes()).getData().data();
+            if (!skip)
+                for (size_t row = 0; row < column.size(); ++row)
+                    reached[indexes[row]] = 1;
+            else
+                for (size_t row = 0; row < column.size(); ++row)
+                    reached[indexes[row]] |= !skip[row];
+        };
+        /// `canSearchKeyByDictionary` admits indexes of one or two bytes.
+        if (column.getSizeOfIndexType() == sizeof(UInt8))
+            mark.template operator()<UInt8>();
+        else
+            mark.template operator()<UInt16>();
+        PaddedPODArray<UInt64> positions;
+        for (size_t position = 0; position < dictionary_size; ++position)
+            if (reached[position])
+                positions.push_back(position);
+        return positions;
+    }
+
+    template <typename Index, bool fast_path, bool row_list, typename Map, typename KeyGetter, typename FindResult, typename OnRow>
+    ALWAYS_INLINE static size_t searchRows(
+        const FindKeysArgs & args, const Map & map, State<KeyGetter, FindResult> & state, const UInt8 * skip_data, OnRow & on_row)
+    {
+        /// Locals, so that the stores in `on_row` do not make the loop reload them.
+        const Index * const indexes = assert_cast<const ColumnVector<Index> &>(state.indexes).getData().data();
+        UInt8 * const searched = state.searched.data();
+        FindResult * const results = state.results.data();
+        const size_t size = args.rows.size;
+        const size_t first [[maybe_unused]] = args.rows.first;
+        const UInt64 * const list [[maybe_unused]] = args.rows.rows;
+        const auto row_of = [&](size_t i) ALWAYS_INLINE -> size_t
+        {
+            if constexpr (row_list)
+                return list[i];
+            else
+                return first + i;
+        };
+        const FindResult not_found;
+        Arena pool;
+
+        /// `on_row` can stop the search, at the row limit, only if it returns `bool`.
+        constexpr bool can_stop_early = std::is_same_v<decltype(on_row(size_t{}, size_t{}, std::declval<const FindResult &>())), bool>;
+
+        constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
+        bool use_prefetch = false;
+        if constexpr (can_prefetch)
+            use_prefetch = shouldUseJoinPrefetch(args.enable_prefetch, &map);
+        auto prefetcher = makeJoinPrefetcher(
+            use_prefetch,
+            size,
+            [&](size_t k) ALWAYS_INLINE
+            {
+                if constexpr (can_prefetch)
+                {
+                    const size_t row = row_of(k);
+                    if (!fast_path && skip_data && skip_data[row])
+                        return;
+                    const size_t position = indexes[row];
+                    if (!searched[position])
+                        map.prefetch(state.key_getter.getKeyHolder(position, pool));
+                }
+            });
+
+        for (size_t i = 0; i < size; ++i)
+        {
+            if constexpr (can_prefetch)
+                prefetcher.prefetchAt(i);
+
+            const size_t ind = row_of(i);
+
+            const FindResult * result = &not_found;
+            if (fast_path || !skip_data || !skip_data[ind])
+            {
+                const size_t position = indexes[ind];
+                if (!searched[position]) [[unlikely]]
+                {
+                    results[position] = state.key_getter.findKey(map, position, pool);
+                    searched[position] = 1;
+                }
+                result = &results[position];
+            }
+
+            if constexpr (can_stop_early)
+            {
+                if (!on_row(i, ind, *result))
+                    return i + 1;
+            }
+            else
+                on_row(i, ind, *result);
         }
         return size;
     }

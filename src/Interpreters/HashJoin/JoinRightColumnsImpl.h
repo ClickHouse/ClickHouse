@@ -823,14 +823,23 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
     return adder.finish();
 }
 
-template <typename Handling, bool fast_path>
+/// Returns null for a key type that `Lookup` does not support.
+template <typename Handling, bool fast_path, typename Lookup = PrefetchingLookup>
 AddMatchesFn selectFindKeysAndAddMatches(HashJoin::Type key_type)
 {
+    const auto of_type = [&]<HashJoin::Type TYPE>() -> AddMatchesFn
+    {
+        if constexpr (Lookup::template supports<TYPE, typename Handling::Maps>)
+            return &findKeysAndAddMatches<TYPE, fast_path, Handling, Lookup>;
+        else
+            return nullptr;
+    };
+
     switch (key_type)
     {
 #define M(TYPE) \
     case HashJoin::Type::TYPE: \
-        return &findKeysAndAddMatches<HashJoin::Type::TYPE, fast_path, Handling, PrefetchingLookup>;
+        return of_type.template operator()<HashJoin::Type::TYPE>();
         APPLY_FOR_JOIN_VARIANTS(M)
 #undef M
     }
@@ -898,7 +907,8 @@ constexpr size_t max_disjunct_batch_rows = 8192;
 
 /// Picks functions per left block: `fast_path` depends on the block, and the build can change `key_type` and strictness.
 template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps>
-Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path, const AddedColumns & added, size_t rows)
+Functions selectFunctions(
+    HashJoin::Type key_type, Tables tables, bool fast_path, const AddedColumns & added, size_t rows, bool dictionary_key = false)
 {
     using Rules = MatchRules<KIND, STRICTNESS, Maps>;
     using Features = typename Rules::Features;
@@ -958,6 +968,15 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     }
 
     using Handling = typename Rules::Handling;
+    /// Before the AMAC ring: the key column stays `LowCardinality` for `DictionaryLookup`, and no other lookup can read it.
+    if (dictionary_key)
+    {
+        /// One copy for both: without skipped rows `DictionaryLookup` reads no skip bytes either way, see `skipBytesOf`.
+        functions.add_matches = selectFindKeysAndAddMatches<Handling, false, DictionaryLookup>(key_type);
+        if (!functions.add_matches)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The key type of the join has no search of a LowCardinality key by its dictionary");
+        return functions;
+    }
     if (use_amac)
     {
         constexpr bool mark_only = Handling::on_match == OnMatch::NoOutput && !Handling::add_missing && !Handling::keeps_rows_without_match;
@@ -994,8 +1013,12 @@ size_t probeBlock(
     LeftBlockState & left_block_state,
     const ScatteredBlock::Selector & selector)
 {
+    /// `HashJoinMethods::joinBlockImpl` keeps a key `LowCardinality` for `DictionaryLookup` only with one disjunct, no additional filter.
+    const bool dictionary_key = left_block_state.disjuncts.size() == 1 && added_columns.additional_filter_expression == nullptr
+        && DictionaryLookup::searches(key_type, left_block_state.disjuncts[0].columns);
+
     const auto functions = selectFunctions<KIND, STRICTNESS, Maps>(
-        key_type, tables, canUseFastPath(left_block_state), added_columns, selector.size());
+        key_type, tables, canUseFastPath(left_block_state), added_columns, selector.size(), dictionary_key);
     return runProbe(functions, tables, used_flags, added_columns, left_block_state, selector);
 }
 }
