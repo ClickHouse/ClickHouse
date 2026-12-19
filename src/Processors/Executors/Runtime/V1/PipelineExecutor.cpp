@@ -7,6 +7,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ConcurrencyControl.h>
+#include <Common/FiberLocal.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/Stopwatch.h>
 #include <Common/setThreadName.h>
@@ -57,11 +58,13 @@ namespace Runtime::V1
 namespace
 {
 
-/// The number of CPU slots of pipeline executors that the current thread runs on: the slot of the executor whose step
-/// the thread executes, and the slots of the outer executors if that executor was started from a processor of another one.
+/// The number of CPU slots of pipeline executors that the current execution context runs on: the slot of the executor whose step
+/// the context executes, and the slots of the outer executors if that executor was started from a processor of another one.
 /// A slot of any kind counts: a lease of the workload scheduler, a slot of `ConcurrencyControl`,
 /// and a slot granted without concurrency control.
-thread_local size_t executor_cpu_slots_of_current_thread = 0;
+/// Private to a stackful coroutine: it can suspend inside a nested executor (the one that sends the external tables
+/// of a remote query) and be resumed or unwound on another thread.
+constinit FiberLocal<size_t, FiberLocalSlot::EXECUTOR_CPU_SLOTS> executor_cpu_slots_of_current_context;
 
 /// Whether the current thread already runs on a CPU slot, so a single-threaded executor started on it runs on that slot
 /// instead of taking a slot of its own. Otherwise every nested executor would be one more allocation of
@@ -70,7 +73,7 @@ thread_local size_t executor_cpu_slots_of_current_thread = 0;
 /// during such a read would be planned with a single thread.
 bool currentThreadRunsOnCPUSlot()
 {
-    return executor_cpu_slots_of_current_thread > 0 || getCurrentCPUSlot();
+    return executor_cpu_slots_of_current_context > 0 || getCurrentCPUSlot();
 }
 
 }
@@ -90,7 +93,7 @@ struct WorkloadResources
     ISlotLease * prev_cpu_lease = nullptr;
     bool publishes_lease = false; // moved to the new instance by the move constructor
 
-    // Whether this instance is counted in `executor_cpu_slots_of_current_thread`
+    // Whether this instance is counted in `executor_cpu_slots_of_current_context`
     bool holds_cpu_slot = false; // moved to the new instance by the move constructor
 
     WorkloadResources(IAcquiredSlot * cpu_slot, const QueryStatusPtr & status)
@@ -100,7 +103,7 @@ struct WorkloadResources
     {
         if (cpu_slot)
         {
-            ++executor_cpu_slots_of_current_thread;
+            executor_cpu_slots_of_current_context = executor_cpu_slots_of_current_context + 1;
             holds_cpu_slot = true;
         }
 
@@ -139,8 +142,8 @@ struct WorkloadResources
             setCurrentCPUSlot(prev_cpu_lease);
         if (holds_cpu_slot)
         {
-            chassert(executor_cpu_slots_of_current_thread > 0);
-            --executor_cpu_slots_of_current_thread;
+            chassert(executor_cpu_slots_of_current_context > 0);
+            executor_cpu_slots_of_current_context = executor_cpu_slots_of_current_context - 1;
         }
     }
 
