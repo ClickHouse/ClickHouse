@@ -20,6 +20,7 @@ same result
 has 1 pins
 Pin <label>: 'GatherExchange', the search chose 'Filter HAVING'
 same result
+plans: 3, distinct fingerprints: 3
 -- 5. errors
 is not a key label of the form
 is not in this plan

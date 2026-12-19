@@ -43,8 +43,8 @@ String dumpTypedProperties(const ExpressionProperties & properties);
 
 /// Short checks of what a key or a plan is: four hex digits that do not depend on the group numbers or on the order of
 /// the memo, so a pin still finds its key when other parts of the memo change, and does not select a key that only has
-/// the same label. They use the output columns of the groups and the tables read below them, not step descriptions,
-/// which are shorter in a query that runs than in `EXPLAIN`.
+/// the same label. They use the output columns of the groups and the reads below them (the step type, the table and
+/// the columns of each read), not step descriptions, which are shorter in a query that runs than in `EXPLAIN`.
 class Fingerprints
 {
 public:

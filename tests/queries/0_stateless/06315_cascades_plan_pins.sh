@@ -13,9 +13,11 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE pins_fact (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
     CREATE TABLE pins_fact2 (k UInt64, w UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
     CREATE TABLE pins_dim (k UInt64, name String) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
+    CREATE TABLE pins_fact_copy (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
     INSERT INTO pins_fact SELECT number % 1000, number FROM numbers(20000);
     INSERT INTO pins_fact2 SELECT number % 1000, number * 3 FROM numbers(20000);
     INSERT INTO pins_dim SELECT number, toString(number) FROM numbers(1000);
+    INSERT INTO pins_fact_copy SELECT number % 1000, number FROM numbers(20000);
 "
 
 # The size hints make the plans distributed and the choices clear; the settings keep the plan distributed.
@@ -121,6 +123,13 @@ PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {\"P2.$S
 run "$IN_SUBQUERY FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1 | grep -o -E "has [0-9]+ pins|Pin D[0-9]+\.[0-9a-f]+: '[A-Za-z]+', the search chose 'Filter HAVING'" | sed -E 's/D[0-9]+\.[0-9a-f]+/<label>/'
 same_result "$IN_SUBQUERY"
 PINS=""
+
+# Two subqueries that differ only in a table with the same columns are two plans with different fingerprints.
+TWO_SUBQUERIES="SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_fact GROUP BY k HAVING count() > 0)
+    AND k IN (SELECT k FROM pins_fact_copy GROUP BY k HAVING count() > 0)"
+LOG=$(PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {}}';" run "$TWO_SUBQUERIES FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1)
+FINGERPRINTS=$(grep -o -E "Cascades plan with the fingerprint [0-9a-f]+ has no pins" <<< "$LOG" | awk '{ print $6 }')
+echo "plans: $(wc -l <<< "$FINGERPRINTS"), distinct fingerprints: $(sort -u <<< "$FINGERPRINTS" | wc -l)"
 
 echo "-- 5. errors"
 REPORT=$(report "$JOIN_SMALL")

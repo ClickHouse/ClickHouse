@@ -6,6 +6,9 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Storages/IStorage.h>
+#include <Storages/StorageSnapshot.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -114,6 +117,10 @@ const Fingerprints::GroupIdentity & Fingerprints::identity(GroupId group_id)
     {
         SipHash leaf_hash;
         updateWithString(leaf_hash, expression.getQueryPlanStep()->getName());
+        /// The table tells apart reads of tables with the same columns.
+        if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(expression.getQueryPlanStep());
+            source && source->getStorageSnapshot())
+            updateWithString(leaf_hash, source->getStorageSnapshot()->storage.getStorageID().getFullTableName());
         leaf_hash.update(columns_hash.get64());
         result.leaves.push_back(leaf_hash.get64());
     }
