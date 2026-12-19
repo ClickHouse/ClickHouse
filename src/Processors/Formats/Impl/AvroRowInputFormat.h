@@ -17,6 +17,8 @@
 #include <Schema.hh>
 #include <ValidSchema.hh>
 
+#include <variant>
+
 namespace DB
 {
 
@@ -83,6 +85,8 @@ private:
 
     struct Action
     {
+        using NestedFieldAction = std::variant<DeserializeFn, SkipFn>;
+
         enum Type {Noop, Deserialize, Skip, Record, Union, Nested};
         Type type;
         /// Deserialize
@@ -94,7 +98,7 @@ private:
         VectorWithMemoryTracking<Action> actions;
         /// For flattened Nested column
         VectorWithMemoryTracking<size_t> nested_column_indexes;
-        VectorWithMemoryTracking<DeserializeFn> nested_deserializers;
+        VectorWithMemoryTracking<NestedFieldAction> nested_field_actions;
 
 
         Action() : type(Noop) {}
@@ -109,11 +113,11 @@ private:
             , target_column_idx(0)
             , skip_fn(skip_fn_) {}
 
-        Action(const VectorWithMemoryTracking<size_t> & nested_column_indexes_, const VectorWithMemoryTracking<DeserializeFn> & nested_deserializers_)
+        Action(VectorWithMemoryTracking<size_t> nested_column_indexes_, VectorWithMemoryTracking<NestedFieldAction> nested_field_actions_)
             : type(Nested)
             , target_column_idx(0)
-            , nested_column_indexes(nested_column_indexes_)
-            , nested_deserializers(nested_deserializers_) {}
+            , nested_column_indexes(std::move(nested_column_indexes_))
+            , nested_field_actions(std::move(nested_field_actions_)) {}
 
         static Action recordAction(const VectorWithMemoryTracking<Action> & field_actions) { return Action(Type::Record, field_actions); }
 
