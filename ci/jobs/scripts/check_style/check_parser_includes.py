@@ -84,8 +84,6 @@ EXCEPTIONS = {
 
 
 
-    ("src/Parsers/FieldFromAST.cpp", "Interpreters/InDepthNodeVisitor.h"),
-    ("src/Parsers/InsertQuerySettingsPushDownVisitor.h", "Interpreters/InDepthNodeVisitor.h"),
 
 
     ("src/Parsers/ASTCopyQuery.h", "Interpreters/StorageID.h"),

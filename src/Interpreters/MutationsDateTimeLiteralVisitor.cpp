@@ -1,5 +1,5 @@
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTFunction.h>

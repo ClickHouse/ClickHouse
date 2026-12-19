@@ -8,7 +8,7 @@
 #include <Storages/MutationCommands.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
