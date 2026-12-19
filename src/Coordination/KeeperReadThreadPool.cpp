@@ -60,11 +60,10 @@ void KeeperReadThreadPool::execute(size_t count, const CoordinationSettings & co
         ++running_threads;
         try
         {
-            pool->scheduleOrThrowOnError([this, thread_group = CurrentThread::getGroup()]
+            pool->scheduleOrThrowOnError(attachedJob(ThreadName::KEEPER_READ, [this, start_batch_idx = batch_idx]
                 {
-                    ThreadGroupSwitcher switcher(thread_group, ThreadName::KEEPER_READ);
-                    threadFunction();
-                });
+                    threadFunction(start_batch_idx);
+                }));
         }
         catch (...)
         {
@@ -111,13 +110,12 @@ void KeeperReadThreadPool::execute(size_t count, const CoordinationSettings & co
         std::rethrow_exception(std::exchange(first_exception, {}));
 }
 
-void KeeperReadThreadPool::threadFunction()
+void KeeperReadThreadPool::threadFunction(size_t seen_batch_idx)
 {
     try
     {
         std::unique_lock lock(mutex);
 
-        size_t seen_batch_idx = 0;
         while (true)
         {
             if (running_threads > target_num_threads)
@@ -155,13 +153,13 @@ void KeeperReadThreadPool::threadFunction()
                     first_exception = std::current_exception();
             }
 
+            lock.lock();
+
             /// Report that this thread is finished with this batch.
             size_t prev_busy_threads = busy_threads.fetch_sub(1, std::memory_order_release);
             chassert(prev_busy_threads > 0);
             if (prev_busy_threads == 1)
                 done_cv.notify_all();
-
-            lock.lock();
         }
     }
     catch (...)
