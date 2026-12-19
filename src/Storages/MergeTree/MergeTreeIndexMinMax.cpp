@@ -36,9 +36,15 @@ namespace ErrorCodes
 namespace
 {
 
+/// Whether a value of `type` is stored with the serialization of `Bool`. The storage type of a `SimpleAggregateFunction`
+/// is the type of its argument, so a `SimpleAggregateFunction` of a `Bool` argument is stored as a `Bool` even when its
+/// function returns `UInt8` (as `sumWithOverflow` or `groupBitOr` do), unlike what `isSimpleAggregateFunctionOfBool` checks.
 bool isBoolOrSimpleAggregateFunctionOfBool(const IDataType & type)
 {
-    return type.getName() == "Bool" || isSimpleAggregateFunctionOfBool(type);
+    if (type.getName() == "Bool")
+        return true;
+    const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName());
+    return simple && !simple->getArgumentsDataTypes().empty() && isBool(simple->getArgumentsDataTypes().front());
 }
 
 /// How the bounds of an index column have to be read. A `Bool` is stored as a byte that need not be 0 or 1
