@@ -21,6 +21,7 @@ nested, max_threads = 16: same
 16_dynamic	1
 16_json	1
 16_map	1
+16_map_keys	1
 16_narrow	8
 16_narrow_streams	4
 16_nested	1
