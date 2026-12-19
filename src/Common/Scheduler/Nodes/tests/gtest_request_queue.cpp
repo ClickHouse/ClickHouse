@@ -489,6 +489,24 @@ TEST(RequestQueue, FairSwapRoundTripNoVruntimeDoubleCount)
     EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 3, 2}));
 }
 
+/// An existing query with no pending requests must also start in the new fair epoch.
+TEST(RequestQueue, FairSwapResetsNonqueuedQueryVirtualRuntime)
+{
+    Fixture f(SchedulerAlgorithm::Fair);
+    auto * a = f.makeQuery(1.0);
+    f.enqueue(100, a, 100);
+    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{100}));
+    f.queue->setScheduler(SchedulerAlgorithm::Priority);
+    f.queue->setScheduler(SchedulerAlgorithm::Fair);
+
+    auto * b = f.makeQuery(1.0);
+    f.enqueue(1, a);
+    f.enqueue(2, b);
+    f.enqueue(3, b);
+    EXPECT_EQ(f.dequeueIds(), (std::vector<int>{1, 2, 3}));
+    EXPECT_EQ(f.attainedOf(a), 101);
+}
+
 /// A finish() correction lands in `attained_cost`, which is persistent per-query service independent
 /// of the active algorithm, so it must survive a live `fair` → `las` swap. The migrated request is
 /// charged its estimate at pop under `las` on top of the preserved correction, so attained reflects
