@@ -1,0 +1,21 @@
+-- $in and the set operators on an Array(Dynamic) field
+1
+2
+3
+1	[NULL,7]	[]	1	0
+2	[NULL,2.5,7]	[7]	0	0
+3	[NULL,'7',7]	[7]	0	0
+1
+-- the same operators on ordinary arrays
+1	1	[3,1,2,4]	[3,2]	1
+2	0	[9,8,1,4]	[9,8]	0
+-- the order of $push and $firstN after $unwind
+\N	[3,1,2,9,8]	[3,1]	[9,8]
+\N	[9,8,3,1,2]	[9,8]
+-- a sort on a Dynamic field
+\N	[4,1,6,2,7,3,5]
+\N	[5,3,7,2,6,1,4]
+4
+1
+-- $substrCP and $substrBytes of null
+		

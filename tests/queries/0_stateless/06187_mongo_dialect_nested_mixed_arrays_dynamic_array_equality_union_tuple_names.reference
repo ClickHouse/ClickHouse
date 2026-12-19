@@ -1,0 +1,14 @@
+nested	1	[[true],[2]]	[['Bool'],['Int64']]
+nested	2	[[1,2],[3]]	[['Int64','Int64'],['Int64']]
+long	200	19900
+long dynamic	201	Int64,Bool
+1
+2
+1
+2
+3
+2
+equality	1
+equality	2
+(1)
+(3)
