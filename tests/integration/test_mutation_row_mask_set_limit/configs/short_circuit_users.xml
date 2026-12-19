@@ -1,0 +1,8 @@
+<clickhouse>
+    <profiles>
+        <row_mask_short_circuit>
+            <short_circuit_function_evaluation>force_enable</short_circuit_function_evaluation>
+            <compile_expressions>0</compile_expressions>
+        </row_mask_short_circuit>
+    </profiles>
+</clickhouse>

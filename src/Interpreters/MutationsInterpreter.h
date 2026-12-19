@@ -120,6 +120,11 @@ public:
         /// Whether the actions only apply pending mutations while reading a part. Such an interpreter
         /// writes nothing, so diagnostics about what a mutation leaves on disk do not apply to it.
         bool apply_on_fly_for_read = false;
+        /// Unite compatible in-memory fixed-width `Set`s across contiguous row-mask stage windows.
+        bool unite_row_mask_sets = false;
+        UInt64 row_mask_set_union_source_rows = 0;
+        UInt64 row_mask_set_union_source_key_bytes = 0;
+        UInt64 row_mask_set_union_groups = 0;
         /// Number of threads for resulting pipeline.
         size_t max_threads = 1;
     };
@@ -270,6 +275,11 @@ private:
 
     void initQueryPlan(Stage & first_stage, QueryPlan & query_plan);
     void prepareMutationStages(std::vector<Stage> &prepared_stages, bool dry_run);
+    struct RowMaskWindow;
+    void addRowMaskStagesToPlan(
+        const std::vector<Stage> & prepared_stages, QueryPlan & plan,
+        const std::function<void(const Stage &)> & emit_single_stage,
+        const std::function<void(const Stage &)> & plan_sets) const;
     QueryPipelineBuilder addStreamsForLaterStages(const std::vector<Stage> & prepared_stages, QueryPlan & plan) const;
     [[nodiscard]] std::optional<SortDescription> getStorageSortDescriptionIfPossible(const Block & header) const;
     static std::optional<ActionsDAG> createFilterDAGForStage(const Stage & stage);

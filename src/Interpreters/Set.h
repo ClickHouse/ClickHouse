@@ -15,6 +15,7 @@
 #include <Common/Logger_fwd.h>
 
 #include <optional>
+#include <span>
 
 
 namespace DB
@@ -176,6 +177,19 @@ public:
     void checkTypesEqual(size_t set_type_idx, const DataTypePtr & other_type) const;
 
     static DataTypes getElementTypes(DataTypes types, bool transform_null_in);
+
+    [[nodiscard]] static bool isDiscreteFixedWidthKeyType(const DataTypePtr & type);
+    [[nodiscard]] static bool sameExactKeyType(const DataTypePtr & lhs, const DataTypePtr & rhs);
+
+    /// Copies ready in-memory fixed-width `Set`s (or fixed-width `Tuple` `Set`s) into a new `Set`
+    /// without explicit elements. Returns null when any source has spilled or exceeds spill thresholds,
+    /// has incompatible types or settings, or when the destination copy would exceed configured or memory limits.
+    static std::shared_ptr<Set> tryUniteReadyFixedWidthSets(
+        std::span<const std::shared_ptr<Set>> sets,
+        const ColumnsWithTypeAndName & header,
+        size_t max_rows,
+        size_t max_result_rows,
+        size_t max_result_bytes);
 
     /// Limitations on the maximum size of the set
     const SizeLimits limits;

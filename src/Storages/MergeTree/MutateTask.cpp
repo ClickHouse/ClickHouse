@@ -133,10 +133,14 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
     extern const MergeTreeSettingsBool enable_row_mask_update_coalescing;
+    extern const MergeTreeSettingsBool enable_row_mask_typed_set_union;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_keys;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_key_bytes;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_commands;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_ast_bytes;
+    extern const MergeTreeSettingsUInt64 max_row_mask_typed_set_union_source_rows;
+    extern const MergeTreeSettingsUInt64 max_row_mask_typed_set_union_source_key_bytes;
+    extern const MergeTreeSettingsUInt64 max_row_mask_typed_set_union_groups;
 }
 
 namespace FailPoints
@@ -5519,32 +5523,40 @@ bool MutateTask::prepare()
     const UInt64 max_coalescing_ast_bytes = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_update_coalescing_ast_bytes];
     const UInt64 max_coalescing_keys = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_update_coalescing_keys];
     const UInt64 max_coalescing_key_bytes = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_update_coalescing_key_bytes];
-    bool can_coalesce_row_mask_updates = (*merge_tree_settings)[MergeTreeSetting::enable_row_mask_update_coalescing]
-        && max_coalescing_commands && max_coalescing_ast_bytes && max_coalescing_keys > 1 && max_coalescing_key_bytes
-        && ctx->commands_for_part.size() > 1
-        && ctx->commands_for_part.size() <= max_coalescing_commands
-        && isWidePart(ctx->source_part)
-        && isFullPartStorage(ctx->source_part->getDataPartStorage())
-        && !MutationHelpers::hasDynamicColumnsWithoutRecordedSubstreams(ctx->source_part)
-        && !MutationHelpers::haveMutationsOfDynamicColumns(ctx->source_part, ctx->commands_for_part, ctx->metadata_snapshot->getColumns())
+    const UInt64 max_set_union_source_rows = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_typed_set_union_source_rows];
+    const UInt64 max_set_union_source_key_bytes = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_typed_set_union_source_key_bytes];
+    const UInt64 max_set_union_groups = (*merge_tree_settings)[MergeTreeSetting::max_row_mask_typed_set_union_groups];
+    const bool coalesce_row_mask_updates = (*merge_tree_settings)[MergeTreeSetting::enable_row_mask_update_coalescing]
+        && max_coalescing_keys > 1 && max_coalescing_key_bytes && isFullPartStorage(ctx->source_part->getDataPartStorage())
         && !context_for_reading->getSettingsRef()[Setting::max_bytes_in_set];
-    if (can_coalesce_row_mask_updates)
+    const bool unite_row_mask_sets = (*merge_tree_settings)[MergeTreeSetting::enable_row_mask_typed_set_union]
+        && max_set_union_source_rows > 1 && max_set_union_source_key_bytes && max_set_union_groups
+        && !ctx->txn && (!alter_conversions || !alter_conversions->hasPatches())
+        && isPerFilePartStorage(ctx->source_part->getDataPartStorage());
+
+    /// Bound the entire stream before `haveMutationsOfDynamicColumns` reparses any command.
+    const auto within_row_mask_limits = [&](const MutationCommands & commands)
     {
-        /// Copying the command list for part-local execution must stay bounded.
+        if (commands.size() < 2 || commands.size() > max_coalescing_commands || !max_coalescing_ast_bytes)
+            return false;
         UInt64 input_bytes = 0;
-        for (const auto & command : ctx->commands_for_part)
+        for (const auto & command : commands)
         {
             if (command.ast_text.size() > max_coalescing_ast_bytes - input_bytes)
-            {
-                can_coalesce_row_mask_updates = false;
-                break;
-            }
+                return false;
             input_bytes += command.ast_text.size();
         }
-    }
+        return true;
+    };
+    const bool can_optimize_row_mask = (coalesce_row_mask_updates || unite_row_mask_sets)
+        && isWidePart(ctx->source_part)
+        && within_row_mask_limits(ctx->commands_for_part)
+        && !MutationHelpers::hasDynamicColumnsWithoutRecordedSubstreams(ctx->source_part)
+        && !MutationHelpers::haveMutationsOfDynamicColumns(ctx->source_part, ctx->commands_for_part, ctx->metadata_snapshot->getColumns());
+
     MutationCommands coalesced_commands;
     const MutationCommands * commands_for_execution = &ctx->commands_for_part;
-    if (can_coalesce_row_mask_updates)
+    if (can_optimize_row_mask && coalesce_row_mask_updates)
     {
         coalesced_commands = MutationHelpers::coalesceSingletonRowMaskUpdates(
             ctx->commands_for_part, context_for_reading, ctx->metadata_snapshot,
@@ -5556,6 +5568,40 @@ bool MutateTask::prepare()
                 ctx->source_part->name, ctx->commands_for_part.size(), coalesced_commands.size());
         }
     }
+
+    /// Inspect the original command stream before `splitAndModifyMutationCommands` strips metadata-only barriers.
+    const auto has_batchable_row_mask_updates = [](const MutationCommands & commands)
+    {
+        size_t row_mask_updates = 0;
+        for (const auto & command : commands)
+        {
+            const bool allowed_readonly = command.type == MutationCommand::MATERIALIZE_INDEX
+                || command.type == MutationCommand::MATERIALIZE_PROJECTION || command.type == MutationCommand::MATERIALIZE_STATISTICS;
+            if (command.has_partition || (command.type != MutationCommand::UPDATE && !allowed_readonly))
+                return false;
+
+            const auto alter = command.ast();
+            if ((command.type == MutationCommand::UPDATE && !alter) || (alter && (alter->partition || alter->partitions)))
+                return false;
+            if (command.type != MutationCommand::UPDATE)
+                continue;
+            const auto * assignment = (alter->update_assignments && alter->update_assignments->children.size() == 1)
+                ? alter->update_assignments->children[0]->as<ASTAssignment>()
+                : nullptr;
+            const auto * assigned_value = assignment ? assignment->expression()->as<ASTLiteral>() : nullptr;
+            const bool is_row_mask_update = alter->predicate && assignment && assignment->column_name == RowExistsColumn::name
+                && assigned_value && assigned_value->value == Field(UInt64(0)) && assigned_value->tryGetAlias().empty();
+            if (is_row_mask_update)
+                ++row_mask_updates;
+        }
+        return row_mask_updates >= 2;
+    };
+    const bool coalesced = commands_for_execution != &ctx->commands_for_part;
+    const bool can_unite_row_mask_stages = can_optimize_row_mask && unite_row_mask_sets
+        && !ctx->metadata_snapshot->getColumns().hasPhysical(RowExistsColumn::name)
+        && (!coalesced || within_row_mask_limits(*commands_for_execution))
+        && has_batchable_row_mask_updates(ctx->commands_for_part)
+        && (!coalesced || has_batchable_row_mask_updates(*commands_for_execution));
 
     const auto check_operation_is_not_cancelled = [&my_ctx = *ctx](const Progress &) { my_ctx.checkOperationIsNotCanceled(); };
     const auto cancel_mutate_entry = [&my_ctx = *ctx] { (*my_ctx.mutate_entry)->is_cancelled.store(true, std::memory_order_relaxed); };
@@ -5726,7 +5772,7 @@ bool MutateTask::prepare()
             ctx->context);
     }
 
-    if (commands_for_execution != &ctx->commands_for_part)
+    if (coalesced)
     {
         ctx->for_interpreter.clear();
         MutationCommands unused_file_renames;
@@ -5756,6 +5802,10 @@ bool MutateTask::prepare()
         /// columns and preserve the columns that are not affected, but after the update all columns must have the same number of row
         MutationsInterpreter::Settings settings(true);
         settings.apply_deleted_mask = false;
+        settings.unite_row_mask_sets = can_unite_row_mask_stages && !ctx->changes_storage_type && !ctx->recalculate_ttl_only;
+        settings.row_mask_set_union_source_rows = max_set_union_source_rows;
+        settings.row_mask_set_union_source_key_bytes = max_set_union_source_key_bytes;
+        settings.row_mask_set_union_groups = max_set_union_groups;
         settings.merge_tree_settings = merge_tree_settings;
         /// A storage-type change forces a full rewrite (no cross-storage hardlinks), so the interpreter
         /// must emit every column, not just the updated ones (else the writer fails with "Not found column").

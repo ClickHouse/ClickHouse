@@ -1,5 +1,6 @@
 #include <set>
 
+#include <Common/FailPoint.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -90,6 +91,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+namespace FailPoints
+{
+    extern const char mt_mutations_interpreter_pause_after_stage_set_resolution[];
+}
+
 namespace Setting
 {
     extern const SettingsBool allow_nondeterministic_mutations;
@@ -2749,6 +2755,9 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 prepared_stages[i - 1].output_columns.insert(col_name);
         }
 
+        /// The next stage is resolved only after this one, so its subquery can see a newer source snapshot.
+        if (!dry_run && i > 0 && stage.new_prepared_sets && stage.new_prepared_sets->hasSubqueries())
+            FailPointInjection::pauseFailPoint(FailPoints::mt_mutations_interpreter_pause_after_stage_set_resolution);
     }
 }
 
@@ -2986,7 +2995,12 @@ QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::v
     std::vector<PreparedSets::Subqueries> subqueries_per_stage;
     std::unordered_set<const FutureSetFromSubquery *> seen_subqueries;
 
-    for (const Stage & stage : prepared_stages)
+    const auto plan_sets = [&](const Stage & stage)
+    {
+        planSubqueriesForSets(stage.new_prepared_sets, context, subqueries_per_stage.emplace_back(), seen_subqueries);
+    };
+
+    const auto emit_single_stage = [&](const Stage & stage)
     {
         const auto & chain_steps = stage.new_actions_chain->getSteps();
         for (size_t i = 0; i < chain_steps.size(); ++i)
@@ -3024,8 +3038,14 @@ QueryPipelineBuilder MutationsInterpreter::addStreamsForLaterStages(const std::v
                     plan.getCurrentHeader(), affected_rows_counting.updating_command_index_column_name, affected_rows_counting.counter));
         }
 
-        planSubqueriesForSets(stage.new_prepared_sets, context, subqueries_per_stage.emplace_back(), seen_subqueries);
-    }
+        plan_sets(stage);
+    };
+
+    if (settings.unite_row_mask_sets)
+        addRowMaskStagesToPlan(prepared_stages, plan, emit_single_stage, plan_sets);
+    else
+        for (const auto & stage : prepared_stages)
+            emit_single_stage(stage);
 
     /// The stages of the mutation plan must keep their shape, so the plan is not optimized.
     QueryPlanOptimizationSettings do_not_optimize_plan_settings(context);

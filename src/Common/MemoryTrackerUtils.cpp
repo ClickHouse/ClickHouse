@@ -141,6 +141,23 @@ std::unique_ptr<MemoryTracker> tryCreateMemoryTrackerUnderCurrentQuery(VariableC
 
 extern MemoryTracker total_memory_tracker;
 
+std::optional<UInt64> getCurrentQueryAvailableMemoryForAllocation()
+{
+    DB::CurrentThread::flushUntrackedMemory();
+    std::optional<UInt64> available;
+    auto consider = [&](Int64 limit, Int64 used)
+    {
+        if (limit <= 0)
+            return;
+        const UInt64 free = used >= limit ? 0 : static_cast<UInt64>(limit - std::max<Int64>(used, 0));
+        available = available ? std::min(*available, free) : free;
+    };
+    for (auto * tracker = DB::CurrentThread::getMemoryTracker(); tracker; tracker = tracker->getParent())
+        consider(tracker->getHardLimit(), tracker->get());
+    consider(total_memory_tracker.getHardLimit(), std::max(total_memory_tracker.get(), total_memory_tracker.getRSS()));
+    return available;
+}
+
 std::optional<Int64> getServerFreeMemory()
 {
     Int64 hard_limit = total_memory_tracker.getHardLimit();
