@@ -691,6 +691,8 @@ class Backup:
             name = file.find("name").text
             if not name.startswith("/"):
                 name = "/" + name
+            if ".." in name.split("/"):
+                raise Exception(f"Invalid file name {name} in backup {self}")
 
             fi = FileInfo(name)
             fi.size = int(file.find("size").text)
@@ -728,6 +730,10 @@ class Backup:
                     )
                     if not data_file.startswith("/"):
                         data_file = "/" + data_file
+                    if ".." in data_file.split("/"):
+                        raise Exception(
+                            f"Invalid data file name {data_file} in backup {self}"
+                        )
                     fi.data_file = data_file
 
             self.__file_infos[fi.name] = fi
