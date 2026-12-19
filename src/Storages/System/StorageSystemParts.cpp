@@ -7,6 +7,8 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapStore.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 
+#include <Access/ContextAccess.h>
+#include <Common/assert_cast.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
@@ -165,6 +167,23 @@ Name of the data part. The part naming structure can be used to determine many a
 {
 }
 
+struct StorageSystemParts::PartsProcessingState : StorageProcessingState
+{
+    bool can_show_ttl_expressions = false;
+    bool can_read_ttl_values = false;
+};
+
+StorageSystemPartsBase::StorageProcessingStatePtr StorageSystemParts::prepareStorage(
+    ContextPtr context, const StoragesInfo & info, const std::vector<UInt8> & /*columns_mask*/)
+{
+    auto state = std::make_unique<PartsProcessingState>();
+    const auto access = context->getAccess();
+    /// A TTL expression names the table's columns, and its values are computed from the table's rows.
+    state->can_show_ttl_expressions = access->isGranted(AccessType::SHOW_COLUMNS, info.database, info.table);
+    state->can_read_ttl_values = access->isGranted(AccessType::SELECT, info.database, info.table);
+    return state;
+}
+
 void StorageSystemParts::processPart(
     ContextPtr context,
     MutableColumns & columns,
@@ -176,6 +195,8 @@ void StorageSystemParts::processPart(
     StorageProcessingState & storage_state)
 {
     using State = MergeTreeDataPartState;
+
+    const auto & state = assert_cast<const PartsProcessingState &>(storage_state);
 
     std::unique_ptr<ColumnSize> columns_size;
     auto get_columns_size = [&]()
@@ -319,9 +340,9 @@ void StorageSystemParts::processPart(
 
     /// delete_ttl_info
     if (columns_mask[src_index++])
-        columns[res_index++]->insert(static_cast<UInt32>(part->ttl_infos.table_ttl.min));
+        columns[res_index++]->insert(state.can_read_ttl_values ? static_cast<UInt32>(part->ttl_infos.table_ttl.min) : UInt32{0});
     if (columns_mask[src_index++])
-        columns[res_index++]->insert(static_cast<UInt32>(part->ttl_infos.table_ttl.max));
+        columns[res_index++]->insert(state.can_read_ttl_values ? static_cast<UInt32>(part->ttl_infos.table_ttl.max) : UInt32{0});
 
     auto add_ttl_info_map = [&](const TTLInfoMap & ttl_info_map)
     {
@@ -337,11 +358,11 @@ void StorageSystemParts::processPart(
         for (const auto & [expression, ttl_info] : ttl_info_map)
         {
             if (columns_mask[src_index])
-                expression_array.emplace_back(expression);
+                expression_array.emplace_back(state.can_show_ttl_expressions ? expression : String{});
             if (columns_mask[src_index + 1])
-                min_array.push_back(static_cast<UInt32>(ttl_info.min));
+                min_array.push_back(state.can_read_ttl_values ? static_cast<UInt32>(ttl_info.min) : UInt32{0});
             if (columns_mask[src_index + 2])
-                max_array.push_back(static_cast<UInt32>(ttl_info.max));
+                max_array.push_back(state.can_read_ttl_values ? static_cast<UInt32>(ttl_info.max) : UInt32{0});
         }
         if (columns_mask[src_index++])
             columns[res_index++]->insert(expression_array);
