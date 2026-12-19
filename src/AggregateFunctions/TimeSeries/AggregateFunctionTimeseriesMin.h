@@ -3,13 +3,14 @@
 #include <cstddef>
 #include <optional>
 #include <type_traits>
-#include <utility>
 
+#include <base/defines.h>
+
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/NaNUtils.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
 
 
 namespace DB
@@ -38,14 +39,12 @@ struct AggregateFunctionTimeseriesMinTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
-    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and finds their minimum.
     using Bucket = typename Samples::Bucket;
     using Sample = typename Samples::Sample;
 
-    /// The minimum and the timestamp of the sample holding it. It only sees samples at distinct timestamps (buckets
-    /// are deduplicated and cover disjoint time ranges). A real value beats a NaN, and among equal values (or NaNs)
-    /// the latest timestamp wins, like in Prometheus. The order is total, so `merge` is commutative and associative.
-    struct Summary
+    /// The minimum of a bucket and the timestamp of the sample holding it.
+    struct BucketMinimum
     {
         TimestampType timestamp{};
         ValueType value{};
@@ -55,7 +54,7 @@ struct AggregateFunctionTimeseriesMinTraits
 
         void add(TimestampType sample_timestamp, ValueType sample_value)
         {
-            if (shouldReplace(sample_timestamp, sample_value))
+            if (isGreater(sample_timestamp, sample_value))
             {
                 timestamp = sample_timestamp;
                 value = sample_value;
@@ -63,75 +62,81 @@ struct AggregateFunctionTimeseriesMinTraits
             }
         }
 
-        void merge(const Summary & other)
+        /// Whether the kept sample is greater than the given one, so the given one replaces it.
+        /// The samples are ordered like in Prometheus.
+        [[nodiscard]] ALWAYS_INLINE bool isGreater(TimestampType sample_timestamp, ValueType sample_value) const
         {
-            if (other.has_value)
-                add(other.timestamp, other.value);
-        }
-
-    private:
-        [[nodiscard]] bool shouldReplace(TimestampType candidate_timestamp, ValueType candidate_value) const
-        {
+            /// An empty minimum is also considered greater than any sample.
             if (!has_value)
                 return true;
 
-            if (isNaN(value))
-                return !isNaN(candidate_value) || candidate_timestamp > timestamp;
+            /// A NaN is greater than any number.
+            const bool value_is_nan = isNaN(value);
+            if (value_is_nan != isNaN(sample_value))
+                return value_is_nan;
 
-            if (isNaN(candidate_value))
-                return false;
+            if (!value_is_nan && value != sample_value)
+                return value > sample_value;
 
-            if (candidate_value != value)
-                return candidate_value < value;
-
-            return candidate_timestamp > timestamp;
+            /// Of equal values or two NaNs the sample with the smaller timestamp is also considered greater.
+            /// The timestamps differ, because the samples of a state are deduplicated in `AggregateFunctionTimeseriesSamples` before they get here.
+            return timestamp < sample_timestamp;
         }
     };
 
-    /// Sliding aggregator: preaggregates each bucket's samples into a `Summary` for the (non-invertible) `SlidingSum`.
+    /// Sliding aggregator: finds the minimum of each bucket's samples and keeps a queue of the buckets
+    /// which can still hold the minimum of a window.
     struct Aggregator
     {
-        AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
-        explicit Aggregator(size_t stack_size)
-            : sliding_sum(stack_size)
+        /// The queue is ordered both by time and by value: from the front to the back the timestamps go up and the values go up.
+        /// So the buckets which left the window are removed from the front, and the front holds the minimum of the window.
+        DequeWithMemoryTracking<BucketMinimum> candidates;
+
+        Int64 column_to_grid_multiplier;
+
+        explicit Aggregator(Int64 column_to_grid_multiplier_)
+            : column_to_grid_multiplier(column_to_grid_multiplier_)
         {
         }
 
-        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType /*bucket_end_timestamp*/)
         {
-            Summary summary;
-            bucket.forEachChunk([&summary](std::span<const Sample> samples)
+            BucketMinimum bucket_minimum;
+            bucket.forEachChunk([&bucket_minimum](std::span<const Sample> samples)
             {
                 for (const auto & [timestamp, value] : samples)
-                    summary.add(timestamp, value);
+                    bucket_minimum.add(timestamp, value);
             });
-            if (!summary.empty())
-                sliding_sum.add(std::move(summary), bucket_end_timestamp);
+            if (bucket_minimum.empty())
+                return;
+
+            /// Buckets are added in time order, and a new bucket removes from the back the buckets which are greater than it:
+            /// they leave the window before it does, so they cannot hold the minimum again.
+            while (!candidates.empty() && candidates.back().isGreater(bucket_minimum.timestamp, bucket_minimum.value))
+                candidates.pop_back();
+            candidates.push_back(bucket_minimum);
         }
 
         void removeBefore(GridScaleTimestampType cut_off)
         {
-            sliding_sum.removeBefore(cut_off);
+            /// A bucket is fully in or out of the window, so the timestamp of its minimum decides.
+            while (!candidates.empty() && static_cast<Int64>(candidates.front().timestamp) * column_to_grid_multiplier <= cut_off)
+                candidates.pop_front();
         }
 
-        std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
+        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
-            const Summary combined = sliding_sum.getCurrentSum();
-            if (combined.empty())
+            if (candidates.empty())
                 return std::nullopt;
+            const BucketMinimum & minimum = candidates.front();
             if constexpr (return_timestamp)
-                return combined.timestamp;
+                return minimum.timestamp;
             else
-                return combined.value;
+                return minimum.value;
         }
     };
 
     static constexpr UInt16 FORMAT_VERSION = 3;
-
-    /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
-    /// two-stacks first wins at 4 buckets per window and is 2x faster from 18.
-    static constexpr size_t AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS = 4;
-    static constexpr size_t BPW_TO_FORCE_TWO_STACKS = 18;
 };
 
 
@@ -150,9 +155,9 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesMin, Traits>;
     using Base::Base;
 
-    Aggregator createAggregator(size_t stack_size_for_two_stacks) const
+    Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
     {
-        return Aggregator{stack_size_for_two_stacks};
+        return Aggregator{Base::column_to_grid_multiplier};
     }
 };
 
