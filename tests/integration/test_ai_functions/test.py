@@ -856,6 +856,15 @@ def last_request():
     )
 
 
+@pytest.mark.parametrize("credentials", ["ai_mock", "ai_anthropic_stop_sequence"])
+def test_temperature_sent_only_when_set(started_cluster, credentials):
+    """Some models reject `temperature`, so it is sent only when set in the parameter map."""
+    instance.query(f"SELECT aiGenerate('hello', map('credentials', '{credentials}'))")
+    assert "temperature" not in json.loads(last_request()["body"])
+    instance.query(f"SELECT aiGenerate('hello', map('credentials', '{credentials}', 'temperature', '0.5'))")
+    assert json.loads(last_request()["body"])["temperature"] == pytest.approx(0.5)
+
+
 def test_generate_without_api_key(started_cluster):
     """A named collection that omits `api_key` resolves and runs end-to-end, and the
     provider sends no `Authorization` header (rather than an empty/dummy token)."""
@@ -3586,10 +3595,11 @@ def test_result_cache_constant_operand(started_cluster):
 
 def test_result_cache_skips_non_zero_temperature(started_cluster):
     """A non-zero `temperature` asks the model for a new sample with every request, so such requests bypass
-    the cache. `aiGenerate` uses 0.7 by default."""
+    the cache. Requests without `temperature` or with `temperature` 0 are cached."""
     model = unique_model()
     for params, api_calls, cache_hits in (
-        (f"'credentials', 'ai_mock', 'model', '{model}'", 3, 0),
+        (f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0.7'", 3, 0),
+        (f"'credentials', 'ai_mock', 'model', '{model}'", 1, 2),
         (f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0'", 1, 2),
     ):
         qid = unique_query_id("result_cache_temperature")
@@ -3652,6 +3662,10 @@ _RESULT_CACHE_KEY_CASES = {
     "max_tokens": (
         "aiGenerate('x', {chat_100_tokens})",
         "aiGenerate('x', {chat_200_tokens})",
+    ),
+    "temperature": (
+        "aiGenerate('x', {chat})",
+        "aiGenerate('x', map('credentials', 'ai_mock', 'model', '{m}'))",
     ),
     "dimensions": (
         "aiEmbed('x', '{m}', map('credentials', 'ai_embed', 'dimensions', '4'))",

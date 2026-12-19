@@ -180,6 +180,8 @@ AIParamSpecs FunctionBaseAI::commonParams()
         /// `model` is required, but is normally supplied by the named collection.
         {"model", AIParamKind::String, std::nullopt, /*inherit_from_collection=*/ true},
         {"max_tokens", AIParamKind::UInt, Field(DEFAULT_AI_MAX_TOKENS), /*inherit_from_collection=*/ true},
+        /// `temperature` is sent only when set: some models reject it.
+        {"temperature", AIParamKind::Float, std::nullopt, /*inherit_from_collection=*/ false, /*optional=*/ true},
     };
 }
 
@@ -362,7 +364,7 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
             params.values.emplace(String(p.name), readAIParamFromCollection(p.kind, collection, p.name));
         else if (p.default_value)
             params.values.emplace(String(p.name), *p.default_value);
-        else
+        else if (!p.optional)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "AI named collection '{}' must have '{}', or it must be passed in the parameter map", credentials, p.name);
     }
@@ -752,7 +754,9 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
 
     String model = params.getString("model");
     UInt64 max_tokens = params.getUInt("max_tokens");
-    float temperature = static_cast<float>(params.getFloat("temperature"));
+    std::optional<float> temperature;
+    if (params.has("temperature"))
+        temperature = static_cast<float>(params.getFloat("temperature"));
 
     /// Row-independent validation must run before the zero-row fast path so malformed constant
     /// arguments fail consistently regardless of source size.
@@ -793,14 +797,16 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
 
     /// A non-zero `temperature` asks the model for a new sample with every request, so such requests are neither
     /// answered from the cache nor stored in it.
-    auto result_cache = temperature > 0 ? nullptr : getResultCache(getContext());
+    auto result_cache = temperature.value_or(0) > 0 ? nullptr : getResultCache(getContext());
 
     /// The other arguments are constant, so the requests of this call differ only in the user message.
     SipHash request_prefix;
     if (result_cache)
     {
         request_prefix = hashRequestPrefix(getName(), params.collection, model, getContext()->getUserID());
-        request_prefix.update(temperature);
+        request_prefix.update(temperature.has_value());
+        if (temperature)
+            request_prefix.update(*temperature);
         request_prefix.update(max_tokens);
         hashString(request_prefix, system_prompt);
         const bool has_response_format = static_cast<bool>(response_format);
