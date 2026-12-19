@@ -174,6 +174,7 @@ build_digest_config = Job.CacheDigestConfig(
         "./programs",
         "./ci/jobs/build_clickhouse.py",
         "./ci/jobs/scripts/relocation_headroom.py",
+        "./ci/jobs/scripts/header_dependencies.py",
         "./ci/jobs/scripts/qemu_smoke.py",
         "./ci/jobs/scripts/job_hooks/build_profile_hook.py",
         "./ci/jobs/scripts/log_cluster.py",
@@ -2789,6 +2790,16 @@ class JobConfigs:
         run_in_docker="clickhouse/performance-comparison",
         command="python3 ./ci/jobs/vector_search_stress_tests.py",
         timeout=6 * 3600,
+    )
+    # The verdict depends on reviews for the current commit, so it cannot be cached.
+    header_dependencies_job = Job.Config(
+        name=JobNames.HEADER_DEPENDENCIES,
+        runs_on=RunnerLabels.ARM_SMALL,
+        run_in_docker="clickhouse/stateless-test",
+        requires=[ArtifactNames.ARM_HEADER_DEPENDENCIES],
+        command="python3 ./ci/jobs/header_dependencies_job.py",
+        timeout=600,
+        enable_gh_auth=True,
     )
     # Compares the PR's arm_release build profile (binary and per-object sizes,
     # per-symbol sizes, compile and link time down to individual functions and

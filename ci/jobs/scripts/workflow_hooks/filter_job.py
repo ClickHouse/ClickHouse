@@ -998,7 +998,7 @@ def should_skip_job(job_name):
         print("WARNING: no changed files found for PR - do not filter jobs")
         return False, ""
 
-    if job_name == JobNames.BUILD_PROFILE_DIFF and only_docs(changed_files):
+    if job_name in (JobNames.BUILD_PROFILE_DIFF, JobNames.HEADER_DEPENDENCIES) and only_docs(changed_files):
         return True, "Skipped, only documentation changed"
 
     # The full TSan integration run is only for the PRs that bump a submodule, see
