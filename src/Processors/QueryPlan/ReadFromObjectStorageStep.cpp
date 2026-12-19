@@ -399,6 +399,9 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
 
     const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
 
+    /// The sources take the files of one iterator.
+    auto readers_ahead = std::make_shared<StorageObjectStorageSource::ReadersAhead>();
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         auto source = std::make_shared<StorageObjectStorageSource>(
@@ -417,7 +420,9 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             need_only_count,
             count_in_one_chunk,
             lazy_row_index_registry,
-            top_k_query_condition_cache_key);
+            top_k_query_condition_cache_key,
+            /*shared_create_reader_pool_=*/ nullptr,
+            readers_ahead);
 
         pipes.emplace_back(std::move(source));
     }
