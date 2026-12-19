@@ -1,4 +1,5 @@
 #include <Access/ContextAccess.h>
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/TableFunctionNode.h>
@@ -8,10 +9,16 @@
 #include <Access/Common/AccessFlags.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
+#include <Core/ConstantValue.h>
 #include <Core/Settings.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Poco/URI.h>
 
 #include <algorithm>
@@ -408,6 +415,63 @@ void ITableFunction::appendNamedArgumentIndexes(
         if (function_node->getFunctionName() != "equals" || function_arguments.size() != 2 || !function_arguments[0]->as<IdentifierNode>())
             break;
         result.push_back(i);
+    }
+}
+
+namespace
+{
+
+void evaluateConstantArgument(ASTPtr & argument, const ContextPtr & context)
+{
+    /// A name (of a format, of a named collection, a keyword such as `NOSIGN`) means the same whenever it is read.
+    if (argument->as<ASTLiteral>() || argument->as<ASTIdentifier>())
+        return;
+
+    /// The value is written with a cast where its literal alone would be read back with another type.
+    argument = ConstantNode(evaluateConstantExpressionAsColumn(argument, context)).toAST();
+}
+
+/// The two sides of `key = value`.
+ASTs * tryGetKeyAndValue(const ASTPtr & argument)
+{
+    auto * function = argument->as<ASTFunction>();
+    if (function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2)
+        return &function->arguments->children;
+    return nullptr;
+}
+
+}
+
+void ITableFunction::evaluateConstantArgumentsWithNames(ASTs & arguments, const ContextPtr & context, const Strings & list_names)
+{
+    for (auto & argument : arguments)
+    {
+        if (argument->as<ASTSetQuery>())
+            continue;
+
+        if (auto * key_and_value = tryGetKeyAndValue(argument))
+        {
+            evaluateConstantArgument((*key_and_value)[0], context);
+            evaluateConstantArgument((*key_and_value)[1], context);
+            continue;
+        }
+
+        if (const auto * function = argument->as<ASTFunction>();
+            function && function->arguments && std::ranges::find(list_names, function->name) != list_names.end())
+        {
+            /// Anything else than `key = value` in the list is left for the function to refuse.
+            for (auto & element : function->arguments->children)
+            {
+                if (auto * key_and_value_in_list = tryGetKeyAndValue(element))
+                {
+                    evaluateConstantArgument((*key_and_value_in_list)[0], context);
+                    evaluateConstantArgument((*key_and_value_in_list)[1], context);
+                }
+            }
+            continue;
+        }
+
+        evaluateConstantArgument(argument, context);
     }
 }
 

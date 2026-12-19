@@ -18,6 +18,7 @@ namespace DB
 {
 
 class AccessFlags;
+class ASTFunction;
 class Context;
 struct StorageID;
 
@@ -75,6 +76,19 @@ public:
 
     /// Set when the call builds a table (`CREATE TABLE ... AS f(...)`, also loaded back): its query argument is a stored definition.
     void setCreatesTable(bool value) { creates_table = value; }
+
+    /// Replaces the constant expressions among the arguments in `ast_function` with their values. Called once for a new
+    /// `CREATE TABLE ... AS f(...)`, with the context of the user, before the grants are checked and before the definition
+    /// is stored or sent to other hosts.
+    ///
+    /// The table of such a definition is built with full access and with nobody's grants to check: by `execute` with the
+    /// global context, on the hosts of `ON CLUSTER`, on the replicas of a `Replicated` database, and each time a server
+    /// loads the table. An expression that is still in the definition is evaluated there, and it can give another value
+    /// than the one the access was checked for, e.g. a URL of another scheme, which is another table engine. So a function
+    /// whose access check depends on the value of an argument has to override this method. To replace the arguments with
+    /// their values in `parseArguments` is not enough: the access is checked on a copy of the definition, and the hosts
+    /// of `ON CLUSTER` get the definition as it was written.
+    virtual void evaluateArgumentsOfTableDefinition(ASTFunction & /* ast_function */, const ContextPtr & /* context */) const {}
 
     /** The identity of the source this call reads, if a parallel-replicas read can be coordinated over it.
       * Each replica resolves the call itself, so the call must denote the same logical source on every
@@ -252,6 +266,12 @@ private:
     virtual const char * getNonClusteredStorageEngineName() const;
 
 protected:
+    /// Replaces each of `arguments` that is a constant expression with its value. A literal and an identifier stay as
+    /// written. The function may take `key = value` arguments, either among the others or in a list such as
+    /// `headers(...)`, the names of the lists being in `list_names`: a key and a value are evaluated on their own.
+    /// `SETTINGS` and whatever else is in a list stay as written.
+    static void evaluateConstantArgumentsWithNames(ASTs & arguments, const ContextPtr & context, const Strings & list_names);
+
     bool arguments_from_stored_definition = false;
     bool creates_table = false;
 };
