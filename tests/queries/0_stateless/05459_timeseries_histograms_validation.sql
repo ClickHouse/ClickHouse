@@ -24,14 +24,14 @@ INSERT INTO ts_val (metric_name, tags, histograms)
 
 SELECT '-- counter_reset_hint is a value of its Enum8 type: a conversion rejects other values, binary input is rejected by the validation';
 INSERT INTO ts_val (metric_name, tags, histograms) SELECT 'm', map('job', 'api'), CAST([(toDateTime64(100, 3), 4)], 'Array(Tuple(timestamp DateTime64(3), counter_reset_hint Int8))'); -- { serverError UNKNOWN_ELEMENT_OF_ENUM }
--- A binary format doesn't check the values of an Enum, and the insert doesn't convert an `Enum8` of the same type: the hints 4 and -1
+-- With `check_conversion_from_numbers_to_enum = 0` a binary format doesn't check the values of an Enum, and the insert doesn't convert an `Enum8` of the same type: the hints 4 and -1
 -- of an array of one histogram with the timestamp 100000 in RowBinary.
 INSERT INTO ts_val (metric_name, tags, histograms)
     SELECT 'm', map('job', 'api'), h
-    FROM format(RowBinary, 'h Array(Tuple(timestamp DateTime64(3), counter_reset_hint Enum8(''unknown'' = 0, ''reset'' = 1, ''not_reset'' = 2, ''gauge'' = 3)))', unhex('01A08601000000000004')); -- { serverError INCORRECT_DATA }
+    FROM format(RowBinary, 'h Array(Tuple(timestamp DateTime64(3), counter_reset_hint Enum8(''unknown'' = 0, ''reset'' = 1, ''not_reset'' = 2, ''gauge'' = 3)))', unhex('01A08601000000000004')) SETTINGS check_conversion_from_numbers_to_enum = 0; -- { serverError INCORRECT_DATA }
 INSERT INTO ts_val (metric_name, tags, histograms)
     SELECT 'm', map('job', 'api'), h
-    FROM format(RowBinary, 'h Array(Tuple(timestamp DateTime64(3), counter_reset_hint Enum8(''unknown'' = 0, ''reset'' = 1, ''not_reset'' = 2, ''gauge'' = 3)))', unhex('01A086010000000000FF')); -- { serverError INCORRECT_DATA }
+    FROM format(RowBinary, 'h Array(Tuple(timestamp DateTime64(3), counter_reset_hint Enum8(''unknown'' = 0, ''reset'' = 1, ''not_reset'' = 2, ''gauge'' = 3)))', unhex('01A086010000000000FF')) SETTINGS check_conversion_from_numbers_to_enum = 0; -- { serverError INCORRECT_DATA }
 
 SELECT '-- schema is -4..8 or -53';
 INSERT INTO ts_val (metric_name, tags, histograms) SELECT 'm', map('job', 'api'), CAST([(toDateTime64(100, 3), 9)], 'Array(Tuple(timestamp DateTime64(3), schema Int8))'); -- { serverError INCORRECT_DATA }
