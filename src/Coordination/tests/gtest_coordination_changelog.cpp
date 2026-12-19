@@ -480,6 +480,34 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionKeepsUnwrittenEnt
     EXPECT_EQ(changelog.last_durable_index(), 3);
 }
 
+/// `discard_all` removes every file, so an earlier failed append must not block the appends of the new log.
+TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAllAfterFailedAppend)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    DB::KeeperLogStore changelog(
+        DB::LogFileSettings{
+            .force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 1000, .max_size = 1024 * 1024},
+        DB::FlushSettings(),
+        DB::ReadAheadSettings{},
+        this->keeper_context);
+    changelog.init(0, 0);
+
+    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_preallocate_no_space);
+
+    auto entry = getLogEntry("hello world", 77);
+    changelog.append(entry);
+    changelog.append(entry);
+    EXPECT_FALSE(changelog.flush());
+    EXPECT_EQ(changelog.last_durable_index(), 0);
+
+    EXPECT_TRUE(changelog.discard_all(5));
+    EXPECT_EQ(changelog.append(entry), 6);
+    EXPECT_TRUE(changelog.flush());
+    EXPECT_EQ(changelog.last_durable_index(), 6);
+}
+
 /// The failed entry is the first one appended to a file continued after a restart, so the file holds entries before it.
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionAroundFailedAppendInContinuedFile)
 {
