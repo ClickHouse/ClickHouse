@@ -11129,7 +11129,10 @@ Limitations:
 
 - Quoted identifiers are lower-cased too, and aliases and lambda parameters are folded, so `SELECT 1 AS a, 2 AS A` and `WITH t(a, A)` are rejected as duplicates and a nested lambda parameter can shadow an outer one of the same name ignoring case.
 - A subquery whose `SETTINGS` turn this setting on inside an outer query that keeps it off folds only its own identifiers, so it cannot reach a mixed-case column of the outer query by another spelling; the spelling across the boundary must match the outer name.
-- A `JOIN ... USING` key whose real column names differ only in case between the two sides is rejected with `NOT_IMPLEMENTED`; use `JOIN ... ON`.
+- A `JOIN ... USING` key whose real column names differ only in case between the two sides is rejected with `NOT_IMPLEMENTED`, including any mixed-case table joined with a subquery whose key is a lowered alias (`Ev JOIN (SELECT ID + 1 AS Id, ...) USING (Id)`); use `JOIN ... ON`.
+- The opposite nesting, a subquery whose `SETTINGS` turn the setting off inside an outer query that keeps it on, reaches the outer query's columns in any spelling but not its aliases or CTEs, which keep their real case, so `WITH 5 AS Five SELECT (SELECT Five + 1 SETTINGS enable_case_insensitive_identifiers = 0)` fails while `five` works.
+- A dictionary name given to `dictGet` as an identifier and the parameter names of a parameterized view are matched exactly, so a mixed-case `MyDict` or a parameter `P` is not found; pass the dictionary name as a string literal and write the parameter name in its real case.
+- A row policy filter is lower-cased while tables are matched exact-first, so a lower-case sibling of a mixed-case table named in the filter changes which table the policy reads.
 - A `view(...)` inside `remote` / `cluster` and a `parallel_replicas_custom_key` are part of the per-shard or per-replica query, read as written there, so write their identifiers in the real case. A distributed `INSERT ... SELECT` under `parallel_distributed_insert_select` ships the original query text to the shard.
 - A `COLUMNS(...)` list has no original spelling, so a dynamic path inside it (`COLUMNS(j.Abc)`) is read lower-cased.
 - Enable the setting on a cluster only after every replica and shard knows it.
