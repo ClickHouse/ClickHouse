@@ -239,6 +239,27 @@ class BigLakeCatalogManager(CatalogManager):
             return f"gs://{self.config.gcs_bucket}/{self.config.gcs_prefix}"
         return f"gs://{self.config.gcs_bucket}"
 
+    def create_namespace_with_location(self) -> str:
+        # BigLake supports only flat namespaces, so the session namespace is reused
+        # rather than creating a second one. A location assigned by BigLake itself
+        # (from the warehouse) is left alone; it is only set when absent.
+        self._refresh_token_if_needed()
+        namespace = self._session_namespace
+        if "location" in self.catalog.load_namespace_properties(namespace):
+            return namespace
+        self.catalog.update_namespace_properties(
+            namespace,
+            updates={"location": f"{self._warehouse_path()}/{namespace}"},
+        )
+        return namespace
+
+    def track_table(self, namespace: str, table_name: str) -> None:
+        self._tables_created.append(table_name)
+
+    def metadata_location(self, namespace: str, table_name: str) -> str:
+        self._refresh_token_if_needed()
+        return self.catalog.load_table(f"{namespace}.{table_name}").metadata_location
+
     def _refresh_token_if_needed(self) -> str:
         if not self._credential.valid:
             self._credential.refresh(GoogleAuthRequest())
@@ -576,6 +597,22 @@ class BigLakeCatalogManager(CatalogManager):
                 self._tables_created.remove(table_name)
         except Exception as exc:
             log.warning("Cleanup of table '%s' failed: %s", table_identifier, exc)
+
+    def gcs_table_path(self, name: str) -> str:
+        """`bucket/prefix/...` of a table that ClickHouse writes directly, cleaned up with the session."""
+        return f"{self._namespace_gcs_path(self._session_namespace)}/{name}"
+
+    def delete_gcs_path(self, gcs_path: str) -> None:
+        self._delete_gcs_prefix(gcs_path)
+
+    def gcs_path_exists(self, gcs_path: str) -> bool:
+        # A new filesystem without the instance cache: a cached listing must not answer for the storage.
+        fs = gcsfs.GCSFileSystem(token=self._credential.token, skip_instance_cache=True)
+        return fs.exists(gcs_path)
+
+    def write_gcs_object(self, gcs_path: str, data: bytes) -> None:
+        fs = gcsfs.GCSFileSystem(token=self._credential.token, skip_instance_cache=True)
+        fs.pipe_file(gcs_path, data)
 
     def _delete_gcs_prefix(self, gcs_path: str) -> None:
         try:

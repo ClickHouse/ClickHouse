@@ -6,6 +6,7 @@
 #if USE_YTSAURUS
 
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <Core/YTsaurus/YTsaurusClient.h>
 #include <Storages/YTsaurus/YTsaurusSettings.h>
@@ -20,8 +21,13 @@ struct YTsaurusStorageConfiguration
     YTsaurusSettings settings;
     VectorWithMemoryTracking<String> http_proxy_urls{};
     String cypress_path{};
-    String oauth_token{};
+    SecretString oauth_token{};
     std::optional<String> ytsaurus_columns_description{};
+
+    /// Throws `BAD_ARGUMENTS` if the configuration cannot be used to read a table, e.g. when `cypress_path` is empty.
+    /// It is checked at the configuration level so that every entry point (the table engine, the `ytsaurus` table
+    /// function and the dictionary source) rejects such a configuration instead of failing later while reading.
+    void validate() const;
 };
 
 /**
@@ -68,6 +74,9 @@ private:
 
     LoggerPtr log;
 };
+
+/// The `SecretArgumentsSpec` of the `YTsaurus` table engine and the `ytsaurus` table function.
+SecretArgumentsSpec ytsaurusSecretArguments();
 
 }
 #endif
