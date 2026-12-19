@@ -40,6 +40,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/UncompressedCacheUtils.h>
 #include <Processors/QueryPlan/ParallelReplicasSplitStep.h>
 #include <Storages/MergeTree/RequestResponse.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
@@ -76,6 +77,7 @@ namespace Setting
     extern const SettingsMap additional_table_filters;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool async_insert_select_as_async_insert;
+    extern const SettingsBool enable_automatic_use_uncompressed_cache;
     extern const SettingsUInt64 force_optimize_skip_unused_shards;
     extern const SettingsUInt64 force_optimize_skip_unused_shards_nesting;
     extern const SettingsBool http_allow_database_as_path;
@@ -339,6 +341,15 @@ void stripInitiatorOnlySettings(Settings & settings)
     stripDatabaseSetting(settings);
 }
 
+void resolveAutomaticUncompressedCacheOptOut(Settings & settings)
+{
+    if (!automaticUncompressedCacheIsOverriddenByOptOut(settings))
+        return;
+
+    settings[Setting::enable_automatic_use_uncompressed_cache] = false;
+    settings[Setting::enable_automatic_use_uncompressed_cache].changed = true;
+}
+
 /// Single source of truth for the initiator-only setting names. MUST list exactly the settings reset by
 /// `stripInitiatorOnlySettings` above. Used both to test membership (`isInitiatorOnlySettingName`) and to
 /// remove these settings from a query's own `SETTINGS` clause before that query *text* is forwarded to a
@@ -358,6 +369,11 @@ constexpr std::string_view initiator_only_setting_names[] = {
     "distributed_group_by_top_k",
     "cluster_table_function_pushed_down_filter",
 };
+
+std::span<const std::string_view> getInitiatorOnlySettingNames()
+{
+    return initiator_only_setting_names;
+}
 
 bool isInitiatorOnlySettingName(std::string_view name)
 {
@@ -421,6 +437,8 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
         new_settings[Setting::max_concurrent_queries_for_user].changed = false;
         new_settings[Setting::max_memory_usage_for_user].changed = false;
     }
+
+    resolveAutomaticUncompressedCacheOptOut(new_settings);
 
     if (settings[Setting::force_optimize_skip_unused_shards_nesting] && settings[Setting::force_optimize_skip_unused_shards])
     {
@@ -858,6 +876,11 @@ static ContextMutablePtr updateContextForParallelReplicas(const LoggerPtr & logg
             "Disabling 'parallel_replicas_support_projection'. Currently, it's not supported for queries with parallel replicas over distributed tables");
         context_mutable->setSetting("parallel_replicas_support_projection", Field{false});
     }
+
+    /// Same as for distributed queries: the explicit `use_uncompressed_cache = 0` opt-out is lost on the
+    /// replica, so turn the automatic mode off before the settings are sent there.
+    if (automaticUncompressedCacheIsOverriddenByOptOut(settings))
+        context_mutable->setSetting("enable_automatic_use_uncompressed_cache", Field{false});
 
     if (settings[Setting::max_execution_time_leaf].totalMicroseconds() > 0)
     {

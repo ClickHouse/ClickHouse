@@ -12,6 +12,7 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -86,11 +87,27 @@ void stripDatabaseSetting(Settings & settings);
 /// `parallel_distributed_insert_select` paths in `StorageDistributed`.
 void stripInitiatorOnlySettings(Settings & settings);
 
+/// Bake an explicit `use_uncompressed_cache = 0` into the settings forwarded to a secondary query.
+///
+/// The opt-out is carried only by the `changed` flag of a setting whose value equals the default, and that
+/// flag does not survive the hop to another server (see `automaticUncompressedCacheIsOverriddenByOptOut`),
+/// so the initiator has to resolve it and switch `enable_automatic_use_uncompressed_cache` off itself.
+/// Every carrier that builds the settings of a secondary query must apply this, otherwise the automatic
+/// mode silently overrides the user's opt-out on that carrier. The server of the secondary query also marks
+/// the passed opt-out as explicit again (`preserveUncompressedCacheOptOut` in `TCPHandler`), so that a
+/// `SETTINGS enable_automatic_use_uncompressed_cache = 1` replayed from the forwarded query text does not
+/// switch the automatic mode back on there.
+void resolveAutomaticUncompressedCacheOptOut(Settings & settings);
+
 /// True for exactly the settings reset by `stripInitiatorOnlySettings`. Used to also strip those
 /// settings from a query's own `SETTINGS` clause before the query *text* is forwarded to a shard (the
 /// optimized `parallel_distributed_insert_select` paths in `StorageDistributed` send a formatted query
 /// string, not just a settings packet).
 bool isInitiatorOnlySettingName(std::string_view name);
+
+/// Exactly the settings reset by `stripInitiatorOnlySettings`, for the carriers that strip them from a
+/// `SettingsChanges` themselves (e.g. `DDLLogEntry::setSettingsIfRequired`).
+std::span<const std::string_view> getInitiatorOnlySettingNames();
 
 /// Strip the initiator-only settings (the `isInitiatorOnlySettingName` names, in both the `name = value`
 /// and `name = DEFAULT` forms) from a query's own query-level `SETTINGS` clauses, so they are not carried
