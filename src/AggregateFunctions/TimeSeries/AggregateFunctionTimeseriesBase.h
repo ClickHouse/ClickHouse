@@ -492,7 +492,7 @@ protected:
             /// A state with raw samples keeps them in sorted chunks instead of buckets: they are walked once, and each bucket's
             /// range of them is fed to the aggregator.
             const auto sorted_chunks = data(place)->samples.getSortedChunks();
-            auto aggregator = derived().createAggregator(getStackSizeForTwoStacksForRawSamples(sorted_chunks));
+            auto aggregator = derived().createAggregator();
 
             /// The grid point whose window takes the buckets now.
             size_t grid_index = 0;
@@ -541,7 +541,7 @@ protected:
         else
         {
             const auto & buckets = data(place)->buckets;
-            auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(buckets));
+            auto aggregator = derived().createAggregator();
 
             /// Visit the populated buckets in ascending index order, feeding each into the sliding window when its
             /// grid point's window reaches it. When most bucket slots are populated (`use_range_scan`) looking each
@@ -1197,35 +1197,6 @@ private:
         return bucketTimeRangeFromGridScale(end_time - (bucket_width - 1), end_time);
     }
 
-    /// Chooses the two-stacks queue size for a sliding aggregator with a non-invertible `SlidingSum`, 0 for the recompute strategy.
-    [[nodiscard]] size_t getStackSizeForTwoStacks(const TimeSeriesBucketsMap<Bucket> & buckets) const requires (!raw_samples)
-    {
-        /// The populated buckets of a bucket map are its entries.
-        return getStackSizeForTwoStacksImpl(buckets.size());
-    }
-
-    /// The same for a state with raw samples.
-    [[nodiscard]] size_t getStackSizeForTwoStacksForRawSamples(std::span<const typename Samples::ChunkPtr> sorted_chunks) const requires raw_samples
-    {
-        if (sorted_chunks.empty())
-            return getStackSizeForTwoStacksImpl(0);
-
-        /// A state with raw samples does not count its populated buckets, because that takes a pass over all the samples.
-        /// There are at most as many of them as samples, and they lie between the buckets of the first and the last samples.
-        /// The bound errs toward two-stacks, whose cost is bounded, while recompute's grows with the window.
-        size_t num_samples = 0;
-        for (const auto & chunk : sorted_chunks)
-            num_samples += chunk->size();
-        size_t max_populated_buckets = std::min(num_samples, bucket_count);
-
-        const size_t first_bucket_index = bucketIndexForTimestamp(sorted_chunks.front()->front().first);
-        const size_t last_bucket_index = bucketIndexForTimestamp(sorted_chunks.back()->back().first);
-        chassert(first_bucket_index != NO_BUCKET && last_bucket_index != NO_BUCKET && first_bucket_index <= last_bucket_index);
-        max_populated_buckets = std::min(max_populated_buckets, last_bucket_index - first_bucket_index + 1);
-
-        return getStackSizeForTwoStacksImpl(max_populated_buckets);
-    }
-
     /// Throws if the sorted samples of a deserialized state are outside the buckets: `add` skips such samples, so a valid state has none.
     void checkRawSamplesBelongToBuckets(std::span<const typename Samples::ChunkPtr> sorted_chunks) const requires raw_samples
     {
@@ -1243,29 +1214,6 @@ private:
         /// a pass over all the samples. A sample in a gap between windows is skipped when the state is read.
         check_sample_belongs_to_bucket(sorted_chunks.front()->front().first);
         check_sample_belongs_to_bucket(sorted_chunks.back()->back().first);
-    }
-
-    /// The enable threshold is compared to the average number of populated buckets per window (not the dense
-    /// maximum), so sparse data stays on the cheaper recompute path; the hard cap still forces two-stacks
-    /// for large windows, where a low average can hide a locally dense window.
-    [[nodiscard]] size_t getStackSizeForTwoStacksImpl(size_t num_populated_buckets) const
-    {
-        if constexpr (requires { Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS; Traits::BPW_TO_FORCE_TWO_STACKS; })
-        {
-            const size_t avg_buckets_in_window = bucket_count
-                ? static_cast<size_t>(static_cast<double>(buckets_per_window) * static_cast<double>(num_populated_buckets)
-                    / static_cast<double>(bucket_count))
-                : 0;
-            const bool use_two_stacks = avg_buckets_in_window >= Traits::AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS
-                || buckets_per_window >= Traits::BPW_TO_FORCE_TWO_STACKS;
-            /// Reserve at most `buckets_per_window`, but capped by `num_populated_buckets` - else a huge window
-            /// (forced onto two-stacks by the hard cap) would `reserve(~INT64_MAX)` and fail to allocate.
-            return use_two_stacks ? std::min(buckets_per_window, num_populated_buckets) : 0;
-        }
-        else
-        {
-            return 0;
-        }
     }
 
     static const State * data(ConstAggregateDataPtr __restrict place)

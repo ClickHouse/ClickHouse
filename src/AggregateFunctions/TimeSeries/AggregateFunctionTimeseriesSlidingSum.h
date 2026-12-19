@@ -1,13 +1,14 @@
 #pragma once
 
-#include <algorithm>
+#include <iterator>
 #include <utility>
 
 #include <base/Decimal.h>
 #include <base/defines.h>
 
 #include <Common/DequeWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
+
+#include <boost/noncopyable.hpp>
 
 
 namespace DB
@@ -20,18 +21,44 @@ namespace DB
 /// `SummaryType` is a monoid: a default-constructed value is the identity,
 /// and `SummaryType::merge(const SummaryType &)` combines two of them (associative).
 ///
-/// The removal strategy is chosen automatically:
-///  - if `SummaryType` is *invertible* - it has `void unmerge(const SummaryType & leaving, const SummaryType * new_first)`
-///    - a single running sum is kept, `add` merges into it and `removeBefore` unmerges the values leaving the window.
-///  - otherwise the value cannot be subtracted, so:
-///     - if `stack_size > 0`: a two-stack monoid queue (the "Two-Stacks" sliding-window algorithm). Values entering at
-///       the right edge are pushed onto the back stack, values leaving at the left edge are popped from the front
-///       stack. This path combines values in a different order than they arrive, so it additionally requires
-///       `merge` to be commutative (the recompute and invertible paths combine in time order and do not).
-///     - if `stack_size == 0`: recompute - keep the in-window values in a deque and recalculate their sum per each grid point,
-///       this algorithm is faster when the window holds only few buckets
+/// How values are removed depends on `SummaryType`.
+///
+/// 1. `SummaryType` is invertible: it has `void unmerge(const SummaryType & leaving, const SummaryType * new_first)`.
+///    A single running sum is kept: `add` merges into it, and `removeBefore` unmerges the values leaving the window.
+///    The values are merged in time order, so `merge` can depend on the order.
+///
+/// 2. `SummaryType` is not invertible: a value cannot be subtracted.
+///    Which of two neighbouring parts of the window is merged into the other one is not specified,
+///    so `merge` should be commutative, at least up to rounding.
+///    There are two strategies. The strategy is chosen by the number of values the window really holds,
+///    so it can change from one grid point to another.
+///
+///    a) Recompute, while the window holds at most `SummaryType::MAX_SUMMARIES_TO_RECOMPUTE` values.
+///       `getCurrentSum` adds up all the values of the window again, which is the fastest way for a few values.
+///       A single value is returned as it is.
+///       The constant is the size up to which recompute is not slower than two stacks. It was measured for every
+///       summary with queries over a dense series with each strategy forced.
+///
+///    b) Two stacks, once the window holds more.
+///       - The older ("front") entries hold suffix sums: each one is the sum of its own value and of all the newer
+///         front entries. So removing a value is just a pop.
+///       - The newer ("back") entries hold the values as they were added, and `back_sum` is their sum.
+///       - When the front part is empty and a value has to be removed, the back entries become the front part
+///         in place (a flip).
+///       The sum of the window is the first front entry merged with `back_sum`.
+///       For example, with four values in the window (`front | back`, letters side by side are a sum):
+///           | a b c d        back_sum = abcd
+///           bcd cd d | e     back_sum = e       `a` is removed with a flip of `b c d`, `e` is added
+///           cd d | e f       back_sum = ef      `b` is removed by a pop, `f` is added
+///           d | e f g        back_sum = efg     `c` is removed by a pop, `g` is added
+///           | e f g h        back_sum = efgh    `d` is removed by a pop, `h` is added
+///       A value takes part in at most two merges, and `getCurrentSum` does at most one more,
+///       whatever the size of the window is.
+///       The window goes back to recompute when a back entry is removed while the front part is empty and fewer than
+///       `SummaryType::MAX_SUMMARIES_TO_RECOMPUTE` values are left. With exactly that many left it stays in two stacks,
+///       so a window of a steady size does not switch at every grid point.
 template <typename SummaryType>
-class AggregateFunctionTimeseriesSlidingSum
+class AggregateFunctionTimeseriesSlidingSum : private boost::noncopyable
 {
 public:
     /// The timestamps with the scale of the grid (see `AggregateFunctionTimeseriesBase`).
@@ -41,43 +68,32 @@ public:
     static constexpr bool is_invertible = requires (SummaryType summary, const SummaryType & value)
         { summary.unmerge(value, &value); };
 
-    /// Default constructor: no two-stack queue (the invertible running-sum or recompute strategy).
-    AggregateFunctionTimeseriesSlidingSum() : AggregateFunctionTimeseriesSlidingSum(0) {}
-
-    explicit AggregateFunctionTimeseriesSlidingSum(size_t stack_size)
-        : use_two_stacks(!is_invertible && stack_size != 0)
-        , current_sum_valid(!is_invertible)
-    {
-        /// `stack_size` only selects the removal strategy for non-invertible types.
-        chassert(!is_invertible || stack_size == 0);
-        if (use_two_stacks)
-        {
-            /// `stack_size` is an estimate of the populated buckets per window, so the reservation is capped: a wrong estimate
-            /// must not cost much memory, and a bigger window grows the stacks on demand.
-            const size_t reserved_size = std::min(stack_size, MAX_RESERVED_STACK_SIZE);
-            back_stack.reserve(reserved_size);
-            front_stack.reserve(reserved_size);
-        }
-    }
-
-    void add(SummaryType && value, GridScaleTimestampType timestamp)
+    /// Inlined, so that the value goes from the registers of the caller right into the window.
+    ALWAYS_INLINE void add(SummaryType && value, GridScaleTimestampType timestamp)
     {
         if constexpr (is_invertible)
         {
-            current_sum.merge(value);
+            calculated_sum.merge(value);
             window.emplace_back(timestamp, std::move(value));
         }
-        else if (use_two_stacks)
+        else if (!use_two_stacks)
         {
-            SummaryType combined = value;
-            if (!back_stack.empty())
-                combined.merge(back_stack.back().combined);
-            back_stack.push_back({timestamp, std::move(value), std::move(combined)});
+            current_sum = nullptr;
+            window.emplace_back(timestamp, std::move(value));
+            if (window.size() > SummaryType::MAX_SUMMARIES_TO_RECOMPUTE)
+                switchToTwoStacks();
         }
         else
         {
+            current_sum = nullptr;
+
+            /// The value is merged before it is moved to the window, while it is still in the registers of the caller.
+            const bool is_first_back_entry = (front_count == window.size());
+            if (is_first_back_entry)
+                back_sum = value;
+            else
+                back_sum.merge(value);
             window.emplace_back(timestamp, std::move(value));
-            current_sum_valid = false;
         }
     }
 
@@ -85,97 +101,169 @@ public:
     {
         if constexpr (is_invertible)
         {
-            while (!window.empty() && window.front().first <= cut_off)
+            while (!window.empty() && window.front().last_timestamp <= cut_off)
             {
-                const SummaryType leaving = std::move(window.front().second);
+                const SummaryType leaving = std::move(window.front().summary);
                 window.pop_front();
-                current_sum.unmerge(leaving, window.empty() ? nullptr : &window.front().second);
+                calculated_sum.unmerge(leaving, window.empty() ? nullptr : &window.front().summary);
             }
         }
-        else if (use_two_stacks)
+        else if (!use_two_stacks)
         {
-            while (true)
+            while (!window.empty() && window.front().last_timestamp <= cut_off)
             {
-                if (front_stack.empty())
-                {
-                    /// Flush the back stack into the front stack, reversing it so the oldest value ends up on top.
-                    while (!back_stack.empty())
-                    {
-                        auto & back = back_stack.back();
-                        SummaryType combined = back.single;
-                        if (!front_stack.empty())
-                            combined.merge(front_stack.back().combined);
-                        /// `back` is popped right after, so move its single value into the front entry instead of copying it.
-                        front_stack.push_back({back.last_timestamp, std::move(back.single), std::move(combined)});
-                        back_stack.pop_back();
-                    }
-                }
-
-                if (front_stack.empty() || front_stack.back().last_timestamp > cut_off)
-                    break;
-                front_stack.pop_back();
+                window.pop_front();
+                current_sum = nullptr;
             }
         }
         else
         {
-            bool removed = false;
-            while (!window.empty() && window.front().first <= cut_off)
+            while (front_count != 0 && window.front().last_timestamp <= cut_off)
             {
                 window.pop_front();
-                removed = true;
+                --front_count;
+                current_sum = nullptr;
             }
-            if (removed)
-                current_sum_valid = false;
+
+            /// The entries are in time order, so a back entry can leave the window only after all the front ones.
+            if (front_count != 0 || window.empty() || window.front().last_timestamp > cut_off)
+                return;
+
+            /// The back entries which leave the window are dropped before the rest is merged,
+            /// so a window that is replaced as a whole costs no merges.
+            do
+                window.pop_front();
+            while (!window.empty() && window.front().last_timestamp <= cut_off);
+            current_sum = nullptr;
+
+            /// The entries which are left hold their own values, which is what recompute needs. As many of them as
+            /// the limit of recompute is not enough to go back: a window which holds one value more than the limit
+            /// at every grid point would go back here and switch to two stacks again in `add`.
+            if (window.size() < SummaryType::MAX_SUMMARIES_TO_RECOMPUTE)
+            {
+                use_two_stacks = false;
+                return;
+            }
+
+            /// Flip: the back entries which are left become the front part. From the newest to the oldest, each entry
+            /// gets the sum of itself and of all the newer entries, so the values `b c d` become `bcd cd d`.
+            /// Then the first entry is the sum of the whole front part, and it stays so while the entries are popped.
+            if (!window.empty())
+            {
+                auto newer = window.rbegin();
+                for (auto older = std::next(newer); older != window.rend(); ++older, ++newer)
+                    older->summary.merge(newer->summary);
+            }
+
+            front_count = window.size();
+            back_sum = SummaryType{};
         }
     }
 
     /// The reference is valid until the next `add` or `removeBefore`.
-    const SummaryType & getCurrentSum() const
+    /// Inlined: while the window does not change, it is only a check of `current_sum`.
+    ALWAYS_INLINE const SummaryType & getCurrentSum() const
     {
         if constexpr (is_invertible)
         {
-            return current_sum;
-        }
-        else if (use_two_stacks)
-        {
-            current_sum = SummaryType{};
-            if (!front_stack.empty())
-                current_sum.merge(front_stack.back().combined);
-            if (!back_stack.empty())
-                current_sum.merge(back_stack.back().combined);
-            return current_sum;
+            return calculated_sum;
         }
         else
         {
-            /// Recompute path: recalculate the window's sum only when it changed (`current_sum_valid` is false).
-            if (!current_sum_valid)
-            {
-                current_sum = SummaryType{};
-                for (const auto & timestamp_and_value : window)
-                    current_sum.merge(timestamp_and_value.second);
-                current_sum_valid = true;
-            }
-            return current_sum;
+            if (!current_sum)
+                calculateSum();
+            return *current_sum;
         }
     }
 
 private:
-    struct StackEntry
+    /// Finds the sum of the window after it changed, and remembers it in `current_sum`.
+    void calculateSum() const
     {
+        if (!use_two_stacks)
+        {
+            if (window.size() == 1)
+            {
+                current_sum = &window.front().summary;
+            }
+            else
+            {
+                calculated_sum = SummaryType{};
+                for (const auto & entry : window)
+                    calculated_sum.merge(entry.summary);
+                current_sum = &calculated_sum;
+            }
+        }
+        else
+        {
+            if (front_count == 0)
+            {
+                /// Only back entries, or an empty window: `back_sum` is empty then.
+                current_sum = &back_sum;
+            }
+            else if (front_count == window.size())
+            {
+                /// Only front entries.
+                current_sum = &window.front().summary;
+            }
+            else
+            {
+                /// The first part is merged into an empty sum and not copied: a whole-struct copy of a summary
+                /// that was just written field by field is slower.
+                calculated_sum = SummaryType{};
+                calculated_sum.merge(window.front().summary);
+                calculated_sum.merge(back_sum);
+                current_sum = &calculated_sum;
+            }
+        }
+    }
+
+    /// Called when the window grows over the limit of recompute.
+    ALWAYS_INLINE void switchToTwoStacks()
+    {
+        /// All the entries hold their own values, so they are the back part of the two stacks,
+        /// and the sum of the back part is the sum of the window, which recompute gives.
+        back_sum = getCurrentSum();
+        use_two_stacks = true;
+    }
+
+    struct Entry
+    {
+        Entry(GridScaleTimestampType last_timestamp_, SummaryType && summary_)
+            : last_timestamp(last_timestamp_)
+            , summary(std::move(summary_))
+        {
+        }
+
+        /// The largest timestamp the value covers.
         GridScaleTimestampType last_timestamp;
-        SummaryType single;     /// this value alone
-        SummaryType combined;   /// running combine over this stack up to this entry
+
+        /// The value itself, or a suffix sum in a front entry of the two stacks.
+        SummaryType summary;
     };
 
-    /// The most entries reserved in each stack up front.
-    static constexpr size_t MAX_RESERVED_STACK_SIZE = 1024;
+    /// The in-window values in time order.
+    DequeWithMemoryTracking<Entry> window;
 
-    bool use_two_stacks;
-    mutable SummaryType current_sum;
-    mutable bool current_sum_valid;
-    VectorWithMemoryTracking<StackEntry> back_stack;   /// two-stacks: newer values; pushed here
-    VectorWithMemoryTracking<StackEntry> front_stack;  /// two-stacks: older values; popped here
-    DequeWithMemoryTracking<std::pair<GridScaleTimestampType, SummaryType>> window;  /// invertible/recompute: in-window values in time order
+    /// Invertible: the sum of the window, which `add` and `removeBefore` keep up to date.
+    /// Non-invertible: where `calculateSum` puts the sum of the window when no stored summary is equal to it.
+    mutable SummaryType calculated_sum;
+
+    /// The fields below are only for a non-invertible `SummaryType`.
+
+    /// The sum of the window, or null until `calculateSum` finds it after the window changed.
+    /// It is `calculated_sum`, `back_sum` or the summary of an entry of `window`.
+    /// Because of this pointer the class is not copyable.
+    mutable const SummaryType * current_sum = nullptr;
+
+    /// Whether the window is kept in two stacks.
+    bool use_two_stacks = false;
+
+    /// The number of the front entries, which are the first ones in `window`.
+    size_t front_count = 0;
+
+    /// The sum of the back entries.
+    SummaryType back_sum;
 };
 
 }

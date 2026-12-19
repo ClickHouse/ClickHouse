@@ -141,7 +141,7 @@ public:
     /// The names used in the error messages for the quantile level `phi`.
     static constexpr AggregateFunctionTimeseriesConstantArgument::ArgumentName phi_name{Traits::name, "phi"};
 
-    Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
+    Aggregator createAggregator() const
     {
         return Aggregator{Base::buckets_per_window == 1};
     }
