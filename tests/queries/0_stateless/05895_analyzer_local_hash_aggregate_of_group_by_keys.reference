@@ -1,0 +1,45 @@
+0	0	1	1
+1	1	0	2
+SELECT
+    __table1.y AS y,
+    __table1.y AS `max(y)`,
+    max(__table3.y) AS `max(r.y)`,
+    __table1.y + 1 AS `max(plus(y, 1))`
+FROM
+(
+    SELECT
+        __table2.number AS x,
+        __table2.number % 2 AS y
+    FROM numbers(4) AS __table2
+) AS __table1
+ALL INNER JOIN
+(
+    SELECT
+        __table4.number AS x,
+        __table4.number % 2 AS y
+    FROM numbers(4) AS __table4
+) AS __table3 ON (__table1.x + 1) = __table3.x
+GROUP BY __table1.y
+grouping sets
+SELECT
+    __table1.y AS `max(y)`,
+    max(__table3.y) AS `max(r.y)`,
+    max(__table1.x) AS `max(x)`
+FROM
+(
+    SELECT
+        __table2.number AS x,
+        __table2.number % 2 AS y
+    FROM numbers(4) AS __table2
+) AS __table1
+ALL INNER JOIN
+(
+    SELECT
+        __table4.number AS x,
+        __table4.number % 2 AS y
+    FROM numbers(4) AS __table4
+) AS __table3 ON (__table1.x + 1) = __table3.x
+GROUP BY
+    GROUPING SETS (
+        (__table1.y, __table3.y),
+        (__table1.y, __table1.x))
