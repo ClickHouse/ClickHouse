@@ -5585,6 +5585,26 @@ Existing definitions and `ATTACH` queries retain their original division semanti
     DECLARE(Bool, decimal_check_overflow, true, R"(
 Check overflow of decimal arithmetic/comparison operations
 )", 0) \
+    DECLARE(Bool, decimal_multiplication_extends_precision, true, R"(
+The result of the multiplication of two `Decimal` values has the precision of the sum of the precisions of the arguments: `Decimal(P1, S1) * Decimal(P2, S2)` is `Decimal(P1 + P2, S1 + S2)`.
+Every product fits into this type, so the result is exact. For example, `Decimal(18, 9) * Decimal(18, 9)` is `Decimal(36, 18)`, a 128-bit type.
+The precision is limited by 153, the maximum for `Decimal`, so only a product with a `Decimal512` can overflow.
+
+If disabled, the result has the type of the widest argument with its maximum precision and the scale `S1 + S2`, as it was before version 27.1:
+`Decimal(18, 9) * Decimal(18, 9)` is `Decimal(18, 18)`, where a product of ten or more does not fit and throws an exception.
+
+The setting does not change the type of the product of a `Decimal` and an integer: it is the type of the `Decimal` argument.
+
+The type of an expression that is stored in a table definition is calculated again when the table is loaded, so the setting changes it for the tables that already exist.
+A table created by a version before 27.1 that has a product of two `Decimal` values in the sorting key or in a data skipping index of a `MergeTree` table,
+in an aggregate projection, or in a materialized view that writes states of aggregate functions (such as `sumState(price * quantity)`), does not work with the new type:
+reading the table or inserting into it fails with `CANNOT_READ_ALL_DATA` or `CANNOT_CONVERT_TYPE`. The data is not changed.
+On a server that has such tables, disable this setting in the default profile (or set [compatibility](#compatibility) to the previous version) before the upgrade, or create the tables again.
+
+For the same reason, while a cluster has servers of both versions, a distributed query that calculates an aggregate function of a product of two `Decimal` values (such as `sum(price * quantity)`) fails with `CANNOT_CONVERT_TYPE`:
+the servers send states of the aggregate function of different types to each other. Disable the setting on the new servers until all the servers are upgraded.
+)", 0, \
+        {"27.1", false, true, "The product of two `Decimal` values is exact: the precision of the result is the sum of the precisions of the arguments."}) \
     DECLARE(Bool, allow_custom_error_code_in_throwif, false, R"(
 Enable custom error code in function throwIf(). If true, thrown exceptions may have unexpected error codes.
 )", 0) \

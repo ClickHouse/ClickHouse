@@ -1273,8 +1273,9 @@ struct FunctionsStressTestThread
             return;
 
         /// Boolean settings to randomize.
-        static constexpr std::array<std::string_view, 16> bool_settings = {{
+        static constexpr std::array<std::string_view, 17> bool_settings = {{
             "decimal_check_overflow",
+            "decimal_multiplication_extends_precision",
             "enable_extended_results_for_datetime_functions",
             "allow_nonconst_timezone_arguments",
             "use_legacy_to_time",

@@ -1032,6 +1032,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
          {},
          false)},
     {"decimal_check_overflow", trueOrFalseSettingNoOracle},
+    {"decimal_multiplication_extends_precision", trueOrFalseSettingNoOracle},
     {"deduplicate_insert",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)

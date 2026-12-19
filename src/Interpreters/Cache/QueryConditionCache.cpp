@@ -53,6 +53,7 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsBool functions_h3_default_if_invalid;
     extern const SettingsBool cast_ipv4_ipv6_default_on_conversion_error;
     extern const SettingsBool decimal_check_overflow;
+    extern const SettingsBool decimal_multiplication_extends_precision;
     extern const SettingsBool validate_enum_literals_in_operators;
     extern const SettingsBool use_variant_default_implementation_for_comparisons;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
@@ -131,6 +132,8 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
     hash.update(settings[Setting::validate_enum_literals_in_operators].value);
     hash.update(settings[Setting::use_variant_default_implementation_for_comparisons].value);
     hash.update(static_cast<UInt64>(settings[Setting::cast_string_to_date_time_mode].value));
+    /// The type of the product of two decimals, and so whether the product overflows and throws.
+    hash.update(settings[Setting::decimal_multiplication_extends_precision].value);
     /// The `Variant` / `Dynamic` function adaptors freeze this strictness when the function is built and then
     /// decide per alternative whether an incompatible type throws or evaluates to `NULL`. The result type is
     /// the same either way, so a lenient session must not prime a "no marks match" verdict for a strict one,
