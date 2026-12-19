@@ -15,9 +15,9 @@
             <max_parallel_replicas>3</max_parallel_replicas>
             <!-- Two thresholds otherwise decide a query before the cost model is consulted: the
                  `automatic_parallel_replicas_min_bytes_per_replica` gate, which by default is 16 MiB
-                 per replica for each thread, far more than stateless test tables read, and the cap on how many
-                 threads a read can usefully occupy, which makes a small read compare equal on both
-                 sides and so never switch. Both exist for good reasons in production - there is a test,
+                 per replica for each thread, far more than stateless test tables read, and the requirement
+                 of a read task for every thread of every replica, which a small table never meets,
+                 so it never switches. Both exist for good reasons in production - there is a test,
                  04035_autopr_no_parallel_replicas_for_small_reads, asserting the second one - but they
                  leave these jobs exercising the probe rather than the rewrite: at the defaults only 86
                  of 7366 cost model evaluations got past them, and 76 switched.

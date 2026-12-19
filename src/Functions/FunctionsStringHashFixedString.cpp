@@ -102,19 +102,7 @@ struct MD4Impl
 
 /// SHA1Impl moved to FunctionSHA1.cpp (multi-buffer SIMD implementation).
 
-struct SHA224Impl
-{
-    static constexpr auto name = "SHA224";
-    static constexpr const EVP_MD * (*provider)() = &EVP_sha224;
-    static constexpr bool available_in_fips_mode = true;
-    enum
-    {
-        length = SHA224_DIGEST_LENGTH
-    };
-
-};
-
-/// SHA256 is in FunctionSHA256.cpp.
+/// SHA224 and SHA256 are in FunctionSHA256.cpp.
 
 struct SHA384Impl
 {
@@ -256,8 +244,8 @@ public:
         {
             auto col_to = ColumnFixedString::create(Impl::length);
 
-            const typename ColumnString::Chars & data = col_from->getChars();
-            const typename ColumnString::Offsets & offsets = col_from->getOffsets();
+            typename ColumnString::CharsView data = col_from->getChars();
+            typename ColumnString::OffsetsView offsets = col_from->getOffsets();
             auto & chars_to = col_to->getChars();
             chars_to.resize(input_rows_count * Impl::length);
 
@@ -279,7 +267,7 @@ public:
         if (const ColumnFixedString * col_from_fix = checkAndGetColumn<ColumnFixedString>(arguments[0].column.get()))
         {
             auto col_to = ColumnFixedString::create(Impl::length);
-            const typename ColumnFixedString::Chars & data = col_from_fix->getChars();
+            typename ColumnFixedString::CharsView data = col_from_fix->getChars();
             auto & chars_to = col_to->getChars();
             const auto length = col_from_fix->getN();
             chars_to.resize(input_rows_count * Impl::length);
@@ -297,7 +285,7 @@ public:
         if (const ColumnIPv6 * col_from_ip = checkAndGetColumn<ColumnIPv6>(arguments[0].column.get()))
         {
             auto col_to = ColumnFixedString::create(Impl::length);
-            const typename ColumnIPv6::Container & data = col_from_ip->getData();
+            typename ColumnIPv6::ContainerView data = col_from_ip->getData();
             auto & chars_to = col_to->getChars();
             const auto length = sizeof(IPv6::UnderlyingType);
             chars_to.resize(input_rows_count * Impl::length);
@@ -323,8 +311,7 @@ REGISTER_FUNCTION(HashFixedStrings)
     using FunctionMD4 = FunctionStringHashFixedString<OpenSSLProvider<MD4Impl>>;
     /// MD5 is registered separately in FunctionMD5.cpp (multi-buffer SIMD implementation).
     /// SHA1 is registered separately in FunctionSHA1.cpp (multi-buffer SIMD implementation).
-    /// SHA256 is registered separately in FunctionSHA256.cpp (calls the OpenSSL assembly directly).
-    using FunctionSHA224 = FunctionStringHashFixedString<OpenSSLProvider<SHA224Impl>>;
+    /// SHA224 and SHA256 are registered separately in FunctionSHA256.cpp (calls the OpenSSL assembly directly).
     using FunctionSHA384 = FunctionStringHashFixedString<OpenSSLProvider<SHA384Impl>>;
     using FunctionSHA512 = FunctionStringHashFixedString<OpenSSLProvider<SHA512Impl>>;
     using FunctionSHA512_256 = FunctionStringHashFixedString<OpenSSLProvider<SHA512Impl256>>;
@@ -386,35 +373,6 @@ SELECT HEX(MD4('abc'));
     /// MD5 registration moved to FunctionMD5.cpp (multi-buffer SIMD implementation).
 
     /// SHA1 registration moved to FunctionSHA1.cpp (multi-buffer SIMD implementation).
-
-    FunctionDocumentation::Description description_SHA224 = R"(
-Calculates the SHA224 hash of the given string.
-    )";
-    FunctionDocumentation::Syntax syntax_SHA224 = "SHA224(s)";
-    FunctionDocumentation::Arguments arguments_SHA224 = {
-        {"s", "The input value to hash.", {"String"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_SHA224 = {
-        "Returns the SHA224 hash of the given input string as a fixed-length string.", {"FixedString(28)"}
-    };
-    FunctionDocumentation::Examples example_SHA224 = {
-    {
-        "Usage example",
-        R"(
-SELECT HEX(SHA224('abc'));
-        )",
-        R"(
-┌─HEX(SHA224('abc'))───────────────────────────────────────┐
-│ 23097D223405D8228642A477BDA255B32AADBCE4BDA0B3F7E36C9DA7 │
-└──────────────────────────────────────────────────────────┘
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_SHA224 = {1, 1};
-    FunctionDocumentation::Category category_SHA224 = FunctionDocumentation::Category::Hash;
-    FunctionDocumentation documentation_SHA224 = {description_SHA224, syntax_SHA224, arguments_SHA224, {}, returned_value_SHA224, example_SHA224, introduced_in_SHA224, category_SHA224};
-
-    factory.registerFunction<FunctionSHA224>(documentation_SHA224);
 
     FunctionDocumentation::Description description_SHA384 = R"(
 Calculates the SHA384 hash of the given string.

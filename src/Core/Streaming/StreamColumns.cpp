@@ -19,6 +19,10 @@ String getStreamColumnName(StreamColumn column)
     {
         case StreamColumn::TimeAttribute:
             return "__time_attribute";
+        case StreamColumn::WindowStart:
+            return "__window_start";
+        case StreamColumn::WindowEnd:
+            return "__window_end";
     }
 }
 
@@ -28,6 +32,10 @@ String getStreamColumnAccessorName(StreamColumn column)
     {
         case StreamColumn::TimeAttribute:
             return "timeAttribute";
+        case StreamColumn::WindowStart:
+            return "windowStart";
+        case StreamColumn::WindowEnd:
+            return "windowEnd";
     }
 }
 

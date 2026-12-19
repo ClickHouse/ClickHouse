@@ -31,6 +31,7 @@
 #    include <Common/OpenTelemetryTracingContext.h>
 #    include <Coordination/KeeperCommon.h>
 #    include <Common/ZooKeeper/KeeperSpans.h>
+#    include <Server/KeeperTCPHandlerFraming.h>
 
 #    include <Compression/CompressionFactory.h>
 
@@ -41,15 +42,15 @@
 
 #    ifdef POCO_HAVE_FD_EPOLL
 #        include <sys/epoll.h>
-#    else
-#        include <poll.h>
 #    endif
+#    include <poll.h>
 
 namespace ProfileEvents
 {
     extern const Event KeeperTotalElapsedMicroseconds;
     extern const Event KeeperPacketsSent;
     extern const Event KeeperPacketsReceived;
+    extern const Event KeeperHandlerBufferedRequests;
     extern const Event KeeperRequestTotal;
     extern const Event KeeperRequestTotalWithSubrequests;
     extern const Event KeeperLatency;
@@ -63,6 +64,7 @@ namespace CoordinationSetting
     extern const CoordinationSettingsUInt64 log_slow_connection_operation_threshold_ms;
     extern const CoordinationSettingsUInt64 log_slow_total_threshold_ms;
     extern const CoordinationSettingsUInt64 max_request_size;
+    extern const CoordinationSettingsMilliseconds operation_timeout_ms;
     extern const CoordinationSettingsBool use_xid_64;
 }
 
@@ -147,6 +149,7 @@ struct SocketInterruptablePollWrapper
         return pipe.fds_rw[1];
     }
 
+    /// Poll of a legacy connection: the handler reads one request per wake-up.
     PollResult poll(Poco::Timespan remaining_time, ReadBuffer & in)
     {
 
@@ -161,6 +164,59 @@ struct SocketInterruptablePollWrapper
 
         int rc = 0;
         if (!fd_ready)
+            rc = wait(remaining_time, socket_ready, fd_ready);
+
+        return makeResult(socket_ready, fd_ready, rc);
+    }
+
+    /// Poll of a pipelined connection: the handler reads every whole buffered request in one wake-up.
+    /// `request_ready` tells that the read buffers of the handler hold a whole request. `tls_has_decrypted_bytes` tells that
+    /// OpenSSL holds decrypted bytes that `epoll` cannot see (`SSL_pending`); it is always false for a plain socket,
+    /// where `epoll_wait` sees all the data that is not in our buffers yet.
+    ///
+    /// The socket is ready before the wait only when a whole request is buffered or TLS has decrypted bytes.
+    /// A part of a request alone does not make it ready: the handler reads it only after `epoll_wait` reports new
+    /// socket data, so a blocking read of the rest does not hold back the responses that are ready.
+    PollResult pollPipelined(Poco::Timespan remaining_time, bool request_ready, bool tls_has_decrypted_bytes)
+    {
+        bool socket_ready = request_ready || tls_has_decrypted_bytes;
+        bool fd_ready = response_in.available() != 0;
+
+        /// When the socket or a response is ready, only collect what is ready now, without waiting.
+        /// The wait is also done when a response is ready, so a steady stream of responses does not hide new requests.
+        if (fd_ready || socket_ready)
+            remaining_time = 0;
+
+        int rc = wait(remaining_time, socket_ready, fd_ready);
+        return makeResult(socket_ready, fd_ready, rc);
+    }
+
+    /// Poll of a connection that holds a request the dispatcher did not take yet: waits only on the response pipe, because
+    /// the socket may have unread bytes, and the handler must not read the next request yet.
+    PollResult pollResponses(Poco::Timespan remaining_time)
+    {
+        bool fd_ready = response_in.available() != 0;
+        int rc = 0;
+        if (!fd_ready)
+        {
+            pollfd poll_buf{.fd = pipe.fds_rw[0], .events = POLLIN, .revents = 0};
+            do
+            {
+                rc = ::poll(&poll_buf, 1, static_cast<int>(remaining_time.totalMilliseconds()));
+            }
+            while (rc < 0 && errno == EINTR);
+
+            fd_ready = rc >= 1 && (poll_buf.revents & POLLIN);
+        }
+        return makeResult(/* socket_ready = */ false, fd_ready, rc);
+    }
+
+private:
+    /// Waits until the socket or the response pipe is ready, or until `remaining_time` passes.
+    /// Returns the result of `epoll_wait` (or `poll`).
+    int wait(Poco::Timespan remaining_time, bool & socket_ready, bool & fd_ready)
+    {
+        int rc = 0;
         {
 #if defined(POCO_HAVE_FD_EPOLL)
             epoll_event evout[2];
@@ -221,7 +277,11 @@ struct SocketInterruptablePollWrapper
             }
 #endif
         }
+        return rc;
+    }
 
+    PollResult makeResult(bool socket_ready, bool fd_ready, int rc)
+    {
         PollResult result{};
         result.has_requests = socket_ready;
         if (fd_ready)
@@ -240,6 +300,7 @@ struct SocketInterruptablePollWrapper
         return result;
     }
 
+public:
 #if defined(POCO_HAVE_FD_EPOLL)
     ~SocketInterruptablePollWrapper()
     {
@@ -625,6 +686,9 @@ void KeeperTCPHandler::runImpl()
         }
     };
 
+    /// Requests that a pipelined connection reads in one wake-up, before it sends the responses that are ready.
+    static constexpr size_t max_buffered_requests_per_wakeup = 64;
+
     /// Sends everything that was written in this wake-up with a single flush of the socket.
     const auto flush_responses = [&]
     {
@@ -643,7 +707,19 @@ void KeeperTCPHandler::runImpl()
         {
             using namespace std::chrono_literals;
 
-            PollResult result = poll_wrapper->poll(session_timeout, getReadBuffer());
+            PollResult result;
+            if (pending_request)
+                result = poll_wrapper->pollResponses(Poco::Timespan(0, 1000));
+            else if (!pipelined_requests)
+                result = poll_wrapper->poll(session_timeout, getReadBuffer());
+            else if (close_received)
+                /// The read loop stops at `Close`, so bytes that the client sent after it stay buffered and must not make the
+                /// poll return at once. The end of the stream still does, as on a legacy connection, until the close response
+                /// is sent.
+                result = poll_wrapper->pollPipelined(session_timeout, /* request_ready = */ false, /* tls_has_decrypted_bytes = */ false);
+            else
+                result = poll_wrapper->pollPipelined(
+                    session_timeout, isNextRequestReady(), socket().secure() && socket().impl()->available() > 0);
 
             if (keeper_dispatcher->isTCPConnectionDrainStarted() || keeper_dispatcher->isShuttingDown())
             {
@@ -655,7 +731,7 @@ void KeeperTCPHandler::runImpl()
             /// waiting inside poll() (which can be up to session_timeout, e.g. 10s
             /// between heartbeats) is not attributed to the next operation.
             logging_stopwatch.restart();
-            if (result.has_requests && !close_received)
+            if (result.has_requests && !close_received && !pending_request)
             {
                 if (getReadBuffer().eof())
                 {
@@ -663,25 +739,45 @@ void KeeperTCPHandler::runImpl()
                     break;
                 }
 
-                auto [received_op, received_xid] = receiveRequest();
-                packageReceived();
-                log_long_operation("Receiving request");
-
-                if (received_op == Coordination::OpNum::Close)
+                /// A legacy connection reads one request per wake-up. A pipelined connection also reads the requests
+                /// that are already buffered whole, up to `max_buffered_requests_per_wakeup`, so the responses keep
+                /// flowing when the client sends faster than the handler reads.
+                size_t requests_read = 0;
+                do
                 {
-                    LOG_DEBUG(log, "Received close event with xid {} for session id #{}", received_xid, session_id);
-                    close_xid = received_xid;
-                    close_received = true;
-                }
-                else if (received_op == Coordination::OpNum::Heartbeat)
-                {
-                    LOG_TRACE(log, "Received heartbeat for session #{}", session_id);
-                }
-                else
-                    operations[received_xid] = Poco::Timestamp();
+                    auto [received_op, received_xid] = receiveRequest();
+                    ++requests_read;
+                    packageReceived();
+                    log_long_operation("Receiving request");
 
-                /// Each request restarts session stopwatch
-                session_stopwatch.restart();
+                    if (received_op == Coordination::OpNum::Close)
+                    {
+                        LOG_DEBUG(log, "Received close event with xid {} for session id #{}", received_xid, session_id);
+                        close_xid = received_xid;
+                        close_received = true;
+                    }
+                    else if (received_op == Coordination::OpNum::Heartbeat)
+                    {
+                        LOG_TRACE(log, "Received heartbeat for session #{}", session_id);
+                    }
+                    else if (received_op == Coordination::OpNum::EnablePipelinedRequests)
+                    {
+                        /// The response goes into the write buffer directly, not through `responses`: the dispatcher did not
+                        /// count it, so `onResponseDeallocated` must not be called for it. It is sent with the flush of this wake-up.
+                        writeEnablePipelinedRequestsResponse(received_xid);
+                        has_unflushed_responses = true;
+                    }
+                    else
+                        operations[received_xid] = Poco::Timestamp();
+
+                    /// Each request restarts session stopwatch
+                    session_stopwatch.restart();
+                }
+                while (pipelined_requests && !close_received && !pending_request && requests_read < max_buffered_requests_per_wakeup
+                       && isNextRequestReady());
+
+                if (requests_read > 1)
+                    ProfileEvents::increment(ProfileEvents::KeeperHandlerBufferedRequests, requests_read - 1);
             }
 
             /// Process exact amount of responses from pipe
@@ -735,6 +831,9 @@ void KeeperTCPHandler::runImpl()
             }
 
             flush_responses();
+
+            if (pending_request)
+                putRequest(pending_request, /* is_retry = */ true);
 
             if (result.error)
                 throw Exception(ErrorCodes::SYSTEM_ERROR, "Exception happened while reading from socket");
@@ -849,6 +948,26 @@ void KeeperTCPHandler::cancelWriteBuffer() noexcept
         out->cancel();
 }
 
+bool KeeperTCPHandler::isNextRequestReady()
+{
+    /// The bytes from the socket that are not read yet: compressed blocks in a compressed session, else the requests.
+    const std::string_view raw{in->position(), in->available()};
+
+    if (!compressed_in)
+        return KeeperTCPFraming::isRequestReady(raw, expect_opentelemetry_tracing_context);
+
+    /// The decompressed bytes of the current block that are not read yet.
+    const std::string_view decompressed{compressed_in->position(), compressed_in->available()};
+    if (KeeperTCPFraming::isRequestReady(decompressed, expect_opentelemetry_tracing_context))
+        return true;
+
+    /// The decompressed bytes hold no part of the next request, or only a part of it, and the rest is in the next
+    /// compressed block. If that block is already buffered whole, the request is read now (see the comment of
+    /// `isCompressedBlockReady`). Otherwise it is not ready: the poll waits until `epoll_wait` reports more bytes
+    /// from the socket.
+    return KeeperTCPFraming::isCompressedBlockReady(raw);
+}
+
 ReadBuffer & KeeperTCPHandler::getReadBuffer()
 {
     if (compressed_in)
@@ -877,6 +996,9 @@ std::pair<Coordination::OpNum, Coordination::XID> KeeperTCPHandler::receiveReque
     Coordination::read(length, read_buffer);
     if (length < 0 || (max_request_size > 0 && static_cast<uint32_t>(length) > max_request_size))
         throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Request size {} is too big request (limit: {})", length, max_request_size);
+
+    /// In a compressed session `count` counts the decompressed bytes, which is what `length` counts.
+    const size_t request_start = read_buffer.count();
 
     int64_t xid = 0;
     if (use_xid_64)
@@ -910,6 +1032,18 @@ std::pair<Coordination::OpNum, Coordination::XID> KeeperTCPHandler::receiveReque
         request_validator(*request);
     }
 
+    /// On a pipelined connection the length decides when a buffered request is read (`isNextRequestReady`), so a wrong
+    /// length must fail and not stall the request. The length does not cover the tracing context that follows.
+    if (pipelined_requests)
+    {
+        const size_t request_bytes = read_buffer.count() - request_start;
+        if (request_bytes != static_cast<size_t>(length))
+            throw Exception(
+                ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT,
+                "Request length {} does not match the {} bytes of the request {} with xid {}",
+                length, request_bytes, opnum, xid);
+    }
+
     if (expect_opentelemetry_tracing_context)
     {
         uint8_t has_tracing_context = 0;
@@ -934,13 +1068,75 @@ std::pair<Coordination::OpNum, Coordination::XID> KeeperTCPHandler::receiveReque
         }
     }
 
-    if (!keeper_dispatcher->putRequest(request, session_id, use_xid_64))
-        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Session {} already disconnected", session_id);
+    /// The handler answers `EnablePipelinedRequests` itself, it does not go to the dispatcher.
+    if (opnum != Coordination::OpNum::EnablePipelinedRequests)
+        putRequest(request, /* is_retry = */ false);
 
     if (keeper_context->shouldLogRequests())
         LOG_TRACE(log, "Received request:\n{}", request->toString(/*short_format=*/true));
 
     return std::make_pair(opnum, xid);
+}
+
+void KeeperTCPHandler::putRequest(const Coordination::ZooKeeperRequestPtr & request, bool is_retry)
+{
+    switch (keeper_dispatcher->tryPutRequest(request, session_id, use_xid_64, is_retry))
+    {
+        case PutRequestResult::Queued:
+            pending_request = nullptr;
+            return;
+        case PutRequestResult::QueueFull:
+        {
+            /// The handler must not wait for the queue while it holds responses that the dispatcher waits for. So it keeps
+            /// the request, reads no other request, writes its responses and tries again.
+            if (!is_retry)
+            {
+                pending_request = request;
+                pending_request_stopwatch.restart();
+                return;
+            }
+            std::chrono::milliseconds operation_timeout = saturatedWaitMilliseconds(
+                keeper_context->getCoordinationSettings()[CoordinationSetting::operation_timeout_ms].totalMilliseconds());
+            if (pending_request_stopwatch.elapsedMilliseconds() > static_cast<UInt64>(operation_timeout.count()))
+                throw Exception(
+                    ErrorCodes::TIMEOUT_EXCEEDED,
+                    "Cannot push request to queue within operation timeout ({} ms). "
+                    "The request queue may be full or keeper is overloaded: "
+                    "consider increasing operation_timeout_ms in keeper_server.coordination_settings "
+                    "or checking keeper load",
+                    operation_timeout.count());
+            return;
+        }
+        case PutRequestResult::ShuttingDown:
+            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Session {} already disconnected", session_id);
+    }
+}
+
+void KeeperTCPHandler::writeEnablePipelinedRequestsResponse(Coordination::XID xid)
+{
+    Coordination::ZooKeeperEnablePipelinedRequestsResponse response;
+    response.xid = xid;
+    response.zxid = 0;
+
+    /// The client sends the request only when no other request is in flight (heartbeats are not in `operations`).
+    /// A client that breaks this contract is refused, and the refusal does not change the mode of the connection.
+    if (operations.empty())
+    {
+        if (!pipelined_requests)
+            LOG_DEBUG(log, "Session #{} enabled pipelined requests", session_id);
+        pipelined_requests = true;
+        response.error = Coordination::Error::ZOK;
+    }
+    else
+    {
+        LOG_WARNING(
+            log, "Session #{} sent `EnablePipelinedRequests` with {} requests in flight, refusing it", session_id, operations.size());
+        response.error = Coordination::Error::ZBADARGUMENTS;
+    }
+
+    response.write(getWriteBuffer(), use_xid_64);
+    endCompressedBlock();
+    packageSent();
 }
 
 void KeeperTCPHandler::packageSent()
