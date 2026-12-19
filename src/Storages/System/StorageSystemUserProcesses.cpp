@@ -1,5 +1,4 @@
 #include <Columns/ColumnArray.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
@@ -17,19 +16,19 @@ namespace DB
 
 ColumnsDescription StorageSystemUserProcesses::getColumnsDescription()
 {
-    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
 
     auto description = ColumnsDescription
     {
-        {"user", make_intrusive<DataTypeString>(), "User name."},
-        {"memory_usage", make_intrusive<DataTypeInt64>(), "Sum of RAM used by all processes of the user. It might not include some types of dedicated memory. See the max_memory_usage setting."},
-        {"peak_memory_usage", make_intrusive<DataTypeInt64>(), "The peak of memory usage of the user. It can be reset when no queries are run for the user."},
-        {"ProfileEvents", make_intrusive<DataTypeMap>(low_cardinality_string, make_intrusive<DataTypeUInt64>()), "Summary of ProfileEvents that measure different metrics for the user. The description of them could be found in the table system.events"},
+        {"user", std::make_shared<DataTypeString>(), "User name."},
+        {"memory_usage", std::make_shared<DataTypeInt64>(), "Sum of RAM used by all processes of the user. It might not include some types of dedicated memory. See the max_memory_usage setting."},
+        {"peak_memory_usage", std::make_shared<DataTypeInt64>(), "The peak of memory usage of the user. It can be reset when no queries are run for the user."},
+        {"ProfileEvents", std::make_shared<DataTypeMap>(low_cardinality_string, std::make_shared<DataTypeUInt64>()), "Summary of ProfileEvents that measure different metrics for the user. The description of them could be found in the table system.events"},
     };
 
     description.setAliases({
-        {"ProfileEvents.Names", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())}, "mapKeys(ProfileEvents)"},
-        {"ProfileEvents.Values", {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>())}, "mapValues(ProfileEvents)"}
+        {"ProfileEvents.Names", {std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())}, "mapKeys(ProfileEvents)"},
+        {"ProfileEvents.Values", {std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>())}, "mapValues(ProfileEvents)"}
     });
 
     return description;
@@ -59,6 +58,3 @@ void StorageSystemUserProcesses::fillData(MutableColumns & res_columns, ContextP
     }
 }
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemUserProcesses) }

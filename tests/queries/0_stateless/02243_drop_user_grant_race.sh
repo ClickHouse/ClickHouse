@@ -29,12 +29,12 @@ function create_drop_grant()
     done
 }
 
-TIMEOUT=5
+TIMEOUT=10
 create_drop_grant 2> /dev/null &
 wait
 
 $CLICKHOUSE_CLIENT --user kek_02243 -q "SELECT * FROM test" 2>&1| grep -Fa "Exception: " | grep -Eo ACCESS_DENIED | uniq
 
-$CLICKHOUSE_CLIENT -q "DROP ROLE IF EXISTS test_role_02244"
+$CLICKHOUSE_CLIENT -q "DROP ROLE IF EXISTS test_role_02243"
 $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS test_user_02243"
 $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS kek_02243"

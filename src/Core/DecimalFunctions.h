@@ -1,12 +1,10 @@
 #pragma once
 
 #include <Core/Types.h>
-#include <Core/AccurateComparison.h>
 #include <Common/Exception.h>
 #include <Common/intExp.h>
 #include <base/arithmeticOverflow.h>
 
-#include <cmath>
 #include <limits>
 #include <type_traits>
 
@@ -34,7 +32,6 @@ template <> inline constexpr size_t max_precision<DateTime64> = 18;
 template <> inline constexpr size_t max_precision<Time64> = 18;
 template <> inline constexpr size_t max_precision<Decimal128> = 38;
 template <> inline constexpr size_t max_precision<Decimal256> = 76;
-template <> inline constexpr size_t max_precision<Decimal512> = 153;
 
 template <typename T>
 inline auto scaleMultiplier(UInt32 scale)
@@ -47,8 +44,6 @@ inline auto scaleMultiplier(UInt32 scale)
         return common::exp10_i128(scale);
     else if constexpr (std::is_same_v<T, Int256> || std::is_same_v<T, Decimal256>)
         return common::exp10_i256(scale);
-    else if constexpr (std::is_same_v<T, Int512> || std::is_same_v<T, Decimal512>)
-        return common::exp10_i512(scale);
 }
 
 
@@ -83,7 +78,7 @@ struct DataTypeDecimalTrait
 
     /// @returns multiplier for U to become T with correct scale
     template <typename U>
-    [[nodiscard]] T scaleFactorFor(const DataTypeDecimalTrait<U> & x, bool) const
+    T scaleFactorFor(const DataTypeDecimalTrait<U> & x, bool) const
     {
         if (scale < x.scale)
             throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Decimal result's scale is less than argument's one");
@@ -95,7 +90,7 @@ struct DataTypeDecimalTrait
 /// Calculates result = x * multiplier + delta.
 /// If the multiplication or the addition overflows, returns false or throws DECIMAL_OVERFLOW.
 template <typename T, bool throw_on_error>
-ALWAYS_INLINE inline bool multiplyAdd(const T & x, const T & multiplier, const T & delta, T & result)
+inline bool multiplyAdd(const T & x, const T & multiplier, const T & delta, T & result)
 {
     T multiplied = 0;
     if (common::mulOverflow(x, multiplier, multiplied))
@@ -116,7 +111,7 @@ ALWAYS_INLINE inline bool multiplyAdd(const T & x, const T & multiplier, const T
 }
 
 template <typename T>
-ALWAYS_INLINE inline T multiplyAdd(const T & x, const T & multiplier, const T & delta)
+inline T multiplyAdd(const T & x, const T & multiplier, const T & delta)
 {
     T res;
     multiplyAdd<T, true>(x, multiplier, delta, res);
@@ -161,7 +156,7 @@ inline DecimalType decimalFromComponentsWithMultiplier(
         const typename DecimalType::NativeType & fractional,
         typename DecimalType::NativeType scale_multiplier)
 {
-    DecimalType result{};
+    DecimalType result;
     decimalFromComponentsWithMultiplierImpl<DecimalType, true>(whole, fractional, scale_multiplier, result);
     return result;
 }
@@ -253,7 +248,7 @@ inline bool dateTimeFromComponentsWithMultiplierImpl(
     DateTime64 & result)
 {
     using T = DateTime64::NativeType;
-    T result_value = 0;
+    T result_value;
 
     if (!multiplyAdd<T, throw_on_error>(
             T(whole_seconds), scale_multiplier, fractional % scale_multiplier, result_value))
@@ -397,7 +392,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
                 if constexpr (throw_exception)
                     throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Convert overflow");
                 else
-                    return ReturnType(false);
+                    return ReturnType(true);
             }
         }
 
@@ -417,7 +412,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
             if constexpr (throw_exception)
                 throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Convert overflow");
             else
-                return ReturnType(false);
+                return ReturnType(true);
         }
 
         result = static_cast<CastTo>(whole);
@@ -441,20 +436,16 @@ bool tryConvertTo(const DecimalType & decimal, UInt32 scale, To & result)
     return convertToImpl<To, DecimalType, bool>(decimal, scale, result);
 }
 
-/// Whether the conversion of `decimal` to the floating-point type `To` is exact: rounding the converted value
-/// back to the nearest tick of `scale` restores `decimal`. All decimals within the resolution of `To` convert
-/// to the same value, and this holds for exactly one of them. The ticks are restored by rounding rather than
-/// by the truncation of `convertToDecimal`: the nearest double to `0.29` lies below it, so truncating its
-/// product with the multiplier would restore `0.28` and reject a conversion that `To` represents as well as
-/// it can.
-template <is_floating_point To, typename DecimalType>
-bool convertsToFloatExactly(const DecimalType & decimal, UInt32 scale)
+/// Converts a decimal to another decimal.
+template <is_decimal To, typename DecimalType>
+To convertTo(UInt32 to_scale, const DecimalType & decimal, UInt32 scale)
 {
-    using NativeType = typename DecimalType::NativeType;
-    const Float64 multiplier = static_cast<Float64>(scaleMultiplier<NativeType>(scale));
-    const Float64 restored_ticks = std::round(static_cast<Float64>(convertTo<To>(decimal, scale)) * multiplier);
-    NativeType restored{};
-    return accurate::convertNumeric(restored_ticks, restored) && restored == decimal.value;
+    if (to_scale > scale)
+        return decimal.template convertTo<To>().value * scaleMultiplier<To>(to_scale - scale);
+    else if (to_scale < scale)
+        return decimal.template convertTo<To>().value / DecimalUtils::scaleMultiplier<To>(scale - to_scale);
+    else
+        return decimal.template convertTo<To>();
 }
 
 template <bool is_multiply, bool is_division, typename T, typename U, template <typename> typename DecimalType>

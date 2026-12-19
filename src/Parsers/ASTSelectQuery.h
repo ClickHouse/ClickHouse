@@ -2,9 +2,6 @@
 
 #include <Parsers/IAST.h>
 #include <Core/Names.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-
-namespace Poco::JSON { class Object; }
 
 namespace DB
 {
@@ -37,8 +34,6 @@ public:
         LIMIT_BY,
         LIMIT_OFFSET,
         LIMIT_LENGTH,
-        LIMIT_AFTER,
-        LIMIT_UNTIL,
         SETTINGS,
         INTERPOLATE
     };
@@ -81,10 +76,6 @@ public:
                 return "LIMIT OFFSET";
             case Expression::LIMIT_LENGTH:
                 return "LIMIT LENGTH";
-            case Expression::LIMIT_AFTER:
-                return "LIMIT AFTER";
-            case Expression::LIMIT_UNTIL:
-                return "LIMIT UNTIL";
             case Expression::SETTINGS:
                 return "SETTINGS";
             case Expression::INTERPOLATE:
@@ -109,11 +100,6 @@ public:
     bool order_by_all = false;
     bool limit_with_ties = false;
     bool limit_by_all = false;
-    bool limit_after_all = false;
-    /// `SHUFFLE` is used in place of `ORDER BY`: the result rows are returned in a uniformly random order.
-    bool shuffle = false;
-    /// Not formatted or hashed: keeps `Context::isViewInnerQuery` of a query tree node converted to AST and built again.
-    bool is_view_inner_query = false;
 
     ASTPtr & refSelect()    { return getExpression(Expression::SELECT); }
     ASTPtr & refTables()    { return getExpression(Expression::TABLES); }
@@ -141,8 +127,6 @@ public:
     ASTPtr limitBy()        const { return getExpression(Expression::LIMIT_BY); }
     ASTPtr limitOffset()    const { return getExpression(Expression::LIMIT_OFFSET); }
     ASTPtr limitLength()    const { return getExpression(Expression::LIMIT_LENGTH); }
-    ASTPtr limitAfter()     const { return getExpression(Expression::LIMIT_AFTER); }
-    ASTPtr limitUntil()     const { return getExpression(Expression::LIMIT_UNTIL); }
     ASTPtr settings()       const { return getExpression(Expression::SETTINGS); }
     ASTPtr interpolate()    const { return getExpression(Expression::INTERPOLATE); }
 
@@ -176,8 +160,8 @@ public:
     void setFinal();
 
     /// Reorder children to match the canonical order used by ParserSelectQuery.
-    /// A parser that fills the expressions in a different order would otherwise
-    /// produce a tree hash that does not match the same query reparsed from SQL.
+    /// The KQL parser may add children in a different order, which causes
+    /// tree hash mismatches when comparing with a reparsed SQL representation.
     void normalizeChildrenOrder();
 
     QueryKind getQueryKind() const override { return QueryKind::Select; }
@@ -186,8 +170,6 @@ public:
     NameToNameMap getQueryParameters() const;
 
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
-    void writeJSON(WriteBuffer & out) const override;
-    void readJSON(const Poco::JSON::Object & json) override;
 
     bool isLimitByAll() const
     {
@@ -201,7 +183,7 @@ public:
     }
 
 private:
-    UnorderedMapWithMemoryTracking<Expression, size_t> positions;
+    std::unordered_map<Expression, size_t> positions;
 
     /// This variable is optional as we want to set it on the first call to hasQueryParameters
     /// and return the same variable on future calls to hasQueryParameters

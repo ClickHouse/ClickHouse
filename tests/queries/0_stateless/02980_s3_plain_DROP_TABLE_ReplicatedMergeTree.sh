@@ -3,8 +3,6 @@
 # Tag no-fasttest: requires S3
 # Tag no-random-settings, no-random-merge-tree-settings: to avoid creating extra files like serialization.json, this test too exocit anyway
 # Tag no-shared-merge-tree: use database ordinary
-# min_bytes_for_full_part_storage = 0: the test lists the files of the part, and when the default storage is an object storage,
-# the part would otherwise be written in packed storage (see min_bytes_for_full_part_storage_on_object_storage).
 
 # Creation of a database with Ordinary engine emits a warning.
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=fatal
@@ -28,8 +26,8 @@ $CLICKHOUSE_CLIENT -m -q "
     drop table if exists data_read;
     drop table if exists data_write;
 
-    create table data_write (key Int) engine=ReplicatedMergeTree('/tables/{database}/data', 'write') order by key settings write_marks_for_substreams_in_compact_parts=1, auto_statistics_types = '', min_bytes_for_full_part_storage = 0, add_minmax_index_for_numeric_columns = 0;
-    create table data_read (key Int) engine=ReplicatedMergeTree('/tables/{database}/data', 'read') order by key settings write_marks_for_substreams_in_compact_parts=1, auto_statistics_types = '', min_bytes_for_full_part_storage = 0, add_minmax_index_for_numeric_columns = 0;
+    create table data_write (key Int) engine=ReplicatedMergeTree('/tables/{database}/data', 'write') order by key settings write_marks_for_substreams_in_compact_parts=1, auto_statistics_types = '';
+    create table data_read (key Int) engine=ReplicatedMergeTree('/tables/{database}/data', 'read') order by key settings write_marks_for_substreams_in_compact_parts=1, auto_statistics_types = '';
 
     insert into data_write values (1);
     system sync replica data_read;
@@ -51,9 +49,9 @@ $CLICKHOUSE_CLIENT -m -q "
             secret_access_key='testtest');
     select 'data after ATTACH', count() from data_read;
 
-    insert into data_read values (1); -- { serverError TABLE_IS_PERMANENTLY_READ_ONLY }
-    optimize table data_read final; -- { serverError TABLE_IS_PERMANENTLY_READ_ONLY }
-    system sync replica data_read; -- { serverError TABLE_IS_PERMANENTLY_READ_ONLY }
+    insert into data_read values (1); -- { serverError TABLE_IS_READ_ONLY }
+    optimize table data_read final; -- { serverError TABLE_IS_READ_ONLY }
+    system sync replica data_read; -- { serverError TABLE_IS_READ_ONLY }
 "
 
 path=$($CLICKHOUSE_CLIENT -q "SELECT replace(data_paths[1], 's3_plain', '') FROM system.tables WHERE database = '$CLICKHOUSE_DATABASE' AND table = 'data_read'")
