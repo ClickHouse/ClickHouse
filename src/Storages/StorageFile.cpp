@@ -638,6 +638,9 @@ void listFilesWithRegexpMatchingImpl(
         (void)fs::canonical(pathFromString(candidate), canon_ec);
         if (canon_ec)
         {
+            /// A directory the walk entered but cannot search is skipped, as listing it does below.
+            if (canon_ec == std::errc::permission_denied && 0 != ::access(path_for_ls.c_str(), X_OK))
+                return;
             skipUnresolvableOrThrow(canon_ec, candidate);
             notePathLimitSkip(canon_ec, candidate, nullptr, pruning, SkippedYield::Match, SkippedYield::Match);
             return;
@@ -692,6 +695,10 @@ void listFilesWithRegexpMatchingImpl(
     const bool prefix_exists = fs::exists(pathFromString(prefix_without_globs), prefix_exists_ec);
     if (prefix_exists_ec)
     {
+        /// A subdirectory found while listing a readable directory that cannot be searched is skipped,
+        /// as listing it would be; its parent is the one that denies access.
+        if (prefix_exists_ec == std::errc::permission_denied && depth > 0 && prefix_without_globs == path_for_ls)
+            return;
         skipUnresolvableOrThrow(prefix_exists_ec, prefix_without_globs);
         notePathLimitSkip(prefix_exists_ec, prefix_without_globs, &suffix_with_globs, pruning, SkippedYield::Walk);
     }
@@ -867,6 +874,9 @@ void listFilesWithRegexpMatchingImpl(
         const bool is_directory = it->is_directory(is_dir_ec);
         if (is_dir_ec)
         {
+            /// An entry of a readable directory that cannot be searched cannot be resolved, which is that directory's denial.
+            if (is_dir_ec == std::errc::permission_denied && 0 != ::access(prefix_without_globs.c_str(), X_OK))
+                continue;
             skipUnresolvableOrThrow(is_dir_ec, full_path);
             /// Only an entry this level can select may hide a match.
             if (recursive || skip_regex || re2::RE2::FullMatch(file_name, matcher))
