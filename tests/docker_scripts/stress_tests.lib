@@ -78,7 +78,7 @@ function install_binary()
 
     chmod +x "$binary"
     local name
-    for name in clickhouse ch chc chl \
+    for name in clickhouse ch chc chl chdb \
         clickhouse-benchmark clickhouse-client clickhouse-compressor \
         clickhouse-disks clickhouse-extract-from-config clickhouse-format clickhouse-keeper \
         clickhouse-keeper-client clickhouse-keeper-converter clickhouse-local \

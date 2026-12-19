@@ -22,14 +22,17 @@ pip install chdb
 
 ### Command line interface {#command-line-interface}
 
-Run SQL queries directly from the command line:
+To run SQL queries from the command line, you do not need the Python package. Use [clickhouse-local](/concepts/features/tools-and-utilities/clickhouse-local) from the regular ClickHouse download. It is also available as `chdb`:
 
 ```bash
+curl https://clickhouse.com/ | sh
+ln -s clickhouse chdb
+
 # Basic query
-python3 -m chdb "SELECT 1, 'abc'" Pretty
+./chdb -q "SELECT 1, 'abc'" --format Pretty
 
 # Query with formatting
-python3 -m chdb "SELECT version()" JSON
+./chdb -q "SELECT version()" --format JSON
 ```
 
 ### Basic python usage {#basic-python-usage}
