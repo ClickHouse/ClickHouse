@@ -59,7 +59,7 @@ for _ in $(seq 1 120); do
     sleep 0.25
 done
 
-$CLICKHOUSE_CLIENT --query "
+$CLICKHOUSE_CLIENT --multiquery --query "
 SELECT
     has(dependencies_table, 'old_mv'),
     has(dependencies_table, 'keep_mv')
