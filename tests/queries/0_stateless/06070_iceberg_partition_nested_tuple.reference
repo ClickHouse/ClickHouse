@@ -1,0 +1,29 @@
+1
+42	2
+43	1
+43
+2	1
+1	1
+42	2
+43	1
+44	1
+1
+1	\N
+2	19
+3	12
+4	-1
+3
+1	0	Nullable(Int32)
+2	1	Nullable(Int32)
+1	1	Nullable(Int32)
+1
+{12}
+{22}
+1
+{12}
+{22}
+s Tuple(v Tuple(x Int64)), PARTITION BY s.v: BAD_ARGUMENTS
+s Tuple(v Array(Int64)), PARTITION BY s.v: BAD_ARGUMENTS
+s Tuple(v Array(Int64)), PARTITION BY s.v.size0: BAD_ARGUMENTS
+s Tuple(v Map(String, Int64)), PARTITION BY s.v: BAD_ARGUMENTS
+s Tuple(v Dynamic), PARTITION BY s.v: BAD_ARGUMENTS
