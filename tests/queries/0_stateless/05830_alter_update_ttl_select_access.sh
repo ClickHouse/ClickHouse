@@ -40,9 +40,10 @@ ${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $db.records ORDER BY id"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.mutations WHERE database = '$db' AND table = 'records'"
 ${CLICKHOUSE_CLIENT} --query "SELECT position(create_table_query, 'TTL') > 0 FROM system.tables WHERE database = '$db' AND name = 'records'"
 
+# An alias of the expression that is not a column, `u`, needs no grant.
 echo "-- allowed: expressions reading granted columns"
 ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
-ALTER TABLE $db.records UPDATE public = upper(public) WHERE id = 1;
+ALTER TABLE $db.records UPDATE public = concat(upper(public) AS u, u) WHERE id = 1;
 UPDATE $db.records SET public = concat(public, '_', toString(id)) WHERE id = 2 SETTINGS enable_lightweight_update = 1;
 ALTER TABLE $db.records MODIFY TTL pd + INTERVAL 1 DAY GROUP BY id SET public = any(public);
 SELECT id, public FROM $db.records ORDER BY id;

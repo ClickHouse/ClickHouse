@@ -16,7 +16,8 @@ namespace DB
 ///  - the names in `columns_to_skip`, and their subcolumns, are left out.
 ///
 /// `metadata` is null when this host does not have the table, or must not rely on its copy of it: the other
-/// hosts of `ON CLUSTER` may have other columns. Then every name is checked as written, a dotted one by its first part.
+/// hosts of `ON CLUSTER` may have other columns. Then every name is checked as written, and a dotted one by its
+/// first part and by each longer prefix that a grant or a revoke names itself.
 Names getColumnsReadByExpressionsOverTable(
     const ASTs & expressions,
     const StorageID & table_id,

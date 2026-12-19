@@ -1,5 +1,8 @@
 #include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 
+#include <Access/AccessRights.h>
+#include <Access/ContextAccess.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/MarkTableIdentifiersVisitor.h>
 #include <Interpreters/QueryAliasesVisitor.h>
@@ -43,6 +46,8 @@ Names getColumnsReadByExpressionsOverTable(
     const TablesWithColumns tables{TableWithColumnNamesAndTypes(table, NamesAndTypesList{})};
 
     NameSet names;
+    /// Without the table: the dotted names as written, before the stripping of the prefix.
+    NameSet dotted_names_as_written;
     RequiredSourceColumnsVisitor::Data required_columns;
     for (const auto & expression : expressions)
     {
@@ -58,20 +63,16 @@ Names getColumnsReadByExpressionsOverTable(
         MarkTableIdentifiersVisitor(mark_tables_data).visit(copy);
 
         /// A dotted name is a column qualified with the table or a subcolumn, and stripping the prefix below hides the
-        /// second reading: `tt.s` is also the subcolumn `s` of a column `tt` of the table `tt`. So such a name is also
-        /// required as written: with the table, when it is a column or a subcolumn, which is checked as its column at
-        /// the end; without the table, unless it is `db.t.col`, which is a column for sure. It is reduced to its first
-        /// part at the end then: `tup.s` is read as the column `tup`, which this host may not know.
+        /// second reading: `tt.s` is also the subcolumn `s` of a column `tt` of the table `tt`. With the table, such a
+        /// name is required as written when it is a column or a subcolumn, and the subcolumn is checked as its column
+        /// at the end. Without the table, the name as written is kept for the end.
         std::vector<const ASTIdentifier *> compound_identifiers;
         collectCompoundIdentifiers(copy, compound_identifiers);
         for (const auto * identifier : compound_identifiers)
         {
-            const auto & parts = identifier->name_parts;
-            const bool qualified_for_sure = parts.size() >= 3 && parts[0] == table_id.database_name && parts[1] == table_id.table_name;
-            const bool may_be_subcolumn = metadata
-                ? metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, identifier->name())
-                : !qualified_for_sure;
-            if (may_be_subcolumn)
+            if (!metadata)
+                dotted_names_as_written.insert(identifier->name());
+            else if (metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, identifier->name()))
                 names.insert(identifier->name());
         }
 
@@ -83,21 +84,53 @@ Names getColumnsReadByExpressionsOverTable(
         RequiredSourceColumnsVisitor(required_columns).visit(copy);
     }
 
-    /// Every name the visitor saw, except the parameters of lambdas and the tables. `requiredColumns` would leave out
-    /// a name that an alias of the expression defines, like `secret` in `(f(x) AS secret) != '' AND secret = 'y'`,
-    /// but with `prefer_column_name_to_alias` the analyzer reads the column of that name, and a host of `ON CLUSTER`
-    /// may have a column that this host does not.
+    /// `requiredColumns` leaves out a name that an alias of the expression defines, like `secret` in
+    /// `(f(x) AS secret) != '' AND secret = 'y'`. But with `prefer_column_name_to_alias` the analyzer reads the column
+    /// of that name, so such a name is required too when it is a column of the table, or always without the table.
+    const NameSet required = required_columns.requiredColumns();
     for (const auto & [name, _] : required_columns.required_names)
-        names.insert(name);
+    {
+        if (!metadata || required.contains(name)
+            || metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, name) || metadata->isVirtualColumn(name))
+            names.insert(name);
+    }
 
-    /// Without the table a subcolumn cannot be mapped to its column, so a dotted name is checked by its first part:
-    /// `tup.s` as `tup`. A `Nested` column granted per column is refused this way.
     if (!metadata)
     {
-        NameSet first_parts;
+        /// Without the table a subcolumn cannot be mapped to its column. So a dotted name is checked by its first part,
+        /// the column if the name is a subcolumn, and by each longer prefix that a grant or a revoke names itself, like
+        /// `secret.x` of a `Nested` column or a revoked `tup.s`: `getColumnNamesForSelectAccessCheck` lets such an entry
+        /// take precedence the same way. A name as written is checked like that too, but its first part only when an
+        /// entry names it: `tt.s` is read as the column `tt` when `tt` is granted or revoked, while `t.col` keeps working
+        /// with a grant on `col`.
+        const auto access_rights = context->getAccess()->getAccessRightsWithImplicit();
+        const String database = table_id.hasDatabase() ? table_id.database_name : context->getCurrentDatabase();
+        const auto has_explicit_entry = [&](const String & name)
+        {
+            return access_rights->isGranted(AccessType::SELECT, database, table_id.table_name, name)
+                != access_rights->isGrantedInherited(AccessType::SELECT, database, table_id.table_name, name);
+        };
+
+        NameSet checked_names;
+        const auto add_prefixes = [&](const String & name, bool first_part_always)
+        {
+            size_t pos = name.find('.');
+            const String first_part = name.substr(0, pos);
+            if (first_part_always || has_explicit_entry(first_part))
+                checked_names.insert(first_part);
+            while (pos != String::npos)
+            {
+                pos = name.find('.', pos + 1);
+                const String prefix = name.substr(0, pos);
+                if (has_explicit_entry(prefix))
+                    checked_names.insert(prefix);
+            }
+        };
         for (const auto & name : names)
-            first_parts.insert(name.substr(0, name.find('.')));
-        names = std::move(first_parts);
+            add_prefixes(name, /* first_part_always= */ true);
+        for (const auto & name : dotted_names_as_written)
+            add_prefixes(name, /* first_part_always= */ false);
+        names = std::move(checked_names);
     }
 
     std::erase_if(names, [&](const String & name)
