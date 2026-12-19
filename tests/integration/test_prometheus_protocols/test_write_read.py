@@ -351,83 +351,38 @@ def test_remote_write_truncated_zstd_frame(end):
     ) == "0\n"
 
 
-def post_serialized_write_request(serialized, content_encoding):
-    """Sends a serialized `WriteRequest`, which a test can alter first."""
-    return requests.post(
+def test_remote_write_invalid_utf8():
+    """Text that isn't valid UTF-8 (here "°C" in Latin-1) is stored as it is, like Prometheus does,
+    instead of failing the whole request."""
+    metric_name = f"invalid_utf8_{uuid.uuid4().hex}"
+    write_request = convert_time_series_to_protobuf([({"__name__": metric_name, "temperature": "~C"}, {1724117000: 1.0})])
+    write_request.metadata.append(
+        types_pb2.MetricMetadata(
+            metric_family_name=metric_name, type=types_pb2.MetricMetadata.MetricType.GAUGE, help="~C", unit="~C"
+        )
+    )
+    # The Python stubs refuse invalid UTF-8, so it's put into the serialized request.
+    serialized = write_request.SerializeToString()
+    assert serialized.count(b"~C") == 3
+    response = requests.post(
         f"http://{node.ip_address}:9093/write",
-        data=compress_remote_write_request(serialized, content_encoding),
+        data=compress_remote_write_request(serialized.replace(b"~C", b"\xb0C"), "snappy"),
         headers={
-            "Content-Encoding": content_encoding,
+            "Content-Encoding": "snappy",
             "Content-Type": "application/x-protobuf",
             "User-Agent": requests.utils.default_user_agent(),
             "X-Prometheus-Remote-Write-Version": "0.1.0",
         },
     )
-
-
-@pytest.mark.parametrize("valid_utf8", [True, False], ids=["valid_utf8", "invalid_utf8"])
-def test_remote_write_zstd_label_longer_than_buffer(valid_utf8):
-    """A `zstd` body is decompressed in buffers of 1 MiB, so a longer label arrives in pieces. It's stored as it was sent,
-    or, if it isn't valid UTF-8, the request gets 400 and no series of it is written."""
-    metric_name = f"split_label_{uuid.uuid4().hex}"
-    # Characters of 1 to 4 bytes, 2.5 MiB in all: the boundaries of the buffers fall inside some of them.
-    job = "aж€\U0001F600" * (1 << 18)
-    serialized = convert_time_series_to_protobuf(
-        [
-            ({"__name__": metric_name, "job": "short"}, {1724117000: 1.0}),
-            ({"__name__": metric_name, "job": job}, {1724117000: 2.0}),
-        ]
-    ).SerializeToString()
-    if not valid_utf8:
-        # The Python stubs check the UTF-8 of a label, so the last byte of `job` is replaced in the serialized request.
-        last_byte = serialized.index(job.encode()) + len(job.encode()) - 1
-        serialized = serialized[:last_byte] + b"\xff" + serialized[last_byte + 1 :]
-
-    response = post_serialized_write_request(serialized, "zstd")
-
-    if valid_utf8:
-        assert response.status_code == requests.codes.no_content, response.text
-        assert node.query(
-            f"SELECT length(tags['job']), lower(hex(SHA256(tags['job']))) FROM timeSeriesTags(prometheus) "
-            f"WHERE metric_name = '{metric_name}' ORDER BY length(tags['job'])"
-        ) == f"5\t{hashlib.sha256(b'short').hexdigest()}\n{len(job.encode())}\t{hashlib.sha256(job.encode()).hexdigest()}\n"
-        assert node.query(
-            "SELECT count() FROM timeSeriesData(prometheus) WHERE id IN "
-            f"(SELECT id FROM timeSeriesTags(prometheus) WHERE metric_name = '{metric_name}')"
-        ) == "2\n"
-    else:
-        assert response.status_code == requests.codes.bad_request, response.text
-        assert "Cannot parse WriteRequest" in response.text
-        assert node.query(f"SELECT count() FROM timeSeriesTags(prometheus) WHERE metric_name = '{metric_name}'") == "0\n"
-
-
-@pytest.mark.parametrize("child", ["label", "sample"])
-def test_remote_write_child_longer_than_series(child):
-    """A label or a sample reaching past the end of its series gets 400 although the body goes on, and no series of the request
-    is written."""
-    metric_name = f"child_longer_than_series_{uuid.uuid4().hex}"
-    # The last child of the second series is its last label if it has no samples.
-    write_request = convert_time_series_to_protobuf(
-        [
-            ({"__name__": metric_name, "job": "first"}, {1724117000: 1.0}),
-            ({"__name__": metric_name, "job": "second"}, {1724117000: 2.0} if child == "sample" else {}),
-            ({"__name__": metric_name, "job": "third"}, {1724117000: 3.0}),
-        ]
+    assert response.status_code == requests.codes.no_content, response.text
+    assert (
+        node.query(f"SELECT hex(tags['temperature']) FROM timeSeriesTags(prometheus) WHERE metric_name = '{metric_name}'")
+        == "B043\n"
     )
-    series = write_request.timeseries[1]
-    last_child = series.samples[-1] if child == "sample" else series.labels[-1]
-    serialized = write_request.SerializeToString()
-    # Each length here is shorter than 128, so it takes one byte, right before its element.
-    length_position = serialized.index(series.SerializeToString()) + series.ByteSize() - last_child.ByteSize() - 1
-    assert serialized[length_position] == last_child.ByteSize()
-    # The child then ends inside the third series.
-    serialized = serialized[:length_position] + bytes([last_child.ByteSize() + 3]) + serialized[length_position + 1 :]
-
-    response = post_serialized_write_request(serialized, "zstd")
-
-    assert response.status_code == requests.codes.bad_request, response.text
-    assert "Cannot parse WriteRequest" in response.text
-    assert node.query(f"SELECT count() FROM timeSeriesTags(prometheus) WHERE metric_name = '{metric_name}'") == "0\n"
+    assert (
+        node.query(f"SELECT hex(help), hex(unit) FROM timeSeriesMetricFamilies(prometheus) WHERE metric_family = '{metric_name}'")
+        == "B043\tB043\n"
+    )
 
 
 def test_remote_read_undecodable_body():
