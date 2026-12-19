@@ -177,6 +177,7 @@
     M(VectorSimilarityIndexCacheMisses, "Number of times an index granule has not been found in the vector index cache and had to be read from disk.", ValueType::Number) \
     M(VectorSimilarityIndexCacheWeightLost, "Approximate number of bytes evicted from the vector index cache.", ValueType::Number) \
     M(TextIndexReadDictionaryBlocks, "Number of times a text index dictionary block has been read from disk.", ValueType::Number) \
+    M(TextIndexDictionaryBytesRead, "Compressed bytes of the text index dictionary blocks read to look up tokens or to scan the dictionary for search patterns.", ValueType::Bytes) \
     M(TextIndexTokensCacheHits, "Number of times a text index token info has been found in the cache.", ValueType::Number) \
     M(TextIndexTokensCacheMisses, "Number of times a text index token info has not been found in the cache.", ValueType::Number) \
     M(TextIndexTokensCacheNegativeHits, "Number of times an absent text index token has been found in the cache.", ValueType::Number) \
@@ -2091,6 +2092,7 @@ The server successfully detected this situation and will download merged part fr
     \
     M(SetsBuiltFromSubquery, "Number of `IN`/`JOIN` sets filled by running their subquery. A set taken from the prepared sets cache, or already built and reused, is not counted.", ValueType::Number) \
     M(SetsSpilledToDisk, "Number of `IN` sets that spilled to disk, while they were built from their subquery or while the query used them.", ValueType::Number) \
+    M(SetsElementsDropped, "Number of `IN` sets that stopped keeping their elements in explicit form while they were built, because there were more of them than `use_index_for_in_with_subqueries_max_values` or than the limits of the caller, such as `max_rows_to_transfer` and `max_bytes_to_transfer` for plan-based parallel replicas. Index analysis cannot use such a set, and plan-based parallel replicas cannot ship it as its values.", ValueType::Number) \
     \
     M(LoadedStatisticsMicroseconds, "Elapsed time of loading statistics from parts", ValueType::Microseconds) \
     M(LoadedStatistics, "Number of data parts whose column statistics were collected for the selectivity estimator, either from the statistics cache or from the part itself", ValueType::Number) \
@@ -2128,7 +2130,8 @@ The server successfully detected this situation and will download merged part fr
     M(RuntimeFilterDenseBitsetsBuilt, "Number of JOIN Runtime Filters on (U)Int8 or (U)Int16 keys that switched from the exact set of keys to a dense bitset instead of a Bloom filter", ValueType::Number) \
     M(RuntimeFilterIndexAnalysisReads, "Number of reads set up to prune granules with a JOIN runtime filter at read time. Counted when the read reaches its pipeline carrying the descriptors and has a primary key or skip index to prune them with, whether or not a granule is later examined, so it shows that the descriptors survived every rebuild of the read step.", ValueType::Number) \
     M(RuntimeFilterGranulesConsidered, "Number of granules examined for read time pruning by JOIN Runtime Filters", ValueType::Number) \
-    M(RuntimeFilterGranulesDropped, "Number of granules pruned at read time by JOIN Runtime Filters", ValueType::Number) \
+    M(RuntimeFilterGranulesDropped, "Number of granules pruned at read time by JOIN Runtime Filters. For a part whose index read result was built again because the filters became ready after it was built, it also counts the granules that the tasks of the part which started before had read", ValueType::Number) \
+    M(RuntimeFilterIndexReadResultRebuilds, "Number of times the index read result of a part was built again because the JOIN Runtime Filters became ready after it was built", ValueType::Number) \
     M(RuntimeFilterLookupsBeforeBuildFinished, "Number of blocks looked up in a JOIN Runtime Filter whose build side had not finished yet, which pass through unfiltered", ValueType::Number) \
     \
     M(JoinBuildPostProcessingMicroseconds, "Elapsed time of post-processing steps after building the right JOIN side.", ValueType::Microseconds) \
