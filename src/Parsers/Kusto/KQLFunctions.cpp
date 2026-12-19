@@ -261,8 +261,12 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                         makeASTFunction("splitByString", asString(arguments[1]), asString(arguments[0])));
                     if (arguments.size() == 2)
                         return parts;
-                    /// The optional third argument selects one part, 0-based.
-                    return makeASTFunction("arrayElement", parts, makeASTFunction("plus", arguments[2], litI(1)));
+                    /// An indexed split still returns an array of strings, with at most one element.
+                    /// Negative indices must not count from the end, as arraySlice normally does.
+                    ASTPtr index = arguments[2];
+                    ASTPtr offset = makeASTFunction("plus", makeASTFunction("greatest", index->clone(), litI(0)), litI(1));
+                    ASTPtr length = makeASTFunction("if", makeASTFunction("less", index, litI(0)), litI(0), litI(1));
+                    return makeASTFunction("arraySlice", parts, offset, length);
                 }});
         result.emplace(
             "replace_string",
