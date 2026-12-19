@@ -1,0 +1,21 @@
+a struct and a named union in several fields
+id	UInt8					
+first	Tuple(\n    begin Tuple(\n        x Int32,\n        y Int32),\n    end Tuple(\n        x Int32,\n        y Int32),\n    width Nullable(UInt64))					
+second	Tuple(\n    begin Tuple(\n        x Int32,\n        y Int32),\n    end Tuple(\n        x Int32,\n        y Int32),\n    width Nullable(UInt64))					
+origin	Tuple(\n    x Int32,\n    y Int32)					
+segments	Array(Tuple(\n    begin Tuple(\n        x Int32,\n        y Int32),\n    end Tuple(\n        x Int32,\n        y Int32),\n    width Nullable(UInt64)))					
+weight	Nullable(UInt64)					
+written and read with this structure
+1	((1,2),(3,4),5)	((6,7),(8,9),NULL)	(10,11)	[((12,13),(14,15),16),((17,18),(19,20),NULL)]	21
+2	((0,0),(0,0),NULL)	((0,0),(0,0),0)	(0,0)	[]	\N
+7	5	[(14,15),(19,20)]	21
+0	\N	[]	\N
+1	((9))	[(16),(NULL)]
+2	((0))	[]
+a structure of two thousand numbers
+42	1000	1000	0	((0),(0),(0),(0),(0),(0),(0),(0),(0),(0))
+a structure of ten million numbers
+a part of it
+42	0
+its name in a message
+the name of a type that contains itself with other parameters

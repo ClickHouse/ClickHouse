@@ -264,13 +264,14 @@ $ ./clickhouse local --structure "table_structure" --input-format "format_of_inc
 
 ### 配置文件 {#configuration-files}
 
-`clickhouse-local` 不会使用安装在同一主机上的 ClickHouse 服务器 的配置——它会查找自己的主配置文件，并使用以下位置中第一个存在的文件：
+传入 `--config-file` 时，`clickhouse-local` 会使用该路径；如果文件不存在，则会报错并退出。
 
-1. 通过 `--config-file` 传入的路径；
-2. `./config.xml`、`./config.yaml` 或 `./config.yml`；
-3. `./clickhouse-local.xml`、`./clickhouse-local.yaml` 或 `./clickhouse-local.yml`；
-4. `~/.clickhouse-local/config.xml`、`~/.clickhouse-local/config.yaml` 或 `~/.clickhouse-local/config.yml`；
-5. `/etc/clickhouse-local/config.xml`、`/etc/clickhouse-local/config.yaml` 或 `/etc/clickhouse-local/config.yml`。
+省略 `--config-file` 时，`clickhouse-local` 会按以下顺序使用找到的第一个配置文件：
+
+1. `./config.xml`、`./config.yaml` 或 `./config.yml`
+2. `./clickhouse-local.xml`、`./clickhouse-local.yaml` 或 `./clickhouse-local.yml`
+3. `~/.clickhouse-local/config.xml`、`~/.clickhouse-local/config.yaml` 或 `~/.clickhouse-local/config.yml`
+4. `/etc/clickhouse-local/config.xml`、`/etc/clickhouse-local/config.yaml` 或 `/etc/clickhouse-local/config.yml`
 
 与 `clickhouse-server` 一样，主配置文件同级的合并目录中的 `.xml`、`.yaml`、`.yml` 和 `.conf` 文件也会被合并进主配置文件：`config.xml` 对应 `config.d` 和 `conf.d`，`clickhouse-local.yaml` 对应 `clickhouse-local.d` 和 `conf.d`，以此类推。
 
