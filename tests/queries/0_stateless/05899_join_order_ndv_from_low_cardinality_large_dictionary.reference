@@ -1,0 +1,4 @@
+A dictionary of 300 short keys: the number of its keys
+1
+A dictionary of 300 keys that takes more than 8 MiB: it is not read, and there is no number
+1

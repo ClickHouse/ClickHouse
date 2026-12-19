@@ -539,8 +539,13 @@ UInt64 ColumnStatistics::estimateCardinality() const
 
 bool ColumnStatistics::hasNullCount() const
 {
+    /// A NULL count merged with a summary that has none (e.g. of a data lake or Parquet file without it) misses the
+    /// NULLs of its rows: taken as the NULLs of all rows, it would make `IS NULL` look more selective than it is.
     if (auto it = stats.find(StatisticsType::Basic); it != stats.end())
-        return assert_cast<const StatisticsBasic &>(*it->second).hasNullCount();
+    {
+        const auto & basic = assert_cast<const StatisticsBasic &>(*it->second);
+        return basic.hasNullCount() && basic.nullCountCoversAllRows();
+    }
     return false;
 }
 
@@ -564,7 +569,7 @@ UInt64 ColumnStatistics::getNullCount() const
     if (auto it = stats.find(StatisticsType::Basic); it != stats.end())
     {
         const auto & basic = assert_cast<const StatisticsBasic &>(*it->second);
-        if (basic.hasNullCount())
+        if (basic.hasNullCount() && basic.nullCountCoversAllRows())
             return basic.getNullCount();
     }
     return 0;
