@@ -54,7 +54,6 @@ IsStorageTouched isStorageTouchedByMutations(
     std::function<void()> on_exception
 );
 
-/// Whether the expression or any of its children has an alias.
 bool containsAliasedExpression(const ASTPtr & ast);
 
 /// Counts the rows deleted by each command, for a part whose rows are all deleted. A row is counted for the first command

@@ -239,8 +239,7 @@ bool containsAliasedExpression(const ASTPtr & ast)
 namespace
 {
 
-/// The query for the affected rows reads the conditions of all commands in one scope, where an alias of one command
-/// hides a column for another one.
+/// The query for the affected rows reads all conditions in one scope, where an alias of one command hides a column.
 bool canCombineConditions(const std::vector<MutationCommand> & commands)
 {
     if (commands.size() <= 1)
@@ -2428,8 +2427,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
         QueryAnalyzer query_analyzer(/*only_analyze=*/!execute_scalar_subqueries);
 
-        /// Each command is resolved in a scope of its own, so an alias of one command does not hide a column for another one.
-        /// Without aliases the scopes do not change the result, and the stage is resolved in one scope.
+        /// An alias is local to its command, so a stage with aliases resolves each command in a scope of its own.
         QueryTreeNodePtr expression = std::make_shared<ListNode>();
         auto & expression_list_nodes = expression->as<ListNode &>().getNodes();
         auto resolve_scope = [&](size_t begin, size_t end)
