@@ -1,0 +1,2 @@
+CREATE TABLE default.t_alias_subcolumn_codecs (`x` UInt64, `p` Tuple(a UInt64, b UInt64), CODEC `p.b` (ZSTD(1))) ENGINE = MergeTree ORDER BY x
+CREATE TABLE default.t_alias_subcolumn_codecs (`x` UInt64, `p` Tuple(a UInt64, b UInt64)) ENGINE = MergeTree ORDER BY x
