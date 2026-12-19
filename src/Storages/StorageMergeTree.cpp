@@ -4848,10 +4848,6 @@ void StorageMergeTree::movePartitionToTableImpl(
 
     FailPointInjection::pauseFailPoint(FailPoints::mt_move_partition_pause_before_commit);
 
-    /// Moves may have been stopped since the move was scheduled.
-    if (ttl_move && parts_mover.moves_blocker.isCancelled())
-        return;
-
     /// Move new parts to the destination table. NOTE It doesn't look atomic.
     try
     {
@@ -4881,6 +4877,10 @@ void StorageMergeTree::movePartitionToTableImpl(
             /// committing its rows in another table cannot be taken back.
             if (!txn)
                 checkPartsCanBeRemovedNonTransactionally(src_parts, NonTransactionalRemovalKind::Republish);
+
+            /// Moves may have been stopped since the move was scheduled.
+            if (ttl_move && parts_mover.moves_blocker.isCancelled())
+                return;
 
             for (auto & part : dst_parts)
             {

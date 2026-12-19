@@ -19,6 +19,7 @@ CLIENT="$CLICKHOUSE_CLIENT --enable_ttl_to_table=1"
 function disarm()
 {
     $CLICKHOUSE_CLIENT -q "
+        SYSTEM DISABLE FAILPOINT ttl_to_table_pause_when_not_allowed;
         SYSTEM DISABLE FAILPOINT ttl_to_table_pause_before_move;
         SYSTEM DISABLE FAILPOINT mt_move_partition_pause_before_commit;
         SYSTEM DISABLE FAILPOINT rmt_move_partition_pause_before_commit;
@@ -81,7 +82,15 @@ $CLIENT -q "
     SYSTEM START MOVES src_stop_r2;
     SYSTEM WAIT FAILPOINT ttl_to_table_pause_before_move PAUSE;
 "
-sleep 3
+executor=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.zookeeper WHERE path = '/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_src_stop' AND name = 'ttl_to_table_executor'")
+other=r1
+[ "$executor" == "r1" ] && other=r2
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM ENABLE FAILPOINT ttl_to_table_pause_when_not_allowed;
+    SYSTEM START MOVES src_stop_$other;
+    SYSTEM WAIT FAILPOINT ttl_to_table_pause_when_not_allowed PAUSE;
+    SYSTEM NOTIFY FAILPOINT ttl_to_table_pause_when_not_allowed;
+"
 $CLICKHOUSE_CLIENT -q "
     SYSTEM SYNC REPLICA dst_stop_r1;
     SYSTEM SYNC REPLICA dst_stop_r2;
@@ -97,9 +106,6 @@ $CLICKHOUSE_CLIENT -q "
     SYSTEM START MOVES src_stop_r2;
     SYSTEM WAIT FAILPOINT ttl_to_table_pause_before_move PAUSE;
 "
-executor=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.zookeeper WHERE path = '/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_src_stop' AND name = 'ttl_to_table_executor'")
-other=r1
-[ "$executor" == "r1" ] && other=r2
 $CLICKHOUSE_CLIENT -q "
     SYSTEM SYNC REPLICA src_stop_$other;
     SYSTEM SYNC REPLICA dst_stop_r1;

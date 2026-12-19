@@ -559,6 +559,7 @@ namespace FailPoints
     extern const char mt_alter_pause_after_metadata_publish[];
     /// Pauses a scheduled move of `TTL ... TO TABLE` before it resolves the destination.
     extern const char ttl_to_table_pause_before_move[];
+    extern const char ttl_to_table_pause_when_not_allowed[];
 }
 
 namespace ErrorCodes
@@ -16096,7 +16097,10 @@ bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & a
     try
     {
         if (!canMovePartitionsToTableByTTL(*rule))
+        {
+            FailPointInjection::pauseFailPoint(FailPoints::ttl_to_table_pause_when_not_allowed);
             return false;
+        }
     }
     catch (...)
     {
