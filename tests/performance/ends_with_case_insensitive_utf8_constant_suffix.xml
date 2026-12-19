@@ -1,0 +1,4 @@
+<test>
+    <query>SELECT count() FROM numbers(20000000) WHERE endsWithCaseInsensitiveUTF8(toString(number), repeat('a', 1000))</query>
+    <query>SELECT count() FROM numbers(20000000) WHERE endsWithCaseInsensitiveUTF8(toString(number), '99')</query>
+</test>
