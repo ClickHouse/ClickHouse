@@ -3581,12 +3581,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       */
     if (is_special_function_in)
     {
-        const auto * first_argument_constant_node = function_arguments[0]->as<ConstantNode>();
         const auto * second_argument_constant_node = function_arguments[1]->as<ConstantNode>();
 
-        if (first_argument_constant_node && second_argument_constant_node)
+        if (argument_columns[0].column && second_argument_constant_node)
         {
-            const auto & first_argument_constant_type = first_argument_constant_node->getResultType();
+            const auto & first_argument_constant_type = argument_columns[0].type;
             const auto & second_argument_constant_column = second_argument_constant_node->getColumn();
             const auto & second_argument_constant_type = second_argument_constant_node->getResultType();
 
