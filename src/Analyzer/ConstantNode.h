@@ -104,6 +104,10 @@ public:
     /// Check if conversion to AST requires wrapping with _CAST function.
     static bool requiresCastCall(const DataTypePtr & field_type, const DataTypePtr & data_type);
 
+    /// Check if the value of this constant needs a _CAST to keep its type when converted to AST: when the type that
+    /// a literal of the value would get differs from the type of the constant.
+    bool valueRequiresCastCall() const;
+
     /// The type of the literal of `value` in a query that is formatted and parsed again: the argument of `requiresCastCall`.
     /// It is the type of `value`, with one exception. The parser reads a non-negative integer as `UInt64`,
     /// while a literal that the parser of another dialect built, or a constant of a signed type,
