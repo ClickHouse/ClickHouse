@@ -13,24 +13,35 @@
 
 
 #include "Poco/ConsoleChannel.h"
+#include "Poco/FileDescriptor.h"
 #include "Poco/Message.h"
+#include "Poco/NumberFormatter.h"
 #include "Poco/String.h"
 #include "Poco/Exception.h"
-#include <iostream>
 
 
 namespace Poco {
 
 
-FastMutex ConsoleChannel::_mutex;
-
-
-ConsoleChannel::ConsoleChannel(): _str(std::clog)
+namespace
 {
+	const int STDERR_DESCRIPTOR = 2;
+
+	void writeToStandardError(const std::string& text)
+		/// Writes the text with a single write, so that it is not mixed
+		/// with what other threads and processes write to the same place.
+	{
+		/// A failure is ignored: there is nowhere to report it.
+		std::size_t written;
+		FileDescriptor::write(STDERR_DESCRIPTOR, text.data(), text.size(), written);
+	}
 }
 
 
-ConsoleChannel::ConsoleChannel(std::ostream& str): _str(str)
+FastMutex ConsoleChannel::_mutex;
+
+
+ConsoleChannel::ConsoleChannel()
 {
 }
 
@@ -42,9 +53,14 @@ ConsoleChannel::~ConsoleChannel()
 
 void ConsoleChannel::log(const Message& msg)
 {
+	std::string text;
+	text.reserve(msg.getText().size() + 1);
+	text += msg.getText();
+	text += '\n';
+
 	FastMutex::ScopedLock lock(_mutex);
-	
-	_str << msg.getText() << std::endl;
+
+	writeToStandardError(text);
 }
 
 
@@ -53,15 +69,6 @@ const std::string ColorConsoleChannel::CSI("\033[");
 
 
 ColorConsoleChannel::ColorConsoleChannel(): 
-	_str(std::clog),
-	_enableColors(true)
-{
-	initColors();
-}
-
-
-ColorConsoleChannel::ColorConsoleChannel(std::ostream& str): 
-	_str(str),
 	_enableColors(true)
 {
 	initColors();
@@ -75,27 +82,35 @@ ColorConsoleChannel::~ColorConsoleChannel()
 
 void ColorConsoleChannel::log(const Message& msg)
 {
-	FastMutex::ScopedLock lock(_mutex);
-	
+	std::string text;
+
 	if (_enableColors)
 	{
 		int color = _colors[msg.getPriority()];
 		if (color & 0x100)
 		{
-			_str << CSI << "1m";
+			text += CSI;
+			text += "1m";
 		}
 		color &= 0xff;
-		_str << CSI << color << "m";
+		text += CSI;
+		NumberFormatter::append(text, color);
+		text += 'm';
 	}
-	
-	_str << msg.getText();
-	
+
+	text += msg.getText();
+
 	if (_enableColors)
 	{
-		_str << CSI << "0m";
+		text += CSI;
+		text += "0m";
 	}
-	
-	_str << std::endl;
+
+	text += '\n';
+
+	FastMutex::ScopedLock lock(_mutex);
+
+	writeToStandardError(text);
 }
 
 
