@@ -11,7 +11,9 @@ static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MIN_MARKS_PER_TASK
 static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID = 7;
 static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_ANNOUNCEMENT_RESPONSE = 8;
 static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_ANALYZED_RANGES_REQUEST = 9;
-static constexpr auto DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION = 9;
+static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_TOTAL_MARKS_IN_PART = 10;
+static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_PART_FINGERPRINT = 11;
+static constexpr auto DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION = 11;
 
 /// The version of the marks in the read buckets that the tasks of a distributed plan carry. Fixed, so a bump of
 /// `DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION` does not change them. Before raising it, see the rules above
