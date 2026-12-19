@@ -1,7 +1,12 @@
 --- statistical: range query on column with stats ---
+With idx_b (minmax, hypothetical):
   status:       applicable
+
+Estimation:
   source:           statistical
+  row_selectivity:  49.5%
   empirical_status: disabled
+
 --- statistical: no stats, falls back to applicability_only ---
   status:       applicable
   source:           applicability_only
