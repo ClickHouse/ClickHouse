@@ -1,0 +1,24 @@
+<!-- Reading a `Map` column from Avro and BSONEachRow and writing it to BSONEachRow, on one thread and on 16.
+     The reads go through `file()`, because only the table function path parses in parallel.
+     Not on Iceberg tables: the queries measure the formats, and the `UInt64` columns of `map_src` cannot be stored in Iceberg. -->
+<test iceberg="0">
+    <create_query><![CDATA[
+        CREATE TABLE map_src ENGINE = Memory AS
+        SELECT number AS id, mapFromArrays(arrayMap(i -> concat('key_', toString(i)), range(10)), arrayMap(i -> number + i, range(10))) AS m
+        FROM numbers(500000)
+    ]]></create_query>
+    <create_query>CREATE TABLE map_write (id UInt64, m Map(String, UInt64)) ENGINE = File(BSONEachRow, '/dev/null')</create_query>
+
+    <fill_query>INSERT INTO FUNCTION file('test_map_read.avro', Avro) SELECT * FROM map_src SETTINGS engine_file_truncate_on_insert = 1</fill_query>
+    <fill_query>INSERT INTO FUNCTION file('test_map_read.bson', BSONEachRow) SELECT * FROM map_src SETTINGS engine_file_truncate_on_insert = 1</fill_query>
+
+    <query>SELECT count(), sum(length(m)) FROM file('test_map_read.avro', Avro) SETTINGS max_threads = 1, input_format_parallel_parsing = 0 FORMAT Null</query>
+    <query>SELECT count(), sum(length(m)) FROM file('test_map_read.avro', Avro) SETTINGS max_threads = 16, max_parsing_threads = 16 FORMAT Null</query>
+    <query>SELECT count(), sum(length(m)) FROM file('test_map_read.bson', BSONEachRow, 'id UInt64, m Map(String, UInt64)') SETTINGS max_threads = 1, input_format_parallel_parsing = 0 FORMAT Null</query>
+    <query>SELECT count(), sum(length(m)) FROM file('test_map_read.bson', BSONEachRow, 'id UInt64, m Map(String, UInt64)') SETTINGS max_threads = 16, max_parsing_threads = 16 FORMAT Null</query>
+    <query>INSERT INTO map_write SELECT * FROM map_src SETTINGS max_threads = 1, output_format_parallel_formatting = 0</query>
+    <query>INSERT INTO map_write SELECT * FROM map_src SETTINGS max_threads = 16, output_format_parallel_formatting = 1</query>
+
+    <drop_query>DROP TABLE IF EXISTS map_src</drop_query>
+    <drop_query>DROP TABLE IF EXISTS map_write</drop_query>
+</test>

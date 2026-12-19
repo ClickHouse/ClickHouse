@@ -17,13 +17,11 @@
 #include <Disks/WriteMode.h>
 #include <Disks/IDisk.h>
 
-#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Logger.h>
 #include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
-#include <Common/ProfileEvents.h>
 #include <Common/setThreadName.h>
 #include <Common/ThreadStatus.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -33,11 +31,6 @@
 #include <memory>
 #include <ranges>
 #include <vector>
-
-namespace ProfileEvents
-{
-    extern const Event DiskObjectStorageWaitBlobRemovalMicroseconds;
-}
 
 namespace DB
 {
@@ -55,36 +48,15 @@ namespace ErrorCodes
     extern const int FAULT_INJECTED;
 }
 
-void DiskObjectStorageTransaction::waitBlobRemoval(const StoredObjects & blobs, const BatchIds & batches) const
-{
-    try
-    {
-        ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::DiskObjectStorageWaitBlobRemovalMicroseconds);
-        for (size_t i = 0; i < 100 && (metadata_storage->hasPendingRemovalBlobs(blobs) || metadata_storage->hasPendingRemovalBatches(batches)); ++i)
-            blob_killer->triggerAndWait();
-
-        if (watch.elapsed() > 100'000)
-            LOG_TRACE(getLogger("DiskObjectStorageTransaction"), "Waiting for blob removal took {} ms", watch.elapsed() / 1000);
-    }
-    catch (...)
-    {
-        tryLogCurrentException(getLogger("DiskObjectStorageTransaction"));
-    }
-}
-
 DiskObjectStorageTransaction::DiskObjectStorageTransaction(
     ClusterConfigurationPtr cluster_,
     MetadataStoragePtr metadata_storage_,
     ObjectStorageRouterPtr object_storages_,
-    BlobKillerThreadPtr blob_killer_,
-    std::shared_ptr<ThreadPool> copy_object_pool_,
-    bool wait_blob_removal_)
+    std::shared_ptr<ThreadPool> copy_object_pool_)
     : cluster(std::move(cluster_))
     , metadata_storage(std::move(metadata_storage_))
     , object_storages(std::move(object_storages_))
-    , blob_killer(std::move(blob_killer_))
     , copy_object_pool(std::move(copy_object_pool_))
-    , wait_blob_removal(wait_blob_removal_)
     , metadata_transaction(metadata_storage->createTransaction())
 {
 }
@@ -97,7 +69,7 @@ MultipleDisksObjectStorageTransaction::MultipleDisksObjectStorageTransaction(
     MetadataStoragePtr destination_metadata_storage_,
     ObjectStorageRouterPtr destination_object_storages_,
     std::shared_ptr<ThreadPool> copy_object_pool_)
-    : DiskObjectStorageTransaction(destination_cluster_, destination_metadata_storage_, destination_object_storages_, /*blob_killer=*/nullptr, std::move(copy_object_pool_), /*wait_blob_removal=*/false)
+    : DiskObjectStorageTransaction(destination_cluster_, destination_metadata_storage_, destination_object_storages_, std::move(copy_object_pool_))
     , source_cluster(std::move(source_cluster_))
     , source_metadata_storage(std::move(source_metadata_storage_))
     , source_object_storages(std::move(source_object_storages_))
@@ -409,11 +381,38 @@ std::unique_ptr<WriteBufferFromFileBase> DiskObjectStorageTransaction::writeFile
             disk_tx->commit();
     };
 
+    /// A synced write buffer also needs the metadata file committing this path to its blobs synced.
+    /// An autocommit write has already committed that file when the buffer reports the intent;
+    /// every other write records it later, in commit, so the two take different routes.
+    auto sync_metadata_callback = [disk_tx = shared_from_this(), path, autocommit]()
+    {
+        if (autocommit)
+            disk_tx->syncCommittedMetadataFile(path);
+        else
+            disk_tx->requestMetadataFileSync();
+    };
+
     /// Defer the inline-vs-blob decision until the size is known (see `WriteBufferInlineOrBlob`).
     const size_t max_inline_bytes
         = (mode == WriteMode::Rewrite && metadata_storage->supportsInlineData()) ? settings.inline_file_max_bytes : 0;
     return std::make_unique<WriteBufferInlineOrBlob>(
-        path, max_inline_bytes, create_blob_if_empty, std::move(create_blob_buffer), std::move(create_metadata_callback), buf_size);
+        path,
+        max_inline_bytes,
+        create_blob_if_empty,
+        std::move(create_blob_buffer),
+        std::move(create_metadata_callback),
+        std::move(sync_metadata_callback),
+        buf_size);
+}
+
+void DiskObjectStorageTransaction::requestMetadataFileSync()
+{
+    sync_metadata.store(true, std::memory_order_relaxed);
+}
+
+void DiskObjectStorageTransaction::syncCommittedMetadataFile(const std::string & path)
+{
+    metadata_storage->syncMetadataFile(path);
 }
 
 void DiskObjectStorageTransaction::recordBlobReplication(const StoredObject & object, const Locations & missing_locations)
@@ -628,6 +627,9 @@ void MultipleDisksObjectStorageTransaction::copyFile(const std::string & from_fi
 void DiskObjectStorageTransaction::commit()
 {
     auto component_guard = Coordination::setCurrentComponent("DiskObjectStorageTransaction::commit");
+    /// Before the replay loop: that is where the operations writing the metadata files are built,
+    /// so they can only observe the intent if it is published first.
+    metadata_transaction->setSyncMetadata(sync_metadata.load(std::memory_order_relaxed));
     chassert(operations_to_execute.empty() || !metadata_storage->appliesOperationsEagerly());
     for (size_t i = 0; i < operations_to_execute.size(); ++i)
     {
@@ -662,9 +664,6 @@ void DiskObjectStorageTransaction::commit()
         throw;
     }
 
-    if (wait_blob_removal)
-        waitBlobRemoval(metadata_transaction->getSubmittedForRemovalBlobs(), metadata_transaction->getSubmittedForRemovalBatches());
-
     operations_to_execute.clear();
     written_blobs.clear();
     LOG_TEST(getLogger("DiskObjectStorageTransaction"), "Transaction committed successfully");
@@ -672,6 +671,7 @@ void DiskObjectStorageTransaction::commit()
 
 TransactionCommitOutcomeVariant DiskObjectStorageTransaction::tryCommit(const TransactionCommitOptionsVariant & options)
 {
+    metadata_transaction->setSyncMetadata(sync_metadata.load(std::memory_order_relaxed));
     chassert(operations_to_execute.empty() || !metadata_storage->appliesOperationsEagerly());
     for (size_t i = 0; i < operations_to_execute.size(); ++i)
     {
@@ -736,9 +736,6 @@ TransactionCommitOutcomeVariant DiskObjectStorageTransaction::tryCommit(const Tr
 
         return outcome;
     }
-
-    if (wait_blob_removal)
-        waitBlobRemoval(metadata_transaction->getSubmittedForRemovalBlobs(), metadata_transaction->getSubmittedForRemovalBatches());
 
     operations_to_execute.clear();
     written_blobs.clear();
