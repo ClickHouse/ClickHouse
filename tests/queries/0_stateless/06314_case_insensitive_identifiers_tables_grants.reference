@@ -14,11 +14,14 @@ ACCESS_DENIED
 AMBIGUOUS_IDENTIFIER
 -- real name in query_log.tables
 1
--- SQL function body is lower-cased: the body's 'Id' binds to the lower-case sibling 'id', not 'Id'
-0	1
+-- SQL function body is lower-cased: the body's 'Id' is the column 'Id'
+1	0
+-- and is ambiguous over a table with the columns 'Id' and 'id'
+AMBIGUOUS_IDENTIFIER
 -- SQL function parameters that differ only in case collide once the body is lower-cased
 BAD_ARGUMENTS
 -- a call argument is query text: resolved in the query ignoring case
+1
 0
 -- column grant: the granted column resolves through the fallback
 1

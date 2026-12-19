@@ -262,13 +262,7 @@ private:
     /// The identifier to look up a lambda by the name of a called function.
     Identifier getIdentifierOfFunctionName(const String & function_name, const IdentifierResolveScope & scope) const;
 
-    /// The join tree of the scope: as written, else the only name equal ignoring case, else `AMBIGUOUS_IDENTIFIER`.
-    IdentifierResolveResult tryResolveIdentifierFromJoinTree(
-        const IdentifierLookup & identifier_lookup,
-        IdentifierResolveScope & scope,
-        const IdentifierResolveContext & identifier_resolve_context);
-
-    /// The same for a `USING` key and one side of JOIN. Sets `real_name` if the key is found ignoring case.
+    /// A `USING` key from one side of JOIN. Sets `real_name` if the column is named differently from the key (`enable_case_insensitive_identifiers`).
     QueryTreeNodePtr tryResolveJoinUsingKey(
         const IdentifierLookup & identifier_lookup,
         const TableExpressionNodePtr & join_side,

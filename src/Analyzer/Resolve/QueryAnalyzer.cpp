@@ -291,8 +291,8 @@ struct HiddenExpressionArguments
 };
 
 /// Returns true if `name` binds to something other than a lambda argument in `scope` itself.
-/// A non-lambda scope owning `name` as an expression argument counts as such a binding. With `ignore_case`, a column is found ignoring case.
-bool canBindNameInScope(const std::string & name, IdentifierResolveScope & scope, bool allow_to_check_aliases, bool ignore_case)
+/// A non-lambda scope owning `name` as an expression argument counts as such a binding.
+bool canBindNameInScope(const std::string & name, IdentifierResolveScope & scope, bool allow_to_check_aliases)
 {
     IdentifierLookup lookup{Identifier{name}, IdentifierLookupContext::EXPRESSION};
 
@@ -318,8 +318,7 @@ bool canBindNameInScope(const std::string & name, IdentifierResolveScope & scope
         || (allow_to_check_aliases && IdentifierResolver::tryBindIdentifierToAliases(lookup, scope))
         || IdentifierResolver::tryBindIdentifierToTableExpressions(lookup, {} /*table_expression_node_to_ignore*/, scope)
         || IdentifierResolver::tryBindIdentifierToArrayJoinExpressions(lookup, scope)
-        || IdentifierResolver::tryBindIdentifierToJoinUsingColumn(lookup, scope)
-        || (ignore_case && !CaseInsensitiveResolution::collectJoinTreeCandidates(lookup, scope).empty());
+        || IdentifierResolver::tryBindIdentifierToJoinUsingColumn(lookup, scope);
 }
 
 /// The expression has an identifier `name` that the query spells as a function allowed without parentheses.
@@ -386,7 +385,7 @@ bool hasToHideLambdaArgument(
             && !current_scope->hidden_expression_arguments.contains(name))
             return false;
 
-        if (canBindNameInScope(name, *current_scope, allow_to_check_aliases, lower_cased_alias_expression != nullptr))
+        if (canBindNameInScope(name, *current_scope, allow_to_check_aliases))
             return true;
 
         /// `tryResolveIdentifierInParentScopes` does not look at aliases above a query boundary
@@ -1899,31 +1898,6 @@ Identifier QueryAnalyzer::getIdentifierOfFunctionName(const String & function_na
     return Identifier{function_name};
 }
 
-IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromJoinTree(
-    const IdentifierLookup & identifier_lookup,
-    IdentifierResolveScope & scope,
-    const IdentifierResolveContext & identifier_resolve_context)
-{
-    auto resolve_result = identifier_resolver.tryResolveIdentifierFromJoinTree(identifier_lookup, scope);
-    if (resolve_result.resolved_identifier || resolve_result.ambiguous_in_join_tree)
-        return resolve_result;
-
-    /// The identifier is lower-cased if the scope where its lookup started is a query of the user.
-    const auto * initial_scope = identifier_resolve_context.scope_to_resolve_alias_expression;
-    if (!isCaseInsensitiveFallbackEnabled(initial_scope ? *initial_scope : scope))
-        return resolve_result;
-
-    auto candidates = CaseInsensitiveResolution::collectJoinTreeCandidates(identifier_lookup, scope);
-    if (candidates.size() > 1 && identifier_lookup.allow_ambiguous_join_tree_identifier)
-        return IdentifierResolveResult::ambiguousInJoinTree();
-
-    auto corrected_lookup = CaseInsensitiveResolution::tryCorrectLookup(identifier_lookup, candidates, scope);
-    if (!corrected_lookup)
-        return resolve_result;
-
-    return identifier_resolver.tryResolveIdentifierFromJoinTree(*corrected_lookup, scope);
-}
-
 QueryTreeNodePtr QueryAnalyzer::tryResolveJoinUsingKey(
     const IdentifierLookup & identifier_lookup,
     const TableExpressionNodePtr & join_side,
@@ -1931,17 +1905,12 @@ QueryTreeNodePtr QueryAnalyzer::tryResolveJoinUsingKey(
     std::optional<String> & real_name)
 {
     auto resolved_identifier = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, join_side, scope).resolved_identifier;
-    if (resolved_identifier || !isCaseInsensitiveFallbackEnabled(scope))
+    if (!resolved_identifier || !scope.isCaseInsensitiveIdentifiersEnabled())
         return resolved_identifier;
 
-    auto candidates = CaseInsensitiveResolution::collectJoinTreeCandidates(identifier_lookup, join_side, scope);
-    auto corrected_lookup = CaseInsensitiveResolution::tryCorrectLookup(identifier_lookup, candidates, scope);
-    if (!corrected_lookup)
-        return {};
-
-    resolved_identifier = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(*corrected_lookup, join_side, scope).resolved_identifier;
-    if (resolved_identifier)
-        real_name = corrected_lookup->identifier.getFullName();
+    if (const auto * column_node = resolved_identifier->as<ColumnNode>();
+        column_node && column_node->getColumnName() != identifier_lookup.identifier.getFullName())
+        real_name = column_node->getColumnName();
     return resolved_identifier;
 }
 
@@ -2160,12 +2129,12 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
                 {
                     auto tolerant_lookup = identifier_lookup;
                     tolerant_lookup.allow_ambiguous_join_tree_identifier = true;
-                    resolve_result = tryResolveIdentifierFromJoinTree(tolerant_lookup, scope, identifier_resolve_context);
+                    resolve_result = identifier_resolver.tryResolveIdentifierFromJoinTree(tolerant_lookup, scope);
                     ambiguous_in_join_tree = resolve_result.ambiguous_in_join_tree;
                 }
                 else
                 {
-                    resolve_result = tryResolveIdentifierFromJoinTree(identifier_lookup, scope, identifier_resolve_context);
+                    resolve_result = identifier_resolver.tryResolveIdentifierFromJoinTree(identifier_lookup, scope);
                 }
             }
 
@@ -2176,7 +2145,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
 
             /// No alias took over: resolve from the join tree again to throw the original `AMBIGUOUS_IDENTIFIER`.
             if (ambiguous_in_join_tree && !resolve_result.resolved_identifier)
-                resolve_result = tryResolveIdentifierFromJoinTree(identifier_lookup, scope, identifier_resolve_context);
+                resolve_result = identifier_resolver.tryResolveIdentifierFromJoinTree(identifier_lookup, scope);
         }
         else
         {
@@ -2185,7 +2154,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
 
             if (!resolve_result.resolved_identifier && identifier_resolve_context.allow_to_check_join_tree)
             {
-                resolve_result = tryResolveIdentifierFromJoinTree(identifier_lookup, scope, identifier_resolve_context);
+                resolve_result = identifier_resolver.tryResolveIdentifierFromJoinTree(identifier_lookup, scope);
             }
         }
 
@@ -2366,6 +2335,9 @@ void QueryAnalyzer::qualifyColumnNodesWithProjectionNames(const QueryTreeNodes &
         for (size_t i = 0; i < additional_column_qualification_parts_size; ++i)
         {
             auto identifier_to_check = Identifier(column_qualified_identifier_parts);
+            /// The names of the other table expressions and the aliases are compared lower-cased.
+            if (table_expression_data.lower_case_column_keys)
+                identifier_to_check.toLowerASCII();
             IdentifierLookup identifier_lookup{identifier_to_check, IdentifierLookupContext::EXPRESSION};
             bool need_to_qualify = table_expression_data.should_qualify_columns;
             if (need_to_qualify)
@@ -2465,7 +2437,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
           */
         if (table_expression_data && !matcher_node_typed.isColumnDiscardedByTransformers(column_name))
         {
-            if (auto column_node = table_expression_data->tryGetColumnNode(column_name))
+            if (auto column_node = table_expression_data->tryGetColumnNodeByRealName(column_name))
             {
                 matched_column_nodes.emplace_back(std::move(column_node));
                 continue;
@@ -2533,6 +2505,8 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
         if (nearest_query_scope->using_joins_count == 0)
             return;
 
+        const bool lower_case_names = nearest_query_scope->isCaseInsensitiveIdentifiersEnabled();
+
         for (auto & [matched_column_node, _] : result_matched_column_nodes_with_names)
         {
             auto & matched_column_node_typed = matched_column_node->as<ColumnNode &>();
@@ -2540,6 +2514,13 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
             Identifier explicit_identifier = matched_qualified_identifier;
             explicit_identifier.push_back(matched_column_node_typed.getColumnName());
             auto explicit_lookup = IdentifierLookup{explicit_identifier, IdentifierLookupContext::EXPRESSION};
+
+            /// The column is looked up as an identifier of the query is: lower-cased. One of several that differ only in case is skipped.
+            if (lower_case_names)
+            {
+                explicit_lookup.identifier.toLowerASCII();
+                explicit_lookup.allow_ambiguous_join_tree_identifier = true;
+            }
 
             /// The qualifier is a table expression (the matcher already resolved it to one), so any
             /// type change can only come from the join tree. Resolve against the nearest query scope's
@@ -3111,6 +3092,8 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                             /// Use `column_names` (cheap to populate) rather than forcing the
                             /// `column_name_to_column_node` map to be built just for a `contains` check.
                             table_expression_data.ensureColumnMembershipSetsArePopulated();
+                            if (table_expression_data.lower_case_column_keys)
+                                return !table_expression_data.column_names.contains(toLowerCopyASCII(column_name));
                             return !table_expression_data.column_names.contains(column_name);
                         }
                         return false;
@@ -6476,6 +6459,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
         return;
 
     AnalysisTableExpressionData table_expression_data;
+    table_expression_data.lower_case_column_keys = scope.isCaseInsensitiveIdentifiersEnabled();
 
     if (table_node)
     {
@@ -6528,6 +6512,22 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     if (table_expression_node->hasAlias())
         table_expression_data.table_expression_name = table_expression_node->getAlias();
 
+    /// Identifiers are lower-cased, so the names they are compared with are too.
+    if (table_expression_data.lower_case_column_keys)
+    {
+        auto lower_case = [](String & name)
+        {
+            auto lower_cased = toLowerCopyASCII(name);
+            bool changed = lower_cased != name;
+            name = std::move(lower_cased);
+            return changed;
+        };
+
+        table_expression_data.database_name_lower_cased = lower_case(table_expression_data.database_name);
+        table_expression_data.table_name_lower_cased = lower_case(table_expression_data.table_name);
+        lower_case(table_expression_data.table_expression_name);
+    }
+
     StorageSnapshotPtr storage_snapshot;
     if (table_node || table_function_node)
     {
@@ -6562,10 +6562,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
         auto & node_map = table_expression_data.emplaceColumnNodeMap();
         node_map.reserve(table_expression_data.column_names_and_types.size());
         for (const auto & column_name_and_type : table_expression_data.column_names_and_types)
-        {
-            auto column_node = std::make_shared<ColumnNode>(column_name_and_type, table_expression_node);
-            node_map.emplace(column_name_and_type.name, column_node);
-        }
+            table_expression_data.addColumnNode(node_map, std::make_shared<ColumnNode>(column_name_and_type, table_expression_node));
     }
 
     /// `column_names` and `column_identifier_first_parts` are populated lazily by
@@ -6593,7 +6590,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     {
         auto & data = data_it->second;
         auto populator = [&data, table_expression_node, captured_storage_snapshot = storage_snapshot]
-            (ColumnNameToColumnNodeMap & node_map)
+            (const AnalysisTableExpressionData & map_owner, ColumnNameToColumnNodeMap & node_map)
         {
             const auto & columns_description = captured_storage_snapshot->metadata->getColumns();
 
@@ -6612,8 +6609,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
                 if (column_default && column_default->kind == ColumnDefaultKind::Alias)
                     alias_columns.push_back(column_name_and_type.name);
 
-                auto column_node = std::make_shared<ColumnNode>(column_name_and_type, table_expression_node);
-                node_map.emplace(column_name_and_type.name, column_node);
+                map_owner.addColumnNode(node_map, std::make_shared<ColumnNode>(column_name_and_type, table_expression_node));
             }
 
             return alias_columns;

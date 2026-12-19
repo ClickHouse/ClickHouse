@@ -96,12 +96,11 @@ SELECT id, username FROM t_dist ORDER BY id SETTINGS prefer_localhost_replica = 
 SELECT * FROM t_dist ORDER BY Id SETTINGS prefer_localhost_replica = 0 FORMAT TSVWithNames;
 
 SELECT '-- a CHECK constraint used by the optimizer is lower-cased';
-CREATE TABLE t_chk (id UInt32, Id UInt32, CONSTRAINT c CHECK Id > 10) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_chk VALUES (5, 100);
--- The constraint `Id > 10` is lower-cased to `id > 10` and binds to the exact sibling `id`, so the optimizer drops the
--- always-true `WHERE` and returns the row although `id = 5`: a silent wrong result. `id` here is ambiguous between `id` and
--- `Id`; once every spelling of an ambiguous name is rejected (next change), this becomes `AMBIGUOUS_IDENTIFIER`.
-SELECT count() FROM t_chk WHERE id > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1;
+CREATE TABLE t_chk (id UInt32, Id UInt32, v UInt32, CONSTRAINT c CHECK Id > 10) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_chk VALUES (5, 100, 1);
+-- The constraint `Id > 10` is lower-cased to `id > 10`, which is ambiguous between `id` and `Id`, as it is in the query.
+SELECT count() FROM t_chk WHERE id > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT count() FROM t_chk WHERE v > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT count() FROM t_chk WHERE id > 10 SETTINGS convert_query_to_cnf = 1, optimize_using_constraints = 1, enable_case_insensitive_identifiers = 0;
 CREATE TABLE t_chk_mixed (Mixed UInt32, CONSTRAINT c CHECK Mixed > 10) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_chk_mixed VALUES (100);

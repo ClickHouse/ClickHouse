@@ -60,21 +60,28 @@ ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
 echo "-- real name in query_log.tables"
 ${CLICKHOUSE_CLIENT} -q "SELECT hasAll(tables, ['${mixed_db}.MixedTab']) FROM system.query_log WHERE current_database = currentDatabase() AND query_id = '${query_id}' AND type = 'QueryFinish'"
 
-# The body of a SQL user defined function is text expanded into the query: lower-cased and resolved through the
-# fallback. Functions are global, hence the names.
+# The body of a SQL user defined function is text expanded into the query: lower-cased, as the query is.
+# Functions are global, hence the names.
 fn_in="in_mixed_${db}"
+fn_in_both="in_both_${db}"
 fn_args="two_args_${db}"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${mixed_db}.Src (Id UInt32, id UInt32, Val UInt32) ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} -q "INSERT INTO ${mixed_db}.Src VALUES (3, 30, 7)"
-${CLICKHOUSE_CLIENT} -q "CREATE FUNCTION ${fn_in} AS (x) -> x IN (SELECT Id FROM ${mixed_db}.Src)"
+${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${mixed_db}.Plain (Id UInt32, Val UInt32) ENGINE = Memory"
+${CLICKHOUSE_CLIENT} -q "INSERT INTO ${mixed_db}.Plain VALUES (3, 7)"
+${CLICKHOUSE_CLIENT} -q "CREATE FUNCTION ${fn_in} AS (x) -> x IN (SELECT Id FROM ${mixed_db}.Plain)"
+${CLICKHOUSE_CLIENT} -q "CREATE FUNCTION ${fn_in_both} AS (x) -> x IN (SELECT Id FROM ${mixed_db}.Src)"
 ${CLICKHOUSE_CLIENT} -q "CREATE FUNCTION ${fn_args} AS (X, x) -> X * 10 + x"
 
-echo "-- SQL function body is lower-cased: the body's 'Id' binds to the lower-case sibling 'id', not 'Id'"
+echo "-- SQL function body is lower-cased: the body's 'Id' is the column 'Id'"
 ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_in}(3), ${fn_in}(30)"
+echo "-- and is ambiguous over a table with the columns 'Id' and 'id'"
+${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_in_both}(3), ${fn_in_both}(30)" 2>&1 | grep -o -m1 "AMBIGUOUS_IDENTIFIER"
 echo "-- SQL function parameters that differ only in case collide once the body is lower-cased"
 ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_args}(1, 2)" 2>&1 | grep -o -m1 "BAD_ARGUMENTS"
 echo "-- a call argument is query text: resolved in the query ignoring case"
 ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_in}(Val - 4) FROM ${mixed_db_lower}.src"
+${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT ${fn_in}(val - 3) FROM ${mixed_db_lower}.src"
 
 # A column-level grant on the real name is reached through the fallback by a lower-case identifier.
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ${mixed_db}.Grants (Allowed UInt32, Denied UInt32) ENGINE = Memory"
@@ -144,6 +151,7 @@ ${CLICKHOUSE_CLIENT} -q "${set_ci} SELECT count() FROM ${mixed_db_lower}.mixedta
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${mixed_db_lower}"
 
 ${CLICKHOUSE_CLIENT} -q "DROP FUNCTION ${fn_in}"
+${CLICKHOUSE_CLIENT} -q "DROP FUNCTION ${fn_in_both}"
 ${CLICKHOUSE_CLIENT} -q "DROP FUNCTION ${fn_args}"
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${user_granted}, ${user_denied}"
 ${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${mixed_db}"

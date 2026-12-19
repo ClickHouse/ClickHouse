@@ -95,9 +95,11 @@ SELECT Id + 1 AS n, arrayMap(Id -> Id + n, [1, 2]) FROM t_ord ORDER BY Id;
 SELECT ID + 1 AS N, arrayMap(iD -> id + n, [1, 2]) FROM t_ord ORDER BY Id;
 WITH length(currentDatabase) AS n SELECT arrayMap(currentDatabase -> n, ['']) = [length(currentDatabase())];
 
-SELECT '-- several columns equal ignoring case in the nearest table';
-SELECT id FROM t_ord_left AS l, t_ord_right AS r; -- { serverError AMBIGUOUS_IDENTIFIER }
-SELECT (SELECT max(id) FROM t_ord_left AS l, t_ord_right AS r) FROM t_ord_outer; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT '-- columns of two joined tables equal ignoring case are one name';
+SELECT id FROM t_ord_left AS l, t_ord_right AS r;
+SELECT (SELECT max(id) FROM t_ord_left AS l, t_ord_right AS r) FROM t_ord_outer;
+SELECT id FROM t_ord_left AS l, t_ord_right AS r SETTINGS single_join_prefer_left_table = 0; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT (SELECT max(id) FROM t_ord_left AS l, t_ord_right AS r SETTINGS single_join_prefer_left_table = 0) FROM t_ord_outer; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT l.id + r.id AS id, id FROM t_ord_left AS l, t_ord_right AS r;
 
 SELECT '-- identifiers that name functions';

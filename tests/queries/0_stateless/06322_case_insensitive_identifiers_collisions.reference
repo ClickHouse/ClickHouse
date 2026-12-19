@@ -1,0 +1,70 @@
+-- columns that differ only in case are ambiguous in every spelling
+-- matchers still return both
+1	2
+1	2
+1	2
+id	Id
+1	2
+-- an alias takes the name, with no exception
+7	7
+7	7
+7	7
+-- the same for the columns of a subquery
+1	2
+-- and for a subcolumn of such a column
+(1)	(2)
+-- a column that does not collide is not affected
+3	3	3
+-- a qualified matcher over JOIN USING skips them and returns all
+id	Id	Val	w
+1	2	3	9
+-- a mixed-case schema
+1
+2
+5
+3
+1	100
+2	200
+3	300
+1	1
+2	1
+3	1
+a	2
+b	2
+5
+5
+0
+1	1
+2	1
+1	100
+1	a	a
+2	b	
+id	k	i.Id	i.k
+1	1	100	1
+id	i.Id	k
+7	100	1
+-- its lower-case twin, with the setting off
+1
+2
+5
+3
+1	100
+2	200
+3	300
+1	1
+2	1
+3	1
+a	2
+b	2
+5
+5
+0
+1	1
+2	1
+1	100
+1	a	a
+2	b	
+id	k	il.id	il.k
+1	1	100	1
+id	il.id	k
+7	100	1

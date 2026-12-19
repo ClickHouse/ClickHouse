@@ -57,7 +57,11 @@
 2	[3,4]
 3	[4,5]
 1
--- several columns equal ignoring case in the nearest table
+-- columns of two joined tables equal ignoring case are one name
+1
+1
+1
+1
 2	2
 -- identifiers that name functions
 ['1','2']	[1]	[1]

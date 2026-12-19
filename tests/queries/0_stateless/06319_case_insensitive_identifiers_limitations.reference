@@ -23,15 +23,15 @@ j.abc
 1
 -- additional_result_filter is query text: lower-cased, with the fallback
 1
--- a lower-case column hides a mixed-case one in a joined table (qualify to avoid it)
+-- a name of both joined tables ignoring case reads the left one (qualify to avoid it)
 1
 2
 -- aliases are folded everywhere: duplicates differing only in case are rejected
 -- a lambda bound to an alias takes over an aggregate function of the same name ignoring case
 2
 3
--- a dotted column name takes an exactly spelled Tuple element
-1	1
+-- a dotted column name and a Tuple element that differ only in case are ambiguous
+1	(3)
 -- a subquery folds only its own identifiers; the spelling across the boundary must match the inner result
 1
 2

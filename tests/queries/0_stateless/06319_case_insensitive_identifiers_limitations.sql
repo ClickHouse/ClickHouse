@@ -62,12 +62,13 @@ SELECT id FROM FOO;
 SELECT '-- additional_result_filter is query text: lower-cased, with the fallback';
 SELECT Id FROM t_lim ORDER BY Id SETTINGS additional_result_filter = 'id = 1';
 
-SELECT '-- a lower-case column hides a mixed-case one in a joined table (qualify to avoid it)';
+SELECT '-- a name of both joined tables ignoring case reads the left one (qualify to avoid it)';
 CREATE TABLE r1_o (id UInt8, k UInt8) ENGINE = Memory;
 CREATE TABLE r1_t (Id UInt8) ENGINE = Memory;
 INSERT INTO r1_o VALUES (1, 1), (2, 2), (5, 3);
 INSERT INTO r1_t VALUES (1), (2);
 SELECT Id FROM r1_o JOIN r1_t ON r1_o.id + 1 = r1_t.Id;    -- the unqualified Id reads r1_o.id (1)
+SELECT Id FROM r1_o JOIN r1_t ON r1_o.id + 1 = r1_t.Id SETTINGS single_join_prefer_left_table = 0; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT r1_t.Id FROM r1_o JOIN r1_t ON r1_o.id + 1 = r1_t.Id; -- qualified, reads r1_t.Id (2)
 
 SELECT '-- aliases are folded everywhere: duplicates differing only in case are rejected';
@@ -77,10 +78,12 @@ WITH t_dup (a, A) AS (SELECT 1, 2) SELECT * FROM t_dup; -- { serverError BAD_ARG
 SELECT '-- a lambda bound to an alias takes over an aggregate function of the same name ignoring case';
 WITH a -> a + 1 AS SUM SELECT sum(Id) FROM t_lim ORDER BY 1; -- per-row lambda, not the aggregate
 
-SELECT '-- a dotted column name takes an exactly spelled Tuple element';
+SELECT '-- a dotted column name and a Tuple element that differ only in case are ambiguous';
 CREATE TABLE t_dot (`a.B` UInt8, A Tuple(b UInt8)) ENGINE = Memory;
 INSERT INTO t_dot VALUES (1, (3));
-SELECT A.b, a.B FROM t_dot; -- both read the column a.B (1), not the tuple element
+SELECT A.b FROM t_dot; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT a.B FROM t_dot; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT * FROM t_dot;
 
 SELECT '-- a subquery folds only its own identifiers; the spelling across the boundary must match the inner result';
 SELECT Id FROM (SELECT Id FROM t_lim SETTINGS enable_case_insensitive_identifiers = 0) ORDER BY Id; -- inner off keeps Id; folding outer reaches it

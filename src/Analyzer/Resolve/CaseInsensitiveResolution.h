@@ -3,6 +3,7 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/Identifier.h>
 #include <Analyzer/Resolve/IdentifierLookup.h>
+#include <Analyzer/Resolve/TableExpressionData.h>
 #include <Common/StringUtils.h>
 #include <Core/Names.h>
 #include <DataTypes/DataTypePtr_fwd.h>
@@ -16,31 +17,15 @@ namespace DB
 {
 
 struct IdentifierResolveScope;
-struct AnalysisTableExpressionData;
 
 /// `enable_case_insensitive_identifiers` applies: it is on, the query is not a secondary one whose names the initiator has
 /// resolved, and the context does not read identifiers as written (a stored definition, or names compared outside the analyzer).
 /// The only gate: used by `QueryTreeBuilder` to lower-case a tree and by the resolver to compare names ignoring case.
 bool isCaseInsensitiveIdentifiersSettingActive(const ContextPtr & context);
 
-/// With `enable_case_insensitive_identifiers` identifiers are lower-cased: finds the real names equal to one that is not found as written.
+/// With `enable_case_insensitive_identifiers` identifiers are lower-cased: helpers for the names that are compared with them.
 struct CaseInsensitiveResolution
 {
-    /// Real spellings of the identifier in the join tree of `scope` (columns with subcolumns, or tables for a table lookup), without itself.
-    static Identifiers collectJoinTreeCandidates(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope);
-
-    /// The same for one subtree of the join tree, for example a side of JOIN.
-    static Identifiers collectJoinTreeCandidates(
-        const IdentifierLookup & identifier_lookup,
-        const QueryTreeNodePtr & join_tree_node,
-        const IdentifierResolveScope & scope);
-
-    /// The lookup for the only candidate, if there is one. Throws `AMBIGUOUS_IDENTIFIER` if there are several.
-    static std::optional<IdentifierLookup> tryCorrectLookup(
-        const IdentifierLookup & identifier_lookup,
-        const Identifiers & candidates,
-        const IdentifierResolveScope & scope);
-
     /// The only name of `names` equal to `name` ignoring ASCII case; throws `AMBIGUOUS_IDENTIFIER` for several distinct ones.
     template <typename Range, typename Projection = std::identity>
     static std::optional<String> findUniqueNameIgnoringCase(
@@ -66,6 +51,14 @@ struct CaseInsensitiveResolution
 
     /// Static subcolumn names of `type` equal to `subcolumn_path` ignoring ASCII case. Sorted, unique.
     static Names collectSubcolumnCandidates(const DataTypePtr & type, std::string_view subcolumn_path);
+
+    /// The subcolumn that the lower-cased `name` names ignoring case, for a table expression with lower-cased keys.
+    /// `subcolumn_name` keeps the real name of the subcolumn. Fills `ambiguous_spellings` if there are several.
+    static std::optional<AnalysisTableExpressionData::SubcolumnInfo> tryGetSubcolumnInfo(
+        std::string_view name,
+        const AnalysisTableExpressionData & table_expression_data,
+        String & subcolumn_name,
+        Names & ambiguous_spellings);
 
     /// The parts of the identifier as the query spells them, if the lookup knows the identifier of the query.
     static const Strings * tryGetWrittenParts(const IdentifierLookup & identifier_lookup);

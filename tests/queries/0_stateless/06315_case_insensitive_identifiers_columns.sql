@@ -93,10 +93,10 @@ SELECT id, USERNAME, ts FROM t_ci FORMAT TSVWithNames;
 SELECT id AS x, username FROM t_ci FORMAT TSVWithNames;
 SELECT point.x, POINT.Y FROM t_ci FORMAT TSVWithNames;
 
-SELECT '-- precedence: the all-lower-case column wins';
-SELECT id FROM t_ci_lower;
-SELECT ID FROM t_ci_lower;
-SELECT Id FROM t_ci_lower;
+SELECT '-- ambiguity: a lower-case column does not win over one that differs only in case';
+SELECT id FROM t_ci_lower; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT ID FROM t_ci_lower; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT Id FROM t_ci_lower; -- { serverError AMBIGUOUS_IDENTIFIER }
 
 SELECT '-- ambiguity: two columns differ only in case';
 SELECT VAL FROM t_ci_ambig; -- { serverError AMBIGUOUS_IDENTIFIER }
@@ -114,7 +114,7 @@ SELECT j.Abc, j.abc, toTypeName(j.Abc) FROM t_ci_json;
 SELECT J.Abc, getSubcolumn(j, 'Abc') FROM t_ci_json FORMAT TSVWithNames;
 
 SELECT '-- tuple elements';
-SELECT tup.Aa, tup.aa FROM t_ci;
+SELECT tup.Aa, tup.aa FROM t_ci; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT point.x, a.point.y FROM t_ci AS a;
 SELECT p.x FROM (SELECT Point AS P FROM t_ci);
 SELECT s.point.x FROM (SELECT Point FROM t_ci) AS s;
@@ -127,7 +127,9 @@ SELECT '-- ALIAS column';
 SELECT doubled, DOUBLED + 1 AS d FROM t_ci FORMAT TSVWithNames;
 
 SELECT '-- JOIN ON';
-SELECT id FROM t_ci_left AS l JOIN t_ci_right AS r ON l.Id = r.ID; -- { serverError AMBIGUOUS_IDENTIFIER }
+-- `Id` and `ID` of two joined tables are one name, as `id` and `id` are.
+SELECT id FROM t_ci_left AS l JOIN t_ci_right AS r ON l.Id = r.ID;
+SELECT id FROM t_ci_left AS l JOIN t_ci_right AS r ON l.Id + 1 = r.ID + 1 SETTINGS single_join_prefer_left_table = 0; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT l.id, r.id, L.l, R.r FROM t_ci_left AS l JOIN t_ci_right AS r ON l.id = r.id;
 SELECT t_ci_left.ID, T_CI_RIGHT.Id FROM t_ci_left JOIN t_ci_right ON T_ci_left.id = t_ci_right.id FORMAT TSVWithNames;
 

@@ -45,7 +45,6 @@ id	username
 Id	UserName
 1	alice
 -- a CHECK constraint used by the optimizer is lower-cased
-1
 0
 1
 1

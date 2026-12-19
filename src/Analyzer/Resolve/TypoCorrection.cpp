@@ -51,9 +51,10 @@ void TypoCorrection::collectTableExpressionValidIdentifiers(
     std::unordered_set<Identifier> & valid_identifiers_result)
 {
     /// Typo correction is on the error path: build the full map so we can iterate `ColumnNode`s.
-    for (const auto & [column_name, column_node] : table_expression_data.getColumnNodeMap())
+    for (const auto & [_, column_node] : table_expression_data.getColumnNodeMap())
     {
-        Identifier column_identifier(column_name);
+        /// The real name: the key of the map can be lower-cased.
+        Identifier column_identifier(column_node->getColumnName());
         if (unresolved_identifier.getPartsSize() == column_identifier.getPartsSize())
             valid_identifiers_result.insert(column_identifier);
 
