@@ -361,7 +361,7 @@ bool TracingContext::parseTraceparentHeader(std::string_view traceparent, String
 
     if (*data != '-')
     {
-        error = fmt::format("Malformed traceparant header: {}", traceparent);
+        error = fmt::format("Malformed traceparent header: {}", traceparent);
         return false;
     }
 
@@ -372,7 +372,7 @@ bool TracingContext::parseTraceparentHeader(std::string_view traceparent, String
 
     if (*data != '-')
     {
-        error = fmt::format("Malformed traceparant header: {}", traceparent);
+        error = fmt::format("Malformed traceparent header: {}", traceparent);
         return false;
     }
 
@@ -382,7 +382,7 @@ bool TracingContext::parseTraceparentHeader(std::string_view traceparent, String
 
     if (*data != '-')
     {
-        error = fmt::format("Malformed traceparant header: {}", traceparent);
+        error = fmt::format("Malformed traceparent header: {}", traceparent);
         return false;
     }
 
