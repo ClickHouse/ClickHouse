@@ -2262,6 +2262,8 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processOneRequest(
         callOnConcreteRequestType(*zk_request, process_request);
     }
 
+    removed_nodes_acls = {};
+
     /// Update committed zxid after each request in a batch, not after the whole batch.
     /// Because there may be read requests in the middle of the batch, and they use `zxid` to tell
     /// the client what version of the data was read.
