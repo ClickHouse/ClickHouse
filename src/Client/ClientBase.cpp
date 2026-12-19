@@ -3975,33 +3975,6 @@ void ClientBase::processParsedSingleQuery(
 }
 
 
-static const char * findEndOfInlineInsertData(const ASTInsertQuery & insert_ast, const char * all_queries_end)
-{
-    if (insert_ast.format == "Values")
-    {
-        // Invoke the VALUES format parser to skip the inserted data.
-        // Skip SQL comments too (as ValuesBlockInputFormat::read does), not just
-        // whitespace: a trailing comment after the last row would otherwise be scanned
-        // as row data past the terminating ';', swallowing the following queries.
-        ReadBufferFromMemory data_in(insert_ast.data, all_queries_end - insert_ast.data);
-        skipBOMIfExists(data_in);
-        do
-        {
-            skipWhitespaceAndSQLComments(data_in);
-            if (data_in.eof() || *data_in.position() == ';')
-                break;
-        }
-        while (ValuesBlockInputFormat::skipToNextRow(&data_in, 1, 0));
-        return insert_ast.data + data_in.count();
-    }
-
-    // Handling of generic formats
-    auto pos_newline = std::string_view(insert_ast.data, all_queries_end - insert_ast.data).find("\n\n");
-    if (pos_newline != std::string_view::npos)
-        return insert_ast.data + pos_newline;
-    return all_queries_end;
-}
-
 MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
     const char *& this_query_begin, const char *& this_query_end, const char * all_queries_end,
     ASTPtr & parsed_query,
@@ -7792,7 +7765,7 @@ void ClientBase::addCommonOptions(OptionsDescription & options_description)
 
         ("highlight,hilite", po::value<bool>()->default_value(true), "Toggle syntax highlighting of the command prompt and the echoed queries (can also use --hilite)")
         ("hints", po::value<bool>()->default_value(true), "Show as-you-type autocompletion hints (ghost text) in interactive mode; navigate with Up/Down or Ctrl-Up/Ctrl-Down. Accept the inline hint with Tab or Right; Enter accepts a hint only after one is explicitly selected, otherwise it runs the query. Requires --highlight (hints need color). The suggestion hints also need the suggestions, so --disable_suggestion turns those off, while the client's /-commands are a static list and stay hinted. Disable with --hints 0.")
-        ("autocomplete_model", po::value<bool>()->default_value(true), "Predict the next tokens (words, punctuation, literals with their values) from a Markov model seeded from your recent query history (from system.user_query_log, which requires no grants) and updated with the queries you enter this session. The queries with secrets are not learned. The predictions are offered as higher-priority completions, and as inline hints when --hints and --highlight are enabled. It is a part of the suggestions, so --disable_suggestion turns it off as well. Disable with --autocomplete_model 0.")
+        ("autocomplete_model", po::value<bool>()->default_value(true), "Predict the next tokens (words, punctuation, literals with their values) from a Markov model seeded from your recent query history (from system.user_query_log, which requires no grants) and updated with the queries you enter this session. The queries with secrets are not learned. Only the tokens that the parser accepts where the cursor is are predicted. The predictions are offered as higher-priority completions, and as inline hints when --hints and --highlight are enabled. It is a part of the suggestions, so --disable_suggestion turns it off as well. Disable with --autocomplete_model 0.")
 
         ("ignore-error", "Do not stop processing after an error occurred")
         ("stacktrace", "Print stack traces of exceptions")
@@ -8245,7 +8218,8 @@ void ClientBase::runInteractive()
     if (getClientConfiguration().getBool("autocomplete_model", true)
         && !getClientConfiguration().getBool("disable_suggestion", false))
     {
-        autocomplete = std::make_unique<Autocomplete>();
+        /// The parser checks what the model predicts, with the settings that the session has by then.
+        autocomplete = std::make_unique<Autocomplete>([this]() -> const Settings & { return client_context->getSettingsRef(); });
         /// Seed the model from the user's own records of the query log (`system.user_query_log`).
         if (isEmbeeddedClient())
         {
