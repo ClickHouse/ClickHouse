@@ -135,8 +135,9 @@ using ConstantColumns = UnorderedMapWithMemoryTracking<const QueryPlan::Node *, 
 /// equalities of the join determine columns that this input is unique by.
 [[nodiscard]] bool matchesAtMostOneRow(const JoinStepLogical & join, const QueryPlan::Node & side_node, JoinTableSide side);
 
-/// move `node` below the `ExpressionStep`s that only pass the sort keys through and rename the keys to the inputs,
-/// false if a step computes a key, has `arrayJoin` or depends on the number of evaluated rows
+/// move `node` below the `ExpressionStep`s that only pass the columns through and rename them to the inputs,
+/// false if a step computes a column, has `arrayJoin` or depends on the number of evaluated rows
+[[nodiscard]] bool peelPassThroughExpressions(QueryPlan::Node *& node, Names & columns, size_t max_peel = 4);
 [[nodiscard]] bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & description, size_t max_peel = 4);
 
 /// the `ReadFromMergeTree` at the end of a chain of single-child steps, or nullptr

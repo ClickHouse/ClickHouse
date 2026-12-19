@@ -701,7 +701,8 @@ bool matchesAtMostOneRow(const JoinStepLogical & join, const QueryPlan::Node & s
     return isUniqueByColumns(side_node, std::move(key_columns));
 }
 
-bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & description, size_t max_peel)
+template <typename Columns, typename GetName>
+static bool peelPassThroughExpressionsImpl(QueryPlan::Node *& node, Columns & columns, GetName get_name, size_t max_peel)
 {
     for (size_t peeled = 0; peeled < max_peel; ++peeled)
     {
@@ -711,14 +712,15 @@ bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & descr
         if (node->children.size() != 1)
             return false;
 
-        /// a moved sort changes the rows this step sees, e.g. `rowNumberInAllBlocks` would give other values
+        /// a moved step changes the rows this expression sees, e.g. `rowNumberInAllBlocks` would give other values
         const ActionsDAG & dag = expression_step->getExpression();
         if (dag.hasArrayJoin() || isSensitiveToEvaluationCount(dag))
             return false;
 
-        for (auto & sort_column : description)
+        for (auto & column : columns)
         {
-            const auto * out_node = dag.tryFindInOutputs(sort_column.column_name);
+            String & column_name = get_name(column);
+            const auto * out_node = dag.tryFindInOutputs(column_name);
             if (!out_node)
                 return false;
 
@@ -728,13 +730,23 @@ bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & descr
             if (out_node->type != ActionsDAG::ActionType::INPUT)
                 return false;
 
-            sort_column.column_name = out_node->result_name;
+            column_name = out_node->result_name;
         }
 
         node = node->children.front();
     }
 
     return true;
+}
+
+bool peelPassThroughExpressions(QueryPlan::Node *& node, Names & columns, size_t max_peel)
+{
+    return peelPassThroughExpressionsImpl(node, columns, [](String & name) -> String & { return name; }, max_peel);
+}
+
+bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & description, size_t max_peel)
+{
+    return peelPassThroughExpressionsImpl(node, description, [](SortColumnDescription & desc) -> String & { return desc.column_name; }, max_peel);
 }
 
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
