@@ -236,6 +236,13 @@ std::string getPhysicalName(const std::string & name, const DB::NameToNameMap & 
     return *physical_name;
 }
 
+std::string getPhysicalColumnName(const std::string & column_name, const DB::NameToNameMap & physical_names_map)
+{
+    if (physical_names_map.empty())
+        return column_name;
+    return getPhysicalName(appendToLogicalPath({}, column_name), physical_names_map);
+}
+
 DB::DataTypePtr replaceTypeNamesToPhysicalRecursively(
     const DB::DataTypePtr & type,
     const std::string & parent_logical_name,
