@@ -167,11 +167,15 @@ public:
             size_t prev_cut_end = 0;
             for (size_t j = 0; j < cuts.size();)
             {
-                auto [begin, end] = cuts[j++];
+                auto [begin, end] = cuts[j];
+                ++j;
+
                 bool last_cut_overlaps = false;
                 while (j < cuts.size() && cuts[j].first <= end)
                 {
-                    const auto & [next_begin, next_end] = cuts[j++];
+                    const auto & [next_begin, next_end] = cuts[j];
+                    ++j;
+
                     if (next_end > end)
                     {
                         last_cut_overlaps = next_begin < end;
