@@ -210,6 +210,7 @@ protected:
     /// Initializes the stream and performs the seek deferred until then.
     void initAndSeek();
     void loadMarks();
+    size_t getReadBufferSizeLimit() const;
 
     const MergeTreeReaderSettings settings;
     const size_t marks_count;
@@ -269,6 +270,7 @@ protected:
     size_t getRightOffsetOneColumn(size_t right_mark_non_included, size_t column_position);
     std::optional<size_t> getLeftOffsetOneColumn(size_t mark, size_t column_position);
     std::pair<size_t, size_t> estimateMarkRangeBytesOneColumn(const MarkRanges & mark_ranges, size_t column_position);
+    size_t findNextStripe(size_t row_index) const;
     MarkInCompressedFile getStartOfNextStripeMark(size_t row_index, size_t column_position);
 };
 
@@ -298,9 +300,20 @@ private:
 class MergeTreeReaderStreamAllOfMultipleColumns : public MergeTreeReaderStreamMultipleColumns
 {
 public:
+    /// Half-open ranges of positions in a row of the marks file, ordered by the first position.
+    /// A subcolumn or the offsets of a sibling can use only some substreams of the column.
+    struct ColumnRange
+    {
+        size_t begin;
+        size_t end;
+        bool may_skip_substreams;
+    };
+    using ColumnRanges = VectorWithMemoryTracking<ColumnRange>;
+
     template <typename... Args>
-    explicit MergeTreeReaderStreamAllOfMultipleColumns(Args &&... args)
+    explicit MergeTreeReaderStreamAllOfMultipleColumns(ColumnRanges column_ranges_, Args &&... args)
         : MergeTreeReaderStreamMultipleColumns{std::forward<Args>(args)...}
+        , column_ranges(std::move(column_ranges_))
     {
     }
 
@@ -309,6 +322,9 @@ public:
     std::optional<size_t> getLeftOffset(size_t mark) override { return getLeftOffsetOneColumn(mark, 0); }
     std::pair<size_t, size_t> estimateMarkRangeBytes(const MarkRanges & mark_ranges) override;
     void seekToMark(size_t row_index) override { seekToMarkAndColumn(row_index, 0); }
+
+private:
+    const ColumnRanges column_ranges;
 };
 
 }
