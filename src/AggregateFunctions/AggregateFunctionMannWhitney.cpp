@@ -123,7 +123,7 @@ private:
                 return second[ind - first.size()];
             }
 
-            size_t size() const
+            [[nodiscard]] size_t size() const
             {
                 return first.size() + second.size();
             }
@@ -192,7 +192,7 @@ public:
         normalized_argument_types.reserve(this->argument_types.size());
         for (const auto & arg : this->argument_types)
             normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
     }
 
     bool allocatesMemoryInArena() const override { return true; }
@@ -201,8 +201,8 @@ public:
     {
         DataTypes types
         {
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
         };
 
         Strings names
@@ -211,7 +211,7 @@ public:
             "p_value"
         };
 
-        return std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );

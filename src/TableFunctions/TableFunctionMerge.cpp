@@ -3,7 +3,9 @@
 #include <Core/Settings.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableFunctionNode.h>
@@ -53,6 +55,8 @@ class TableFunctionMerge : public ITableFunction
 public:
     static constexpr auto name = "merge";
     std::string getName() const override { return name; }
+
+    ASTPtr getTableEngineDefinition() const override;
 
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
@@ -132,6 +136,21 @@ void TableFunctionMerge::parseArguments(const ASTPtr & ast_function, ContextPtr 
     }
 }
 
+ASTPtr TableFunctionMerge::getTableEngineDefinition() const
+{
+    ASTPtr database = make_intrusive<ASTLiteral>(source_database_name_or_regexp);
+    if (database_is_regexp)
+        database = makeASTFunction("REGEXP", database);
+
+    auto engine = makeASTFunction("Merge", database, make_intrusive<ASTLiteral>(source_table_regexp));
+    engine->setNoEmptyArgs(true);
+    engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
+
+    auto storage = make_intrusive<ASTStorage>();
+    storage->set(storage->engine, engine);
+    return storage;
+}
+
 ColumnsDescription TableFunctionMerge::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
 {
     auto res = StorageMerge::getColumnsDescriptionFromSourceTables(
@@ -156,7 +175,8 @@ StoragePtr TableFunctionMerge::executeImpl(const ASTPtr & /*ast_function*/, Cont
         source_database_name_or_regexp,
         database_is_regexp,
         source_table_regexp,
-        context);
+        context,
+        /*keep_inferred_source_metadata=*/ true);
 
     res->startup();
     return res;
@@ -184,10 +204,14 @@ merge(['db_name',] 'tables_regexp')
 | `db_name`       | Possible values (optional, default is `currentDatabase()`):<br/>    - database name,<br/>    - constant expression that returns a string with a database name, for example, `currentDatabase()`,<br/>    - `REGEXP(expression)`, where `expression` is a regular expression to match the DB names. |
 | `tables_regexp` | A regular expression to match the table names in the specified DB or DBs.                                                                                                                                                                                                                       |
 
+## Access rights {#access-rights}
+
+The matched tables are read with the same access rules as for the [Merge](/reference/engines/table-engines/special/merge#access-rights) table engine. Data is read only from the matched tables that the current user can see, that is, has the [`SHOW TABLES`](/reference/statements/grant#show) privilege on, and the table schema is derived only from them. A matched table that the user cannot see is skipped without an error. Deriving the schema requires the [`SHOW COLUMNS`](/reference/statements/grant#show) privilege on the tables it is derived from. Reading a matched table that the user can see requires the [`SELECT`](/reference/statements/grant#select) privilege on the columns that the query reads, otherwise the query fails with `ACCESS_DENIED`.
+
 ## Related {#related}
 
 - [Merge](/reference/engines/table-engines/special/merge) table engine
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
         {.allow_readonly = true}
     );
 }

@@ -308,7 +308,7 @@
 #define HAVE_POLL_H 1
 
 /* Define if #pragma weak references work */
-#define HAVE_PRAGMA_WEAK_REF 1
+/* #undef HAVE_PRAGMA_WEAK_REF */
 
 /* Define if you have POSIX threads libraries and header files. */
 #define HAVE_PTHREAD 1
@@ -637,7 +637,7 @@
 #define PACKAGE_NAME "Kerberos 5"
 
 /* Define to the full name and version of this package. */
-#define PACKAGE_STRING "Kerberos 5 1.22.1"
+#define PACKAGE_STRING "Kerberos 5 1.22.3"
 
 /* Define to the one symbol short name of this package. */
 #define PACKAGE_TARNAME "krb5"
@@ -646,7 +646,7 @@
 #define PACKAGE_URL ""
 
 /* Define to the version of this package. */
-#define PACKAGE_VERSION "1.22.1"
+#define PACKAGE_VERSION "1.22.3"
 
 /* Define if setjmp indicates POSIX interface */
 /* #undef POSIX_SETJMP */

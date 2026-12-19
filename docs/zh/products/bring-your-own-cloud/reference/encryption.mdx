@@ -1,0 +1,64 @@
+---
+title: '数据加密（BYOC）'
+sidebarTitle: '数据加密'
+keywords: ['BYOC', 'encryption', 'TDE', 'transparent data encryption', 'CMEK', 'customer-managed encryption keys', 'KMS']
+description: 'BYOC 如何加密静态存储状态的数据，以及如何借助您自己云账户中的密钥使用透明数据加密（TDE）和客户管理的加密密钥（CMEK）'
+doc_type: 'reference'
+---
+
+BYOC 在两个级别上加密静态存储状态的数据。存储级加密始终启用。透明数据加密 (TDE) 则在此基础上增加了数据库级加密，您还可以将其密钥替换为您自己的密钥 (CMEK) 。密钥和加密数据始终保留在您的云账户中。
+
+## 存储级加密 {#storage-encryption}
+
+存放表数据和备份的桶在静态存储状态下使用云服务提供商托管的 AES-256 密钥加密：AWS 上采用 S3 服务端加密，GCP 上采用 Google 默认加密，Azure 上采用 Azure Storage 服务端加密。无需进行任何配置。
+
+## 透明数据加密 (TDE) {#tde}
+
+TDE 可在 AWS、GCP 和 Azure 上使用。每个启用 TDE 的服务都有各自独立的数据加密密钥 (DEK)。ClickHouse 在将表数据写入存储之前，会使用 DEK 以 `AES_256_CTR` 算法对其进行加密 (参见[性能](/zh/products/cloud/guides/security/cmek#performance)) 。DEK 仅以封装形式存储，由您云账户中的密钥加密密钥 (KEK) 加密。ClickHouse 服务器在启动时解封 DEK，且仅将其保存在内存中。
+
+为您的 BYOC 基础设施启用 TDE 后，ClickHouse 会在您的账户中创建一个默认 KEK，以及一个有权使用该 KEK 的身份，即 TDE 委托方：
+
+|          | AWS                                      | GCP                                                | Azure                                          |
+| -------- | ---------------------------------------- | -------------------------------------------------- | ---------------------------------------------- |
+| 默认 KEK   | 一个 KMS 密钥                                | Cloud KMS 密钥环 `<infra>-tde` 中的密钥 `tde-default-kek` | Key Vault `<infra>-tde` 中的密钥 `tde-default-kek` |
+| TDE 委托方 | IAM role `<infra>-<region>-tde-delegate` | 服务账号 `<infra>-tde-delegate`                        | 托管标识 `<infra>-tde-delegate`                    |
+
+ClickHouse 服务器和 ClickHouse 管理服务只能通过 TDE 委托方使用 KEK。KEK 本身始终保留在您的密钥管理服务中，不会离开。
+
+TDE 会加密表数据及基于这些数据创建的备份。数据库元数据 (例如表定义) 和 ClickHouse Keeper 状态不在 TDE 的加密范围内。
+
+### 启用 TDE {#enable-tde}
+
+1. **为您的 BYOC 基础设施开启 TDE。** 请联系 ClickHouse 支持团队。您的 onboarding 技术栈必须包含 TDE 权限：在 Terraform 模块中设置 `include_tde_permissions`，或在 AWS CloudFormation 模板中设置 `IncludeTDEPermissions`。如果您的基础设施已完成 onboarding，请先使用此设置更新该技术栈。之后，ClickHouse 会创建默认 KEK 和 TDE 委托方。
+2. **创建启用 TDE 的服务。** 在 ClickHouse Cloud 控制台中创建服务时，展开 **Enterprise features**，并开启 **Enable 透明数据加密 (TDE)**。如果使用云 API，请在创建服务时将 `hasTransparentDataEncryption` 设置为 `true`。
+
+在 AWS 上，TDE 要求 ClickHouse 26.8 或更高版本。
+
+TDE 只能在创建服务时开启，且开启后无法关闭。如需加密现有服务的数据，请新建一个启用 TDE 的服务，并将数据复制过去。
+
+## 客户管理的加密密钥 (CMEK) {#cmek}
+
+新建的 TDE 服务默认使用其基础设施的 KEK。如需改用您自己的密钥：
+
+1. 在 BYOC 基础设施所在的 AWS 账户、GCP 项目或 Azure 租户中**创建密钥**。在 GCP 上，请使用密钥本身，而非密钥版本。在 Azure 上，请使用 RSA 密钥。
+2. **授予 TDE 委托方对该密钥的访问权限：**
+   * AWS：添加一条密钥策略语句，允许主体 `arn:aws:iam::<account-id>:role/<infra>-<region>-tde-delegate` 执行操作 `kms:Encrypt`、`kms:Decrypt`、`kms:ReEncrypt*` 和 `kms:DescribeKey`。
+   * GCP：在该密钥上为 `<infra>-tde-delegate@<project-id>.iam.gserviceaccount.com` 授予 **Cloud KMS CryptoKey Encrypter/Decrypter** 和 **Cloud KMS Viewer** 角色。
+   * Azure：在该密钥上为托管标识 `<infra>-tde-delegate` 分配 **Key Vault Crypto User** 角色。
+3. **为服务设置密钥。** 在控制台中打开服务的**设置**。在**透明数据加密**部分，输入密钥 ARN (AWS) 、密钥资源路径 (GCP) ，或密钥名称、Key Vault URI 和租户 ID (Azure) ，然后保存。在 AWS 和 GCP 上，您也可以通过云 API 设置 `transparentDataEncryptionKeyId`。
+
+服务将重启以应用该密钥。变更期间，当前密钥会解封 DEK，再由您的密钥重新封装。数据本身不会重新加密。
+
+如需轮换密钥，请使用新密钥重复上述步骤。从该服务的备份恢复出的服务会沿用恢复时所用的密钥，因此也需要更改这些服务的密钥。只有在旧密钥已不再被任何服务使用，且所有服务均已使用新密钥重启后，才能删除旧密钥。
+
+<Warning>
+  永久删除密钥将导致服务数据及其备份无法恢复。各密钥管理服务都会在一段等待期内保留已删除的密钥，以便恢复。有关等待期以及如何恢复密钥，请参阅 [KMS 密钥轮询器](/zh/products/cloud/guides/security/cmek#kms-key-poller)。
+</Warning>
+
+## 密钥访问检查 {#key-access-checks}
+
+ClickHouse 每 10 分钟检查一次 TDE 委托方是否仍能使用该密钥。如果密钥被禁用或删除，或委托方对该密钥的访问权限被撤销，ClickHouse 将停止该服务，但服务及其数据会保留。如需恢复运行，请先恢复对该密钥的访问权限，再重启服务。
+
+## 备份与恢复 {#backup-and-restore}
+
+TDE 服务的备份始终处于加密状态。恢复此类备份会创建一个 TDE 服务，该服务使用源服务当前的密钥，之后您可以[更换密钥](#cmek)。
