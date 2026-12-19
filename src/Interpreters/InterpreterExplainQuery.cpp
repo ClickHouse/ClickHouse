@@ -275,7 +275,7 @@ namespace
             if (!select_with_union_query)
                 return;
 
-            auto query_tree = buildQueryTree(ast, data.getContext());
+            auto query_tree = buildQueryTree(ast, data.getContext(), IdentifierCaseFolding::Allowed);
 
             if (data.run_passes)
             {
@@ -891,7 +891,7 @@ bool explainQueryTree(
     if (explained_query->as<ASTSelectWithUnionQuery>() == nullptr)
         return false;
 
-    auto query_tree = buildQueryTree(explained_query, query_context);
+    auto query_tree = buildQueryTree(explained_query, query_context, IdentifierCaseFolding::Allowed);
     bool need_newline = false;
 
     if (settings.run_passes)

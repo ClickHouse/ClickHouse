@@ -665,7 +665,8 @@ bool isUnsafeCountScalarSource(const QueryTreeNodePtr & join_tree, const Identif
     if (const auto * identifier = join_tree->as<IdentifierNode>())
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification);
+            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification,
+            scope.isCaseInsensitiveIdentifiersEnabled());
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -701,7 +702,8 @@ bool hasLateAttachedTableFilter(
     if (const auto * identifier = join_tree->as<IdentifierNode>())
     {
         auto resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification);
+            identifier->getIdentifier(), scope.context, scope.allow_compound_table_identifier_qualification,
+            scope.isCaseInsensitiveIdentifiersEnabled());
         resolved_table = std::move(resolve_result.resolved_identifier);
     }
 
@@ -1644,7 +1646,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     QueryTreeNodePtr lambda_expression_untyped;
     if (!function_node_ptr->isWindowCall())
     {
-        auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
+        auto function_lookup_result = tryResolveIdentifier({getIdentifierOfFunctionName(function_name, scope), IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
     }
 
@@ -1902,6 +1904,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     identifier.getFullName(),
                     scope.scope_node->formatASTForErrorMessage());
 
+            String first_argument_name = identifier.getFullName();
             if (is_special_function_dict_get)
             {
                 /// Check access before reading the dictionary definition, so that a user without access learns nothing
@@ -1912,7 +1915,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             else
             {
                 auto table_node = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
-                    identifier, scope.context, scope.allow_compound_table_identifier_qualification, replaced_storage).resolved_identifier;
+                    identifier, scope.context, scope.allow_compound_table_identifier_qualification,
+                    isCaseInsensitiveFallbackEnabled(scope), replaced_storage).resolved_identifier;
                 if (!table_node)
                     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "Function {} first argument expected table identifier '{}'. In scope {}",
@@ -1927,9 +1931,15 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         function_name,
                         identifier.getFullName(),
                         scope.scope_node->formatASTForErrorMessage());
+
+                /// `joinGet` finds the table by this name again: pass the real one, for a temporary table the session name.
+                if (isCaseInsensitiveFallbackEnabled(scope))
+                    first_argument_name = table_node_typed.isTemporaryTable()
+                        ? table_node_typed.getTemporaryTableName()
+                        : table_node_typed.getStorageID().getFullTableName();
             }
 
-            first_argument = std::make_shared<ConstantNode>(identifier.getFullName());
+            first_argument = std::make_shared<ConstantNode>(first_argument_name);
         }
     }
 
@@ -2195,7 +2205,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         {
             auto is_builtin_function = [&](const String & name)
             {
-                return !tryResolveIdentifier({Identifier{name}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier
+                return !tryResolveIdentifier({getIdentifierOfFunctionName(name, scope), IdentifierLookupContext::FUNCTION}, scope).resolved_identifier
                     && !UserDefinedSQLFunctionFactory::instance().tryGet(name)
                     && !UserDefinedExecutableFunctionFactory::has(name, scope.context);
             };
@@ -2275,7 +2285,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
                     if (parent_resolver && parent_resolver->isHigherOrderFunction())
                     {
-                        const auto & identifier_name = identifier.getFullName();
+                        auto identifier_name = getFunctionNameOfIdentifier(*identifier_node, scope);
 
                         if (auto inner_arity = tryGetRegisteredFunctionArity(identifier_name, scope.context))
                         {
@@ -2383,7 +2393,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     backQuote(operand_identifier.getFullName()),
                     scope.scope_node->formatASTForErrorMessage());
 
-            auto operand_arity = tryGetRegisteredFunctionArity(operand_identifier.getFullName(), scope.context);
+            auto operand_name = getFunctionNameOfIdentifier(operand, scope);
+            auto operand_arity = tryGetRegisteredFunctionArity(operand_name, scope.context);
             if (!operand_arity)
                 return nullptr;
 
@@ -2394,8 +2405,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Cannot compose the variadic function {}: its number of arguments is not known. "
                         "Use argument placeholders: {}(_1, ..., _N). In scope {}",
-                        backQuote(operand_identifier.getFullName()),
-                        operand_identifier.getFullName(),
+                        backQuote(operand_name),
+                        operand_name,
                         scope.scope_node->formatASTForErrorMessage());
                 lambda_arity = *required_arity;
             }
@@ -2407,7 +2418,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             Names lambda_argument_names;
             lambda_argument_names.reserve(lambda_arity);
 
-            auto function_call = std::make_shared<FunctionNode>(operand_identifier.getFullName());
+            auto function_call = std::make_shared<FunctionNode>(operand_name);
             auto & function_call_arguments = function_call->getArguments().getNodes();
             function_call_arguments.reserve(lambda_arity);
 

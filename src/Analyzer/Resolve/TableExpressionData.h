@@ -3,6 +3,8 @@
 #include <IO/Operators.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/Identifier.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/NestedUtils.h>
 
 namespace DB
@@ -81,6 +83,9 @@ struct AnalysisTableExpressionData
     /// Eagerly emplace an empty map and return a mutable reference for callers that fill
     /// it inline (used for subquery / union projection lists, which are typically small).
     ColumnNameToColumnNodeMap & emplaceColumnNodeMap() const;
+
+    /// Columns whose names are equal to `column_name` ignoring ASCII case; builds the lower-case index on first use.
+    NamesAndTypes getColumnsIgnoringCase(std::string_view column_name) const;
 
     bool hasFullIdentifierName(IdentifierView identifier_view) const
     {
@@ -163,6 +168,8 @@ struct AnalysisTableExpressionData
 
 private:
     mutable std::optional<ColumnNameToColumnNodeMap> column_name_to_column_node;
+    /// ASCII-lowercased column name to positions in `column_names_and_types`. Built on first `getColumnsIgnoringCase`.
+    mutable std::optional<UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<size_t>>> lowercase_column_name_to_positions;
     ColumnNodeMapPopulator populate_column_node_map;
     AliasColumnResolver resolve_alias_column;
     /// Names of ALIAS columns, which were not requested from this object yet.

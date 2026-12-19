@@ -1,0 +1,39 @@
+-- DDL object names stay case-sensitive: EXISTS / DESCRIBE / SHOW / DROP
+1
+0
+-- EXPLAIN SYNTAX shows the lower-cased names
+SELECT id\nFROM t_lim\nWHERE equals(id, 1)
+-- an unaliased expression is named from the lower-cased identifiers
+plus(id, 1)
+2
+3
+-- lambda parameters are case-folded, so a nested parameter can shadow an outer one
+[[101]]
+[[11]]
+-- Map: a string key is read as written, static subcolumns get the fallback
+5
+['Key']	[5]
+-- columns that differ only in case with no lower-case sibling are unreachable by name
+-- a COLUMNS(...) list has no original spelling, so a dynamic path in it is read lower-cased
+1
+j.abc
+2
+-- a database table is found before a temporary table whose name differs only in case
+1
+1
+-- additional_result_filter is query text: lower-cased, with the fallback
+1
+-- a lower-case column hides a mixed-case one in a joined table (qualify to avoid it)
+1
+2
+-- aliases are folded everywhere: duplicates differing only in case are rejected
+-- a lambda bound to an alias takes over an aggregate function of the same name ignoring case
+2
+3
+-- a dotted column name takes an exactly spelled Tuple element
+1	1
+-- a subquery folds only its own identifiers; the spelling across the boundary must match the inner result
+1
+2
+1
+2

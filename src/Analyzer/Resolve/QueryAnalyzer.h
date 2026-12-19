@@ -28,6 +28,7 @@ class QueryExpressionsAliasVisitor ;
 class QueryNode;
 class JoinNode;
 class ColumnNode;
+class IdentifierNode;
 
 using ProjectionName = String;
 using ProjectionNames = std::vector<ProjectionName>;
@@ -251,6 +252,29 @@ private:
         const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope);
 
+    /// A name not found as written may be found ignoring case (`enable_case_insensitive_identifiers`). Off in table function arguments.
+    bool isCaseInsensitiveFallbackEnabled(const IdentifierResolveScope & scope) const;
+
+    /// The name to look up a function by: the identifier as the query spells it.
+    String getFunctionNameOfIdentifier(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope) const;
+    String getFunctionNameOfIdentifier(const IdentifierNode & identifier_node, const IdentifierResolveScope & scope) const;
+
+    /// The identifier to look up a lambda by the name of a called function.
+    Identifier getIdentifierOfFunctionName(const String & function_name, const IdentifierResolveScope & scope) const;
+
+    /// The join tree of the scope: as written, else the only name equal ignoring case, else `AMBIGUOUS_IDENTIFIER`.
+    IdentifierResolveResult tryResolveIdentifierFromJoinTree(
+        const IdentifierLookup & identifier_lookup,
+        IdentifierResolveScope & scope,
+        const IdentifierResolveContext & identifier_resolve_context);
+
+    /// The same for a `USING` key and one side of JOIN. Sets `real_name` if the key is found ignoring case.
+    QueryTreeNodePtr tryResolveJoinUsingKey(
+        const IdentifierLookup & identifier_lookup,
+        const TableExpressionNodePtr & join_side,
+        IdentifierResolveScope & scope,
+        std::optional<String> & real_name);
+
     IdentifierResolveResult tryResolveIdentifierInParentScopes(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope, IdentifierResolveContext identifier_resolve_context);
 
     IdentifierResolveResult tryResolveIdentifier(const IdentifierLookup & identifier_lookup,
@@ -328,7 +352,8 @@ private:
     /// an argument of an aggregate or `grouping` function, or a part of the argument, with the original keys.
     static void restoreNullableGroupByKeysInAggregateFunctionArgument(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
-    void resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpolate_node_list, IdentifierResolveScope & scope);
+    void resolveInterpolateColumnsNodeList(
+        QueryTreeNodePtr & interpolate_node_list, const NamesAndTypes & projection_columns, IdentifierResolveScope & scope);
 
     void resolveWindowNodeList(QueryTreeNodePtr & window_node_list, IdentifierResolveScope & scope);
 
