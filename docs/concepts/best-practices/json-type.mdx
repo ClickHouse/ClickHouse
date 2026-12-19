@@ -21,6 +21,7 @@ The JSON type enables efficient columnar storage by flattening paths into subcol
 * **Specify path types** using [hints in the column definition](/reference/data-types/newjson) to specify types for known subcolumns, avoiding unnecessary type inference. 
 * **Skip paths** if you don't need the values, with [SKIP and SKIP REGEXP](/reference/data-types/newjson) to reduce storage and improve performance.
 * **Avoid setting [`max_dynamic_paths`](/reference/data-types/newjson#reaching-the-limit-of-dynamic-paths-inside-json) too high**—large values increase resource consumption and reduce efficiency. As a rule of thumb, keep it below 10,000.
+* **Read paths with subcolumns**, such as `json.a.b`, rather than with functions that parse JSON text, such as `JSONExtractString`. A subcolumn can be read without reading the whole column. See [the `JSON` data type](/reference/data-types/newjson).
 
 <Info>
 **Type hints**

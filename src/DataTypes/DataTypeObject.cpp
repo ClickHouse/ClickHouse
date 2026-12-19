@@ -1347,6 +1347,94 @@ and **not**:
 ```
 </Note>
 
+## Querying `JSON` columns {#querying-json-columns}
+
+Read a `JSON` column with subcolumns and the introspection functions below.
+This is the recommended way to query a `JSON` column.
+In a `MergeTree` table, a subcolumn does not read the whole column, only the data of its path.
+In a Compact `MergeTree` part, this needs the part to be written with [`write_marks_for_substreams_in_compact_parts`](/reference/settings/merge-tree-settings/write#write_marks_for_substreams_in_compact_parts) enabled, the default.
+Reading a path stored in [shared data](#shared-data-structure) can also read the other paths stored there.
+In this table, `a`, `a.b` and `c` are paths without a type hint, unless stated otherwise.
+
+| Syntax | Returns |
+|---|---|
+| `json.a.b` | The value at the path `a.b`. Its type is the type hint of the path, or `Dynamic` if there is none. See [Reading JSON paths as sub-columns](#reading-json-paths-as-sub-columns). |
+| `json.a.b.:Int64` | The value at `a.b` if it is an `Int64`, otherwise `NULL`. |
+| `json.^a` | The object at `a`, as `JSON`. See [Reading JSON sub-objects as sub-columns](#reading-json-sub-objects-as-sub-columns). |
+| `json.@a` | The value at `a`, or the object at `a` if there is no value, as `Dynamic`. If `a` has a type hint, the value of `a`, with the type of the hint. Available since version 26.4. See [Reading JSON combined sub-columns](#reading-json-combined-sub-columns). |
+| `json.a.b[].c` | The values at `c` in the objects of the array `a.b`. See [Handling arrays of JSON objects](#handling-arrays-of-json-objects). |
+| `json['a']['b']` | Usually the value of `json.@a.b`, as `Dynamic`. Available since version 26.9. See [Reading JSON paths as sub-columns](#reading-json-paths-as-sub-columns) for when it is not. |
+
+If a row has no value at `a.b`, `json.a.b` returns `NULL`, or the default value of the type hint.
+
+| Function | Returns |
+|---|---|
+| [`JSONAllPaths(json)`](/reference/functions/regular-functions/json-functions#JSONAllPaths) | The paths of the row. |
+| [`JSONAllPathsWithTypes(json)`](/reference/functions/regular-functions/json-functions#JSONAllPathsWithTypes) | The paths of the row and the types of their values. |
+| [`JSONDynamicPaths(json)`](/reference/functions/regular-functions/json-functions#JSONDynamicPaths) | The paths of the row that have no type hint and are stored as separate subcolumns. |
+| [`JSONSharedDataPaths(json)`](/reference/functions/regular-functions/json-functions#JSONSharedDataPaths) | The paths of the row stored in [shared data](#shared-data-structure). |
+| [`dynamicType(json.a)`](/reference/functions/regular-functions/json-functions#dynamicType) | The type of the value at `a`, for a path without a type hint. |
+| [`distinctJSONPaths(json)`](/reference/functions/aggregate-functions/distinctJSONPaths) | The paths of all rows. An aggregate function. |
+| [`distinctJSONPathsAndTypes(json)`](/reference/functions/aggregate-functions/distinctJSONPathsAndTypes) | The paths of all rows and the types of their values. An aggregate function. |
+
+More functions are listed in [Introspection functions](#introspection-functions).
+
+**Example**
+
+```sql title="Query"
+CREATE TABLE events (json JSON(id UInt32)) ENGINE = Memory;
+INSERT INTO events VALUES ('{"id" : 1, "user" : {"name" : "Alice", "age" : 30}}'), ('{"id" : 2, "user" : {"name" : "Bob"}, "tags" : ["new"]}');
+SELECT json.id, json.user.name, json.user.age.:Int64, json.^user, json.tags FROM events;
+```
+
+```text title="Response"
+┌─json.id─┬─json.user.name─┬─json.user.age.:`Int64`─┬─json.^`user`──────────────┬─json.tags─┐
+│       1 │ Alice          │                     30 │ {"age":30,"name":"Alice"} │ ᴺᵁᴸᴸ      │
+│       2 │ Bob            │                   ᴺᵁᴸᴸ │ {"name":"Bob"}            │ ['new']   │
+└─────────┴────────────────┴────────────────────────┴───────────────────────────┴───────────┘
+```
+
+```sql title="Query"
+SELECT JSONAllPaths(json), dynamicType(json.user.age) FROM events;
+```
+
+```text title="Response"
+┌─JSONAllPaths(json)────────────┬─dynamicType(json.user.age)─┐
+│ ['id','user.age','user.name'] │ Int64                      │
+│ ['id','tags','user.name']     │ None                       │
+└───────────────────────────────┴────────────────────────────┘
+```
+
+### Subcolumns or JSON functions {#subcolumns-or-json-functions}
+
+The [JSON functions](/reference/functions/regular-functions/json-functions), such as `JSONExtractString`, `JSON_VALUE` and `simpleJSONExtractString`, parse JSON text.
+Use them for JSON stored as text, for example in a `String` column:
+
+```sql title="Query"
+SELECT JSONExtractString('{"user" : {"name" : "Alice"}}', 'user', 'name') AS name;
+```
+
+```text title="Response"
+┌─name──┐
+│ Alice │
+└───────┘
+```
+
+Some of these functions also accept a `JSON` column, but they read the whole column.
+On a `JSON` column, use subcolumns and introspection functions instead.
+They are not drop-in replacements.
+The types of the results differ, and so do the conversions of values and the results for a missing path or a `null` value.
+In this table, neither `a` nor any path under it, such as `a.b`, has a type hint.
+
+| Task | JSON text in a `String` value `s` | A `JSON` column `json` |
+|---|---|---|
+| Read a value | `JSONExtractString(s, 'a', 'b')`: the string at `a.b`, another value as JSON text, or `''` | `json.a.b`: the value at `a.b` as `Dynamic`, or `NULL` |
+| Read an integer | `JSONExtractInt(s, 'a')`: the value at `a` converted to an integer (`1.5` gives `1`, `"2"` gives `2`), or `0` | `json.a.:Int64`: the value at `a` if it is an `Int64`, otherwise `NULL` |
+| Read an object | `JSONExtractRaw(s, 'a')`: the JSON text of the value at `a`, or `''` | `json.^a`: the object at `a` as `JSON`, or `{}` |
+| Check a path | `JSONHas(s, 'a')`: `1` if `a` exists | `json.@a IS NOT NULL`: `1` if `a` holds a value or an object |
+| Get the type of a value | `JSONType(s, 'a')`: a JSON type, such as `Object` or `Int64` | `dynamicType(json.@a)`: a ClickHouse type, such as `Int64` or `JSON` |
+| List the keys | `JSONExtractKeys(s)`: the keys of the first level | `JSONAllPaths(json)`: all paths, such as `a.b` |
+
 ## Reading JSON paths as sub-columns {#reading-json-paths-as-sub-columns}
 
 The `JSON` type supports reading every path as a separate sub-column.
@@ -1417,11 +1505,15 @@ The bracket syntax works for `Nullable(JSON)` as well, with the same nullability
 A path that can represent `NULL` (`Dynamic`, or a typed path that can be wrapped into `Nullable`) gives `NULL` for a `NULL` row.
 A non-nullable typed path such as `Array` or `Map` keeps its default value there.
 
-Chained bracket access is flattened into a single JSON path when `optimize_functions_to_subcolumns`
-is enabled, so `json['a']['b']` reads the path `a.b` just like `json.a.b` does: a row where `a` holds
-a scalar instead of an object has no `a.b` and yields `NULL`. Without that optimization the outer
-access is applied to the `Dynamic` value of `json['a']` instead, and such a row follows the
-`dynamic_throw_on_type_mismatch` setting.
+For a `JSON` column and a path `a` without a type hint, chained bracket access is flattened into a single
+JSON path when `optimize_functions_to_subcolumns` is enabled and the query can read the subcolumn.
+Then `json['a']['b']` returns the value of the combined subcolumn `json.@a.b`, as `Dynamic`,
+for every row, including a row where `a` holds a scalar instead of an object.
+Otherwise, for example for a `Nullable(JSON)` column or when the same query also reads the whole
+`json` column, `['b']` is applied to the `Dynamic` value of `json['a']`.
+Then a row where `a` holds a scalar follows the `dynamic_throw_on_type_mismatch` setting: by default,
+the query throws an exception.
+To avoid the exception, read `json.@a.b` directly.
 
 If the requested path wasn't found in the data, it will be filled with `NULL` values:
 
@@ -1543,10 +1635,12 @@ When paths are stored in basic (`map`) [shared data](#shared-data-structure), re
 ## Reading JSON combined sub-columns {#reading-json-combined-sub-columns}
 
 The `JSON` type supports reading a path as a **combined sub-column** using the special syntax `json.@some.path`.
-A combined sub-column for a given path returns:
+A combined sub-column for a path without a type hint returns:
 - The literal value stored at that path as `Dynamic`, if the path has a literal value.
 - A JSON sub-object at that path as `Dynamic`, if the path has no literal value but has nested sub-paths.
 - `NULL`, if neither a literal value nor any sub-paths exist for that path.
+
+For a path with a type hint, `json.@some.path` returns the same as `json.some.path`: the value, with the type of the hint.
 
 This is useful when a path may hold either a scalar value or a nested object across different rows, and is more convenient than separately querying the literal sub-column (`json.a`) and the sub-object sub-column (`json.^a`).
 
