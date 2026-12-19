@@ -257,6 +257,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     auto changed_settings = context->getSettingsRef().changes();
     /// Invoker filters must not be injected into a DEFINER/NONE body.
     changed_settings.removeSetting("additional_table_filters");
+    changed_settings.removeSetting("additional_result_filter");
     changed_settings.removeSetting("cluster_table_function_pushed_down_filter");
     /// Only the definer decides how much a view shows about the rows it hides.
     changed_settings.removeSetting("sql_security_view_isolation");
