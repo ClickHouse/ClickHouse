@@ -120,11 +120,12 @@ RESULT=$(grep -P "^small_pieces\t" "$DATA_DIR/results.txt" | cut -f 2-)
 WANTED=$(grep -P "^level_1\t" "$DATA_DIR/expected.txt" | cut -f 2-)
 [ "$RESULT" == "$WANTED" ] && echo "small_pieces: OK" || echo "small_pieces: FAIL: $RESULT"
 
+# The order of the names of the errors must not depend on the locale.
 echo "Reading damaged files"
 for name in $DAMAGED_NAMES
 do
     grep -F "DB::Exception" "$DATA_DIR/errors.txt" | grep -F "/$name.bz2" \
-        | grep -o -E 'BZ_[A-Z_]+|Unexpected end of bzip2 archive|BZIP2_STREAM_DECODER_FAILED|UNEXPECTED_END_OF_FILE' | sort -u | tr '\n' ' ' \
+        | grep -o -E 'BZ_[A-Z_]+|Unexpected end of bzip2 archive|BZIP2_STREAM_DECODER_FAILED|UNEXPECTED_END_OF_FILE' | LC_ALL=C sort -u | tr '\n' ' ' \
         | sed "s/^/$name: /"
     echo
     grep -q -P "^$name\t" "$DATA_DIR/results.txt" && echo "$name: FAIL: the damaged file was read"
