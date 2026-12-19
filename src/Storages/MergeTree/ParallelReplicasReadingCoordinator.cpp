@@ -185,8 +185,6 @@ public:
     /// Total number of marks a replica wants per coordinator request, announced once by the first replica.
     size_t announced_min_marks_per_request{0};
 
-    ProgressCallback progress_callback;
-
     struct ReplicaStatus
     {
         bool is_finished{false};
@@ -206,26 +204,27 @@ public:
     virtual ~ImplInterface() = default;
     ImplInterface(const ImplInterface &) = delete;
 
-    CoordinationMode getCoordinationMode() const { return mode; }
+    [[nodiscard]] CoordinationMode getCoordinationMode() const { return mode; }
 
     virtual ParallelReadResponse handleRequest(ParallelReadRequest request) = 0;
-    virtual void doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement) = 0;
+    virtual void
+    doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback) = 0;
     virtual void markReplicaAsUnavailable(size_t replica_number) = 0;
-    virtual bool isReadingCompleted() const = 0;
+    [[nodiscard]] virtual bool isReadingCompleted() const = 0;
 
     /// Cheap hint used to avoid calling `isReadingCompleted`, which is O(parts x ranges), on every
     /// response. `isReadingCompleted` stays the authority, so neither answer can be unsafe: a
     /// spurious `false` only costs one exact scan, and a spurious `true` only misses an early
     /// release and falls back to the previous behaviour. The default is deliberately the latter.
-    virtual bool mayHaveUnassignedRanges() const { return true; }
-    virtual bool initializedWithEmptyRanges() const = 0;
+    [[nodiscard]] virtual bool mayHaveUnassignedRanges() const { return true; }
+    [[nodiscard]] virtual bool initializedWithEmptyRanges() const = 0;
     /// The working set of parts for this stream — what the coordinator will actually serve in
     /// handleRequest. Captured from the first announcement (in the snapshot-pinned topology that
     /// is the initiator's own pre-split parts list, so this is exactly the per-split assignment)
     /// and echoed back to followers as the authoritative set they should construct sources for.
-    virtual RangesInDataPartsDescription getRegisteredParts() const = 0;
+    [[nodiscard]] virtual RangesInDataPartsDescription getRegisteredParts() const = 0;
 
-    void handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
+    void handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback)
     {
         if (++received_initial_requests > replicas_count)
             throw Exception(
@@ -242,10 +241,8 @@ public:
         if (announced_min_marks_per_request == 0 && announcement.min_marks_per_request > 0)
             announced_min_marks_per_request = announcement.min_marks_per_request;
 
-        doHandleInitialAllRangesAnnouncement(std::move(announcement));
+        doHandleInitialAllRangesAnnouncement(std::move(announcement), progress_callback);
     }
-
-    void setProgressCallback(ProgressCallback callback) { progress_callback = std::move(callback); }
 };
 
 using Parts = std::set<Part>;
@@ -277,7 +274,8 @@ public:
 
     ParallelReadResponse handleRequest(ParallelReadRequest request) override;
 
-    void doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement) override;
+    void
+    doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback) override;
 
     void markReplicaAsUnavailable(size_t replica_number) override;
 
@@ -363,7 +361,7 @@ private:
     /// The second and all subsequent announcements needed only to understand if we can schedule reading from the given part to the given replica.
     void initializeReadingState(InitialAllRangesAnnouncement announcement);
 
-    void updateQueryProgress();
+    void updateQueryProgress(const ProgressCallback & progress_callback);
 
     enum class ScanMode : uint8_t
     {
@@ -509,7 +507,7 @@ void DefaultCoordinator::markReplicaAsUnavailable(size_t replica_number)
     distribution_by_hash_queue[replica_number].clear();
 }
 
-void DefaultCoordinator::updateQueryProgress()
+void DefaultCoordinator::updateQueryProgress(const ProgressCallback & progress_callback)
 {
     // Update progress with total rows
     if (progress_callback)
@@ -526,7 +524,8 @@ void DefaultCoordinator::updateQueryProgress()
     }
 }
 
-void DefaultCoordinator::doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
+void DefaultCoordinator::doHandleInitialAllRangesAnnouncement(
+    InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback)
 {
     LOG_TRACE(log, "Initial request: {}", announcement.describe());
     LOG_TEST(log, "Initial request ranges: {}", announcement.description.describe());
@@ -545,7 +544,7 @@ void DefaultCoordinator::doHandleInitialAllRangesAnnouncement(InitialAllRangesAn
 
     /// Update total rows to read as soon as snapshot is initialized
     if (received_initial_requests == 1)
-        updateQueryProgress();
+        updateQueryProgress(progress_callback);
 
     /// Sift the queue to move out all invisible segments
     for (auto segment_it = distribution_by_hash_queue[replica_num].begin(); segment_it != distribution_by_hash_queue[replica_num].end();)
@@ -1000,18 +999,19 @@ public:
     }
 
     ParallelReadResponse handleRequest([[ maybe_unused ]]  ParallelReadRequest request) override;
-    void doHandleInitialAllRangesAnnouncement([[maybe_unused]] InitialAllRangesAnnouncement announcement) override;
+    void doHandleInitialAllRangesAnnouncement(
+        [[maybe_unused]] InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback) override;
     void markReplicaAsUnavailable(size_t replica_number) override;
-    bool isReadingCompleted() const override;
+    [[nodiscard]] bool isReadingCompleted() const override;
 
     /// An in-order stream whose announcement carried no parts is as empty as a `Default` one. Saying
     /// otherwise - the base class answers `false` for anything that does not override this - makes a
     /// fragment whose streams were all pruned away look like it still had ranges to hand out, and the
     /// release of the replicas that got nothing then trips over its own "someone must have been used"
     /// check.
-    bool initializedWithEmptyRanges() const override { return state_initialized && all_parts_to_read.empty(); }
+    [[nodiscard]] bool initializedWithEmptyRanges() const override { return state_initialized && all_parts_to_read.empty(); }
 
-    RangesInDataPartsDescription getRegisteredParts() const override
+    [[nodiscard]] RangesInDataPartsDescription getRegisteredParts() const override
     {
         RangesInDataPartsDescription result;
         for (const auto & part : all_parts_to_read)
@@ -1045,7 +1045,8 @@ void InOrderCoordinator::markReplicaAsUnavailable(size_t replica_number)
     }
 }
 
-void InOrderCoordinator::doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
+void InOrderCoordinator::doHandleInitialAllRangesAnnouncement(
+    InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback)
 {
     LOG_TRACE(log, "Received an announcement: {}", announcement.describe());
     LOG_TEST(log, "Announcement ranges: {}", announcement.description.describe());
@@ -1231,7 +1232,8 @@ ParallelReadResponse InOrderCoordinator::handleRequest(ParallelReadRequest reque
 
 
 InitialAllRangesAnnouncementResponse
-ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
+ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(
+    InitialAllRangesAnnouncement announcement, const ProgressCallback & progress_callback)
 {
     ProfileEvents::increment(ProfileEvents::ParallelReplicasNumRequests);
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ParallelReplicasHandleAnnouncementMicroseconds);
@@ -1301,7 +1303,7 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
     if (is_reading_completed)
         return response;
 
-    coordinator->handleInitialAllRangesAnnouncement(std::move(announcement));
+    coordinator->handleInitialAllRangesAnnouncement(std::move(announcement), progress_callback);
 
     /// Capture the authoritative parts list AFTER the coordinator has processed the first
     /// announcement. Within a single MergeTree replica's announcement, parts are non-overlapping
@@ -1560,10 +1562,6 @@ ParallelReplicasReadingCoordinator::getOrCreateCoordinator(const String & stream
             break;
     }
 
-    // progress_callback is not set when local plan is used for initiator
-    if (progress_callback)
-        coordinator->setProgressCallback(progress_callback);
-
     for (const auto replica : unavailable_replicas)
         coordinator->markReplicaAsUnavailable(replica);
 
@@ -1621,15 +1619,6 @@ ParallelReplicasReadingCoordinator::~ParallelReplicasReadingCoordinator()
         summary_span.addAttribute("clickhouse.requests", total_requests);
         summary_span.addAttribute("clickhouse.marks_assigned", total_marks_assigned);
     }
-}
-
-void ParallelReplicasReadingCoordinator::setProgressCallback(ProgressCallback callback)
-{
-    std::lock_guard lock(mutex);
-    // store callback since coordinators may not be instantiated yet
-    progress_callback = std::move(callback);
-    for (auto & [_, coordinator] : stream_to_coordinator)
-        coordinator->setProgressCallback(progress_callback);
 }
 
 void ParallelReplicasReadingCoordinator::setReadCompletedCallback(ReadCompletedCallback callback)
