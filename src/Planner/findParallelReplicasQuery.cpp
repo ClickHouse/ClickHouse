@@ -907,6 +907,9 @@ JoinTreeQueryPlan buildQueryPlanForParallelReplicas(
 
     auto modified_query_tree_for_ast = modified_query_tree->clone();
     removeGroupingFunctionSpecializations(modified_query_tree_for_ast);
+    /// Replicas stop at the mergeable state and must compute this projection; WITH FILL runs on the initiator.
+    if (auto * shipped_query_node = modified_query_tree_for_ast->as<QueryNode>())
+        shipped_query_node->clearFillProjectionColumnIndexes();
     ASTPtr modified_query_ast = queryNodeToDistributedSelectQuery(modified_query_tree_for_ast);
 
     const auto * table_expression_node = findTableForParallelReplicas(modified_query_tree.get(), context);

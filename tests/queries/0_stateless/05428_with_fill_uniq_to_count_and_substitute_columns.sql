@@ -82,6 +82,31 @@ INSERT INTO t_interpolate_substitute VALUES (0, 5, 5), (2, 7, 7);
 -- Query-based parallel replicas reject this query (NOT_FOUND_COLUMN_IN_BLOCK): a replica resolves the INTERPOLATE target to the substituted projection.
 SELECT k, max(a) AS x FROM t_interpolate_substitute WHERE k < 100 GROUP BY k ORDER BY k WITH FILL INTERPOLATE (x AS x + 100)
 SETTINGS convert_query_to_cnf = 1, optimize_substitute_columns = 1, parallel_replicas_plan_based = 1;
+-- A replica of query-based parallel replicas returns the substituted projection that the initiator merges.
+SELECT max(a) AS x FROM t_interpolate_substitute WHERE k < 100 GROUP BY k ORDER BY x WITH FILL FROM 5 TO 9
+SETTINGS convert_query_to_cnf = 1, optimize_substitute_columns = 1, enable_parallel_replicas = 2, automatic_parallel_replicas_mode = 0,
+    max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_min_number_of_rows_per_replica = 0, parallel_replicas_local_plan = 0, parallel_replicas_plan_based = 0;
+SELECT count() > 0 FROM (EXPLAIN SELECT max(a) AS x FROM t_interpolate_substitute WHERE k < 100 GROUP BY k ORDER BY x WITH FILL FROM 5 TO 9
+SETTINGS convert_query_to_cnf = 1, optimize_substitute_columns = 1, enable_parallel_replicas = 2, automatic_parallel_replicas_mode = 0,
+    max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_min_number_of_rows_per_replica = 0, parallel_replicas_local_plan = 0, parallel_replicas_plan_based = 0)
+WHERE explain LIKE '%ReadFromRemoteParallelReplicas%';
+SELECT max(t2.a) AS x FROM (SELECT k FROM t_interpolate_substitute) AS t1 INNER JOIN t_interpolate_substitute AS t2 ON t1.k = t2.k
+WHERE t2.k < 100 GROUP BY t2.k ORDER BY x WITH FILL FROM 5 TO 9
+SETTINGS convert_query_to_cnf = 1, optimize_substitute_columns = 1, enable_parallel_replicas = 2, automatic_parallel_replicas_mode = 0,
+    max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_for_queries_with_multiple_tables = 1,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_min_number_of_rows_per_replica = 0, parallel_replicas_local_plan = 0, parallel_replicas_plan_based = 0;
+SELECT count() > 0 FROM (EXPLAIN SELECT max(t2.a) AS x FROM (SELECT k FROM t_interpolate_substitute) AS t1 INNER JOIN t_interpolate_substitute AS t2 ON t1.k = t2.k
+WHERE t2.k < 100 GROUP BY t2.k ORDER BY x WITH FILL FROM 5 TO 9
+SETTINGS convert_query_to_cnf = 1, optimize_substitute_columns = 1, enable_parallel_replicas = 2, automatic_parallel_replicas_mode = 0,
+    max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_for_queries_with_multiple_tables = 1,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_min_number_of_rows_per_replica = 0, parallel_replicas_local_plan = 0, parallel_replicas_plan_based = 0)
+WHERE explain LIKE '%ReadFromRemoteParallelReplicas%';
 SELECT a AS x FROM t_interpolate_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 8
 SETTINGS convert_query_to_cnf = 1, optimize_substitute_columns = 1;
 SELECT a AS x, a AS y FROM t_interpolate_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 8 SETTINGS convert_query_to_cnf = 1, optimize_substitute_columns = 1;
