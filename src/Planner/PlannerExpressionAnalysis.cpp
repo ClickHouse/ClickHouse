@@ -179,7 +179,7 @@ bool isFunctionOfConstants(const QueryTreeNodePtr & key)
             continue;
 
         const auto * function_node = node->as<FunctionNode>();
-        if (!function_node || !function_node->isOrdinaryFunction() || function_node->getFunctionName() == "arrayJoin"
+        if (!function_node || !function_node->isOrdinaryCall() || function_node->getFunctionName() == "arrayJoin"
             || !function_node->getFunctionOrThrow()->isDeterministicInScopeOfQuery())
             return false;
 
