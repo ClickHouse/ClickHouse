@@ -38,12 +38,12 @@ public:
 
     static SharedHeader addExpiredColumnsToBlock(const SharedHeader & header, const NamesAndTypesList & expired_columns_);
 
+    /// Finalizes ttl infos and updates data part
+    void finalize();
+
 protected:
     void consume(Chunk chunk) override;
     Chunk generate() override;
-
-    /// Finalizes ttl infos and updates data part
-    void finalize();
 
 private:
     VectorWithMemoryTracking<TTLAlgorithmPtr> algorithms;
