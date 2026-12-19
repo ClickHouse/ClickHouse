@@ -1,0 +1,116 @@
+---
+title: 'materialized 뷰(view)에서 CUBE, ROLLUP 또는 GROUPING SETS를 사용할 수 있습니까?'
+sidebarTitle: 'materialized 뷰(view)에서 CUBE, ROLLUP 및 GROUPING SETS 사용'
+slug: /resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views
+description: 'GROUP BY 수정자는 증분형 materialized 뷰(view)에서 동작합니다. 소계 행(rows)이 실제로 비어 있거나 0인 키와 섞이지 않도록 target table에 GROUPING 컬럼을 저장하십시오.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Best Practices']
+keywords: ['materialized 뷰(view)', 'CUBE', 'ROLLUP', 'GROUPING SETS', 'GROUPING', 'subtotals', 'AggregatingMergeTree', 'group_by_use_nulls']
+---
+
+예. `WITH CUBE`, `WITH ROLLUP`, `GROUPING SETS`는 증분형 materialized 뷰(view)의 `SELECT`에서 동작합니다. 뷰(view)는 삽입되는 각 블록의 소계를 계산하여 상세 행(rows)과 함께 target table에 기록합니다. 이 결과(result)를 제대로 활용하려면 두 가지가 필요합니다. 하나는 여러 삽입에서 들어온 행(rows)을 머지하는 target table이고, 다른 하나는 소계 행(rows)과 상세 행(rows)을 구분할 수 있도록 그룹화 수준을 저장하는 컬럼입니다.
+
+## 예시 {#example}
+
+target table은 [`AggregatingMergeTree`](/ko/reference/engines/table-engines/mergetree-family/aggregatingmergetree) 테이블이며, [`GROUPING`](/ko/reference/functions/aggregate-functions/grouping_function) 함수의 결과(result)가 이 테이블 정렬 키의 첫 번째 컬럼입니다.
+
+```sql
+CREATE TABLE visits
+(
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits UInt64
+)
+ENGINE = MergeTree
+ORDER BY (country, device);
+
+CREATE TABLE visits_cube
+(
+    grouping_id UInt64,
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits SimpleAggregateFunction(sum, UInt64)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (grouping_id, country, device);
+
+CREATE MATERIALIZED VIEW visits_cube_mv TO visits_cube AS
+SELECT
+    grouping(country, device) AS grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits
+GROUP BY
+    country,
+    device
+    WITH CUBE;
+
+INSERT INTO visits VALUES
+    ('DE', 'desktop', 10),
+    ('DE', 'mobile', 20),
+    ('FR', 'desktop', 30),
+    ('', 'mobile', 100);
+
+INSERT INTO visits VALUES ('DE', 'mobile', 5);
+```
+
+뷰(view)는 각 `INSERT`를 개별적으로 집계하므로, 백그라운드 머지로 합쳐지기 전까지 target table에는 동일한 키를 가진 행(rows)이 여러 개 존재합니다. 따라서 조회할 때 다시 집계하십시오:
+
+```sql
+SELECT
+    grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits_cube
+GROUP BY
+    grouping_id,
+    country,
+    device
+ORDER BY
+    grouping_id,
+    country,
+    device;
+```
+
+```text
+    ┌─grouping_id─┬─country─┬─device──┬─hits─┐
+ 1. │           0 │         │ mobile  │  100 │
+ 2. │           0 │ DE      │ desktop │   10 │
+ 3. │           0 │ DE      │ mobile  │   25 │
+ 4. │           0 │ FR      │ desktop │   30 │
+ 5. │           1 │         │         │  100 │
+ 6. │           1 │ DE      │         │   35 │
+ 7. │           1 │ FR      │         │   30 │
+ 8. │           2 │         │ desktop │   40 │
+ 9. │           2 │         │ mobile  │  125 │
+10. │           3 │         │         │  165 │
+    └─────────────┴─────────┴─────────┴──────┘
+```
+
+`grouping(country, device)`는 인수마다 비트가 하나씩 있는 비트 마스크를 반환하며, 해당 키가 집계 과정에서 제외되면 그 비트가 설정됩니다. `0`은 상세 행(rows)을, `1`은 국가별 합계를, `2`는 디바이스별 합계를, `3`은 총합계를 나타냅니다. 특정 수준만 조회하려면 해당 값으로 필터링하십시오. 예를 들어 국가별 합계만 조회하려면 `WHERE grouping_id = 1`을 사용합니다.
+
+## 그룹화 컬럼이 필요한 이유 {#why-the-grouping-column-is-needed}
+
+소계 행(rows)에서 그룹화 집합(grouping set)에 포함되지 않은 키는 해당 유형의 기본값을 가집니다. 여기서는 빈 문자열이며, 숫자라면 `0`입니다. 따라서 소계 행(rows)은 키가 실제로 비어 있거나 0인 상세 행(rows)과 구별되지 않습니다. 이 예시에도 그런 행(rows)이 있는데, 바로 `country`가 비어 있는 방문 기록입니다.
+
+`grouping_id`가 없으면 결과(result)의 1번 행(rows)과 9번 행(rows)은 동일한 키 `('', 'mobile')`를 가지며, 5번 행(rows)과 10번 행(rows)도 마찬가지입니다. `AggregatingMergeTree`는 정렬 키가 같은 행(rows)을 합산하므로, `(country, device)`만으로 정렬된 target table은 `('', 'mobile')`에 대해 `225` hits를, `('', '')`에 대해 `265` hits를 반환합니다. 두 숫자는 상세 값도 소계도 아닙니다.
+
+## 저장하는 집계 수준 줄이기 {#store-fewer-levels}
+
+`CUBE`는 키의 모든 조합을 계산하므로, 키가 하나 늘어날 때마다 삽입할 때마다 계산하고 저장하는 그룹화 집합(grouping sets)의 수가 두 배로 늘어납니다. 저장하는 집계 수준을 줄이려면 `WITH CUBE`를 `WITH ROLLUP`으로 바꾸거나, `GROUP BY GROUPING SETS ((country, device), (device), ())`처럼 필요한 수준만 나열하십시오.
+
+## 대안: 소계 행(rows)에 NULL 사용 {#alternative-null-in-subtotal-rows}
+
+[`group_by_use_nulls`](/ko/reference/settings/session-settings/group-by#group_by_use_nulls) 설정을 사용하면 소계 행(rows)의 키가 기본값 대신 `NULL`이 됩니다. materialized view에서 이 설정을 사용하려면 다음과 같이 하십시오.
+
+* 뷰(view)의 `SELECT` 끝에 `SETTINGS group_by_use_nulls = 1`을 추가합니다.
+* target table의 키 열(Key Columns)을 `Nullable`로 선언합니다(예: `LowCardinality(Nullable(String))`).
+* 이 경우 정렬 키에 `Nullable` 컬럼이 포함되므로, `MergeTree` 설정 [`allow_nullable_key = 1`](/ko/reference/settings/merge-tree-settings/allow#allow_nullable_key)을 지정하여 target table을 생성합니다.
+
+## 관련 페이지 {#related-pages}
+
+* [`GROUP BY` 수정자: `ROLLUP`, `CUBE`, `GROUPING SETS`](/ko/reference/statements/select/group-by#rollup-modifier)
+* [증분 구체화된 뷰(Incremental Materialized Views)](/ko/concepts/features/materialized-views/incremental-materialized-view)
