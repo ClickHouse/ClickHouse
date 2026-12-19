@@ -1,0 +1,192 @@
+---
+title: '解决由分区过多导致的 TOO_MANY_PARTS（错误 252）'
+sidebarTitle: '由分区过多导致的 TOO_MANY_PARTS'
+slug: /resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block
+description: '区分错误 252 TOO_MANY_PARTS 的各类消息，识别其中由分区键（而非合并缓慢）导致的两种情况，并修正分区键。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Data Modelling']
+keywords: ['TOO_MANY_PARTS', 'Too many parts', 'Too many partitions for single INSERT block', 'max_parts_in_total', 'max_partitions_per_insert_block', 'partition key']
+---
+
+错误 252 (`TOO_MANY_PARTS`) 可能由多种不同的限制引发，只能通过消息文本判断具体是哪一种。其中有两条消息指向的是分区键问题，而非合并缓慢：`Too many parts (N) in all partitions in total` 和 `Too many partitions for single INSERT block`。parts 只会在同一分区内合并，因此表中活跃 parts 的数量不可能少于分区数。如果这两个数字相近，说明合并已无可合并的余地，解决方法是改用粒度更粗的分区键。
+
+## 触发了哪个限制 {#which-limit-was-reached}
+
+| 消息开头                                                                                                               | 限制                                                                                                                       | 默认值      | 计数对象                            |
+| ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | -------- | ------------------------------- |
+| `Too many parts (N with average size of S) in table` ... `Merges are processing significantly slower than inserts` | [`parts_to_throw_insert`](/zh/reference/settings/merge-tree-settings/parts-to#parts_to_throw_insert)                        | 3000     | 单个分区中的活跃 parts                  |
+| `Too many parts (N) in all partitions in total in table`                                                           | [`max_parts_in_total`](/zh/reference/settings/merge-tree-settings/max-parts#max_parts_in_total)                             | 100000   | 整个表中的活跃 parts                   |
+| `Too many partitions for single INSERT block (more than N)`                                                        | [`max_partitions_per_insert_block`](/zh/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) | 100      | 单个插入块被拆分到的分区数                   |
+| `Too many inactive parts (N) in table`                                                                             | `inactive_parts_to_throw_insert`                                                                                         | 0 (已禁用)  | 单个分区中的非活跃数据分片                   |
+| `Too many dead blobs in queue (N) on disks of table`                                                               | `dead_blobs_to_throw_insert`                                                                                             | 1000000  | 表所在磁盘上待删除的二进制大对象                |
+| `Cannot move N parts at once`                                                                                      | `max_parts_to_move`                                                                                                      | 1000     | 单次 `MOVE PARTITION` 移动的 parts 数 |
+
+第一行是小批量插入过于频繁的典型情况，详见[解决“parts 过多”异常](/zh/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts)。本文其余部分重点讨论第二行和第三行。
+
+要查看插入操作触发了哪些限制，可按错误消息对失败的查询进行分组：
+
+```sql
+SELECT
+    multiIf(
+        exception LIKE '%in all partitions in total%', 'max_parts_in_total',
+        exception LIKE '%Too many partitions for single INSERT block%', 'max_partitions_per_insert_block',
+        exception LIKE '%Merges are processing significantly slower than inserts%', 'parts_to_throw_insert',
+        'other') AS limit_reached,
+    count() AS failed_queries
+FROM system.query_log
+WHERE exception_code = 252 AND event_date >= today() - 1
+GROUP BY limit_reached
+ORDER BY limit_reached;
+```
+
+## 示例 {#example}
+
+该表按天和 tenant 分区。为简化示例，将 `max_parts_in_total` 调低至 100。
+
+```sql
+CREATE TABLE metrics
+(
+    event_time DateTime,
+    tenant_id UInt32,
+    metric LowCardinality(String),
+    value Float64
+)
+ENGINE = MergeTree
+PARTITION BY (toDate(event_time), tenant_id)
+ORDER BY (tenant_id, metric, event_time)
+SETTINGS max_parts_in_total = 100;
+
+INSERT INTO metrics
+SELECT
+    toDateTime('2026-01-01 00:00:00') + toIntervalDay(number % 40) + toIntervalSecond(number),
+    intDiv(number, 40) % 3,
+    'cpu',
+    number
+FROM numbers(1200);
+```
+
+这些数据涵盖 40 天和 3 个租户，共计 120 个分区，因此插入被拒绝：
+
+```text
+Code: 252. DB::Exception: Too many partitions for single INSERT block (more than 100). The limit is controlled by 'max_partitions_per_insert_block' setting. Large number of partitions is a common misconception. It will lead to severe negative performance impact, including slow server startup, slow INSERT queries and slow SELECT queries. Recommended total number of partitions for a table is under 1000..10000. Please note, that partitioning is not intended to speed up SELECT queries (ORDER BY key is sufficient to make range queries fast). Partitions are intended for data manipulation (DROP PARTITION, etc). (TOO_MANY_PARTS)
+```
+
+针对该查询取消此限制后，插入即可顺利执行，并会为每个分区各创建一个 part：
+
+```sql
+INSERT INTO metrics
+SETTINGS max_partitions_per_insert_block = 0
+SELECT
+    toDateTime('2026-01-01 00:00:00') + toIntervalDay(number % 40) + toIntervalSecond(number),
+    intDiv(number, 40) % 3,
+    'cpu',
+    number
+FROM numbers(1200);
+```
+
+该表现在有 120 个 parts，已超过其 `max_parts_in_total`，因此下一次插入会因触发另一项限制而失败：
+
+```sql
+INSERT INTO metrics VALUES ('2026-03-01 00:00:00', 1, 'cpu', 1);
+```
+
+```text
+Code: 252. DB::Exception: Too many parts (120) in all partitions in total in table 'default.metrics (<table UUID>)'. This indicates wrong choice of partition key. The threshold can be modified with 'max_parts_in_total' setting in <merge_tree> element in config.xml or with per-table setting. (TOO_MANY_PARTS)
+```
+
+出现这两次失败后，对 `system.query_log` 的查询返回以下结果：
+
+```text
+   ┌─limit_reached───────────────────┬─failed_queries─┐
+1. │ max_partitions_per_insert_block │              1 │
+2. │ max_parts_in_total              │              1 │
+   └─────────────────────────────────┴────────────────┘
+```
+
+## 对比 parts 数量与分区数量 {#compare-parts-with-partitions}
+
+```sql
+SELECT
+    count() AS active_parts,
+    uniqExact(partition_id) AS partitions,
+    sum(rows) AS rows
+FROM system.parts
+WHERE database = currentDatabase() AND `table` = 'metrics' AND active;
+```
+
+```text
+   ┌─active_parts─┬─partitions─┬─rows─┐
+1. │          120 │        120 │ 1200 │
+   └──────────────┴────────────┴──────┘
+```
+
+每个分区只有一个 part，每个 part 只有十行。合并无法减少这一数量：执行 `OPTIMIZE TABLE metrics FINAL` 后仍有 120 个 parts。当 `active_parts` 接近 `partitions` 时：
+
+* 不要从合并吞吐量或插入批处理上找原因。分区数量就是 parts 数量的下限。
+* 调高 `max_parts_in_total` 只能暂缓问题，一旦分区数量增长到新的阈值，问题仍会再次出现。
+* 检查分区键中是哪些元素让数量成倍增加。对于元组键，其元素的每种组合最多会生成一个分区。本例中为 40 天 × 3 个租户：
+
+```sql
+SELECT
+    uniqExact(toDate(event_time)) AS days,
+    uniqExact(tenant_id) AS tenants
+FROM metrics;
+```
+
+```text
+   ┌─days─┬─tenants─┐
+1. │   40 │       3 │
+   └──────┴─────────┘
+```
+
+## 修正分区键 {#fix-the-partition-key}
+
+将分区键与 sorting key 进行比较。在本示例中，`tenant_id` 是 `ORDER BY` 的第一列，因此主索引已能将查询范围限定到单个 tenant，而在 `PARTITION BY` 中再次使用该列只会成倍增加分区数量。此外，就这样的数据量而言，按天分区的粒度也过细。有关指导，请参阅[选择分区键](/zh/concepts/best-practices/partitioning-keys#choose-a-low-cardinality-partitioning-key)。
+
+现有表的分区键无法更改：并不存在 `ALTER TABLE ... MODIFY PARTITION BY` 语句。请创建一个新表，复制数据，然后交换这两个表：
+
+```sql
+CREATE TABLE metrics_new
+(
+    event_time DateTime,
+    tenant_id UInt32,
+    metric LowCardinality(String),
+    value Float64
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_time)
+ORDER BY (tenant_id, metric, event_time);
+
+INSERT INTO metrics_new SELECT * FROM metrics;
+
+EXCHANGE TABLES metrics AND metrics_new;
+```
+
+现在，对 `system.parts` 执行同样的查询，返回结果如下：
+
+```text
+   ┌─active_parts─┬─partitions─┬─rows─┐
+1. │            2 │          2 │ 1200 │
+   └──────────────┴────────────┴──────┘
+```
+
+在复制期间仍在执行插入的写入方必须暂停，或改为写入新表；验证结果无误后，即可删除 `metrics_new` (旧数据) 。如果不再需要旧分区，也可以通过 `TTL` 或 `ALTER TABLE ... DROP PARTITION` 来减少分区数量，但这不会改变新分区的产生速度。
+
+## 当一次 INSERT 跨越分区设计合理的表中的多个分区时 {#one-insert-spans-many-partitions}
+
+即使分区键设计合理，也可能出现 `Too many partitions for single INSERT block` 错误，例如在历史数据回填时，将数月的数据加载到按天分区的表中。可选的处理方式如下：
+
+* 拆分加载操作，使每次 `INSERT` 涉及的分区更少，例如每个查询只加载一个月的数据。
+* 为该查询调高 `max_partitions_per_insert_block`，或将其设为 0 以取消限制，如上文示例所示。
+* 将 [`throw_on_max_partitions_per_insert_block`](/zh/reference/settings/session-settings/throw-on#throw_on_max_partitions_per_insert_block) 设为 0，从而仅记录一条警告日志并继续执行。
+
+这些都是查询级设置：可以在 `INSERT` 查询中、会话中，或在执行插入操作的用户的设置配置文件中进行设置。materialized view 的 `SELECT` 中的 `SETTINGS` 子句不会作用于向该视图 target table 的写入，因此应在向源表执行的 `INSERT` 上设置这些参数。
+
+插入块中的每个分区都会生成一个单独的 part。对于分区键粒度较粗的表，在范围有限的历史数据回填中取消该限制并无问题。但如果表已接近 `max_parts_in_total`，这样做只会让失败从一条错误消息变成另一条，如示例所示。
+
+## 相关页面 {#related-pages}
+
+* [解决“parts 过多”异常](/zh/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts)
+* [选择分区键](/zh/concepts/best-practices/partitioning-keys)
+* [自定义分区键](/zh/reference/engines/table-engines/mergetree-family/custom-partitioning-key)
