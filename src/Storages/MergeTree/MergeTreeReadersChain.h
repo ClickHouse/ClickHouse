@@ -90,7 +90,7 @@ private:
     void addPatchVirtuals(Block & to, const Block & from) const;
     void addPatchVirtuals(ReadResult & result, const Block & header) const;
     void applyPatchesAfterReader(ReadResult & result, size_t reader_index);
-    [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns) const;
+    [[nodiscard]] ColumnsForPatches getColumnsForPatches(const Block & header, const Columns & columns, const NameSet & previous_step_columns) const;
 
     void applyPatches(
         const Block & result_header,
