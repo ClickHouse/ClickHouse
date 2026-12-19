@@ -1,5 +1,10 @@
 SET max_insert_threads = 1;
 SET max_threads = 1;
+-- The test checks the physical order of rows by reading without ORDER BY.
+-- With parallel replicas the marks of a part are distributed among replicas
+-- (with a randomized index_granularity = 1 every row is a separate mark),
+-- so the order of rows in the result is not deterministic.
+SET enable_parallel_replicas = 0;
 
 DROP TABLE IF EXISTS tab_explicit_on;
 DROP TABLE IF EXISTS tab_default;
