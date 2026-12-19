@@ -1,0 +1,162 @@
+---
+title: 'DateTime 매개변수가 있는 매개변수화된 뷰(parameterized view)가 테이블에 직접 실행한 동일한 쿼리와 다른 행(rows)을 반환하는 이유는 무엇입니까?'
+sidebarTitle: '뷰(view)의 DateTime 매개변수와 시간대'
+slug: /resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone
+description: '매개변수화된 뷰(parameterized view)의 DateTime 매개변수는 비교 대상 컬럼의 시간대가 아니라 서버 시간대(server time zone)로 해석됩니다. 두 시간대를 일치시키는 방법을 알아봅니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Settings']
+keywords: ['parameterized view', 'query parameters', 'DateTime', 'time zone', 'session_timezone', 'serverTimeZone']
+---
+
+`{name:DateTime}`으로 선언된 매개변수에는 자체 시간대가 없으므로 그 값은 서버 시간대(server time zone)로 해석됩니다([`session_timezone`](/ko/reference/settings/session-settings/other#session_timezone)이 설정되어 있으면 해당 시간대로 해석됩니다). 반면 `DateTime('Europe/Rome')` 컬럼과 비교되는 문자열 리터럴(Literal)은 해당 컬럼의 시간대로 해석됩니다. 두 시간대가 다르면 매개변수화된 뷰(parameterized view)와 직접 실행한 쿼리가 서로 다른 시점을 기준으로 필터링하게 됩니다. 두 결과를 일치시키려면 `{name:DateTime('Europe/Rome')}`과 같이 컬럼과 동일한 시간대를 지정하여 매개변수를 선언하십시오.
+
+## 차이 재현하기 {#reproduce-the-difference}
+
+아래 출력은 시간대가 UTC인 서버에서 실행한 결과입니다. 사용 중인 서버의 시간대는 `SELECT serverTimeZone()`으로 확인할 수 있습니다.
+
+```sql
+CREATE TABLE events
+(
+    id UInt64,
+    timestamp DateTime('Europe/Rome')
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events VALUES
+    (1, '2024-01-01 12:30:00'),
+    (2, '2024-01-01 12:31:00'),
+    (3, '2024-01-01 12:31:30'),
+    (4, '2024-01-01 15:15:32');
+```
+
+문자열 리터럴(Literal)을 사용해 쿼리를 직접 실행하면 3개의 행(rows)이 반환됩니다:
+
+```sql
+SELECT *
+FROM events
+WHERE timestamp <= '2024-01-01 15:00:00'
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+동일한 조건을 사용하는 매개변수화된 뷰(parameterized view)는 4개의 행(rows)을 반환합니다.
+
+```sql
+CREATE VIEW events_until AS
+SELECT *
+FROM events
+WHERE timestamp <= {end_date:DateTime};
+
+SELECT *
+FROM events_until(end_date = '2024-01-01 15:00:00')
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+4. │  4 │ 2024-01-01 15:15:32 │
+   └────┴─────────────────────┘
+```
+
+## 이러한 현상이 발생하는 이유 {#why-this-happens}
+
+`DateTime` 값은 특정 시점으로 저장되며, 시간대는 텍스트와 이 값 사이의 상호 변환 방식만 결정합니다.
+
+* 직접 쿼리에서는 문자열 `'2024-01-01 15:00:00'`이 비교 대상 컬럼의 유형인 `DateTime('Europe/Rome')`으로 변환됩니다. 즉, 로마 시간 15:00을 의미합니다.
+* 뷰(view)에서는 값이 먼저 매개변수의 유형으로 변환됩니다. 시간대가 지정되지 않은 `DateTime`은 서버 시간대(server time zone)를 사용하므로, UTC 서버에서는 UTC 15:00, 즉 로마 시간 16:00을 의미합니다. 로마 시간 `15:15:32`인 행은 이 시점보다 앞서므로 필터(filter)를 통과합니다.
+
+```sql
+SELECT
+    toDateTime('2024-01-01 15:00:00', 'UTC') AS parameter_value,
+    toTimeZone(parameter_value, 'Europe/Rome') AS same_instant_in_rome;
+```
+
+```text
+   ┌─────parameter_value─┬─same_instant_in_rome─┐
+1. │ 2024-01-01 15:00:00 │  2024-01-01 16:00:00 │
+   └─────────────────────┴──────────────────────┘
+```
+
+이 동작은 뷰(view)에만 해당하지 않습니다. 일반 쿼리에서 사용하는 `DateTime` 타입의 [쿼리 매개변수(query parameter)](/ko/reference/syntax#defining-and-using-query-parameters)도 동일하게 동작합니다.
+
+## 해결 방법: 매개변수에 컬럼과 동일한 시간대 지정 {#fix-give-the-parameter-the-time-zone-of-the-column}
+
+```sql
+CREATE VIEW events_until_rome AS
+SELECT *
+FROM events
+WHERE timestamp <= {end_date:DateTime('Europe/Rome')};
+
+SELECT *
+FROM events_until_rome(end_date = '2024-01-01 15:00:00')
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+이제 결과(result)는 서버나 세션의 시간대에 따라 달라지지 않습니다.
+
+## 대안 {#alternatives}
+
+매개변수를 `String`으로 선언하십시오. 그러면 값은 쿼리에 직접 작성한 리터럴(Literal)과 똑같이, 비교 시점에 컬럼의 시간대를 기준으로 변환됩니다.
+
+```sql
+CREATE VIEW events_until_string AS
+SELECT *
+FROM events
+WHERE timestamp <= {end_date:String};
+
+SELECT *
+FROM events_until_string(end_date = '2024-01-01 15:00:00')
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+또는 뷰(view)는 그대로 두고 쿼리나 세션에 `session_timezone`을 설정하는 방법도 있습니다. 이 설정은 매개변수뿐 아니라, 쿼리에서 시간대를 명시적으로 지정하지 않은 모든 `DateTime` 값의 암시적 시간대를 변경합니다:
+
+```sql
+SELECT *
+FROM events_until(end_date = '2024-01-01 15:00:00')
+ORDER BY id
+SETTINGS session_timezone = 'Europe/Rome';
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+## 관련 페이지 {#related-pages}
+
+* [매개변수화된 뷰(parameterized views)](/ko/reference/statements/create/view#parameterized-view)
+* [매개변수화된 뷰(parameterized views) 사용 방법](/ko/resources/support-center/knowledge-base/materialized-views/how-to-use-parametrised-views)
+* [`DateTime` 데이터 타입](/ko/reference/data-types/datetime)
+* [`session_timezone` 설정](/ko/reference/settings/session-settings/other#session_timezone)
