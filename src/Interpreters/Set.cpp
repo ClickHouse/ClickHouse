@@ -15,11 +15,19 @@
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <fmt/format.h>
 
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
+#include <Functions/CastOverloadResolver.h>
 
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -722,16 +730,170 @@ std::shared_ptr<const Columns> Set::getSortedSetElements() const
     return sorted;
 }
 
+namespace
+{
+
+struct NarrowedProbe
+{
+    ColumnWithTypeAndName probe;
+    /// Rows with a nonzero byte past the width of the key type; never a NULL row.
+    ColumnPtr misfit_rows;
+};
+
+}
+
+/// `IN` pads a `FixedString(N)` member with zero bytes to compare it with a wider `FixedString(M)` value, but the cast to
+/// the key type refuses every wider value: a value whose bytes past N are zero matches its first N bytes, no other does.
+static std::optional<NarrowedProbe> narrowWiderFixedStrings(const ColumnWithTypeAndName & probe, const DataTypePtr & key_type)
+{
+    const DataTypePtr target_type = removeLowCardinalityAndNullable(key_type);
+    if (!isFixedString(target_type) && !isTuple(target_type))
+        return {};
+
+    const DataTypePtr probe_type = removeLowCardinality(probe.type);
+    const ColumnPtr column = probe.column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
+    {
+        auto narrowed = narrowWiderFixedStrings({nullable->getNestedColumnPtr(), removeNullable(probe_type), probe.name}, target_type);
+        if (!narrowed)
+            return {};
+        const ColumnPtr null_map = nullable->tryGetNullMapColumnPtr();
+        if (null_map)
+        {
+            auto misfit_rows = IColumn::mutate(std::move(narrowed->misfit_rows));
+            auto & misfit = assert_cast<ColumnUInt8 &>(*misfit_rows).getData();
+            const auto & is_null = assert_cast<const ColumnUInt8 &>(*null_map).getData();
+            for (size_t row = 0; row < misfit.size(); ++row)
+                misfit[row] &= !is_null[row];
+            narrowed->misfit_rows = std::move(misfit_rows);
+        }
+        narrowed->probe = {ColumnNullable::create(narrowed->probe.column, null_map), makeNullable(narrowed->probe.type), probe.name};
+        return narrowed;
+    }
+
+    if (const auto * probe_fixed = typeid_cast<const DataTypeFixedString *>(probe_type.get()))
+    {
+        const auto * key_fixed = typeid_cast<const DataTypeFixedString *>(target_type.get());
+        if (!key_fixed || key_fixed->getN() >= probe_fixed->getN())
+            return {};
+
+        const size_t from_n = probe_fixed->getN();
+        const size_t to_n = key_fixed->getN();
+        const auto & from_chars = assert_cast<const ColumnFixedString &>(*column).getChars();
+        const size_t rows = column->size();
+        auto narrowed = ColumnFixedString::create(to_n);
+        auto & to_chars = narrowed->getChars();
+        to_chars.resize(rows * to_n);
+        auto misfit_rows = ColumnUInt8::create(rows);
+        auto & misfit = misfit_rows->getData();
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const UInt8 * value = &from_chars[row * from_n];
+            memcpy(&to_chars[row * to_n], value, to_n);
+            misfit[row] = !memoryIsZero(value, to_n, from_n);
+        }
+        return NarrowedProbe{{std::move(narrowed), target_type, probe.name}, std::move(misfit_rows)};
+    }
+
+    if (const auto * probe_variant = typeid_cast<const DataTypeVariant *>(probe_type.get()))
+    {
+        const auto & variant_column = assert_cast<const ColumnVariant &>(*column);
+        DataTypes alternatives = probe_variant->getVariants();
+        Columns variants(variant_column.getVariants().begin(), variant_column.getVariants().end());
+        /// Both indexed by the local discriminator.
+        Columns variant_misfit_rows(variants.size());
+        VectorWithMemoryTracking<const UInt8 *> variant_misfit(variants.size(), nullptr);
+        bool narrowed_any = false;
+        for (size_t global = 0; global < alternatives.size(); ++global)
+        {
+            const auto local = variant_column.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(global));
+            auto narrowed = narrowWiderFixedStrings({variants[local], alternatives[global], probe.name}, target_type);
+            if (!narrowed)
+                continue;
+            variants[local] = std::move(narrowed->probe.column);
+            alternatives[global] = std::move(narrowed->probe.type);
+            variant_misfit_rows[local] = std::move(narrowed->misfit_rows);
+            variant_misfit[local] = assert_cast<const ColumnUInt8 &>(*variant_misfit_rows[local]).getData().data();
+            narrowed_any = true;
+        }
+        if (!narrowed_any)
+            return {};
+        /// The discriminators stay as they are, so the alternatives keep their order and must keep distinct names.
+        UnorderedSetWithMemoryTracking<String> names;
+        for (const auto & alternative : alternatives)
+        {
+            if (!names.insert(alternative->getName()).second)
+                return {};
+        }
+
+        const auto local_discriminators = variant_column.getLocalDiscriminators();
+        const auto offsets = variant_column.getOffsets();
+        auto misfit_rows = ColumnUInt8::create(column->size(), static_cast<UInt8>(0));
+        auto & misfit = misfit_rows->getData();
+        for (size_t row = 0; row < misfit.size(); ++row)
+        {
+            const auto local = local_discriminators[row];
+            if (local != ColumnVariant::NULL_DISCRIMINATOR && variant_misfit[local])
+                misfit[row] = variant_misfit[local][offsets[row]];
+        }
+        auto narrowed_column = ColumnVariant::create(
+            variant_column.getLocalDiscriminatorsPtr(), variant_column.getOffsetsPtr(), variants,
+            variant_column.getLocalToGlobalDiscriminatorsMapping());
+        auto narrowed_type = make_intrusive<DataTypeVariant>(alternatives, DataTypeVariant::FixedDiscriminatorOrder{});
+        return NarrowedProbe{{std::move(narrowed_column), std::move(narrowed_type), probe.name}, std::move(misfit_rows)};
+    }
+
+    const auto * probe_tuple = typeid_cast<const DataTypeTuple *>(probe_type.get());
+    const auto * key_tuple = typeid_cast<const DataTypeTuple *>(target_type.get());
+    if (!probe_tuple || !key_tuple)
+        return {};
+    const auto positions = tryGetTupleCastElementPositions(*probe_tuple, *key_tuple);
+    if (!positions)
+        return {};
+
+    Columns elements = assert_cast<const ColumnTuple &>(*column).getColumnsCopy();
+    DataTypes element_types = probe_tuple->getElements();
+    ColumnPtr misfit_rows;
+    bool narrowed_any = false;
+    for (size_t i = 0; i < positions->size(); ++i)
+    {
+        if (!(*positions)[i])
+            continue;
+        const size_t from_index = *(*positions)[i];
+        if (auto narrowed = narrowWiderFixedStrings({elements[from_index], element_types[from_index], probe.name}, key_tuple->getElements()[i]))
+        {
+            elements[from_index] = std::move(narrowed->probe.column);
+            element_types[from_index] = std::move(narrowed->probe.type);
+            misfit_rows = mergeNullMaps(std::move(misfit_rows), narrowed->misfit_rows);
+            narrowed_any = true;
+        }
+    }
+    if (!narrowed_any)
+        return {};
+
+    const DataTypePtr type = probe_tuple->hasExplicitNames()
+        ? make_intrusive<DataTypeTuple>(element_types, probe_tuple->getElementNames())
+        : make_intrusive<DataTypeTuple>(element_types);
+    return NarrowedProbe{{ColumnTuple::create(elements), type, probe.name}, std::move(misfit_rows)};
+}
+
 ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const
 {
     /// The constant columns to the left of `IN` are not supported directly, so they are materialized. The key
     /// types have no top-level `LowCardinality`, see `setHeader`, and without it the NULLs of a
     /// `LowCardinality(Nullable)` probe are those of a `Nullable` one.
-    const ColumnWithTypeAndName probe = {
+    ColumnWithTypeAndName probe = {
         column.column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality(),
         removeLowCardinality(column.type),
         column.name};
     const DataTypePtr & key_type = data_types[key];
+
+    if (auto narrowed = narrowWiderFixedStrings(probe, key_type))
+    {
+        probe = std::move(narrowed->probe);
+        non_member_rows = mergeNullMaps(std::move(non_member_rows), narrowed->misfit_rows);
+    }
 
     ColumnPtr result;
     if (canContainNull(*key_type) && !key_type->isNullable() && !probe.type->isNullable())
