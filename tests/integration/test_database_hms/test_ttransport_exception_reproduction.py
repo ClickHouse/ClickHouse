@@ -11,7 +11,7 @@ from helpers.config_cluster import minio_secret_key, minio_access_key
 from helpers.s3_tools import list_s3_objects, remove_directory
 from pyiceberg.catalog import load_catalog
 from pyiceberg.schema import Schema
-from pyiceberg.types import NestedField, StringType, LongType
+from pyiceberg.types import NestedField, StringType, LongType, StructType
 
 
 # Default schema for test tables
@@ -70,6 +70,52 @@ def started_cluster():
         yield cluster
     finally:
         cluster.shutdown()
+
+
+def test_nested_struct_field_names(started_cluster):
+    wait_for_hms(started_cluster)
+    node = started_cluster.instances["node1"]
+    catalog = load_hive_catalog(started_cluster)
+    database = f"nested_struct_{uuid.uuid4().hex}"
+    identifier = f"{database}.events"
+    table_name = f"{database}.`{identifier}`"
+    prefix = f"data/{database}/events"
+    details = StructType(
+        NestedField(2, "a", StructType(NestedField(4, "x", LongType()))),
+        NestedField(3, "b", StructType(NestedField(5, "x", LongType()))),
+    )
+    catalog.create_namespace(database)
+    table = catalog.create_table(
+        identifier=identifier,
+        schema=Schema(NestedField(1, "details", details)),
+        location=f"s3a://warehouse-hms/{prefix}",
+    )
+    try:
+        table.append(pa.table({"details": [{"a": {"x": 10}, "b": {"x": 20}}]}))
+        node.query(
+            f"CREATE DATABASE {database} "
+            f"ENGINE = DataLakeCatalog('thrift://hive:9083', '{minio_access_key}', '{minio_secret_key}') "
+            "SETTINGS catalog_type = 'hive', warehouse = 'warehouse_test', "
+            "storage_endpoint = 'http://minio1:9001'"
+        )
+        expected = "Tuple(a Tuple(x Nullable(Int64)), b Tuple(x Nullable(Int64)))"
+        ddl = node.query(f"SHOW CREATE TABLE {table_name} FORMAT TSVRaw")
+        assert "".join(expected.split()) in "".join(ddl.split())
+        assert node.query(
+            f"SELECT type FROM system.columns WHERE database = '{database}' "
+            f"AND table = '{identifier}' AND name = 'details'",
+            settings={"show_data_lake_catalogs_in_system_tables": 1},
+        ).strip() == expected
+        description = node.query(
+            f"DESCRIBE TABLE {table_name}", settings={"print_pretty_type_names": 0}
+        )
+        assert description.split("\t")[1] == expected
+        assert node.query(f"SELECT details.a.x, details.b.x FROM {table_name}") == "10\t20\n"
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {database}")
+        catalog.drop_table(identifier)
+        catalog.drop_namespace(database)
+        remove_directory(started_cluster.minio_client, "warehouse-hms", prefix)
 
 
 def test_insert_rejected_before_staging_files(started_cluster):
