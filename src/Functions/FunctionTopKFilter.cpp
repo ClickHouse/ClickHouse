@@ -176,8 +176,12 @@ private:
         {
             ColumnPtr dictionary = column_low_cardinality->getDictionary().getNestedColumn();
             ColumnPtr indexes = column_low_cardinality->getIndexesPtr();
-            /// A dictionary shared by many blocks can be much larger than the block: then only the values it uses.
-            if (dictionary->size() > 8 * input_rows_count)
+            /// A dictionary shared by many blocks can be much larger than the block: then compare only the values it uses.
+            /// Collecting them remaps the index of every row and copies the used values, which costs several comparisons per row,
+            /// so it pays only when the dictionary is several times larger than the block. The measured break-even is about 16x
+            /// for a plain `String` comparison and below 8x for a comparison through a collator; this ratio is between the two.
+            static constexpr size_t min_dictionary_to_block_ratio_to_collect_used_values = 8;
+            if (dictionary->size() > min_dictionary_to_block_ratio_to_collect_used_values * input_rows_count)
             {
                 auto used = column_low_cardinality->getMinimalDictionaryEncodedColumn(0, input_rows_count);
                 dictionary = std::move(used.dictionary);
