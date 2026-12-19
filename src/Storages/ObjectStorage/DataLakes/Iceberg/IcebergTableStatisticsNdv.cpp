@@ -11,6 +11,7 @@
 #include <Processors/Formats/Impl/Puffin/PuffinThetaSketch.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromFileBase.h>
@@ -32,12 +33,18 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
 
 namespace Setting
 {
     extern const SettingsBool iceberg_write_table_statistics_ndv;
+}
+
+namespace FailPoints
+{
+    extern const char iceberg_writes_lose_statistics_write_response[];
 }
 
 struct IcebergColumnSketches::ColumnSketch
@@ -110,6 +117,18 @@ namespace
 {
 
 using SketchByFieldId = std::map<Int32, PuffinColumnThetaSketch::Serialized>;
+
+void tryRemoveStatisticsFile(const ObjectStoragePtr & object_storage, const String & path)
+{
+    try
+    {
+        object_storage->removeObjectIfExists(StoredObject(path));
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger("IcebergTableStatisticsNdv"), fmt::format("Best-effort cleanup failed for {}", path));
+    }
+}
 
 /// How the current top-level fields differ from the schema a snapshot was written with.
 struct SchemaChanges
@@ -193,8 +212,12 @@ public:
     }
 
     /// Writes `sketches` as the Puffin file `path` and registers it in the `statistics` of the metadata, in place of the
-    /// parent snapshot's entry if `union_with_parent`.
-    void write(const SketchByFieldId & sketches, const Iceberg::IcebergPathFromMetadata & path, bool union_with_parent)
+    /// parent snapshot's entry if `union_with_parent`. With `pending_write`, the file is written on the IO pool.
+    void write(
+        const SketchByFieldId & sketches,
+        const Iceberg::IcebergPathFromMetadata & path,
+        bool union_with_parent,
+        IcebergStatisticsNdvPendingWrite * pending_write)
     {
         const Int64 snapshot_id = snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
         /// Format version 1 has no sequence numbers.
@@ -212,9 +235,7 @@ public:
         }
         const size_t footer_size = writer.finalize();
         out.finalize();
-        const String & file = out.str();
-
-        Iceberg::writeMessageToFile(file, resolver.resolve(path), object_storage, context, /*write_if_none_match=*/ "");
+        String & file = out.str();
 
         Poco::JSON::Object::Ptr statistics_entry = new Poco::JSON::Object;
         statistics_entry->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
@@ -222,6 +243,27 @@ public:
         statistics_entry->set(Iceberg::f_metadata_file_size_in_bytes, file.size());
         statistics_entry->set(Iceberg::f_file_footer_size_in_bytes, footer_size);
         statistics_entry->set(Iceberg::f_blob_metadata, blob_metadata);
+
+        const String path_in_storage = resolver.resolve(path);
+        auto put = [content = std::move(file), path_in_storage, object_storage_ = object_storage, context_ = context]
+        {
+            Iceberg::writeMessageToFile(content, path_in_storage, object_storage_, context_, /*write_if_none_match=*/ "");
+            fiu_do_on(FailPoints::iceberg_writes_lose_statistics_write_response,
+            {
+                throw Exception(ErrorCodes::NETWORK_ERROR, "Failpoint lost the response to the statistics file write");
+            });
+        };
+        if (pending_write)
+        {
+            pending_write->path_in_storage = path_in_storage;
+            pending_write->object_storage = object_storage;
+            pending_write->metadata = metadata;
+            pending_write->statistics_before = metadata->getArray(Iceberg::f_statistics);
+            pending_write->future
+                = scheduleFromThreadPoolUnsafe<void>(std::move(put), getIOThreadPool().get(), ThreadName::ICEBERG_ITERATOR);
+        }
+        else
+            put();
 
         const Int64 replaced_snapshot_id = union_with_parent ? snapshot->optValue<Int64>(Iceberg::f_parent_snapshot_id, -1) : -1;
         const auto entries = metadata->getArray(Iceberg::f_statistics);
@@ -363,7 +405,8 @@ std::optional<String> writeStatisticsNdv(
     FileNamesGenerator & generator,
     const Iceberg::IcebergPathResolver & resolver,
     const ObjectStoragePtr & object_storage,
-    const ContextPtr & context)
+    const ContextPtr & context,
+    IcebergStatisticsNdvPendingWrite * pending_write)
 {
     chassert(finish_new_sketches || union_with_parent);
     const auto log = getLogger("IcebergTableStatisticsNdv");
@@ -413,7 +456,7 @@ std::optional<String> writeStatisticsNdv(
 
         const auto path = generator.generateStatisticsFileName(snapshot_id);
         statistics_file_path = resolver.resolve(path);
-        snapshot_statistics.write(sketches, path, union_with_parent);
+        snapshot_statistics.write(sketches, path, union_with_parent, pending_write);
         LOG_DEBUG(log, "Snapshot {}: wrote statistics file {} with {} columns", snapshot_id, statistics_file_path, sketches.size());
         return statistics_file_path;
     }
@@ -422,14 +465,9 @@ std::optional<String> writeStatisticsNdv(
         tryLogCurrentException(log, fmt::format("Snapshot {}: cannot write the statistics file", snapshot_id));
         if (!statistics_file_path.empty())
         {
-            try
-            {
-                object_storage->removeObjectIfExists(StoredObject(statistics_file_path));
-            }
-            catch (...)
-            {
-                tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", statistics_file_path));
-            }
+            if (pending_write)
+                pending_write->wait();
+            tryRemoveStatisticsFile(object_storage, statistics_file_path);
         }
         return {};
     }
@@ -450,7 +488,8 @@ std::optional<String> writeIcebergTableStatisticsNdv(
     std::function<IcebergColumnSketches::Finished()> finish_new_sketches;
     if (column_sketches)
         finish_new_sketches = [&] { return column_sketches->finish(); };
-    return writeStatisticsNdv(finish_new_sketches, union_with_parent, metadata, snapshot, generator, resolver, object_storage, context);
+    return writeStatisticsNdv(
+        finish_new_sketches, union_with_parent, metadata, snapshot, generator, resolver, object_storage, context, nullptr);
 }
 
 std::optional<String> writeIcebergTableStatisticsNdv(
@@ -461,7 +500,8 @@ std::optional<String> writeIcebergTableStatisticsNdv(
     FileNamesGenerator & generator,
     const Iceberg::IcebergPathResolver & resolver,
     const ObjectStoragePtr & object_storage,
-    const ContextPtr & context)
+    const ContextPtr & context,
+    IcebergStatisticsNdvPendingWrite * pending_write)
 {
     const auto union_sketches = [&]() -> IcebergColumnSketches::Finished
     {
@@ -479,7 +519,27 @@ std::optional<String> writeIcebergTableStatisticsNdv(
             result.emplace(field_id, unionThetaSketches(sketches).bytes);
         return result;
     };
-    return writeStatisticsNdv(union_sketches, union_with_parent, metadata, snapshot, generator, resolver, object_storage, context);
+    return writeStatisticsNdv(
+        union_sketches, union_with_parent, metadata, snapshot, generator, resolver, object_storage, context, pending_write);
+}
+
+void IcebergStatisticsNdvPendingWrite::wait()
+{
+    if (!future.valid())
+        return;
+    try
+    {
+        future.get();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger("IcebergTableStatisticsNdv"), fmt::format("Cannot write the statistics file {}", path_in_storage));
+        if (statistics_before)
+            metadata->set(Iceberg::f_statistics, statistics_before);
+        else
+            metadata->remove(Iceberg::f_statistics);
+        tryRemoveStatisticsFile(object_storage, path_in_storage);
+    }
 }
 
 bool canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(const Poco::JSON::Object::Ptr & metadata)
