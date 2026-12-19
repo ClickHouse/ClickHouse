@@ -29,14 +29,6 @@
 #include <Poco/Net/SecureStreamSocket.h>
 #endif
 
-namespace
-{
-
-/// Must match `KeeperClientBase::completeQueryPrefix` word breaks.
-char WORD_BREAK_CHARACTERS[] = " \t\v\f\a\b\r\n";
-
-}
-
 namespace DB
 {
 
@@ -104,7 +96,7 @@ String KeeperClient::executeFourLetterCommand(const String & command)
 /// For example, if the user typed "ls /foo/b" and pressed Tab, prefix = "ls /foo/b".
 std::vector<String> KeeperClient::getCompletions(const String & prefix) const
 {
-    return completeQueryPrefix(prefix).completions;
+    return completeQueryPrefix(prefix, [this] { return zookeeper; }).completions;
 }
 
 
@@ -277,6 +269,7 @@ bool KeeperClient::processQueryText(const String & text, bool is_interactive)
 void KeeperClient::runInteractiveLineReader()
 {
 
+    auto word_break_characters = std::to_array(WORD_BREAK_CHARACTERS);
     LineReader::Patterns query_extenders = {"\\"};
     LineReader::Patterns query_delimiters = {};
 
@@ -289,7 +282,7 @@ void KeeperClient::runInteractiveLineReader()
         .ignore_shell_suspend = false,
         .extenders = query_extenders,
         .delimiters = query_delimiters,
-        .word_break_characters = WORD_BREAK_CHARACTERS,
+        .word_break_characters = word_break_characters,
         .highlighter = {},
     };
     LineReader lr(std::move(reader_options));

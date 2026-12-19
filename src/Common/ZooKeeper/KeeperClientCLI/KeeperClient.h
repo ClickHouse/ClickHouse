@@ -7,6 +7,7 @@
 #include <Core/Names.h>
 #include <future>
 #include <map>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -27,22 +28,22 @@ constexpr std::array<const char *, 31> four_letter_word_commands
         "jmdp",
     };
 
-/// Format a ZooKeeper node name for display and round-tripping through the parser.
-/// Returns the name bare when it contains no special characters, or wrapped in
-/// single quotes with \' and \\ escaping otherwise. The result is always parseable
-/// by parseKeeperArg (either as a bare token or as an inline quoted segment).
+/// Escape spaces and backslashes, or quote names containing other special characters.
 /// Used by both `ls` output and tab completion.
 String formatKeeperNodeName(const String & name);
 
 /// Result of `KeeperClientBase::completeQueryPrefix`.
 /// `completions` are texts that replace `prefix[replace_start:]` (same contract as
-/// replxx last-word completion). Each entry starts with `prefix[replace_start:]`.
+/// the line editor). Each entry starts with `prefix[replace_start:]`.
 /// `replace_start` is a UTF-8 byte offset into `prefix`
 /// (C++ `String` index), not a Unicode code-point or UTF-16 index.
 struct KeeperCompletionResult
 {
     std::vector<String> completions;
     size_t replace_start = 0;
+    /// When the limit is exceeded, return the count and common prefix without listing matches.
+    size_t count = 0;
+    String common_prefix;
 };
 
 class KeeperClientBase
@@ -64,13 +65,13 @@ public:
     /// Process-wide command registry, initialized exactly once (thread-safe).
     static const CommandsMap & getCommands();
 
-    /// Sorted command names plus four-letter words, for completion.
-    static const std::vector<String> & getRegisteredCommandNames();
+    static constexpr char WORD_BREAK_CHARACTERS[] = " \t\v\f\a\b\r\n";
 
     /// Tab-complete a CLI line prefix (text up to the cursor), shared by
     /// clickhouse-keeper-client and the Keeper HTTP dashboard.
-    /// Requires `zookeeper` for path-argument completion.
-    KeeperCompletionResult completeQueryPrefix(const String & prefix) const;
+    /// Only path completion needs a Keeper session. A zero limit requests all matches.
+    KeeperCompletionResult completeQueryPrefix(
+        std::string_view prefix, const std::function<zkutil::ZooKeeperPtr()> & get_zookeeper, size_t limit = 0) const;
 
     zkutil::ZooKeeperPtr zookeeper;
     String cwd = "/";

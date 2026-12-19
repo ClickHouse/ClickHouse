@@ -64,6 +64,7 @@ TEST(KeeperClientParser, FormatKeeperNodeNameRoundTrip)
         "dq\"node",
         "semi;colon",
         "a-b.c_1",
+        "part--name",
     };
 
     for (const auto & name : names)

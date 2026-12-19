@@ -83,6 +83,7 @@ Success response (HTTP 200):
 
 Query parameters:
 - `complete` - When present, tab-completes the CLI line prefix given as the parameter value (text up to the cursor). An empty value lists all registered command names. No command is executed.
+- `complete_limit` - Maximum number of matches to list. Omit it or set it to `0` to request all matches. Only applies to `complete`.
 - `command` - The command to execute (required unless `complete` is set)
 - `cwd` - Current working directory for path-based commands and completion; must be an absolute path (default: `/`)
 
@@ -102,6 +103,19 @@ Response:
 ```
 
 Each entry in `completions` replaces the `complete` text from byte offset `replace_start` to the end. In this example the offset is 3, so the candidates replace `/cli`.
+
+If the number of matches exceeds `complete_limit`, Keeper returns an empty `completions` array, the total `completion_count`, and the `common_prefix` to insert at the same byte offset. For example, adding `&complete_limit=1` to the request above gives the following response.
+
+```json
+{
+  "completions": [],
+  "replace_start": 3,
+  "completion_count": 2,
+  "common_prefix": "/clickhouse"
+}
+```
+
+The dashboard uses a limit of 1,000 and repeats the request without a limit if you confirm that you want to see all matches.
 
 #### Execute command {#execute-command}
 
@@ -128,7 +142,7 @@ Failed `cd` (path does not exist; working directory unchanged):
 
 ```json
 {
-  "result": "Path /does_not_exist does not exist\n"
+  "result": "Path \"/does_not_exist\" does not exist\n"
 }
 ```
 

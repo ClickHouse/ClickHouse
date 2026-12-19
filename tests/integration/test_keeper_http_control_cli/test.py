@@ -97,12 +97,14 @@ def test_http_commands_cd_returns_cwd(started_cluster):
         params={"command": f"create '{dirname}' _", "cwd": "/"},
     )
     assert create_dir.status_code == 200
+    assert create_dir.json() == {"result": ""}
 
     create_spaced = requests.get(
         "http://{host}:{port}/api/v1/commands".format(host=leader.ip_address, port=9182),
         params={"command": f"create '/{dirname}/{spaced}' _", "cwd": "/"},
     )
     assert create_spaced.status_code == 200
+    assert create_spaced.json() == {"result": ""}
 
     cd_ok = requests.get(
         "http://{host}:{port}/api/v1/commands".format(host=leader.ip_address, port=9182),
@@ -127,7 +129,7 @@ def test_http_commands_cd_returns_cwd(started_cluster):
     assert cd_missing.status_code == 200
     body = cd_missing.json()
     assert "cwd" not in body  # unchanged on failure
-    assert "does not exist" in body["result"]
+    assert body["result"] == 'Path "/does_not_exist_cd_cwd" does not exist\n'
 
     with keeper_utils.KeeperClient.from_cluster(
         cluster, keeper_ip=leader.ip_address, port=9181
@@ -178,271 +180,109 @@ def test_http_commands_rejects_invalid_cwd(started_cluster):
     assert complete_response.status_code == 400
     assert complete_response.json()["message"] == "Invalid cwd: must be an absolute path starting with '/'."
 
+
+def check_completions(url, dirname):
+    def query(**params):
+        response = requests.get(url, params=params, timeout=10)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def complete(prefix, **params):
+        return query(complete=prefix, **params)
+
+    def create(name, value="_"):
+        escaped = name.replace("\\", "\\\\").replace("'", "\\'")
+        assert query(command=f"create '/{escaped}' {value}") == {"result": ""}
+
+    commands = complete("")["completions"]
+    assert commands == sorted(commands)
+    assert {"ls", "create", "get", "rmr", "cd", "help", "ruok", "mntr", "conf", "srvr"} <= set(commands)
+    assert complete("  ") == {"completions": commands, "replace_start": 2}
+    assert complete("cre", command="ruok") == {
+        "completions": ["create"],
+        "replace_start": 0,
+    }
+    assert complete("c", complete_limit=1) == {
+        "completions": [],
+        "completion_count": sum(name.startswith("c") for name in commands),
+        "common_prefix": "c",
+        "replace_start": 0,
+    }
+    assert complete("  cre") == {"completions": ["create"], "replace_start": 2}
+    assert complete("ls /does_not_exist/") == {"completions": [], "replace_start": 3}
+
+    create(dirname)
+    cwd = f"/{dirname}"
+    create(f"{dirname}/alpha")
+    create(f"{dirname}/alpha/child")
+    create(f"{dirname}/alpine")
+    for head in ("create ", "  create ", "create '已有' "):
+        assert complete(f"{head}{cwd}/alph") == {
+            "completions": [f"{cwd}/alpha/"],
+            "replace_start": len(head.encode()),
+        }
+
+    # At the limit we still get the full list, including directory suffixes.
+    full = {"completions": ["alpha/", "alpine"], "replace_start": 3}
+    assert complete("ls ", cwd=cwd) == full
+    assert complete("ls ", cwd=cwd, complete_limit=0) == full
+    assert complete("ls ", cwd=cwd, complete_limit=2) == full
+    assert complete("ls a", cwd=cwd, complete_limit=1) == {
+        "completions": [],
+        "completion_count": 2,
+        "common_prefix": "alp",
+        "replace_start": 3,
+    }
+    for invalid in ("-1", "1x", ""):
+        response = requests.get(
+            url, params={"complete": "ls ", "complete_limit": invalid}, timeout=10
+        )
+        assert response.status_code == 400, response.text
+
+    # Apply the returned UTF-8 byte offset exactly as the dashboard does, then
+    # execute the completion to check both escaping and tokenization.
+    for name, typed, value in (
+        ("space node", "space", "space-val"),
+        ("back\\slash", "back", "slash-val"),
+        ("app;2", "'app", "quoted"),
+        ("my node (1)", "'my no", "special"),
+        ("it's here", "'it", "apostrophe"),
+        ('double"quote', '"dou', "double"),
+        ("part--name", "'part", "dashes"),
+    ):
+        create(f"{dirname}/{name}", value)
+        prefix = f"get {cwd}/{typed}"
+        body = complete(prefix)
+        (match,) = body["completions"]
+        head = prefix.encode()[: body["replace_start"]].decode()
+        assert query(command=head + match) == {"result": value + "\n"}
+
+    assert complete(f"get {cwd}/my\\ no")["completions"] == []
+    assert complete(f"ls {cwd}/")["completions"] == [
+        f"{cwd}/alpha/", f"{cwd}/alpine", f"{cwd}/back\\\\slash", f"{cwd}/space\\ node"
+    ]
+    for name in ("😀one", "😁two"):
+        create(f"{dirname}/emoji {name}")
+    # The differing code points share leading UTF-8 bytes.
+    assert complete("get 'emoji ", cwd=cwd, complete_limit=1) == {
+        "completions": [],
+        "completion_count": 2,
+        "common_prefix": "",
+        "replace_start": len("get 'emoji "),
+    }
+
+
 def test_http_commands_complete(started_cluster):
     leader = keeper_utils.get_leader(cluster, [node1, node2, node3])
-    prefix = str(uuid.uuid4())
-    dirname = f"{prefix}_comp"
-    child_a = f"{prefix}_alpha"
-    child_b = f"{prefix}_beta"
-
-    for path in (dirname, f"{dirname}/{child_a}", f"{dirname}/{child_b}"):
-        response = requests.get(
-            "http://{host}:{port}/api/v1/commands".format(
-                host=leader.ip_address, port=9182
-            ),
-            params={"command": f"create '/{path}' _", "cwd": "/"},
-        )
-        assert response.status_code == 200
-
-    # Empty complete prefix lists all registered command names.
-    all_resp = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"complete": "", "cwd": "/"},
-    )
-    assert all_resp.status_code == 200
-    all_commands = all_resp.json()["completions"]
-    assert isinstance(all_commands, list)
-    for expected in ("ls", "create", "get", "rmr", "cd", "help", "ruok", "mntr", "conf", "srvr"):
-        assert expected in all_commands
-    assert all_commands == sorted(all_commands)
-    assert len(all_commands) == len(set(all_commands))
-
-    # Command-name completion
-    cmd_resp = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"complete": "cre", "cwd": "/"},
-    )
-    assert cmd_resp.status_code == 200
-    cmd_body = cmd_resp.json()
-    assert cmd_body["replace_start"] == 0
-    assert "create" in cmd_body["completions"]
-    assert all(c.startswith("cre") for c in cmd_body["completions"])
-
-    # Leading whitespace must not break command-name completion: filter against the
-    # trimmed command prefix and keep indentation via replace_start.
-    indented_resp = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"complete": "  cre", "cwd": "/"},
-    )
-    assert indented_resp.status_code == 200
-    indented_body = indented_resp.json()
-    assert indented_body["replace_start"] == 2
-    assert "create" in indented_body["completions"]
-    assert all(c.startswith("cre") for c in indented_body["completions"])
-    assert "  cre"[: indented_body["replace_start"]] + "create" == "  create"
-
-    spaces_only_resp = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"complete": "  ", "cwd": "/"},
-    )
-    assert spaces_only_resp.status_code == 200
-    spaces_only_body = spaces_only_resp.json()
-    assert spaces_only_body["replace_start"] == 2
-    assert "ls" in spaces_only_body["completions"]
-    assert "create" in spaces_only_body["completions"]
-
-    # Path completion for the argument at the end of the prefix (cursor position).
-    # Dashboard sends only text up to the caret, then re-appends any suffix itself.
-    multi_prefix = f"create /{dirname}/{prefix}_a"
-    multi_suffix = " myvalue"
-    multi_resp = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"complete": multi_prefix, "cwd": "/"},
-    )
-    assert multi_resp.status_code == 200
-    multi_body = multi_resp.json()
-    assert multi_body["replace_start"] == len("create ".encode("utf-8"))
-    multi_matches = [c for c in multi_body["completions"] if child_a in c]
-    assert len(multi_matches) == 1
-    # replace_start is a UTF-8 byte offset into `complete`, not a Unicode index.
-    multi_head = multi_prefix.encode("utf-8")[: multi_body["replace_start"]].decode("utf-8")
-    rewritten = multi_head + multi_matches[0] + multi_suffix
-    assert rewritten.endswith(" myvalue")
-    assert f"/{dirname}/{child_a}" in rewritten
-
-    # Leading whitespace before the command must still allow path completion.
-    indented_path_prefix = f"  create /{dirname}/{prefix}_a"
-    indented_path_resp = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"complete": indented_path_prefix, "cwd": "/"},
-    )
-    assert indented_path_resp.status_code == 200
-    indented_path_body = indented_path_resp.json()
-    assert indented_path_body["replace_start"] == len("  create ".encode("utf-8"))
-    indented_path_matches = [
-        c for c in indented_path_body["completions"] if child_a in c
-    ]
-    assert len(indented_path_matches) == 1
-    indented_rewritten = (
-        indented_path_prefix.encode("utf-8")[: indented_path_body["replace_start"]].decode(
-            "utf-8"
-        )
-        + indented_path_matches[0]
-        + multi_suffix
-    )
-    assert indented_rewritten.startswith("  create ")
-    assert f"/{dirname}/{child_a}" in indented_rewritten
-
-    # Non-ASCII text before replace_start must keep the UTF-8 byte offset contract.
-    # Python/JS string indexes would land mid-argument if treated as code points.
-    unicode_head = "create '已有' "
-    unicode_prefix = f"{unicode_head}/{dirname}/{prefix}_a"
-    unicode_resp = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"complete": unicode_prefix, "cwd": "/"},
-    )
-    assert unicode_resp.status_code == 200
-    unicode_body = unicode_resp.json()
-    assert unicode_body["replace_start"] == len(unicode_head.encode("utf-8"))
-    assert unicode_body["replace_start"] != len(unicode_head)  # code points != bytes
-    unicode_matches = [c for c in unicode_body["completions"] if child_a in c]
-    assert len(unicode_matches) == 1
-    rewritten_unicode = (
-        unicode_prefix.encode("utf-8")[: unicode_body["replace_start"]].decode("utf-8")
-        + unicode_matches[0]
-        + multi_suffix
-    )
-    assert rewritten_unicode.startswith(unicode_head)
-    assert f"/{dirname}/{child_a}" in rewritten_unicode
-    assert rewritten_unicode.endswith(" myvalue")
-
-    # Missing parent: Tab is best-effort (empty completions, HTTP 200), not 500.
-    missing_parent_resp = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"complete": "ls /does_not_exist/", "cwd": "/"},
-    )
-    assert missing_parent_resp.status_code == 200
-    missing_parent_body = missing_parent_resp.json()
-    assert missing_parent_body["completions"] == []
-    assert missing_parent_body["replace_start"] == len("ls ".encode("utf-8"))
-
-    # Completions must be executable over HTTP as-is (escaped space / backslash).
-    spaced_name = f"{prefix}_space node"
-    slash_name = f"{prefix}_back\\slash"
-    for name, value in ((spaced_name, "space-val"), (slash_name, "slash-val")):
-        created = requests.get(
-            "http://{host}:{port}/api/v1/commands".format(
-                host=leader.ip_address, port=9182
-            ),
-            params={"command": f"create '/{dirname}/{name}' '{value}'", "cwd": "/"},
-        )
-        assert created.status_code == 200
-
-    def execute_completed(complete_prefix, expected_value):
-        complete_resp = requests.get(
-            "http://{host}:{port}/api/v1/commands".format(
-                host=leader.ip_address, port=9182
-            ),
-            params={"complete": complete_prefix, "cwd": "/"},
-        )
-        assert complete_resp.status_code == 200
-        complete_body = complete_resp.json()
-        assert complete_body["completions"], complete_body
-        head = complete_prefix.encode("utf-8")[: complete_body["replace_start"]].decode(
-            "utf-8"
-        )
-        reconstructed = head + complete_body["completions"][0]
-        exec_resp = requests.get(
-            "http://{host}:{port}/api/v1/commands".format(
-                host=leader.ip_address, port=9182
-            ),
-            params={"command": reconstructed, "cwd": "/"},
-        )
-        assert exec_resp.status_code == 200, reconstructed
-        assert expected_value in exec_resp.json()["result"], (
-            reconstructed,
-            exec_resp.json(),
-        )
-
-    execute_completed(f"get /{dirname}/{prefix}_space", "space-val")
-    execute_completed(f"get /{dirname}/{prefix}_back", "slash-val")
-
-    # Quoted display forms (e.g. `app;2` → `'app;2'`) must not appear when the
-    # typed last word is the bare parent path; they would shrink LCP.
-    quoted_child = f"{prefix}_app;2"
-    created_quoted = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"command": f"create '/{dirname}/{quoted_child}' q", "cwd": "/"},
-    )
-    assert created_quoted.status_code == 200
-
-    parent_complete = f"ls /{dirname}/"
-    parent_resp = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"complete": parent_complete, "cwd": "/"},
-    )
-    assert parent_resp.status_code == 200
-    parent_body = parent_resp.json()
-    last_word = parent_complete.encode("utf-8")[parent_body["replace_start"] :].decode("utf-8")
-    assert parent_body["completions"]
-    assert all(c.startswith(last_word) for c in parent_body["completions"])
-    assert all("'" not in c for c in parent_body["completions"])
-    assert any(child_a in c for c in parent_body["completions"])
-
-    quoted_typed = f"ls /{dirname}/'"
-    quoted_resp = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"complete": quoted_typed, "cwd": "/"},
-    )
-    assert quoted_resp.status_code == 200
-    quoted_body = quoted_resp.json()
-    quoted_last_word = quoted_typed.encode("utf-8")[quoted_body["replace_start"] :].decode(
-        "utf-8"
-    )
-    assert quoted_body["completions"]
-    assert all(c.startswith(quoted_last_word) for c in quoted_body["completions"])
-    assert any(quoted_child in c for c in quoted_body["completions"])
-
-    special_name = f"{prefix}_my node (1)"
-    created_special = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"command": f"create '/{dirname}/{special_name}' s", "cwd": "/"},
-    )
-    assert created_special.status_code == 200
-    # Include `{prefix}_` so the child matches before the quote filter runs.
-    # A bare prefix must not complete a name that `formatKeeperNodeName` quotes.
-    special_complete = f"get /{dirname}/{prefix}_my\\ no"
-    special_resp = requests.get(
-        "http://{host}:{port}/api/v1/commands".format(
-            host=leader.ip_address, port=9182
-        ),
-        params={"complete": special_complete, "cwd": "/"},
-    )
-    assert special_resp.status_code == 200
-    special_body = special_resp.json()
-    assert special_body["completions"] == []
-
-    # Opening a quote still completes the same node, and the result executes.
-    execute_completed(f"get '/{dirname}/{prefix}_my no", "s")
-
+    dirname = f"{uuid.uuid4()}_comp"
     with keeper_utils.KeeperClient.from_cluster(
         cluster, keeper_ip=leader.ip_address, port=9181
     ) as client:
-        client.rmr(dirname)
+        try:
+            check_completions(f"http://{leader.ip_address}:9182/api/v1/commands", dirname)
+        finally:
+            if client.exists(dirname):
+                client.rmr(dirname)
 
 
 def test_http_commands_quoted_semicolon_node(started_cluster):
@@ -462,7 +302,7 @@ def test_http_commands_quoted_semicolon_node(started_cluster):
         client.rm(path)
 
 
-def test_http_commands_rejects_invalid_cwd_without_quorum(started_cluster):
+def test_http_commands_without_quorum(started_cluster):
     url = "http://{host}:{port}/api/v1/commands".format(host=node1.ip_address, port=9182)
     # After the restart node1 has no Keeper session, and without quorum it cannot create one.
     node1.restart_clickhouse()
@@ -470,6 +310,11 @@ def test_http_commands_rejects_invalid_cwd_without_quorum(started_cluster):
     node3.stop_clickhouse()
     try:
         keeper_utils.wait_until_quorum_lost(cluster, node1)
+        for prefix in ("", "cre"):
+            response = requests.get(url, params={"complete": prefix}, timeout=10)
+            assert response.status_code == 200, response.text
+            assert "create" in response.json()["completions"]
+
         response = requests.get(url, params={"command": "ls", "cwd": "relative/path"}, timeout=60)
         assert response.status_code == 400
         assert response.json()["message"] == "Invalid cwd: must be an absolute path starting with '/'."

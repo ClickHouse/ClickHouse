@@ -1,4 +1,7 @@
 #include <Common/StringUtils.h>
+#include <Common/UTF8Helpers.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/ZooKeeper/KeeperFeatureFlags.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <IO/Operators.h>
 #include <Common/ZooKeeper/KeeperClientCLI/KeeperClient.h>
@@ -6,6 +9,7 @@
 #include <Common/ZooKeeper/KeeperClientCLI/Parser.h>
 #include <Parsers/TokenIterator.h>
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,9 +26,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// Word breaks used by replxx / clickhouse-keeper-client line editing.
-constexpr std::string_view WORD_BREAK_CHARACTERS = " \t\v\f\a\b\r\n";
-
 void writeExpected(WriteBuffer & out, const Expected & expected)
 {
     if (expected.variants.empty())
@@ -39,66 +40,126 @@ void writeExpected(WriteBuffer & out, const Expected & expected)
     }
 }
 
-bool matchesLastWord(std::string_view completion, const String & prefix, size_t replace_start)
+struct CompletionPath
 {
-    if (replace_start > prefix.size())
-        return false;
-    return completion.starts_with(std::string_view(prefix).substr(replace_start));
-}
+    String parent;
+    String child;
+    std::string_view typed_child;
+    char quote = 0;
+};
 
-/// Unescape a bare (unquoted) path that may contain backslash escaping
-/// and inline quoted segments, mirroring what parseKeeperArg accepts:
-///   /foo\ bar        →  /foo bar       (backslash-escaped space)
-///   /foo\\bar        →  /foo\bar       (escaped backslash)
-///   /'has"quote'/d   →  /has"quote/d   (inline single-quoted segment)
-///   /'it\'s'/d       →  /it's/d        (escaped quote inside single quotes)
-String unescapePath(const String & s)
+/// Parse the unfinished argument in one pass. A space inside a quote or after a
+/// backslash splits the line editor's last word, but belongs to the same path.
+CompletionPath parseCompletionPath(std::string_view args)
 {
-    String result;
-    result.reserve(s.size());
-    char in_quote = 0;
-    for (size_t i = 0; i < s.size(); ++i)
+    CompletionPath path;
+    size_t child_start = 0;
+    for (size_t i = 0; i < args.size(); ++i)
     {
-        char c = s[i];
-        if (in_quote)
+        const char c = args[i];
+        if (c == '\\' && i + 1 < args.size() && (args[i + 1] == '\\' || args[i + 1] == (path.quote ? path.quote : ' ')))
+            path.child += args[++i];
+        else if (c == '/')
         {
-            if (c == '\\' && i + 1 < s.size()
-                && (s[i + 1] == in_quote || s[i + 1] == '\\'))
-            {
-                result += s[i + 1];
-                ++i;
-            }
-            else if (c == in_quote)
-            {
-                in_quote = 0;
-            }
-            else
-            {
-                result += c;
-            }
+            path.parent += path.child;
+            path.parent += '/';
+            path.child.clear();
+            child_start = i + 1;
         }
-        else if (c == '\'' || c == '"')
+        else if (path.quote && c == path.quote)
+            path.quote = 0;
+        else if (!path.quote && (c == '\'' || c == '"'))
+            path.quote = c;
+        else if (!path.quote && std::string_view(KeeperClientBase::WORD_BREAK_CHARACTERS).contains(c))
         {
-            in_quote = c;
-        }
-        else if (c == '\\' && i + 1 < s.size()
-            && (s[i + 1] == ' ' || s[i + 1] == '\\'))
-        {
-            result += s[i + 1];
-            ++i;
+            path = {};
+            child_start = i + 1;
         }
         else
-        {
-            result += c;
-        }
+            path.child += c;
+    }
+    path.typed_child = args.substr(child_start);
+    return path;
+}
+
+String escapeQuotedName(std::string_view name, char quote)
+{
+    String result;
+    for (char c : name)
+    {
+        if (c == quote || c == '\\')
+            result += '\\';
+        result += c;
     }
     return result;
+}
+
+/// Only extend the text the user typed. In particular, a name that needs quoting
+/// cannot be offered for a bare prefix, even if its unescaped spelling matches.
+std::optional<String> completeChild(const CompletionPath & path, const String & child)
+{
+    if (!child.starts_with(path.child))
+        return std::nullopt;
+
+    String formatted;
+    if (path.quote)
+    {
+        if (path.typed_child.starts_with(path.quote))
+            formatted += path.quote;
+        formatted += escapeQuotedName(child, path.quote);
+    }
+    else
+    {
+        formatted = formatKeeperNodeName(child);
+        if (formatted.starts_with('\''))
+            return std::nullopt;
+    }
+    if (!formatted.starts_with(path.typed_child))
+        return std::nullopt;
+    return std::move(formatted).substr(path.typed_child.size());
+}
+
+void shrinkCommonPrefix(String & prefix, std::string_view value)
+{
+    size_t length = std::mismatch(prefix.begin(), prefix.end(), value.begin(), value.end()).first - prefix.begin();
+    while (length && length < prefix.size() && UTF8::isContinuationOctet(prefix[length]))
+        --length;
+    prefix.resize(length);
+}
+
+/// Keep at most the requested number of candidates. Once the list overflows,
+/// only the shared prefix and total count are needed for the dashboard prompt.
+void addCompletion(KeeperCompletionResult & result, String value, size_t limit)
+{
+    ++result.count;
+    if (!limit || result.count <= limit)
+    {
+        result.completions.emplace_back(std::move(value));
+        return;
+    }
+    if (!result.completions.empty())
+    {
+        result.common_prefix = std::move(result.completions.front());
+        for (size_t i = 1; i < result.completions.size(); ++i)
+            shrinkCommonPrefix(result.common_prefix, result.completions[i]);
+        result.completions.clear();
+    }
+    shrinkCommonPrefix(result.common_prefix, value);
+}
+
+void appendCompletionSuffix(String & completion, char quote, bool has_children)
+{
+    if (has_children)
+        completion += '/';
+    else if (quote)
+        completion += quote;
 }
 
 KeeperClientBase::CommandsMap createCommandsMap()
 {
     KeeperClientBase::CommandsMap commands;
-    std::vector<Command> list = {
+    Command list[] =
+    {
         std::make_shared<LSCommand>(),
         std::make_shared<LSRCommand>(),
         std::make_shared<CDCommand>(),
@@ -133,9 +194,9 @@ KeeperClientBase::CommandsMap createCommandsMap()
     return commands;
 }
 
-std::vector<String> createRegisteredCommandNames(const KeeperClientBase::CommandsMap & commands)
+VectorWithMemoryTracking<String> createRegisteredCommandNames(const KeeperClientBase::CommandsMap & commands)
 {
-    std::vector<String> names;
+    VectorWithMemoryTracking<String> names;
     names.reserve(commands.size() + four_letter_word_commands.size());
 
     for (const auto & [name, _] : commands)
@@ -150,11 +211,6 @@ std::vector<String> createRegisteredCommandNames(const KeeperClientBase::Command
 
 }
 
-/// Format a ZooKeeper node name for display and round-tripping through the parser.
-/// Returns the name bare when it contains no special characters, or wrapped in
-/// single quotes with \' and \\ escaping otherwise. The result is always parseable
-/// by parseKeeperArg (either as a bare token or as an inline quoted segment).
-/// Used by both `ls` output and tab completion.
 String formatKeeperNodeName(const String & name)
 {
     /// parseKeeperArg in bare mode only consumes BareWord, Slash, Dot, Number,
@@ -163,7 +219,7 @@ String formatKeeperNodeName(const String & name)
     /// each byte is safe for bare output; spaces and backslashes are safe with
     /// escaping; everything else that the tokenizer treats specially needs quoting.
     bool needs_escaping = false; /// spaces/backslashes — can use backslash escaping
-    bool needs_quoting = false;  /// anything else that isn't bare-safe
+    bool needs_quoting = name.contains("--"); /// The lexer treats two dashes as a comment.
     for (unsigned char c : name)
     {
         if (c == ' ' || c == '\\')
@@ -195,15 +251,7 @@ String formatKeeperNodeName(const String & name)
     /// quotes, non-ASCII, etc.) — must use single-quoted form with \' and \\
     /// escaping. Unquoted completion skips these names; they are offered only
     /// after the user opens a quote (`ls /dir/'`).
-    String result = "'";
-    for (char c : name)
-    {
-        if (c == '\'' || c == '\\')
-            result += '\\';
-        result += c;
-    }
-    result += '\'';
-    return result;
+    return "'" + escapeQuotedName(name, '\'') + "'";
 }
 
 const KeeperClientBase::CommandsMap & KeeperClientBase::getCommands()
@@ -212,262 +260,93 @@ const KeeperClientBase::CommandsMap & KeeperClientBase::getCommands()
     return commands;
 }
 
-const std::vector<String> & KeeperClientBase::getRegisteredCommandNames()
-{
-    static const std::vector<String> names = createRegisteredCommandNames(getCommands());
-    return names;
-}
-
-KeeperCompletionResult KeeperClientBase::completeQueryPrefix(const String & prefix) const
+KeeperCompletionResult KeeperClientBase::completeQueryPrefix(
+    std::string_view prefix, const std::function<zkutil::ZooKeeperPtr()> & get_zookeeper, size_t limit) const
 {
     KeeperCompletionResult result;
-
-    /// Skip leading indentation so "  cre" still completes command names and
-    /// " ls /…" still reaches path completion. replace_start points at the first
-    /// non-word-break character so insertions keep any leading spaces.
-    auto cmd_start = prefix.find_first_not_of(WORD_BREAK_CHARACTERS);
-    if (cmd_start == String::npos)
+    const auto command_start = std::min(prefix.find_first_not_of(WORD_BREAK_CHARACTERS), prefix.size());
+    const auto command_end = prefix.find_first_of(WORD_BREAK_CHARACTERS, command_start);
+    if (command_end == std::string_view::npos)
     {
-        result.replace_start = prefix.size();
-        for (const auto & name : getRegisteredCommandNames())
-            result.completions.push_back(name);
-        return result;
-    }
-
-    /// End of the command word (first whitespace after the command name).
-    auto cmd_end = prefix.find_first_of(WORD_BREAK_CHARACTERS, cmd_start);
-
-    /// No whitespace after the command → still typing the command name.
-    if (cmd_end == String::npos)
-    {
-        const String cmd_prefix = prefix.substr(cmd_start);
-        result.replace_start = cmd_start;
-        for (const auto & name : getRegisteredCommandNames())
+        result.replace_start = command_start;
+        static const auto names = createRegisteredCommandNames(getCommands());
+        const auto typed = prefix.substr(command_start);
+        for (const auto & name : names)
         {
-            if (cmd_prefix.empty() || name.starts_with(cmd_prefix))
-                result.completions.push_back(name);
+            if (name.starts_with(typed))
+                addCompletion(result, name, limit);
         }
         return result;
     }
 
-    /// Find where the path argument starts (first non-whitespace char after command).
-    auto path_start = prefix.find_first_not_of(WORD_BREAK_CHARACTERS, cmd_end);
-    if (path_start == String::npos)
-        path_start = prefix.size();
-
-    /// Detect quoted mode by scanning forward from the arguments, tracking
-    /// open/close quotes. If the cursor is inside an unclosed quote, we
-    /// complete in quoted mode (no backslash escaping, closing quote on leaf).
-    /// This correctly handles any argument position, e.g. 'create /path "val'.
-    ///
-    /// arg_start tracks the last unescaped word break (argument boundary).
-    char quote_char = 0;
-    size_t arg_start = path_start;
-    for (size_t i = path_start; i < prefix.size(); ++i)
-    {
-        char c = prefix[i];
-        if (quote_char)
-        {
-            if (c == quote_char)
-            {
-                /// Check if this quote is escaped by an odd number of preceding backslashes.
-                /// e.g. \" is escaped (stays in quoted mode), \\" is not (closes the quote).
-                size_t backslashes = 0;
-                while (backslashes < (i - path_start) && prefix[i - 1 - backslashes] == '\\')
-                    ++backslashes;
-
-                if (backslashes % 2 == 0)
-                    quote_char = 0; /// closing quote
-            }
-        }
-        else if (c == '\'' || c == '"')
-        {
-            quote_char = c;
-            /// Just track that we're inside a quote; arg_start stays at the word break.
-        }
-        else if (WORD_BREAK_CHARACTERS.contains(c))
-        {
-            /// Count consecutive backslashes before this character.
-            /// Odd count means this space is escaped (e.g. `\ `);
-            /// even count means the backslash itself is escaped (e.g. `\\ `)
-            /// and the space is a genuine word break.
-            size_t backslashes = 0;
-            while (backslashes < (i - path_start) && prefix[i - 1 - backslashes] == '\\')
-                ++backslashes;
-
-            if (backslashes % 2 == 0)
-            {
-                /// Unescaped word break — next argument starts after this.
-                arg_start = i + 1;
-            }
-        }
-    }
-
-    /// Full argument text from arg_start, used for splitting at the last '/'.
-    /// This includes any bare prefix before an opening quote (e.g. "/path/" in
-    /// "/path/'child"), so parent path resolution sees the complete path.
-    String full_arg = prefix.substr(arg_start);
-
-    /// Compute the offset of replxx's "last_word" within full_completion.
-    /// replxx splits on word-break characters (including space), so for quoted
-    /// paths like 'ls "foo b', last_word is just 'b' even though the argument
-    /// is '"foo b'. We compute last_word_offset so that our completions return
-    /// only the suffix that replxx expects to match against last_word.
-    auto last_word_pos = prefix.find_last_of(WORD_BREAK_CHARACTERS);
-    size_t last_word_start = (last_word_pos == String::npos) ? 0 : last_word_pos + 1;
-    size_t last_word_offset = (last_word_start <= arg_start) ? 0 : (last_word_start - arg_start);
-    result.replace_start = last_word_start;
-
-    if (!zookeeper)
+    result.replace_start = prefix.find_last_of(WORD_BREAK_CHARACTERS) + 1;
+    const auto word = prefix.substr(result.replace_start);
+    const auto path = parseCompletionPath(prefix.substr(command_end));
+    const String parent = path.parent.empty() ? cwd : getAbsolutePath(path.parent);
+    auto keeper = get_zookeeper();
+    if (!keeper)
         return result;
 
-    /// Split the full argument at the last '/' into parent and child portions.
-    auto last_slash = full_arg.rfind('/');
-    String typed_parent_str;
-    String typed_child_str;
-    if (last_slash != String::npos)
-    {
-        typed_parent_str = full_arg.substr(0, last_slash + 1);
-        typed_child_str = full_arg.substr(last_slash + 1);
-    }
-    else
-    {
-        typed_child_str = full_arg;
-    }
-
-    /// Unescape using unescapePath which handles both bare escaping (\ ) and
-    /// inline quoted segments (/'dir"name'/) in a single pass.
-    String unescaped_parent = unescapePath(typed_parent_str);
-    String unescaped_child_prefix = unescapePath(typed_child_str);
-
-    String parent_path;
-    if (unescaped_parent.empty())
-        parent_path = cwd;
-    else
-        parent_path = getAbsolutePath(unescaped_parent);
-
-    Strings children;
     try
     {
-        children = zookeeper->getChildren(parent_path);
+        /// Fetch stats in the listing only when requesting the whole directory.
+        /// Previews and selective prefixes need stats for at most the displayed matches.
+        const bool with_stats = !limit && path.child.empty() && keeper->isFeatureEnabled(KeeperFeatureFlag::LIST_WITH_OPTIONS);
+        Coordination::ListWithOptionsResponse listing;
+        if (with_stats)
+            listing = keeper->asyncListWithOptions(parent, {.with_stat = true}).get();
+        else
+            listing.names = keeper->getChildren(parent);
+
+        VectorWithMemoryTracking<size_t> matched_indices;
+        for (size_t i = 0; i < listing.names.size(); ++i)
+        {
+            const auto & child = listing.names[i];
+            auto extension = completeChild(path, child);
+            if (!extension)
+                continue;
+            addCompletion(result, std::move(*extension), limit);
+            if (with_stats)
+                appendCompletionSuffix(result.completions.back(), path.quote, listing.stats[i].numChildren > 0);
+            else if (!limit || result.count <= limit)
+                matched_indices.push_back(i);
+        }
+
+        /// Distinct siblings cannot share a trailing slash or a closing quote.
+        /// The common prefix therefore needs no child metadata.
+        if (limit && result.count > limit)
+        {
+            result.common_prefix.insert(0, word);
+            return result;
+        }
+
+        if (!matched_indices.empty())
+        {
+            VectorWithMemoryTracking<String> paths;
+            paths.reserve(matched_indices.size());
+            for (size_t index : matched_indices)
+                paths.emplace_back(zkutil::joinZooKeeperPath(parent, listing.names[index]));
+
+            auto responses = keeper->exists(paths.begin(), paths.end());
+            for (size_t i = 0; i < paths.size(); ++i)
+            {
+                const auto & response = responses[i];
+                const bool has_children = response.error == Coordination::Error::ZOK && response.stat.numChildren > 0;
+                appendCompletionSuffix(result.completions[i], path.quote, has_children);
+            }
+        }
     }
     catch (const Coordination::Exception &)
     {
-        /// Best-effort: a missing parent (or any other Keeper RPC failure) is
-        /// "no matches". Do not abort `clickhouse-keeper-client` or HTTP `complete=`.
+        /// Completion is best-effort, for example when a parent disappeared while typing.
+        result.completions.clear();
+        result.count = 0;
         return result;
     }
 
-    struct CompletionCandidate
-    {
-        String full_completion;
-        String full_path;
-    };
-
-    std::vector<CompletionCandidate> candidates;
-    candidates.reserve(children.size());
-
-    for (const auto & child : children)
-    {
-        if (!unescaped_child_prefix.empty()
-            && !child.starts_with(unescaped_child_prefix))
-            continue;
-
-        /// Build the full completion text for this child.
-        /// In quoted mode: preserve typed_parent_str (including any bare prefix
-        /// and/or opening quote), then append the child name inside the quote.
-        /// The opening quote may be in typed_parent_str (e.g. "'/path/" from
-        /// ls '/path/child) or in typed_child_str (e.g. "'child" from ls /path/'child).
-        /// In unquoted mode: `formatKeeperNodeName` returns a bare or backslash-escaped
-        /// name. Single-quoted names are skipped here so a bare prefix is never
-        /// rewritten shorter than what was typed. Quote mode still completes them.
-        String full_completion;
-        if (quote_char)
-        {
-            /// If the opening quote landed after the last '/', it's in the child
-            /// portion and needs to be re-added. Otherwise it's already in typed_parent_str.
-            bool quote_in_child = !typed_child_str.empty() && typed_child_str[0] == quote_char;
-            full_completion = typed_parent_str;
-            if (quote_in_child)
-                full_completion += quote_char;
-
-            /// Escape the child name for the active quoting context: the active
-            /// quote character and backslashes must be backslash-escaped so the
-            /// completion round-trips through parseIdentifierOrStringLiteral.
-            for (char c : child)
-            {
-                if (c == quote_char || c == '\\')
-                    full_completion += '\\';
-                full_completion += c;
-            }
-        }
-        else
-        {
-            const String formatted = formatKeeperNodeName(child);
-            if (!formatted.empty() && formatted.front() == '\'')
-                continue;
-            full_completion = typed_parent_str + formatted;
-        }
-
-        String full_path = parent_path;
-        if (!full_path.ends_with('/'))
-            full_path += '/';
-        full_path += child;
-
-        candidates.push_back(CompletionCandidate{std::move(full_completion), std::move(full_path)});
-    }
-
-    /// Decide '/' vs closing-quote suffix from Stat.numChildren via batched exists.
-    /// Avoids per-candidate getChildren (1 + N full list reads on every Tab).
-    std::vector<char> has_children(candidates.size(), 0);
-    if (!candidates.empty())
-    {
-        std::vector<std::string> paths_to_check;
-        paths_to_check.reserve(candidates.size());
-        for (const auto & candidate : candidates)
-            paths_to_check.push_back(candidate.full_path);
-
-        try
-        {
-            auto responses = zookeeper->exists(paths_to_check);
-            for (size_t i = 0; i < candidates.size(); ++i)
-            {
-                if (responses[i].error == Coordination::Error::ZOK)
-                    has_children[i] = responses[i].stat.numChildren > 0;
-            }
-        }
-        catch (const Coordination::Exception &)
-        {
-            return result;
-        }
-    }
-
-    for (size_t i = 0; i < candidates.size(); ++i)
-    {
-        String & full_completion = candidates[i].full_completion;
-
-        ///   - has children  → append '/' so the user can Tab-complete the next segment
-        ///   - leaf node     → in quoted mode append closing quote, otherwise no suffix
-        if (has_children[i])
-            full_completion += '/';
-        else if (quote_char)
-            full_completion += quote_char;
-
-        /// The completion text is the suffix starting from where replxx's
-        /// last_word begins, so that prefix matching works.
-        if (!full_completion.starts_with(full_arg))
-            continue;
-
-        if (last_word_offset > full_completion.size())
-            continue;
-
-        String completion = full_completion.substr(last_word_offset);
-        if (!matchesLastWord(completion, prefix, result.replace_start))
-            continue;
-        result.completions.push_back(std::move(completion));
-    }
-
     std::sort(result.completions.begin(), result.completions.end());
+    for (auto & completion : result.completions)
+        completion.insert(0, word);
     return result;
 }
 

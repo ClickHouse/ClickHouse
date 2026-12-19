@@ -3,11 +3,13 @@
 #if USE_NURAFT
 
 #include <memory>
+#include <optional>
 
 #include <Coordination/FourLetterCommand.h>
 #include <Coordination/KeeperDispatcher.h>
 #include <IO/HTTPCommon.h>
 #include <IO/Operators.h>
+#include <IO/ReadHelpers.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 #include <Server/HTTPHandlerFactory.h>
 #include <Server/IServer.h>
@@ -369,8 +371,9 @@ try
 
     String command;
     String cwd = "/";
-    bool has_complete = false;
-    String complete_prefix;
+    std::optional<String> complete_prefix;
+    size_t complete_limit = 0;
+    bool valid_limit = true;
 
     const auto params = uri.getQueryParameters();
     for (const auto & [key, value]: params)
@@ -380,49 +383,12 @@ try
         else if (key == "cwd")
             cwd = value;
         else if (key == "complete")
-        {
-            has_complete = true;
             complete_prefix = value;
-        }
+        else if (key == "complete_limit")
+            valid_limit = tryParse(complete_limit, value);
     }
 
-    if (has_complete)
-    {
-        setResponseDefaultHeaders(response);
-        response.setContentType("application/json");
-
-        Poco::JSON::Object response_json;
-        if (!cwd.empty() && !cwd.starts_with('/'))
-        {
-            response_json.set("message", "Invalid cwd: must be an absolute path starting with '/'.");
-            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST, "Invalid cwd");
-        }
-        else
-        {
-            WriteBufferFromOwnString stream;
-            KeeperClientBase client(stream, stream);
-            client.zookeeper = keeper_client->get();
-            client.cwd = client.getAbsolutePath(cwd);
-            client.ask_confirmation = false;
-
-            const auto completion = client.completeQueryPrefix(complete_prefix);
-
-            Poco::JSON::Array completions_array;
-            for (const auto & entry : completion.completions)
-                completions_array.add(entry);
-            response_json.set("completions", completions_array);
-            response_json.set("replace_start", static_cast<UInt64>(completion.replace_start));
-        }
-
-        std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        oss.exceptions(std::ios::failbit);
-        Poco::JSON::Stringifier::stringify(response_json, oss);
-
-        *response.send() << oss.str();
-        return;
-    }
-
-    if (command.empty())
+    if (!complete_prefix && command.empty())
     {
         response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST, "Invalid command");
         *response.send() << "Invalid command\n";
@@ -434,7 +400,7 @@ try
     Poco::JSON::Object response_json;
     response.setContentType("application/json");
 
-    const auto four_letter_code = IFourLetterCommand::tryToCode(command);
+    const auto four_letter_code = complete_prefix ? std::nullopt : IFourLetterCommand::tryToCode(command);
     const bool is_four_letter_word = four_letter_code && FourLetterCommandFactory::instance().isKnown(*four_letter_code);
 
     if (is_four_letter_word && !FourLetterCommandFactory::instance().isEnabled(*four_letter_code))
@@ -480,21 +446,40 @@ try
         response_json.set("message", "Invalid cwd: must be an absolute path starting with '/'.");
         response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST, "Invalid cwd");
     }
+    else if (complete_prefix && !valid_limit)
+    {
+        response_json.set("message", "Invalid complete_limit: expected a non-negative integer.");
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST, "Invalid complete_limit");
+    }
     else
     {
         WriteBufferFromOwnString stream;
         KeeperClientBase client(stream, stream);
-        client.zookeeper = keeper_client->get();
         client.cwd = client.getAbsolutePath(cwd);
-        client.ask_confirmation = false;  // Confirmations are not supported in UI
-
-        const auto cwd_before = client.cwd;
-        client.processQueryText(command);
-        response_json.set("result", stream.str());
-        /// Only `cd` changes cwd; return it when it changed so clients (e.g. the dashboard)
-        /// can track navigation without reimplementing path parsing / existence checks.
-        if (client.cwd != cwd_before)
-            response_json.set("cwd", client.cwd);
+        if (complete_prefix)
+        {
+            const auto completion = client.completeQueryPrefix(*complete_prefix, [this] { return keeper_client->get(); }, complete_limit);
+            Poco::JSON::Array entries;
+            for (const auto & entry : completion.completions)
+                entries.add(entry);
+            response_json.set("completions", entries);
+            response_json.set("replace_start", static_cast<UInt64>(completion.replace_start));
+            if (completion.count > completion.completions.size())
+            {
+                response_json.set("completion_count", static_cast<UInt64>(completion.count));
+                response_json.set("common_prefix", completion.common_prefix);
+            }
+        }
+        else
+        {
+            client.zookeeper = keeper_client->get();
+            client.ask_confirmation = false;  // Confirmations are not supported in UI
+            const auto cwd_before = client.cwd;
+            client.processQueryText(command);
+            response_json.set("result", stream.str());
+            if (client.cwd != cwd_before)
+                response_json.set("cwd", client.cwd);
+        }
     }
 
     std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
