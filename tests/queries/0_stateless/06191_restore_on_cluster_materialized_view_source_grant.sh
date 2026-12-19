@@ -31,6 +31,7 @@ GRANT BACKUP ON ${db}.mv TO ${user};
 GRANT BACKUP ON ${db}.mv2 TO ${user};
 GRANT BACKUP ON ${db}.rmv TO ${user};
 GRANT BACKUP ON ${db}.mvu TO ${user};
+GRANT BACKUP ON ${db}.cols TO ${user};
 GRANT SELECT(x) ON ${db}.cols TO ${user};
 GRANT SELECT, INSERT ON ${db}.sink TO ${user};
 GRANT SELECT ON ${db}.missing TO ${user};
@@ -56,6 +57,7 @@ BACKUP TABLE ${db}.mv2, TABLE ${db}.src AS ${db}.missing, TABLE ${db}.other AS $
 BACKUP TABLE ${db}.rmv, TABLE ${db}.src AS ${db}.secret TO $(backup b3) FORMAT Null;
 BACKUP TABLE ${db}.src, TABLE ${db}.mv TO $(backup b0) FORMAT Null;
 BACKUP TABLE ${db}.mvu TO $(backup b4) FORMAT Null;
+BACKUP TABLE ${db}.mvu, TABLE ${db}.cols AS ${db}.secret TO $(backup b5) FORMAT Null;
 "
 
 # Prints the grant that the query of the user lacks, or `restored`. The other arguments go to the client.
@@ -90,7 +92,10 @@ ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.r_src TO ${user}"
 restore "RESTORE TABLE ${db}.src AS ${db}.r_src, TABLE ${db}.mv AS ${db}.r_mv_self ${cluster} FROM $(backup b0) FORMAT Null"
 ${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT count() FROM ${db}.r_src"
 
-echo '--- a view with UNION ALL needs only SELECT on the columns that it reads, as without ON CLUSTER'
+echo '--- a view with UNION ALL needs SELECT on the columns that it reads, and only on them, as without ON CLUSTER'
+# In b5 the second query of the union reads secret.
+restore "RESTORE TABLE ${db}.mvu AS ${db}.r_union_secret_local FROM $(backup b5) FORMAT Null"
+restore "RESTORE TABLE ${db}.mvu AS ${db}.r_union_secret ${cluster} FROM $(backup b5) FORMAT Null"
 restore "RESTORE TABLE ${db}.mvu AS ${db}.r_union_local FROM $(backup b4) FORMAT Null"
 restore "RESTORE TABLE ${db}.mvu AS ${db}.r_union ${cluster} FROM $(backup b4) FORMAT Null"
 
