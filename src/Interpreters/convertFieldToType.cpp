@@ -1483,13 +1483,14 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             /// as is, e.g. a `Date` day number read as `DateTime` seconds. Convert it to that alternative.
             const auto discriminator = assert_cast<const ColumnVariant &>(*col).globalDiscriminatorAt(0);
             const auto & alternative = type_variant->getVariant(discriminator);
+            const WhichDataType which_alternative(removeLowCardinality(alternative));
             if (!which_from_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
-                || !WhichDataType(*alternative).isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
+                || !which_alternative.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
                 return src;
 
             Field converted = convertFieldToType(src, *alternative, from_type_hint, format_settings, strict, convert_inexact_floats);
             /// `fromDayNum` returns a signed timestamp, which the `DateTime` column of a `Variant` does not accept.
-            if (converted.getType() == Field::Types::Int64 && WhichDataType(*alternative).isDateTime())
+            if (converted.getType() == Field::Types::Int64 && which_alternative.isDateTime())
             {
                 const Int64 seconds = converted.safeGet<Int64>();
                 if (strict && !seconds_representable_as_datetime(seconds))

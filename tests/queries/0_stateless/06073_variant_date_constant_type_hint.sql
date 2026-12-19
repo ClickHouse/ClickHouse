@@ -10,3 +10,4 @@ SELECT 18262::UInt32::Variant(UInt32, String) IN (toDate('2020-01-01'));
 
 SELECT x, variantType(x) FROM values('x Variant(DateTime, String)', toDate('2020-01-01'));
 SELECT x, variantType(x) FROM values('x Variant(Date, String)', toDateTime('1970-01-01 05:04:22'));
+SELECT x, variantType(x) FROM values('x Variant(LowCardinality(DateTime), String)', toDate('2020-01-01')) SETTINGS allow_suspicious_low_cardinality_types = 1;
