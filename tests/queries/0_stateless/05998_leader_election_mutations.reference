@@ -1,0 +1,24 @@
+-- update, delete and lightweight delete on the leader
+the file of a column that the mutation did not change is a hard link
+98	4939	33	4939
+-- a part attached from another table, then mutated and cloned by a mutation of another partition
+148	12389	33	9944
+148
+-- a part of the table attached to another table
+149	17445	14950
+-- the files of the table are intact
+1
+0
+-- no blob is shared with a file outside of the table, also by the table without leader_election on the same disk
+0
+plain shares blobs
+-- the blobs outlive the source parts
+0
+1
+148	12389	33	9944
+-- a mutation links the blobs whose directories are removed, and the table is loaded with them
+the file of a column that the mutation did not change is a hard link
+1
+148	12389	33	10092
+-- the blobs are removed with their last links: every blob on the disk belongs to a file
+0

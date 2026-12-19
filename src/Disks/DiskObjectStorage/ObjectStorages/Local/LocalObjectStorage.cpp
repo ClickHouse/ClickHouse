@@ -654,6 +654,7 @@ std::unique_ptr<WriteBufferFromFileBase> LocalObjectStorage::writeObject( /// NO
     if (blob_storage_log)
         blob_storage_log->local_path = object.local_path;
 
+    /// Nothing sends a write to the file system again, so `object_storage_write_single_request` holds by itself.
     const auto & if_none_match = write_settings.object_storage_write_if_none_match;
     const auto & if_match = write_settings.object_storage_write_if_match;
 

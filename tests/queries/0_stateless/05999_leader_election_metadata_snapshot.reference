@@ -1,0 +1,8 @@
+snapshot exists: 1
+writer: 200	19900	100
+reader: 200	19900	100
+snapshot exists: 1
+snapshot format version: 0
+reader without the state in the snapshot: 200	19900	100
+snapshot format version: 2
+reader: 300	44850	100

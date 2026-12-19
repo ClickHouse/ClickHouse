@@ -1,0 +1,13 @@
+-- the commit of the merge is rejected after the merged part was published
+Simulated leadership loss between the publishing renames and the commit
+-- the node gives up its leadership epoch and becomes the leader again
+1
+-- the merged part is loaded from the storage: no row is lost or duplicated
+7	28
+all_1_2_1	6
+all_3_3_0	1
+-- the same after the table is loaded from the storage again
+8	36
+all_1_2_1	6
+all_3_3_0	1
+all_4_4_0	1

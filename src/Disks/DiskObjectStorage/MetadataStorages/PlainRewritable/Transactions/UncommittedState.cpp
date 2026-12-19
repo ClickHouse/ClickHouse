@@ -3,6 +3,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
 #include <base/defines.h>
 
+#include <Common/Exception.h>
 #include <Common/getRandomASCIIString.h>
 
 #include <ranges>
@@ -14,6 +15,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 class UncommittedState::PathResolver
 {
@@ -114,6 +120,20 @@ void UncommittedState::useDirectory(const std::string & path) const
         preconditions->checkDirectoryMissing(*snapshot_path);
     else
         preconditions->checkDirectoryPresent(*snapshot_path, info->remote_path);
+}
+
+void UncommittedState::expectDirectory(const std::string & path, const std::string & remote_path) const
+{
+    const auto snapshot_path = path_resolver->resolveToSnapshotPath(normalizePath(path));
+
+    /// A directory that this transaction has created (or has put here after removing another one) is not
+    /// a directory that the caller could have seen before the transaction.
+    if (!snapshot_path || path_resolver->isCreatedByTransaction(*snapshot_path))
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Directory '{}' cannot be expected with the remote path '{}': it is not the directory that was there before the transaction",
+            path, remote_path);
+
+    preconditions->checkDirectoryPresent(*snapshot_path, remote_path);
 }
 
 void UncommittedState::useMissingDirectory(const std::string & path) const

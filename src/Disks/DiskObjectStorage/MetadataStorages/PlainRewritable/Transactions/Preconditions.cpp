@@ -42,7 +42,13 @@ void validateDirectoryMissing(const std::shared_ptr<const FsSnapshot> & fs_tree,
 void Preconditions::checkDirectoryPresent(std::filesystem::path directory, std::string remote_path)
 {
     std::lock_guard lock(mutex);
-    expected_directory_remote_paths.emplace(std::move(directory), std::move(remote_path));
+    const auto [it, inserted] = expected_directory_remote_paths.emplace(std::move(directory), remote_path);
+
+    /// The directory that the caller expects (see `UncommittedState::expectDirectory`) is not the one that the
+    /// transaction has found under this path, so the transaction can never be committed.
+    if (!inserted && it->second != remote_path)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Directory '{}' was recreated concurrently: it is expected with the remote path '{}' as well as with '{}'",
+            it->first.string(), it->second, remote_path);
 }
 
 void Preconditions::checkDirectoryMissing(std::filesystem::path directory)

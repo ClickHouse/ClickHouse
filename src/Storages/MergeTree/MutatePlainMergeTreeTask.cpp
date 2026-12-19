@@ -81,6 +81,12 @@ void MutatePlainMergeTreeTask::onCompleted()
 
 void MutatePlainMergeTreeTask::prepare()
 {
+    /// Use the leadership epoch sampled before the source part was selected. It is re-checked
+    /// before publishing the result part, so a mutation that survives a leadership loss+reacquire
+    /// (even one prepared only after the reacquire) is rejected rather than publishing a part whose
+    /// source part and block range belong to the previous epoch. Same pattern as `MergePlainMergeTreeTask`.
+    admission_epoch = merge_mutate_entry->leadership_epoch;
+
     /// The mutation has been listed in `system.merges` since it was assigned; its execution starts now.
     (*merge_list_entry)->onExecutionStart();
 
@@ -219,6 +225,21 @@ bool MutatePlainMergeTreeTask::executeStep()
                     /// mutation result. After REPLACE releases the lock, the mutation's commit promotes
                     /// the PreActive part to Active, "resurrecting" old data.
                     auto lock = storage.lockParts();
+                    /// Under `leader_election`, enforce the writable-leader check at the epoch
+                    /// captured in `prepare` BEFORE the rename publishes the mutation result on
+                    /// shared storage. `transaction.commit` re-checks leadership, but by then the
+                    /// rename has already happened, and it cannot detect a lease that was lost
+                    /// and reacquired while the mutation was executing.
+                    storage.assertWritableLeaderAtEpoch(admission_epoch);
+
+                    /// Also arm the publish fence: `transaction.commit` then re-checks the same
+                    /// epoch. If the check fails, the mutation result is not activated by this
+                    /// leadership epoch, but it is not renamed back either: it stays published,
+                    /// and this node gives up the epoch, so that the next takeover loads it from
+                    /// the storage (see `Transaction::undoPublishedRenames`).
+                    if (storage.hasLeaderElection())
+                        transaction.setPublishFenceEpoch(admission_epoch);
+
                     storage.renameTempPartAndReplaceUnlocked(new_part, transaction, lock, /*rename_in_transaction=*/ false);
                     transaction.commit(lock);
                 }
