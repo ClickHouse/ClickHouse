@@ -18,12 +18,17 @@
 #define Foundation_ArchiveStrategy_INCLUDED
 
 
+#include "Poco/ActiveResult.h"
 #include "Poco/CompressedLogFile.h"
 #include "Poco/DateTimeFormatter.h"
 #include "Poco/File.h"
 #include "Poco/Foundation.h"
 #include "Poco/LogFile.h"
 #include "Poco/NumberFormatter.h"
+
+#include <functional>
+#include <memory>
+#include <optional>
 
 
 namespace Poco
@@ -44,11 +49,20 @@ public:
     ArchiveStrategy();
     virtual ~ArchiveStrategy();
 
-    virtual LogFile * archive(LogFile * pFile, bool streamCompress = false) = 0;
-    /// Renames the given log file for archiving
-    /// and creates and returns a new log file.
-    /// The given LogFile object is deleted.
-    /// Returns CompressedLogFile if streamCompress flag is set.
+    virtual std::string archive(std::unique_ptr<LogFile> & file, bool streamCompress = false) = 0;
+    /// Renames `file` for archiving and replaces it with a new log file.
+    /// Returns the path of the archived file, or an empty string if there was nothing to archive.
+    /// If this method throws, `file` is still the current file under its original name
+    /// (or null, if the file could not be renamed back).
+    /// Creates CompressedLogFile if streamCompress flag is set.
+
+    virtual void compressArchived(const std::string & path);
+    /// Starts to compress the file returned by `archive` in the background, if compression is enabled.
+    /// Throws if the background thread cannot start; the file then stays uncompressed.
+
+    virtual bool isCompressing() const;
+    /// Returns true while the compression started by `compressArchived` runs.
+    /// The compression works on file names, so `archive` and the purge must not run meanwhile.
 
     void compress(bool flag = true);
     /// Enables or disables compression of archived files.
@@ -56,6 +70,17 @@ public:
 protected:
     void moveFile(const std::string & oldName, const std::string & newName);
     bool exists(const std::string & name);
+    static std::unique_ptr<LogFile> openFile(const std::string & base, bool streamCompress);
+    std::string rotateFile(
+        std::unique_ptr<LogFile> & file,
+        const std::string & base,
+        const std::string & ext,
+        const std::string & archived,
+        bool streamCompress,
+        const std::function<void()> & makeRoom);
+    /// Opens the new file under a temporary name, calls `makeRoom`, renames the current file to `archived`
+    /// and the new file to the current name, then replaces `file`. Returns `archived`,
+    /// or an empty string if the current file was removed from outside.
 
 private:
     ArchiveStrategy(const ArchiveStrategy &);
@@ -63,6 +88,7 @@ private:
 
     bool _compress;
     ArchiveCompressor * _pCompressor;
+    std::optional<ActiveResult<void>> _compression;
 };
 
 
@@ -74,7 +100,7 @@ class Foundation_API ArchiveByNumberStrategy : public ArchiveStrategy
 public:
     ArchiveByNumberStrategy();
     ~ArchiveByNumberStrategy();
-    LogFile * archive(LogFile * pFile, bool streamCompress = false);
+    std::string archive(std::unique_ptr<LogFile> & file, bool streamCompress = false);
 };
 
 
@@ -88,12 +114,12 @@ public:
 
     ~ArchiveByTimestampStrategy() { }
 
-    LogFile * archive(LogFile * pFile, bool streamCompress = false)
+    std::string archive(std::unique_ptr<LogFile> & file, bool streamCompress = false)
     /// Archives the file by appending the current timestamp to the
     /// file name. If the new file name exists, additionally a monotonic
     /// increasing number is appended to the log file name.
     {
-        std::string base = pFile->path();
+        std::string base = file->path();
         std::string ext = "";
 
         if (base.ends_with(".lz4"))
@@ -102,21 +128,16 @@ public:
             ext = ".lz4";
         }
 
-        delete pFile;
         std::string archPath = base;
         archPath.append(".");
         DateTimeFormatter::append(archPath, DT().timestamp(), "%Y%m%d%H%M%S%i");
         archPath.append(ext);
 
-        if (exists(archPath))
-            archiveByNumber(archPath);
-        else
-            moveFile(base + ext, archPath);
-
-        if (streamCompress)
-            return new CompressedLogFile(base);
-        else
-            return new LogFile(base);
+        return rotateFile(file, base, ext, archPath, streamCompress, [&]
+        {
+            if (exists(archPath))
+                archiveByNumber(archPath);
+        });
     }
 
 private:

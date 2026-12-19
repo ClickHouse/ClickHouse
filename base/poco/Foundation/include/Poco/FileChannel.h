@@ -25,6 +25,7 @@
 #include "Poco/Timestamp.h"
 
 #include <chrono>
+#include <memory>
 
 
 namespace Poco
@@ -183,6 +184,10 @@ public:
     void log(const Message & msg);
     /// Logs the given message to the file.
 
+    void setArchiveStrategy(std::unique_ptr<ArchiveStrategy> strategy);
+    /// Replaces the archive strategy, for example with a custom one.
+    /// The `archive` and `times` properties replace it again.
+
     void setProperty(const std::string & name, const std::string & value);
     /// Sets the property with the given name.
     ///
@@ -248,12 +253,11 @@ protected:
     void unsafeOpen();
 
 private:
-    void unsafeRotate();
-    LogFile * newLogFile();
+    void unsafeRotateIfDue();
+    std::unique_ptr<LogFile> newLogFile();
     void archiveCorrupted(const std::string & path);
     bool setNoPurge(const std::string & value);
     int extractDigit(const std::string & value, std::string::const_iterator * nextToDigit = NULL) const;
-    void setPurgeStrategy(PurgeStrategy * strategy);
     Timespan::TimeDiff extractFactor(const std::string & value, std::string::const_iterator start) const;
 
     std::string _path;
@@ -266,11 +270,13 @@ private:
     std::string _purgeCount;
     bool _flush;
     bool _rotateOnOpen;
-    LogFile * _pFile;
+    std::unique_ptr<LogFile> _pFile;
     std::chrono::steady_clock::time_point _lastOpenFailure;
-    RotateStrategy * _pRotateStrategy;
-    ArchiveStrategy * _pArchiveStrategy;
-    PurgeStrategy * _pPurgeStrategy;
+    std::unique_ptr<RotateStrategy> _pRotateStrategy;
+    std::unique_ptr<ArchiveStrategy> _pArchiveStrategy;
+    std::unique_ptr<PurgeStrategy> _pPurgeStrategy;
+    bool _rotationPending = false;
+    bool _rotationFailureReported = false;
     FastMutex _mutex;
 };
 
