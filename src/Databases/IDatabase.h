@@ -265,7 +265,7 @@ public:
     {
     }
 
-    virtual void loadTablesMetadata(ContextPtr /*local_context*/, ParsedTablesMetadata & /*metadata*/, bool /*is_startup*/);
+    virtual void loadTablesMetadata(ContextPtr /*local_context*/, ParsedTablesMetadata & /*metadata*/, LoadingStrictnessLevel /*mode*/);
 
     virtual void loadTableFromMetadata(
         ContextMutablePtr /*local_context*/,

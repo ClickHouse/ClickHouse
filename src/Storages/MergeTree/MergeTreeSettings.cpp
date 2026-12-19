@@ -3249,6 +3249,19 @@ Minimal index sizes (data skipping and primary key) on disk (but uncompressed) t
 Batch size for ZooKeeper multi-create get-part requests when cloning replica.
 )", 0, \
         {"26.2", 1, 100, "New setting"}) \
+    DECLARE(BoolAuto, lazy_load, Field("auto"), R"(
+Overrides the database setting [`lazy_load_tables`](/reference/statements/create/database#lazy-load-tables) for this table.
+
+- `1`: Defer loading the table from metadata until first access, even when the database setting is disabled.
+- `0`: Load the table eagerly, even in a database with lazy loading enabled.
+- `'auto'` (default): Inherit the database setting.
+
+Set this in the table definition; values in the `merge_tree` or `replicated_merge_tree` server config do not affect loading. Omitting or resetting the setting is equivalent to `'auto'`.
+`ALTER TABLE ... MODIFY SETTING lazy_load` and `RESET SETTING` can load an unopened table, but never unload an open one. The new policy applies the next time the table is loaded from metadata.
+A full-definition `ATTACH TABLE` also honors this setting for non-replicated `MergeTree` tables in `Atomic` and `Ordinary` databases, except for `ATTACH TABLE ... FROM` or `table_disk = 1`. `CREATE TABLE`, short `ATTACH TABLE`, and explicit force recovery are not deferred.
+
+For deferred tables, the first access can report errors when opening the table's data. While a table remains unloaded, it does not run merges, process TTL, or fetch parts for replication.
+)", 0) \
     DECLARE(Bool, table_readonly, false, R"(
 If set to true, the table is in read-only mode.
 

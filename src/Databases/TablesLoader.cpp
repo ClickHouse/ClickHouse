@@ -58,7 +58,7 @@ LoadTaskPtrs TablesLoader::loadTablesAsync(LoadJobSet load_after)
     for (auto & database_name : databases_to_load)
     {
         databases[database_name]->beforeLoadingMetadata(global_context, strictness_mode);
-        databases[database_name]->loadTablesMetadata(global_context, metadata, isLoadingFromExistingMetadata(strictness_mode));
+        databases[database_name]->loadTablesMetadata(global_context, metadata, strictness_mode);
     }
 
     LOG_INFO(log, "Parsed metadata of {} tables in {} databases in {:.3f} sec",

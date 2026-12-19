@@ -422,11 +422,11 @@ void DatabaseOverlay::beforeLoadingMetadata(ContextMutablePtr local_context, Loa
             db->beforeLoadingMetadata(local_context, mode);
 }
 
-void DatabaseOverlay::loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup)
+void DatabaseOverlay::loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, LoadingStrictnessLevel mode)
 {
     for (auto & db : databases)
         if (!db->isReadOnly())
-            db->loadTablesMetadata(local_context, metadata, is_startup);
+            db->loadTablesMetadata(local_context, metadata, mode);
 }
 
 void DatabaseOverlay::loadTableFromMetadata(

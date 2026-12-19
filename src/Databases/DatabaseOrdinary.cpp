@@ -36,6 +36,7 @@
 #include <Parsers/isDiskFunction.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/StorageMergeTree.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/StorageTableProxy.h>
@@ -249,11 +250,8 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(const ASTCrea
     /// The resolution mirrors `MergeTreeData::getStoragePolicy`: a `disk` setting takes precedence over
     /// `storage_policy`.
     ///
-    /// An inline `disk(...)` definition is resolved only with `create_custom_disk`, because resolving it
-    /// instantiates the custom disk. Without `lazy_load_tables` the table is loaded right after the metadata
-    /// scan, which creates the same disk anyway, so it costs nothing. With `lazy_load_tables` it would create
-    /// the disk for a table that is otherwise deferred until first access, so nullptr is returned instead and
-    /// the flag is not looked for.
+    /// Resolving inline `disk(...)` instantiates the custom disk. For a deferred table, return nullptr
+    /// instead so the disk does not have to be contacted just to check the flag.
     if (create_query.storage)
     {
         if (auto * query_settings = create_query.storage->settings)
@@ -299,7 +297,8 @@ String DatabaseOrdinary::getConvertToReplicatedFlagPath(const String & table_nam
     return pathToGenericString(fs::path(getTableDataPath(table_name)) / CONVERT_TO_REPLICATED_FLAG_NAME);
 }
 
-void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name)
+void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(
+    ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name, LoadingStrictnessLevel mode)
 {
     auto db_disk = getDisk();
 
@@ -313,10 +312,8 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
         return;
 
     /// Get table's storage policy
-    /// A table on an inline `disk(...)` definition in a database with `lazy_load_tables` is not looked at:
-    /// the second phase reports the flag if the table is ever loaded eagerly with it.
-    auto policy = getStoragePolicyFromCreateQuery(
-        create_query, /* create_custom_disk = */ !database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables]);
+    /// Do not instantiate an inline `disk(...)` just to check a deferred table for conversion.
+    auto policy = getStoragePolicyFromCreateQuery(create_query, /* create_custom_disk = */ !shouldLazyLoad(create_query, qualified_name, mode));
     if (!policy)
         return;
 
@@ -392,15 +389,16 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
     );
 }
 
-void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup)
+void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, LoadingStrictnessLevel mode)
 {
     auto db_disk = getDisk();
+    const bool is_startup = isLoadingFromExistingMetadata(mode);
 
     size_t prev_tables_count = metadata.parsed_tables.size();
     size_t prev_total_dictionaries = metadata.total_dictionaries;
     size_t prev_total_materialized_views = metadata.total_materialized_views;
 
-    auto process_metadata = [&metadata, is_startup, local_context, db_disk, this](const String & file_name)
+    auto process_metadata = [&metadata, is_startup, local_context, db_disk, mode, this](const String & file_name)
     {
         auto component_guard = Coordination::setCurrentComponent("DatabaseOrdinary::loadTablesMetadata");
         fs::path path(getMetadataPath());
@@ -462,14 +460,15 @@ void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTables
 
                 QualifiedTableName qualified_name{TSA_SUPPRESS_WARNING_FOR_READ(database_name), create_query->getTable()};
 
-                convertMergeTreeToReplicatedIfNeeded(ast, qualified_name, file_name);
+                convertMergeTreeToReplicatedIfNeeded(ast, qualified_name, file_name, mode);
 
                 /// A lazily loaded table has no storage policy until it is materialized, so remember the definition
                 /// of every table that may still have to finish the conversion, for `restoreMetadataAfterConvertingToReplicated`.
                 /// Other tables are skipped there without reading their metadata again.
-                if (database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables] && create_query->storage
-                    && create_query->storage->engine && create_query->storage->engine->name.starts_with("Replicated")
-                    && create_query->storage->engine->name.ends_with("MergeTree"))
+                if (create_query->storage && create_query->storage->engine
+                    && create_query->storage->engine->name.starts_with("Replicated")
+                    && create_query->storage->engine->name.ends_with("MergeTree")
+                    && shouldLazyLoad(*create_query, qualified_name, mode))
                 {
                     std::lock_guard lock(mutex);
                     lazy_replicated_create_queries[qualified_name.table] = ast;
@@ -572,7 +571,7 @@ void DatabaseOrdinary::loadTableFromMetadata(
 
     if (shouldLazyLoad(query, name, mode))
     {
-        loadTableLazy(local_context, name, ast, mode);
+        attachTable(local_context, query.getTable(), createLazyTable(local_context, name, ast, mode), getTableDataPath(query));
         return;
     }
 
@@ -641,7 +640,19 @@ static bool isEagerEngine(const String & engine_name)
 
 bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const
 {
-    if (!database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables])
+    if (mode == LoadingStrictnessLevel::FORCE_RESTORE)
+        return false;
+
+    bool lazy_load = database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables];
+    const auto * storage = query.storage;
+    if (storage && storage->engine && storage->engine->name.ends_with("MergeTree") && storage->settings)
+    {
+        const auto & changes = storage->settings->changes;
+        auto it = std::find_if(changes.rbegin(), changes.rend(), [](const SettingChange & change) { return change.name == "lazy_load"; });
+        if (it != changes.rend())
+            lazy_load = SettingFieldBoolAuto(it->value).valueOr(lazy_load);
+    }
+    if (!lazy_load)
         return false;
 
     if (query.is_ordinary_view || query.is_materialized_view || query.is_dictionary
@@ -680,26 +691,30 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
         && !DatabaseCatalog::instance().getDependentViews(StorageID{name}).empty())
         return false;
 
-    if (mode == LoadingStrictnessLevel::FORCE_RESTORE)
-        return false;
-
     return true;
 }
 
-void DatabaseOrdinary::loadTableLazy(
-    ContextMutablePtr local_context,
+StoragePtr DatabaseOrdinary::createLazyTable(
+    ContextPtr local_context,
     const QualifiedTableName & name,
     const ASTPtr & ast,
-    LoadingStrictnessLevel mode)
+    LoadingStrictnessLevel mode,
+    std::shared_ptr<StorageMergeTree> prepared_storage) const
 {
     const auto & query = ast->as<const ASTCreateQuery &>();
 
-    LOG_TRACE(log, "Lazy-loading table {}", name.getFullName());
+    LOG_TRACE(log, "Deferring loading of table {}", name.getFullName());
 
     ColumnsDescription columns;
-    if (query.columns_list && query.columns_list->columns)
-        columns = InterpreterCreateQuery::getColumnsDescription(
-            *query.columns_list, local_context, mode);
+    Strings data_paths;
+    if (prepared_storage)
+    {
+        const auto table_metadata = prepared_storage->getInMemoryMetadataPtr(local_context, false);
+        columns = table_metadata->getColumns();
+        data_paths = prepared_storage->getDataPaths();
+    }
+    else if (query.columns_list && query.columns_list->columns)
+        columns = InterpreterCreateQuery::getColumnsDescription(*query.columns_list, local_context, mode);
 
     StorageID table_id(name.database, query.getTable(), query.uuid);
     String table_data_path = getTableDataPath(query);
@@ -708,8 +723,16 @@ void DatabaseOrdinary::loadTableLazy(
                         db_name = name.database,
                         table_data_path,
                         global_context = local_context->getGlobalContext(),
-                        mode]() -> StoragePtr
+                        mode,
+                        prepared = std::move(prepared_storage)]() mutable -> StoragePtr
     {
+        /// Discard a partially opened storage on failure; a retry can use the validated metadata.
+        if (auto storage = std::exchange(prepared, {}))
+        {
+            storage->loadDeferredData();
+            return storage;
+        }
+
         auto load_context = Context::createCopy(global_context);
         ParserCreateQuery parser;
         ASTPtr parsed_ast = parseQuery(
@@ -726,10 +749,7 @@ void DatabaseOrdinary::loadTableLazy(
         return table;
     };
 
-    auto proxy = std::make_shared<StorageTableProxy>(
-        table_id, std::move(get_nested), std::move(columns));
-
-    attachTable(local_context, query.getTable(), proxy, table_data_path);
+    return std::make_shared<StorageTableProxy>(table_id, std::move(get_nested), std::move(columns), std::move(data_paths));
 }
 
 LoadTaskPtr DatabaseOrdinary::loadTableFromMetadataAsync(
@@ -782,8 +802,7 @@ void DatabaseOrdinary::restoreMetadataAfterConvertingToReplicated(StoragePtr tab
             lazy_replicated_create_queries.erase(it);
         }
 
-        /// The first phase does not resolve an inline `disk(...)` definition with `lazy_load_tables`, so it never
-        /// converts such a table.
+        /// The first phase does not resolve an inline `disk(...)` for a deferred table, so it never converts it.
         storage_policy = getStoragePolicyFromCreateQuery(create_query->as<const ASTCreateQuery &>(), /* create_custom_disk = */ false);
         if (!storage_policy)
             return;
