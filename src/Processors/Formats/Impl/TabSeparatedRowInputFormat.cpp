@@ -455,6 +455,19 @@ void TabSeparatedFormatReader::skipRow()
     }
 }
 
+size_t TabSeparatedFormatReader::skipRows(size_t max_rows)
+{
+    /// With `skip_trailing_empty_lines`, the empty lines at the end of the data are not rows, and where the end is
+    /// is known only to `checkForSuffix`.
+    if (format_settings.tsv.skip_trailing_empty_lines)
+        return 0;
+
+    ReadBuffer & istr = *buf;
+    const auto skipped = DelimitedTextFieldIndex::skipRowsTSV(istr.position(), istr.buffer().end(), max_rows, !is_raw);
+    istr.position() = const_cast<char *>(skipped.end);
+    return skipped.rows;
+}
+
 bool TabSeparatedFormatReader::checkForEndOfRow()
 {
     return buf->eof() || *buf->position() == '\n' || (format_settings.tsv.crlf_end_of_line_input && *buf->position() == '\r' && isCRAtEndOfRow(*buf));

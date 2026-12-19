@@ -52,6 +52,18 @@ struct TextBlock
         return toBitMask(
             simdEqual(parts[0], pattern), simdEqual(parts[1], pattern), simdEqual(parts[2], pattern), simdEqual(parts[3], pattern));
     }
+
+    /// Whether any byte is equal to one of the two characters. It costs less than a mask.
+    [[nodiscard]] ALWAYS_INLINE bool hasAnyOf(char a, char b) const
+    {
+        const UInt8x16 pattern_a = broadcast(a);
+        const UInt8x16 pattern_b = broadcast(b);
+        const UInt8x16 found = (simdEqual(parts[0], pattern_a) | simdEqual(parts[0], pattern_b))
+            | (simdEqual(parts[1], pattern_a) | simdEqual(parts[1], pattern_b))
+            | (simdEqual(parts[2], pattern_a) | simdEqual(parts[2], pattern_b))
+            | (simdEqual(parts[3], pattern_a) | simdEqual(parts[3], pattern_b));
+        return SIMD::anyNonZero(found);
+    }
 };
 
 #else
@@ -68,6 +80,16 @@ struct TextBlock
     [[nodiscard]] ALWAYS_INLINE UInt64 equal(char c) const
     {
         return SIMD::bitMask(SIMD::equal(bytes, UInt8x64{} + static_cast<uint8_t>(c)));
+    }
+
+    /// Whether any byte is equal to one of the two characters.
+    [[nodiscard]] ALWAYS_INLINE bool hasAnyOf(char a, char b) const
+    {
+        UInt8x64 found_a;
+        UInt8x64 found_b;
+        SIMD::equal(bytes, UInt8x64{} + static_cast<uint8_t>(a), found_a);
+        SIMD::equal(bytes, UInt8x64{} + static_cast<uint8_t>(b), found_b);
+        return SIMD::anyNonZero(found_a | found_b);
     }
 };
 
@@ -251,6 +273,144 @@ struct ScannerCSV
     static constexpr bool row_end_depends_on_next_character = true;
 };
 
+/** The scanners for `skipRows`: the line feeds that end rows, and the anomalies.
+  * Most blocks of most texts have neither a quote (a backslash for TSV) nor a carriage return, and follow a block
+  * that does not end with one: for such a block only the mask of the line feeds is made, which is several times
+  * less work than all the masks of the scanners above.
+  */
+
+/// `\n\r` is an anomaly for TSV here, as it is for `ScannerCSV`.
+struct RowScannerTSV
+{
+    explicit RowScannerTSV(bool escaped) : scanner(escaped), escape_character(escaped ? '\\' : '\r') {}
+
+    ScannerTSV scanner;
+    /// A carriage return, which is looked for anyway, if nothing is escaped.
+    const char escape_character;
+    UInt64 prev_newline = 0;
+
+    ALWAYS_INLINE BlockMasks scan(const char * p)
+    {
+        const TextBlock block(p);
+        BlockMasks res;
+        if (!block.hasAnyOf(escape_character, '\r') && !scanner.prev_escaped)
+        {
+            res.newlines = block.equal('\n');
+        }
+        else
+        {
+            res = scanner.scan(p);
+            res.anomalies = ((res.newlines << 1) | prev_newline) & block.equal('\r');
+        }
+
+        prev_newline = res.newlines >> 63;
+        return res;
+    }
+};
+
+struct RowScannerCSV
+{
+    explicit RowScannerCSV(char delimiter) : scanner(delimiter) {}
+
+    ScannerCSV scanner;
+
+    ALWAYS_INLINE BlockMasks scan(const char * p)
+    {
+        const TextBlock block(p);
+        if (block.hasAnyOf('"', '\r') || (scanner.prev_closer | scanner.prev_carriage_return))
+            return scanner.scan(p);
+
+        /// What `ScannerCSV::scan` does for a block with no quote and no carriage return, after a character
+        /// that is neither a closing quote nor a carriage return: there is no anomaly.
+        BlockMasks res;
+        if (scanner.in_quote)
+        {
+            /// The whole block is inside a quoted value.
+            scanner.prev_structural_or_closer = 0;
+            scanner.prev_newline = 0;
+            return res;
+        }
+
+        res.newlines = block.equal('\n');
+        scanner.prev_newline = res.newlines >> 63;
+        scanner.prev_structural_or_closer = scanner.prev_newline | (p[DelimitedTextFieldIndex::BLOCK_SIZE - 1] == scanner.delimiter);
+        return res;
+    }
+};
+
+/// See `DelimitedTextFieldIndex::skipRowsCSV`. The masks of a scanner have the line feeds that end rows
+/// and the anomalies, and an anomaly right after a line feed is the `\r` of `\n\r`.
+template <typename Scanner>
+ALWAYS_INLINE DelimitedTextFieldIndex::SkippedRows skipRows(Scanner & scanner, const char * begin, const char * end, size_t max_rows)
+{
+    static constexpr size_t BLOCK_SIZE = DelimitedTextFieldIndex::BLOCK_SIZE;
+    static constexpr UInt64 last_bit = 1ULL << (BLOCK_SIZE - 1);
+
+    DelimitedTextFieldIndex::SkippedRows res{.rows = 0, .end = begin};
+
+    /// The last character of the previous block is a line feed, and whether it ends a row depends on the next character.
+    bool pending = false;
+
+    const char * pos = begin;
+    for (; res.rows < max_rows && pos + BLOCK_SIZE <= end; pos += BLOCK_SIZE)
+    {
+        const BlockMasks masks = scanner.scan(pos);
+
+        if (pending)
+        {
+            pending = false;
+            if (masks.anomalies & 1)
+                return res;
+
+            ++res.rows;
+            res.end = pos;
+            if (res.rows == max_rows)
+                return res;
+        }
+
+        UInt64 newlines = masks.newlines;
+        if (masks.anomalies) [[unlikely]]
+        {
+            /// The rows before the first anomaly, without the one whose line feed is right before it.
+            newlines &= bitsBelow(std::countr_zero(masks.anomalies)) & ~(masks.anomalies >> 1);
+        }
+        else if (newlines & last_bit)
+        {
+            pending = true;
+            newlines &= ~last_bit;
+        }
+
+        if (newlines)
+        {
+            const size_t count = std::popcount(newlines);
+            const size_t rows_left = max_rows - res.rows;
+            if (count >= rows_left) [[unlikely]]
+            {
+                for (size_t i = 1; i < rows_left; ++i)
+                    newlines = clearLowestBit(newlines);
+                res.rows = max_rows;
+                res.end = pos + std::countr_zero(newlines) + 1;
+                return res;
+            }
+
+            res.rows += count;
+            res.end = pos + (BLOCK_SIZE - std::countl_zero(newlines));
+        }
+
+        if (masks.anomalies) [[unlikely]]
+            return res;
+    }
+
+    /// The character after the line feed is not scanned, but it can be in the text.
+    if (pending && res.rows < max_rows && pos < end && *pos != '\r')
+    {
+        ++res.rows;
+        res.end = pos;
+    }
+
+    return res;
+}
+
 }
 
 
@@ -401,6 +561,18 @@ size_t DelimitedTextFieldIndex::buildCSV(const char * begin, const char * end, s
 {
     ScannerCSV scanner(delimiter);
     return build(scanner, begin, end, fields_per_row, max_rows);
+}
+
+DelimitedTextFieldIndex::SkippedRows DelimitedTextFieldIndex::skipRowsTSV(const char * begin, const char * end, size_t max_rows, bool escaped)
+{
+    RowScannerTSV scanner(escaped);
+    return skipRows(scanner, begin, end, max_rows);
+}
+
+DelimitedTextFieldIndex::SkippedRows DelimitedTextFieldIndex::skipRowsCSV(const char * begin, const char * end, size_t max_rows, char delimiter)
+{
+    RowScannerCSV scanner(delimiter);
+    return skipRows(scanner, begin, end, max_rows);
 }
 
 }
