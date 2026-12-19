@@ -394,8 +394,11 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     /// `mayBeTrueOnGranule` uses it as a pre-check before the exact per-value evaluation.
     condition.relaxAtomsOverNaNHidingColumns(index_data_types);
 
+    /// The same name of such an index expression does not give the same value, so no condition can use it.
+    const NameSet name_dependent_columns = getNamesDependingOnArgumentNames(index_description.expression->getActionsDAG());
     for (const auto & column : index_description.sample_block)
-        key_columns.emplace(column.name, column.type);
+        if (!name_dependent_columns.contains(column.name))
+            key_columns.emplace(column.name, column.type);
 
     if (!filter_dag.predicate)
         return;

@@ -1,0 +1,5 @@
+UInt128 constant	1
+String constant	1
+Float32 constant	1
+subexpression with UInt128 constant	1
+subexpression with UInt8 constant	1

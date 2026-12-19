@@ -180,6 +180,16 @@ bool repeatsStringValues(const ColumnsWithTypeAndName & args, size_t input_rows_
 
 }
 
+bool haveSameUsedArgumentNames(const IFunctionBase & lhs, const IFunctionBase & rhs)
+{
+    if (!lhs.dependsOnArgumentNames() && !rhs.dependsOnArgumentNames())
+        return true;
+
+    auto lhs_names = lhs.getUsedArgumentNames();
+    auto rhs_names = rhs.getUsedArgumentNames();
+    return lhs_names && rhs_names && *lhs_names == *rhs_names;
+}
+
 bool IExecutableFunction::isNullPropagating(const DataTypePtr & result_type) const
 {
     return useDefaultImplementationForNulls() && isNullableOrLowCardinalityNullable(result_type);
