@@ -237,10 +237,6 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
         ? allocateCPUSlots(num_threads, /*lazy_allocation=*/ false, /*blocking=*/ false)
         : std::make_shared<GrantedAllocation>(num_threads);
 
-    /// With `cpu_slot_preemption` disabled the slots only limit the number of threads, so no thread renews its slot.
-    auto query_context = CurrentThread::tryGetQueryContext();
-    const bool preemption = query_context && query_context->getCPUSlotPreemption();
-
     std::atomic<size_t> next_part_index = 0;
     std::atomic<bool> stopped = false;
 
@@ -288,13 +284,13 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
                 break;
 
             pool.scheduleOrThrowOnError(
-                attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, preemption, slot = std::move(granted_slot),
+                attachedJob(ThreadName::MERGETREE_INDEX, [&process_next_part, slot = std::move(granted_slot),
                  component_name = Coordination::getCurrentComponent()] mutable
                 {
                     /// ThreadGroupSwitcher does not carry the Keeper component, so propagate it
                     /// explicitly: index analysis may read from a Keeper-backed disk.
                     auto local_component_guard = Coordination::setCurrentComponent(component_name);
-                    CPUSlotHolder slot_holder(std::move(slot), preemption);
+                    CPUSlotHolder slot_holder(std::move(slot), /*preemptible=*/ true);
                     while (process_next_part() && slot_holder.renew())
                         ;
                 }));
@@ -1161,7 +1157,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     const ContextPtr & context,
     LoggerPtr log,
     ReadFromMergeTree::IndexStats & index_stats,
-    RangesInDataParts * deferred_parts)
+    RangesInDataParts * deferred_parts,
+    NameSet * deferred_statistics_columns)
 {
     const auto & settings = context->getSettingsRef();
 
@@ -1235,7 +1232,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
             if (it == estimates.end())
                 continue;
 
-            auto part_column = part.data_part->tryGetColumn(column_name);
+            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
+            auto part_column = part.data_part->tryGetColumnForTable(column_name, metadata_columns);
             if (!part_column || !metadata_type || !isRepresentationPreservingConversion(part_column->type.get(), metadata_type.get()))
                 estimates.erase(it);
         }
@@ -1286,6 +1284,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
 
     if (!load_statistics && deferred_parts)
         *deferred_parts = parts_to_load_statistics;
+    if (!load_statistics && deferred_statistics_columns)
+        *deferred_statistics_columns = required_columns;
 
     /// A part needs its statistics loaded only if it is not decided yet and the read is large enough to load them.
     auto needs_loading = [&](size_t part_index) { return load_statistics && !decided_without_loading[part_index]; };
@@ -1599,7 +1599,9 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             /// drops the deleted candidates in the same way. A pending `ALTER DELETE` is applied regardless.
             const bool has_deleted_rows = (params.query_hides_lightweight_deleted_rows
                     && (part.hasLightweightDelete() || alter_conversions->hasLightweightDelete()))
-                || alter_conversions->hasDeleteMutation();
+                || alter_conversions->hasDeleteMutation()
+                /// TODO(unique-key): check the part's delete bitmap, not the table.
+                || metadata_snapshot->hasUniqueKey();
             if (index->isVectorSimilarityIndex() && has_deleted_rows)
             {
                 return std::unexpected(PreformattedMessage::create(
@@ -1789,8 +1791,10 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
     /// Perform top-K optimization during index analysis itself? Not with sampling: its filter runs after the read and
     /// can discard every row of the granules selected here.
-    const bool perform_top_k_optimization = top_k_filter_info && skip_indexes.skip_index_for_top_k_filtering
+    bool perform_top_k_optimization = top_k_filter_info && skip_indexes.skip_index_for_top_k_filtering
         && !top_k_filter_info->where_clause && !result.sampling.use_sampling;
+    /// TODO(unique-key): support top-k filtering by skip index.
+    perform_top_k_optimization &= !metadata_snapshot->hasUniqueKey();
     const bool top_k_handle_ties = perform_top_k_optimization && (top_k_filter_info->num_sort_columns > 1 || skip_indexes.skip_index_for_top_k_filtering->index.granularity > 1);
 
     size_t num_threads = std::min<size_t>(num_streams, parts_with_ranges.size());
@@ -2170,9 +2174,9 @@ UInt64 MergeTreeDataSelectExecutor::getSkipIndexProfiledConditionHash(
     /// any change to the running set (a different ignore list, an index dropped/added/redefined, skip
     /// indexes off) changes the key, and a query that did not run an index never reads a verdict
     /// produced by it. Each index contributes a stable identity: its name, its granularity, and the
-    /// tree hash of its definition AST (type, expression, arguments). name and granularity are plain
-    /// members of ASTIndexDeclaration and are not part of its tree hash, so they are folded in
-    /// separately; otherwise two indexes with the same expression and type but a different name or
+    /// tree hash of its definition AST (type, expression, arguments). name and granularity are also
+    /// folded in separately, so that the key stays correct regardless of what the tree hash covers:
+    /// otherwise two indexes with the same expression and type but a different name or
     /// granularity would share a key (the partially-materialized case: a verdict produced while one
     /// index ran could be served to a query running only the other). The name is length-prefixed so
     /// distinct (name, granularity) pairs cannot collide by concatenation. Index names are unique
@@ -3661,7 +3665,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     if (index_helper->isTextIndex())
     {
         MergeTreeIndexGranulePtr granule;
-        reader.read(0, condition.get(), granule, all_match ? nullptr : &ranges, index_read_task);
+        /// The ranges are passed even when they cover the whole part: the cost of the pattern scan is weighed against them.
+        reader.read(0, condition.get(), granule, &ranges, index_read_task);
         auto & granule_text = assert_cast<MergeTreeIndexGranuleText &>(*granule);
 
         auto may_be_true_on_range = [&](size_t mark_begin, size_t mark_end, auto && disjunction_result_fn) -> bool
@@ -3802,6 +3807,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         /// this variable is stored to avoid reading the same granule twice.
         MergeTreeIndexGranulePtr granule = nullptr;
         size_t last_index_mark = 0;
+        const bool is_vector_similarity_index = index_helper->isVectorSimilarityIndex();
 
         for (size_t i = 0; i < ranges_size; ++i)
         {
@@ -3817,7 +3823,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                     reader.read(index_mark, condition.get(), granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
                 }
 
-                if (index_helper->isVectorSimilarityIndex())
+                if (is_vector_similarity_index)
                 {
                     auto vector_search_results = condition->calculateApproximateNearestNeighbors(granule);
 
