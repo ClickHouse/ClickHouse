@@ -242,10 +242,7 @@ avro::ValidSchema ConfluentSchemaRegistry::fetchSchema(
                 auto connection_timeouts = buildTimeouts(timeouts);
 
                 Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, url.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1);
-                if (url.getPort())
-                    request.setHost(url.getHost(), url.getPort());
-                else
-                    request.setHost(url.getHost());
+                request.setHost(url);
 
                 applyAuth(url, request);
 
@@ -341,10 +338,7 @@ uint32_t ConfluentSchemaRegistry::registerSchema(
 
                 Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_POST, request_path, Poco::Net::HTTPRequest::HTTP_1_1);
                 request.setContentType("application/vnd.schemaregistry.v1+json");
-                if (base_url.getPort())
-                    request.setHost(base_url.getHost(), base_url.getPort());
-                else
-                    request.setHost(base_url.getHost());
+                request.setHost(base_url);
 
                 applyAuth(base_url, request);
 

@@ -16,7 +16,7 @@ Row 1:
 value: carriage␍return
 Row 1:
 ──────
-value: null␀and␁mixedtext
+value: null␀and␁mixed␛text
 Row 1:
 ──────
 value: delete␡char
@@ -28,7 +28,26 @@ Row 1:
 value: [31mred[0m
 Row 1:
 ──────
-escname: 1
+esc␛name: 1
+Row 1:
+──────
+value: a␛(0qqq␛[?1049h[31mred[0m␀
+Row 1:
+──────
+[1mvalue:[0m a␛(0qqq␛[?1049h[31mred[0m␀
+Row 1:
+──────
+c1:       a�2Jb�c
+not_utf8: a�b�c
+Row 1:
+──────
+j: {
+    "k": "a�b"
+}
+Row 1:
+──────
+[1mbold[0m: 1
+ok:   2
 Row 1:
 ──────
 value: literal\0backslash
