@@ -223,6 +223,7 @@ namespace DB
     PAUSEABLE_ONCE(rmt_mutation_prune_pause_before_block_allocation) \
     PAUSEABLE_ONCE(smt_mutation_prune_pause_before_block_allocation) \
     PAUSEABLE_ONCE(rmt_mutation_prune_pause_before_zk_partition_list) \
+    PAUSEABLE_ONCE(rmt_commit_part_pause_before_multi) \
     PAUSEABLE_ONCE(rmt_mutate_pause_before_wait) \
     PAUSEABLE_ONCE(kafka2_remove_zk_before_get_children) \
     PAUSEABLE_ONCE(kafka2_remove_zk_before_final_multi) \
@@ -350,6 +351,7 @@ namespace DB
     PAUSEABLE_ONCE(iceberg_writes_pause_before_commit) \
     ONCE(iceberg_writes_lose_metadata_commit_response) \
     ONCE(iceberg_writes_lose_metadata_commit_request) \
+    ONCE(iceberg_writes_lose_statistics_write_response) \
     ONCE(iceberg_mutation_lose_metadata_commit_response) \
     ONCE(iceberg_mutation_lose_metadata_commit_request) \
     PAUSEABLE_ONCE(glue_catalog_pause_before_update_table) \
@@ -575,6 +577,8 @@ namespace DB
     ONCE(distributed_plan_cancel_query_lost) \
     REGULAR(distributed_plan_runtime_filter_receive_branch_fails_before_connect) \
     PAUSEABLE_ONCE(distributed_plan_runtime_filter_merge_pause_before_finalize) \
+    PAUSEABLE_ONCE(distributed_plan_runtime_filter_pause_after_register) \
+    PAUSEABLE_ONCE(index_read_result_pause_before_runtime_filters) \
     REGULAR(distributed_plan_runtime_filter_merge_fails_before_finalize) \
     ONCE(distributed_plan_task_fail_before_start) \
     ONCE(zk_send_thread_request_window_throw) \
