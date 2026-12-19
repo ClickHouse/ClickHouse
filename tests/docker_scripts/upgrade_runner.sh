@@ -311,6 +311,20 @@ then
     echo "The stress phase left $detached_objects detached databases and tables, restarting the server"
     stop_server 300 false || (echo "Failed to stop server" && exit 1)
     start_server || (echo "Failed to start server" && exit 1)
+
+    # The server answers queries before it has loaded its tables, and a query over all of them waits for the rest of
+    # the load: a leftover table that authenticates through an unreachable service (`role_arn`) takes tens of seconds.
+    # Wait for the load here, so that it is not charged to the query timeouts below. A failed load is finished too.
+    load_deadline=$((SECONDS + 600))
+    until [ "$(timeout 10s clickhouse-client --query "SELECT count() FROM system.asynchronous_loader WHERE status = 'PENDING'")" = 0 ]
+    do
+        if [ "$SECONDS" -ge "$load_deadline" ]
+        then
+            echo "The restarted server is still loading its tables after 600 s"
+            break
+        fi
+        sleep 1
+    done
 fi
 
 # Kill the mutations that the stress phase left unfinished, before the server is upgraded.
