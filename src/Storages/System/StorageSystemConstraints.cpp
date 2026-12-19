@@ -281,6 +281,8 @@ void ReadFromSystemConstraints::initializePipeline(QueryPipelineBuilder & pipeli
 {
     MutableColumnPtr column = ColumnString::create();
 
+    const auto access = context->getAccess();
+    const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
     const auto databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
     for (const auto & [database_name, database] : databases)
     {
@@ -289,6 +291,9 @@ void ReadFromSystemConstraints::initializePipeline(QueryPipelineBuilder & pipeli
         if (database->isExternal())
             continue;
         if (database_name_filter && !database_name_filter(database_name))
+            continue;
+        /// Names the user may not SHOW never reach the query's condition.
+        if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
             continue;
         column->insert(database_name);
     }
