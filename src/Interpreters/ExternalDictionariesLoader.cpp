@@ -14,7 +14,6 @@
 #include <Core/Settings.h>
 #include <Core/SettingsFields.h>
 #include <Core/UUID.h>
-#include <unordered_set>
 
 #include "config.h"
 
@@ -200,26 +199,6 @@ void ExternalDictionariesLoader::unloadAllDictionaries() const
     unloadAll();
 }
 
-void ExternalDictionariesLoader::shutdownDictionaries()
-{
-    /// Until a pass after a join finds no new dictionary: a running load may publish one with an update in flight.
-    std::unordered_set<LoadablePtr> stopped;
-    while (true)
-    {
-        joinLoadingThreads();
-        bool found_new = false;
-        for (const auto & object : getLoadedObjects())
-        {
-            if (!stopped.insert(object).second)
-                continue;
-            found_new = true;
-            std::static_pointer_cast<const IDictionary>(object)->shutdown();
-        }
-        if (!found_new)
-            break;
-    }
-}
-
 DictionaryStructure ExternalDictionariesLoader::getDictionaryStructure(const std::string & dictionary_name, ContextPtr query_context) const
 {
     return getDictionaryStructureByKey(resolveDictionaryName(dictionary_name, query_context), dictionary_name);
@@ -337,11 +316,25 @@ QualifiedTableName ExternalDictionariesLoader::qualifyDictionaryNameWithDatabase
 
 QualifiedTableName ExternalDictionariesLoader::qualifyDictionaryNameWithDatabase(const std::string & dictionary_name, const std::string & current_database_name) const
 {
-    /// An unqualified name of an XML dictionary is left as is.
-    return QualifiedTableName::qualifyWithDatabaseIfExists(dictionary_name, current_database_name, [&](const QualifiedTableName &)
+    auto qualified_name = QualifiedTableName::tryParseFromString(dictionary_name);
+    if (!qualified_name)
     {
-        return !has(dictionary_name) && has(resolveDictionaryNameFromDatabaseCatalog(dictionary_name, current_database_name).key);
-    });
+        QualifiedTableName qualified_dictionary_name;
+        qualified_dictionary_name.table = dictionary_name;
+        return qualified_dictionary_name;
+    }
+
+    /// If dictionary was not qualified with database name, try to resolve dictionary as xml dictionary.
+    if (qualified_name->database.empty() && !has(qualified_name->table))
+    {
+        auto resolved = resolveDictionaryNameFromDatabaseCatalog(dictionary_name, current_database_name);
+
+        /// If after qualify dictionary_name with default_database_name we find it, add default_database to qualified name.
+        if (has(resolved.key))
+            qualified_name->database = current_database_name;
+    }
+
+    return *qualified_name;
 }
 
 ExternalDictionariesLoader::ResolvedDictionaryName ExternalDictionariesLoader::resolveDictionaryName(const std::string & dictionary_name, const std::string & current_database_name) const

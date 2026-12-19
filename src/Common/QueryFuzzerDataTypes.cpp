@@ -72,7 +72,7 @@ static DataTypePtr makeTypeAllowedInsideVariant(const DataTypePtr & type)
 
     const auto type_id = type->getTypeId();
     if (type_id == TypeIndex::Variant || type_id == TypeIndex::Dynamic)
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
 
     return type;
 }
@@ -86,19 +86,19 @@ static void makeTypesAllowedInsideVariant(DataTypes & types)
 DataTypePtr QueryFuzzer::fuzzContainerChildren(const DataTypePtr & type)
 {
     if (const auto * type_array = typeid_cast<const DataTypeArray *>(type.get()))
-        return make_intrusive<DataTypeArray>(fuzzDataType(type_array->getNestedType()));
+        return std::make_shared<DataTypeArray>(fuzzDataType(type_array->getNestedType()));
     if (const auto * type_tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
         DataTypes elements = type_tuple->getElements();
         fuzzDataTypes(elements);
-        return make_intrusive<DataTypeTuple>(elements);
+        return std::make_shared<DataTypeTuple>(elements);
     }
     if (const auto * type_variant = typeid_cast<const DataTypeVariant *>(type.get()))
     {
         DataTypes variants = type_variant->getVariants();
         fuzzDataTypes(variants);
         makeTypesAllowedInsideVariant(variants);
-        return make_intrusive<DataTypeVariant>(variants);
+        return std::make_shared<DataTypeVariant>(variants);
     }
     return nullptr;
 }
@@ -196,7 +196,7 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
     /// Do not replace Array/Tuple/etc. with not Array/Tuple too often.
     const auto * type_array = typeid_cast<const DataTypeArray *>(type.get());
     if (type_array && fuzz_rand() % 4 != 0)
-        return make_intrusive<DataTypeArray>(fuzzDataType(type_array->getNestedType()));
+        return std::make_shared<DataTypeArray>(fuzzDataType(type_array->getNestedType()));
 
     const auto * type_tuple = typeid_cast<const DataTypeTuple *>(type.get());
     if (type_tuple && fuzz_rand() % 4 != 0)
@@ -216,9 +216,9 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
             while (names.size() < elements.size())
                 names.push_back("f" + std::to_string(names.size()));
             names.resize(elements.size());
-            return make_intrusive<DataTypeTuple>(elements, names);
+            return std::make_shared<DataTypeTuple>(elements, names);
         }
-        return make_intrusive<DataTypeTuple>(elements);
+        return std::make_shared<DataTypeTuple>(elements);
     }
 
     const auto * type_map = typeid_cast<const DataTypeMap *>(type.get());
@@ -229,7 +229,7 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
         if (!DataTypeMap::isValidKeyType(key_type))
             key_type = type_map->getKeyType();
 
-        return make_intrusive<DataTypeMap>(key_type, value_type);
+        return std::make_shared<DataTypeMap>(key_type, value_type);
     }
 
     const auto * type_nullable = typeid_cast<const DataTypeNullable *>(type.get());
@@ -243,7 +243,7 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
         {
             auto nested_type = fuzzDataType(type_nullable->getNestedType());
             if (nested_type->canBeInsideNullable())
-                return make_intrusive<DataTypeNullable>(nested_type);
+                return std::make_shared<DataTypeNullable>(nested_type);
         }
     }
 
@@ -258,7 +258,7 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
         {
             auto nested_type = fuzzDataType(type_low_cardinality->getDictionaryType());
             if (nested_type->canBeInsideLowCardinality())
-                return make_intrusive<DataTypeLowCardinality>(nested_type);
+                return std::make_shared<DataTypeLowCardinality>(nested_type);
         }
     }
 
@@ -273,7 +273,7 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
                   std::max<ssize_t>(1, static_cast<ssize_t>(n) + static_cast<ssize_t>(fuzz_rand() % 5) - 2),
                   1,
                   MAX_FIXEDSTRING_SIZE_WITHOUT_SUSPICIOUS);
-        return make_intrusive<DataTypeFixedString>(new_n);
+        return std::make_shared<DataTypeFixedString>(new_n);
     }
 
     const auto * type_datetime = typeid_cast<const DataTypeDateTime *>(type.get());
@@ -286,11 +286,11 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
 
     const auto * type_time64 = typeid_cast<const DataTypeTime64 *>(type.get());
     if (type_time64 && fuzz_rand() % 4 != 0)
-        return make_intrusive<DataTypeTime64>(static_cast<UInt32>(fuzz_rand() % 10)); /// scale in [0, 9]
+        return std::make_shared<DataTypeTime64>(fuzz_rand() % 10); /// scale in [0, 9]
 
     const auto * type_dynamic = typeid_cast<const DataTypeDynamic *>(type.get());
     if (type_dynamic && fuzz_rand() % 4 != 0)
-        return make_intrusive<DataTypeDynamic>(fuzz_rand() % 255);
+        return std::make_shared<DataTypeDynamic>(fuzz_rand() % 255);
 
     const auto * type_variant = typeid_cast<const DataTypeVariant *>(type.get());
     if (type_variant && fuzz_rand() % 4 != 0)
@@ -304,21 +304,15 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
         if (variants.size() > 1 && fuzz_rand() % 4 == 0)
             variants.erase(variants.begin() + fuzz_rand() % variants.size());
         makeTypesAllowedInsideVariant(variants);
-        return make_intrusive<DataTypeVariant>(variants);
+        return std::make_shared<DataTypeVariant>(variants);
     }
 
     const auto * type_object = typeid_cast<const DataTypeObject *>(type.get());
     if (type_object && fuzz_rand() % 4 != 0)
     {
         auto typed_paths = type_object->getTypedPaths();
-        auto shared_typed_paths = type_object->getSharedTypedPaths();
         for (auto & [path, path_type] : typed_paths)
-        {
             path_type = fuzzDataType(path_type);
-            /// Flip the `SHARED` mark; the type keys are kept, so SHARED paths stay a subset of the typed ones.
-            if (fuzz_rand() % 8 == 0 && !shared_typed_paths.erase(path))
-                shared_typed_paths.insert(path);
-        }
         try
         {
             return makeRandomObject(
@@ -327,7 +321,7 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
                 fuzzObjectPathRegexpsToSkip(type_object->getPathRegexpsToSkip()),
                 type_object->getMaxDynamicPaths(),
                 type_object->getMaxDynamicTypes(),
-                std::move(shared_typed_paths));
+                type_object->getSharedTypedPaths());
         }
         catch (...) // NOLINT(bugprone-empty-catch) Ok: a fuzzed typed-path type may violate an Object invariant
         {
@@ -354,7 +348,7 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
         if (values.size() > 1 && fuzz_rand() % 3 == 0) \
             values.erase(values.begin() + fuzz_rand() % values.size()); \
         if (!values.empty()) \
-            return make_intrusive<DataTypeEnum<INT_TYPE>>(values); \
+            return std::make_shared<DataTypeEnum<INT_TYPE>>(values); \
     }
     FUZZ_ENUM(Int8)
     FUZZ_ENUM(Int16)
@@ -366,7 +360,7 @@ DataTypePtr QueryFuzzer::fuzzDataType(DataTypePtr type)
     { \
         const UInt32 max_prec = DataTypeDecimal<DT>::maxPrecision(); \
         const UInt32 new_prec = (fuzz_rand() % 4 == 0) ? UInt32(fuzz_rand() % max_prec + 1) : dt_dec->getPrecision(); \
-        return make_intrusive<DataTypeDecimal<DT>>(new_prec, UInt32(fuzz_rand() % (new_prec + 1))); \
+        return std::make_shared<DataTypeDecimal<DT>>(new_prec, UInt32(fuzz_rand() % (new_prec + 1))); \
     }
     FUZZ_DECIMAL(Decimal32)
     FUZZ_DECIMAL(Decimal64)
@@ -404,13 +398,13 @@ DataTypePtr QueryFuzzer::fuzzTypeWrapping(const DataTypePtr & type)
     /// Wrap the type, or replace it with a random one. Wrapping keeps a custom name as the child.
     size_t tmp = fuzz_rand() % 8;
     if (tmp == 0)
-        return make_intrusive<DataTypeArray>(type);
+        return std::make_shared<DataTypeArray>(type);
 
     if (tmp <= 1 && type->canBeInsideNullable())
-        return make_intrusive<DataTypeNullable>(type);
+        return std::make_shared<DataTypeNullable>(type);
 
     if (tmp <= 2 && type->canBeInsideLowCardinality())
-        return make_intrusive<DataTypeLowCardinality>(type);
+        return std::make_shared<DataTypeLowCardinality>(type);
 
     if (tmp <= 3)
         return getRandomType();
@@ -423,10 +417,10 @@ DataTypePtr QueryFuzzer::makeRandomQBit()
     /// QBit only accepts Int8/BFloat16/Float32/Float64 element types and a (dimension, stride) pair
     /// where dimension % stride == 0 and, when actually strided, stride % 8 == 0.
     static const DataTypePtr qbit_element_types[]
-        = {make_intrusive<DataTypeInt8>(),
-           make_intrusive<DataTypeBFloat16>(),
-           make_intrusive<DataTypeFloat32>(),
-           make_intrusive<DataTypeFloat64>()};
+        = {std::make_shared<DataTypeInt8>(),
+           std::make_shared<DataTypeBFloat16>(),
+           std::make_shared<DataTypeFloat32>(),
+           std::make_shared<DataTypeFloat64>()};
     const auto & element_type = qbit_element_types[fuzz_rand() % std::size(qbit_element_types)];
 
     /// Occasionally build a strided QBit, otherwise keep it non-strided (stride == dimension).
@@ -435,11 +429,11 @@ DataTypePtr QueryFuzzer::makeRandomQBit()
         const size_t stride = (fuzz_rand() % 16 + 1) * 8; /// multiple of 8 in [8, 128]
         const size_t num_groups = fuzz_rand() % 8 + 1; /// 1..8 stride groups
         const size_t dimension = stride * num_groups;
-        return make_intrusive<DataTypeQBit>(element_type, dimension, stride);
+        return std::make_shared<DataTypeQBit>(element_type, dimension, stride);
     }
 
     const size_t dimension = fuzz_rand() % 128 + 1;
-    return make_intrusive<DataTypeQBit>(element_type, dimension, dimension);
+    return std::make_shared<DataTypeQBit>(element_type, dimension, dimension);
 }
 
 std::unordered_set<String> QueryFuzzer::fuzzObjectPathsToSkip(std::unordered_set<String> paths_to_skip)
@@ -496,7 +490,7 @@ DataTypePtr QueryFuzzer::makeRandomObject(
     const size_t max_dynamic_types = (fuzz_rand() % 4 == 0)
         ? fuzz_rand() % (ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT + 1)
         : source_max_dynamic_types.value_or(DataTypeDynamic::DEFAULT_MAX_DYNAMIC_TYPES);
-    return make_intrusive<DataTypeObject>(
+    return std::make_shared<DataTypeObject>(
         DataTypeObject::SchemaFormat::JSON,
         std::move(typed_paths),
         std::move(paths_to_skip),
@@ -522,7 +516,7 @@ DataTypePtr QueryFuzzer::makeAggregateFunctionType(
         else
         {
             /// Preserve the source serialization version (AggregateFunction(1, ...)); empty keeps the default.
-            result = make_intrusive<DataTypeAggregateFunction>(func, argument_types, parameters, version);
+            result = std::make_shared<DataTypeAggregateFunction>(func, argument_types, parameters, version);
         }
         /// The factory accepting the parameters is not enough: a Decimal or big-integer parameter is formatted
         /// as a quoted literal, so the emitted name no longer reparses. Decline when it does not.
@@ -546,15 +540,15 @@ DataTypePtr QueryFuzzer::makeRandomDateTime()
 {
     /// One third of the time attach an explicit valid timezone, otherwise leave it default.
     if (fuzz_rand() % 3 == 0)
-        return make_intrusive<DataTypeDateTime>(fuzzer_timezones[fuzz_rand() % std::size(fuzzer_timezones)]);
-    return make_intrusive<DataTypeDateTime>();
+        return std::make_shared<DataTypeDateTime>(fuzzer_timezones[fuzz_rand() % std::size(fuzzer_timezones)]);
+    return std::make_shared<DataTypeDateTime>();
 }
 
 DataTypePtr QueryFuzzer::makeRandomDateTime64(UInt32 scale)
 {
     if (fuzz_rand() % 3 == 0)
-        return make_intrusive<DataTypeDateTime64>(scale, fuzzer_timezones[fuzz_rand() % std::size(fuzzer_timezones)]);
-    return make_intrusive<DataTypeDateTime64>(scale);
+        return std::make_shared<DataTypeDateTime64>(scale, fuzzer_timezones[fuzz_rand() % std::size(fuzzer_timezones)]);
+    return std::make_shared<DataTypeDateTime64>(scale);
 }
 
 DataTypePtr QueryFuzzer::getRandomType()
@@ -563,16 +557,14 @@ DataTypePtr QueryFuzzer::getRandomType()
 
     static const std::vector<TypeIndex> random_types = {TypeIndex::UInt8,      TypeIndex::UInt16,         TypeIndex::UInt32,
                                                         TypeIndex::UInt64,     TypeIndex::UInt128,        TypeIndex::UInt256,
-                                                        TypeIndex::UInt512,    TypeIndex::Int8,           TypeIndex::Int16,
-                                                        TypeIndex::Int32,      TypeIndex::Int64,          TypeIndex::Int128,
-                                                        TypeIndex::Int256,     TypeIndex::Int512,
+                                                        TypeIndex::Int8,       TypeIndex::Int16,          TypeIndex::Int32,
+                                                        TypeIndex::Int64,      TypeIndex::Int128,         TypeIndex::Int256,
                                                         TypeIndex::BFloat16,   TypeIndex::Float32,        TypeIndex::Float64,
                                                         TypeIndex::Date,       TypeIndex::Date32,         TypeIndex::DateTime,
                                                         TypeIndex::DateTime64, TypeIndex::String,         TypeIndex::FixedString,
                                                         TypeIndex::Enum8,      TypeIndex::Enum16,         TypeIndex::Decimal32,
                                                         TypeIndex::Decimal64,  TypeIndex::Decimal128,     TypeIndex::Decimal256,
-                                                        TypeIndex::Decimal512, TypeIndex::UUID,           TypeIndex::Array,
-                                                        TypeIndex::Tuple,
+                                                        TypeIndex::UUID,       TypeIndex::Array,          TypeIndex::Tuple,
                                                         TypeIndex::Nullable,   TypeIndex::LowCardinality, TypeIndex::Map,
                                                         TypeIndex::IPv4,       TypeIndex::IPv6,           TypeIndex::Variant,
                                                         TypeIndex::Dynamic,    TypeIndex::Time,           TypeIndex::Time64,
@@ -592,9 +584,8 @@ DataTypePtr QueryFuzzer::getRandomType()
 /// NOLINTBEGIN(bugprone-macro-parentheses)
 #define DISPATCH(DECIMAL) \
     case TypeIndex::DECIMAL: \
-        return make_intrusive<DataTypeDecimal<DECIMAL>>( \
-            static_cast<UInt32>(DataTypeDecimal<DECIMAL>::maxPrecision()), \
-            static_cast<UInt32>((fuzz_rand() % DataTypeDecimal<DECIMAL>::maxPrecision()) + 1));
+        return std::make_shared<DataTypeDecimal<DECIMAL>>( \
+            DataTypeDecimal<DECIMAL>::maxPrecision(), (fuzz_rand() % DataTypeDecimal<DECIMAL>::maxPrecision()) + 1);
 
     switch (type_id)
     {
@@ -603,63 +594,62 @@ DataTypePtr QueryFuzzer::getRandomType()
             DataTypes elements;
             for (size_t i = 0; i < tuple_size; ++i)
                 elements.push_back(getRandomType());
-            return make_intrusive<DataTypeTuple>(elements);
+            return std::make_shared<DataTypeTuple>(elements);
         }
         case TypeIndex::Variant: {
             const size_t tuple_size = fuzz_rand() % 6 + 1;
             DataTypes elements;
             for (size_t i = 0; i < tuple_size; ++i)
                 elements.push_back(makeTypeAllowedInsideVariant(getRandomType()));
-            return make_intrusive<DataTypeVariant>(elements);
+            return std::make_shared<DataTypeVariant>(elements);
         }
-        case TypeIndex::Array: return make_intrusive<DataTypeArray>(getRandomType());
+        case TypeIndex::Array: return std::make_shared<DataTypeArray>(getRandomType());
         case TypeIndex::Map: {
             auto key_type = getRandomType();
             /// `DataTypeMap`'s constructor rejects a `Nullable`/`LowCardinality(Nullable)` key.
             if (!DataTypeMap::isValidKeyType(key_type))
-                key_type = make_intrusive<DataTypeString>();
-            return make_intrusive<DataTypeMap>(key_type, getRandomType());
+                key_type = std::make_shared<DataTypeString>();
+            return std::make_shared<DataTypeMap>(key_type, getRandomType());
         }
         case TypeIndex::LowCardinality: {
             auto inner = getRandomType();
             if (!inner->canBeInsideLowCardinality())
-                inner = make_intrusive<DataTypeString>();
-            return make_intrusive<DataTypeLowCardinality>(inner);
+                inner = std::make_shared<DataTypeString>();
+            return std::make_shared<DataTypeLowCardinality>(inner);
         }
         case TypeIndex::Nullable: {
             auto inner = getRandomType();
             if (!inner->canBeInsideNullable())
-                inner = make_intrusive<DataTypeString>();
-            return make_intrusive<DataTypeNullable>(inner);
+                inner = std::make_shared<DataTypeString>();
+            return std::make_shared<DataTypeNullable>(inner);
         }
             DISPATCH(Decimal32)
             DISPATCH(Decimal64)
             DISPATCH(Decimal128)
             DISPATCH(Decimal256)
-            DISPATCH(Decimal512)
-        case TypeIndex::FixedString: return make_intrusive<DataTypeFixedString>(fuzz_rand() % 20 + 1);
+        case TypeIndex::FixedString: return std::make_shared<DataTypeFixedString>(fuzz_rand() % 20 + 1);
         case TypeIndex::Enum8: {
             DataTypeEnum<Int8>::Values values;
             const size_t n = fuzz_rand() % 4 + 1;
             for (size_t i = 0; i < n; ++i)
                 values.emplace_back("v" + std::to_string(i), static_cast<Int8>(i));
-            return make_intrusive<DataTypeEnum<Int8>>(values);
+            return std::make_shared<DataTypeEnum<Int8>>(values);
         }
         case TypeIndex::Enum16: {
             DataTypeEnum<Int16>::Values values;
             const size_t n = fuzz_rand() % 4 + 1;
             for (size_t i = 0; i < n; ++i)
                 values.emplace_back("v" + std::to_string(i), static_cast<Int16>(i));
-            return make_intrusive<DataTypeEnum<Int16>>(values);
+            return std::make_shared<DataTypeEnum<Int16>>(values);
         }
         case TypeIndex::DateTime:
             return makeRandomDateTime();
         case TypeIndex::DateTime64:
             return makeRandomDateTime64(fuzz_rand() % 10);
         case TypeIndex::Time64:
-            return make_intrusive<DataTypeTime64>(static_cast<UInt32>(fuzz_rand() % 10));
+            return std::make_shared<DataTypeTime64>(fuzz_rand() % 10);
         case TypeIndex::Dynamic:
-            return make_intrusive<DataTypeDynamic>(fuzz_rand() % 20);
+            return std::make_shared<DataTypeDynamic>(fuzz_rand() % 20);
         case TypeIndex::Object:
             return makeRandomObject();
         case TypeIndex::QBit:
@@ -681,7 +671,7 @@ DataTypePtr QueryFuzzer::getRandomType()
             /// must never hand a null type to its callers.
             AggregateFunctionProperties properties;
             auto count = AggregateFunctionFactory::instance().get("count", NullsAction::EMPTY, {}, {}, properties);
-            return make_intrusive<DataTypeAggregateFunction>(count, DataTypes{}, Array{});
+            return std::make_shared<DataTypeAggregateFunction>(count, DataTypes{}, Array{});
         }
         default: break;
     }

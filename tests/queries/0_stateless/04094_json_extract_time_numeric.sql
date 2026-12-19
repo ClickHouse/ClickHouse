@@ -42,11 +42,3 @@ SELECT JSONExtract('{"t": 1}', 't', 'DateTime');
 SELECT JSONExtract('{"t": 1234567890}', 't', 'DateTime');
 SELECT JSONExtract('{"t": -1}', 't', 'DateTime');
 SELECT JSONExtract('{"t": -1234567890}', 't', 'DateTime');
-
--- RapidJSON types every non-negative integer as UInt64.
-SELECT 'Time64 out of range, RapidJSON';
-SELECT JSONExtract('{"t": 3600000000}', 't', 'Nullable(Time64(3))') SETTINGS allow_simdjson = 0;
-SELECT JSONExtract('{"t": -3600000000}', 't', 'Nullable(Time64(3))') SETTINGS allow_simdjson = 0;
-SELECT JSONExtract('{"t": 3599999999}', 't', 'Nullable(Time64(3))') SETTINGS allow_simdjson = 0;
-SELECT variantType(JSONExtract('{"t": 1700000000123}', 't', 'Variant(String, Time64(3))')) SETTINGS allow_simdjson = 0;
-SELECT CAST('{"t": 3600000000}' AS JSON(t Time64(3))) SETTINGS allow_simdjson = 0; -- { serverError INCORRECT_DATA }
