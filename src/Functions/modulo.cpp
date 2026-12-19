@@ -160,7 +160,14 @@ struct ModuloByConstantImpl
 private:
     using Divider = libdivide::divider<A, libdivide::BRANCHFULL>;
     using A32 = std::conditional_t<std::is_signed_v<A>, Int32, UInt32>;
-    using Divider32 = libdivide::divider<A32, libdivide::BRANCHFULL>;
+#if defined(__aarch64__)
+    /// clang vectorizes the signed 32-bit divider with a scalar multiplication per value here, the unsigned one with `umull`.
+    static constexpr bool divide_magnitudes = std::is_signed_v<A>;
+#else
+    static constexpr bool divide_magnitudes = false;
+#endif
+    using Divisor32 = std::conditional_t<divide_magnitudes, UInt32, A32>;
+    using Divider32 = libdivide::divider<Divisor32, libdivide::BRANCHFULL>;
 
     /// `divisor` is positive and fits in `A32`.
     static void vectorConstantInChunks(const A * __restrict src, A divisor, const Divider & divider, ResultType * __restrict dst, size_t size)
@@ -180,7 +187,7 @@ private:
                 return value;
         };
 
-        const A32 divisor32 = static_cast<A32>(divisor);
+        const Divisor32 divisor32 = static_cast<Divisor32>(divisor);
         const Divider32 divider32(divisor32);
         size_t chunks_without_check = 1;
         for (size_t begin = 0; begin < size;)
@@ -213,12 +220,21 @@ private:
 
     /// The values of `[begin, end)` fit in `A32`. The loop is vectorized.
     static void NO_INLINE NO_SANITIZE_UNDEFINED divideRowsIn32Bits(
-        const A * __restrict src, A32 divisor, Divider32 divider, ResultType * __restrict dst, size_t begin, size_t end)
+        const A * __restrict src, Divisor32 divisor, Divider32 divider, ResultType * __restrict dst, size_t begin, size_t end)
     {
         for (size_t i = begin; i < end; ++i)
         {
             const A32 x = static_cast<A32>(src[i]);
-            dst[i] = static_cast<ResultType>(x - (x / divider) * divisor);
+            if constexpr (divide_magnitudes)
+            {
+                /// The remainder of `x` is the remainder of `|x|` with the sign of `x`.
+                const UInt32 sign = static_cast<UInt32>(x >> 31);
+                const UInt32 magnitude = (static_cast<UInt32>(x) ^ sign) - sign;
+                const UInt32 remainder = magnitude - (magnitude / divider) * divisor;
+                dst[i] = static_cast<ResultType>(static_cast<Int32>((remainder ^ sign) - sign));
+            }
+            else
+                dst[i] = static_cast<ResultType>(x - (x / divider) * divisor);
         }
     }
 
