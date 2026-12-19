@@ -238,7 +238,8 @@
                     "clickstack/observability/migration/elastic/migrating-sdks"
                   ]
                 },
-                "clickstack/observability/migration/datadog/index"
+                "clickstack/observability/migration/datadog/index",
+                "clickstack/observability/migration/jaeger/index"
               ]
             }
           ]
