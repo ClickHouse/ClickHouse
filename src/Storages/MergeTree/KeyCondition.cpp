@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -1470,6 +1471,10 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 /// DAG from the PK does not use it. This breaks matching by column name sometimes.
                 /// Ideally, we should not compare names, but DAG subtrees instead.
                 name = ASTLiteral(node.column->getField()).getColumnName();
+
+                /// A key names an interval by the call that creates it: `INTERVAL 12 SECOND` is `toIntervalSecond(12)`.
+                if (const auto * interval = typeid_cast<const DataTypeInterval *>(node.result_type.get()))
+                    name = String(interval->getKind().toNameOfFunctionToIntervalDataType()) + "(" + name + ")";
             }
             else
                 name = node.result_name;
