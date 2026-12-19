@@ -130,10 +130,10 @@ static bool isCompatibleStatistics(const StorageMetadataPtr & metadata, const Co
     return column->type->equals(*stats->getDataType());
 }
 
-/// Without a NULL count, the statistics of a Nullable column take none of its rows as NULL.
+/// Without a NULL count, the statistics of a column that can hold NULL take none of its rows as NULL.
 static bool assumesNoNulls(const ColumnStatistics & stats)
 {
-    return isNullableOrLowCardinalityNullable(stats.getDataType()) && !stats.hasNullCount();
+    return canContainNull(*stats.getDataType()) && !stats.hasNullCount();
 }
 
 /// NDV is clamped by the caller to the estimated row count; the value range and NULL fraction
@@ -1161,7 +1161,7 @@ void ConditionSelectivityEstimator::RPNElement::finalize(const ColumnEstimators 
         for (const Range & range : ranges.ranges)
         {
             if (range.isInfinite())
-                return Selectivity{1.0, 0.0};
+                return Selectivity{1.0, 0.0, /*uses_default_=*/ !column_desc || canContainNull(*column_desc->type)};
 
             if (range.left == range.right)
                 equal_selectivity += equal_factor;

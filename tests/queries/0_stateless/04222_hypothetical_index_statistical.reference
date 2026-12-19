@@ -53,3 +53,10 @@ INVALID_SETTING_VALUE
 --- t_hypo_tok_null_uniq: s = 'error-1' ---
   status:       applicable
   source:           applicability_only
+--- t_hypo_rng: (s <= 10 OR s >= 10) AND t = 'x' ---
+  status:       applicable
+  source:           statistical
+  row_selectivity:  100.0%
+--- t_hypo_rng_null: (s <= 10 OR s >= 10) AND t = 'x' ---
+  status:       applicable
+  source:           applicability_only

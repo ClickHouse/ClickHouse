@@ -76,6 +76,8 @@ $CLICKHOUSE_CLIENT -n -q "
     DROP TABLE IF EXISTS t_hypo_tok_none;
     DROP TABLE IF EXISTS t_hypo_tok_null;
     DROP TABLE IF EXISTS t_hypo_tok_null_uniq;
+    DROP TABLE IF EXISTS t_hypo_rng;
+    DROP TABLE IF EXISTS t_hypo_rng_null;
     CREATE TABLE t_hypo_tok_all (a UInt64, s String STATISTICS(uniq))
     ENGINE = MergeTree ORDER BY a
     SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, auto_statistics_types = '';
@@ -86,19 +88,27 @@ $CLICKHOUSE_CLIENT -n -q "
     CREATE TABLE t_hypo_tok_null_uniq (a UInt64, s Nullable(String) STATISTICS(uniq))
     ENGINE = MergeTree ORDER BY a
     SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, auto_statistics_types = '';
+    CREATE TABLE t_hypo_rng (a UInt64, s Int64, t String STATISTICS(uniq))
+    ENGINE = MergeTree ORDER BY a
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, auto_statistics_types = '';
+    CREATE TABLE t_hypo_rng_null (a UInt64, s Nullable(Int64), t String STATISTICS(uniq))
+    ENGINE = MergeTree ORDER BY a
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, auto_statistics_types = '';
 
     INSERT INTO t_hypo_tok_all SELECT number, 'error-1' FROM numbers(100);
     INSERT INTO t_hypo_tok_none SELECT number, 'info-1' FROM numbers(100);
     INSERT INTO t_hypo_tok_null SELECT number, if(number % 2 = 0, 'error-1', NULL) FROM numbers(100);
     INSERT INTO t_hypo_tok_null_uniq SELECT number, if(number % 2 = 0, 'error-1', NULL) FROM numbers(100);
+    INSERT INTO t_hypo_rng SELECT number, number, 'x' FROM numbers(100);
+    INSERT INTO t_hypo_rng_null SELECT number, if(number % 2 = 0, number, NULL), 'x' FROM numbers(100);
 "
 
 function explain_whatif()
 {
-    local table=$1 index_type=$2 predicate=$3
+    local table=$1 index_type=$2 predicate=$3 columns=${4:-s}
     echo "--- ${table}: ${predicate} ---"
     $CLICKHOUSE_CLIENT -n -q "
-        CREATE HYPOTHETICAL INDEX idx_s ON ${table} (s) TYPE ${index_type} GRANULARITY 1;
+        CREATE HYPOTHETICAL INDEX idx_s ON ${table} (${columns}) TYPE ${index_type} GRANULARITY 1;
         EXPLAIN WHATIF empirical = 0 SELECT * FROM ${table} WHERE ${predicate};
     " | grep -E '^\s+status:|^\s+source:|^\s+row_selectivity:'
 }
@@ -118,8 +128,12 @@ $CLICKHOUSE_CLIENT -q "
     FROM system.parts_columns
     WHERE database = currentDatabase() AND table = 't_hypo_tok_null_uniq' AND column = 's' AND active"
 explain_whatif t_hypo_tok_null_uniq "minmax" "s = 'error-1'"
+explain_whatif t_hypo_rng "minmax" "(s <= 10 OR s >= 10) AND t = 'x'" "s, t"
+explain_whatif t_hypo_rng_null "minmax" "(s <= 10 OR s >= 10) AND t = 'x'" "s, t"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_all"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_none"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_null"
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_null_uniq"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_rng"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_rng_null"
