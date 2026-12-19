@@ -71,8 +71,14 @@ public:
     [[nodiscard]] String getValue(std::string_view key) const;
     [[nodiscard]] std::optional<String> tryGetValue(std::string_view key) const;
 
+    /// The comma-separated server setting `public_macros`, kept here to change together with the values on config reload.
+    void setPublicMacros(const String & list);
+    [[nodiscard]] const Strings & getPublicMacros() const { return public_macros; }
+    [[nodiscard]] bool isPublic(std::string_view key) const;
+
 private:
     MacroMap macros;
+    Strings public_macros;
     bool enable_special_macros = true;
 };
 

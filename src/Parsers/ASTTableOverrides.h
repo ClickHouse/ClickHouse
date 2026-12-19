@@ -3,6 +3,7 @@
 #include <Parsers/IAST.h>
 
 #include <map>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -61,7 +62,7 @@ protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
 
 private:
-    std::map<String, size_t> positions;
+    MapWithMemoryTracking<String, size_t> positions;
 };
 
 }
