@@ -191,6 +191,8 @@ private:
 
     std::optional<ColumnSizeByName> tryGetColumnSizes(const ContextPtr & query_context) const override;
 
+    NameSet getUnreadableColumns(const ContextPtr & query_context) const override;
+
     ColumnsDescription getColumnsDescriptionFromSourceTables(const ContextPtr & context, SourceMetadata * source_metadata) const;
 
     static VirtualColumnsDescription createVirtuals();

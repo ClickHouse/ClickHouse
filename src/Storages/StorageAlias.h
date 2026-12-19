@@ -180,6 +180,8 @@ public:
     /// metadata fail closed (return false).
     bool supportsSampling() const override { return getTargetTable()->supportsSampling(); }
     bool supportsFinal() const override { return getTargetTable()->supportsFinal(); }
+    bool needRewriteQueryWithFinal(const Names & column_names) const override { return getTargetTable()->needRewriteQueryWithFinal(column_names); }
+    NameSet getUnreadableColumns(const ContextPtr & query_context) const override { return getTargetTable()->getUnreadableColumns(query_context); }
     bool supportsSubcolumns() const override { return getTargetTable()->supportsSubcolumns(); }
     bool supportsColumnsWithDynamicStructure() const override { return getTargetTable()->supportsColumnsWithDynamicStructure(); }
     bool supportsQuantizedCodec() const override { return getTargetTable()->supportsQuantizedCodec(); }
