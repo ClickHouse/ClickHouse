@@ -24,7 +24,7 @@ FROM l06314 AS l {{ kind }} JOIN r06314 AS r ON l.s = r.s
 SETTINGS join_algorithm = '{{ alg }}', grace_hash_join_initial_buckets = 4{{ layout }};
 SELECT '{{ alg }}', '{{ kind }}', 'right condition', count(), countIf(l.a IS NULL), sum(l.v), sum(r.w)
 FROM l06314 AS l {{ kind }} JOIN r06314 AS r ON l.a = r.a AND l.b = r.b AND r.x > 4
-SETTINGS join_algorithm = '{{ alg }}', grace_hash_join_initial_buckets = 4{{ layout }};
+SETTINGS join_algorithm = '{{ alg }}', grace_hash_join_initial_buckets = 4{% if alg != 'grace_hash' %}, log_comment = '06314_cond_{{ alg }}_{{ kind }}'{% endif %}{{ layout }};
 SELECT '{{ alg }}', '{{ kind }}', 'unmatched', arraySlice(arraySort(groupArrayIf(r.w, l.v IS NULL)), 1, 5), arraySlice(arraySort(groupArrayIf(l.v, r.w IS NULL)), 1, 5)
 FROM l06314 AS l {{ kind }} JOIN r06314 AS r ON l.a = r.a AND l.b = r.b
 SETTINGS join_algorithm = '{{ alg }}', grace_hash_join_initial_buckets = 4{{ layout }};
@@ -53,17 +53,32 @@ FROM l06314 AS l FULL JOIN (SELECT a, b, min(v) AS w FROM l06314 GROUP BY a, b) 
 SELECT count() FROM l06314 AS l FULL JOIN r06314 AS r ON l.a = r.a AND l.b = r.b
 SETTINGS join_algorithm = 'hash', hash_join_layout = '{{ layout }}', log_comment = '06314_unique_right_keys_{{ layout }}' FORMAT Null;
 {% endfor -%}
+
+-- The pass after the probe stops at `max_block_size` inside a stored right block.
+CREATE TABLE r06314_one (k UInt64, w UInt64) ENGINE = Memory;
+INSERT INTO r06314_one SELECT number, number FROM numbers(10000) SETTINGS max_block_size = 10000, min_insert_block_size_rows = 10000;
+{% for layout in ['serial', 'parallel'] -%}
+SELECT 'unmatched block size', '{{ layout }}', max(bs) <= 100, count(), countIf(ln IS NULL)
+FROM (SELECT blockSize() AS bs, l.number AS ln FROM numbers(10) AS l FULL JOIN r06314_one AS r ON l.number = r.k)
+SETTINGS join_algorithm = 'hash', hash_join_layout = '{{ layout }}', max_block_size = 100, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
+{% endfor -%}
 SYSTEM FLUSH LOGS query_log;
 SELECT 'hash table scans', ProfileEvents['HashJoinBuiltWithParallelLayout'], ProfileEvents['JoinNonJoinedHashTableScans'], ProfileEvents['JoinNonJoinedHashTableScansSkipped']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06314_unique_right_keys_%'
     AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
 ORDER BY log_comment DESC;
-SELECT 'amac lookups', substring(log_comment, 7), ProfileEvents['JoinProbeAmacRows'] > 0
+SELECT 'amac lookups', substring(log_comment, 7), ProfileEvents['JoinProbeAmacRows'] > 0, ProfileEvents['JoinNonJoinedHashTableScans'], ProfileEvents['JoinNonJoinedHashTableScansSkipped']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06314_amac_%'
+    AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
+ORDER BY log_comment;
+SELECT 'right condition scans', substring(log_comment, 12), ProfileEvents['JoinNonJoinedHashTableScans'], ProfileEvents['JoinNonJoinedHashTableScansSkipped']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06314_cond_%'
     AND event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
 ORDER BY log_comment;
 
 DROP TABLE l06314;
 DROP TABLE r06314;
+DROP TABLE r06314_one;
