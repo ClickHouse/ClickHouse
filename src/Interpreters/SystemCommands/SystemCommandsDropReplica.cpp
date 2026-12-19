@@ -469,14 +469,14 @@ std::optional<String> DropReplicaCommands::getDetachedDatabaseFromKeeperPath(con
             getContext()->getSettingsRef()[Setting::max_parser_backtracks]);
 
         const auto * create_ast = ast->as<ASTCreateQuery>();
-        auto * engine_define = create_ast->storage;
+        const auto * engine_define = create_ast->storage;
         if (!engine_define)
             continue;
         const ASTFunction * engine = engine_define->engine;
         if (!engine || engine->name != "Replicated")
             continue;
 
-        auto & arguments = engine->arguments->children;
+        const auto & arguments = engine->arguments->children;
         if (!engine->arguments || engine->arguments->children.size() != 3)
             continue;
 

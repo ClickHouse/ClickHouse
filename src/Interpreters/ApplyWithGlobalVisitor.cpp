@@ -48,7 +48,7 @@ void ApplyWithGlobalVisitor::visit(
     bool recursive_with,
     ExpandedASTBudget & budget)
 {
-    for (auto & select : selects.list_of_selects->children)
+    for (const auto & select : selects.list_of_selects->children)
     {
         if (ASTSelectWithUnionQuery * node_union = select->assumeMutableRef().as<ASTSelectWithUnionQuery>())
         {

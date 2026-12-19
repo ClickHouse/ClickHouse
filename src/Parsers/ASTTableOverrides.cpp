@@ -157,7 +157,7 @@ void ASTTableOverrideList::readJSON(const Poco::JSON::Object & json)
     positions.clear();
     for (size_t i = 0; i < children.size(); ++i)
     {
-        auto & override = children[i]->as<ASTTableOverride &>();
+        const auto & override = children[i]->as<ASTTableOverride &>();
         /// `ParserTableOverridesDeclarationList` fills this list only through `setTableOverride`
         /// with standalone overrides (`TABLE OVERRIDE name (...)`), so every parser-produced child
         /// is standalone, has a non-empty name, and names never repeat (`setTableOverride` replaces

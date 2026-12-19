@@ -77,7 +77,7 @@ void ASTConstraintDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettin
     ostr << (type == Type::CHECK ? " CHECK " : " ASSUME ");
     chassert(expr);
     auto nested_frame = frame;
-    if (auto * ast_alias = dynamic_cast<const ASTWithAlias *>(expr); ast_alias && !ast_alias->tryGetAlias().empty())
+    if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(expr); ast_alias && !ast_alias->tryGetAlias().empty())
         nested_frame.need_parens = true;
     expr->format(ostr, s, state, nested_frame);
 }

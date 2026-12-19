@@ -865,7 +865,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     {
         ColumnDescription column;
 
-        auto & col_decl = (*ast_it)->as<ASTColumnDeclaration &>();
+        const auto & col_decl = (*ast_it)->as<ASTColumnDeclaration &>();
 
         column.name = col_decl.name;
 
@@ -1720,7 +1720,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         if (create.aliases_list)
         {
-            auto & aliases_children = create.aliases_list->children;
+            const auto & aliases_children = create.aliases_list->children;
             /// The select query is rewritten in place below, so it must not be shared with another tree.
             const auto * select_with_union_query = create.mutableChild(create.select).as<ASTSelectWithUnionQuery>();
 
@@ -1741,7 +1741,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                     if (!select_expression_list)
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "No select expressions in SELECT query");
 
-                    auto & select_expressions = select_expression_list->children;
+                    const auto & select_expressions = select_expression_list->children;
 
                     /// Check for asterisks and COLUMNS matchers — we cannot set aliases on them at AST level.
                     for (const auto & expr : select_expressions)
@@ -1762,7 +1762,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
                     for (size_t i = 0; i < select_expressions.size(); ++i)
                     {
-                        auto & expr = select_expressions[i];
+                        const auto & expr = select_expressions[i];
                         const auto & alias_ast = aliases_children[i]->as<ASTIdentifier &>();
                         /// The nodes of the select query are modified in place, like its visitors do.
                         expr->assumeMutableRef().setAlias(alias_ast.name());

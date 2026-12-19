@@ -880,7 +880,7 @@ ASTs ActionsMatcher::doUntuple(const ASTFunction * function, ActionsMatcher::Dat
                         "Number of arguments for function untuple doesn't match. Passed {}, should be 1",
                         function->arguments->children.size());
 
-    auto & child = function->arguments->children[0];
+    const auto & child = function->arguments->children[0];
 
     /// Calculate nested function.
     visit(child, data);
@@ -1414,7 +1414,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
         Array parameters;
         if (node.parameters)
         {
-            auto & node_parameters = node.parameters->children;
+            const auto & node_parameters = node.parameters->children;
             size_t parameters_size = node_parameters.size();
             parameters.resize(parameters_size);
 
@@ -1475,7 +1475,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
         size_t num_arguments = node.arguments->children.size();
         for (size_t arg = 0; arg < num_arguments; ++arg)
         {
-            auto & child = node.arguments->children[arg];
+            const auto & child = node.arguments->children[arg];
 
             const auto * function = child->as<ASTFunction>();
             const auto * identifier = child->as<ASTTableIdentifier>();

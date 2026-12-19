@@ -668,7 +668,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
         return nullptr;
 
     const auto & function_arguments_list = function.children.at(0)->as<ASTExpressionList>();
-    auto & function_arguments = function_arguments_list->children;
+    const auto & function_arguments = function_arguments_list->children;
 
     const auto * create_function_query = user_defined_function->as<ASTCreateSQLFunctionQuery>();
 
@@ -683,7 +683,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
             "The function '{}' is not a SQL defined function", function.formatForErrorMessage());
 
-    auto & function_core_expression = create_function_query->function_core->children.at(0);
+    const auto & function_core_expression = create_function_query->function_core->children.at(0);
 
     const auto & identifiers_expression_list = function_core_expression->children.at(0)->children.at(0)->as<ASTExpressionList>();
     const auto & identifiers_raw = identifiers_expression_list->children;

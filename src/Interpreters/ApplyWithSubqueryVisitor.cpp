@@ -307,7 +307,7 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
     /// Special CTE case, where the right argument of IN is alias (ASTIdentifier) from WITH clause.
     if (checkFunctionIsInOrGlobalInOperator(func))
     {
-        auto & ast = func.arguments->children.at(1);
+        const auto & ast = func.arguments->children.at(1);
         if (const auto * identifier = ast->as<ASTIdentifier>())
         {
             if (identifier->isShort())

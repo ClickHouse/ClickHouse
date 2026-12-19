@@ -410,7 +410,7 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
             for (const auto & child : with_expression_list->children) /// For cases: WITH _ (a, b) AS ...      <- (a, b) are aliases
             {
-                if (auto * with_element = child->as<ASTWithElement>())
+                if (const auto * with_element = child->as<ASTWithElement>())
                     if (with_element->aliases)
                         expression_list_for_cte_aliases = with_element->aliases;
             }

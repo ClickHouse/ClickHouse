@@ -161,7 +161,7 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
         format_settings,
         args.mode,
         configuration->getCatalog(context, args.table_id),
-        args.query.if_not_exists,
+        static_cast<bool>(args.query.if_not_exists),
         /* is_datalake_query*/ false,
         /* distributed_processing */ false,
         partition_by,

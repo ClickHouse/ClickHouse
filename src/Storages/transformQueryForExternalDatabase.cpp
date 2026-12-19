@@ -134,9 +134,9 @@ struct ReplaceLiteralToExprVisitorData
     {
         if (func.name == "and" || func.name == "or")
         {
-            for (auto & argument : func.arguments->children)
+            for (auto & argument : func.arguments->assumeMutableRef().children)
             {
-                auto * literal_expr = typeid_cast<ASTLiteral *>(argument.get());
+                const auto * literal_expr = typeid_cast<const ASTLiteral *>(argument.get());
                 UInt64 value = 0;
                 if (literal_expr && literal_expr->value.tryGet<UInt64>(value) && (value == 0 || value == 1))
                 {
@@ -201,7 +201,7 @@ public:
     static void visit(ASTPtr & node, Data)
     {
         if (!node->tryGetAlias().empty())
-            node->setAlias({});
+            node->assumeMutableRef().setAlias({});
     }
 };
 
@@ -448,7 +448,7 @@ std::optional<Field> tryGetLiteralTupleValue(const ASTPtr & node)
 /// the set, while the three-valued logic does not. Returns false if the set has no `NULL`-free form to push down.
 bool removeNullMembersFromINSet(ASTFunction & function)
 {
-    auto & arguments = function.arguments->children;
+    auto & arguments = function.arguments->assumeMutableRef().children;
     auto & rhs = arguments[1];
 
     std::optional<Field> function_set;
@@ -593,7 +593,7 @@ void wrapSingleRowTupleSetForINNode(ASTFunction & function)
     if (!lhs_func || lhs_func->name != "tuple")
         return;
 
-    auto & rhs = function.arguments->children[1];
+    auto & rhs = function.arguments->assumeMutableRef().children[1];
 
     if (const auto * rhs_literal = rhs->as<ASTLiteral>())
     {
@@ -612,7 +612,7 @@ void wrapSingleRowTupleSetForINNode(ASTFunction & function)
         /// The user's own parentheses around the RHS (`IN (tuple(...))`) set the `parenthesized`
         /// flag on the `tuple` node; together with the parentheses of the operator form of `tuple`
         /// (or of the wrapper added below) they would produce a redundant layer, `IN (((1, 'a')))`.
-        rhs->setParenthesized(false);
+        rhs->assumeMutableRef().setParenthesized(false);
 
         const auto & elements = rhs_func->arguments->children;
         if (!elements.empty() && !isTupleNode(elements[0]))
@@ -706,7 +706,7 @@ bool convertLiteralsOfComparison(
     bool negated,
     const ExternalDatabaseLiteralConverter & literal_converter)
 {
-    auto & arguments = function.arguments->children;
+    const auto & arguments = function.arguments->children;
     if (arguments.size() != 2)
         return false;
 
@@ -757,9 +757,9 @@ bool convertLiteralsOfComparison(
         return true;
     };
 
-    auto & constant = arguments[1 - column_position];
+    const auto & constant = arguments[1 - column_position];
 
-    if (auto * literal = constant->as<ASTLiteral>())
+    if (auto * literal = constant->assumeMutableRef().as<ASTLiteral>())
     {
         if (is_in && literal->value.getType() == Field::Types::Tuple)
         {
@@ -776,9 +776,9 @@ bool convertLiteralsOfComparison(
     /// A set whose elements were replaced with their values one by one.
     if (const auto * set = constant->as<ASTFunction>(); is_in && set && set->name == "tuple" && set->arguments)
     {
-        for (auto & element : set->arguments->children)
+        for (const auto & element : set->arguments->children)
         {
-            auto * literal = element->as<ASTLiteral>();
+            auto * literal = element->assumeMutableRef().as<ASTLiteral>();
             if (!literal || !convert(literal->value))
                 return false;
         }
@@ -802,7 +802,7 @@ bool isCompatible(
     /// instead of exhausting the stack.
     checkStackSize();
 
-    if (auto * function = node->as<ASTFunction>())
+    if (auto * function = node->assumeMutableRef().as<ASTFunction>())
     {
         if (function->parameters)   /// Parametric aggregate functions
             return false;
@@ -908,7 +908,7 @@ bool isCompatible(
 
         const bool arguments_negated = name == "not" ? !negated : negated;
 
-        auto & arguments = function->arguments->children;
+        auto & arguments = function->arguments->assumeMutableRef().children;
         for (size_t i = 0; i < arguments.size(); ++i)
             if (!isCompatible(arguments[i], literal_escaping_style, available_columns,
                               argumentRowValueContext(name, i, row_value_context), unsupported_functions,
@@ -1025,7 +1025,7 @@ bool removeUnknownChildren(ASTs & children, const SourceColumnNames & known_name
 /// return `true` if we should leave node in tree
 RemoveUnknownSubexpressionsResult removeUnknownSubexpressions(ASTPtr & node, const SourceColumnNames & known_names)
 {
-    if (auto * ident = node->as<ASTIdentifier>())
+    if (auto * ident = node->assumeMutableRef().as<ASTIdentifier>())
     {
         auto it = known_names.find(ident->name());
         if (it == known_names.end())
@@ -1038,10 +1038,10 @@ RemoveUnknownSubexpressionsResult removeUnknownSubexpressions(ASTPtr & node, con
     if (node->as<ASTLiteral>() != nullptr)
         return {true, false};
 
-    auto * func = node->as<ASTFunction>();
+    const auto * func = node->as<ASTFunction>();
     if (func && (func->name == "and" || func->name == "or"))
     {
-        bool modified = removeUnknownChildren(func->arguments->children, known_names);
+        bool modified = removeUnknownChildren(func->arguments->assumeMutableRef().children, known_names);
         /// all children removed, current node can be removed too
         if (func->arguments->children.empty())
             return {false, true};
@@ -1059,7 +1059,7 @@ RemoveUnknownSubexpressionsResult removeUnknownSubexpressions(ASTPtr & node, con
         return {true, modified};
     }
 
-    for (auto & child : node->children)
+    for (auto & child : node->assumeMutableRef().children)
     {
         auto result = removeUnknownSubexpressions(child, known_names);
         /// A modified child below a non-boolean node, for example `not`, may invert a widened
@@ -1141,7 +1141,7 @@ RemoveUnknownSubexpressionsResult removeUnknownSubexpressionsFromWhere(ASTPtr & 
     if (!node)
         return {false, false};
 
-    if (auto * expr_list = node->as<ASTExpressionList>(); expr_list && !expr_list->children.empty())
+    if (auto * expr_list = node->assumeMutableRef().as<ASTExpressionList>(); expr_list && !expr_list->children.empty())
     {
         /// traverse expression list on top level
         bool modified = removeUnknownChildren(expr_list->children, known_names);
@@ -1265,8 +1265,9 @@ bool containsSourceColumn(const ASTPtr & node, const SourceColumnNames & source_
     return false;
 }
 
+/// `clone_query` is a copy of the query that this function owns as a whole: its `WHERE` and `PREWHERE` are rewritten in place.
 String transformQueryForExternalDatabaseImpl(
-    ASTPtr clone_query,
+    MutableASTPtr clone_query,
     Names used_columns,
     const NamesAndTypesList & available_columns,
     IdentifierQuotingStyle identifier_quoting_style,
@@ -1370,11 +1371,12 @@ String transformQueryForExternalDatabaseImpl(
         {
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Query contains non-compatible expressions (and external_table_strict_query=true)");
         }
-        else if (auto * function = original_where->as<ASTFunction>())
+        else if (const auto * function = original_where->as<ASTFunction>())
         {
             if (function->name == "and" || function->name == "tuple")
             {
                 auto new_function_and = makeASTOperator("and");
+                auto & new_arguments = new_function_and->mutableChild(new_function_and->arguments).children;
                 std::queue<const ASTFunction *> predicates;
                 predicates.push(function);
 
@@ -1383,19 +1385,19 @@ String transformQueryForExternalDatabaseImpl(
                     const auto * func = predicates.front();
                     predicates.pop();
 
-                    for (auto & elem : func->arguments->children)
+                    for (auto & elem : func->arguments->assumeMutableRef().children)
                     {
                         if (isCompatible(elem, literal_escaping_style, pushdown_columns, RowValueContext::BooleanPredicate,
                                          unsupported_functions, require_dialect_neutral_literals, literal_converter))
-                            new_function_and->arguments->children.push_back(elem);
+                            new_arguments.push_back(elem);
                         else if (const auto * child = elem->as<ASTFunction>(); child && (child->name == "and" || child->name == "tuple"))
                             predicates.push(child);
                     }
                 }
 
-                if (new_function_and->arguments->children.size() == 1)
-                    select->setExpression(ASTSelectQuery::Expression::WHERE, std::move(new_function_and->arguments->children[0]));
-                else if (new_function_and->arguments->children.size() > 1)
+                if (new_arguments.size() == 1)
+                    select->setExpression(ASTSelectQuery::Expression::WHERE, std::move(new_arguments[0]));
+                else if (new_arguments.size() > 1)
                     select->setExpression(ASTSelectQuery::Expression::WHERE, std::move(new_function_and));
             }
         }
@@ -1406,7 +1408,7 @@ String transformQueryForExternalDatabaseImpl(
                         original_where->formatForErrorMessage());
     }
 
-    auto * literal_expr = typeid_cast<ASTLiteral *>(original_where.get());
+    const auto * literal_expr = typeid_cast<const ASTLiteral *>(original_where.get());
     UInt64 value = 0;
     if (literal_expr && literal_expr->value.tryGet<UInt64>(value) && (value == 0 || value == 1))
     {
@@ -1606,7 +1608,7 @@ void rejectOuterFilterForQueryBackedExternalSourceIfStrict(
     /// carries a filter on the source. For a query-backed source the user's query is passed to the external
     /// database verbatim, so such a filter could only be applied locally - which `external_table_strict_query`
     /// forbids.
-    ASTPtr clone_query;
+    MutableASTPtr clone_query;
     if (!query_info.syntax_analyzer_result)
     {
         /// The analyzer has not produced an AST yet; nothing to inspect if the query tree is unavailable.
@@ -1689,7 +1691,7 @@ static void normalizeSubqueryForExternalDatabaseImpl(ASTPtr & node, LiteralEscap
     /// The AST comes from a user query, so its depth is unbounded - fail with `TOO_DEEP_RECURSION`
     /// instead of exhausting the stack.
     checkStackSize();
-    if (auto * function = node->as<ASTFunction>())
+    if (auto * function = node->assumeMutableRef().as<ASTFunction>())
     {
         /// When the analyzer re-serializes the subquery argument from its query tree,
         /// `ConstantNode::toAST` wraps a literal whose inferred type does not survive the text
@@ -1753,7 +1755,7 @@ static void normalizeSubqueryForExternalDatabaseImpl(ASTPtr & node, LiteralEscap
             function->setIsOperator(true);
             /// The elements of an `IN` set are rows; the elements of a row are plain values.
             auto element_context = argumentRowValueContext(function->name, 0, row_value_context);
-            for (auto & child : function->arguments->children)
+            for (auto & child : function->arguments->assumeMutableRef().children)
                 normalizeSubqueryForExternalDatabaseImpl(child, literal_escaping_style, element_context);
             return;
         }
@@ -1769,8 +1771,9 @@ static void normalizeSubqueryForExternalDatabaseImpl(ASTPtr & node, LiteralEscap
         if ((function->name == "in" || function->name == "notIn")
             && function->arguments && function->arguments->children.size() == 2)
         {
-            normalizeSubqueryForExternalDatabaseImpl(function->arguments->children[0], literal_escaping_style, RowValueContext::RowValue);
-            normalizeSubqueryForExternalDatabaseImpl(function->arguments->children[1], literal_escaping_style, RowValueContext::INSet);
+            auto & arguments = function->arguments->assumeMutableRef().children;
+            normalizeSubqueryForExternalDatabaseImpl(arguments[0], literal_escaping_style, RowValueContext::RowValue);
+            normalizeSubqueryForExternalDatabaseImpl(arguments[1], literal_escaping_style, RowValueContext::INSet);
             return;
         }
 
@@ -1782,7 +1785,7 @@ static void normalizeSubqueryForExternalDatabaseImpl(ASTPtr & node, LiteralEscap
              || function->name == "isNotDistinctFrom")
             && function->arguments)
         {
-            for (auto & child : function->arguments->children)
+            for (auto & child : function->arguments->assumeMutableRef().children)
                 normalizeSubqueryForExternalDatabaseImpl(child, literal_escaping_style, RowValueContext::RowValue);
             return;
         }
@@ -1793,7 +1796,7 @@ static void normalizeSubqueryForExternalDatabaseImpl(ASTPtr & node, LiteralEscap
         if ((function->name == "and" || function->name == "or" || function->name == "not")
             && function->arguments)
         {
-            for (auto & child : function->arguments->children)
+            for (auto & child : function->arguments->assumeMutableRef().children)
                 normalizeSubqueryForExternalDatabaseImpl(child, literal_escaping_style, RowValueContext::BooleanPredicate);
             return;
         }
@@ -1803,7 +1806,7 @@ static void normalizeSubqueryForExternalDatabaseImpl(ASTPtr & node, LiteralEscap
             /// The parentheses-only wrapper added by `wrapSingleRowTupleSetForINNode` is
             /// transparent: the wrapped node keeps the position of the wrapper itself.
             if (function->arguments)
-                for (auto & child : function->arguments->children)
+                for (auto & child : function->arguments->assumeMutableRef().children)
                     normalizeSubqueryForExternalDatabaseImpl(child, literal_escaping_style, row_value_context);
             return;
         }
@@ -1840,7 +1843,7 @@ static void normalizeSubqueryForExternalDatabaseImpl(ASTPtr & node, LiteralEscap
                 "database without it",
                 literal->value.getTypeName());
     }
-    if (auto * select = node->as<ASTSelectQuery>())
+    if (auto * select = node->assumeMutableRef().as<ASTSelectQuery>())
     {
         /// `PREWHERE` is ClickHouse-only syntax that no external database can parse; for the
         /// external database it is an ordinary filter, so lower it into `WHERE`, merging with
@@ -1856,7 +1859,7 @@ static void normalizeSubqueryForExternalDatabaseImpl(ASTPtr & node, LiteralEscap
         /// The filtering clauses of the subquery are boolean positions: a tuple there is
         /// ClickHouse's list-of-predicates form, not a row value (no external database accepts
         /// a row value as a condition).
-        for (auto & child : node->children)
+        for (auto & child : select->children)
         {
             const bool is_boolean_clause = (select->where() && child == select->where())
                 || (select->having() && child == select->having())
@@ -1867,7 +1870,7 @@ static void normalizeSubqueryForExternalDatabaseImpl(ASTPtr & node, LiteralEscap
         }
         return;
     }
-    for (auto & child : node->children)
+    for (auto & child : node->assumeMutableRef().children)
         normalizeSubqueryForExternalDatabaseImpl(child, literal_escaping_style, RowValueContext::Disallowed);
 }
 

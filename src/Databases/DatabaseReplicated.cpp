@@ -46,6 +46,7 @@
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTRenameQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
@@ -1778,8 +1779,8 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     if (!flags.internal || flags.distributed_backup_restore)
         query_context->checkAccess(getNamedCollectionsOfQuery(query).getRights());
 
-    /// The query is brought in place to the form that is written to the log (e.g. the name of this database is removed):
-    /// it is the query of the interpreter that enqueues it, and the interpreter sees it changed, as before.
+    /// The query belongs to the interpreter that enqueues it. Like the interpreter does with its query, it is modified in place
+    /// (e.g. the name of this database is removed from it), and the entry of the log is made from the modified query.
     checkQueryValid(query->assumeMutableRef(), query_context);
     LOG_DEBUG(log, "Proposing query: {}", query->formatForLogging());
 

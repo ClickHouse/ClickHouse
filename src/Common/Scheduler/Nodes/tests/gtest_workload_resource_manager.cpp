@@ -119,22 +119,22 @@ static void executeWorkloadEntityQuery(IWorkloadEntityStorage & storage, const S
 
     if (ASTPtr create_workload = parse(create_workload_p))
     {
-        auto & parsed = create_workload->as<ASTCreateWorkloadQuery &>();
+        const auto & parsed = create_workload->as<ASTCreateWorkloadQuery &>();
         storage.storeEntity(nullptr, WORKLOAD, parsed.getWorkloadName(), create_workload, !parsed.if_not_exists && !parsed.or_replace, parsed.or_replace, {});
     }
     else if (ASTPtr create_resource = parse(create_resource_p))
     {
-        auto & parsed = create_resource->as<ASTCreateResourceQuery &>();
+        const auto & parsed = create_resource->as<ASTCreateResourceQuery &>();
         storage.storeEntity(nullptr, RESOURCE, parsed.getResourceName(), create_resource, !parsed.if_not_exists && !parsed.or_replace, parsed.or_replace, {});
     }
     else if (ASTPtr drop_workload = parse(drop_workload_p))
     {
-        auto & parsed = drop_workload->as<ASTDropWorkloadQuery &>();
+        const auto & parsed = drop_workload->as<ASTDropWorkloadQuery &>();
         storage.removeEntity(nullptr, WORKLOAD, parsed.workload_name, !parsed.if_exists);
     }
     else if (ASTPtr drop_resource = parse(drop_resource_p))
     {
-        auto & parsed = drop_resource->as<ASTDropResourceQuery &>();
+        const auto & parsed = drop_resource->as<ASTDropResourceQuery &>();
         storage.removeEntity(nullptr, RESOURCE, parsed.resource_name, !parsed.if_exists);
     }
     else

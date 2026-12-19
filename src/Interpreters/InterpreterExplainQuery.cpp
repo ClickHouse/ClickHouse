@@ -159,7 +159,7 @@ namespace
             if (!select.tables() || select.tables()->children.empty())
                 return;
 
-            for (auto & child : select.tables()->children)
+            for (const auto & child : select.tables()->children)
             {
                 const auto * table_element = child->as<ASTTablesInSelectQueryElement>();
                 if (!table_element || !table_element->table_expression)

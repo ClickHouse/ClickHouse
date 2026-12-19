@@ -301,7 +301,7 @@ void ASTDropQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & se
     }
     else if (database_and_tables)
     {
-        auto & list = database_and_tables->as<ASTExpressionList &>();
+        const auto & list = database_and_tables->as<ASTExpressionList &>();
         for (auto it = list.children.begin(); it != list.children.end(); ++it)
         {
             if (it != list.children.begin())
@@ -360,7 +360,7 @@ ASTs ASTDropQuery::getRewrittenASTsOfSingleTable(ASTPtr self) const
         return res;
     }
 
-    auto & list = database_and_tables->as<ASTExpressionList &>();
+    const auto & list = database_and_tables->as<ASTExpressionList &>();
     for (const auto & child : list.children)
     {
         auto cloned = clone();

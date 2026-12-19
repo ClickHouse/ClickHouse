@@ -3069,6 +3069,11 @@ static BlockIO executeQueryImpl(
             out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
 
 #ifndef NDEBUG
+            /// Verify that every node of the query lists the members that point to its children:
+            /// copy-on-write of a child (`IAST::mutableChild`) relies on it.
+            if (String violation = out_ast->validatePointersToChildren(); !violation.empty())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "{}. The query: {}", violation, std::string_view{begin, static_cast<size_t>(end - begin)});
+
             try
             {
                 /// Verify that AST formatting is consistent:

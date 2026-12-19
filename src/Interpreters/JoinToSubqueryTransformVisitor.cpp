@@ -189,7 +189,7 @@ private:
         if (!qualified_columns_regexp_matcher.qualifier)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Qualified COLUMNS matcher must have a qualifier");
 
-        auto & identifier = qualified_columns_regexp_matcher.qualifier->as<ASTIdentifier &>();
+        const auto & identifier = qualified_columns_regexp_matcher.qualifier->as<ASTIdentifier &>();
 
         String pattern = qualified_columns_regexp_matcher.getPattern();
         re2::RE2 regexp(pattern, re2::RE2::Quiet);
@@ -245,7 +245,7 @@ private:
                 if (!qualified_asterisk->qualifier)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Qualified asterisk must have a qualifier");
 
-                auto & identifier = qualified_asterisk->qualifier->as<ASTIdentifier &>();
+                const auto & identifier = qualified_asterisk->qualifier->as<ASTIdentifier &>();
 
                 data.addTableColumns(identifier.name(), columns);
 
@@ -798,7 +798,7 @@ void JoinToSubqueryTransformMatcher::visit(ASTSelectQuery & select, ASTPtr & ast
     if (!needRewrite(select, table_expressions))
         return;
 
-    auto & src_tables = select.tables()->children;
+    const auto & src_tables = select.tables()->children;
     size_t tables_count = src_tables.size();
 
     if (table_expressions.size() != data.tables.size() ||
@@ -831,7 +831,7 @@ void JoinToSubqueryTransformMatcher::visit(ASTSelectQuery & select, ASTPtr & ast
         const auto * table = src_tables[table_pos]->as<ASTTablesInSelectQueryElement>();
         if (table->table_join)
         {
-            auto & join = table->table_join->as<ASTTableJoin &>();
+            const auto & join = table->table_join->as<ASTTableJoin &>();
             if (join.on_expression)
             {
                 std::vector<ASTIdentifier *> on_identifiers;

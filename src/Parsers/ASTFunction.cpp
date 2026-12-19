@@ -420,7 +420,7 @@ static ASTPtr createLiteral(const ASTs & arguments)
         {
             container.push_back(literal->value);
         }
-        else if (auto * func = arg->as<ASTFunction>())
+        else if (const auto * func = arg->as<ASTFunction>())
         {
             if (auto func_literal = func->toLiteral())
                 container.push_back(func_literal->as<ASTLiteral>()->value);
@@ -633,7 +633,7 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
         });
     };
 
-    if (auto * query = tryGetQueryArgument())
+    if (const auto * query = tryGetQueryArgument())
     {
         std::string nl_or_nothing = settings.one_line ? "" : "\n";
         std::string indent_str = settings.one_line ? "" : std::string(4u * frame.indent, ' ');

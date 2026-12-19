@@ -518,7 +518,7 @@ namespace
         return select_with_union_query;
     }
 
-    /// The select query wrapped by wrapIntoSelectWithUnionQuery(), for modification.
+    /// The select query wrapped by `wrapIntoSelectWithUnionQuery`, for modification.
     ASTSelectQuery & getWrappedSelectQuery(ASTSelectWithUnionQuery & select_with_union_query)
     {
         return typeid_cast<ASTSelectQuery &>(select_with_union_query.mutableChild(select_with_union_query.list_of_selects).mutableChild(0));

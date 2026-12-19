@@ -945,11 +945,11 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
 
 void InterpreterDropQuery::extendQueryLogElemImpl(DB::QueryLogElement & elem, const DB::ASTPtr & ast, DB::ContextPtr context_) const
 {
-    auto & drop = ast->as<ASTDropQuery &>();
+    const auto & drop = ast->as<ASTDropQuery &>();
     if (drop.database_and_tables)
     {
-        auto & list = drop.database_and_tables->as<ASTExpressionList &>();
-        for (auto & child : list.children)
+        const auto & list = drop.database_and_tables->as<ASTExpressionList &>();
+        for (const auto & child : list.children)
         {
             auto identifier = dynamic_pointer_cast<const ASTTableIdentifier>(child);
             if (!identifier)
@@ -1057,7 +1057,7 @@ bool InterpreterDropQuery::supportsTransactions() const
 {
     /// Enable only for truncate table with MergeTreeData engine
 
-    auto & drop = query_ptr->as<ASTDropQuery &>();
+    const auto & drop = query_ptr->as<ASTDropQuery &>();
 
     return drop.cluster.empty()
             && !drop.isTemporary()

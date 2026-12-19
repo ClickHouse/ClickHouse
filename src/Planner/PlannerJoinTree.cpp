@@ -1714,11 +1714,11 @@ void pushOrderByIntoView(
 
     /// Validate view structure: must be simple SELECT from single table
     ASTPtr inner = storage_snapshot->metadata->getSelectQuery().inner_query;
-    auto * union_ast = inner ? inner->as<ASTSelectWithUnionQuery>() : nullptr;
+    const auto * union_ast = inner ? inner->as<ASTSelectWithUnionQuery>() : nullptr;
     if (!union_ast || !union_ast->list_of_selects || union_ast->list_of_selects->children.size() != 1)
         return;
 
-    auto * sel = union_ast->list_of_selects->children[0]->as<ASTSelectQuery>();
+    const auto * sel = union_ast->list_of_selects->children[0]->as<ASTSelectQuery>();
     if (!sel)
         return;
 

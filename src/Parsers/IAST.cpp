@@ -20,8 +20,7 @@
 #include <Common/checkStackSize.h>
 
 #include <algorithm>
-#include <unordered_map>
-#include <vector>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -341,8 +340,8 @@ String IAST::validatePointersToChildren() const
         const IAST * parent = nullptr;
     };
 
-    std::unordered_map<const IAST *, Referenced> referenced;
-    std::vector<const IAST *> stack{this};
+    UnorderedMapWithMemoryTracking<const IAST *, Referenced> referenced;
+    VectorWithMemoryTracking<const IAST *> stack{this};
 
     auto add = [&](const IAST * parent, const IAST * node)
     {

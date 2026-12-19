@@ -301,7 +301,7 @@ void applyMetadataChangesToCreateQuery(IAST & query, const StorageInMemoryMetada
         else if (metadata.hasSettingsChanges())
         {
             auto settings_changes_ast = metadata.getSettingsChanges();
-            const auto & settings_changes = settings_changes_ast->as<ASTSetQuery &>().changes;
+            auto & settings_changes = settings_changes_ast->as<ASTSetQuery &>().changes;
             if (!settings_changes.empty())
                 storage_ast.set(storage_ast.settings, settings_changes_ast);
         }

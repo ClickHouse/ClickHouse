@@ -332,7 +332,7 @@ void ASTSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Fo
     {
         ostr << s.nl_or_ws << indent_str << "ORDER BY ALL";
 
-        auto * elem = orderBy()->children[0]->as<ASTOrderByElement>();
+        const auto * elem = orderBy()->children[0]->as<ASTOrderByElement>();
         ostr << (elem->direction == -1 ? " DESC" : " ASC");
 
         if (elem->nulls_direction_was_explicitly_specified)

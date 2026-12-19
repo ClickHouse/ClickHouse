@@ -1370,7 +1370,7 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
 
-        auto * backup_query = ast->as<ASTBackupQuery>();
+        const auto * backup_query = ast->as<ASTBackupQuery>();
         ASSERT_NE(nullptr, backup_query) << "expected a BACKUP query";
         /// Sanity: the cap really is parked in the out-of-children `settings` slot before the strip.
         ASSERT_NE(nullptr, backup_query->settings);
@@ -1396,7 +1396,7 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
 
         removeSettingsFromQuery(IAST::mutateInPlace(ast), safety_settings);
 
-        auto * backup_query = ast->as<ASTBackupQuery>();
+        const auto * backup_query = ast->as<ASTBackupQuery>();
         ASSERT_NE(nullptr, backup_query);
         ASSERT_NE(nullptr, backup_query->settings) << "dropped a non-safety BACKUP setting";
         EXPECT_EQ(nullptr, backup_query->settings->as<ASTSetQuery>()->changes.tryGet("max_execution_time"))
@@ -1820,7 +1820,7 @@ TEST(BackupSettingsDefault, OnClusterRebuildCarriesDefaultedNames)
     ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
     ASSERT_NE(nullptr, ast) << "query: " << query;
 
-    auto * backup_query = ast->as<ASTBackupQuery>();
+    const auto * backup_query = ast->as<ASTBackupQuery>();
     ASSERT_NE(nullptr, backup_query) << "expected a BACKUP query";
     /// All four names are in `default_settings` before the rewrite, so the checks below are not vacuous.
     ASSERT_NE(nullptr, backup_query->settings);
@@ -1829,7 +1829,7 @@ TEST(BackupSettingsDefault, OnClusterRebuildCarriesDefaultedNames)
 
     ASTPtr rewritten = backup_query->getRewrittenASTWithoutOnCluster({.default_database = "d", .host_id = "h"});
     ASSERT_NE(nullptr, rewritten);
-    auto * rewritten_backup = rewritten->as<ASTBackupQuery>();
+    const auto * rewritten_backup = rewritten->as<ASTBackupQuery>();
     ASSERT_NE(nullptr, rewritten_backup);
     ASSERT_NE(nullptr, rewritten_backup->settings);
     const auto & rebuilt = rewritten_backup->settings->as<const ASTSetQuery &>();

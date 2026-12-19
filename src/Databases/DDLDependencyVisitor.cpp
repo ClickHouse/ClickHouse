@@ -68,15 +68,15 @@ namespace
 
         void visit(const ASTPtr & ast)
         {
-            if (auto * create = ast->as<ASTCreateQuery>())
+            if (const auto * create = ast->as<ASTCreateQuery>())
             {
                 visitCreateQuery(*create);
             }
-            else if (auto * dictionary = ast->as<ASTDictionary>())
+            else if (const auto * dictionary = ast->as<ASTDictionary>())
             {
                 visitDictionaryDef(*dictionary);
             }
-            else if (auto * expr = ast->as<ASTTableExpression>())
+            else if (const auto * expr = ast->as<ASTTableExpression>())
             {
                 visitTableExpression(*expr);
             }

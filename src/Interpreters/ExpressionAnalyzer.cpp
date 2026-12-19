@@ -1218,7 +1218,7 @@ void SelectQueryExpressionAnalyzer::appendAggregateFunctionsArguments(Expression
     {
         const ASTFunction & node = typeid_cast<const ASTFunction &>(*ast);
         if (node.arguments)
-            for (auto & argument : node.arguments->children)
+            for (const auto & argument : node.arguments->children)
                 getRootActions(argument, only_types, step.actions()->dag);
     }
 }
@@ -1302,7 +1302,7 @@ ActionsAndProjectInputsFlagPtr SelectQueryExpressionAnalyzer::appendOrderBy(Expr
 
     bool with_fill = false;
 
-    for (auto & child : select_query->orderBy()->children)
+    for (const auto & child : select_query->orderBy()->children)
     {
         const auto * ast = child->as<ASTOrderByElement>();
         ASTPtr order_expression = ast->children.at(0);

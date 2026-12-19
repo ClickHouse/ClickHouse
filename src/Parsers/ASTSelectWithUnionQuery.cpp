@@ -184,7 +184,7 @@ void ASTSelectWithUnionQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSe
             need_parens = true;
 
         /// If this is a subtree with another chain of selects, we also need parens.
-        auto * union_node = (*it)->as<ASTSelectWithUnionQuery>();
+        const auto * union_node = (*it)->as<ASTSelectWithUnionQuery>();
         if (union_node)
             need_parens = true;
 

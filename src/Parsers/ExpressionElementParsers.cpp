@@ -2457,7 +2457,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         auto opos = pos;
         if (ParserExpression().parse(pos, lambda, expected))
         {
-            auto * func = lambda->as<ASTFunction>();
+            const auto * func = lambda->as<ASTFunction>();
             if (!func || func->name != "lambda")
             {
                 /// ParserExpression also takes an operator after `lambda(...)`, as in `APPLY lambda(tuple(x), f(x)) > 1`.

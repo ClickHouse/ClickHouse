@@ -672,14 +672,14 @@ StorageView::StorageView(
         throw Exception(ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", getName());
     SelectQueryDescription description;
 
-    /// The definition in `query` belongs to the caller, so the query is normalized in a copy.
-    description.inner_query = query.select->clone();
+    description.inner_query = query.select->ptr();
+    storage_metadata.setSelectQuery(description);
 
+    /// The definition in `query` belongs to the caller, so the query is normalized in the copy that the metadata has made.
     NormalizeSelectWithUnionQueryVisitor::Data data{SetOperationMode::Unspecified};
-    NormalizeSelectWithUnionQueryVisitor{data}.visit(description.inner_query);
+    NormalizeSelectWithUnionQueryVisitor{data}.visit(storage_metadata.select.inner_query);
 
     is_parameterized_view = is_parameterized_view_ || query.isParameterizedView();
-    storage_metadata.setSelectQuery(description);
     storage_metadata.setVirtuals(createVirtuals(
         converts_query_result_to_columns ? VirtualsMaterializationPlace::Reader : VirtualsMaterializationPlace::Plan));
     setInMemoryMetadata(storage_metadata);

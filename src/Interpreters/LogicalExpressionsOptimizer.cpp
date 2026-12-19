@@ -50,7 +50,7 @@ void LogicalExpressionsOptimizer::perform()
         return;
 
     size_t position = 0;
-    for (auto & column : select_query->select()->children)
+    for (const auto & column : select_query->select()->children)
     {
         bool inserted = column_to_position.emplace(column.get(), position).second;
 

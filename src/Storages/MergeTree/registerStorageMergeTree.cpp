@@ -1231,7 +1231,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         if (args.query.columns_list && args.query.columns_list->projections)
         {
-            for (auto & projection_ast : args.query.columns_list->projections->children)
+            for (const auto & projection_ast : args.query.columns_list->projections->children)
             {
                 try
                 {
@@ -1269,7 +1269,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         auto constraints = metadata.constraints.getConstraints();
         if (args.query.columns_list && args.query.columns_list->constraints)
-            for (auto & constraint : args.query.columns_list->constraints->children)
+            for (const auto & constraint : args.query.columns_list->constraints->children)
                 constraints.push_back(constraint);
         metadata.constraints = ConstraintsDescription(constraints);
     }

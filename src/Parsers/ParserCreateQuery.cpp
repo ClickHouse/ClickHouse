@@ -926,7 +926,7 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
             return false;
     }
 
-    auto * table_id = table->as<ASTTableIdentifier>();
+    const auto * table_id = table->as<ASTTableIdentifier>();
     rejectNilUUIDClause(attach, table_id->has_uuid, table_id->uuid);
 
     /// A shortcut for ATTACH a previously detached table.
@@ -1358,7 +1358,7 @@ bool ParserTableOverridesDeclarationList::parseImpl(Pos & pos, ASTPtr & node, Ex
         ASTPtr element;
         if (!table_override_p.parse(pos, element, expected))
             return false;
-        auto * table_override = element->as<ASTTableOverride>();
+        const auto * table_override = element->as<ASTTableOverride>();
         if (!table_override)
             return false;
         res->setTableOverride(table_override->table_name, element);
@@ -1707,7 +1707,7 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     query->replace_view = replace_view;
     query->setIsTemporary(is_temporary);
 
-    auto * table_id = table->as<ASTTableIdentifier>();
+    const auto * table_id = table->as<ASTTableIdentifier>();
     rejectNilUUIDClause(attach, table_id->has_uuid, table_id->uuid);
     query->database = table_id->getDatabase();
     query->table = table_id->getTable();
@@ -1976,7 +1976,7 @@ bool ParserCreateDictionaryQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
     query->create_or_replace = or_replace;
     query->replace_table = replace;
 
-    auto * dict_id = name->as<ASTTableIdentifier>();
+    const auto * dict_id = name->as<ASTTableIdentifier>();
     rejectNilUUIDClause(attach, dict_id->has_uuid, dict_id->uuid);
     query->database = dict_id->getDatabase();
     query->table = dict_id->getTable();

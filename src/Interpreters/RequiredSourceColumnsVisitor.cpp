@@ -31,7 +31,7 @@ std::vector<String> RequiredSourceColumnsMatcher::extractNamesFromLambda(const A
         throw Exception(ErrorCodes::TYPE_MISMATCH, "First argument of lambda must be a tuple");
 
     std::vector<String> names;
-    for (auto & child : lambda_args_tuple->arguments->children)
+    for (const auto & child : lambda_args_tuple->arguments->children)
     {
         const auto * identifier = child->as<ASTIdentifier>();
         if (!identifier)
@@ -117,7 +117,7 @@ void RequiredSourceColumnsMatcher::visit(const ASTSelectQuery & select, const AS
 {
     NameSet select_columns;
     /// special case for top-level SELECT items: they are publics
-    for (auto & node : select.select()->children)
+    for (const auto & node : select.select()->children)
     {
         select_columns.insert(node->getAliasOrColumnName());
 

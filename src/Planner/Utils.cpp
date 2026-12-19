@@ -195,11 +195,11 @@ MutableASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool s
 
     while (true)
     {
-        if (auto * /*select_query*/ _ = result_ast->as<ASTSelectQuery>())
+        if (const auto * /*select_query*/ _ = result_ast->as<ASTSelectQuery>())
             break;
-        if (auto * select_with_union = result_ast->as<ASTSelectWithUnionQuery>())
+        if (const auto * select_with_union = result_ast->as<ASTSelectWithUnionQuery>())
             result_ast = select_with_union->list_of_selects->children.at(0);
-        else if (auto * subquery = result_ast->as<ASTSubquery>())
+        else if (const auto * subquery = result_ast->as<ASTSubquery>())
             result_ast = subquery->children.at(0);
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Query node invalid conversion to select query");

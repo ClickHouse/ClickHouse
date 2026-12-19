@@ -305,8 +305,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     const ASTPtr & aliases,
     const ContextPtr & context) const
 {
-    auto & select_with_union_query_typed = select_with_union_query->as<ASTSelectWithUnionQuery &>();
-    auto & select_lists = select_with_union_query_typed.list_of_selects->as<ASTExpressionList &>();
+    const auto & select_with_union_query_typed = select_with_union_query->as<ASTSelectWithUnionQuery &>();
+    const auto & select_lists = select_with_union_query_typed.list_of_selects->as<ASTExpressionList &>();
 
     if (select_lists.children.size() == 1)
         return buildSelectOrUnionExpression(select_lists.children[0], is_subquery, cte_data, aliases, context);
@@ -328,7 +328,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
 
     auto apply_settings = [&](const ASTPtr & settings_ast)
     {
-        if (auto * set_query = settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr)
+        if (const auto * set_query = settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr)
             applyQueryLevelSettings(*set_query, updated_context, settings_changes, default_settings, query_parameters);
     };
 
@@ -353,7 +353,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
 
     for (size_t i = 0; i < select_lists_children_size; ++i)
     {
-        auto & select_list_node = select_lists.children[i];
+        const auto & select_list_node = select_lists.children[i];
         QueryTreeNodePtr query_node = buildSelectOrUnionExpression(select_list_node, false /*is_subquery*/, {} /*cte_name*/, aliases, union_context);
         union_node->getQueries().getNodes().push_back(std::move(query_node));
     }
@@ -368,7 +368,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
     const ASTPtr & aliases,
     const ContextPtr & context) const
 {
-    auto & select_intersect_except_query_typed = select_intersect_except_query->as<ASTSelectIntersectExceptQuery &>();
+    const auto & select_intersect_except_query_typed = select_intersect_except_query->as<ASTSelectIntersectExceptQuery &>();
     auto select_lists = select_intersect_except_query_typed.getListOfSelects();
 
     if (select_lists.size() == 1)
@@ -399,7 +399,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
 
     if (auto trailing_settings = ASTSelectIntersectExceptQuery::getTrailingSettings(select_lists.back()))
     {
-        if (auto * set_query = trailing_settings->as<ASTSetQuery>())
+        if (const auto * set_query = trailing_settings->as<ASTSetQuery>())
             applyQueryLevelSettings(*set_query, updated_context, settings_changes, default_settings, query_parameters);
     }
 
@@ -523,13 +523,13 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
     auto group_by_list = select_query_typed.groupBy();
     if (group_by_list)
     {
-        auto & group_by_children = group_by_list->children;
+        const auto & group_by_children = group_by_list->children;
 
         if (current_query_tree->isGroupByWithGroupingSets())
         {
             auto grouping_sets_list_node = std::make_shared<ListNode>();
 
-            for (auto & grouping_sets_keys : group_by_children)
+            for (const auto & grouping_sets_keys : group_by_children)
             {
                 auto grouping_sets_keys_list_node = buildExpressionList(grouping_sets_keys, current_context);
                 current_query_tree->getGroupBy().getNodes().emplace_back(std::move(grouping_sets_keys_list_node));
@@ -560,7 +560,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
         {
             /// ORDER BY ALL is enabled. Create a placeholder SortNode with the correct direction.
             /// The actual expansion to all SELECT columns will happen in QueryAnalyzer::expandOrderByAll.
-            auto * all_elem = select_order_by_list->children[0]->as<ASTOrderByElement>();
+            const auto * all_elem = select_order_by_list->children[0]->as<ASTOrderByElement>();
 
             auto sort_direction = all_elem->direction == 1 ? SortDirection::ASCENDING : SortDirection::DESCENDING;
             std::optional<SortDirection> nulls_sort_direction;
@@ -578,7 +578,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
         {
             /// ORDER BY ALL was parsed but `enable_order_by_all` is disabled.
             /// Build an ORDER BY list with `all` as a column reference.
-            auto * all_elem = select_order_by_list->children[0]->as<ASTOrderByElement>();
+            const auto * all_elem = select_order_by_list->children[0]->as<ASTOrderByElement>();
 
             auto order_by_list = make_intrusive<ASTExpressionList>();
             auto elem = make_intrusive<ASTOrderByElement>();
@@ -639,10 +639,10 @@ QueryTreeNodePtr QueryTreeBuilder::buildSortList(const ASTPtr & order_by_express
 {
     auto list_node = std::make_shared<ListNode>();
 
-    auto & expression_list_typed = order_by_expression_list->as<ASTExpressionList &>();
+    const auto & expression_list_typed = order_by_expression_list->as<ASTExpressionList &>();
     list_node->getNodes().reserve(expression_list_typed.children.size());
 
-    for (auto & expression : expression_list_typed.children)
+    for (const auto & expression : expression_list_typed.children)
     {
         const auto & order_by_element = expression->as<const ASTOrderByElement &>();
 
@@ -682,10 +682,10 @@ QueryTreeNodePtr QueryTreeBuilder::buildInterpolateList(const ASTPtr & interpola
 {
     auto list_node = std::make_shared<ListNode>();
 
-    auto & expression_list_typed = interpolate_expression_list->as<ASTExpressionList &>();
+    const auto & expression_list_typed = interpolate_expression_list->as<ASTExpressionList &>();
     list_node->getNodes().reserve(expression_list_typed.children.size());
 
-    for (auto & expression : expression_list_typed.children)
+    for (const auto & expression : expression_list_typed.children)
     {
         const auto & interpolate_element = expression->as<const ASTInterpolateElement &>();
         /// The target is a single identifier, which may contain dots when quoted (`a.b`), so it is not split into parts.
@@ -703,10 +703,10 @@ QueryTreeNodePtr QueryTreeBuilder::buildWindowList(const ASTPtr & window_definit
 {
     auto list_node = std::make_shared<ListNode>();
 
-    auto & expression_list_typed = window_definition_list->as<ASTExpressionList &>();
+    const auto & expression_list_typed = window_definition_list->as<ASTExpressionList &>();
     list_node->getNodes().reserve(expression_list_typed.children.size());
 
-    for (auto & window_list_element : expression_list_typed.children)
+    for (const auto & window_list_element : expression_list_typed.children)
     {
         const auto & window_list_element_typed = window_list_element->as<const ASTWindowListElement &>();
 
@@ -723,10 +723,10 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpressionList(const ASTPtr & expression
 {
     auto list_node = std::make_shared<ListNode>();
 
-    auto & expression_list_typed = expression_list->as<ASTExpressionList &>();
+    const auto & expression_list_typed = expression_list->as<ASTExpressionList &>();
     list_node->getNodes().reserve(expression_list_typed.children.size());
 
-    for (auto & expression : expression_list_typed.children)
+    for (const auto & expression : expression_list_typed.children)
     {
         auto expression_node = buildExpression(expression, context);
         list_node->getNodes().push_back(std::move(expression_node));
@@ -758,7 +758,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     }
     else if (const auto * qualified_asterisk = expression->as<ASTQualifiedAsterisk>())
     {
-        auto & qualified_identifier = qualified_asterisk->qualifier->as<ASTIdentifier &>();
+        const auto & qualified_identifier = qualified_asterisk->qualifier->as<ASTIdentifier &>();
         throwIfQueryParameter(qualified_identifier);
         auto column_transformers = buildColumnTransformers(qualified_asterisk->transformers, context);
         result = std::make_shared<MatcherNode>(Identifier(qualified_identifier.name_parts), std::move(column_transformers));
@@ -775,7 +775,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
         if (function->isLambdaFunction() || isASTLambdaFunction(*function))
         {
             const auto & lambda_arguments_and_expression = function->arguments->as<ASTExpressionList &>().children;
-            auto & lambda_arguments_tuple = lambda_arguments_and_expression.at(0)->as<ASTFunction &>();
+            const auto & lambda_arguments_tuple = lambda_arguments_and_expression.at(0)->as<ASTFunction &>();
 
             Names lambda_arguments;
             NameSet lambda_arguments_set;
@@ -900,9 +900,9 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
         Identifiers column_list_identifiers;
         column_list_identifiers.reserve(columns_list_matcher->column_list->children.size());
 
-        for (auto & column_list_child : columns_list_matcher->column_list->children)
+        for (const auto & column_list_child : columns_list_matcher->column_list->children)
         {
-            auto & column_list_identifier = column_list_child->as<ASTIdentifier &>();
+            const auto & column_list_identifier = column_list_child->as<ASTIdentifier &>();
             throwIfQueryParameter(column_list_identifier);
             column_list_identifiers.emplace_back(Identifier{column_list_identifier.name_parts});
         }
@@ -912,22 +912,22 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     }
     else if (const auto * qualified_columns_regexp_matcher = expression->as<ASTQualifiedColumnsRegexpMatcher>())
     {
-        auto & qualified_identifier = qualified_columns_regexp_matcher->qualifier->as<ASTIdentifier &>();
+        const auto & qualified_identifier = qualified_columns_regexp_matcher->qualifier->as<ASTIdentifier &>();
         throwIfQueryParameter(qualified_identifier);
         auto column_transformers = buildColumnTransformers(qualified_columns_regexp_matcher->transformers, context);
         result = std::make_shared<MatcherNode>(Identifier(qualified_identifier.name_parts), qualified_columns_regexp_matcher->getPattern(), std::move(column_transformers));
     }
     else if (const auto * qualified_columns_list_matcher = expression->as<ASTQualifiedColumnsListMatcher>())
     {
-        auto & qualified_identifier = qualified_columns_list_matcher->qualifier->as<ASTIdentifier &>();
+        const auto & qualified_identifier = qualified_columns_list_matcher->qualifier->as<ASTIdentifier &>();
         throwIfQueryParameter(qualified_identifier);
 
         Identifiers column_list_identifiers;
         column_list_identifiers.reserve(qualified_columns_list_matcher->column_list->children.size());
 
-        for (auto & column_list_child : qualified_columns_list_matcher->column_list->children)
+        for (const auto & column_list_child : qualified_columns_list_matcher->column_list->children)
         {
-            auto & column_list_identifier = column_list_child->as<ASTIdentifier &>();
+            const auto & column_list_identifier = column_list_child->as<ASTIdentifier &>();
             throwIfQueryParameter(column_list_identifier);
             column_list_identifiers.emplace_back(Identifier{column_list_identifier.name_parts});
         }
@@ -992,7 +992,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildWindow(const ASTPtr & window_definition,
 
 std::shared_ptr<TableFunctionNode> QueryTreeBuilder::buildTableFunction(const ASTPtr & table_function, const ContextPtr & context) const
 {
-    auto & table_function_expression = table_function->as<ASTFunction &>();
+    const auto & table_function_expression = table_function->as<ASTFunction &>();
 
     auto node = std::make_shared<TableFunctionNode>(table_function_expression.name);
     node->setIsCompoundName(table_function_expression.isCompoundName());
@@ -1050,7 +1050,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
         return std::make_shared<IdentifierNode>(Identifier("system.one"));
     }
 
-    auto & tables = tables_in_select_query->as<ASTTablesInSelectQuery &>();
+    const auto & tables = tables_in_select_query->as<ASTTablesInSelectQuery &>();
 
     QueryTreeNodes table_expressions;
 
@@ -1060,7 +1060,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
 
         if (table_element.table_expression)
         {
-            auto & table_expression = table_element.table_expression->as<ASTTableExpression &>();
+            const auto & table_expression = table_element.table_expression->as<ASTTableExpression &>();
             std::optional<TableExpressionModifiers> table_expression_modifiers;
 
             if (table_expression.final || table_expression.sample_size || table_expression.stream_settings)
@@ -1072,12 +1072,12 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
 
                 if (table_expression.sample_size)
                 {
-                    auto & ast_sample_size_ratio = table_expression.sample_size->as<ASTSampleRatio &>();
+                    const auto & ast_sample_size_ratio = table_expression.sample_size->as<ASTSampleRatio &>();
                     sample_size_ratio = ast_sample_size_ratio.ratio;
 
                     if (table_expression.sample_offset)
                     {
-                        auto & ast_sample_offset_ratio = table_expression.sample_offset->as<ASTSampleRatio &>();
+                        const auto & ast_sample_offset_ratio = table_expression.sample_offset->as<ASTSampleRatio &>();
                         sample_offset_ratio = ast_sample_offset_ratio.ratio;
                     }
                 }
@@ -1099,7 +1099,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
 
             if (table_expression.database_and_table_name)
             {
-                auto & table_identifier_typed = table_expression.database_and_table_name->as<ASTTableIdentifier &>();
+                const auto & table_identifier_typed = table_expression.database_and_table_name->as<ASTTableIdentifier &>();
                 throwIfQueryParameter(table_identifier_typed);
                 auto storage_identifier = Identifier(table_identifier_typed.name_parts);
                 QueryTreeNodePtr table_identifier_node;
@@ -1116,7 +1116,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
             }
             else if (table_expression.subquery)
             {
-                auto & subquery_expression = table_expression.subquery->as<ASTSubquery &>();
+                const auto & subquery_expression = table_expression.subquery->as<ASTSubquery &>();
                 const auto & select_with_union_query = subquery_expression.children[0];
 
                 /// Views store CTE references in FROM as subqueries with cte_name set (ApplyWithSubqueryVisitor).
@@ -1303,7 +1303,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
 
         if (table_element.array_join)
         {
-            auto & array_join_expression = table_element.array_join->as<ASTArrayJoin &>();
+            const auto & array_join_expression = table_element.array_join->as<ASTArrayJoin &>();
             bool is_left_array_join = array_join_expression.kind == ASTArrayJoin::Kind::Left;
 
             auto last_table_expression = std::move(table_expressions.back());
@@ -1338,7 +1338,7 @@ ColumnTransformersNodes QueryTreeBuilder::buildColumnTransformers(const ASTPtr &
 
     for (const auto & child : matcher_expression->children)
     {
-        if (auto * apply_transformer = child->as<ASTColumnsApplyTransformer>())
+        if (const auto * apply_transformer = child->as<ASTColumnsApplyTransformer>())
         {
             if (apply_transformer->lambda)
             {
@@ -1354,7 +1354,7 @@ ColumnTransformersNodes QueryTreeBuilder::buildColumnTransformers(const ASTPtr &
                 column_transformers.emplace_back(std::make_shared<ApplyColumnTransformerNode>(std::move(function_node), apply_transformer->column_name_prefix));
             }
         }
-        else if (auto * except_transformer = child->as<ASTColumnsExceptTransformer>())
+        else if (const auto * except_transformer = child->as<ASTColumnsExceptTransformer>())
         {
             auto matcher = getColumnsExceptMatcher(*except_transformer);
             if (matcher)
@@ -1366,7 +1366,7 @@ ColumnTransformersNodes QueryTreeBuilder::buildColumnTransformers(const ASTPtr &
                 Names except_column_names;
                 except_column_names.reserve(except_transformer->children.size());
 
-                for (auto & except_transformer_child : except_transformer->children)
+                for (const auto & except_transformer_child : except_transformer->children)
                 {
                     const auto & except_identifier = except_transformer_child->as<ASTIdentifier &>();
                     throwIfQueryParameter(except_identifier);
@@ -1376,14 +1376,14 @@ ColumnTransformersNodes QueryTreeBuilder::buildColumnTransformers(const ASTPtr &
                 column_transformers.emplace_back(std::make_shared<ExceptColumnTransformerNode>(std::move(except_column_names), except_transformer->is_strict));
             }
         }
-        else if (auto * replace_transformer = child->as<ASTColumnsReplaceTransformer>())
+        else if (const auto * replace_transformer = child->as<ASTColumnsReplaceTransformer>())
         {
             std::vector<ReplaceColumnTransformerNode::Replacement> replacements;
             replacements.reserve(replace_transformer->children.size());
 
             for (const auto & replace_transformer_child : replace_transformer->children)
             {
-                auto & replacement = replace_transformer_child->as<ASTColumnsReplaceTransformer::Replacement &>();
+                const auto & replacement = replace_transformer_child->as<ASTColumnsReplaceTransformer::Replacement &>();
                 replacements.emplace_back(ReplaceColumnTransformerNode::Replacement{replacement.name, buildExpression(replacement.children[0], context)});
             }
 

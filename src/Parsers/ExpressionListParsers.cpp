@@ -844,8 +844,8 @@ public:
         }
 
         /// We must check that tuple arguments are identifiers
-        auto * func_ptr = operands.back()->as<ASTFunction>();
-        auto * args_ptr = func_ptr->arguments->as<ASTExpressionList>();
+        const auto * func_ptr = operands.back()->as<ASTFunction>();
+        const auto * args_ptr = func_ptr->arguments->as<ASTExpressionList>();
 
         for (const auto & child : args_ptr->children)
         {
@@ -964,7 +964,7 @@ static void highlightRegexps(const ASTPtr & node, Expected & expected, size_t de
     if (args->children.size() < 2)
         return;
 
-    auto * literal = args->children[1]->as<ASTLiteral>();
+    const auto * literal = args->children[1]->as<ASTLiteral>();
 
     if (!literal || literal->value.getType() != Field::Types::String)
         return;
@@ -1428,7 +1428,7 @@ public:
                 /// a single ASTLiteral(Tuple) — preserving the same AST shape as
                 /// the original inner parse, without an extra tuple() wrapper.
                 /// This keeps `1 IN (((1), (2)))` equivalent to `1 IN (1, 2)`.
-                if (auto * literal = elements[0]->as<ASTLiteral>())
+                if (const auto * literal = elements[0]->as<ASTLiteral>())
                 {
                     if (literal->value.getType() == Field::Types::Tuple && elements[0]->tryGetAlias().empty())
                     {
@@ -3081,7 +3081,7 @@ public:
         if (!ParserSelectWithUnionQuery().parse(pos, query, expected))
             return false;
 
-        auto & select_ast = query->as<ASTSelectWithUnionQuery &>();
+        const auto & select_ast = query->as<ASTSelectWithUnionQuery &>();
         if (select_ast.list_of_selects->children.size() == 1 && maybe_an_subquery)
         {
             // It's an subquery. Bail out.
@@ -3121,7 +3121,7 @@ public:
             if (!ParserSelectWithUnionQuery().parse(pos, query, expected))
                 return false;
 
-            auto & select_ast = query->as<ASTSelectWithUnionQuery &>();
+            const auto & select_ast = query->as<ASTSelectWithUnionQuery &>();
             if (select_ast.list_of_selects->children.size() == 1 && maybe_an_subquery)
             {
                 // It's an subquery. Bail out.

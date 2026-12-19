@@ -442,7 +442,7 @@ namespace
         if (!ParserFunction{}.parse(pos, tmp, expected))
             return false;
 
-        auto * func = tmp->as<ASTFunction>();
+        const auto * func = tmp->as<ASTFunction>();
         if (!func || func->name != "array")
             return false;
 

@@ -33,13 +33,14 @@ namespace
 
         auto partition_key_ast = DB::make_intrusive<DB::ASTFunction>();
         partition_key_ast->name = "tuple";
-        partition_key_ast->arguments = DB::make_intrusive<DB::ASTExpressionList>();
-        partition_key_ast->children.push_back(partition_key_ast->arguments);
+        auto partition_key_arguments = DB::make_intrusive<DB::ASTExpressionList>();
+        partition_key_ast->arguments = partition_key_arguments;
+        partition_key_ast->children.push_back(partition_key_arguments);
 
         for (const auto & column_name : partition_columns)
         {
             auto partition_ast = DB::make_intrusive<DB::ASTIdentifier>(column_name);
-            partition_key_ast->arguments->children.emplace_back(std::move(partition_ast));
+            partition_key_arguments->children.emplace_back(std::move(partition_ast));
         }
         return partition_key_ast;
     }

@@ -8,6 +8,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/IdentifierQuotingStyle.h>
 #include <Parsers/LiteralEscapingStyle.h>
+#include <base/scope_guard.h>
 #include <base/types.h>
 
 #include <atomic>
@@ -204,18 +205,8 @@ public:
     {
         /// Hold the child in a pointer of the common type during the replacement.
         ASTPtr slot = std::move(member);
-        T * res = nullptr;
-        try
-        {
-            res = &castMutableChild<T>(mutableChildImpl(slot));
-        }
-        catch (...)
-        {
-            member = boost::static_pointer_cast<const T>(std::move(slot));
-            throw;
-        }
-        member = boost::static_pointer_cast<const T>(std::move(slot));
-        return *res;
+        SCOPE_EXIT({ member = boost::static_pointer_cast<const T>(std::move(slot)); });
+        return castMutableChild<T>(mutableChildImpl(slot));
     }
 
     template <typename T>
@@ -638,22 +629,12 @@ protected:
         /// The callback takes a pointer of the common type. The reference is moved to it and back,
         /// so the number of references to the child is the same while the callback looks at it.
         ASTPtr common = std::move(member);
+        SCOPE_EXIT({ member = boost::intrusive_ptr<const T>(dynamic_cast<const T *>(common.get())); });
 
-        try
-        {
-            f(nullptr, &common);
-        }
-        catch (...)
-        {
-            member = boost::intrusive_ptr<const T>(dynamic_cast<const T *>(common.get()));
-            throw;
-        }
+        f(nullptr, &common);
 
-        const T * cast = dynamic_cast<const T *>(common.get());
-        if (common && !cast)
+        if (common && !dynamic_cast<const T *>(common.get()))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not cast AST subtree");
-
-        member = boost::intrusive_ptr<const T>(cast);
     }
 
 private:
