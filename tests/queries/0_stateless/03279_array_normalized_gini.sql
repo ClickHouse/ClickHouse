@@ -102,5 +102,5 @@ SELECT arrayNormalizedGini(materialize([0.9, 0.3, 0.8, 0.7]::Array(Decimal128(5)
 SELECT arrayNormalizedGini([9007199254740993, 9007199254740992]::Array(Int64), [1, 0]);
 SELECT arrayNormalizedGini([9007199254740993, 9007199254740992]::Array(Int128), [1, 0]);
 SELECT arrayNormalizedGini(materialize([9007199254740993, 9007199254740992]::Array(UInt256)), [1, 0]);
-SELECT arrayNormalizedGini(['0.100000000000000001', '0.100000000000000000']::Array(Decimal64(18)), [1, 0]);
+SELECT arrayNormalizedGini([toDecimal64('0.100000000000000001', 18), toDecimal64('0.100000000000000000', 18)], [1, 0]);
 SELECT arrayNormalizedGini([9007199254740993, 9007199254740992]::Array(Int128), materialize([1, 0]));

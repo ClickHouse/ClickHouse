@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <numeric>
 #include <pdqsort.h>
-#include <vector>
 #include <Common/iota.h>
 
 namespace DB
@@ -260,7 +259,7 @@ public:
 
         auto ranks = ColumnUInt64::create(data.size());
         auto & ranks_data = ranks->getData();
-        std::vector<size_t> idx;
+        IColumn::Permutation idx;
         for (size_t row = 0; row < offsets.size(); ++row)
         {
             size_t begin = offsets[static_cast<ssize_t>(row) - 1];
