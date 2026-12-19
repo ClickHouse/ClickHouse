@@ -22,6 +22,9 @@ namespace DB
   * End-anchored patterns (not ending in `%`, e.g. `'foo'`, `'%foo'`, `'fo_o'`) are never rewritten:
   * Vectorscan matches `$` before a final newline, RE2 does not.
   *
+  * A group with an `ILIKE` pattern is never rewritten to `multiMatchAny`: Vectorscan's caseless mode
+  * folds U+212A to `k` and U+017F to `s`, which `ilike` does only for some pattern shapes.
+  *
   * For pure `{i}like`/`match` OR chains, the result is wrapped with `indexHint` to preserve
   * index analysis:
   *   optimized_expr AND indexHint(original_expr)
