@@ -55,6 +55,7 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
+#include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/Identifier.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
@@ -80,6 +81,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <ranges>
 #include <span>
 #include <unordered_set>
 
@@ -2231,6 +2233,48 @@ void MutationsInterpreter::addStageIfNeeded(std::optional<UInt64> mutation_versi
 namespace
 {
 
+/// subcolumns of the columns updated by earlier stages come from the updated column, not from the source
+class UpdatedSubcolumnsVisitor : public InDepthQueryTreeVisitor<UpdatedSubcolumnsVisitor>
+{
+public:
+    UpdatedSubcolumnsVisitor(
+        const TableExpressionNodePtr & table_node_,
+        const StorageSnapshotPtr & storage_snapshot_,
+        std::function<bool(const String &)> is_updated_,
+        const ContextPtr & context_)
+        : table_node(table_node_), storage_snapshot(storage_snapshot_), is_updated(std::move(is_updated_)), context(context_)
+    {
+    }
+
+    void visitImpl(QueryTreeNodePtr & node)
+    {
+        const auto * column_node = node->as<ColumnNode>();
+        if (!column_node || column_node->getColumnSourceOrNull() != table_node)
+            return;
+
+        auto column = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column_node->getColumnName());
+        if (!column || !column->isSubcolumn() || !is_updated(column->getNameInStorage()))
+            return;
+
+        node = createResolvedFunction(
+            context,
+            "getSubcolumn",
+            {std::make_shared<ColumnNode>(NameAndTypePair(column->getNameInStorage(), column->getTypeInStorage()), table_node),
+             std::make_shared<ConstantNode>(Field(column->getSubcolumnName()))});
+    }
+
+    static bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child)
+    {
+        return child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION;
+    }
+
+private:
+    TableExpressionNodePtr table_node;
+    StorageSnapshotPtr storage_snapshot;
+    std::function<bool(const String &)> is_updated;
+    ContextPtr context;
+};
+
 /// The index of a command in a stage, from 0 to the number of commands.
 QueryTreeNodePtr makeCommandIndexNode(size_t command_index)
 {
@@ -2382,6 +2426,14 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
         QueryAnalyzer query_analyzer(/*only_analyze=*/!execute_scalar_subqueries);
         query_analyzer.resolve(expression, table_node, execution_context);
+
+        auto is_updated_before = [&](const String & column_name)
+        {
+            return std::ranges::any_of(
+                prepared_stages | std::views::take(i), [&](const Stage & previous) { return previous.column_to_updated.contains(column_name); });
+        };
+        UpdatedSubcolumnsVisitor(table_node, storage_snapshot, is_updated_before, execution_context).visit(expression);
+
         createUniqueAliasesIfNecessary(expression, execution_context);
 
         /// 2. Set up PlannerContext, collect source columns and sets.
