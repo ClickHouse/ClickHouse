@@ -62,6 +62,9 @@ public:
         size_t max_block_size,
         size_t num_streams) override;
 
+    /// The columns the Storage Read API cannot read, if the query reads through it.
+    NameSet getUnreadableColumns(const ContextPtr & query_context) const override;
+
     SinkToStoragePtr write(
         const ASTPtr & query,
         const StorageMetadataPtr & metadata_snapshot,

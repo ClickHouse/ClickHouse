@@ -895,7 +895,7 @@ def test_partitioned_write_filtered_grant():
         return [obj.object_name for obj in cluster.minio_client.list_objects(bucket, prefix=prefix, recursive=True)]
 
     node1.query(f"CREATE USER {user}")
-    node1.query(f"GRANT CREATE TEMPORARY TABLE ON *.*, NAMED COLLECTION ON url_file TO {user}")
+    node1.query(f"GRANT CREATE TEMPORARY TABLE ON *.*, NAMED COLLECTION ON url_file, SHOW NAMED COLLECTIONS SECRETS ON url_file TO {user}")
     # The filter is matched against the normalized URI, which omits the default port of the scheme.
     node1.query(f"GRANT WRITE ON URL('^http://nginx/{allowed}/.*$') TO {user}")
     node1.query(f"GRANT WRITE ON S3('^{minio_url}/{allowed}/.*$') TO {user}")
@@ -1268,6 +1268,78 @@ def test_loaded_http_dictionary_credentials_with_forbidden_authorization():
                 retry_count=60,
                 sleep_time=0.5,
             )
+    finally:
+        node1.query(f"DROP DICTIONARY IF EXISTS {name}")
+
+
+@pytest.mark.parametrize(
+    "update_field",
+    [
+        pytest.param("", id="load_all"),
+        # With an update field, the updates are `loadUpdatedAll` requests.
+        pytest.param("update_field 'updated_since' ", id="load_updated_all"),
+    ],
+)
+def test_loaded_http_dictionary_headers_with_forbidden_authorization(update_field):
+    # The headers of a loaded dictionary are checked per request too.
+    name = "http_headers_loaded"
+    node1.query(
+        f"CREATE DICTIONARY {name} (id UInt64, name String) PRIMARY KEY id "
+        f"SOURCE(HTTP(url 'http://resolver:8087/data/dictionary/data.tsv' format 'TabSeparated' {update_field}"
+        "headers(header(name 'Authorization' value 'Bearer dict_secret_token')))) "
+        "LIFETIME(MIN 1 MAX 1) LAYOUT(FLAT())"
+    )
+    refused = f"last_exception LIKE '%Authorization%is forbidden%' FROM system.dictionaries WHERE name = '{name}'"
+    try:
+        reset_index_page_server_stats()
+        assert node1.query(f"SELECT dictGet('{name}', 'name', toUInt64(1))") == "one\n"
+        assert authorization_requests() > 0
+
+        with forbidden_authorization():
+            assert_eq_with_retry(node1, f"SELECT {refused}", "1", retry_count=60, sleep_time=0.5)
+            # The next update is refused as well, before it sends a request.
+            reset_index_page_server_stats()
+            start = node1.query(
+                f"SELECT toUnixTimestamp(loading_start_time) FROM system.dictionaries WHERE name = '{name}'"
+            ).strip()
+            assert_eq_with_retry(
+                node1,
+                f"SELECT toUnixTimestamp(loading_start_time) > {start} AND status = 'LOADED' AND {refused}",
+                "1",
+                retry_count=60,
+                sleep_time=0.5,
+            )
+            assert authorization_requests() == 0
+    finally:
+        node1.query(f"DROP DICTIONARY IF EXISTS {name}")
+
+
+@pytest.mark.parametrize(
+    "layout, key",
+    [
+        pytest.param("DIRECT()", "toUInt64(1)", id="load_ids"),
+        pytest.param("COMPLEX_KEY_DIRECT()", "tuple(toUInt64(1))", id="load_keys"),
+    ],
+)
+def test_direct_http_dictionary_headers_with_forbidden_authorization(layout, key):
+    # A `DIRECT` dictionary sends a request on every lookup.
+    name = "http_headers_direct"
+    node1.query(
+        f"CREATE DICTIONARY {name} (id UInt64, name String) PRIMARY KEY id "
+        "SOURCE(HTTP(url 'http://resolver:8087/data/dictionary/data.tsv' format 'TabSeparated' "
+        "headers(header(name 'Authorization' value 'Bearer dict_secret_token')))) "
+        f"LAYOUT({layout})"
+    )
+    query = f"SELECT dictGet('{name}', 'name', {key})"
+    try:
+        reset_index_page_server_stats()
+        assert node1.query(query) == "one\n"
+        assert authorization_requests() > 0
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            assert_authorization_forbidden(node1.query_and_get_error(query), secret="dict_secret_token")
+            assert authorization_requests() == 0
     finally:
         node1.query(f"DROP DICTIONARY IF EXISTS {name}")
 
