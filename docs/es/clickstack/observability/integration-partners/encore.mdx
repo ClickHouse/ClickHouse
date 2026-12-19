@@ -1,0 +1,159 @@
+---
+slug: /clickstack/observability/integration-partners/encore
+title: 'Envío de datos de OpenTelemetry a ClickHouse Observability con Encore'
+sidebarTitle: 'Encore'
+description: 'Exporte trazas, logs y métricas de aplicaciones desplegadas con Encore al servicio totalmente gestionado ClickHouse Observability mediante OTLP, con configuración por entorno'
+doc_type: 'guide'
+keywords: ['Encore', 'ClickHouse Observability', 'OpenTelemetry', 'OTLP', 'trazas', 'logs', 'métricas', 'Agentes de IA']
+---
+
+import { PartnerBadge } from "/snippets/es/components/PartnerBadge/PartnerBadge.jsx";
+
+<PartnerBadge />
+
+<Info>
+  **Resumen**
+
+  Esta guía muestra cómo enviar telemetría desde aplicaciones desplegadas con Encore a ClickHouse Observability. Aprenderá a:
+
+  * Copiar el endpoint OTLP y la clave de API desde ClickHouse Observability
+  * Agregar ClickHouse Observability como destino de observabilidad en Encore
+  * Elegir qué señales envía cada entorno
+  * Verificar las trazas, los logs y las métricas en ClickHouse Observability
+
+  Las aplicaciones desplegadas con Encore exportan la telemetría directamente desde sus entornos de AWS o Google Cloud mediante OTLP/HTTP estándar. No necesita ejecutar ningún recolector ni agregar configuración de exportador a su aplicación.
+
+  Tiempo estimado: 5-10 minutos
+</Info>
+
+{/* vale off */}
+
+## ¿Qué es Encore? {#what-is-encore}
+
+{/* vale on */}
+
+[Encore](https://encore.dev) permite a los equipos de ingeniería y a sus agentes de IA crear, validar y desplegar aplicaciones en sus propios entornos de AWS o Google Cloud sin tener que gestionar la infraestructura.
+
+Encore consta de dos partes:
+
+* **Cloud SDK**: permite a los desarrolladores y a los agentes declarar servicios, bases de datos y colas directamente en el código de aplicación.
+* **Plataforma Encore**: convierte esas declaraciones en infraestructura operativa en su propia cuenta de AWS o Google Cloud y automatiza el aprovisionamiento, las redes, la seguridad, los permisos y las implementaciones.
+
+Las aplicaciones desplegadas con Encore incluyen instrumentación automática de forma predeterminada: capturan trazas, logs y métricas dentro de su entorno en la nube y los exportan a cualquier destino OTLP que configure.
+
+{/* vale off */}
+
+## ¿Por qué Encore + ClickHouse Observability? {#why-encore-clickhouse-observability}
+
+{/* vale on */}
+
+Los agentes permiten escribir software mucho más rápido, pero los equipos siguen teniendo que operar lo que se pone en producción. Encore despliega sus aplicaciones en su propio entorno de AWS o Google Cloud sin trabajo manual de infraestructura, y ClickHouse Observability almacena la telemetría resultante para que usted y sus agentes puedan buscarla y analizarla a escala.
+
+Con la integración puede:
+
+* Seguir las solicitudes entre servicios mediante trazas distribuidas
+* Investigar errores y llamadas lentas a la base de datos
+* Rastrear los problemas hasta el entorno y la implementación que los originaron
+* Elegir qué señales envía cada entorno, de modo que producción pueda exportarlo todo mientras los entornos de versión preliminar no envían nada
+
+Sus workloads permanecen en su propia cuenta de AWS o Google Cloud, y usted controla qué señales envía cada entorno a ClickHouse Observability.
+
+<Tip>
+  **Puntos clave**
+
+  * **Encore despliega e instrumenta automáticamente sus aplicaciones en su propia cuenta de AWS o Google Cloud sin necesidad de gestionar infraestructura**
+  * **ClickHouse Observability almacena y consulta las trazas, los logs y las métricas que producen sus servicios**
+</Tip>
+
+## Requisitos previos {#prerequisites}
+
+* Un [servicio de ClickHouse Observability totalmente gestionado](/es/clickstack/observability/getting-started)
+* Su **endpoint OTLP HTTP** y su **clave de API**, disponibles en **Team Settings → Data → Managed Telemetry**
+* Una cuenta de Encore ([regístrese en encore.dev](https://encore.dev)) y una aplicación desplegada con Encore en al menos un entorno
+* Permiso para modificar la configuración de su aplicación en Encore
+
+<Note>
+  El destino ClickHouse Observability de Encore apunta al endpoint OTLP totalmente gestionado. Para enviar datos a una implementación autogestionada o a ClickStack Open Source, consulte [Implementaciones autogestionadas](#self-managed-deployments).
+</Note>
+
+{/* vale off */}
+
+## Integración de ClickHouse Observability con Encore {#integrate-encore-clickhouse-observability}
+
+{/* vale on */}
+
+<Steps>
+  <Step title="Obtén los datos de conexión" id="get-connection-details">
+    En ClickHouse Observability, abre tu servicio y ve a **Team Settings → Data → Managed Telemetry**. Copia el **endpoint OTLP HTTP** y la **clave de API**.
+
+    Usa el endpoint HTTPS completo, incluido el puerto `4318`, sin ninguna ruta de señal como `/v1/traces`. Encore añade las rutas de señal automáticamente. Consulta [Ingesta con OpenTelemetry](/es/clickstack/observability/ingesting-data/opentelemetry#sending-otel-data) para más detalles.
+  </Step>
+
+  <Step title="Añade ClickHouse Observability como destino" id="add-destination">
+    1. Abre tu aplicación en la [plataforma Encore](https://app.encore.dev) y ve a **Settings → Integrations → Observability**.
+    2. Haz clic en **Add destination** y elige **ClickHouse Observability**.
+    3. Completa el formulario:
+       * **Name**: una etiqueta para el destino, por ejemplo `ClickHouse Observability`.
+       * **Endpoint**: el endpoint OTLP HTTP que copiaste de Managed Telemetry.
+       * **clave de API**: la clave de API que copiaste de Managed Telemetry. Encore la almacena como secreto y la envía como `Authorization: Bearer <API_KEY>`, así que pega solo la clave, sin el prefijo `Bearer`.
+    4. Haz clic en **Save destination**.
+
+    <div className="ch-image-md">
+      <Frame>
+        ![El formulario Add ClickHouse Observability en Encore, con campos para el nombre, el endpoint y la clave de API](/images/clickstack/encore/encore-add-destination.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Elige las señales para cada entorno" id="choose-signals">
+    Los destinos se definen una sola vez por aplicación y se habilitan en cada entorno.
+
+    1. Abre el entorno desde el que quieres exportar, por ejemplo `production`.
+    2. En su sección **Observability**, marca **trazas**, **logs** y **métricas** para **ClickHouse Observability**.
+
+    Cada entorno conserva su propia selección, por lo que puedes enviar las tres señales desde producción y solo trazas, o nada, desde los entornos de desarrollo y de versión preliminar.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![La sección Observability de un entorno en Encore, con trazas, logs y métricas habilitados para ClickHouse Observability](/images/clickstack/encore/encore-environment-signals.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="Despliega" id="deploy">
+    Los cambios en los destinos se aplican en la siguiente implementación del entorno. Despliega como de costumbre, por ejemplo, haciendo push a la rama que sigue el entorno. Para aplicar el cambio sin código nuevo, haz clic en **Reapply destinations** en la sección **Observability** del entorno.
+
+    Cuando la implementación esté activa, llama a uno de tus puntos de acceso de la API para generar tráfico.
+  </Step>
+
+  <Step title="Verifica la telemetría en ClickHouse Observability" id="verify-telemetry">
+    1. Abre ClickHouse Observability para tu servicio en la [Consola de ClickHouse Cloud](https://console.clickhouse.cloud).
+    2. En [Búsqueda](/es/clickstack/observability/features/search), selecciona **trazas** o **logs**, elige un intervalo de tiempo que incluya tus solicitudes de prueba y busca el nombre de uno de tus servicios.
+    3. Abre una traza para seguir la solicitud a través de los servicios y las llamadas a la base de datos, y usa el **Explorador de Gráficos** para las métricas.
+
+    Si no aparecen datos, comprueba que la implementación ha finalizado, que el endpoint coincide exactamente con el de Managed Telemetry y que la clave de API sigue vigente. Puedes usar **Send a Test Log** en Managed Telemetry para confirmar que el servicio está aceptando datos.
+  </Step>
+</Steps>
+
+## Configuración avanzada {#advanced-configuration}
+
+### Implementaciones autogestionadas {#self-managed-deployments}
+
+Para ClickHouse Observability autogestionado o ClickStack Open Source, ejecute la [distribución ClickStack del recolector](/es/clickstack/self-configured/ingesting-data/collector#configuring-the-collector-self-configured) y añádala en Encore como destino **Custom OTLP**. Configure como endpoint el endpoint OTLP HTTP de su recolector y autentíquese con el `OTLP_AUTH_TOKEN` que haya configurado en el recolector. El recolector debe ser accesible desde la cuenta de AWS o Google Cloud en la que esté desplegada su aplicación.
+
+### Varios destinos {#multiple-destinations}
+
+Una aplicación puede tener varios destinos a la vez. El tracing integrado de Encore sigue funcionando junto con ClickHouse Observability, y puede añadir otros destinos OTLP, por ejemplo, para enviar datos a dos backends durante una migración. Cada entorno elige de forma independiente qué señales envía a cada destino.
+
+## Próximos pasos {#next-steps}
+
+* **Explore las trazas** de sus servicios en ClickHouse Observability
+* **Cree dashboards** de tasas de solicitudes, latencias y errores
+* **Configure alertas** para condiciones críticas en producción
+* **Conecte sus agentes** al [servidor MCP de ClickStack](/es/clickstack/observability/mcp), para que el mismo agente que compila y despliega su aplicación con Encore también pueda consultar cómo se comporta en producción
+
+## Más información {#read-more}
+
+* [Documentación de Encore](https://encore.dev/docs)
+* [Ingesta con OpenTelemetry](/es/clickstack/observability/ingesting-data/opentelemetry)
+* [Primeros pasos con ClickHouse Observability](/es/clickstack/observability/getting-started)

@@ -253,6 +253,7 @@ class ConvertOrLikeChainVisitor : public InDepthQueryTreeVisitorWithContext<Conv
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<ConvertOrLikeChainVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     explicit ConvertOrLikeChainVisitor(FunctionOverloadResolverPtr or_function_resolver_,
@@ -285,6 +286,9 @@ public:
         if (!function_node || function_node->getFunctionName() != "or")
             return;
 
+        if (readsGroupByKey(node))
+            return;
+
         /// A node shared by several references is reached once per reference.
         if (processed_nodes.contains(function_node))
             return;
@@ -302,7 +306,7 @@ public:
             bool keep_originals = false;  /// Force keeping originals (e.g. a pattern failed to convert)
         };
         std::vector<PerKeyData> per_key_data;
-        QueryTreeNodePtrWithHashMap<size_t> key_to_index;
+        QueryTreeNodePtrWithLocalHashMap<size_t> key_to_index;
         size_t num_pattern_branches = 0;
 
         for (auto & argument : function_node->getArguments())

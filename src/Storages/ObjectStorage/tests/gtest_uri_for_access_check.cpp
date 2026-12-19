@@ -6,11 +6,13 @@
 #endif
 
 #if USE_AZURE_BLOB_STORAGE
-#include <Storages/ObjectStorage/Azure/Configuration.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
+#include <TableFunctions/ITableFunction.h>
 #endif
 
-/// The tests check that `getURIForAccessCheck` puts the key that is written into the URI the user typed,
-/// so that filtered grants, which match URIs, are checked against the destination that is actually written.
+/// The tests check the URIs that filtered grants are matched against, so that the grants are checked against the
+/// destination that is actually accessed: for S3, `getURIForAccessCheck` puts the written key into the URI the user
+/// typed; for Azure, the URI is the URL of the blob.
 
 #if USE_AWS_S3
 
@@ -142,28 +144,97 @@ TEST(URIForAccessCheck, S3SchemaHash)
 
 #if USE_AZURE_BLOB_STORAGE
 
-namespace
-{
-
-String azureURIForAccessCheck(const String & granted_path, const String & write_path)
-{
-    DB::StorageAzureConfiguration configuration;
-    configuration.setRawPath(DB::StorageObjectStorageConfiguration::Path{granted_path});
-    return configuration.getURIForAccessCheck(write_path);
-}
-
-}
-
-/// For `azureBlobStorage` the raw URI is the blob path itself, so the result is the key.
+/// For `azureBlobStorage` the URI is the URL of the container followed by the key.
 TEST(URIForAccessCheck, AzureBlobPath)
 {
-    EXPECT_EQ(azureURIForAccessCheck("data/{_partition_id}.tsv", "data/a.tsv"), "data/a.tsv");
+    EXPECT_EQ(
+        DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/cont", "data/a.tsv"),
+        "http://localhost:10000/devstoreaccount1/cont/data/a.tsv");
 }
 
 /// The blob path is not parsed as a URI, so escapes in it are kept as literal characters.
 TEST(URIForAccessCheck, AzurePercentEscapes)
 {
-    EXPECT_EQ(azureURIForAccessCheck("data/%41/{_partition_id}.tsv", "data/%41/a.tsv"), "data/%41/a.tsv");
+    EXPECT_EQ(
+        DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/cont", "data/%41/a.tsv"),
+        "http://localhost:10000/devstoreaccount1/cont/data/%41/a.tsv");
+}
+
+/// A `\` can be resolved as a separator, so only the grant on the whole source passes.
+TEST(URIForAccessCheck, AzureBackslash)
+{
+    EXPECT_EQ(DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/cont/data/..\\..\\x", "a.tsv"), "");
+    EXPECT_EQ(DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/cont", "data/x\\..\\..\\a.tsv"), "");
+}
+
+/// The system containers, e.g. `$logs`, can be named by a filter.
+TEST(URIForAccessCheck, AzureSystemContainer)
+{
+    EXPECT_EQ(
+        DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/$logs", "a.tsv"),
+        "http://localhost:10000/devstoreaccount1/$logs/a.tsv");
+}
+
+/// The scheme and the host are matched in lower case, the path as written.
+TEST(URIForAccessCheck, AzureUpperCaseHost)
+{
+    EXPECT_EQ(
+        DB::ITableFunction::getAzureURIForAccessCheck("HTTP://LOCALHOST:10000/devstoreaccount1/cont", "Data/A.tsv"),
+        "http://localhost:10000/devstoreaccount1/cont/Data/A.tsv");
+}
+
+/// A leading `/` in the blob path is an empty segment of the URL, so only the grant on the whole source passes.
+TEST(URIForAccessCheck, AzureLeadingSlash)
+{
+    EXPECT_EQ(DB::ITableFunction::getAzureURIForAccessCheck("http://localhost:10000/devstoreaccount1/cont", "/a.tsv"), "");
+}
+
+namespace
+{
+
+String azureContainerURL(const String & connection_string)
+{
+    DB::AzureBlobStorage::ConnectionParams params;
+    params.endpoint.storage_account_url = connection_string;
+    params.endpoint.container_name = "cont";
+    params.auth_method = DB::AzureBlobStorage::ConnectionString{connection_string};
+    return params.getContainerURLWithoutSAS();
+}
+
+const String credentials = "AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;";
+
+}
+
+/// The SAS of a connection string is not a part of the URL.
+TEST(URIForAccessCheck, AzureConnectionStringSAS)
+{
+    EXPECT_EQ(
+        azureContainerURL("BlobEndpoint=http://localhost:10000/devstoreaccount1;SharedAccessSignature=sv=2022-11-02&sp=r&sig=abc;"),
+        "http://localhost:10000/devstoreaccount1/cont");
+}
+
+/// A port that is not followed by `/`.
+TEST(URIForAccessCheck, AzureConnectionStringPort)
+{
+    EXPECT_EQ(azureContainerURL("BlobEndpoint=http://localhost:10000;" + credentials), "http://localhost:10000/cont");
+}
+
+/// Writes to a OneLake host go to the DFS endpoint, so the URL is empty when the DFS endpoint is not the one of the blob endpoint.
+TEST(URIForAccessCheck, AzureOneLakeDfsEndpoint)
+{
+    const String blob = "BlobEndpoint=https://ws.blob.fabric.microsoft.com/;";
+    EXPECT_EQ(azureContainerURL(blob + "DfsEndpoint=https://ws.dfs.fabric.microsoft.com;" + credentials), "https://ws.blob.fabric.microsoft.com/cont");
+    EXPECT_EQ(
+        azureContainerURL("BlobEndpoint=https://WS.blob.fabric.microsoft.com/;DfsEndpoint=https://ws.DFS.fabric.microsoft.com;" + credentials),
+        "https://WS.blob.fabric.microsoft.com/cont");
+    EXPECT_EQ(azureContainerURL(blob + "DfsEndpoint=https://other.dfs.fabric.microsoft.com/;" + credentials), "");
+    EXPECT_EQ(azureContainerURL(blob + "DfsEndpoint=https://ws.dfs.fabric.microsoft.com/hr;" + credentials), "");
+    /// Without `DfsEndpoint`, it is `https://<AccountName>.dfs.core.windows.net`.
+    EXPECT_EQ(azureContainerURL(blob + credentials), "");
+    /// Not a OneLake host: the DFS endpoint is not used.
+    EXPECT_EQ(
+        azureContainerURL("BlobEndpoint=https://a.blob.core.windows.net/;DfsEndpoint=https://b.dfs.core.windows.net/;" + credentials),
+        "https://a.blob.core.windows.net/cont");
 }
 
 #endif
