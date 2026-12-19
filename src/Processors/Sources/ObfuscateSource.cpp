@@ -2,11 +2,14 @@
 
 #include <Core/Block.h>
 #include <Core/Settings.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
+#include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/MaterializingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
@@ -95,6 +98,22 @@ void ObfuscateSource::rebuildInnerPipeline()
         InterpreterSelectWithUnionQuery interpreter(inner_query, context, options, column_names);
         builder = interpreter.buildQueryPipeline();
     }
+
+    /// The inner query is analyzed again on every pass, while the header of this source was derived when the table
+    /// function was analyzed. The types can differ: for example, a setting of the inner query is applied in another
+    /// way when it is wrapped into the outer query, and a table function infers its structure from the data again.
+    /// The models of the obfuscator were chosen by the types of the header and cast the columns to the corresponding
+    /// column classes, so convert the columns to these types, as a view does for its query.
+    auto convert_actions_dag = ActionsDAG::makeConvertingActions(
+        builder.getHeader().getColumnsWithTypeAndName(),
+        getPort().getHeader().getColumnsWithTypeAndName(),
+        ActionsDAG::MatchColumnsMode::Position,
+        context);
+    auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), ExpressionActionsSettings(context));
+    builder.addSimpleTransform([&](const SharedHeader & cur_header)
+    {
+        return std::make_shared<ExpressionTransform>(cur_header, convert_actions);
+    });
 
     /// The obfuscator expects non-constant columns. Materialize the inner stream
     /// to drop any constant/sparse representations (mirrors what StorageView does

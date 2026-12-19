@@ -23,3 +23,7 @@ target_link_libraries (mysqlxx
 )
 
 add_library(ch::mysqlxx ALIAS mysqlxx)
+
+if (ENABLE_FUZZING)
+    add_subdirectory(fuzzers)
+endif()

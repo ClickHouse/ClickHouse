@@ -14,7 +14,7 @@ SET cascades_aggregation_pushdown = 0;
 SET materialize_statistics_on_insert = 0;
 SET param__internal_cascades_cluster_node_count = 4;
 -- Pin the statistics and the cost model so that the shuffle join is the cheapest alternative wherever it is allowed.
-SET param__internal_cascades_cost_config = '{"work_weight":1,"network_weight":0.01,"sequential_weight":100000}';
+SET param__internal_cascades_cost_config = '{"work_weight":1,"network_weight":0.01,"sequential_weight":100000,"row_cost":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"exchange_fixed_overhead":3000,"task_start_overhead":0}';
 SET param__internal_join_table_stat_hints = '{
     "t_fixed": { "cardinality": 100000000, "distinct_keys": { "k": 100000000 } },
     "t_str":   { "cardinality": 100000000, "distinct_keys": { "k": 100000000 } },
