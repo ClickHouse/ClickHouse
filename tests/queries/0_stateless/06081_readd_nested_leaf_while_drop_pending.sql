@@ -240,3 +240,18 @@ SELECT 'not shared, pending', `n.a`, `n.d` FROM t_readd_nested_not_shared;
 SELECT 'not shared, pending, size', `n.a`, length(`n.d`) FROM t_readd_nested_not_shared SETTINGS optimize_functions_to_subcolumns = 1;
 
 DROP TABLE t_readd_nested_not_shared;
+
+-- A JSON path of a surviving member (`n.x.y.z` of `n.x`) is not the cleared member `n.x.y`.
+DROP TABLE IF EXISTS t_clear_nested_json_path;
+CREATE TABLE t_clear_nested_json_path (`n.x` Array(JSON(y.z UInt64)), `n.x.y` Array(Tuple(old UInt64, z UInt64)))
+ENGINE = MergeTree ORDER BY tuple() SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_level_for_wide_part = 0;
+
+INSERT INTO t_clear_nested_json_path VALUES (['{"y":{"z":7}}'], [(1, 5)]);
+
+SYSTEM STOP MERGES t_clear_nested_json_path;
+ALTER TABLE t_clear_nested_json_path CLEAR COLUMN `n.x.y` SETTINGS mutations_sync = 0, alter_sync = 0;
+
+SELECT 'json path, pending', `n.x.y.z` FROM t_clear_nested_json_path;
+SELECT 'json path and cleared member, pending', `n.x.y`, `n.x.y.z` FROM t_clear_nested_json_path;
+
+DROP TABLE t_clear_nested_json_path;

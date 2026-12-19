@@ -50,27 +50,7 @@ namespace
 {
     using OffsetColumns = std::map<std::string, ColumnPtr>;
 
-    /// The length of the name of the `Nested` leaf at the start of the subcolumn name of a `Nested` column.
-    std::optional<size_t> getNestedLeafLength(const NameAndTypePair & column)
-    {
-        const auto & subcolumn_name = column.getSubcolumnName();
-        if (subcolumn_name.empty() || !isNested(column.getTypeInStorage()))
-            return {};
-
-        const auto & nested_names = typeid_cast<const DataTypeNestedCustomName &>(*column.getTypeInStorage()->getCustomName()).getNames();
-
-        std::optional<size_t> leaf_length;
-        for (const auto & element_name : nested_names)
-        {
-            bool is_prefix = subcolumn_name.starts_with(element_name)
-                && (subcolumn_name.size() == element_name.size() || subcolumn_name[element_name.size()] == '.');
-
-            if (is_prefix && (!leaf_length || element_name.size() > *leaf_length))
-                leaf_length = element_name.size();
-        }
-
-        return leaf_length;
-    }
+    std::optional<size_t> getNestedLeafLength(const NameAndTypePair & required_column, const String * leaf_in_storage);
 }
 namespace ErrorCodes
 {
@@ -288,7 +268,14 @@ bool IMergeTreeReader::isNestedLeafDropped(const NameAndTypePair & column) const
     bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
 
     /// A `Nested` leaf read as a subcolumn of its parent (`n.z` as the subcolumn `z` of `n`) is dropped under its own name.
-    auto leaf_length = getNestedLeafLength(column);
+    if (!column.isSubcolumn() || !isNested(column.getTypeInStorage()))
+        return false;
+
+    const String * leaf_in_storage = nullptr;
+    if (auto it = nested_leaf_of_converted_column.find(column.name); it != nested_leaf_of_converted_column.end())
+        leaf_in_storage = &it->second;
+
+    auto leaf_length = getNestedLeafLength(column, leaf_in_storage);
     return leaf_length
         && alter_conversions->isColumnDropped(
             Nested::concatenateName(column.getNameInStorage(), column.getSubcolumnName().substr(0, *leaf_length)), share_nested);

@@ -39,3 +39,5 @@ to an array, materialized, length	['a','b']	2
 to an array, materialized, size	['a','b']	2
 not shared, pending	['a','b']	[]
 not shared, pending, size	['a','b']	0
+json path, pending	[7]
+json path and cleared member, pending	[(0,0)]	[7]
