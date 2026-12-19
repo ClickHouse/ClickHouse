@@ -329,9 +329,7 @@ spec:
     unhealthyPodEvictionPolicy: AlwaysAllow
 ```
 
-<div id="pdb-policies">
-  ### Политики {#pdb-policies}
-</div>
+### Политики {#pdb-policies}
 
 `spec.podDisruptionBudget.policy` позволяет выбрать, **насколько активно** оператор управляет PDB:
 
@@ -340,6 +338,8 @@ spec:
 | `Enabled` (по умолчанию) | Оператор создает и обновляет PDB при каждой сверке. Это безопасный вариант по умолчанию для production-сред.                                                                                       |
 | `Disabled`               | Оператор **не** создает PDB и **удаляет** все существующие PDB с совпадающими метками. Полезно для кластеров разработки, где должны быть разрешены любые плановые прерывания.                      |
 | `Ignored`                | Оператор не создает и не удаляет PDB. Существующие PDB остаются без изменений. Используйте это, если управлением PDB занимается другая система (например, admission policy или инструмент GitOps). |
+
+При значении `Enabled` оператор удаляет PDB, пока кластер [масштабирован до нуля](/ru/products/kubernetes-operator/guides/scaling#scaling-to-zero): подов, которые нужно защищать, не остается.
 
 Пример — полностью отключить управление PDB в кластере разработки:
 
@@ -889,13 +889,10 @@ spec:
   ## Настройки ClickHouse {#clickhouse-settings}
 </div>
 
-<div id="default-user-password">
-  ### Пароль пользователя `default` {#default-user-password}
-</div>
+### Пароль пользователя `default` {#default-user-password}
 
 `spec.settings.defaultUserPassword` задаёт пароль для встроенного
-пользователя `default`. Укажите значение из ключа в Secret
-(рекомендуется) или в ConfigMap, который вы создадите, вместо того чтобы
+пользователя `default`. Укажите значение из ключа в Secret, который вы создадите, вместо того чтобы
 задавать его напрямую в CR:
 
 ```yaml
@@ -903,13 +900,12 @@ spec:
   settings:
     defaultUserPassword:
       passwordType: password   # default; see "Password types" below
-      secret:                  # exactly one of secret or configMap
-        name: clickhouse-password   # name of the Secret/ConfigMap
+      secret:
+        name: clickhouse-password   # name of the Secret
         key: password               # the key inside it, not the password value
 ```
 
-Укажите ровно одно из `secret` или `configMap`; при этом должны быть заданы и `name` (объект),
-и `key` (запись, в которой хранится пароль).
+Задайте и `name` (Secret), и `key` (запись, в которой хранится пароль).
 
 <div id="password-types">
   #### Типы паролей {#password-types}
@@ -969,13 +965,15 @@ spec:
         key: password
 ```
 
-<div id="using-configmap-for-user-passwords">
-  #### Использование ConfigMap {#using-configmap-for-user-passwords}
-</div>
+#### Использование ConfigMap (устаревший способ) {#using-configmap-for-user-passwords}
 
-ConfigMap работает так же, но его содержимое не защищено так, как содержимое Secret.
-Используйте его только для неконфиденциальных или уже хешированных значений, например
-дайджеста `password_sha256_hex`:
+<Warning>
+  Источник `configMap` устарел и удалён в `v1alpha2`. ConfigMap
+  не защищены так, как Secrets, а хеши паролей без соли можно подобрать методом перебора (brute-force).
+  Вместо этого храните пароль — в открытом виде или в хешированном — в Secret.
+</Warning>
+
+ConfigMap работает так же, как Secret, но его содержимое не защищено:
 
 ```yaml
 spec:
@@ -1045,9 +1043,7 @@ spec:
         readOnly: true
 ```
 
-<div id="database-sync">
-  ### Синхронизация базы данных {#database-sync}
-</div>
+### Синхронизация базы данных {#database-sync}
 
 Включите автоматическую синхронизацию базы данных для новых реплик:
 
@@ -1063,7 +1059,7 @@ spec:
 
 Оператор никогда не удаляет заполненную нереплицируемую базу данных `default`. Такая реплика все равно начинает обслуживать клиентский трафик после подготовки схемы, но кластер сообщает `SchemaInSync=False` с причиной `DefaultDatabaseNotReplicated`, пока вы самостоятельно не устраните проблему с этой базой данных.
 
-Перед удалением реплики при масштабировании вниз оператор сначала перенаправляет клиентский трафик с нее, ожидает, пока она перестанет публиковаться, реплицирует оставшиеся данные на оставшиеся реплики и только затем удаляет ее.
+Перед удалением реплики при масштабировании вниз оператор перенаправляет клиентский трафик с нее, реплицирует остаток ее данных на оставшиеся реплики и только затем удаляет ее. При остановке реплика ждет до одной минуты, пока оставшиеся реплики выполнят fetch частей данных, которые есть только у нее. При [масштабировании до нуля](/ru/products/kubernetes-operator/guides/scaling#scaling-to-zero) оставшихся реплик нет, поэтому каждая реплика сохраняет свои данные на своем томе.
 
 ### Логирование сервера {#server-logging}
 

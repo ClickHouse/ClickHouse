@@ -200,22 +200,24 @@ Resize the visualization to occupy the full width of the dashboard.
 
 Heatmap tiles plot the count of events falling into each (time, value) bucket as a colored grid. Use a heatmap when you want to see the **shape** of a distribution over time, not just the average or a single percentile. A latency heatmap reveals bimodal duration patterns, slow-tail clusters, or sudden spreads that a Line chart would average away.
 
+A new heatmap starts in **Distribution** mode, which the steps below use. For a heatmap over logs or metrics, see [Series mode](#heatmap-series-mode).
+
 To add a heatmap tile:
 1. Select `Add`.
-2. Choose the `Heatmap` visualization type from the top menu. The data source dropdown only shows sources whose [source type is `Traces`](/clickstack/observability/managing/config#datasource-settings). Logs, metrics, and session sources are filtered out, since heatmaps need a span duration column that only traces sources provide.
+2. Choose the `Heatmap` visualization type from the top menu. The data source dropdown only shows sources whose [source type is `Traces`](/clickstack/observability/managing/config#datasource-settings), since a distribution heatmap needs a span duration column that only traces sources provide.
 3. Pick any of your traces sources by name. The name itself is arbitrary, only the type matters.
 
-Once a source is selected, the heatmap pre-fills:
+Once a source is selected, the heatmap pre-fills two inputs in the editor:
 
-- **Value**: the source's `Duration Expression`, scaled to the current display unit (for example `(Duration)/1e6` to convert each event's span duration from nanoseconds to milliseconds)
-- **Count**: `count()`
+- **Value** (the y axis): the source's `Duration Expression`, scaled to the current display unit (for example `(Duration)/1e6` to convert each event's span duration from nanoseconds to milliseconds)
+- **Count** (the color intensity): `count()`
 
 4. Set a chart name, and use `Where` to scope the heatmap to a specific service or set of operations whose performance you want to observe.
 5. Adjust the time range to match the period of interest. Wider ranges expose distribution shifts and bimodal latency patterns that shorter windows can hide.
 
 The example below shows span durations for the `payment` service, with most spans concentrated around one millisecond and scattered slower spans above them.
 
-To customize the heatmap further, click **Display Settings** to open a drawer for the **Scale** (Log or Linear), **Value**, and **Count** expression. The full list of options are documented in [Customize the heatmap](/clickstack/observability/features/event-deltas#customize) on the Event Deltas page. The same drawer is reused.
+To change the y axis scale, click **Display Settings** and set **Y axis scale** to **Log** or **Linear**.
 
 Click `Run` to preview the chart, then `Save`.
 
@@ -242,14 +244,14 @@ The saved tile renders as a heatmap on the dashboard. Hover any cell to see the 
 </div>
 
 <Tip>
-**Two ClickHouse queries per heatmap**
+**Two ClickHouse queries per distribution heatmap**
 
-The heatmap runs as two sequential queries: a small **bounds query** that resolves the value range, then a **heatmap query** that counts events per bucket. Both queries are visible in the editor under **Generated SQL** if you want to inspect or copy them.
+A distribution heatmap runs as two sequential queries: a small **bounds query** that resolves the value range, then a **heatmap query** that counts events per bucket. Both queries are visible in the editor under **Generated SQL** if you want to inspect or copy them.
 </Tip>
 
 #### Drill down to Event Deltas {#heatmap-tile-drilldown}
 
-Click any cell on a rendered heatmap tile to open a **View in Event Deltas** action.
+Click any cell on a rendered distribution heatmap tile to open a **View in Event Deltas** action.
 
 <div className="ch-image-lg">
 
@@ -262,6 +264,13 @@ Click any cell on a rendered heatmap tile to open a **View in Event Deltas** act
 </div>
 
 Selecting it opens the [Event Deltas](/clickstack/observability/features/event-deltas) view with the tile's data source, `Where` clause, and time range carried over. From there you can examine the same distribution interactively, slice by attribute to see what makes the slow spans different from the fast ones, and inspect the individual spans behind any cell, without rebuilding the query by hand.
+
+#### Series mode {#heatmap-series-mode}
+
+Switch the heatmap from **Distribution** to **Series** mode to draw one row per group: choose an aggregation, such as `Count of Events`, and a **Group By** expression, such as `ServiceName`. Series mode works with traces, logs, and metrics sources.
+
+When the group-by returns too many series, the heatmap shows only the top ones by peak value, and a warning icon in the tile toolbar says how many were hidden.
+
 </Step>
 <Step title="Filter dashboard" id="filter-dashboards">
 
@@ -307,9 +316,21 @@ To remove, edit, or duplicate a visualization, hover over it and use the corresp
 
 </div>
 
+### Tile descriptions {#tile-descriptions}
+
+To explain what a tile shows, enter a **Description** next to **Chart Name** in the dashboard tile editor (not in Chart Explorer). On the dashboard, it appears as a tooltip on an info icon beside the tile title. Descriptions can also be set through the [API](/clickstack/observability/api-reference).
+
 ### Tile display settings {#tile-display-settings}
 
 Each tile has a **Display Settings** drawer for options that control how its value is rendered. Open it from the tile editor by clicking **Display Settings**. The available options depend on the visualization type.
+
+#### Stacked lines and line interpolation {#line-interpolation}
+
+A `Time Series` tile can be drawn as a line, stacked bar, or stacked line chart, chosen with the display switcher above the chart preview. A stacked line chart shows both the total and each series' contribution. It is unavailable while the chart compares to the previous period.
+
+For line and stacked line charts, **Line interpolation** in **Display Settings** sets how the line connects data points: **Smooth**, **Linear**, or **Step**. **Step** is useful for values that change in discrete jumps, such as the number of running replicas.
+
+The stacked line display and the line interpolation can also be set through the [API](/clickstack/observability/api-reference).
 
 #### Number tile color {#number-tile-color}
 
