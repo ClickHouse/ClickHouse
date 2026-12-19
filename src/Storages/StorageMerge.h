@@ -319,7 +319,6 @@ private:
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
         Aliases & aliases,
-        bool cast_drifted_columns,
         const NameSet & child_dependency_names) const;
 
     /// An object of this helper class is created
