@@ -42,6 +42,9 @@ private:
     const std::string span_name;
     bool keep_reading_on_partial_result = false;
 
+    /// Whether `prepare` has written what the readers of an unfinished task copied for the columns cache.
+    bool columns_cache_writes_finished = false;
+
 #if defined(OS_LINUX)
     struct AsyncReadingState;
     std::unique_ptr<AsyncReadingState> async_reading_state;

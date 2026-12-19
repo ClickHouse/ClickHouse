@@ -175,19 +175,24 @@ void MergeTreeSource::onCancel() noexcept
 ISource::Status MergeTreeSource::prepare()
 {
 #if defined(OS_LINUX)
-    if (!async_reading_state)
-        return ISource::prepare();
-
-    /// Check if query was cancelled before returning Async status. Otherwise it may lead to infinite loop.
-    if (isCancelled())
+    if (async_reading_state)
     {
-        getPort().finish();
-        return ISource::Status::Finished;
-    }
+        /// Check if query was cancelled before returning Async status. Otherwise it may lead to infinite loop.
+        if (isCancelled())
+        {
+            getPort().finish();
+            return ISource::Status::Finished;
+        }
 
-    if (async_reading_state && async_reading_state->getStage() == AsyncReadingState::Stage::InProgress)
-        return ISource::Status::Async;
+        if (async_reading_state->getStage() == AsyncReadingState::Stage::InProgress)
+            return ISource::Status::Async;
+    }
 #endif
+
+    /// The consumer closed the port (e.g. a `LIMIT` is reached) before the processor read its task to the end, and no
+    /// read is in progress: see `MergeTreeSelectProcessor::finishColumnsCacheWrites`.
+    if (!finished && !isCancelled() && getPort().isFinished() && !std::exchange(columns_cache_writes_finished, true))
+        processor->finishColumnsCacheWrites();
 
     return ISource::prepare();
 }
