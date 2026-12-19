@@ -16,6 +16,7 @@
 #include <Common/assert_cast.h>
 #include <Common/HashTable/Hash.h>
 #include <base/arithmeticOverflow.h>
+#include <base/defines.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <algorithm>
@@ -74,11 +75,37 @@ static constexpr size_t RANGE_COPY_MIN_ELEMENTS_PER_RANGE = 8;
 namespace
 {
 
+/// Writes the positions of the elements of the result rows [begin, end) to `out`, the row `i` of the result is the row
+/// `source_row(i)` of the column with `offsets_data`. An empty row writes a position too: the next row overwrites it,
+/// or it lands in the padding of the `PaddedPODArray` of the positions.
+/// Not inlined, so that the offset of its loop does not depend on the caller. `source_row` is taken and returned by
+/// value, so that the state of a cursor stays in registers.
+template <typename Index, typename SourceRow>
+NO_INLINE SourceRow fillNestedIndexes(const ColumnArray::Offset * offsets_data, size_t begin, size_t end, Index * out, SourceRow source_row)
+{
+    for (size_t i = begin; i < end; ++i)
+    {
+        const size_t row = source_row(i);
+        const size_t offset = offsets_data[static_cast<ssize_t>(row) - 1];
+        const size_t size = offsets_data[row] - offset;
+        if (size <= 1)
+        {
+            *out = static_cast<Index>(offset);
+            out += size;
+            continue;
+        }
+        for (size_t j = 0; j < size; ++j)
+            out[j] = static_cast<Index>(offset + j);
+        out += size;
+    }
+    return source_row;
+}
+
 /// Gathers `limit` rows of an array column, the row `i` of the result is the row `source_row(i)` of the column.
 /// `source_row` is called with non-decreasing `i` in each of the passes over the rows, and every pass starts from 0.
 template <typename SourceRow>
 ColumnPtr gatherArrayRows(
-    const IColumn & data, ColumnArray::OffsetsView offsets, size_t limit, bool for_replication, SourceRow && source_row)
+    const IColumn & data, ColumnArray::OffsetsView offsets, size_t limit, bool for_replication, SourceRow source_row)
 {
     if (limit == 0)
         return ColumnArray::create(data.cloneEmpty());
@@ -92,33 +119,28 @@ ColumnPtr gatherArrayRows(
     /// Raw pointers, so the stores do not reload the data pointer of `res_offsets`.
     ColumnArray::Offset * res_offsets_data = res_offsets.data();
     const ColumnArray::Offset * offsets_data = offsets.data();
-    for (size_t i = 0; i < limit; ++i)
+    /// A row has at most `offsets.back()` elements, so the total overflows only if `limit * offsets.back()` does.
+    size_t max_total_size = 0;
+    if (common::mulOverflow(limit, static_cast<size_t>(offsets.empty() ? 0 : offsets.back()), max_total_size))
     {
-        const size_t row = source_row(i);
-        if (common::addOverflow(total_size, offsets_data[row] - offsets_data[static_cast<ssize_t>(row) - 1], total_size))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large total size of arrays: the number of elements overflows");
-        res_offsets_data[i] = total_size;
-    }
-    const size_t current_offset = total_size;
-
-    /// Writes the positions of the elements of the result rows [begin, end) to `out`.
-    auto fill_nested_indexes = [&]<typename Index>(size_t begin, size_t end, Index * out)
-    {
-        for (size_t i = begin; i < end; ++i)
+        for (size_t i = 0; i < limit; ++i)
         {
             const size_t row = source_row(i);
-            const size_t offset = offsets_data[static_cast<ssize_t>(row) - 1];
-            const size_t size = offsets_data[row] - offset;
-            if (size == 1)
-            {
-                *out++ = static_cast<Index>(offset);
-                continue;
-            }
-            for (size_t j = 0; j < size; ++j)
-                out[j] = static_cast<Index>(offset + j);
-            out += size;
+            if (common::addOverflow(total_size, offsets_data[row] - offsets_data[static_cast<ssize_t>(row) - 1], total_size))
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large total size of arrays: the number of elements overflows");
+            res_offsets_data[i] = total_size;
         }
-    };
+    }
+    else
+    {
+        for (size_t i = 0; i < limit; ++i)
+        {
+            const size_t row = source_row(i);
+            total_size += offsets_data[row] - offsets_data[static_cast<ssize_t>(row) - 1];
+            res_offsets_data[i] = total_size;
+        }
+    }
+    const size_t current_offset = total_size;
 
     /// Fixed-size elements of consecutive source rows are copied as one range each into the exactly reserved result.
     if (current_offset != 0 && data.isFixedAndContiguous())
@@ -188,7 +210,7 @@ ColumnPtr gatherArrayRows(
         if (!copy_dictionaries && ((!for_replication && data.lowCardinality()) || wide_elements))
         {
             auto nested_indexes_column = ColumnVector<Index>::create(current_offset);
-            fill_nested_indexes(0, limit, nested_indexes_column->getData().data());
+            source_row = fillNestedIndexes(offsets_data, 0, limit, nested_indexes_column->getData().data(), source_row);
             return ColumnArray::create(data.index(*nested_indexes_column, current_offset), std::move(res_offsets_column));
         }
 
@@ -236,7 +258,7 @@ ColumnPtr gatherArrayRows(
             const size_t chunk_size = res_offsets[end - 1] - chunk_start;
             if (chunk_size != 0)
             {
-                fill_nested_indexes(begin, end, nested_indexes);
+                source_row = fillNestedIndexes(offsets_data, begin, end, nested_indexes, source_row);
                 append(data.index(*nested_indexes_column, chunk_size));
             }
             begin = end;
@@ -1789,7 +1811,12 @@ template <typename T>
 ColumnPtr ColumnArray::indexImpl(PaddedSpan<const T> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
-    return gatherArrayRows(*data, getOffsets(), limit, /*for_replication=*/ false, [&](size_t i) -> size_t { return indexes[i]; });
+    struct IndexedRows
+    {
+        PaddedSpan<const T> indexes;
+        size_t operator()(size_t i) const { return indexes[i]; }
+    };
+    return gatherArrayRows(*data, getOffsets(), limit, /*for_replication=*/ false, IndexedRows{indexes});
 }
 
 INSTANTIATE_INDEX_IMPL(ColumnArray)
@@ -2112,19 +2139,24 @@ ColumnPtr ColumnArray::replicateGeneric(OffsetsView replicate_offsets) const
         return cloneEmpty();
 
     /// The source row of a replicated row, found by a cursor over `replicate_offsets` that restarts with every pass.
-    size_t row = 0;
-    size_t last = 0;
-    auto source_row = [&](size_t i) -> size_t
+    struct ReplicatedRows
     {
-        if (i < last)
-            row = 0;
-        last = i;
-        while (replicate_offsets[row] <= i)
-            ++row;
-        return row;
+        OffsetsView replicate_offsets;
+        size_t row = 0;
+        size_t last = 0;
+
+        size_t operator()(size_t i)
+        {
+            if (i < last)
+                row = 0;
+            last = i;
+            while (replicate_offsets[row] <= i)
+                ++row;
+            return row;
+        }
     };
 
-    return gatherArrayRows(*data, getOffsets(), replicate_offsets.back(), /*for_replication=*/ true, source_row);
+    return gatherArrayRows(*data, getOffsets(), replicate_offsets.back(), /*for_replication=*/ true, ReplicatedRows{replicate_offsets});
 }
 
 
