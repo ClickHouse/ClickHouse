@@ -41,6 +41,10 @@ target_compile_options(cxxabi PRIVATE -fomit-frame-pointer -momit-leaf-frame-poi
 if (SANITIZE STREQUAL "memory")
     target_compile_options(cxxabi PRIVATE -fno-sanitize-memory-track-origins)
 endif()
+# Not checked for strict aliasing, the same as libc++ and the other third-party libraries.
+if (SANITIZE STREQUAL "type")
+    target_compile_options(cxxabi PRIVATE -fno-sanitize=type)
+endif()
 target_link_libraries(cxxabi PUBLIC unwind)
 
 # Enable capturing stack traces for all exceptions.

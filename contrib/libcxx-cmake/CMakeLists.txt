@@ -136,6 +136,11 @@ target_compile_options(cxx PUBLIC $<$<COMPILE_LANGUAGE:CXX>:-nostdinc++>)
 
 # Third party library may have substandard code.
 target_compile_options(cxx PRIVATE -w)
+# TySan takes the type of a global variable from its declaration, so it reports every access to the objects that
+# the library constructs in place inside its global `std::__no_destroy` wrappers (the locales).
+if (SANITIZE STREQUAL "type")
+    target_compile_options(cxx PRIVATE -fno-sanitize=type)
+endif()
 
 # Enable support for Clang-Thread-Safety-Analysis in libcxx
 target_compile_definitions(cxx PUBLIC -D_LIBCPP_ENABLE_THREAD_SAFETY_ANNOTATIONS)

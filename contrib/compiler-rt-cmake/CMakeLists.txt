@@ -22,6 +22,7 @@ set(UBSAN_DIR           "${COMPILER_RT_DIR}/lib/ubsan")
 set(ASAN_DIR            "${COMPILER_RT_DIR}/lib/asan")
 set(MSAN_DIR            "${COMPILER_RT_DIR}/lib/msan")
 set(TSAN_DIR            "${COMPILER_RT_DIR}/lib/tsan/rtl")
+set(TYSAN_DIR           "${COMPILER_RT_DIR}/lib/tysan")
 set(XRAY_DIR            "${COMPILER_RT_DIR}/lib/xray")
 
 if (NOT IS_DIRECTORY "${BUILTINS_SOURCE_DIR}")
@@ -299,6 +300,7 @@ include(sources/ubsan.cmake)
 include(sources/asan.cmake)
 include(sources/msan.cmake)
 include(sources/tsan.cmake)
+include(sources/tysan.cmake)
 include(sources/xray.cmake)
 
 # Common include directories shared by every sanitizer.
@@ -619,6 +621,58 @@ endif()
 
 #
 # ============================================================
+# 5a. TySan
+# ============================================================
+#
+if (SANITIZE STREQUAL "type")
+    # TySan archive: tysan + sanitizer_common + interception + ubsan helpers.
+    #
+    # Bundle list matches the SOURCES + OBJECT_LIBS entries for clang_rt.tysan
+    # (STATIC, the non-Apple branch) in
+    # contrib/llvm-project/compiler-rt/lib/tysan/CMakeLists.txt:
+    #   TYSAN_SOURCES + RTInterception + RTSanitizerCommon[+Libc/Coverage/
+    #   Symbolizer] + RTUbsan.
+    set(_tysan_combined_full "")
+    foreach (s ${TYSAN_SOURCES})
+        list(APPEND _tysan_combined_full "${TYSAN_DIR}/${s}")
+    endforeach()
+    foreach (s ${SANITIZER_COMMON_SOURCES} ${SANITIZER_COMMON_LIBC_SOURCES}
+                ${SANITIZER_COMMON_COVERAGE_SOURCES} ${SANITIZER_COMMON_SYMBOLIZER_SOURCES})
+        list(APPEND _tysan_combined_full "${SANCOMMON_DIR}/${s}")
+    endforeach()
+    foreach (s ${INTERCEPTION_SOURCES})
+        list(APPEND _tysan_combined_full "${INTERCEPTION_DIR}/${s}")
+    endforeach()
+    foreach (s ${UBSAN_SOURCES})
+        list(APPEND _tysan_combined_full "${UBSAN_DIR}/${s}")
+    endforeach()
+    # tysan_aligned_alloc.cpp (ours) adds the interceptors of `aligned_alloc` and `memalign`
+    # that the upstream runtime always compiles out.
+    list(APPEND _tysan_combined_full "${CMAKE_CURRENT_SOURCE_DIR}/tysan_aligned_alloc.cpp")
+
+    add_library(clang_rt_tysan STATIC ${_tysan_combined_full})
+    target_include_directories(clang_rt_tysan PRIVATE ${SANITIZER_INCLUDE_DIRS})
+    target_compile_options(clang_rt_tysan PRIVATE
+        ${SANITIZER_COMMON_FLAGS}
+        # TySan-specific flags from TYSAN_CFLAGS in
+        # contrib/llvm-project/compiler-rt/lib/tysan/CMakeLists.txt, the same as for MSan:
+        # -fPIE, and -ffreestanding so that the compiler emits no calls to the libc functions
+        # that TySan intercepts.
+        -fPIE
+        -ffreestanding
+        # -ffreestanding also turns off clang's default asynchronous unwind tables, which an unwind
+        # started from a signal handler needs (musl-cmake pairs the two flags the same way).
+        -fasynchronous-unwind-tables
+    )
+    target_compile_definitions(clang_rt_tysan PRIVATE ${SANITIZER_COMMON_DEFS})
+    set_target_properties(clang_rt_tysan PROPERTIES
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+    _register_compiler_rt_target(clang_rt_tysan)
+    set(_interceptor_runtime clang_rt_tysan)
+endif()
+
+#
+# ============================================================
 # 6. UBSan (standalone)
 # ============================================================
 #
@@ -849,9 +903,20 @@ endif()
 # `sincos` too (defined in contrib/libllvmlibc-cmake/math/real_sincos.cpp), or
 # `sincos(x)` would disagree with `sin(x)` and `cos(x)` in the last bit. Its
 # strong reference is still emitted, so that the llvm-libc member is linked.
+#
+# TySan is the exception: it keeps the allocator of the libc and its interceptors
+# call REAL() for every one of these functions, so they are renamed like all the
+# others. A musl-internal allocation (getdelim) then bypasses the interceptor and
+# keeps the stale types of the memory, which TySan only sees through `char`
+# accesses, and those never report.
 # The linked libc is switched to the renamed archive in
 # cmake/linux/default_libs.cmake (MUSL_LIBC_TARGET).
 if (USE_MUSL AND _interceptor_runtime)
+    if (SANITIZE STREQUAL "type")
+        set(_musl_not_renamed "sincos")
+    else()
+        set(_musl_not_renamed "malloc|calloc|realloc|reallocarray|free|posix_memalign|aligned_alloc|valloc|pvalloc|memalign|sincos")
+    endif()
     set(_musl_renames "${CMAKE_CURRENT_BINARY_DIR}/musl_interceptor_renames.txt")
     set(_musl_intercepted "${CMAKE_CURRENT_BINARY_DIR}/libmusl_intercepted.a")
     set(_musl_real_refs "${CMAKE_CURRENT_BINARY_DIR}/musl_real_refs.o")
@@ -867,7 +932,7 @@ if (USE_MUSL AND _interceptor_runtime)
             $nm --defined-only $<TARGET_FILE:${_interceptor_runtime}> | awk '$2 == \"T\" {print $3}' > strong_defs.txt;\
             cat real_refs.txt strong_defs.txt | sort -u > intercepted.txt;\
             $nm --defined-only $<TARGET_FILE:musl> | awk '{print $NF}' | sort -u > musl_defined.txt;\
-            comm -12 intercepted.txt musl_defined.txt | grep -vx -E 'malloc|calloc|realloc|reallocarray|free|posix_memalign|aligned_alloc|valloc|pvalloc|memalign|sincos' > names.txt;\
+            comm -12 intercepted.txt musl_defined.txt | grep -vx -E '${_musl_not_renamed}' > names.txt;\
             sed -e 's/.*/& __real_&/' names.txt > ${_musl_renames};\
             { echo '.section .rodata.musl_real_refs,\"a\"'; sed -e 's/.*/.quad __real_&/' names.txt; echo '.quad __real_sincos'; } > musl_real_refs.s;\
             ${CMAKE_C_COMPILER} --target=${CMAKE_C_COMPILER_TARGET} -c musl_real_refs.s -o ${_musl_real_refs}"

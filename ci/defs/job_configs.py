@@ -613,6 +613,21 @@ class JobConfigs:
         else job
         for job in build_jobs
     ]
+    # TypeSanitizer reports the accesses that break the strict aliasing rules:
+    # https://clang.llvm.org/docs/TypeSanitizer.html. It is experimental, so only pull requests
+    # run it, and its jobs do not block the merge.
+    tysan_build_jobs = common_build_job_config.set_post_hooks(
+        post_hooks=[
+            "python3 ./ci/jobs/scripts/job_hooks/build_master_head_hook.py",
+            "python3 ./ci/jobs/scripts/job_hooks/build_profile_hook.py",
+        ],
+    ).parametrize(
+        Job.ParamSet(
+            parameter=BuildTypes.AMD_TYSAN,
+            provides=[ArtifactNames.CH_AMD_TYSAN, ArtifactNames.UNITTEST_AMD_TYSAN],
+            runs_on=RunnerLabels.ARM_MEDIUM_CPU,
+        ),
+    )
     coverage_build_jobs = common_build_job_config.parametrize(
         Job.ParamSet(
             parameter=BuildTypes.LLVM_COVERAGE_BUILD,
@@ -1467,6 +1482,13 @@ class JobConfigs:
     # and not only in `Unit tests (amd_llvm_coverage)`, which pull requests skip without the
     # `ci-coverage` label. The debug build still defines `DEBUG_OR_SANITIZER_BUILD`, so the
     # cases under `#ifndef DEBUG_OR_SANITIZER_BUILD` keep running only in the coverage job.
+    tysan_unittest_jobs = common_unit_test_job_config.parametrize(
+        Job.ParamSet(
+            parameter="amd_tysan",
+            runs_on=RunnerLabels.AMD_LARGE,
+            requires=[ArtifactNames.UNITTEST_AMD_TYSAN],
+        ),
+    )
     unittest_jobs = common_unit_test_job_config.parametrize(
         Job.ParamSet(
             parameter="arm_debug",
@@ -2920,6 +2942,28 @@ class JobConfigs:
             allow_failure=False,
         )
     ]
+    # The whole suite, not only the tests related to the change as in the other sanitizer jobs of
+    # pull requests: the point is to see what TypeSanitizer finds.
+    tysan_functional_tests_jobs = common_ft_job_config.parametrize(
+        *[
+            Job.ParamSet(
+                parameter=f"amd_tysan, parallel, {batch}/{total_batches}",
+                runs_on=RunnerLabels.AMD_LARGE,
+                requires=[ArtifactNames.CH_AMD_TYSAN],
+            )
+            for total_batches in (2,)
+            for batch in range(1, total_batches + 1)
+        ],
+        *[
+            Job.ParamSet(
+                parameter=f"amd_tysan, sequential, {batch}/{total_batches}",
+                runs_on=RunnerLabels.AMD_SMALL,
+                requires=[ArtifactNames.CH_AMD_TYSAN],
+            )
+            for total_batches in (2,)
+            for batch in range(1, total_batches + 1)
+        ],
+    )
     functional_tests_pr_jobs = [
         job
         for job in functional_tests_jobs

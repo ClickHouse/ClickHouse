@@ -3,6 +3,7 @@
 # - `memory` (MSan)
 # - `thread` (TSan)
 # - `undefined` (UBSan)
+# - `type` (TySan)
 # - "" (no sanitizing)
 #
 # The legal values are strings, so this must be a STRING cache variable, not `option`:
@@ -150,6 +151,13 @@ if (SANITIZE)
 
         set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${SAN_FLAGS} ${ASAN_UBSAN_FLAGS}")
         set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${SAN_FLAGS} ${ASAN_UBSAN_FLAGS}")
+
+    elseif (SANITIZE STREQUAL "type")
+        # TypeSanitizer reports accesses that break the strict aliasing rules: https://clang.llvm.org/docs/TypeSanitizer.html
+        # It cannot be combined with the other sanitizers.
+        set (TYSAN_FLAGS "-fsanitize=type")
+        set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${SAN_FLAGS} ${TYSAN_FLAGS}")
+        set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${SAN_FLAGS} ${TYSAN_FLAGS}")
 
     else ()
         message (FATAL_ERROR "Unknown sanitizer type: ${SANITIZE}")
