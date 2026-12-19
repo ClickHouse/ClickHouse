@@ -2,9 +2,7 @@
 
 #if USE_VORTEX
 
-#include <Core/Settings.h>
 #include <DataTypes/NestedUtils.h>
-#include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/Vortex/VortexExpressionConverter.h>
@@ -37,10 +35,6 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
-}
-namespace Setting
-{
-extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 }
 }
 
@@ -99,9 +93,7 @@ VortexExpressionPtr buildFilter(
                 file_column_names->emplace(name, it->second);
     }
 
-    /// The same as `ComparisonParams` of the comparisons in the filter.
-    FormatSettings comparison_format_settings = getFormatSettings(context);
-    comparison_format_settings.date_time_input_format = context->getSettingsRef()[Setting::cast_string_to_date_time_mode];
+    const FormatSettings * comparison_format_settings = getComparisonFormatSettings(*filter_info.filter_actions_dag);
 
     VortexExpressionConverter converter(
         header, file_schema, format_settings, comparison_format_settings, file_column_names ? &*file_column_names : nullptr);
@@ -180,7 +172,7 @@ VortexScanPlan planVortexScan(
     if (push_down && filter_info->top_k_filter)
     {
         /// The threshold is a value of the sort column's type, no string is parsed.
-        VortexExpressionConverter converter(header, file_schema, format_settings, format_settings);
+        VortexExpressionConverter converter(header, file_schema, format_settings, /* comparison_format_settings */ nullptr);
         if (auto threshold = converter.tryConvertTopKThreshold(*filter_info->top_k_filter))
         {
             ProfileEvents::increment(ProfileEvents::VortexTopKFilterPushdown);
