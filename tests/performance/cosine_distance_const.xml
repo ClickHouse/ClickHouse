@@ -4,7 +4,7 @@
         <max_threads>1</max_threads>
     </settings>
 
-    <create_query>CREATE TABLE cosine_distance_const (id UInt64, bf16 Array(BFloat16), f32 Array(Float32)) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE cosine_distance_const (id UInt64, bf16 Array(BFloat16), f32 Array(Float32) CODEC(NONE)) ENGINE = MergeTree ORDER BY id</create_query>
 
     <fill_query>
         INSERT INTO cosine_distance_const
