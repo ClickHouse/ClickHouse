@@ -42,6 +42,10 @@ private:
     UInt64 evaluateArgument(ContextPtr context, ASTPtr & argument) const;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
+    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+
+    /// Empty for `zeros()`, which is unbounded.
+    std::optional<UInt64> length;
 };
 
 
@@ -53,30 +57,27 @@ ColumnsDescription TableFunctionZeros<multithreaded>::getActualTableStructure(Co
 }
 
 template <bool multithreaded>
-StoragePtr TableFunctionZeros<multithreaded>::executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool /*is_insert_query*/) const
+void TableFunctionZeros<multithreaded>::parseArguments(const ASTPtr & ast_function, ContextPtr context)
 {
-    if (const auto * function = ast_function->as<ASTFunction>())
-    {
-        auto arguments = function->arguments->children;
+    const auto * function = ast_function->as<ASTFunction>();
+    if (!function)
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit'.", getName());
 
-        if (arguments.size() > 1)
-            throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than one params", getName());
+    auto arguments = function->arguments->children;
 
-        if (!arguments.empty())
-        {
-            UInt64 length = evaluateArgument(context, arguments[0]);
+    if (arguments.size() > 1)
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than one params", getName());
 
-            auto res = std::make_shared<StorageSystemZeros>(StorageID(getDatabaseName(), table_name), multithreaded, length);
-            res->startup();
-            return res;
-        }
+    if (!arguments.empty())
+        length = evaluateArgument(context, arguments[0]);
+}
 
-        /// zero-argument, the same as system.zeros
-        auto res = std::make_shared<StorageSystemZeros>(StorageID(getDatabaseName(), table_name), multithreaded);
-        res->startup();
-        return res;
-    }
-    throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit'.", getName());
+template <bool multithreaded>
+StoragePtr TableFunctionZeros<multithreaded>::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr /*context*/, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool /*is_insert_query*/) const
+{
+    auto res = std::make_shared<StorageSystemZeros>(StorageID(getDatabaseName(), table_name), multithreaded, length);
+    res->startup();
+    return res;
 }
 
 template <bool multithreaded>
