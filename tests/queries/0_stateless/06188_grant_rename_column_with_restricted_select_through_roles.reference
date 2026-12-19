@@ -1,0 +1,22 @@
+--- SELECT on a part of the columns, then a role with RENAME COLUMN
+INVALID_GRANT
+GRANT SELECT(a) ON db.t TO u1_db
+--- a role with RENAME COLUMN, then SELECT on a part of the columns
+INVALID_GRANT
+INVALID_GRANT
+GRANT SELECT ON db.t TO u2_db
+GRANT rename_db TO u2_db
+--- RENAME COLUMN for a role that a user with SELECT on a part of the columns has
+INVALID_GRANT
+INVALID_GRANT
+GRANT INSERT ON db.t TO plain_db
+GRANT ALTER RENAME COLUMN ON db.t2 TO plain_db
+--- a role for a role
+INVALID_GRANT
+GRANT SELECT(a) ON db.t TO reader_db
+--- a role for a role that a user with SELECT on a part of the columns has
+INVALID_GRANT
+--- SELECT is revoked from a role, and the user may rename the columns with another role
+INVALID_GRANT
+GRANT SELECT ON db.t TO whole_db
+GRANT rename_db, whole_db TO u5_db
