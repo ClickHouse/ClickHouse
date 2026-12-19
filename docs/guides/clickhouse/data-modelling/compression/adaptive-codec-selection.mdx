@@ -27,7 +27,8 @@ CREATE TABLE adaptive
     user_id UInt64
 )
 ENGINE = MergeTree
-ORDER BY time;
+ORDER BY time
+SETTINGS min_bytes_for_wide_part = 0;
 
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 1000000 + number, cityHash64(1000000 + number) FROM numbers(1000000);
@@ -35,7 +36,7 @@ INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 1000000 + number, cityHas
 OPTIMIZE TABLE adaptive;
 ```
 
-The [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function shows which codec the blocks of each column use:
+The [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function shows which codec the blocks of each column use. It returns no counts for `Compact` parts, which is why the table sets `min_bytes_for_wide_part = 0`: small parts are then written in the `Wide` format too. ACS itself works in both formats.
 
 ```sql
 SELECT column, codec_block_counts
