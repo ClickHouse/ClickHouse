@@ -12,6 +12,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/ThreadStatus.h>
 #include <Common/scope_guard_safe.h>
+#include <Common/iota.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromString.h>
 
@@ -22,7 +23,6 @@
 #include <chrono>
 #include <functional>
 #include <optional>
-#include <numeric>
 #include <random>
 #include <thread>
 
@@ -294,7 +294,7 @@ parq::FileMetaData parseLazy(const std::string & bytes)
     for (const auto & offsets : skeleton.offsets)
         max_columns = std::max(max_columns, offsets.empty() ? 0 : offsets.size() - 1);
     ColumnIndices all_columns(max_columns);
-    std::iota(all_columns.begin(), all_columns.end(), 0);
+    iota(all_columns.data(), all_columns.size(), size_t{0});
 
     VectorWithMemoryTracking<FileColumnChunks> chunks;
     deserializeColumnChunks(bytes.data(), bytes.size(), skeleton.offsets, all_columns, chunks);
@@ -1049,5 +1049,110 @@ TEST(ParquetLazyColumnChunks, MetadataCacheConcurrentAdds)
     EXPECT_GT(loads.load(), 1);
     EXPECT_GT(cached_chunks_seen.load(), 0);
 }
+
+/// Sanitizer runtimes replace operator new with one the memory tracker does not see, so the limit below cannot make it throw.
+#if !defined(SANITIZER)
+TEST(ParquetLazyColumnChunks, KeptOffsetIndexesAddKeepsNoneOnException)
+{
+    MainThreadStatus::getInstance();
+    KeptOffsetIndexes kept(1ul << 30);
+    VectorWithMemoryTracking<KeptOffsetIndexes::Entry> entries;
+    for (size_t i = 0; i < 4096; ++i)
+        entries.push_back({.row_group_idx = i, .column_idx = 1, .offset_index = std::make_shared<const parq::OffsetIndex>()});
+
+    const Int64 saved_untracked_memory_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_hard_limit = total_memory_tracker.getHardLimit();
+    const UInt64 saved_min_allocation_size_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+    auto restore_limits = [&]
+    {
+        total_memory_tracker.setHardLimit(saved_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_memory_limit;
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_allocation_size_to_throw);
+    };
+    SCOPE_EXIT_SAFE(restore_limits());
+
+    /// Every allocation is checked, and the limit lets the first allocations of `add` succeed, not all of them.
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    total_memory_tracker.setHardLimit(total_memory_tracker.get() + 4096);
+    bool threw = false;
+    try
+    {
+        kept.add(entries);
+    }
+    catch (const Exception &)
+    {
+        threw = true;
+    }
+    restore_limits();
+
+    ASSERT_TRUE(threw);
+    EXPECT_EQ(kept.bytes(), 0);
+    EXPECT_EQ(kept.get(0, 1), nullptr);
+    EXPECT_TRUE(kept.add(entries));
+    EXPECT_EQ(kept.bytes(), entries.size() * KeptOffsetIndexes::entryBytes(*entries[0].offset_index));
+    EXPECT_EQ(kept.get(4095, 1), entries[4095].offset_index);
+}
+
+/// A batch that fits the buckets allocates none, and a batch that does not throws before it keeps any entry: `add` doubles the map when it grows.
+TEST(ParquetLazyColumnChunks, KeptOffsetIndexesAddGrowsGeometrically)
+{
+    MainThreadStatus::getInstance();
+    KeptOffsetIndexes kept(1ul << 30);
+    auto make_entries = [](size_t first, size_t count)
+    {
+        VectorWithMemoryTracking<KeptOffsetIndexes::Entry> entries;
+        for (size_t i = first; i < first + count; ++i)
+            entries.push_back({.row_group_idx = i, .column_idx = 1, .offset_index = std::make_shared<const parq::OffsetIndex>()});
+        return entries;
+    };
+    constexpr size_t initial_entries = 16384;
+    constexpr size_t total_entries = 32768;
+    constexpr size_t batch_entries = 64;
+    ASSERT_TRUE(kept.add(make_entries(0, initial_entries)));
+
+    const Int64 saved_untracked_memory_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_hard_limit = total_memory_tracker.getHardLimit();
+    const UInt64 saved_min_allocation_size_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+    auto restore_limits = [&]
+    {
+        total_memory_tracker.setHardLimit(saved_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_memory_limit;
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_allocation_size_to_throw);
+    };
+    SCOPE_EXIT_SAFE(restore_limits());
+
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    size_t batches_that_allocated_buckets = 0;
+    for (size_t i = initial_entries; i < total_entries; i += batch_entries)
+    {
+        const auto batch = make_entries(i, batch_entries);
+        /// The limit applies to both counters, which differ after `resetCounters` in an earlier test.
+        total_memory_tracker.setHardLimit(std::max(total_memory_tracker.get(), total_memory_tracker.getRSS()) + 65536);
+        try
+        {
+            ASSERT_TRUE(kept.add(batch));
+        }
+        catch (const Exception &)
+        {
+            for (size_t j = i; j < i + batch_entries; ++j)
+                ASSERT_EQ(kept.get(j, 1), nullptr);
+            ASSERT_EQ(kept.bytes(), i * KeptOffsetIndexes::entryBytes(parq::OffsetIndex{}));
+            ++batches_that_allocated_buckets;
+            total_memory_tracker.setHardLimit(saved_hard_limit);
+            ASSERT_TRUE(kept.add(batch));
+        }
+        total_memory_tracker.setHardLimit(saved_hard_limit);
+    }
+    restore_limits();
+
+    EXPECT_LE(batches_that_allocated_buckets, 1);
+    EXPECT_EQ(kept.bytes(), total_entries * KeptOffsetIndexes::entryBytes(parq::OffsetIndex{}));
+    EXPECT_NE(kept.get(total_entries - 1, 1), nullptr);
+}
+#endif
 
 #endif

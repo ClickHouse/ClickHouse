@@ -555,7 +555,11 @@ class RunTest:
     def search_variants(self):
         if self._search_method == SEARCH_METHOD_QUANTIZED_CODEC:
             return [
-                (f"codes, mult {m}", m) for m in self._test_params[FETCH_MULTIPLIERS]
+                (f"codes, mult {m}", f"vector_search_index_fetch_multiplier = {m}")
+                for m in self._test_params[FETCH_MULTIPLIERS]
+            ] + [
+                # Without rescoring, vector_search_index_fetch_multiplier has no effect, so one run is enough
+                ("codes, no rescoring", "vector_search_quantized_codes_with_rescoring = 0")
             ]
         if self._search_method == SEARCH_METHOD_QBIT:
             used_dims = self._test_params.get(QBIT_USED_DIMS)
@@ -577,7 +581,7 @@ class RunTest:
 
         query = f"SELECT {self._id_column}, distance FROM {self._table} ORDER BY {self._distance_metric}( {self._vector_column}, {query_source} ) AS distance LIMIT {self._k}"
         if self._search_method == SEARCH_METHOD_QUANTIZED_CODEC:
-            query += f" SETTINGS vector_search_use_quantized_codes = 1, vector_search_index_fetch_multiplier = {variant}"
+            query += f" SETTINGS vector_search_use_quantized_codes = 1, {variant}"
         return query
 
     def load_data(self):

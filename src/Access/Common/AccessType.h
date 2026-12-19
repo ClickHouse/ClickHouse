@@ -41,11 +41,14 @@ enum class Source : uint8_t
     M(KAFKA, "Kafka") \
     M(NATS, "") \
     M(RABBITMQ, "RabbitMQ") \
+    M(PULSAR, "Pulsar") \
     M(YTSAURUS, "YTsaurus") \
     M(ARROW_FLIGHT, "ArrowFlight") \
     M(BIGQUERY, "BigQuery") \
     M(ELASTICSEARCH, "Elasticsearch") \
     M(DISK, "Disk") \
+    M(MSSQL, "") \
+    M(ORACLE, "Oracle") \
 
 #define DECLARE_ACCESS_TYPE_OBJECTS_ENUM_CONST(name, aliases) name,
 
@@ -153,14 +156,14 @@ ENUM_ACCESS_OBJECT(Source, APPLY_FOR_SOURCE)
 /// Represents an access type which can be granted on databases, tables, columns, etc.
 enum class AccessType : uint16_t
 {
-/// Macro M should be defined as M(name, aliases, node_type, parent_group_name)
+/// Macros M should be defined as M(name, aliases, node_type, parent_group_name)
 /// where name is identifier with underscores (instead of spaces);
 /// aliases is a string containing comma-separated list;
 /// node_type either specifies access type's level (GLOBAL/NAMED_COLLECTION/USER_NAME/SOURCE/DATABASE/TABLE/DICTIONARY/VIEW/COLUMNS),
 /// or specifies that the access type is a GROUP of other access types;
 /// parent_group_name is the name of the group containing this access type (or NONE if there is no such group).
 /// NOTE A parent group must be declared AFTER all its children.
-#define APPLY_FOR_ACCESS_TYPES(M) \
+#define APPLY_FOR_REGULAR_AND_OBSOLETE_ACCESS_TYPES(M, M_OBSOLETE) \
     M(SHOW_DATABASES, "", DATABASE, SHOW) /* allows to execute SHOW DATABASES, SHOW CREATE DATABASE, USE <database>;
                                              implicitly enabled by any grant on the database */\
     M(SHOW_TABLES, "", TABLE, SHOW) /* allows to execute SHOW TABLES, EXISTS <table>;
@@ -229,12 +232,13 @@ enum class AccessType : uint16_t
     M(ALTER_DATABASE_SETTINGS, "ALTER DATABASE SETTING, ALTER MODIFY DATABASE SETTING, MODIFY DATABASE SETTING", DATABASE, ALTER_DATABASE) /* allows to execute ALTER MODIFY SETTING */\
     M(ALTER_NAMED_COLLECTION, "", NAMED_COLLECTION, NAMED_COLLECTION_ADMIN) /* allows to execute ALTER NAMED COLLECTION */\
     M(ALTER_HANDLER, "", GLOBAL, HANDLER_ADMIN) /* allows to execute ALTER HANDLER */\
+    M(ALTER_ICEBERG_WAREHOUSE, "", GLOBAL, ICEBERG_WAREHOUSE_ADMIN) /* allows to replace the credential of a warehouse of the Iceberg REST catalog */\
     \
     M(ALTER_TABLE, "", GROUP, ALTER) \
     M(ALTER_DATABASE, "", GROUP, ALTER) \
     \
     M(ALTER_VIEW_MODIFY_QUERY, "ALTER TABLE MODIFY QUERY", VIEW, ALTER_VIEW) \
-    M(ALTER_VIEW_MODIFY_REFRESH, "ALTER TABLE MODIFY QUERY", VIEW, ALTER_VIEW) \
+    M(ALTER_VIEW_MODIFY_REFRESH, "ALTER TABLE MODIFY REFRESH", VIEW, ALTER_VIEW) \
     M(ALTER_VIEW_MODIFY_SQL_SECURITY, "ALTER TABLE MODIFY SQL SECURITY", VIEW, ALTER_VIEW) \
     M(ALTER_VIEW, "", GROUP, ALTER) /* allows to execute ALTER VIEW REFRESH, ALTER VIEW MODIFY QUERY, ALTER VIEW MODIFY REFRESH;
                                        implicitly enabled by the grant ALTER_TABLE */\
@@ -257,6 +261,7 @@ enum class AccessType : uint16_t
     M(CREATE_RESOURCE, "", GLOBAL, ALL) /* allows to execute CREATE RESOURCE */ \
     M(CREATE_NAMED_COLLECTION, "", NAMED_COLLECTION, NAMED_COLLECTION_ADMIN) /* allows to execute CREATE NAMED COLLECTION */ \
     M(CREATE_HANDLER, "", GLOBAL, HANDLER_ADMIN) /* allows to execute CREATE HANDLER */ \
+    M(CREATE_ICEBERG_WAREHOUSE, "", GLOBAL, ICEBERG_WAREHOUSE_ADMIN) /* allows to execute CREATE ICEBERG WAREHOUSE */ \
     M(CREATE, "", GROUP, ALL) /* allows to execute {CREATE|ATTACH} */ \
     \
     M(DROP_DATABASE, "", DATABASE, DROP) /* allows to execute {DROP|DETACH|TRUNCATE} DATABASE */\
@@ -269,6 +274,7 @@ enum class AccessType : uint16_t
     M(DROP_RESOURCE, "", GLOBAL, ALL) /* allows to execute DROP RESOURCE */\
     M(DROP_NAMED_COLLECTION, "", NAMED_COLLECTION, NAMED_COLLECTION_ADMIN) /* allows to execute DROP NAMED COLLECTION */\
     M(DROP_HANDLER, "", GLOBAL, HANDLER_ADMIN) /* allows to execute DROP HANDLER */\
+    M(DROP_ICEBERG_WAREHOUSE, "", GLOBAL, ICEBERG_WAREHOUSE_ADMIN) /* allows to execute DROP ICEBERG WAREHOUSE */\
     M(DROP, "", GROUP, ALL) /* allows to execute {DROP|DETACH} */\
     \
     M(UNDROP_TABLE, "", TABLE, ALL) /* allows to execute {UNDROP} TABLE */\
@@ -313,7 +319,8 @@ enum class AccessType : uint16_t
     M(SHOW_SETTINGS_PROFILES, "SHOW PROFILES, SHOW CREATE SETTINGS PROFILE, SHOW CREATE PROFILE", GLOBAL, SHOW_ACCESS) \
     M(SHOW_MASKING_POLICIES, "SHOW CREATE MASKING POLICY", GLOBAL, SHOW_ACCESS) \
     M(SHOW_ACCESS, "", GROUP, ACCESS_MANAGEMENT) \
-    M(IMPERSONATE, "EXECUTE AS", USER_NAME, ACCESS_MANAGEMENT) \
+    M(IMPERSONATE, "EXECUTE AS", USER_NAME, ALL) /* not a part of ACCESS MANAGEMENT: a user who acts as another user
+        gets everything that user has, including the access to its data, which is more than to manage the users */\
     M(ACCESS_MANAGEMENT, "", GROUP, ALL) \
     M(SHOW_NAMED_COLLECTIONS, "SHOW NAMED COLLECTIONS", NAMED_COLLECTION, NAMED_COLLECTION_ADMIN) \
     M(SHOW_NAMED_COLLECTIONS_SECRETS, "SHOW NAMED COLLECTIONS SECRETS", NAMED_COLLECTION, NAMED_COLLECTION_ADMIN) \
@@ -321,6 +328,8 @@ enum class AccessType : uint16_t
     M(NAMED_COLLECTION_ADMIN, "NAMED COLLECTION CONTROL", NAMED_COLLECTION, ALL) \
     M(SHOW_HANDLERS, "SHOW HANDLER", GLOBAL, HANDLER_ADMIN) /* allows to see SQL-defined HTTP handlers in system.handlers */\
     M(HANDLER_ADMIN, "", GROUP, ALL) /* allows to create, alter, drop and see SQL-defined HTTP handlers */\
+    M(SHOW_ICEBERG_WAREHOUSES, "SHOW ICEBERG WAREHOUSE", GLOBAL, ICEBERG_WAREHOUSE_ADMIN) /* allows to see warehouses of the Iceberg REST catalog */\
+    M(ICEBERG_WAREHOUSE_ADMIN, "", GROUP, ALL) /* allows to create, alter, drop and see warehouses of the Iceberg REST catalog */\
     M(SHOW_CONNECTIONS, "SHOW CONNECTION", GLOBAL, ALL) /* lets a user see the connections of all users in system.connections */\
     M(SET_DEFINER, "", DEFINER, ALL) \
     \
@@ -348,6 +357,7 @@ enum class AccessType : uint16_t
     M(SYSTEM_DROP_TEXT_INDEX_CACHES, "SYSTEM CLEAR TEXT INDEX CACHES, SYSTEM DROP TEXT INDEX CACHES, DROP TEXT INDEX CACHES", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_MMAP_CACHE, "SYSTEM CLEAR MMAP CACHE, SYSTEM DROP MMAP, DROP MMAP CACHE, DROP MMAP", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_QUERY_CONDITION_CACHE, "SYSTEM CLEAR QUERY CONDITION CACHE, SYSTEM DROP QUERY CONDITION, DROP QUERY CONDITION CACHE, DROP QUERY CONDITION", GLOBAL, SYSTEM_DROP_CACHE) \
+    M(SYSTEM_DROP_AI_CALL_RESULT_CACHE, "SYSTEM CLEAR AI CALL RESULT CACHE, SYSTEM DROP AI CALL RESULT, DROP AI CALL RESULT CACHE, DROP AI CALL RESULT", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_ENCRYPTION_HEADERS_CACHE, "SYSTEM CLEAR ENCRYPTION HEADERS CACHE, SYSTEM DROP ENCRYPTION HEADERS, DROP ENCRYPTION HEADERS CACHE, DROP ENCRYPTION HEADERS", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_QUERY_CACHE, "SYSTEM CLEAR QUERY CACHE, SYSTEM DROP QUERY, DROP QUERY CACHE, DROP QUERY", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_COMPILED_EXPRESSION_CACHE, "SYSTEM CLEAR COMPILED EXPRESSION CACHE, SYSTEM DROP COMPILED EXPRESSION, DROP COMPILED EXPRESSION CACHE, DROP COMPILED EXPRESSIONS", GLOBAL, SYSTEM_DROP_CACHE) \
@@ -363,8 +373,8 @@ enum class AccessType : uint16_t
     M(SYSTEM_RELOAD_CONFIG, "RELOAD CONFIG", GLOBAL, SYSTEM_RELOAD) \
     M(SYSTEM_RELOAD_USERS, "RELOAD USERS", GLOBAL, SYSTEM_RELOAD) \
     M(SYSTEM_RELOAD_DICTIONARY, "SYSTEM RELOAD DICTIONARIES, RELOAD DICTIONARY, RELOAD DICTIONARIES, SYSTEM UNLOAD DICTIONARY, SYSTEM UNLOAD DICTIONARIES, UNLOAD DICTIONARY, UNLOAD DICTIONARIES", GLOBAL, SYSTEM_RELOAD) \
-    /* The CatBoost integration is removed, but the privilege is kept in place, so that access entities granted before the removal still parse after an upgrade, and so that the numeric values of the other access types in `system.privileges` and `system.grants` do not change. */ \
-    M(SYSTEM_RELOAD_MODEL, "SYSTEM RELOAD MODELS, RELOAD MODEL, RELOAD MODELS", GLOBAL, SYSTEM_RELOAD) \
+    /* The CatBoost integration is removed, but the privilege is kept in place, so that access entities granted before the removal still parse after an upgrade, and so that the numeric values of the other access types in `system.privileges` and `system.grants` do not change. It must stay at this position also so that it remains a member of the `SYSTEM RELOAD`, `SYSTEM`, and `ALL` groups. */ \
+    M_OBSOLETE(SYSTEM_RELOAD_MODEL, "SYSTEM RELOAD MODELS, RELOAD MODEL, RELOAD MODELS", GLOBAL, SYSTEM_RELOAD) \
     M(SYSTEM_RELOAD_FUNCTION, "SYSTEM RELOAD FUNCTIONS, RELOAD FUNCTION, RELOAD FUNCTIONS", GLOBAL, SYSTEM_RELOAD) \
     M(SYSTEM_RELOAD_EMBEDDED_DICTIONARIES, "RELOAD EMBEDDED DICTIONARIES", GLOBAL, SYSTEM_RELOAD) /* implicitly enabled by the grant SYSTEM_RELOAD_DICTIONARY ON *.* */\
     M(SYSTEM_RELOAD_ASYNCHRONOUS_METRICS, "RELOAD ASYNCHRONOUS METRICS", GLOBAL, SYSTEM_RELOAD) \
@@ -378,7 +388,7 @@ enum class AccessType : uint16_t
     M(SYSTEM_MOVES, "SYSTEM STOP MOVES, SYSTEM START MOVES, STOP MOVES, START MOVES", TABLE, SYSTEM) \
     M(SYSTEM_PULLING_REPLICATION_LOG, "SYSTEM STOP PULLING REPLICATION LOG, SYSTEM START PULLING REPLICATION LOG", TABLE, SYSTEM) \
     M(SYSTEM_CLEANUP, "SYSTEM STOP CLEANUP, SYSTEM START CLEANUP", TABLE, SYSTEM) \
-    M(SYSTEM_VIEWS, "SYSTEM REFRESH VIEW, SYSTEM START VIEWS, SYSTEM STOP VIEWS, SYSTEM START VIEW, SYSTEM STOP VIEW, SYSTEM PAUSE VIEWS, SYSTEM PAUSE VIEW, SYSTEM CANCEL VIEW, REFRESH VIEW, START VIEWS, STOP VIEWS, START VIEW, STOP VIEW, PAUSE VIEWS, PAUSE VIEW, CANCEL VIEW", VIEW, SYSTEM_BACKGROUND) \
+    M(SYSTEM_VIEWS, "SYSTEM REFRESH VIEW, SYSTEM START VIEWS, SYSTEM STOP VIEWS, SYSTEM START VIEW, SYSTEM STOP VIEW, SYSTEM PAUSE VIEWS, SYSTEM PAUSE VIEW, SYSTEM CANCEL VIEW, SYSTEM WAIT VIEW, SYSTEM START REPLICATED VIEW, SYSTEM STOP REPLICATED VIEW, SYSTEM TEST VIEW, REFRESH VIEW, START VIEWS, STOP VIEWS, START VIEW, STOP VIEW, PAUSE VIEWS, PAUSE VIEW, CANCEL VIEW, WAIT VIEW, START REPLICATED VIEW, STOP REPLICATED VIEW, TEST VIEW", VIEW, SYSTEM_BACKGROUND) \
     M(SYSTEM_STREAMING_ENGINES, "", TABLE, SYSTEM_BACKGROUND) /* (Kafka, RabbitMQ, NATS, S3Queue/AzureQueue) */ \
     M(SYSTEM_BACKGROUND, "", GROUP, SYSTEM) \
     M(SYSTEM_DISTRIBUTED_SENDS, "SYSTEM STOP DISTRIBUTED SENDS, SYSTEM START DISTRIBUTED SENDS, STOP DISTRIBUTED SENDS, START DISTRIBUTED SENDS", TABLE, SYSTEM_SENDS) \
@@ -424,6 +434,7 @@ enum class AccessType : uint16_t
     \
     M(dictGet, "dictHas, dictGetHierarchy, dictGetRoot, dictGetChildren, dictGetDescendants, dictIsIn", DICTIONARY, ALL) /* allows to execute functions dictGet(), dictHas(), dictGetHierarchy(), dictGetRoot(), dictGetChildren(), dictGetDescendants(), dictIsIn() */\
     M(displaySecretsInShowAndSelect, "", GLOBAL, ALL) /* allows to show plaintext secrets in SELECT and SHOW queries. display_secrets_in_show_and_select format and server settings must be turned on */\
+    M(INHERIT_TABLE_SECRETS, "", TABLE, ALL) /* allows to execute CREATE TABLE ... AS a table which has secrets in its definition; the new table uses the secrets, though SHOW CREATE TABLE does not show them. It is checked if access_control_improvements.inherit_table_secrets_requires_grant is turned on */\
     \
     M(addressToLine, "", GLOBAL, INTROSPECTION) /* allows to execute function addressToLine() */\
     M(addressToLineWithInlines, "", GLOBAL, INTROSPECTION) /* allows to execute function addressToLineWithInlines() */\
@@ -454,11 +465,14 @@ enum class AccessType : uint16_t
     M(KAFKA, "", GLOBAL, ALL) \
     M(NATS, "", GLOBAL, ALL) \
     M(RABBITMQ, "", GLOBAL, ALL) \
+    M(PULSAR, "", GLOBAL, ALL) \
     M(YTSAURUS, "", GLOBAL, ALL) \
     M(ARROW_FLIGHT, "", GLOBAL, ALL) \
     M(BIGQUERY, "", GLOBAL, ALL) \
     M(ELASTICSEARCH, "", GLOBAL, ALL) \
     M(DISK, "", GLOBAL, ALL) \
+    M(MSSQL, "", GLOBAL, ALL) \
+    M(ORACLE, "", GLOBAL, ALL) \
     M(SOURCES, "", GLOBAL, ALL) \
     \
     /* AI functions */ \
@@ -476,6 +490,9 @@ enum class AccessType : uint16_t
     M(ALL, "ALL PRIVILEGES", GROUP, NONE) /* full access */ \
     M(NONE, "USAGE, NO PRIVILEGES", GROUP, NONE) /* no access */
 
+/// Applies M to all access types, including the obsolete ones.
+#define APPLY_FOR_ACCESS_TYPES(M) APPLY_FOR_REGULAR_AND_OBSOLETE_ACCESS_TYPES(M, M)
+
 #define DECLARE_ACCESS_TYPE_ENUM_CONST(name, aliases, node_type, parent_group_name) \
     name,
 
@@ -485,5 +502,7 @@ enum class AccessType : uint16_t
 
 
 std::string_view toString(AccessType type);
+
+bool isObsolete(AccessType type);
 
 }
