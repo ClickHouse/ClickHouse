@@ -4717,8 +4717,10 @@ FunctionCast::WrapperType FunctionCast::createEnumWrapper(
     {
         if (!settings.check_conversion_from_numbers_to_enum && cast_type == CastType::nonAccurate)
         {
-            auto function = Function::createFromSettings(settings);
-            return createFunctionAdaptor(function, from_type);
+            auto function = std::make_shared<Function>(settings);
+            return createConvertFunctionAdaptor(
+                function, createFunctionAdaptor(function, from_type),
+                conversionCanRejectValue(*from_type, *to_type, settings.date_time_overflow_behavior));
         }
 
         if (checkAndGetDataType<DataTypeInt8>(from_type.get()))

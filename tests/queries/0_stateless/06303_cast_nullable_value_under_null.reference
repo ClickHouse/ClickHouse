@@ -16,9 +16,10 @@
 -- a NULL is not converted, even zero in a time zone west of UTC
 \N	\N
 2024-01-01	2024-01-02
--- Time64, Enum, Interval and IPv6 sources
+-- Time64, Enum, Interval and IPv6 sources, and an Enum target
 \N
 \N	\N
+\N
 \N
 \N	\N	\N
 -- the text under a NULL is not parsed

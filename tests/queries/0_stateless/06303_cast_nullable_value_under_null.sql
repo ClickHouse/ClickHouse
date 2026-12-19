@@ -29,10 +29,12 @@ SELECT CAST(if(number = 0, NULL, toDecimal256(1e70, 2)) AS Nullable(DateTime64(3
 SELECT '-- a NULL is not converted, even zero in a time zone west of UTC';
 SELECT CAST(if(number = 0, NULL, toDateTime64('2024-01-01 12:00:00', 3, 'America/New_York')) AS Nullable(Date)), toDate(if(number = 0, NULL, toDateTime64('2024-01-02 00:00:00', 3, 'America/Los_Angeles'))) FROM numbers(2) SETTINGS date_time_overflow_behavior = 'throw';
 
-SELECT '-- Time64, Enum, Interval and IPv6 sources';
+SELECT '-- Time64, Enum, Interval and IPv6 sources, and an Enum target';
 SELECT toTime64(if(number = 0, NULL, addSeconds(toTime64('00:00:00', 0), 4000000)), 0) FROM numbers(1) SETTINGS date_time_overflow_behavior = 'throw', enable_time_time64_type = 1;
 SELECT CAST(if(number = 0, NULL, addSeconds(toTime64('00:00:00', 0), 10000000000)) AS Nullable(DateTime64(9, 'UTC'))), toDateTime64(if(number = 0, NULL, addSeconds(toTime64('00:00:00', 0), 10000000000)), 9, 'UTC') FROM numbers(1) SETTINGS enable_time_time64_type = 1;
 SELECT toDateTime(if(number = 0, NULL, CAST('negative' AS Enum8('negative' = -1))), 'UTC') FROM numbers(1) SETTINGS date_time_overflow_behavior = 'throw';
+SELECT CAST(if(number = 0, NULL, nan) AS Nullable(Enum8('x' = 1))) FROM numbers(1) SETTINGS check_conversion_from_numbers_to_enum = 0;
+SELECT CAST(if(number = 0, NULL, nan) AS Nullable(Enum8('x' = 1))) FROM numbers(2) SETTINGS check_conversion_from_numbers_to_enum = 0; -- { serverError CANNOT_CONVERT_TYPE }
 SELECT CAST(if(number = 0, NULL, nan) AS Nullable(IntervalSecond)), toIPv4(if(number = 0, NULL, toIPv6('::1'))), CAST(if(number = 0, NULL, toIPv6('::1')) AS Nullable(IPv4)) FROM numbers(1);
 SELECT CAST(if(number = 0, NULL, nan) AS Nullable(IntervalSecond)) FROM numbers(2); -- { serverError CANNOT_CONVERT_TYPE }
 SELECT toIPv4(if(number = 0, NULL, toIPv6('::1'))) FROM numbers(2); -- { serverError CANNOT_CONVERT_TYPE }
