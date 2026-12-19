@@ -1,5 +1,6 @@
 #pragma once
 #include <Parsers/IParserBase.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -7,9 +8,9 @@ namespace DB
 class ParserTransactionControl : public IParserBase
 {
 public:
-    const char * getName() const override { return "TCL query"; }
+    [[nodiscard]] const char * getName() const override { return "TCL query"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
-    std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 };
 
 }
