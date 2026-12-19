@@ -816,20 +816,33 @@ IStorage::ColumnSizeByName StorageMemory::getColumnSizes() const
 {
     auto current_data = data.get();
 
-    ColumnSizeByName column_sizes;
-    for (const auto & block : current_data->blocks)
+    std::shared_ptr<const ColumnSizeByName> result;
     {
-        for (const auto & elem : block)
+        std::lock_guard lock(column_sizes_mutex);
+        if (column_sizes_data.lock() != current_data)
         {
-            /// For a table with `compress = true` the stored columns are `ColumnCompressed`,
-            /// whose `byteSize` is the compressed size - the amount of data a read of the
-            /// column has to decompress, which is exactly the weight the WHERE -> PREWHERE
-            /// optimization orders conditions by.
-            column_sizes[elem.name].data_compressed += elem.column->byteSize();
+            /// Filled and, later, replaced under the scope, so that neither is accounted to a query.
+            ServerOwnedMemoryScope cache_not_charged_to_the_query;
+            auto new_column_sizes = makeServerOwned<ColumnSizeByName>();
+            for (const auto & block : current_data->blocks)
+            {
+                for (const auto & elem : block)
+                {
+                    /// For a table with `compress = true` the stored columns are `ColumnCompressed`,
+                    /// whose `byteSize` is the compressed size - the amount of data a read of the
+                    /// column has to decompress, which is exactly the weight the WHERE -> PREWHERE
+                    /// optimization orders conditions by.
+                    (*new_column_sizes)[elem.name].data_compressed += elem.column->byteSize();
+                }
+            }
+            column_sizes = std::move(new_column_sizes);
+            column_sizes_data = current_data;
         }
+        result = column_sizes;
     }
 
-    return column_sizes;
+    /// The copy is the caller's, as the sizes were before they were cached.
+    return *result;
 }
 
 bool StorageMemory::supportsTrivialCountOptimization(const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr /*query_context*/) const
