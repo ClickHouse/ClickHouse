@@ -54,3 +54,23 @@ SELECT a, z FROM format(BSONEachRow, 'a Int32, z String', x'1e0000001061002a0000
 -- whose size field is smaller than the size field itself: both are rejected, not skipped.
 SELECT a FROM format(BSONEachRow, 'a Int32', x'0c0000000375000300000000'); -- { serverError INCORRECT_DATA }
 SELECT a FROM format(BSONEachRow, 'a Int32', x'0c0000000f75000200000000'); -- { serverError INCORRECT_DATA }
+
+-- Infer the schema with an unsupported binary field between two integers.
+SET input_format_bson_skip_fields_with_unsupported_types_in_schema_inference = 1;
+SELECT 'md5', * FROM format(BSONEachRow, x'1d0000001061002a0000000575000200000005aabb107a000700000000');
+SELECT 'encrypted', * FROM format(BSONEachRow, x'1d0000001061002a0000000575000200000006aabb107a000700000000');
+SELECT 'compressed', * FROM format(BSONEachRow, x'1d0000001061002a0000000575000200000007aabb107a000700000000');
+SELECT 'vector', * FROM format(BSONEachRow, x'1d0000001061002a0000000575000200000009aabb107a000700000000');
+SELECT 'user defined', * FROM format(BSONEachRow, x'1d0000001061002a0000000575000200000080aabb107a000700000000');
+
+-- Generic and old binary, old and current UUID.
+SET schema_inference_make_columns_nullable = 0;
+SELECT toTypeName(b), toTypeName(o), toTypeName(x), toTypeName(y) FROM format(BSONEachRow, x'4d00000005620002000000006162056f00060000000202000000636405780010000000030000000000000000000000000000000005790010000000040000000000000000000000000000000000');
+
+-- The unsupported field declares more bytes than remain in the document.
+SELECT * FROM format(BSONEachRow, x'1d0000001061002a0000000575002000000005aabb107a000700000000'); -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }
+
+-- Reject both named and unknown subtypes in strict mode.
+SET input_format_bson_skip_fields_with_unsupported_types_in_schema_inference = 0;
+SELECT * FROM format(BSONEachRow, x'1d0000001061002a0000000575000200000005aabb107a000700000000'); -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }
+SELECT * FROM format(BSONEachRow, x'1d0000001061002a0000000575000200000080aabb107a000700000000'); -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }
