@@ -1,5 +1,6 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
+#include <Core/SerializationVersions.h>
 #include <Core/SortDescription.h>
 #include <Analyzer/TableQualifiers.h>
 #include <IO/Operators.h>

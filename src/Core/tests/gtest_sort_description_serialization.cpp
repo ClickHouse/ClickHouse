@@ -2,7 +2,7 @@
 
 #include <limits>
 
-#include <Core/ProtocolDefines.h>
+#include <Core/SerializationVersions.h>
 #include <Core/SortDescription.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>

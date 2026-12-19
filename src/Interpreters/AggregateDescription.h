@@ -7,12 +7,12 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <Core/Names.h>
-#include <Core/SerializationVersions.h>
 #include <Core/Types.h>
 
 namespace DB
 {
 
+class DataTypeBinaryEncodingVersion;
 class WriteBuffer;
 struct ExplainFormatSettings;
 

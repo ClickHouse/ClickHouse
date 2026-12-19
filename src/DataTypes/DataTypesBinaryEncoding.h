@@ -1,11 +1,12 @@
 #pragma once
 
-#include <Core/SerializationVersions.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context_fwd.h>
 
 namespace DB
 {
+
+class DataTypeBinaryEncodingVersion;
 
 enum class BinaryTypeIndex : uint8_t
 {
