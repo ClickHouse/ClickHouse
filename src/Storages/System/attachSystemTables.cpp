@@ -192,13 +192,13 @@ namespace ErrorCodes
 
 void validateSystemUserQueryLog(ContextPtr context, const IDatabase & system_database)
 {
-    if (!context->getConfigRef().getBool("query_log.enable_user_query_log", true))
+    if (!context->getConfigRefSlow().getBool("query_log.enable_user_query_log", true))
         return;
 
     /// The query log table is always created in the `system` database: `SystemLog::createSystemLog` coerces any
     /// other configured `query_log.database` back to `system`. So the collision with `system.user_query_log`
     /// happens for `query_log.table = user_query_log` regardless of the configured `query_log.database`.
-    if (context->getConfigRef().getString("query_log.table", "query_log") == "user_query_log")
+    if (context->getConfigRefSlow().getString("query_log.table", "query_log") == "user_query_log")
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The `query_log.table` server setting cannot be set to `user_query_log`: "
             "the query log table is always created in the `system` database, where `system.user_query_log` "
@@ -4111,12 +4111,12 @@ SELECT code_point, code_point_value, notation FROM system.unicode WHERE code_poi
         attachSystemTablesGatedOnKeeperServer(context, system_database);
 #endif
 
-    if (context->getConfigRef().getInt("allow_experimental_transactions", 0))
+    if (context->getConfigRefSlow().getInt("allow_experimental_transactions", 0))
         attachSystemTablesGatedOnTransactions(context, system_database);
 
     validateSystemUserQueryLog(context, system_database);
 
-    if (context->getConfigRef().getBool("query_log.enable_user_query_log", true))
+    if (context->getConfigRefSlow().getBool("query_log.enable_user_query_log", true))
     {
         attach<StorageSystemUserQueryLog>(context, system_database, "user_query_log",
             R"DOCS_MD(
