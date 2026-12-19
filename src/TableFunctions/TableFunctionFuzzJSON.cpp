@@ -29,7 +29,7 @@ void TableFunctionFuzzJSON::parseArguments(const ASTPtr & ast_function, ContextP
 
 ColumnsDescription TableFunctionFuzzJSON::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
-    return ColumnsDescription{{"json", std::make_shared<DataTypeString>()}};
+    return ColumnsDescription{{"json", make_intrusive<DataTypeString>()}};
 }
 
 StoragePtr TableFunctionFuzzJSON::executeImpl(
@@ -81,7 +81,7 @@ fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 | `min_key_length` (UInt64)          | The minimum key length. Should be at least 1.                                               |
 | `max_key_length` (UInt64)          | The maximum key length. Should be greater or equal than the `min_key_length`, if specified. |
 
-## Returned value {#returned_value}
+## Returned value {#returned-value}
 
 A table object with a single column containing perturbed JSON strings.
 
@@ -147,8 +147,8 @@ U"name":"FuzzJSON*"SpByjZKtr2VAyHCO"falseh
 {"name"keFuzzJSON, "g6vVO7TCIk":jTt^
 {"DBhz":YFuzzJSON5}
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
-        {.allow_readonly = true});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
+        {.allow_readonly = true, .named_collection_argument = 0});
 }
 
 }

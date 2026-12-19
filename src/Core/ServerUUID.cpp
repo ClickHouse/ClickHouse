@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Core/ServerUUID.h>
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
@@ -11,6 +12,8 @@
 namespace DB
 {
 
+UUID ServerUUID::server_uuid = UUIDHelpers::Nil;
+
 namespace ErrorCodes
 {
     extern const int CANNOT_CREATE_FILE;
@@ -23,6 +26,11 @@ UUID ServerUUID::get()
         (Context::getGlobalContextInstance()->getApplicationType() == Context::ApplicationType::SERVER ||
          Context::getGlobalContextInstance()->getApplicationType() == Context::ApplicationType::KEEPER))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "ServerUUID is not initialized yet");
+    return server_uuid;
+}
+
+UUID ServerUUID::tryGet()
+{
     return server_uuid;
 }
 
@@ -40,7 +48,7 @@ UUID loadServerUUID(const fs::path & server_uuid_file, Poco::Logger * log)
         try
         {
             UUID uuid;
-            ReadBufferFromFile in(server_uuid_file);
+            ReadBufferFromFile in(pathToGenericString(server_uuid_file));
             readUUIDText(uuid, in);
             assertEOF(in);
             return uuid;
@@ -57,7 +65,7 @@ UUID loadServerUUID(const fs::path & server_uuid_file, Poco::Logger * log)
     {
         UUID new_uuid = UUIDHelpers::generateV4();
         auto uuid_str = toString(new_uuid);
-        WriteBufferFromFile out(server_uuid_file);
+        WriteBufferFromFile out(pathToGenericString(server_uuid_file));
         out.write(uuid_str.data(), uuid_str.size());
         out.sync();
         out.finalize();

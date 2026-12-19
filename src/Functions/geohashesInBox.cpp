@@ -1,6 +1,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Functions/GeoHash.h>
 
 #include <Columns/ColumnArray.h>
@@ -17,7 +18,6 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
-extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
@@ -30,37 +30,23 @@ public:
     static constexpr auto name = "geohashesInBox";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionGeohashesInBox>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 5; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 5; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        FunctionArgumentDescriptors args{
-            {"longitute_min", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeFloat), nullptr, "Float32 or Float64"},
-            {"latitude_min", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeFloat), nullptr, "Float32 or Float64"},
-            {"longitute_max", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeFloat), nullptr, "Float32 or Float64"},
-            {"latitude_max", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeFloat), nullptr, "Float32 or Float64"},
-            {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt8), nullptr, "UInt8"}
-        };
-        validateFunctionArguments(*this, arguments, args);
-
-        if (!(arguments[0].type->equals(*arguments[1].type) &&
-              arguments[0].type->equals(*arguments[2].type) &&
-              arguments[0].type->equals(*arguments[3].type)))
-        {
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                            "Illegal type of argument of {} all coordinate arguments must have the same type, "
-                            "instead they are:{}, {}, {}, {}.", getName(), arguments[0].type->getName(),
-                            arguments[1].type->getName(), arguments[2].type->getName(), arguments[3].type->getName());
-        }
-
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+        /// Enforce the same exact native Float type across the 4 coordinate args via a shared
+        /// type variable. The matcher is `NativeFloat` (Float32 or Float64), not `Float`, because
+        /// only Float32 and Float64 have an `execute` specialization; a `BFloat16` coordinate —
+        /// which `Float` would admit — must be rejected with a clean `ILLEGAL_TYPE_OF_ARGUMENT`
+        /// rather than reaching the dispatch below and raising a `LOGICAL_ERROR`.
+        return "(T : NativeFloat, T : NativeFloat, T : NativeFloat, T : NativeFloat, UInt8) -> Array(String)";
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     template <typename LonAndLatType, typename PrecisionType>
     void execute(
@@ -70,7 +56,8 @@ public:
         const IColumn * lat_max_column,
         const IColumn * precision_column,
         ColumnPtr & result,
-        size_t input_rows_count) const
+        size_t input_rows_count,
+        CancellationBudget & budget) const
     {
         static constexpr size_t max_array_size = 10'000'000;
 
@@ -104,9 +91,10 @@ public:
                             lat_min_column->getName(), lon_max_column->getName(), lat_max_column->getName());
         }
 
-        auto col_res = ColumnArray::create(ColumnString::create());
-        ColumnString & res_strings = typeid_cast<ColumnString &>(col_res->getData());
-        ColumnArray::Offsets & res_offsets = col_res->getOffsets();
+        auto res_strings_column = ColumnString::create();
+        auto res_offsets_column = ColumnArray::ColumnOffsets::create();
+        ColumnString & res_strings = *res_strings_column;
+        ColumnArray::Offsets & res_offsets = res_offsets_column->getData();
         ColumnString::Chars & res_strings_chars = res_strings.getChars();
         ColumnString::Offsets & res_strings_offsets = res_strings.getOffsets();
 
@@ -130,16 +118,22 @@ public:
                                 getName(), prepared_args.items_count, max_array_size);
             }
 
+            /// Charged before the output grows, so that a deadline that has already passed is seen before a large allocation.
+            budget.chargeUnits(prepared_args.items_count);
+
             res_strings_offsets.reserve(res_strings_offsets.size() + prepared_args.items_count);
             res_strings_chars.resize(res_strings_chars.size() + prepared_args.items_count * prepared_args.precision);
             const auto starting_offset = res_strings_offsets.empty() ? 0 : res_strings_offsets.back();
             char * out = reinterpret_cast<char *>(res_strings_chars.data() + starting_offset);
 
             // Actually write geohashes into preallocated buffer.
-            geohashesInBox(prepared_args, out);
+            geohashesInBox(prepared_args, out, budget);
 
             for (UInt64 i = 1; i <= prepared_args.items_count ; ++i)
+            {
+                budget.charge();
                 res_strings_offsets.push_back(starting_offset + prepared_args.precision * i);
+            }
             res_offsets.push_back(res_offsets.back() + prepared_args.items_count);
         }
 
@@ -154,10 +148,10 @@ public:
                             res_offsets.back(), std::to_string(res_strings.size()));
         }
 
-        result = std::move(col_res);
+        result = ColumnArray::create(std::move(res_strings_column), std::move(res_offsets_column));
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const IColumn * lon_min = arguments[0].column.get();
         const IColumn * lat_min = arguments[1].column.get();
@@ -166,13 +160,18 @@ public:
         const IColumn * precision = arguments[4].column.get();
         ColumnPtr res;
 
+        /// A single box expands to up to max_array_size geohashes inside one call, so a checkpoint placed
+        /// around the row loop would not bound the work: it has to be charged inside the expansion.
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        CancellationBudget budget(check_cancellation);
+
         // Dispatch on the declared argument type, not the runtime column class: a constant
         // coordinate stays wrapped in ColumnConst when the call mixes const and non-const
         // arguments, so checkColumn<ColumnVector<...>> on the raw column would misclassify it.
         if (WhichDataType(arguments[0].type).isFloat32())
-            execute<Float32, UInt8>(lon_min, lat_min, lon_max, lat_max, precision, res, input_rows_count);
+            execute<Float32, UInt8>(lon_min, lat_min, lon_max, lat_max, precision, res, input_rows_count, budget);
         else
-            execute<Float64, UInt8>(lon_min, lat_min, lon_max, lat_max, precision, res, input_rows_count);
+            execute<Float64, UInt8>(lon_min, lat_min, lon_max, lat_max, precision, res, input_rows_count, budget);
 
         return res;
     }
@@ -185,9 +184,9 @@ REGISTER_FUNCTION(GeohashesInBox)
     FunctionDocumentation::Description description = R"(
 Returns an array of [geohash](https://en.wikipedia.org/wiki/Geohash)-encoded strings of given precision that fall inside and intersect boundaries of given box, essentially a 2D grid flattened into an array.
 
-:::note
+<Note>
 All coordinate parameters must be of the same type: either `Float32` or `Float64`.
-:::
+</Note>
 
 This function throws an exception if the size of the resulting array exceeds more than 10,000,000 items.
     )";

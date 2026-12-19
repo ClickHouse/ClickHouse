@@ -1,7 +1,9 @@
 #include <optional>
+#include <Columns/IColumn.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/convertFieldToType.h>
+#include <Interpreters/convertColumnToType.h>
+#include <Core/ConstantValue.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/System/StorageSystemNumbers.h>
@@ -54,68 +56,81 @@ private:
     UInt64 evaluateArgument(ContextPtr context, ASTPtr & argument) const;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
+    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+
+    /// Empty for `numbers()`, which is unbounded.
+    std::optional<UInt64> length;
+    UInt64 offset = 0;
+    UInt64 step = 1;
 };
 
 template <bool multithreaded>
 ColumnsDescription TableFunctionNumbers<multithreaded>::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     /// NOTE: https://bugs.llvm.org/show_bug.cgi?id=47418
-    return ColumnsDescription{{{"number", std::make_shared<DataTypeUInt64>()}}};
+    return ColumnsDescription{{{"number", make_intrusive<DataTypeUInt64>()}}};
+}
+
+template <bool multithreaded>
+void TableFunctionNumbers<multithreaded>::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+{
+    const auto * function = ast_function->as<ASTFunction>();
+    if (!function)
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit' or 'offset, limit'.", getName());
+
+    auto arguments = function->arguments->children;
+
+    if (arguments.size() >= 4)
+        throw Exception(
+            ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than three params", getName());
+
+    if (arguments.empty())
+        return;
+
+    offset = arguments.size() >= 2 ? evaluateArgument(context, arguments[0]) : 0;
+    length = arguments.size() >= 2 ? evaluateArgument(context, arguments[1]) : evaluateArgument(context, arguments[0]);
+    step = arguments.size() == 3 ? evaluateArgument(context, arguments[2]) : 1;
+
+    if (!step)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function {} requires step to be a positive number", getName());
 }
 
 template <bool multithreaded>
 StoragePtr TableFunctionNumbers<multithreaded>::executeImpl(
-    const ASTPtr & ast_function,
-    ContextPtr context,
+    const ASTPtr & /*ast_function*/,
+    ContextPtr /*context*/,
     const std::string & table_name,
     ColumnsDescription /*cached_columns*/,
     bool /*is_insert_query*/) const
 {
-    if (const auto * function = ast_function->as<ASTFunction>())
-    {
-        auto arguments = function->arguments->children;
+    std::optional<UInt128> limit;
+    if (length)
+        limit = UInt128(*length);
 
-        if (arguments.size() >= 4)
-            throw Exception(
-                ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' cannot have more than three params", getName());
-        if (!arguments.empty())
-        {
-            UInt64 offset = arguments.size() >= 2 ? evaluateArgument(context, arguments[0]) : 0;
-            UInt64 length = arguments.size() >= 2 ? evaluateArgument(context, arguments[1]) : evaluateArgument(context, arguments[0]);
-            UInt64 step = arguments.size() == 3 ? evaluateArgument(context, arguments[2]) : 1;
-
-            if (!step)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function {} requires step to be a positive number", getName());
-
-            auto res = std::make_shared<StorageSystemNumbers>(
-                StorageID(getDatabaseName(), table_name), multithreaded, std::string{"number"}, UInt128(length), offset, step);
-            res->startup();
-            return res;
-        }
-
-        auto res = std::make_shared<StorageSystemNumbers>(StorageID(getDatabaseName(), table_name), multithreaded, std::string{"number"});
-        res->startup();
-        return res;
-    }
-    throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit' or 'offset, limit'.", getName());
+    auto res = std::make_shared<StorageSystemNumbers>(
+        StorageID(getDatabaseName(), table_name), multithreaded, std::string{"number"}, limit, offset, step);
+    res->startup();
+    return res;
 }
 
 template <bool multithreaded>
 UInt64 TableFunctionNumbers<multithreaded>::evaluateArgument(ContextPtr context, ASTPtr & argument) const
 {
-    const auto & [field, type] = evaluateConstantExpression(argument, context);
+    const auto constant = evaluateConstantExpressionAsColumn(argument, context);
+    const auto & column = constant.getColumn();
+    const auto & type = constant.getType();
 
     if (!isNativeNumber(type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
-    Field converted = convertFieldToType(field, DataTypeUInt64());
-    if (converted.isNull())
+    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
+    if (!converted)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "The value {} is not representable as UInt64",
-            applyVisitor(FieldVisitorToString(), field));
+            applyVisitor(FieldVisitorToString(), (*column)[0]));
 
-    return converted.safeGet<UInt64>();
+    return converted->getUInt(0);
 }
 
 }
@@ -133,13 +148,30 @@ void registerTableFunctionNumbers(TableFunctionFactory & factory)
             },
             .returned_value = {"A table with a single `number` column of type `UInt64`.", {"UInt64"}},
             .examples = {
-                {"The integers from 0 to 9, in an unspecified order", "SELECT * FROM numbers_mt(10) ORDER BY number;", ""},
-                {"Count rows using multiple threads", "SELECT count() FROM numbers_mt(1000000000);", ""},
+                {"The integers from 0 to 9, in an unspecified order", "SELECT * FROM numbers_mt(10) ORDER BY number;", R"(
+┌─number─┐
+│      0 │
+│      1 │
+│      2 │
+│      3 │
+│      4 │
+│      5 │
+│      6 │
+│      7 │
+│      8 │
+│      9 │
+└────────┘
+)"},
+                {"Count rows using multiple threads", "SELECT count() FROM numbers_mt(1000000000);", R"(
+┌────count()─┐
+│ 1000000000 │
+└────────────┘
+)"},
                 {"Limit an infinite stream", "SELECT * FROM numbers_mt() LIMIT 10;", ""},
             },
             .introduced_in = {1, 1},
             .category = FunctionDocumentation::Category::TableFunction,
-        },
+        }, SecretArgumentsSpec{},
         {.allow_readonly = true});
 
     factory.registerFunction<TableFunctionNumbers<false>>(
@@ -228,7 +260,7 @@ LIMIT 1;
 ### Notes {#notes}
 - For performance reasons, if you know how many rows you need, prefer bounded forms (`numbers(N)`, `numbers(N, M[, S])`) over unbounded `numbers()` / `system.numbers`.
 - For parallel generation, use `numbers_mt(...)` or the [`system.numbers_mt`](/reference/system-tables/numbers_mt) table. Note that results may be returned in any order.
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
         {.allow_readonly = true});
 }
 

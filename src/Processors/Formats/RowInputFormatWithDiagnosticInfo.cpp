@@ -34,6 +34,25 @@ void RowInputFormatWithDiagnosticInfo::updateDiagnosticInfo()
     offset_of_current_row = in->offset();
 }
 
+void RowInputFormatWithDiagnosticInfo::updateDiagnosticInfoAfterBatch(size_t rows, size_t offset_of_previous_row, size_t offset_of_last_row)
+{
+    const size_t bytes_read_at_start_of_buffer = in->count() - in->offset();
+
+    if (rows > 1)
+    {
+        bytes_read_at_start_of_buffer_on_prev_row = bytes_read_at_start_of_buffer;
+        offset_of_prev_row = offset_of_previous_row;
+    }
+    else
+    {
+        bytes_read_at_start_of_buffer_on_prev_row = bytes_read_at_start_of_buffer_on_current_row;
+        offset_of_prev_row = offset_of_current_row;
+    }
+
+    bytes_read_at_start_of_buffer_on_current_row = bytes_read_at_start_of_buffer;
+    offset_of_current_row = offset_of_last_row;
+}
+
 std::pair<String, String> RowInputFormatWithDiagnosticInfo::getDiagnosticAndRawDataImpl(bool is_errors_record)
 {
     WriteBufferFromOwnString out_diag;

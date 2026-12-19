@@ -1,8 +1,10 @@
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
+#include <Compression/CompressionFactory.h>
 #include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperCommon.h>
 #include <Coordination/KeeperConstants.h>
@@ -12,22 +14,31 @@
 #include <Coordination/ReadBufferFromNuraftBuffer.h>
 #include <Coordination/WriteBufferFromNuraftBuffer.h>
 #include <Core/Field.h>
-#include <Common/thread_local_rng.h>
 #include <Disks/IDisk.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromFile.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <IO/ZstdContext.h>
 #include <IO/copyData.h>
 #include <base/sort.h>
-#include <base/scope_guard.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/ZooKeeper/ZooKeeperIO.h>
-#include <Common/logger_useful.h>
+#include <base/unaligned.h>
+#include <base/unit.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/Stopwatch.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ZooKeeper/ZooKeeperIO.h>
+#include <Common/logger_useful.h>
+#include <Common/thread_local_rng.h>
+
+#include <city.h>
+#include <zstd.h>
 
 namespace ProfileEvents
 {
@@ -40,21 +51,59 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
+    extern const int CORRUPTED_DATA;
     extern const int KEEPER_EXCEPTION;
     extern const int UNKNOWN_FORMAT_VERSION;
     extern const int UNKNOWN_SNAPSHOT;
     extern const int LOGICAL_ERROR;
+    extern const int ZSTD_ENCODER_FAILED;
+}
+
+namespace CoordinationSetting
+{
+    extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
 }
 
 namespace
 {
-    std::string getSnapshotFileName(uint64_t up_to_log_idx, bool compress_zstd)
+    int validateSnapshotZstdCompressionLevel(Int64 level)
+    {
+        const int min_level = ZSTD_minCLevel();
+        const int max_level = ZSTD_maxCLevel();
+        if (level < min_level || level > max_level)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "snapshot_zstd_compression_level must be between {} and {}, got {}",
+                min_level,
+                max_level,
+                level);
+
+        return static_cast<int>(level);
+    }
+
+    std::string getSnapshotFileName(uint64_t up_to_log_idx, bool compress_zstd, uint64_t recovery_generation = 0)
     {
         /// Unique-from-birth name avoids collisions between concurrent same-index writes.
-        auto base = fmt::format("snapshot_{}_{:016x}.bin", up_to_log_idx, thread_local_rng());
+        auto base = recovery_generation
+            ? fmt::format("snapshot_{}_recovered_{}_{:016x}.bin", up_to_log_idx, recovery_generation, thread_local_rng())
+            : fmt::format("snapshot_{}_{:016x}.bin", up_to_log_idx, thread_local_rng());
         if (compress_zstd)
             base += ".zstd";
         return base;
+    }
+
+    uint64_t getSnapshotRecoveryGeneration(const std::string & path)
+    {
+        const auto name = fs::path(path).filename().string();
+        const auto index_end = name.find('_', std::string_view("snapshot_").size());
+        constexpr std::string_view recovered_prefix = "_recovered_";
+        if (index_end == std::string::npos || !std::string_view(name).substr(index_end).starts_with(recovered_prefix))
+            return 0;
+
+        const auto generation_begin = index_end + recovered_prefix.size();
+        const auto generation_end = name.find('_', generation_begin);
+        return parse<uint64_t>(name.substr(generation_begin, generation_end - generation_begin));
     }
 
     void cancelAndResetWriteBuffer(std::unique_ptr<WriteBuffer> & buffer)
@@ -103,39 +152,49 @@ namespace
         }
     }
 
-    template<typename Node>
-    void writeNode(const Node & node, SnapshotVersion version, WriteBuffer & out)
+    /// A file fsync does not persist a directory-entry change, so the marker unlink needs the
+    /// directory fsynced too, with the fd opened before the unlink. Snapshots live at the disk
+    /// root; getDirectorySyncGuard("") returns nullptr (no-op) on non-local disks.
+    void removeSnapshotMarker(const DiskPtr & disk, const std::string & tmp_snapshot_file_name, bool checked_directory_sync = false)
     {
-        writeBinary(node.getData(), out);
+        SyncGuardPtr dir_sync_guard = disk->getDirectorySyncGuard("");
+        disk->removeFile(tmp_snapshot_file_name);
+        if (checked_directory_sync && dir_sync_guard)
+            dir_sync_guard->sync();
+    }
+
+    void writeNode(std::string_view data, const KeeperNodeStats & stats, SnapshotVersion version, WriteBuffer & out)
+    {
+        writeBinary(data, out);
 
         /// Serialize ACL
         if (version >= SnapshotVersion::V7)
-            writeBinary(node.acl_id, out);
+            writeBinary(stats.acl_id, out);
         else
-            writeBinary(static_cast<uint64_t>(node.acl_id), out);
+            writeBinary(static_cast<uint64_t>(stats.acl_id), out);
         /// Write is_sequential for backwards compatibility
         if (version < SnapshotVersion::V6)
             writeBinary(false, out);
 
         /// Serialize stat
-        writeBinary(node.stats.czxid, out);
-        writeBinary(node.stats.mzxid, out);
-        writeBinary(node.stats.ctime(), out);
-        writeBinary(node.stats.mtime, out);
-        writeBinary(node.stats.version, out);
-        writeBinary(node.stats.cversion, out);
-        writeBinary(node.stats.aversion, out);
-        writeBinary(node.stats.ephemeralOwner(), out);
+        writeBinary(stats.czxid, out);
+        writeBinary(stats.mzxid, out);
+        writeBinary(stats.getCTime(), out);
+        writeBinary(stats.mtime, out);
+        writeBinary(stats.version, out);
+        writeBinary(stats.cversion, out);
+        writeBinary(stats.aversion, out);
+        writeBinary(stats.getEphemeralOwner(), out);
         if (version < SnapshotVersion::V6)
-            writeBinary(static_cast<int32_t>(node.stats.data_size), out);
-        writeBinary(node.numChildren(), out);
-        writeBinary(node.stats.pzxid, out);
+            writeBinary(static_cast<int32_t>(stats.data_size), out);
+        writeBinary(stats.getNumChildren(), out);
+        writeBinary(stats.pzxid, out);
 
         if (version >= SnapshotVersion::V7)
-            writeBinary(node.stats.seqNum(), out);
+            writeBinary(stats.getSeqNum(), out);
         else
         {
-            auto seq_num = node.stats.seqNum();
+            auto seq_num = stats.getSeqNum();
             if (seq_num < std::numeric_limits<int32_t>::min() || seq_num > std::numeric_limits<int32_t>::max())
                 throw Exception(ErrorCodes::KEEPER_EXCEPTION,
                     "Sequential node counter {} overflows int32, upgrade to snapshot version >= V7", seq_num);
@@ -143,140 +202,38 @@ namespace
         }
 
         if (version >= SnapshotVersion::V4 && version <= SnapshotVersion::V5)
-            writeBinary(node.sizeInBytes(), out);
-
-        if (version >= SnapshotVersion::V8)
         {
-            writeBinary(node.stats.isTTL(), out);
-            if (node.stats.isTTL())
-                writeBinary(node.stats.ttl(), out);
-        }
-    }
-
-    template<typename Node>
-    void readNode(Node & node, ReadBuffer & in, SnapshotVersion version, ACLMap & acl_map, bool cleanup_acl)
-    {
-        readVarUInt(node.stats.data_size, in);
-        if (node.stats.data_size != 0)
-        {
-            node.data = std::unique_ptr<char[]>(new char[node.stats.data_size]);
-            in.readStrict(node.data.get(), node.stats.data_size);
-        }
-
-        bool add_usage = true;
-        if (version >= SnapshotVersion::V7)
-        {
-            readBinary(node.acl_id, in);
-
-            if (cleanup_acl)
-                node.acl_id = 0;
-        }
-        else if (version >= SnapshotVersion::V1)
-        {
-            /// V1-V6 stored acl_id as uint64_t
-            uint64_t acl_id_64 = 0;
-            readBinary(acl_id_64, in);
-
-            /// Some strange ACL ID during deserialization from ZooKeeper
-            if (acl_id_64 == std::numeric_limits<uint64_t>::max())
-                acl_id_64 = 0;
-
-            chassert(acl_id_64 <= std::numeric_limits<ACLId>::max());
-            node.acl_id = static_cast<ACLId>(acl_id_64);
-
-            if (cleanup_acl)
-                node.acl_id = 0;
-        }
-        else if (version == SnapshotVersion::V0)
-        {
-            /// Deserialize ACL
-            size_t acls_size = 0;
-            readBinary(acls_size, in);
-            Coordination::ACLs acls;
-            for (size_t i = 0; i < acls_size; ++i)
-            {
-                Coordination::ACL acl;
-                readBinary(acl.permissions, in);
-                readBinary(acl.scheme, in);
-                readBinary(acl.id, in);
-                acls.push_back(acl);
-            }
-
-            if (!cleanup_acl)
-            {
-                node.acl_id = acl_map.convertACLs(acls);
-                add_usage = false;
-            }
-        }
-
-        if (add_usage)
-            acl_map.addUsage(node.acl_id);
-
-        if (version < SnapshotVersion::V6)
-        {
-            bool is_sequential = false;
-            readBinary(is_sequential, in);
-        }
-
-        /// Deserialize stat
-        readBinary(node.stats.czxid, in);
-        readBinary(node.stats.mzxid, in);
-        int64_t ctime = 0;
-        readBinary(ctime, in);
-        node.stats.setCtime(ctime);
-        readBinary(node.stats.mtime, in);
-        readBinary(node.stats.version, in);
-        readBinary(node.stats.cversion, in);
-        readBinary(node.stats.aversion, in);
-        int64_t ephemeral_owner = 0;
-        readBinary(ephemeral_owner, in);
-        if (ephemeral_owner == std::numeric_limits<int64_t>::min())
-            node.stats.setContainer();
-        else if (ephemeral_owner != 0)
-            node.stats.setEphemeralOwner(ephemeral_owner);
-
-        if (version < SnapshotVersion::V6)
-        {
-            int32_t data_length = 0;
-            readBinary(data_length, in);
-        }
-        int32_t num_children = 0;
-        readBinary(num_children, in);
-        node.setNumChildren(num_children);
-
-        readBinary(node.stats.pzxid, in);
-
-        if (version >= SnapshotVersion::V7)
-        {
-            int64_t seq_num = 0;
-            readBinary(seq_num, in);
-            if (!node.stats.isEphemeral())
-                node.stats.setSeqNum(seq_num);
-        }
-        else
-        {
-            int32_t seq_num = 0;
-            readBinary(seq_num, in);
-            if (!node.stats.isEphemeral())
-                node.stats.setSeqNum(seq_num);
-        }
-
-        if (version >= SnapshotVersion::V4 && version <= SnapshotVersion::V5)
-        {
-            uint64_t size_bytes = 0;
-            readBinary(size_bytes, in);
+            size_t approx_size_in_memory = sizeof(KeeperNodeStats) + stats.data_size + stats.getNumChildren() * 20;
+            writeBinary(approx_size_in_memory, out);
         }
 
         if (version >= SnapshotVersion::V8)
         {
-            bool has_ttl = false;
-            readBinary(has_ttl, in);
-            if (has_ttl)
-            {
-                int64_t ttl_ms = 0;
-                readBinary(ttl_ms, in);
-                node.stats.setTTL(ttl_ms);
-            }
+            writeBinary(stats.isTTL(), out);
+            if (stats.isTTL())
+                writeBinary(stats.getTTL(), out);
+        }
+        else if (stats.isTTL())
+        {
+            /// KeeperContext::validateWriteSnapshotVersion already checked that CREATE_TTL feature
+            /// flag is disabled, so this is pretty unexpected. Still possible if the feature flag
+            /// was disabled after the node was created.
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Cannot serialize snapshot with version {}: storage contains TTL node, which requires write_snapshot_version "
+                "{} or higher.",
+                static_cast<uint8_t>(version),
+                static_cast<uint8_t>(SnapshotVersion::V8));
+        }
+
+        if (stats.isContainer() && version < SnapshotVersion::V9)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Cannot serialize snapshot with version {}: storage contains container node, which requires write_snapshot_version "
+                "{} or higher.",
+                static_cast<uint8_t>(version),
+                static_cast<uint8_t>(SnapshotVersion::V9));
         }
     }
 
@@ -296,435 +253,317 @@ namespace
         buffer->pos(0);
         return SnapshotMetadata::deserialize(*buffer);
     }
+
+    /// The parts of the logical snapshot stream: the header (up to and including the node count),
+    /// the nodes, and the tail (sessions and the cluster config).
+
+    void serializeSnapshotHeader(const KeeperStorageSnapshot & snapshot, WriteBuffer & out, const KeeperContextPtr & keeper_context)
+    {
+        writeBinary(static_cast<uint8_t>(snapshot.version), out);
+        serializeSnapshotMetadata(snapshot.snapshot_meta, out);
+
+        if (snapshot.version >= SnapshotVersion::V5)
+        {
+            writeBinary(snapshot.zxid, out);
+            if (keeper_context->digestEnabled())
+            {
+                writeBinary(static_cast<uint8_t>(KEEPER_CURRENT_DIGEST_VERSION), out);
+                writeBinary(snapshot.nodes_digest, out);
+            }
+            else
+                writeBinary(static_cast<uint8_t>(KeeperDigestVersion::NO_DIGEST), out);
+        }
+
+        writeBinary(snapshot.session_id, out);
+
+        /// Better to sort before serialization, otherwise snapshots can be different on different replicas
+        std::vector<std::pair<ACLId, Coordination::ACLs>> sorted_acl_map(snapshot.acl_map.begin(), snapshot.acl_map.end());
+        ::sort(sorted_acl_map.begin(), sorted_acl_map.end());
+        /// Serialize ACLs map
+        writeBinary(sorted_acl_map.size(), out);
+        for (const auto & [acl_id, acls] : sorted_acl_map)
+        {
+            if (snapshot.version >= SnapshotVersion::V7)
+                writeBinary(acl_id, out);
+            else
+                writeBinary(static_cast<uint64_t>(acl_id), out);
+            writeBinary(acls.size(), out);
+            for (const auto & acl : acls)
+            {
+                writeBinary(acl.permissions, out);
+                writeBinary(acl.scheme, out);
+                writeBinary(acl.id, out);
+            }
+        }
+
+        writeBinary(snapshot.view->getNodeCount() - keeper_context->getSystemNodesWithData().size(), out);
+    }
+
+    /// Returns false if the node is not written: only the root system path is written, because of the digest.
+    bool serializeSnapshotNode(
+        const KeeperStorageSnapshot & snapshot,
+        std::string_view node_path,
+        std::string_view node_data,
+        const KeeperNodeStats & node_stats,
+        WriteBuffer & out)
+    {
+        if (Coordination::matchPath(node_path, keeper_system_path) == Coordination::PathMatchResult::IS_CHILD)
+            return false;
+
+        /// (This is guaranteed because KeeperStorageSnapshot constructor is called with nuraft's
+        ///  commit_lock_ held, and therefore storage can't change between when we get storage->zxid
+        ///  and when we issue the read view.)
+        if (node_stats.mzxid > snapshot.zxid)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to serialize node with mzxid {}, but last snapshot index {}", node_stats.mzxid, snapshot.zxid);
+
+        writeBinary(node_path, out);
+        writeNode(node_data, node_stats, snapshot.version, out);
+        return true;
+    }
+
+    void serializeSnapshotTail(const KeeperStorageSnapshot & snapshot, WriteBuffer & out)
+    {
+        /// Session must be saved in a sorted order,
+        /// otherwise snapshots will be different
+        std::vector<std::pair<int64_t, int64_t>> sorted_session_and_timeout(
+            snapshot.session_and_timeout.begin(), snapshot.session_and_timeout.end());
+        ::sort(sorted_session_and_timeout.begin(), sorted_session_and_timeout.end());
+
+        /// Serialize sessions
+        size_t size = sorted_session_and_timeout.size();
+
+        writeBinary(size, out);
+        for (const auto & [session_id, timeout] : sorted_session_and_timeout)
+        {
+            writeBinary(session_id, out);
+            writeBinary(timeout, out);
+
+            KeeperStorage::AuthIDs ids;
+            if (snapshot.session_and_auth.contains(session_id))
+                ids = snapshot.session_and_auth.at(session_id);
+
+            writeBinary(ids.size(), out);
+            for (const auto & [scheme, id] : ids)
+            {
+                writeBinary(scheme, out);
+                writeBinary(id, out);
+            }
+        }
+
+        /// Serialize cluster config
+        if (snapshot.cluster_config)
+        {
+            auto buffer = snapshot.cluster_config->serialize();
+            writeVarUInt(buffer->size(), out);
+            out.write(reinterpret_cast<const char *>(buffer->data_begin()), buffer->size());
+        }
+    }
+
+    /// Chunked snapshots.
+    ///
+    /// A chunked snapshot has the same logical stream as an ordinary ZSTD snapshot, but it is
+    /// compressed as several independent ZSTD frames:
+    ///   - frame 0: the header, up to and including the node count;
+    ///   - frames 1..N: the nodes, at most `snapshot_nodes_per_chunk` nodes and about
+    ///     `CHUNKED_SNAPSHOT_MAX_CHUNK_BYTES` uncompressed bytes each;
+    ///   - frame N + 1: the tail (sessions and the cluster config);
+    ///   - a ZSTD skippable frame with the index of the frames.
+    /// A ZSTD decoder reads concatenated frames as one stream and skips skippable frames, so a
+    /// reader that does not know about chunks (also an older version) reads the snapshot sequentially.
+    ///
+    /// The content of the skippable frame, all integers little-endian:
+    ///   UInt8 index version; UInt64 chunk count;
+    ///   for each chunk: UInt64 offset, UInt64 compressed size, UInt64 node count;
+    ///   UInt64 tail offset, UInt64 tail compressed size;
+    ///   UInt64 `CityHash64` of all the fields above;
+    ///   the trailer: UInt64 offset of the skippable frame, UInt32 tag.
+    /// The offsets are from the start of the snapshot. A reader finds the index from the trailer at
+    /// the end of the snapshot.
+
+    constexpr UInt32 CHUNKED_SNAPSHOT_SKIPPABLE_MAGIC = 0x184D2A5C;
+    constexpr UInt32 CHUNKED_SNAPSHOT_TAG = 0x4B48434B; /// "KCHK"
+    constexpr UInt8 CHUNKED_SNAPSHOT_INDEX_VERSION = 1;
+    constexpr size_t CHUNKED_SNAPSHOT_TRAILER_SIZE = sizeof(UInt64) + sizeof(UInt32);
+    constexpr size_t CHUNKED_SNAPSHOT_MAX_CHUNK_BYTES = 32_MiB;
+
+    /// Compresses into `out` with ZSTD. `endFrame` closes the current frame, so that every part of the
+    /// data between two calls is an independent ZSTD frame. Does not own, finalize or sync `out`.
+    class ZstdFramesWriteBuffer : public BufferWithOwnMemory<WriteBuffer>
+    {
+    public:
+        ZstdFramesWriteBuffer(WriteBuffer & out_, int compression_level)
+            : out(out_)
+        {
+            cctx.reset(ZSTD_createCCtx());
+            if (!cctx)
+                throw Exception(ErrorCodes::ZSTD_ENCODER_FAILED, "Cannot create a ZSTD compression context");
+            setParameter(ZSTD_c_compressionLevel, compression_level);
+            setParameter(ZSTD_c_checksumFlag, 1);
+        }
+
+        /// Does nothing if nothing was written since the previous frame.
+        void endFrame()
+        {
+            next();
+            if (!frame_started)
+                return;
+            compress(nullptr, 0, ZSTD_e_end);
+            frame_started = false;
+        }
+
+    private:
+        void setParameter(ZSTD_cParameter parameter, int value)
+        {
+            if (auto ret = ZSTD_CCtx_setParameter(cctx.get(), parameter, value); ZSTD_isError(ret))
+                throw Exception(ErrorCodes::ZSTD_ENCODER_FAILED, "Cannot set a ZSTD compression parameter: {}", ZSTD_getErrorName(ret));
+        }
+
+        void nextImpl() override
+        {
+            compress(working_buffer.begin(), offset(), ZSTD_e_continue);
+            frame_started = true;
+        }
+
+        void finalizeImpl() override { endFrame(); }
+
+        void compress(const char * data, size_t size, ZSTD_EndDirective mode)
+        {
+            ZSTD_inBuffer input{data, size, 0};
+            while (true)
+            {
+                out.nextIfAtEnd();
+                ZSTD_outBuffer output{out.position(), out.available(), 0};
+                const size_t remaining = ZSTD_compressStream2(cctx.get(), &output, &input, mode);
+                if (ZSTD_isError(remaining))
+                    throw Exception(ErrorCodes::ZSTD_ENCODER_FAILED, "ZSTD compression of a snapshot failed: {}", ZSTD_getErrorName(remaining));
+                out.position() += output.pos;
+                if (input.pos == input.size && (mode == ZSTD_e_continue || remaining == 0))
+                    return;
+            }
+        }
+
+        WriteBuffer & out;
+        ZstdCCtxPtr cctx;
+        bool frame_started = false;
+    };
+
+    struct ChunkedSnapshotFrame
+    {
+        size_t offset = 0;
+        size_t compressed_size = 0;
+        size_t nodes = 0;
+    };
+
+    void writeChunkedSnapshotIndex(
+        WriteBuffer & out, const VectorWithMemoryTracking<ChunkedSnapshotFrame> & chunks, size_t tail_offset, size_t tail_compressed_size, size_t index_offset)
+    {
+        WriteBufferFromOwnString index;
+        writeBinaryLittleEndian(CHUNKED_SNAPSHOT_INDEX_VERSION, index);
+        writeBinaryLittleEndian(static_cast<UInt64>(chunks.size()), index);
+        for (const auto & chunk : chunks)
+        {
+            writeBinaryLittleEndian(static_cast<UInt64>(chunk.offset), index);
+            writeBinaryLittleEndian(static_cast<UInt64>(chunk.compressed_size), index);
+            writeBinaryLittleEndian(static_cast<UInt64>(chunk.nodes), index);
+        }
+        writeBinaryLittleEndian(static_cast<UInt64>(tail_offset), index);
+        writeBinaryLittleEndian(static_cast<UInt64>(tail_compressed_size), index);
+        std::string content = std::move(index.str());
+
+        WriteBufferFromOwnString trailer;
+        writeBinaryLittleEndian(static_cast<UInt64>(CityHash_v1_0_2::CityHash64(content.data(), content.size())), trailer);
+        writeBinaryLittleEndian(static_cast<UInt64>(index_offset), trailer);
+        writeBinaryLittleEndian(CHUNKED_SNAPSHOT_TAG, trailer);
+        content += trailer.str();
+
+        if (content.size() > std::numeric_limits<UInt32>::max())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunk index of a snapshot is too big: {} bytes", content.size());
+        writeBinaryLittleEndian(CHUNKED_SNAPSHOT_SKIPPABLE_MAGIC, out);
+        writeBinaryLittleEndian(static_cast<UInt32>(content.size()), out);
+        out.write(content.data(), content.size());
+    }
+
+    size_t getSnapshotNodesPerChunk(const KeeperContextPtr & keeper_context, bool compress_snapshots_zstd)
+    {
+        /// Legacy LZ4 snapshots are never chunked.
+        if (!compress_snapshots_zstd)
+            return 0;
+        return keeper_context->getCoordinationSettings()[CoordinationSetting::snapshot_nodes_per_chunk];
+    }
 }
 
 void KeeperStorageSnapshot::serialize(const KeeperStorageSnapshot & snapshot, WriteBuffer & out, KeeperContextPtr keeper_context)
 {
-    if (snapshot.version < SnapshotVersion::V8)
+    serializeSnapshotHeader(snapshot, out, keeper_context);
+
+    std::string_view node_path;
+    std::string_view node_data;
+    KeeperNodeStats node_stats;
+    size_t nodes_seen = 0;
+    while (snapshot.view->next(node_path, node_data, node_stats))
     {
-        SharedLockGuard storage_lock(snapshot.storage->storage_mutex);
-        if (!snapshot.storage->ttl_paths.empty())
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Cannot serialize snapshot with version {}: storage contains {} TTL node(s), which require snapshot "
-                "version {} or higher. Bump write_snapshot_version after every replica has been upgraded.",
-                static_cast<uint8_t>(snapshot.version),
-                snapshot.storage->ttl_paths.size(),
-                static_cast<uint8_t>(SnapshotVersion::V8));
+        ++nodes_seen;
+        serializeSnapshotNode(snapshot, node_path, node_data, node_stats, out);
     }
-    if (snapshot.version < SnapshotVersion::V9)
-    {
-        SharedLockGuard storage_lock(snapshot.storage->storage_mutex);
-        if (!snapshot.storage->container_paths.empty())
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Cannot serialize snapshot with version {}: storage contains {} container node(s), which require snapshot "
-                "version {} or higher. Bump write_snapshot_version after every replica has been upgraded.",
-                static_cast<uint8_t>(snapshot.version),
-                snapshot.storage->container_paths.size(),
-                static_cast<uint8_t>(SnapshotVersion::V9));
-    }
+    chassert(nodes_seen == snapshot.view->getNodeCount());
 
-    writeBinary(static_cast<uint8_t>(snapshot.version), out);
-    serializeSnapshotMetadata(snapshot.snapshot_meta, out);
-
-    if (snapshot.version >= SnapshotVersion::V5)
-    {
-        writeBinary(snapshot.zxid, out);
-        if (keeper_context->digestEnabled())
-        {
-            writeBinary(static_cast<uint8_t>(KEEPER_CURRENT_DIGEST_VERSION), out);
-            writeBinary(snapshot.nodes_digest, out);
-        }
-        else
-            writeBinary(static_cast<uint8_t>(KeeperDigestVersion::NO_DIGEST), out);
-    }
-
-    writeBinary(snapshot.session_id, out);
-
-    /// Better to sort before serialization, otherwise snapshots can be different on different replicas
-    std::vector<std::pair<ACLId, Coordination::ACLs>> sorted_acl_map(snapshot.acl_map.begin(), snapshot.acl_map.end());
-    ::sort(sorted_acl_map.begin(), sorted_acl_map.end());
-    /// Serialize ACLs map
-    writeBinary(sorted_acl_map.size(), out);
-    for (const auto & [acl_id, acls] : sorted_acl_map)
-    {
-        if (snapshot.version >= SnapshotVersion::V7)
-            writeBinary(acl_id, out);
-        else
-            writeBinary(static_cast<uint64_t>(acl_id), out);
-        writeBinary(acls.size(), out);
-        for (const auto & acl : acls)
-        {
-            writeBinary(acl.permissions, out);
-            writeBinary(acl.scheme, out);
-            writeBinary(acl.id, out);
-        }
-    }
-
-    /// Serialize data tree
-    writeBinary(snapshot.snapshot_container_size - keeper_context->getSystemNodesWithData().size(), out);
-    size_t counter = 0;
-    for (auto it = snapshot.begin; counter < snapshot.snapshot_container_size; ++counter)
-    {
-        const auto & path = it->key;
-
-        // write only the root system path because of digest
-        if (Coordination::matchPath(path, keeper_system_path) == Coordination::PathMatchResult::IS_CHILD)
-        {
-            if (counter == snapshot.snapshot_container_size - 1)
-                break;
-
-            ++it;
-            continue;
-        }
-
-        const auto & node = it->value;
-
-        /// (This is guaranteed because KeeperStorageSnapshot constructor is called with nuraft's
-        ///  commit_lock_ held, and therefore storage can't change between when we get storage->zxid
-        ///  and when we call storage->enableSnapshotMode().)
-        if (node.stats.mzxid > snapshot.zxid)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to serialize node with mzxid {}, but last snapshot index {}", node.stats.mzxid, snapshot.zxid);
-
-        writeBinary(path, out);
-        writeNode(node, snapshot.version, out);
-
-        /// Last iteration: check and exit here without iterator increment. Otherwise
-        /// false positive race condition on list end is possible.
-        if (counter == snapshot.snapshot_container_size - 1)
-            break;
-
-        ++it;
-    }
-
-    /// Session must be saved in a sorted order,
-    /// otherwise snapshots will be different
-    std::vector<std::pair<int64_t, int64_t>> sorted_session_and_timeout(
-        snapshot.session_and_timeout.begin(), snapshot.session_and_timeout.end());
-    ::sort(sorted_session_and_timeout.begin(), sorted_session_and_timeout.end());
-
-    /// Serialize sessions
-    size_t size = sorted_session_and_timeout.size();
-
-    writeBinary(size, out);
-    for (const auto & [session_id, timeout] : sorted_session_and_timeout)
-    {
-        writeBinary(session_id, out);
-        writeBinary(timeout, out);
-
-        KeeperStorage::AuthIDs ids;
-        if (snapshot.session_and_auth.contains(session_id))
-            ids = snapshot.session_and_auth.at(session_id);
-
-        writeBinary(ids.size(), out);
-        for (const auto & [scheme, id] : ids)
-        {
-            writeBinary(scheme, out);
-            writeBinary(id, out);
-        }
-    }
-
-    /// Serialize cluster config
-    if (snapshot.cluster_config)
-    {
-        auto buffer = snapshot.cluster_config->serialize();
-        writeVarUInt(buffer->size(), out);
-        out.write(reinterpret_cast<const char *>(buffer->data_begin()), buffer->size());
-    }
+    serializeSnapshotTail(snapshot, out);
 }
 
-void KeeperStorageSnapshot::deserialize(
-    SnapshotDeserializationResult & deserialization_result,
-    ReadBuffer & in,
-    KeeperContextPtr keeper_context,
-    bool load_full_storage) TSA_NO_THREAD_SAFETY_ANALYSIS
+size_t KeeperStorageSnapshot::serializeChunked(
+    const KeeperStorageSnapshot & snapshot, WriteBuffer & out, KeeperContextPtr keeper_context, int zstd_level, size_t nodes_per_chunk)
 {
-    uint8_t version = 0;
-    readBinary(version, in);
-    SnapshotVersion current_version = static_cast<SnapshotVersion>(version);
-    if (current_version > MAX_SUPPORTED_SNAPSHOT_VERSION)
-        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unsupported snapshot version {}", version);
+    chassert(nodes_per_chunk > 0);
+    const size_t out_begin = out.count();
+    ZstdFramesWriteBuffer frames(out, zstd_level);
 
-    deserialization_result.snapshot_meta = deserializeSnapshotMetadata(in);
-    KeeperStorage & storage = *deserialization_result.storage;
+    serializeSnapshotHeader(snapshot, frames, keeper_context);
+    frames.endFrame();
 
-    bool recalculate_digest = keeper_context->digestEnabled();
-    if (version >= SnapshotVersion::V5)
+    VectorWithMemoryTracking<ChunkedSnapshotFrame> chunks;
+    ChunkedSnapshotFrame chunk{.offset = out.count() - out_begin};
+    size_t chunk_uncompressed_begin = frames.count();
+    const auto end_chunk = [&]
     {
-        readBinary(storage.zxid, in);
-        uint8_t digest_version = 0;
-        readBinary(digest_version, in);
-        if (digest_version != static_cast<uint8_t>(KeeperDigestVersion::NO_DIGEST))
-        {
-            uint64_t nodes_digest = 0;
-            readBinary(nodes_digest, in);
-            if (digest_version == static_cast<uint8_t>(KEEPER_CURRENT_DIGEST_VERSION))
-            {
-                storage.nodes_digest = nodes_digest;
-                recalculate_digest = false;
-            }
-        }
+        frames.endFrame();
+        const size_t chunk_end = out.count() - out_begin;
+        chunk.compressed_size = chunk_end - chunk.offset;
+        chunks.push_back(chunk);
+        chunk = {.offset = chunk_end};
+        chunk_uncompressed_begin = frames.count();
+    };
 
-        storage.old_snapshot_zxid = 0;
-    }
-    else
+    std::string_view node_path;
+    std::string_view node_data;
+    KeeperNodeStats node_stats;
+    size_t nodes_seen = 0;
+    while (snapshot.view->next(node_path, node_data, node_stats))
     {
-        storage.zxid = deserialization_result.snapshot_meta->get_last_log_idx();
-        storage.old_snapshot_zxid = storage.zxid;
-    }
-
-    int64_t session_id = 0;
-    readBinary(session_id, in);
-
-    storage.session_id_counter = session_id;
-
-    /// Before V1 we serialized ACL without acl_map
-    if (current_version >= SnapshotVersion::V1)
-    {
-        size_t acls_map_size = 0;
-
-        readBinary(acls_map_size, in);
-        size_t current_map_size = 0;
-        while (current_map_size < acls_map_size)
-        {
-            ACLId acl_id = 0;
-            if (current_version >= SnapshotVersion::V7)
-            {
-                readBinary(acl_id, in);
-            }
-            else
-            {
-                /// V1-V6 stored acl_id as uint64_t (8 bytes)
-                uint64_t acl_id_64 = 0;
-                readBinary(acl_id_64, in);
-                chassert(acl_id_64 <= std::numeric_limits<ACLId>::max());
-                acl_id = static_cast<ACLId>(acl_id_64);
-            }
-
-            size_t acls_size = 0;
-            readBinary(acls_size, in);
-            Coordination::ACLs acls;
-            for (size_t i = 0; i < acls_size; ++i)
-            {
-                Coordination::ACL acl;
-                readBinary(acl.permissions, in);
-                readBinary(acl.scheme, in);
-                readBinary(acl.id, in);
-                acls.push_back(acl);
-            }
-
-            if (!keeper_context->shouldBlockACL())
-                storage.acl_map.addMapping(acl_id, acls);
-            current_map_size++;
-        }
-    }
-
-    size_t snapshot_container_size = 0;
-    readBinary(snapshot_container_size, in);
-    storage.container.reserve(snapshot_container_size);
-
-    if (recalculate_digest)
-        storage.nodes_digest = 0;
-
-    for (size_t nodes_read = 0; nodes_read < snapshot_container_size; ++nodes_read)
-    {
-        size_t path_size = 0;
-        readVarUInt(path_size, in);
-        chassert(path_size != 0);
-        auto path_data = storage.container.allocateKey(path_size);
-        in.readStrict(path_data.get(), path_size);
-        std::string_view path{path_data.get(), path_size};
-
-        typename KeeperStorage::Node node{};
-        readNode(node, in, current_version, storage.acl_map, keeper_context->shouldBlockACL());
-
-        if (!load_full_storage)
-        {
-            deserialization_result.paths.push_back(std::string{path});
+        ++nodes_seen;
+        if (!serializeSnapshotNode(snapshot, node_path, node_data, node_stats, frames))
             continue;
-        }
 
-        using enum Coordination::PathMatchResult;
-        auto match_result = Coordination::matchPath(path, keeper_system_path);
-
-        const auto get_error_msg = [&]
-        {
-            return fmt::format("Cannot read node on path {} from a snapshot because it is used as a system node", path);
-        };
-
-        if (match_result == IS_CHILD)
-        {
-            if (keeper_context->ignoreSystemPathOnStartup() || keeper_context->getServerState() != KeeperContext::Phase::INIT)
-            {
-                LOG_ERROR(getLogger("KeeperSnapshotManager"), "{}. Ignoring it", get_error_msg());
-                continue;
-            }
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "{}. Ignoring it can lead to data loss. "
-                "If you still want to ignore it, you can set 'keeper_server.ignore_system_path_on_startup' to true",
-                get_error_msg());
-        }
-        if (match_result == EXACT)
-        {
-            if (!node.empty())
-            {
-                if (keeper_context->ignoreSystemPathOnStartup() || keeper_context->getServerState() != KeeperContext::Phase::INIT)
-                {
-                    LOG_ERROR(getLogger("KeeperSnapshotManager"), "{}. Ignoring it", get_error_msg());
-                    node = typename KeeperStorage::Node{};
-                }
-                else
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "{}. Ignoring it can lead to data loss. "
-                        "If you still want to ignore it, you can set 'keeper_server.ignore_system_path_on_startup' to true",
-                        get_error_msg());
-            }
-        }
-
-        auto ephemeral_owner = node.stats.ephemeralOwner();
-        if (!node.stats.isEphemeral() && node.numChildren() > 0)
-            node.getChildren().reserve(node.numChildren());
-
-        if (node.stats.isContainer())
-        {
-            storage.container_paths.insert(std::string{path});
-            storage.committed_container_nodes.fetch_add(1);
-        }
-        else if (node.stats.isEphemeral())
-        {
-            storage.committed_ephemerals[ephemeral_owner].insert(std::string{path});
-            ++storage.committed_ephemeral_nodes;
-        }
-
-        if (recalculate_digest)
-            storage.nodes_digest += node.getDigest(path);
-
-        if (node.stats.isTTL())
-        {
-            storage.ttl_paths.insert(std::string{path});
-            storage.committed_ttl_nodes.fetch_add(1);
-        }
-
-        storage.container.insertOrReplace(std::move(path_data), path_size, std::move(node));
+        ++chunk.nodes;
+        if (chunk.nodes >= nodes_per_chunk || frames.count() - chunk_uncompressed_begin >= CHUNKED_SNAPSHOT_MAX_CHUNK_BYTES)
+            end_chunk();
     }
+    chassert(nodes_seen == snapshot.view->getNodeCount());
+    if (chunk.nodes > 0)
+        end_chunk();
 
-    /// The snapshot's ACL map may contain ACLs that are not referenced by any node, e.g. ACLs
-    /// that were referenced only by uncommitted nodes.
-    storage.acl_map.removeUnusedACLs();
+    const size_t tail_offset = chunk.offset;
+    serializeSnapshotTail(snapshot, frames);
+    frames.finalize();
+    const size_t tail_end = out.count() - out_begin;
 
-    {
-        LOG_TRACE(getLogger("KeeperSnapshotManager"), "Building structure for children nodes");
-
-        for (const auto & itr : storage.container)
-        {
-            if (itr.key != "/")
-            {
-                auto parent_path = Coordination::parentNodePath(itr.key);
-                storage.container.updateValue(
-                    parent_path, [path = itr.key](typename KeeperStorage::Node & value) { value.addChild(Coordination::getBaseNodeName(path)); });
-            }
-        }
-
-        for (const auto & itr : storage.container)
-        {
-            if (itr.key != "/")
-            {
-                if (itr.value.numChildren() != static_cast<int32_t>(itr.value.getChildren().size()))
-                {
-#ifdef NDEBUG
-                    /// TODO (alesapin) remove this, it should be always CORRUPTED_DATA.
-                    LOG_ERROR(
-                        getLogger("KeeperSnapshotManager"),
-                        "Children counter in stat.numChildren {}"
-                        " is different from actual children size {} for node {}",
-                        itr.value.numChildren(),
-                        itr.value.getChildren().size(),
-                        itr.key);
-#else
-                    throw Exception(
-                        ErrorCodes::LOGICAL_ERROR,
-                        "Children counter in stat.numChildren {}"
-                        " is different from actual children size {} for node {}",
-                        itr.value.numChildren(),
-                        itr.value.getChildren().size(),
-                        itr.key);
-#endif
-                }
-            }
-        }
-    }
-
-    size_t active_sessions_size = 0;
-    readBinary(active_sessions_size, in);
-
-    size_t current_session_size = 0;
-    while (current_session_size < active_sessions_size)
-    {
-        int64_t active_session_id = 0;
-        int64_t timeout = 0;
-        readBinary(active_session_id, in);
-        readBinary(timeout, in);
-        storage.addSessionID(active_session_id, timeout);
-
-        if (current_version >= SnapshotVersion::V1)
-        {
-            size_t session_auths_size = 0;
-            readBinary(session_auths_size, in);
-
-            typename KeeperStorage::AuthIDs ids;
-            size_t session_auth_counter = 0;
-            while (session_auth_counter < session_auths_size)
-            {
-                String scheme;
-                String id;
-                readBinary(scheme, in);
-                readBinary(id, in);
-                ids.emplace_back(typename KeeperStorage::AuthID{scheme, id});
-
-                session_auth_counter++;
-            }
-            if (!ids.empty())
-                storage.committed_session_and_auth[active_session_id] = ids;
-        }
-        current_session_size++;
-    }
-
-    /// Optional cluster config
-    ClusterConfigPtr cluster_config = nullptr;
-    if (!in.eof())
-    {
-        size_t data_size = 0;
-        readVarUInt(data_size, in);
-        auto buffer = nuraft::buffer::alloc(data_size);
-        in.readStrict(reinterpret_cast<char *>(buffer->data_begin()), data_size);
-        buffer->pos(0);
-        deserialization_result.cluster_config = ClusterConfig::deserialize(*buffer);
-    }
-
-    storage.updateStats();
+    writeChunkedSnapshotIndex(out, chunks, tail_offset, /*tail_compressed_size=*/tail_end - tail_offset, /*index_offset=*/tail_end);
+    return frames.count();
 }
 
 KeeperStorageSnapshot::KeeperStorageSnapshot(KeeperStorage * storage_, uint64_t up_to_log_idx_, const ClusterConfigPtr & cluster_config_, SnapshotVersion version_)
-    : storage(storage_)
-    , version(version_)
-    , snapshot_meta(std::make_shared<SnapshotMetadata>(up_to_log_idx_, 0, std::make_shared<nuraft::cluster_config>()))
-    , session_id(storage->session_id_counter)
-    , cluster_config(cluster_config_)
-    , zxid(storage->zxid)
-    , nodes_digest(storage->nodes_digest)
+    : KeeperStorageSnapshot(
+          storage_, std::make_shared<SnapshotMetadata>(up_to_log_idx_, 0, std::make_shared<nuraft::cluster_config>()), cluster_config_, version_)
 {
-    auto [size, ver] = storage->container.snapshotSizeWithVersion();
-    snapshot_container_size = size;
-    storage->enableSnapshotMode(ver);
-    scope_guard snapshot_mode_guard([&] { storage->disableSnapshotMode(); });
-    begin = storage->getSnapshotIteratorBegin();
-    session_and_timeout = storage->getActiveSessions();
-    acl_map = storage->acl_map.getMapping();
-    session_and_auth = storage->committed_session_and_auth;
-    snapshot_mode_guard.release();
 }
 
 KeeperStorageSnapshot::KeeperStorageSnapshot(
@@ -733,24 +572,14 @@ KeeperStorageSnapshot::KeeperStorageSnapshot(
     , version(version_)
     , snapshot_meta(snapshot_meta_)
     , session_id(storage->session_id_counter)
+    , view(storage->issueReadView())
     , cluster_config(cluster_config_)
     , zxid(storage->zxid)
     , nodes_digest(storage->nodes_digest)
 {
-    auto [size, ver] = storage->container.snapshotSizeWithVersion();
-    snapshot_container_size = size;
-    storage->enableSnapshotMode(ver);
-    scope_guard snapshot_mode_guard([&] { storage->disableSnapshotMode(); });
-    begin = storage->getSnapshotIteratorBegin();
     session_and_timeout = storage->getActiveSessions();
     acl_map = storage->acl_map.getMapping();
     session_and_auth = storage->committed_session_and_auth;
-    snapshot_mode_guard.release();
-}
-
-KeeperStorageSnapshot::~KeeperStorageSnapshot()
-{
-    storage->disableSnapshotMode();
 }
 
 SnapshotFileInfoPtr
@@ -784,12 +613,10 @@ KeeperSnapshotManager::KeeperSnapshotManager(
     size_t snapshots_to_keep_,
     const KeeperContextPtr & keeper_context_,
     bool compress_snapshots_zstd_,
-    const std::string & superdigest_,
-    size_t storage_tick_time_)
+    Int64 snapshot_zstd_compression_level_)
     : snapshots_to_keep(snapshots_to_keep_)
     , compress_snapshots_zstd(compress_snapshots_zstd_)
-    , superdigest(superdigest_)
-    , storage_tick_time(storage_tick_time_)
+    , snapshot_zstd_compression_level(validateSnapshotZstdCompressionLevel(snapshot_zstd_compression_level_))
     , keeper_context(keeper_context_)
 {
     std::unordered_set<DiskPtr> read_disks;
@@ -846,8 +673,17 @@ KeeperSnapshotManager::KeeperSnapshotManager(
 
             LOG_TRACE(log, "Found {} on {}", snapshot_file, disk->getName());
             size_t snapshot_up_to = getLogIdxFromSnapshotPath(snapshot_file);
-            if (existing_snapshots.contains(snapshot_up_to))
+            if (auto registered = existing_snapshots.find(snapshot_up_to); registered != existing_snapshots.end())
             {
+                /// A completed recovery is authoritative for this index, even if archiving its old
+                /// copies was interrupted. A later recovery of that file has a higher generation.
+                if (getSnapshotRecoveryGeneration(snapshot_file) > getSnapshotRecoveryGeneration(registered->second->path))
+                {
+                    duplicate_snapshot_files.push_back(
+                        DuplicateSnapshotFile{registered->second->disk, registered->second->path, snapshot_up_to});
+                    registered->second = makeManagedSnapshotFileInfo(snapshot_file, disk, snapshot_up_to);
+                    continue;
+                }
                 /// Equivalent snapshots for the same committed index (upgrade races, crashed loser
                 /// cleanup, interrupted moves). First-scanned copy stays registered; the duplicate
                 /// is handled after the scan.
@@ -889,6 +725,12 @@ KeeperSnapshotManager::KeeperSnapshotManager(
     for (auto & duplicate : duplicate_snapshot_files)
     {
         const auto & registered = existing_snapshots.at(duplicate.up_to_log_idx);
+        if (getSnapshotRecoveryGeneration(registered->path) > getSnapshotRecoveryGeneration(duplicate.path))
+        {
+            /// Finish an interrupted recovery before ordinary maintenance can move or retire files.
+            archiveSnapshotFile(makeManagedSnapshotFileInfo(duplicate.path, duplicate.disk, duplicate.up_to_log_idx));
+            continue;
+        }
         if (!oldest_retained_idx || duplicate.up_to_log_idx < *oldest_retained_idx)
         {
             LOG_WARNING(
@@ -979,7 +821,7 @@ SnapshotFileInfoPtr KeeperSnapshotManager::writeSnapshotBufferToFile(nuraft::buf
         ProfileEvents::increment(ProfileEvents::KeeperSnapshotFileSyncMicroseconds, watch.elapsedMicroseconds());
 
         plain_buf.reset();
-        disk->removeFile(tmp_snapshot_file_name);
+        removeSnapshotMarker(disk, tmp_snapshot_file_name);
     }
     catch (...)
     {
@@ -1066,7 +908,7 @@ SnapshotFileInfoPtr KeeperSnapshotManager::finalizeSnapshotReceiveToDisk(Snapsho
         ProfileEvents::increment(ProfileEvents::KeeperSnapshotFileSyncMicroseconds, watch.elapsedMicroseconds());
 
         ctx.write_buf.reset();
-        ctx.disk->removeFile(tmp_snapshot_file_name);
+        removeSnapshotMarker(ctx.disk, tmp_snapshot_file_name);
     }
     catch (...)
     {
@@ -1111,21 +953,42 @@ nuraft::ptr<nuraft::buffer> KeeperSnapshotManager::deserializeSnapshotBufferFrom
 
 nuraft::ptr<nuraft::buffer> KeeperSnapshotManager::deserializeSnapshotBufferFromDisk(const SnapshotFileInfo & snapshot_info) const
 {
-    WriteBufferFromNuraftBuffer writer;
+    /// Read into a buffer of the file size: a growing buffer would copy the data several times and
+    /// hold about twice the file size at its peak. A snapshot file is complete before it is read, so a
+    /// file of another size than reported is an error.
+    const size_t file_size = snapshot_info.disk->getFileSize(snapshot_info.path);
     auto reader = snapshot_info.disk->readFile(snapshot_info.path, getReadSettings());
-    copyData(*reader, writer);
-    return writer.getBuffer();
+    auto buffer = nuraft::buffer::alloc(file_size);
+    reader->readStrict(reinterpret_cast<char *>(buffer->data_begin()), file_size);
+    if (!reader->eof())
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Snapshot file {} is larger than its reported size of {} bytes",
+            snapshot_info.path,
+            file_size);
+    return buffer;
 }
 
 nuraft::ptr<nuraft::buffer> KeeperSnapshotManager::serializeSnapshotToBuffer(const KeeperStorageSnapshot & snapshot) const
 {
     std::unique_ptr<WriteBufferFromNuraftBuffer> writer = std::make_unique<WriteBufferFromNuraftBuffer>();
     auto * buffer_raw_ptr = writer.get();
+
+    if (const size_t nodes_per_chunk = getSnapshotNodesPerChunk(keeper_context, compress_snapshots_zstd))
+    {
+        KeeperStorageSnapshot::serializeChunked(snapshot, *writer, keeper_context, snapshot_zstd_compression_level, nodes_per_chunk);
+        writer->finalize();
+        return buffer_raw_ptr->getBuffer();
+    }
+
     std::unique_ptr<WriteBuffer> compressed_writer;
     if (compress_snapshots_zstd)
-        compressed_writer = wrapWriteBufferWithCompressionMethod(std::move(writer), CompressionMethod::Zstd, 3);
+        compressed_writer = wrapWriteBufferWithCompressionMethod(
+            std::move(writer), CompressionMethod::Zstd, snapshot_zstd_compression_level);
     else
-        compressed_writer = std::make_unique<CompressedWriteBuffer>(*writer);
+        /// Pin `LZ4` explicitly: this is the legacy custom-frame snapshot format, so it must stay `LZ4`
+        /// independently of the server's default compression codec.
+        compressed_writer = std::make_unique<CompressedWriteBuffer>(*writer, CompressionCodecFactory::instance().get("LZ4", {}));
 
     KeeperStorageSnapshot::serialize(snapshot, *compressed_writer, keeper_context);
     compressed_writer->finalize();
@@ -1143,52 +1006,46 @@ bool KeeperSnapshotManager::isZstdCompressed(nuraft::ptr<nuraft::buffer> buffer)
     return memcmp(magic_from_buffer, ZSTD_COMPRESSED_MAGIC, 4) == 0;
 }
 
-SnapshotDeserializationResult KeeperSnapshotManager::deserializeSnapshotFromBuffer(nuraft::ptr<nuraft::buffer> buffer, bool load_full_storage) const
+std::unique_ptr<KeeperSnapshotReader> KeeperSnapshotManager::makeSnapshotReader(nuraft::ptr<nuraft::buffer> buffer) const
 {
     bool is_zstd_compressed = isZstdCompressed(buffer);
 
-    std::unique_ptr<ReadBufferFromNuraftBuffer> reader = std::make_unique<ReadBufferFromNuraftBuffer>(buffer);
-    std::unique_ptr<ReadBuffer> compressed_reader;
+    std::unique_ptr<ReadBuffer> in = std::make_unique<ReadBufferFromNuraftBuffer>(buffer);
 
     if (is_zstd_compressed)
-        compressed_reader = wrapReadBufferWithCompressionMethod(std::move(reader), CompressionMethod::Zstd);
+        in = wrapReadBufferWithCompressionMethod(std::move(in), CompressionMethod::Zstd);
     else
-        compressed_reader = std::make_unique<CompressedReadBuffer>(*reader);
+        in = std::make_unique<CompressedReadBuffer>(std::move(in));
+
+    auto reader = std::make_unique<KeeperSnapshotReader>(std::move(in), keeper_context);
+    if (is_zstd_compressed)
+        reader->detectChunks(buffer);
+    return reader;
+}
+
+SnapshotDeserializationResult KeeperSnapshotManager::deserializeSnapshotFromBuffer(
+    nuraft::ptr<nuraft::buffer> buffer, KeeperStorage & storage, bool allow_orphaned_nodes_removal) const
+{
+    auto reader = makeSnapshotReader(buffer);
+    reader->allow_orphaned_nodes_removal = allow_orphaned_nodes_removal;
+    storage.loadFromSnapshot(*reader);
 
     SnapshotDeserializationResult result;
-    result.storage = std::make_unique<KeeperStorage>(storage_tick_time, superdigest, keeper_context, /* initialize_system_nodes */ false);
-    KeeperStorageSnapshot::deserialize(result, *compressed_reader, keeper_context, load_full_storage);
-    if (load_full_storage)
-        result.storage->initializeSystemNodes();
+    result.snapshot_meta = reader->snapshot_meta;
+    result.cluster_config = reader->cluster_config;
+    result.removed_orphan_subtree_roots = std::move(reader->removed_orphan_subtree_roots);
+    result.removed_orphan_ephemeral_sessions = std::move(reader->removed_orphan_ephemeral_sessions);
     return result;
 }
 
 SnapshotMetadataPtr KeeperSnapshotManager::deserializeSnapshotMetadataFromBuffer(nuraft::ptr<nuraft::buffer> buffer) const
 {
-    /// `nuraft::buffer::pos(0)` resets the cursor. This method must leave the
-    /// buffer at offset `0` on success and on throw.
-    SCOPE_EXIT({ buffer->pos(0); });
-
-    bool is_zstd_compressed = isZstdCompressed(buffer);
-
-    std::unique_ptr<ReadBufferFromNuraftBuffer> reader = std::make_unique<ReadBufferFromNuraftBuffer>(buffer);
-    std::unique_ptr<ReadBuffer> compressed_reader;
-
-    if (is_zstd_compressed)
-        compressed_reader = wrapReadBufferWithCompressionMethod(std::move(reader), CompressionMethod::Zstd);
-    else
-        compressed_reader = std::make_unique<CompressedReadBuffer>(*reader);
-
-    uint8_t version = 0;
-    readBinary(version, *compressed_reader);
-    SnapshotVersion current_version = static_cast<SnapshotVersion>(version);
-    if (current_version > MAX_SUPPORTED_SNAPSHOT_VERSION)
-        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unsupported snapshot version {}", version);
-
-    return deserializeSnapshotMetadata(*compressed_reader);
+    auto reader = makeSnapshotReader(buffer);
+    reader->readMetadata();
+    return reader->snapshot_meta;
 }
 
-SnapshotDeserializationResult KeeperSnapshotManager::restoreFromLatestSnapshot()
+SnapshotDeserializationResult KeeperSnapshotManager::restoreFromLatestSnapshot(KeeperStorage & storage)
 {
     if (existing_snapshots.empty())
         return {};
@@ -1196,7 +1053,11 @@ SnapshotDeserializationResult KeeperSnapshotManager::restoreFromLatestSnapshot()
     auto buffer = deserializeLatestSnapshotBufferFromDisk();
     if (!buffer)
         return {};
-    return deserializeSnapshotFromBuffer(buffer);
+    /// Orphaned-nodes removal is deliberately NOT allowed here. `KeeperStateMachine::init` is the only
+    /// caller that removes orphans, because it is the only one whose caller (`KeeperServer::startup`)
+    /// afterwards verifies that no local log entry above the snapshot references the removed nodes.
+    /// Pruning from here would skip that verification and could silently diverge this replica.
+    return deserializeSnapshotFromBuffer(buffer, storage, /*allow_orphaned_nodes_removal=*/ false);
 }
 
 DiskPtr KeeperSnapshotManager::getDisk() const
@@ -1327,11 +1188,16 @@ void KeeperSnapshotManager::removeSnapshot(uint64_t log_idx)
 
 SnapshotFileInfoPtr KeeperSnapshotManager::writeSnapshotFile(const KeeperStorageSnapshot & snapshot)
 {
+    return writeSnapshotFile(
+        snapshot, getLatestSnapshotDisk(), getSnapshotFileName(snapshot.snapshot_meta->get_last_log_idx(), compress_snapshots_zstd));
+}
+
+SnapshotFileInfoPtr KeeperSnapshotManager::writeSnapshotFile(
+    const KeeperStorageSnapshot & snapshot, const DiskPtr & disk, const std::string & snapshot_file_name, bool checked_directory_sync)
+{
     auto up_to_log_idx = snapshot.snapshot_meta->get_last_log_idx();
-    auto snapshot_file_name = getSnapshotFileName(up_to_log_idx, compress_snapshots_zstd);
     auto tmp_snapshot_file_name = "tmp_" + snapshot_file_name;
 
-    auto disk = getLatestSnapshotDisk();
     std::unique_ptr<WriteBuffer> writer;
     std::unique_ptr<WriteBuffer> compressed_writer;
     try
@@ -1339,30 +1205,60 @@ SnapshotFileInfoPtr KeeperSnapshotManager::writeSnapshotFile(const KeeperStorage
         /// Create empty marker: if both tmp_<name> and <name> exist on restart, the snapshot
         /// is treated as incomplete and both are removed (see KeeperSnapshotManager constructor).
         {
+            auto dir_sync_guard = checked_directory_sync ? disk->getDirectorySyncGuard("") : nullptr;
             auto buf = disk->writeFile(tmp_snapshot_file_name);
             buf->finalize();
+            if (checked_directory_sync)
+            {
+                buf->sync();
+                if (dir_sync_guard)
+                    dir_sync_guard->sync();
+            }
         }
 
         writer = disk->writeFile(snapshot_file_name);
-        if (compress_snapshots_zstd)
-            compressed_writer = wrapWriteBufferWithCompressionMethod(std::move(writer), CompressionMethod::Zstd, 3);
+        /// The chunked writer and a CompressedWriteBuffer do not own the buffer they write into, so
+        /// in these cases the file buffer needs its own finalize and sync. The zstd decorator owns
+        /// it and forwards both. `KeeperSnapshotWrittenBytes` counts the uncompressed bytes.
+        WriteBuffer * unowned_file_buffer = nullptr;
+        size_t bytes_written = 0;
+        if (const size_t nodes_per_chunk = getSnapshotNodesPerChunk(keeper_context, compress_snapshots_zstd))
+        {
+            unowned_file_buffer = writer.get();
+            bytes_written = KeeperStorageSnapshot::serializeChunked(
+                snapshot, *writer, keeper_context, snapshot_zstd_compression_level, nodes_per_chunk);
+        }
         else
-            compressed_writer = std::make_unique<CompressedWriteBuffer>(*writer);
+        {
+            if (compress_snapshots_zstd)
+                compressed_writer = wrapWriteBufferWithCompressionMethod(
+                    std::move(writer), CompressionMethod::Zstd, snapshot_zstd_compression_level);
+            else
+            {
+                unowned_file_buffer = writer.get();
+                /// Pin `LZ4` explicitly: this is the legacy custom-frame snapshot format, so it must stay `LZ4`
+                /// independently of the server's default compression codec.
+                compressed_writer = std::make_unique<CompressedWriteBuffer>(*writer, CompressionCodecFactory::instance().get("LZ4", {}));
+            }
 
-        const size_t bytes_before = compressed_writer->count();
-        KeeperStorageSnapshot::serialize(snapshot, *compressed_writer, keeper_context);
-        const size_t bytes_written = compressed_writer->count() - bytes_before;
+            const size_t bytes_before = compressed_writer->count();
+            KeeperStorageSnapshot::serialize(snapshot, *compressed_writer, keeper_context);
+            bytes_written = compressed_writer->count() - bytes_before;
+            compressed_writer->finalize();
+        }
         ProfileEvents::increment(ProfileEvents::KeeperSnapshotWrittenBytes, bytes_written);
 
-        compressed_writer->finalize();
+        if (unowned_file_buffer)
+            unowned_file_buffer->finalize();
+        WriteBuffer & file_buffer = unowned_file_buffer ? *unowned_file_buffer : *compressed_writer;
 
         Stopwatch watch;
-        compressed_writer->sync();
+        file_buffer.sync();
         ProfileEvents::increment(ProfileEvents::KeeperSnapshotFileSyncMicroseconds, watch.elapsedMicroseconds());
 
         compressed_writer.reset();
         writer.reset();
-        disk->removeFile(tmp_snapshot_file_name);
+        removeSnapshotMarker(disk, tmp_snapshot_file_name, checked_directory_sync);
     }
     catch (...)
     {
@@ -1373,6 +1269,71 @@ SnapshotFileInfoPtr KeeperSnapshotManager::writeSnapshotFile(const KeeperStorage
     }
 
     return makeManagedSnapshotFileInfo(snapshot_file_name, disk, up_to_log_idx);
+}
+
+SnapshotFileInfoPtr KeeperSnapshotManager::rewriteSnapshotAfterRecovery(const KeeperStorageSnapshot & snapshot)
+{
+    if (keeper_context->getServerState() != KeeperContext::Phase::INIT)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Snapshot recovery is only allowed during startup");
+
+    const auto log_idx = snapshot.snapshot_meta->get_last_log_idx();
+    auto original = existing_snapshots.at(log_idx);
+    const auto generation = getSnapshotRecoveryGeneration(original->path);
+    if (generation == std::numeric_limits<uint64_t>::max())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Snapshot recovery generation overflow for index {}", log_idx);
+
+    /// Never replace an existing file: plain object storage cannot rename, and replacement on
+    /// other object disks can unlink the destination before installing the source. The marker
+    /// protects an incomplete write; removing it commits the higher recovery generation on disk.
+    auto repaired = writeSnapshotFile(
+        snapshot,
+        getLatestSnapshotDisk(),
+        getSnapshotFileName(log_idx, compress_snapshots_zstd, generation + 1),
+        /*checked_directory_sync=*/true);
+
+    /// From this point the repaired file must survive any subsequent failure. Restart will prefer
+    /// it and finish archiving old copies, so never retire it as an unpublished write.
+    auto & old_copies = retained_duplicate_snapshots[log_idx];
+    old_copies.push_back(original);
+    existing_snapshots.at(log_idx) = repaired;
+    while (!old_copies.empty())
+    {
+        archiveSnapshotFile(old_copies.back());
+        old_copies.pop_back();
+    }
+    retained_duplicate_snapshots.erase(log_idx);
+    LOG_WARNING(log, "Persisted recovered snapshot {} at {} on disk {}", log_idx, repaired->path, repaired->disk->getName());
+    return repaired;
+}
+
+void KeeperSnapshotManager::archiveSnapshotFile(const SnapshotFileInfoPtr & file_info)
+{
+    const auto & disk = file_info->disk;
+    if (!file_info->path.starts_with("orphaned_"))
+    {
+        auto backup_path = "orphaned_" + file_info->path;
+        {
+            auto dir_sync_guard = disk->getDirectorySyncGuard("");
+            auto reader = disk->readFile(file_info->path, getReadSettings());
+            auto writer = disk->writeFile(backup_path);
+            copyData(*reader, *writer);
+            writer->finalize();
+            writer->sync();
+            if (dir_sync_guard)
+                dir_sync_guard->sync();
+        }
+
+        auto dir_sync_guard = disk->getDirectorySyncGuard("");
+        disk->removeFile(file_info->path);
+        /// A failed directory sync can be retried without trying to read an already removed file.
+        file_info->path.swap(backup_path);
+        LOG_WARNING(
+            log, "Removed superseded snapshot {} after preserving it at {} on disk {}", backup_path, file_info->path, disk->getName());
+        if (dir_sync_guard)
+            dir_sync_guard->sync();
+    }
+    else if (auto dir_sync_guard = disk->getDirectorySyncGuard(""))
+        dir_sync_guard->sync();
 }
 
 SnapshotFileInfoPtr KeeperSnapshotManager::serializeSnapshotToDisk(const KeeperStorageSnapshot & snapshot)
@@ -1561,6 +1522,486 @@ SnapshotFileInfoPtr KeeperSnapshotManager::getSnapshotPin(uint64_t log_idx) cons
     if (it == existing_snapshots.end())
         return nullptr;
     return it->second;
+}
+
+KeeperSnapshotReader::KeeperSnapshotReader(std::unique_ptr<ReadBuffer> in_, KeeperContextPtr keeper_context_)
+    : keeper_context(keeper_context_), in(std::move(in_)) {}
+
+void KeeperSnapshotReader::readMetadata()
+{
+    uint8_t version = 0;
+    readBinary(version, *in);
+    if (version > static_cast<uint8_t>(MAX_SUPPORTED_SNAPSHOT_VERSION))
+        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unsupported snapshot version {}", version);
+    current_version = static_cast<SnapshotVersion>(version);
+
+    snapshot_meta = deserializeSnapshotMetadata(*in);
+
+    if (version >= SnapshotVersion::V5)
+    {
+        readBinary(commit_zxid, *in);
+        uint8_t digest_version = 0;
+        readBinary(digest_version, *in);
+        if (digest_version != static_cast<uint8_t>(KeeperDigestVersion::NO_DIGEST))
+        {
+            readBinary(nodes_digest, *in);
+            if (digest_version != static_cast<uint8_t>(KEEPER_CURRENT_DIGEST_VERSION))
+                nodes_digest = 0;
+        }
+    }
+    else
+    {
+        commit_zxid = snapshot_meta->get_last_log_idx();
+        old_snapshot_zxid = commit_zxid;
+    }
+
+    readBinary(session_id_counter, *in);
+}
+
+void KeeperSnapshotReader::readACLMapAndNodeCount()
+{
+    /// Before V1 we serialized ACL without acl_map
+    if (current_version >= SnapshotVersion::V1)
+    {
+        size_t acls_map_size = 0;
+
+        readBinary(acls_map_size, *in);
+        size_t current_map_size = 0;
+        while (current_map_size < acls_map_size)
+        {
+            ACLId acl_id = 0;
+            if (current_version >= SnapshotVersion::V7)
+            {
+                readBinary(acl_id, *in);
+            }
+            else
+            {
+                /// V1-V6 stored acl_id as uint64_t (8 bytes)
+                uint64_t acl_id_64 = 0;
+                readBinary(acl_id_64, *in);
+                chassert(acl_id_64 <= std::numeric_limits<ACLId>::max());
+                acl_id = static_cast<ACLId>(acl_id_64);
+            }
+
+            size_t acls_size = 0;
+            readBinary(acls_size, *in);
+            Coordination::ACLs acls;
+            for (size_t i = 0; i < acls_size; ++i)
+            {
+                Coordination::ACL acl;
+                readBinary(acl.permissions, *in);
+                readBinary(acl.scheme, *in);
+                readBinary(acl.id, *in);
+                acls.push_back(acl);
+            }
+
+            if (!keeper_context->shouldBlockACL())
+                acl_map.addMapping(acl_id, acls);
+            current_map_size++;
+        }
+    }
+
+    readBinary(node_count, *in);
+}
+
+bool KeeperSnapshotReader::detectChunks(nuraft::ptr<nuraft::buffer> buffer)
+{
+    const char * data = reinterpret_cast<const char *>(buffer->data_begin());
+    const size_t size = buffer->size();
+
+    if (size < CHUNKED_SNAPSHOT_TRAILER_SIZE
+        || unalignedLoadLittleEndian<UInt32>(data + size - sizeof(UInt32)) != CHUNKED_SNAPSHOT_TAG)
+        return false;
+
+    const auto reject = [&](std::string_view reason)
+    {
+        LOG_WARNING(getLogger("KeeperSnapshotReader"), "The chunk index of the snapshot is not valid ({}), the snapshot is read sequentially", reason);
+        chunks.clear();
+        return false;
+    };
+
+    /// The skippable frame: magic, content size, content (the index and the trailer). Its size, and so
+    /// the number of chunks, is known from `index_offset` alone, so all sizes are checked before the
+    /// frame is parsed, and no read of the parse below can fail.
+
+    /// Magic and content size.
+    constexpr size_t frame_header_size = 2 * sizeof(UInt32);
+    /// Version, chunk count, tail offset and tail size.
+    constexpr size_t fixed_fields_size = sizeof(UInt8) + 3 * sizeof(UInt64);
+    /// Offset, compressed size and node count of one chunk.
+    constexpr size_t chunk_fields_size = 3 * sizeof(UInt64);
+    /// `CityHash64` of the fields, then the trailer.
+    constexpr size_t checksum_and_trailer_size = sizeof(UInt64) + CHUNKED_SNAPSHOT_TRAILER_SIZE;
+    const UInt64 index_offset = unalignedLoadLittleEndian<UInt64>(data + size - CHUNKED_SNAPSHOT_TRAILER_SIZE);
+    /// The frame must fit before the end, and hold at least an index with no chunks. Checked in this
+    /// order, `size - index_offset` cannot wrap around.
+    if (index_offset > size || size - index_offset < frame_header_size + fixed_fields_size + checksum_and_trailer_size)
+        return reject("index offset out of range");
+    /// The frame goes from `index_offset` to the end of the snapshot.
+    const size_t frame_size = size - index_offset;
+    /// The fields that the checksum covers: the frame without its header, the checksum and the trailer.
+    const size_t fields_size = frame_size - frame_header_size - checksum_and_trailer_size;
+    /// After the fixed fields, only whole chunk entries are left.
+    if ((fields_size - fixed_fields_size) % chunk_fields_size != 0)
+        return reject("index size does not match a whole number of chunks");
+
+    /// Parsed in the order in which `writeChunkedSnapshotIndex` writes it.
+    ReadBufferFromMemory frame(data + index_offset, frame_size);
+    const auto read_uint64 = [&]
+    {
+        UInt64 value = 0;
+        readBinaryLittleEndian(value, frame);
+        return value;
+    };
+
+    UInt32 magic = 0;
+    UInt32 content_size = 0;
+    readBinaryLittleEndian(magic, frame);
+    readBinaryLittleEndian(content_size, frame);
+    if (magic != CHUNKED_SNAPSHOT_SKIPPABLE_MAGIC || content_size != frame_size - frame_header_size)
+        return reject("no skippable frame at the index offset");
+
+    const char * const fields_begin = frame.position();
+    UInt8 index_version = 0;
+    readBinaryLittleEndian(index_version, frame);
+    if (index_version != CHUNKED_SNAPSHOT_INDEX_VERSION)
+        return reject(fmt::format("unknown index version {}", static_cast<unsigned>(index_version)));
+    const UInt64 num_chunks = read_uint64();
+    /// The count must be the number of entries that the size has room for.
+    if (num_chunks != (fields_size - fixed_fields_size) / chunk_fields_size)
+        return reject("index size does not match the chunk count");
+    chunks.resize(num_chunks);
+    for (auto & chunk : chunks)
+    {
+        chunk.offset = read_uint64();
+        chunk.compressed_size = read_uint64();
+        chunk.nodes = read_uint64();
+    }
+    tail_offset = read_uint64();
+    tail_compressed_size = read_uint64();
+
+    if (read_uint64() != CityHash_v1_0_2::CityHash64(fields_begin, fields_size))
+        return reject("index checksum mismatch");
+    /// Only the trailer is left, and it was read at the start.
+    chassert(frame.available() == CHUNKED_SNAPSHOT_TRAILER_SIZE);
+
+    /// Each indexed range must be exactly one ZSTD frame, and the frames must follow each other with
+    /// no gap: header, chunks, tail, index. Then every byte of the snapshot is in a known frame.
+    const auto is_frame_at = [&](size_t offset, size_t compressed_size)
+    {
+        if (offset >= index_offset || compressed_size == 0 || compressed_size > index_offset - offset)
+            return false;
+        const size_t found_size = ZSTD_findFrameCompressedSize(data + offset, index_offset - offset);
+        return !ZSTD_isError(found_size) && found_size == compressed_size;
+    };
+
+    size_t expected_offset = chunks.empty() ? tail_offset : chunks.front().offset;
+    if (!is_frame_at(0, expected_offset))
+        return reject("no header frame before the first chunk");
+    for (size_t i = 0; i < chunks.size(); ++i)
+    {
+        if (chunks[i].offset != expected_offset || chunks[i].nodes == 0 || !is_frame_at(chunks[i].offset, chunks[i].compressed_size))
+            return reject(fmt::format("chunk {} is not one ZSTD frame with nodes after the previous frame", i));
+        expected_offset = chunks[i].offset + chunks[i].compressed_size;
+    }
+    if (tail_offset != expected_offset || !is_frame_at(tail_offset, tail_compressed_size) || tail_offset + tail_compressed_size != index_offset)
+        return reject("the tail frame does not follow the last chunk or does not end at the index");
+
+    source = std::move(buffer);
+    return true;
+}
+
+std::vector<std::unique_ptr<KeeperSnapshotReader::Stream>> KeeperSnapshotReader::createStreams(size_t n)
+{
+    chassert(n >= 1);
+    std::vector<std::unique_ptr<Stream>> streams;
+
+    /// V0 snapshots store ACLs inline, and `readNodeDataAndStats` converts them on the fly, so they
+    /// are read sequentially.
+    size_t indexed_nodes = 0;
+    for (const auto & chunk : chunks)
+        indexed_nodes += chunk.nodes;
+    if (n > 1 && !chunks.empty() && current_version >= SnapshotVersion::V1)
+    {
+        if (indexed_nodes == node_count)
+        {
+            chunked_streams = true;
+            const size_t num_streams = std::min(n, chunks.size());
+            for (size_t i = 0; i < num_streams; ++i)
+                streams.push_back(std::unique_ptr<Stream>(new Stream(*this, /*chunked_=*/ true)));
+            return streams;
+        }
+        LOG_WARNING(
+            getLogger("KeeperSnapshotReader"),
+            "The chunk index of the snapshot has {} nodes, the snapshot has {}, the snapshot is read sequentially",
+            indexed_nodes,
+            node_count);
+    }
+
+    streams.push_back(std::unique_ptr<Stream>(new Stream(*this, /*chunked_=*/ false)));
+    return streams;
+}
+
+bool KeeperSnapshotReader::Stream::readNodePathSize(size_t & out_path_size)
+{
+    if (chunked)
+    {
+        while (nodes_left_in_chunk == 0)
+        {
+            /// A chunk must end with its last node.
+            if (chunk_in && !chunk_in->eof())
+                throw Exception(ErrorCodes::CORRUPTED_DATA, "Chunk {} of the snapshot has data after its last node", current_chunk);
+
+            const size_t chunk_idx = parent.next_chunk.fetch_add(1, std::memory_order_relaxed);
+            if (chunk_idx >= parent.chunks.size())
+            {
+                chunk_in.reset();
+                in = nullptr;
+                return false;
+            }
+
+            const auto & chunk = parent.chunks[chunk_idx];
+            chunk_in = wrapReadBufferWithCompressionMethod(
+                std::make_unique<ReadBufferFromMemory>(parent.source->data_begin() + chunk.offset, chunk.compressed_size),
+                CompressionMethod::Zstd);
+            in = chunk_in.get();
+            current_chunk = chunk_idx;
+            nodes_left_in_chunk = chunk.nodes;
+        }
+        --nodes_left_in_chunk;
+    }
+    else if (nodes_read >= parent.node_count)
+        return false;
+
+    ++nodes_read;
+    readVarUInt(out_path_size, *in);
+    chassert(out_path_size != 0);
+    return true;
+}
+
+void KeeperSnapshotReader::Stream::readNodePathAndDataSize(char * out_path, size_t path_size, size_t & out_data_size)
+{
+    in->readStrict(out_path, path_size);
+    readVarUInt(out_data_size, *in);
+
+    if (out_data_size > static_cast<size_t>(INT32_MAX))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Node data size in snapshot is too big: {}", out_data_size);
+}
+
+void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, char * out_data, size_t data_size, KeeperNodeStats & out_stats)
+{
+    bool cleanup_acl = parent.keeper_context->shouldBlockACL();
+    SnapshotVersion version = parent.current_version;
+
+    in->readStrict(out_data, data_size);
+
+    bool add_usage = true;
+    if (version >= SnapshotVersion::V7)
+    {
+        readBinary(out_stats.acl_id, *in);
+    }
+    else if (version >= SnapshotVersion::V1)
+    {
+        /// V1-V6 stored acl_id as uint64_t
+        uint64_t acl_id_64 = 0;
+        readBinary(acl_id_64, *in);
+
+        /// Some strange ACL ID during deserialization from ZooKeeper
+        if (acl_id_64 == std::numeric_limits<uint64_t>::max())
+            acl_id_64 = 0;
+
+        chassert(acl_id_64 <= std::numeric_limits<ACLId>::max());
+        out_stats.acl_id = static_cast<ACLId>(acl_id_64);
+    }
+    else if (version == SnapshotVersion::V0)
+    {
+        /// Deserialize ACL
+        size_t acls_size = 0;
+        readBinary(acls_size, *in);
+        Coordination::ACLs acls;
+        for (size_t i = 0; i < acls_size; ++i)
+        {
+            Coordination::ACL acl;
+            readBinary(acl.permissions, *in);
+            readBinary(acl.scheme, *in);
+            readBinary(acl.id, *in);
+            acls.push_back(acl);
+        }
+
+        add_usage = false; // convertACLs increments usage counter
+        if (!cleanup_acl)
+            out_stats.acl_id = parent.acl_map.convertACLs(acls);
+    }
+
+    if (cleanup_acl)
+        out_stats.acl_id = 0;
+    else if (add_usage && chunked)
+    {
+        if (out_stats.acl_id != 0)
+            ++acl_usage[out_stats.acl_id];
+    }
+    else if (add_usage)
+        parent.acl_map.addUsage(out_stats.acl_id);
+
+    if (version < SnapshotVersion::V6)
+    {
+        bool is_sequential = false;
+        readBinary(is_sequential, *in);
+    }
+
+    /// Deserialize stat
+    /// (Reset flags and children count first, in case the caller reuses `out_stats` across nodes.)
+    out_stats.ctime_and_flags = 0;
+    out_stats.num_children = 0;
+    out_stats.data_size = static_cast<uint32_t>(data_size);
+    readBinary(out_stats.czxid, *in);
+    readBinary(out_stats.mzxid, *in);
+    int64_t ctime = 0;
+    readBinary(ctime, *in);
+    out_stats.setCTime(ctime);
+    readBinary(out_stats.mtime, *in);
+    readBinary(out_stats.version, *in);
+    readBinary(out_stats.cversion, *in);
+    readBinary(out_stats.aversion, *in);
+    int64_t ephemeral_owner = 0;
+    readBinary(ephemeral_owner, *in);
+
+    if (version < SnapshotVersion::V6)
+    {
+        int32_t data_length = 0;
+        readBinary(data_length, *in);
+    }
+    int32_t num_children = 0;
+    readBinary(num_children, *in);
+
+    if (ephemeral_owner == KeeperNodeStats::CONTAINER_EPHEMERAL_OWNER)
+        out_stats.makeContainer();
+    else if (ephemeral_owner != 0)
+        out_stats.makeEphemeral(ephemeral_owner);
+
+    readBinary(out_stats.pzxid, *in);
+
+    if (version >= SnapshotVersion::V7)
+    {
+        int64_t seq_num = 0;
+        readBinary(seq_num, *in);
+        if (!out_stats.isEphemeral())
+            out_stats.setSeqNum(seq_num);
+    }
+    else
+    {
+        int32_t seq_num = 0;
+        readBinary(seq_num, *in);
+        if (!out_stats.isEphemeral())
+            out_stats.setSeqNum(seq_num);
+    }
+
+    if (version >= SnapshotVersion::V4 && version <= SnapshotVersion::V5)
+    {
+        uint64_t size_bytes = 0;
+        readBinary(size_bytes, *in);
+    }
+
+    if (version >= SnapshotVersion::V8)
+    {
+        bool has_ttl = false;
+        readBinary(has_ttl, *in);
+        if (has_ttl)
+        {
+            int64_t ttl_ms = 0;
+            readBinary(ttl_ms, *in);
+            out_stats.makeTTL(ttl_ms);
+        }
+    }
+
+    if (!out_stats.isEphemeral() && !out_stats.isTTL())
+        out_stats.setNumChildren(num_children);
+
+    /// Refuse to load system nodes from snapshot.
+    auto match_result = Coordination::matchPath(path, keeper_system_path);
+    if (match_result == Coordination::PathMatchResult::IS_CHILD)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Snapshot contains system node: {}", path);
+    if (match_result == Coordination::PathMatchResult::EXACT &&
+        (out_stats.data_size != 0 || out_stats.mzxid != 0))
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Snapshot contains system root node {} with unexpected data ({} bytes) or stats (mzxid={})",
+            path, out_stats.data_size, out_stats.mzxid);
+}
+
+void KeeperSnapshotReader::finishStreams(std::vector<std::unique_ptr<Stream>> streams)
+{
+    if (chunked_streams)
+    {
+        size_t nodes_read = 0;
+        for (const auto & stream : streams)
+        {
+            for (const auto & [acl_id, count] : stream->acl_usage)
+                acl_map.addUsage(acl_id, count);
+            nodes_read += stream->nodes_read;
+        }
+
+        /// Each chunk is read whole by one stream, and the chunks have `node_count` nodes in total.
+        if (nodes_read != node_count)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunked snapshot streams read {} nodes, the snapshot has {}", nodes_read, node_count);
+
+        /// The tail follows the last chunk.
+        in = wrapReadBufferWithCompressionMethod(
+            std::make_unique<ReadBufferFromMemory>(source->data_begin() + tail_offset, tail_compressed_size), CompressionMethod::Zstd);
+    }
+
+    /// The snapshot's ACL map may contain ACLs that are not referenced by any node, e.g. ACLs
+    /// that were referenced only by uncommitted nodes.
+    acl_map.removeUnusedACLs();
+}
+
+void KeeperSnapshotReader::readSessionsAndClusterConfig(KeeperStorage & storage)
+{
+    size_t active_sessions_size = 0;
+    readBinary(active_sessions_size, *in);
+
+    size_t current_session_size = 0;
+    while (current_session_size < active_sessions_size)
+    {
+        int64_t active_session_id = 0;
+        int64_t timeout = 0;
+        readBinary(active_session_id, *in);
+        readBinary(timeout, *in);
+        storage.addSessionID(active_session_id, timeout);
+
+        if (current_version >= SnapshotVersion::V1)
+        {
+            size_t session_auths_size = 0;
+            readBinary(session_auths_size, *in);
+
+            typename KeeperStorage::AuthIDs ids;
+            size_t session_auth_counter = 0;
+            while (session_auth_counter < session_auths_size)
+            {
+                String scheme;
+                String id;
+                readBinary(scheme, *in);
+                readBinary(id, *in);
+                ids.emplace_back(typename KeeperStorage::AuthID{scheme, id});
+
+                session_auth_counter++;
+            }
+            if (!ids.empty())
+                storage.committed_session_and_auth[active_session_id] = ids;
+        }
+        current_session_size++;
+    }
+
+    /// Optional cluster config
+    if (!in->eof())
+    {
+        size_t data_size = 0;
+        readVarUInt(data_size, *in);
+        auto buffer = nuraft::buffer::alloc(data_size);
+        in->readStrict(reinterpret_cast<char *>(buffer->data_begin()), data_size);
+        buffer->pos(0);
+        cluster_config = ClusterConfig::deserialize(*buffer);
+    }
 }
 
 }
