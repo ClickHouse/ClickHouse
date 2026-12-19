@@ -13,13 +13,13 @@ SET input_format_parquet_bloom_filter_push_down = 0, input_format_parquet_dictio
 -- Row groups of 10000 rows, pages of 1000 values. Every row group and page holds 1% NULLs and -1 otherwise.
 INSERT INTO FUNCTION file(currentDatabase() || '_mixed.parquet', Parquet)
     SELECT if(number % 100 = 0, NULL, -1)::Nullable(Int64) AS id FROM numbers(20000)
-    SETTINGS output_format_parquet_row_group_size = 10000, max_block_size = 1000,
+    SETTINGS output_format_parquet_row_group_size = 10000, output_format_parquet_row_group_size_bytes = 1000000000, max_block_size = 1000,
         output_format_parquet_write_page_index = 1, output_format_parquet_data_page_size = 1,
         output_format_parquet_batch_size = 1000, output_format_parquet_max_dictionary_size = 0;
 -- Row group 0 is all NULL; row group 1 holds 10000..19999.
 INSERT INTO FUNCTION file(currentDatabase() || '_all_null.parquet', Parquet)
     SELECT if(number < 10000, NULL, number)::Nullable(Int64) AS id FROM numbers(20000)
-    SETTINGS output_format_parquet_row_group_size = 10000, max_block_size = 1000,
+    SETTINGS output_format_parquet_row_group_size = 10000, output_format_parquet_row_group_size_bytes = 1000000000, max_block_size = 1000,
         output_format_parquet_write_page_index = 1, output_format_parquet_data_page_size = 1,
         output_format_parquet_batch_size = 1000, output_format_parquet_max_dictionary_size = 0;
 
