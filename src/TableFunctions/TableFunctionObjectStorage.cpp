@@ -516,7 +516,7 @@ public:
     /// table would turn into an S3-compatibility one (another API and other credentials). Refuse to create one, as
     /// `ENGINE = GCS` stays on the S3-compatibility backend for the same reason. A stored definition is not refused: it
     /// was created without the setting, and it is attached on the S3-compatibility backend whatever the setting is.
-    void checkCanBeUsedToCreateTable(const ContextPtr & context) const override
+    void checkCanBeUsedToCreateTable(const ContextPtr & context, bool /* is_restore_with_known_structure */) const override
     {
         if (!arguments_from_stored_definition && context->getSettingsRef()[Setting::use_native_gcs])
             throw Exception(

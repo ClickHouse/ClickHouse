@@ -133,7 +133,9 @@ public:
 
     /// Like `canBeUsedToCreateTable`, for a table function that may be used to create a table only under some settings of
     /// the query. Throws if it may not. Called with the arguments parsed, see `setReplayedDefinition`.
-    virtual void checkCanBeUsedToCreateTable(const ContextPtr & /* context */) const {}
+    /// `is_restore_with_known_structure` tells that the table is restored from a backup that has its columns. Then
+    /// the function is not needed for the structure, and what it reads may be absent where the table is restored.
+    virtual void checkCanBeUsedToCreateTable(const ContextPtr & /* context */, bool /* is_restore_with_known_structure */) const {}
 
     /// Whether the storage this table function returns is chosen by the current user's grants
     /// (e.g. `viewIfPermitted`). Such a function cannot appear anywhere in a persisted table

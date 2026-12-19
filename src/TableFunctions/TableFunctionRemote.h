@@ -27,12 +27,33 @@ public:
 
     bool needStructureConversion() const override { return false; }
 
+    void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override;
+
+    void checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const override;
+
+    /// Checks that the user of `context` may read from `target_function`: a table function that is the target of a table
+    /// defined with the `remote` table function or with the `Remote` table engine, when the table has a local shard.
+    /// Throws if not.
+    static void checkAccessToTargetFunction(const ASTPtr & target_function, const ContextPtr & context);
+
 private:
 
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
     const char * getStorageEngineName() const override { return "Distributed"; }
 
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+
+    bool hasLocalShard() const;
+
+    /// Throws if the target is a table on a local shard and a row policy of the user of `context` filters it.
+    void throwIfRowPolicyFiltersLocalTarget(const ContextPtr & context) const;
+
+    /// Calls `throwIfRowPolicyFiltersLocalTarget` for each function of the `remote` family in `ast`.
+    static void throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context);
+
+    /// Calls `evaluateArgumentsOfTableDefinition` for each table function in `ast` that is not nested in a function of
+    /// the `remote` family, which does it for its own target.
+    static void evaluateArgumentsOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context);
 
     std::string name;
     bool is_cluster_function;

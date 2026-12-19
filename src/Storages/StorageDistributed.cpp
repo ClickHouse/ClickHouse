@@ -110,6 +110,7 @@
 #include <Storages/Distributed/parseRemoteFunctionArguments.h>
 
 #include <Storages/buildQueryTreeForShard.h>
+#include <TableFunctions/TableFunctionRemote.h>
 #include <Storages/extractTableFunctionFromSelectQuery.h>
 #include <Storages/IStorageCluster.h>
 
@@ -3044,7 +3045,8 @@ void registerStorageRemote(StorageFactory & factory)
         /// to this server under the engine credentials, while `CREATE` never validated the creator's
         /// access to the function's underlying tables. For a local shard,
         /// `getStructureOfRemoteTableInShard` runs the table function through
-        /// `getActualTableStructureWithAccess`, which performs exactly that check.
+        /// `getActualTableStructureWithAccess`, which checks the access to what the structure requires,
+        /// and then a query to the function is analyzed under the user's context, which checks the rest.
         ///
         /// These access checks validate the user-supplied definition and must run when it is first
         /// introduced: a `CREATE`, a user `ATTACH` query that carries a full definition, or a backup
@@ -3108,6 +3110,13 @@ void registerStorageRemote(StorageFactory & factory)
                     parsed.remote_table_id,
                     args.getLocalContext(),
                     parsed.remote_table_function_ptr);
+
+                /// The structure of the function can require less than a query to it: the structure of a nested
+                /// `remote` or of `loop` over a table requires only `SHOW COLUMNS` of the table. So a query to the function
+                /// is analyzed as the user, see `TableFunctionRemote::checkAccessToTargetFunction`.
+                if (analyze_table_function_target)
+                    TableFunctionRemote::checkAccessToTargetFunction(parsed.remote_table_function_ptr, args.getLocalContext());
+
                 if (columns.empty())
                 {
                     columns = std::move(inferred);
