@@ -22,6 +22,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/hasNullable.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/PackedFilesReader.h>
 #include <IO/ReadBufferFromString.h>
@@ -31,6 +32,9 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/MergeTreeTransaction/VersionMetadataOnKeeper.h>
+#endif
 #include <Interpreters/TransactionManager.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ExpressionElementParsers.h>
@@ -118,6 +122,8 @@ namespace CurrentMetrics
 namespace ProfileEvents
 {
     extern const Event LoadedStatisticsMicroseconds;
+    extern const Event LoadedPartStatistics;
+    extern const Event LoadedPartStatisticsMicroseconds;
     extern const Event UniqueKeySSTReaderCacheHits;
     extern const Event UniqueKeySSTReaderCacheMisses;
 }
@@ -316,25 +322,28 @@ void MergeTreePartMinMaxIndex::update(const Block & block, const NamesAndTypesLi
         hyperrectangle.reserve(columns_to_update.size());
 
     size_t i = 0;
-    for (const auto & [column_name, _] : columns_to_update)
+    for (const auto & [column_name, column_type] : columns_to_update)
     {
-        FieldRef min_value;
-        FieldRef max_value;
-        /// Next to a `Map` column `a` and a `Tuple` column `a.key_x`, the subcolumn `a.key_x.y` is the element
-        /// of `a.key_x`, not a subcolumn of the value of the key `x.y` of `a`.
-        const ColumnWithTypeAndName column_and_type = block.has(column_name)
-            ? block.getByName(column_name)
-            : table_columns.getSubcolumnFromBlock(block, column_name);
-        const auto & src_column = column_and_type.column;
-        /// Only LowCardinality needs unwrapping to expose a nested Nullable; gate the call so other
-        /// columns are untouched. LC(Nullable(T)) then takes getExtremesNullLast (keeps the +inf NULL
-        /// sentinel; otherwise mixed NULL/non-NULL parts lose it and IS NULL wrongly prunes). getExtremes
-        /// on LC materializes internally too, so this adds no extra work.
-        const auto column = src_column->lowCardinality() ? src_column->convertToFullColumnIfLowCardinality() : src_column;
-        if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
-            column_nullable->getExtremesNullLast(min_value, max_value, 0, column->size());
-        else
-            column->getExtremes(min_value, max_value, 0, column->size());
+        FieldRef min_value = NEGATIVE_INFINITY;
+        FieldRef max_value = POSITIVE_INFINITY;
+        if (hasMeaningfulFieldExtremes(*column_type))
+        {
+            /// Next to a `Map` column `a` and a `Tuple` column `a.key_x`, the subcolumn `a.key_x.y` is the element
+            /// of `a.key_x`, not a subcolumn of the value of the key `x.y` of `a`.
+            const ColumnWithTypeAndName column_and_type = block.has(column_name)
+                ? block.getByName(column_name)
+                : table_columns.getSubcolumnFromBlock(block, column_name);
+            const auto & src_column = column_and_type.column;
+            /// Only LowCardinality needs unwrapping to expose a nested Nullable; gate the call so other
+            /// columns are untouched. LC(Nullable(T)) then takes getExtremesNullLast (keeps the +inf NULL
+            /// sentinel; otherwise mixed NULL/non-NULL parts lose it and IS NULL wrongly prunes). getExtremes
+            /// on LC materializes internally too, so this adds no extra work.
+            const auto column = src_column->lowCardinality() ? src_column->convertToFullColumnIfLowCardinality() : src_column;
+            if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
+                column_nullable->getExtremesNullLast(min_value, max_value, 0, column->size());
+            else
+                column->getExtremes(min_value, max_value, 0, column->size());
+        }
 
         if (!initialized)
             hyperrectangle.emplace_back(min_value, true, max_value, true);
@@ -655,7 +664,8 @@ IMergeTreeDataPart::IMergeTreeDataPart(
     const MutableDataPartStoragePtr & data_part_storage_,
     Type part_type_,
     const IMergeTreeDataPart * parent_part_,
-    PartDirIntent intent)
+    PartDirIntent intent,
+    [[maybe_unused]] bool persist_version_metadata)
     : DataPartStorageHolder(data_part_storage_)
     , storage(storage_)
     , name(mutable_name)
@@ -669,7 +679,34 @@ IMergeTreeDataPart::IMergeTreeDataPart(
     , mutable_name(name_)
 {
     auto component_guard = Coordination::setCurrentComponent("IMergeTreeDataPart::IMergeTreeDataPart");
-    version = std::make_unique<VersionMetadataOnDisk>(this, intent);
+#if CLICKHOUSE_CLOUD
+    /// NOLINT(storage-cast): `storage` is the part's own table, never a proxy.
+    if (const auto * smt = dynamic_cast<const StorageSharedMergeTree *>(&storage))
+    {
+        /// Temporary, attaching and projection parts are not committed, so they have no version znode.
+        auto part_dir = getDataPartStorage().getPartDirectory();
+        bool persist_data = persist_version_metadata
+            && !part_dir.starts_with("tmp_")
+            && !part_dir.starts_with("detached/attaching_")
+            && !part_dir.ends_with(".proj")
+            && !part_dir.ends_with(".tmp_proj");
+
+        LOG_TEST(storage.log, "IMergeTreeDataPart {}, part_dir {}, persist_data {}", name, part_dir, persist_data);
+
+        /// No znode exists at this path, so a Keeper access by mistake fails.
+        String version_metadata_zk_path;
+        if (persist_data)
+            version_metadata_zk_path = smt->getZooKeeperVirtualPartsPathInPartition(info.getPartitionId()) + "/" + name;
+        else
+            version_metadata_zk_path = smt->getZooKeeperPath() + "/not_existing_path/" + name;
+
+        version = std::make_unique<VersionMetadataOnKeeper>(name, &storage, version_metadata_zk_path, persist_data);
+    }
+    else
+#endif
+    {
+        version = std::make_unique<VersionMetadataOnDisk>(this, intent);
+    }
 
     if (parent_part)
     {
@@ -892,6 +929,9 @@ std::pair<DayNum, DayNum> IMergeTreeDataPart::getMinMaxDate() const
     if (storage.minmax_idx_date_column_pos != -1 && getMinMaxIndex()->initialized && !info.isPatch())
     {
         const auto & hyperrectangle = getMinMaxIndex()->hyperrectangle[storage.minmax_idx_date_column_pos];
+        /// The range of a column without a file in the part is unknown, see `MergeTreePartMinMaxIndex::load`.
+        if (hyperrectangle.left.isNull() || hyperrectangle.right.isNull())
+            return {};
         return {
             DayNum(static_cast<DayNum::UnderlyingType>(hyperrectangle.left.safeGet<UInt64>())),
             DayNum(static_cast<DayNum::UnderlyingType>(hyperrectangle.right.safeGet<UInt64>()))};
@@ -904,6 +944,9 @@ std::pair<time_t, time_t> IMergeTreeDataPart::getMinMaxTime() const
     if (storage.minmax_idx_time_column_pos != -1 && getMinMaxIndex()->initialized && !info.isPatch())
     {
         const auto & hyperrectangle = getMinMaxIndex()->hyperrectangle[storage.minmax_idx_time_column_pos];
+        /// See `getMinMaxDate`.
+        if (hyperrectangle.left.isNull() || hyperrectangle.right.isNull())
+            return {};
 
         /// The case of DateTime
         if (hyperrectangle.left.getType() == Field::Types::UInt64)
@@ -1118,11 +1161,15 @@ void IMergeTreeDataPart::loadIndexMarksToCache(MarkCache * index_mark_cache) con
             /// non-hashed name and rely on the storage overlay to resolve it.
             String stream_name = stream_name_opt.value_or(full_stream_name);
 
+            const size_t marks_count = MergeTreeIndexSubstream::hasMarkPerDataGranule(substream.type)
+                ? index_granularity->getMarksCountWithoutFinal()
+                : index_granularity->getMarksCountForSkipIndex(index_description.granularity);
+
             loaders.emplace_back(std::make_unique<MergeTreeMarksLoader>(
                 info_for_read,
                 index_mark_cache,
                 index_granularity_info.getMarksFilePath(stream_name),
-                index_granularity->getMarksCountForSkipIndex(index_description.granularity),
+                marks_count,
                 index_granularity_info,
                 /*save_marks_in_cache=*/ true,
                 read_settings,
@@ -1534,6 +1581,8 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
     const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc, bool server_owned) const
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedStatisticsMicroseconds);
+    ProfileEventTimeIncrement<Microseconds> part_watch(ProfileEvents::LoadedPartStatisticsMicroseconds);
+    ProfileEvents::increment(ProfileEvents::LoadedPartStatistics);
     auto read_settings = storage.getContext()->getReadSettings();
 
     std::unique_ptr<ReadBufferFromFileBase> file_buf;
@@ -3382,6 +3431,12 @@ bool IMergeTreeDataPart::hasLightweightDelete() const
 
 void IMergeTreeDataPart::assertHasVersionMetadata(MergeTreeTransaction * txn) const
 {
+    chassert(!txn || storage.supportsTransactions());
+
+    /// A part of a shared storage can come from another replica with any `creation_tid`.
+    if (!txn && storage.isSharedStorage())
+        return;
+
     TransactionID expected_tid = txn ? txn->tid : Tx::NonTransactionalTID;
     auto creation_tid = version->getInfo().creation_tid;
     if (creation_tid != expected_tid)
@@ -3392,8 +3447,6 @@ void IMergeTreeDataPart::assertHasVersionMetadata(MergeTreeTransaction * txn) co
             storage.getStorageID().getNameForLogs(),
             creation_tid,
             txn ? txn->dumpDescription() : "<none>");
-
-    chassert(!txn || storage.supportsTransactions());
 }
 
 bool IMergeTreeDataPart::wasInvolvedInTransaction() const
@@ -3686,12 +3739,21 @@ IndexSize IMergeTreeDataPart::getIndexSizeFromFile() const
     return {};
 }
 
+/// The partition key columns that `MergeTreePartMinMaxIndex::store` writes a file for: it writes the index as a prefix,
+/// which ends at the first column whose range is never known.
+static NamesAndTypesList getPartitionKeyMinMaxColumnsWithFiles(const StorageInMemoryMetadata & metadata, const MergeTreeSettingsPtr & settings)
+{
+    auto columns = MergeTreeData::getMinMaxColumns(metadata, settings, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
+    auto it = std::ranges::find_if(columns, [](const auto & column) { return !hasMeaningfulFieldExtremes(*column.type); });
+    columns.erase(it, columns.end());
+    return columns;
+}
+
 void IMergeTreeDataPart::checkConsistencyBase() const
 {
     auto metadata_snapshot = getMetadataSnapshot();
 
     const auto & pk = metadata_snapshot->getPrimaryKey();
-    const auto & partition_key = metadata_snapshot->getPartitionKey();
 
     if (!checksums.empty())
     {
@@ -3711,7 +3773,7 @@ void IMergeTreeDataPart::checkConsistencyBase() const
 
             if (!isEmpty() && !parent_part)
             {
-                for (const String & col_name : partition_key.expression->getRequiredColumns())
+                for (const auto & [col_name, _] : getPartitionKeyMinMaxColumnsWithFiles(*metadata_snapshot, storage.getSettings()))
                 {
                     if (!checksums.files.contains("minmax_" + escapeForFileName(col_name) + ".idx"))
                         /// check hash one more time
@@ -3776,7 +3838,7 @@ void IMergeTreeDataPart::checkConsistencyBase() const
 
             if (!parent_part)
             {
-                for (const String & col_name : partition_key.expression->getRequiredColumns())
+                for (const auto & [col_name, _] : getPartitionKeyMinMaxColumnsWithFiles(*metadata_snapshot, storage.getSettings()))
                     try
                     {
                         check_file_not_empty("minmax_" + escapeForFileName(col_name) + ".idx");
