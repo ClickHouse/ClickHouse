@@ -2179,7 +2179,6 @@ bool HashJoin::isUsed(UInt32 block_no, size_t row_idx) const
 
 bool HashJoin::needUsedFlagsForPerRightTableRow(std::shared_ptr<TableJoin> table_join_) const
 {
-    /// A RIGHT or FULL join promoted to `RightAny` marks the used right rows (see `onBuildPhaseFinish`).
     if (all_join_was_promoted_to_right_any && isRightOrFull(kind))
         return true;
     if (!table_join_->oneDisjunct())
@@ -2509,9 +2508,7 @@ void HashJoin::onBuildPhaseFinish()
                      return stored.block_no < data->stored_columns_index->size() && stored.selector.size() == stored.blockRows();
                  }))
     {
-        /// Each right row has a key of its own, so a left row matches at most one right row, and the probe needs no
-        /// replication. A key and its row are then the same thing: the probe marks the used right rows instead of the
-        /// used keys, and the scan after the probe reads the stored blocks in order instead of every cell of the map.
+        /// With unique right keys a left row matches at most one right row, so the used flags can be kept per row.
         std::vector<size_t> rows_per_block(data->stored_columns_index->size());
         for (const auto & stored : data->build_streams.front().columns)
             rows_per_block[stored.block_no] = stored.blockRows();
