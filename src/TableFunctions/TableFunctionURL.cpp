@@ -441,7 +441,7 @@ StoragePtr TableFunctionURL::getStorage(
         nullptr,
         /*distributed_processing=*/ false,
         globCaller(),
-        /*is_replayed_definition=*/ false,
+        /*is_replayed_definition=*/ arguments_from_stored_definition,
         /*check_redirect_access=*/ !is_table_definition);
 }
 

@@ -133,7 +133,8 @@ protected:
         ASTPtr partition_by = nullptr,
         bool distributed_processing_ = false,
         const RemoteDescriptionCaller & glob_caller_ = tableFunctionURLCaller(),
-        bool check_redirect_access_ = false);
+        bool check_redirect_access_ = false,
+        bool is_replayed_definition_ = false);
 
     String uri;
     CompressionMethod compression_method;

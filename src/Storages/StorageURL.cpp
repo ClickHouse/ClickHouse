@@ -194,6 +194,37 @@ namespace
             "Wildcard expansion for `ENGINE = URL` from HTTP index pages is experimental. "
             "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
     }
+
+    /// The address that a read of `uri` tries first: the first replica of its first shard.
+    String getFirstAddress(const String & uri, const ContextPtr & context, const RemoteDescriptionCaller & caller)
+    {
+        if (!urlWithGlobs(uri))
+            return uri;
+        String shard = getSampleURI(uri, context, caller);
+        auto replicas = parseReplicasOfShard(shard, uri, context->getSettingsRef()[Setting::glob_expansion_max_elements], caller);
+        return replicas.empty() ? shard : replicas.front();
+    }
+
+    /// Whether the first request of a read of `uri` sends a header that <http_forbid_headers> forbids: one of
+    /// `headers`, or the `Authorization` header that `setCredentialsFromURL` makes of a userinfo with a username.
+    bool readSendsForbiddenHeader(
+        const String & uri, const HTTPHeaderEntries & headers, const ContextPtr & context, const RemoteDescriptionCaller & caller)
+    {
+        HTTPHeaderEntries sent_headers = headers;
+        const String user_info(parseURI(getFirstAddress(uri, context, caller)).getUserInfo());
+        if (!user_info.empty() && !user_info.starts_with(':'))
+            sent_headers.emplace_back("Authorization", "Basic");
+        return context->getHTTPHeaderFilter().hasForbiddenHeader(sent_headers);
+    }
+
+    /// Throws the error of the header that `readSendsForbiddenHeader` finds.
+    void checkReadHeaders(
+        const String & uri, const HTTPHeaderEntries & headers, const ContextPtr & context, const RemoteDescriptionCaller & caller)
+    {
+        context->getHTTPHeaderFilter().checkHeaders(headers);
+        Poco::Net::HTTPBasicCredentials credentials;
+        setCredentialsFromURL(credentials, parseURI(getFirstAddress(uri, context, caller)), context->getHTTPHeaderFilter());
+    }
 }
 
 
@@ -273,7 +304,8 @@ IStorageURLBase::IStorageURLBase(
     ASTPtr partition_by_,
     bool distributed_processing_,
     const RemoteDescriptionCaller & glob_caller_,
-    bool check_redirect_access_)
+    bool check_redirect_access_,
+    bool is_replayed_definition_)
     : IStorage(table_id_)
     , uri(uri_)
     , compression_method(chooseCompressionMethod(parseURI(uri_).getPath(), compression_method_))
@@ -304,7 +336,8 @@ IStorageURLBase::IStorageURLBase(
     }
     else
     {
-        if (format_name == "auto")
+        /// A stored definition with a forbidden header loads with the format unresolved; its reads and writes are refused.
+        if (format_name == "auto" && !(is_replayed_definition_ && readSendsForbiddenHeader(uri, headers, context_, glob_caller)))
             format_name
                 = getTableStructureAndFormatFromData(uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access).second;
 
@@ -314,7 +347,8 @@ IStorageURLBase::IStorageURLBase(
         storage_metadata.setColumns(columns_);
     }
 
-    supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(format_name, context_, format_settings);
+    if (format_name != "auto")
+        supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(format_name, context_, format_settings);
 
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
@@ -362,7 +396,7 @@ namespace
         const auto & current_trace_context = OpenTelemetry::CurrentContext();
         if (current_trace_context.isTraceEnabled())
         {
-            /// The user headers are checked in the `StorageURL` constructor; `tracestate` comes from the client as is.
+            /// The user headers are checked per request in `getFirstAvailableURIAndReadBuffer`; `tracestate` comes from the client as is.
             HTTPHeaderEntries trace_headers{{"traceparent", current_trace_context.composeTraceparentHeader()}};
             if (!current_trace_context.tracestate.empty())
                 trace_headers.emplace_back("tracestate", current_trace_context.tracestate);
@@ -1377,8 +1411,9 @@ std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> StorageURLSource:
         for (const auto & [param, value] : params)
             request_uri.addQueryParameter(param, value);
 
-        /// Not inside the `try` below: a forbidden option must fail the read, not fall through to the next one.
+        /// Not inside the `try` below: a forbidden header must fail the read, not fall through to the next option.
         setCredentialsFromURL(credentials, request_uri, context_->getHTTPHeaderFilter());
+        context_->getHTTPHeaderFilter().checkHeaders(headers);
 
         const auto & settings = context_->getSettingsRef();
 
@@ -1544,6 +1579,9 @@ void StorageURLSink::initBuffers()
 {
     if (write_buf)
         return;
+
+    /// Per request: the table keeps its headers, and <http_forbid_headers> can change after it was created.
+    context->getHTTPHeaderFilter().checkHeaders(headers);
 
     std::string content_type = FormatFactory::instance().getContentType(format, format_settings);
     std::string content_encoding = toContentEncodingName(compression_method);
@@ -2116,7 +2154,8 @@ IStorage::ColumnSizeByName IStorageURLBase::getColumnSizes() const
 
 bool IStorageURLBase::prefersLargeBlocks() const
 {
-    return FormatFactory::instance().checkIfOutputFormatPrefersLargeBlocks(format_name);
+    /// Asked before `write`; with the format unresolved, the sink refuses the write on its headers.
+    return format_name != "auto" && FormatFactory::instance().checkIfOutputFormatPrefersLargeBlocks(format_name);
 }
 
 bool IStorageURLBase::parallelizeOutputAfterReading(ContextPtr context) const
@@ -2263,6 +2302,10 @@ void IStorageURLBase::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    /// The format of a stored definition with a forbidden header is not resolved (see the constructor).
+    if (format_name == "auto")
+        checkReadHeaders(uri, headers, local_context, glob_caller);
+
     if (distributed_processing && local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions])
         num_streams = clampClusterFunctionNumStreams(
             local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions]);
@@ -2515,6 +2558,10 @@ void StorageURLWithFailover::read(
 
 SinkToStoragePtr IStorageURLBase::write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool /*async_insert*/)
 {
+    /// A write does not send the userinfo, but the format is not resolved (see the constructor).
+    if (format_name == "auto")
+        checkReadHeaders(uri, headers, context, glob_caller);
+
     const String write_method = http_method.empty() ? Poco::Net::HTTPRequest::HTTP_POST : http_method;
 
     bool has_wildcards = uri.contains(PartitionedSink::PARTITION_ID_WILDCARD);
@@ -2625,11 +2672,14 @@ StorageURL::StorageURL(
         partition_by_,
         distributed_processing_,
         glob_caller_,
-        check_redirect_access_)
+        check_redirect_access_,
+        is_replayed_definition_)
     , is_replayed_definition(is_replayed_definition_)
 {
     context_->getRemoteHostFilter().checkURL(parseURI(uri));
-    context_->getHTTPHeaderFilter().checkHeaders(headers);
+    /// Skipped for a stored definition so that a forbidden header does not stop the table from loading; requests check it.
+    if (!is_replayed_definition)
+        context_->getHTTPHeaderFilter().checkHeaders(headers);
 }
 
 

@@ -5,6 +5,7 @@ import os
 import json
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import read_metadata, replace_text_in_metadata
 from helpers.test_tools import TSV, assert_eq_with_retry
 from helpers.mock_servers import start_mock_servers
 
@@ -16,6 +17,7 @@ node1 = cluster.add_instance(
     user_configs=["configs/users.xml"],
     with_nginx=True,
     with_minio=True,
+    stay_alive=True,
 )
 # The worker of `test_cluster_node2`; `forbidden_authorization` changes only node1's configuration.
 node2 = cluster.add_instance("node2", main_configs=["configs/conf.xml"])
@@ -1177,6 +1179,177 @@ def test_stored_url_wildcard_table_with_forbidden_authorization():
             node1.query(f"ATTACH TABLE {table_name}")
             reset_index_page_server_stats()
             assert_authorization_forbidden(node1.query_and_get_error(f"SELECT sum(x) FROM {table_name}"))
+            assert authorization_requests() == 0
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+
+
+@pytest.mark.parametrize(
+    "table_name, create, reattach",
+    [
+        pytest.param(
+            "url_headers_engine",
+            "CREATE TABLE {table_name} (x UInt64) "
+            "ENGINE = URL('http://resolver:8087/data/2025/part1.tsv', 'TSV', headers('Authorization'='Bearer probe'))",
+            True,
+            id="engine",
+        ),
+        # Without a structure argument the table is a proxy that keeps the storage it built on first use.
+        pytest.param(
+            "url_headers_table_function",
+            "CREATE TABLE {table_name} AS url("
+            "'http://resolver:8087/data/2025/part1.tsv', 'TSV', headers('Authorization'='Bearer probe'))",
+            False,
+            id="table_function",
+        ),
+    ],
+)
+def test_stored_url_table_headers_with_forbidden_authorization(table_name, create, reattach):
+    # A stored table keeps its headers: its reads and writes check them against the current configuration,
+    # and a stored definition still loads after the header is forbidden.
+    fresh_table_name = f"{table_name}_fresh"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(f"DROP TABLE IF EXISTS {fresh_table_name}")
+    node1.query(create.format(table_name=table_name))
+    try:
+        reset_index_page_server_stats()
+        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+        assert authorization_requests() > 0
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            assert_authorization_forbidden(
+                node1.query_and_get_error(f"SELECT * FROM {table_name}"), secret="Bearer probe"
+            )
+            assert_authorization_forbidden(
+                node1.query_and_get_error(f"INSERT INTO {table_name} VALUES (1)"), secret="Bearer probe"
+            )
+            if reattach:
+                node1.query(f"DETACH TABLE {table_name}")
+                node1.query(f"ATTACH TABLE {table_name}")
+                assert_authorization_forbidden(
+                    node1.query_and_get_error(f"SELECT * FROM {table_name}"), secret="Bearer probe"
+                )
+                # A fresh definition is still refused at once.
+                fresh_create = create.format(table_name=fresh_table_name)
+                fresh_attach = fresh_create.replace(
+                    f"CREATE TABLE {fresh_table_name}", f"ATTACH TABLE {fresh_table_name} UUID '{uuid.uuid4()}'", 1
+                )
+                for statement in (fresh_create, fresh_attach):
+                    assert_authorization_forbidden(node1.query_and_get_error(statement), secret="Bearer probe")
+            assert authorization_requests() == 0
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+        node1.query(f"DROP TABLE IF EXISTS {fresh_table_name}")
+
+
+@pytest.mark.parametrize(
+    "table_name, definition, remove_format, secret",
+    [
+        # Older versions stored a table created with format `auto` without a format, so its load infers the format.
+        pytest.param(
+            "url_headers_without_format",
+            "(x UInt64) ENGINE = URL("
+            "'http://resolver:8087/data/no_extension/part1', 'TSV', headers('Authorization'='Bearer probe'))",
+            True,
+            "Bearer probe",
+            id="engine_without_format",
+        ),
+        # The userinfo is sent in the `Authorization` header.
+        pytest.param(
+            "url_userinfo_without_format",
+            "(x UInt64) ENGINE = URL('http://user:pass@resolver:8087/data/no_extension/part1', 'TSV')",
+            True,
+            "user:pass",
+            id="engine_with_userinfo_without_format",
+        ),
+        # With a structure argument the table builds its storage at load.
+        pytest.param(
+            "url_headers_with_structure",
+            "(x UInt64) AS url("
+            "'http://resolver:8087/data/2025/part1.tsv', 'TSV', 'x UInt64', headers('Authorization'='Bearer probe'))",
+            False,
+            "Bearer probe",
+            id="table_function_with_structure",
+        ),
+    ],
+)
+def test_stored_url_table_restart_with_forbidden_authorization(table_name, definition, remove_format, secret):
+    stored_definition = definition.replace(", 'TSV'", "") if remove_format else definition
+    fresh_table_name = f"{table_name}_fresh"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(f"DROP TABLE IF EXISTS {fresh_table_name}")
+    node1.query(f"CREATE TABLE {table_name} {definition}")
+    try:
+        # Relative to the database disk, which is remote in the `db disk` configuration.
+        metadata_path = node1.query(
+            f"SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = '{table_name}'"
+        ).strip()
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            node1.stop_clickhouse()
+            try:
+                if remove_format:
+                    metadata = read_metadata(node1, metadata_path)
+                    assert ", 'TSV'" in metadata, metadata
+                    replace_text_in_metadata(node1, metadata_path, ", 'TSV'", "")
+                    metadata = read_metadata(node1, metadata_path)
+                    assert "ENGINE = URL(" in metadata and "'TSV'" not in metadata, metadata
+            finally:
+                node1.start_clickhouse()
+
+            assert node1.query(f"SELECT name FROM system.tables WHERE name = '{table_name}'") == f"{table_name}\n"
+            for query in (
+                f"SELECT * FROM {table_name}",
+                f"INSERT INTO {table_name} VALUES (1)",
+                f"INSERT INTO {table_name} SELECT 1",
+                f"SELECT count() FROM {table_name}",
+            ):
+                assert_authorization_forbidden(node1.query_and_get_error(query), secret=secret)
+            node1.query(f"DETACH TABLE {table_name}")
+            node1.query(f"ATTACH TABLE {table_name}")
+            assert_authorization_forbidden(node1.query_and_get_error(f"SELECT * FROM {table_name}"), secret=secret)
+            # A fresh definition is still refused at once.
+            for statement in (
+                f"CREATE TABLE {fresh_table_name} {stored_definition}",
+                f"ATTACH TABLE {fresh_table_name} UUID '{uuid.uuid4()}' {stored_definition}",
+            ):
+                assert_authorization_forbidden(node1.query_and_get_error(statement), secret=secret)
+            assert authorization_requests() == 0
+
+        # Without the ban an unresolved format is inferred again at load.
+        node1.query(f"DETACH TABLE {table_name}")
+        node1.query(f"ATTACH TABLE {table_name}")
+        assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+        node1.query(f"DROP TABLE IF EXISTS {fresh_table_name}")
+
+
+def test_stored_url_table_restart_with_userinfo_in_later_replica():
+    # The first replica sends no userinfo, so a stored definition without a format still infers it and reads.
+    table_name = "url_userinfo_later_replica"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(
+        f"CREATE TABLE {table_name} (x UInt64) "
+        "ENGINE = URL('http://{resolver|user:pass@resolver}:8087/data/no_extension/part1', 'TSV')"
+    )
+    try:
+        metadata_path = node1.query(
+            f"SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = '{table_name}'"
+        ).strip()
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            node1.stop_clickhouse()
+            try:
+                replace_text_in_metadata(node1, metadata_path, ", 'TSV'", "")
+                assert "'TSV'" not in read_metadata(node1, metadata_path)
+            finally:
+                node1.start_clickhouse()
+
+            assert node1.query(f"SELECT * FROM {table_name} ORDER BY ALL") == "1\n2\n"
             assert authorization_requests() == 0
     finally:
         node1.query(f"DROP TABLE IF EXISTS {table_name}")
