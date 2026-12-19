@@ -1,0 +1,292 @@
+---
+title: '通过 MCP 服务器连接 AI agent'
+sidebarTitle: '连接 AI agent'
+description: '为您的 ClickHouse Observability 服务启用 MCP 服务器，连接 Claude Code、Cursor、VS Code、Codex、OpenCode 或其他任意 MCP 客户端，然后让 agent 调查您的日志、链路追踪和指标。'
+doc_type: 'guide'
+keywords: ['ClickHouse Observability', 'MCP', 'Model Context Protocol', 'ClickStack MCP 服务器', 'AI agent', 'Claude', 'Claude Code', 'Claude Desktop', 'Cursor', 'VS Code', 'Codex', 'OpenCode', 'OAuth', '调查']
+hidden: true
+custom_edit_url: null
+hide_advert: true
+---
+
+<Info>
+  **TL;DR**
+
+  在服务设置中启用远程 MCP 服务器，将其添加到您正在使用的 AI 客户端中，然后使用 ClickHouse Cloud 账户登录。之后即可用自然语言向 agent 询问遥测数据相关的问题。无需管理 API key，也无需部署任何组件。
+
+  所需时间：约 10 分钟
+</Info>
+
+## 为什么要连接 agent {#why-connect-an-agent}
+
+我们相信，大多数调查都将从 agent 开始。您只需描述症状，agent 就会检查哪些服务发生了变化，找出变化背后的错误，并顺着一个缓慢的请求追踪到问题所在的跨度。为了充分发挥 ClickHouse Observability 的作用，请在数据开始流入后立即连接一个 agent。
+
+ClickStack MCP 服务器为您的 agent 提供了两种协助调查的方式：
+
+* **[专为调查设计的工具](/zh/clickstack/observability/mcp#capabilities)。** 每个工具负责调查中的一个步骤：将每个服务的错误率和延迟与之前的时间窗口进行比较，将日志归类为重复出现的模式，找出失败请求与正常请求之间的差异，或展示 trace 中的时间都花在了哪里。我们的评估表明，这能带来更准确的答案、更少的工具调用，以及在多次运行之间更加一致的结果。
+* **SQL 作为兜底手段。** 当某个问题无法通过工具解决时，agent 会直接运行 ClickHouse SQL。
+
+在我们针对五个事件场景的基准测试中，使用这些工具的 agent 比仅具备 SQL 访问权限的同一模型得分高出 7 到 20 个百分点。[我们如何为 SRE agent 构建和评估 MCP 服务器](https://clickhouse.com/blog/benchmarking-the-clickstack-mcp-server-with-hdx-evals)一文详细介绍了相关方法和结果。
+
+<Note>
+  **还没有数据？**
+
+  agent 需要遥测数据才能进行调查。请先阅读[使用 OpenTelemetry 为应用程序添加插桩](/zh/clickstack/managed-onboarding/instrument-application-serverless)，或按照[连接 OpenTelemetry 收集器](/zh/clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless#send-sample-data)中的说明发送一批样本数据。
+</Note>
+
+## 前置条件 {#prerequisites}
+
+* 一个正在接收遥测数据的 ClickHouse Observability 服务。如果还没有，请参阅[入门指南](/zh/clickstack/observability/getting-started)进行创建。
+* 一个支持远程 MCP 服务器的 AI 客户端。您的服务为 Claude Code、Cursor、VS Code、Codex 和 OpenCode 提供了现成的配置，其他客户端 (例如 Claude Desktop) 则可使用提供的 URL 进行连接。
+* 拥有为您的服务启用 MCP 服务器的权限，或者有管理员可以代为启用。
+
+## 连接你的 agent {#connect-your-agent}
+
+沿用你平时使用的客户端即可，下文会逐一介绍各客户端的操作步骤。从登录环节开始，示例均以 [Claude Code](https://code.claude.com/docs) 为例。在其他客户端中，登录流程和调查结果应大致相同。
+
+<Steps>
+  <Step title="启用远程 MCP 服务器" id="turn-on-the-remote-mcp-server">
+    打开您的 ClickHouse Observability 服务，在侧边栏中选择 **团队设置**，然后在 **开发者** 下选择 **AI 智能体**。远程 MCP 服务器默认处于关闭状态，需要您手动开启。
+
+    开启 **远程 MCP 服务器**。其状态将变为 **已启用**，下方会为每个客户端各显示一个选项卡。
+  </Step>
+
+  <Step title="将服务器添加到您的客户端" id="add-the-server-to-your-client">
+    请选择您所用客户端对应的选项卡。每个选项卡都会提供一条命令、一个按钮或一个 URL。
+
+    <Tabs>
+      <Tab title="Claude Code" id="claude-code">
+        <div className="ch-image-lg">
+          <Frame>
+            ![团队设置中的 AI 智能体页面：已启用远程 MCP 服务器，已选中 Claude Code 选项卡，并显示可供复制的 claude mcp add 命令](/images/clickstack/getting-started/observability-mcp-ai-agents-enabled.png)
+          </Frame>
+        </div>
+
+        点击 **Copy**，然后在您的工作目录下打开终端，粘贴该命令：
+
+        ```shell wrap
+        claude mcp add clickstack --transport http "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+        ```
+
+        Claude Code 默认仅为当前目录添加该服务器。如需在所有项目中使用，请在命令中加上 `--scope user`。
+      </Tab>
+
+      <Tab title="Claude Desktop" id="claude-desktop">
+        Claude Desktop 通过自定义连接器进行连接，只需提供 URL 即可。选择 **其他** 选项卡，然后复制 URL。
+
+        <div className="ch-image-lg">
+          <Frame>
+            ![已选中“其他”选项卡的 AI 智能体页面，显示待复制的 MCP 服务器 URL](/images/clickstack/getting-started/observability-mcp-ai-agents-other.png)
+          </Frame>
+        </div>
+
+        然后，在 Claude Desktop 中执行以下操作：
+
+        1. 打开 **Customize → Connectors**。
+        2. 选择 **+**，然后选择 **Add custom connector**。
+        3. 输入名称 (例如 `ClickHouse Observability`) ，粘贴 URL，然后选择 **Add**。
+        4. 选择新添加的连接器，然后选择 **Connect**。
+      </Tab>
+
+      <Tab title="Cursor" id="cursor">
+        <div className="ch-image-lg">
+          <Frame>
+            ![AI 智能体页面，已选中 Cursor 选项卡，显示 Add to Cursor 按钮和 Manual setup 链接](/images/clickstack/getting-started/observability-mcp-ai-agents-cursor.png)
+          </Frame>
+        </div>
+
+        点击 **Add to Cursor**，即可打开 Cursor，服务器已准备就绪、可直接安装。如需手动添加，请点击 **Manual setup**，然后将显示的 JSON 粘贴到 Cursor 的 MCP 设置中。
+      </Tab>
+
+      <Tab title="VS Code" id="vs-code">
+        <div className="ch-image-lg">
+          <Frame>
+            ![AI 智能体页面，已选中 VS Code 选项卡，显示 Add to VS Code 按钮和 Manual setup 链接](/images/clickstack/getting-started/observability-mcp-ai-agents-vs-code.png)
+          </Frame>
+        </div>
+
+        点击 **Add to VS Code**，即可打开 VS Code，服务器已准备就绪，可直接安装。此操作需要 VS Code 1.101 或更高版本，且已在 Copilot Chat 中启用 MCP 支持。如需手动添加，请点击 **Manual setup**，然后将显示的 JSON 粘贴到 `.vscode/mcp.json` 中。
+      </Tab>
+
+      <Tab title="Codex" id="codex">
+        <div className="ch-image-lg">
+          <Frame>
+            ![AI 智能体页面，已选中 Codex 选项卡，显示 codex mcp add 命令和 codex mcp login 命令](/images/clickstack/getting-started/observability-mcp-ai-agents-codex.png)
+          </Frame>
+        </div>
+
+        点击 **Copy**，然后将命令粘贴到终端中：
+
+        ```shell wrap
+        codex mcp add clickstack --url "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+        ```
+
+        Codex 会打开浏览器供您登录。如果浏览器未自动打开，请运行：
+
+        ```shell
+        codex mcp login clickstack
+        ```
+      </Tab>
+
+      <Tab title="OpenCode" id="opencode">
+        <div className="ch-image-lg">
+          <Frame>
+            ![AI 智能体页面，已选中 OpenCode 选项卡，显示 opencode mcp add 命令和 opencode mcp auth 命令](/images/clickstack/getting-started/observability-mcp-ai-agents-opencode.png)
+          </Frame>
+        </div>
+
+        点击 **Copy**，然后在项目目录下将该命令粘贴到终端中运行。如需在所有项目中使用该服务器，请添加 `--global`：
+
+        ```shell wrap
+        opencode mcp add clickstack --url "https://mcp.clickhouse.cloud/clickstack?serviceId=<your-service-id>"
+        ```
+
+        然后登录：
+
+        ```shell
+        opencode mcp auth clickstack
+        ```
+      </Tab>
+
+      <Tab title="其他" id="other">
+        <div className="ch-image-lg">
+          <Frame>
+            ![AI 智能体页面，已选中“其他”选项卡，显示需作为 Streamable HTTP MCP 服务器添加的 MCP 服务器 URL](/images/clickstack/getting-started/observability-mcp-ai-agents-other.png)
+          </Frame>
+        </div>
+
+        复制该 URL，并在客户端中将其添加为 Streamable HTTP MCP 服务器。随后，客户端会通过 OAuth 完成登录。
+      </Tab>
+    </Tabs>
+
+    该 URL 包含您的服务 ID，因此 agent 的请求会发送到此服务。它不包含任何机密信息。客户端首次连接时，您需要使用 ClickHouse Cloud 账户登录，因此无需复制、存储或轮换任何 API key。此处不会使用您发送遥测数据时所用的摄取 API key。
+  </Step>
+
+  <Step title="登录" id="sign-in">
+    客户端首次连接时，会在浏览器中打开一个 ClickHouse 页面。在 Claude Code 中启动会话：
+
+    ```shell
+    claude
+    ```
+
+    Claude Code 会提示有一个 MCP 服务器需要身份验证。运行 `/mcp`，选择 `clickstack`，然后选择 **Authenticate**。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Claude Code 的 MCP 服务器列表，显示 clickstack 服务器的状态为需要登录](/images/clickstack/getting-started/observability-mcp-claude-code-sign-in.png)
+      </Frame>
+    </div>
+
+    页面会询问是否连接您的客户端。如出现登录提示，请使用您访问 ClickHouse Observability 所用的账户登录，然后选择 **Connect app**。此后，agent 将沿用您现有账户的权限来调用这些工具。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![ClickHouse 页面询问是否将 Claude Code 连接到 ClickHouse MCP，并显示 Cancel 和 Connect app 按钮](/images/clickstack/getting-started/observability-mcp-connect-app.png)
+      </Frame>
+    </div>
+
+    Claude Code 会显示 `Signed in and connected to clickstack.`，表示连接成功。
+  </Step>
+
+  <Step title="检查连接" id="check-the-connection">
+    向你的 agent 提一个需要查询你的数据才能回答的问题：
+
+    ```text
+    Which ClickHouse Observability sources can you see, and what is in each?
+    ```
+
+    Claude Code 会指明它要运行的工具，并在首次运行前征求您的确认。
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Claude Code 请求批准运行 clickstack List Sources and Connections 工具](/images/clickstack/getting-started/observability-mcp-claude-code-approval.png)
+      </Frame>
+    </div>
+
+    批准此次调用后，它会列出您的日志、链路追踪、指标和会话数据源，并简要说明每个数据源包含的内容。在 Claude Code 中，运行 `/mcp` 也会显示 `clickstack` 已连接，并列出其提供的工具。
+  </Step>
+</Steps>
+
+## 调查示例 {#an-example-investigation}
+
+本节仅为示例，并非需要执行的步骤。它展示了 Claude Code 针对 Encore 开展的一次真实调查。Encore 是一个演示用的票务应用，其客户反馈登录时遇到问题。您的数据和问题会与此不同。
+
+提示词按照用户反馈的原样描述症状，并将工具的选择交由 agent 决定：
+
+```text wrap
+Customers of Encore, our ticketing app, say that signing in sometimes hangs for a few seconds and then fails, and that it comes and goes. Use ClickStack to find out what is failing, when it happens and what the root cause is. Show the evidence for each step.
+```
+
+在这次运行中，Claude 依据遥测数据中的具体数字回答了前两个问题：哪个请求失败、报出什么错误，以及每小时中失败集中发生在哪十分钟。
+
+<div className="ch-image-lg">
+  <Frame>
+    ![Claude Code 在 13 次 clickstack 工具调用后回答登录问题提示词，指出发生故障的服务和错误，并列出每小时登录失败的时间窗口](/images/clickstack/getting-started/observability-mcp-investigation-prompt.png)
+  </Frame>
+</div>
+
+它用了不到两分钟、13 次工具调用就得出结论，从所有服务逐步缩小到单个请求：
+
+1. **服务健康状况**检查了全部六个服务，并因错误率标记出其中一个：`identity-service`。
+2. **时间序列图表**以 5 分钟为桶绘制了登录次数、错误数和 p95 延迟，显示故障集中出现在每小时的同一个十分钟内。
+3. **聚合表**按操作和消息对该服务的 span 和警告日志进行分组。每一次登录失败都是在等待数据库连接时超时。
+4. **时间序列图表** (这次针对指标) 显示，连接池中等待的请求数和超时数随一个清理作业的工作线程数同步升降。
+5. **搜索事件**读取了该清理作业自身的日志行，以获取其调度计划和设置。
+6. **链路追踪瀑布图**打开了一次失败的登录：等待连接耗时三秒，且未执行任何查询。
+
+每一步都使用了专为特定用途设计的工具。在这次调查中，Claude 无需使用原始 SQL。
+
+根本原因是一个清理作业在每个 pod 上运行 32 个工作线程，共用一个仅有 20 个数据库连接的连接池。每小时有十分钟，该作业会占满连接池，导致登录请求排在耗时 11 秒的删除操作之后等待，直至触发 3 秒的连接超时。
+
+<div className="ch-image-lg">
+  <Frame>
+    ![Claude Code 给出根本原因——一个占满共享数据库连接池的清理作业，随后列出修复方案以及它无法确定的内容](/images/clickstack/getting-started/observability-mcp-investigation-root-cause.png)
+  </Frame>
+</div>
+
+回答中还说明了遥测数据无法揭示的内容，让你清楚还有哪些需要进一步核查。agent 的排查路径会因运行次数和客户端的不同而有所差异，但所有客户端使用的是同一套工具，因此结果应当相近。
+
+## 针对您自有数据的提示词 {#prompts-for-your-own-data}
+
+按照别人向您反馈问题时的原话描述症状，然后让 agent 自行选择工具。如果手头没有需要排查的具体症状，以下提示词适用于任何包含日志和链路追踪数据的服务：
+
+* `Check the health of my services over the last hour compared with the same time yesterday. Which ones need attention?`
+* `What are the most common error patterns in the logs for <service>? Are any of them new?`
+* `Find a slow or failing trace from <service> and show me where the time went.`
+* `Create a dashboard with the error rate and p95 latency for <service>.`
+
+如果您还连接了其他工具，可在提示词中指明服务器 (例如 &quot;Use ClickStack&quot;) ，告诉 agent 应该去哪里查找。
+
+## 你将看到的工具 {#tools-you-will-see}
+
+agent 在请求批准时会说明所用工具的名称。以下是最常见的几种。如需了解这些工具涵盖的全部功能 (包括仪表盘、告警和保存的搜索) ，请参阅 [ClickStack MCP 服务器](/zh/clickstack/observability/mcp#capabilities)页面。
+
+| 工具                                                            | 功能说明                                                                       |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **服务健康状况**                                            | 将每个服务的吞吐量、错误率和延迟与之前的时间窗口进行对比。                                              |
+| **Event Pattern Mining**                                      | 将日志或 span 归类为重复出现的[模式](/zh/clickstack/observability/features/event-patterns)。 |
+| **Emerging &amp; Disappeared Signals**                        | 与基线对比，找出新出现或已消失的模式。                                                        |
+| **Compare Events: Target vs Baseline**                        | 找出两组事件之间[存在差异的属性](/zh/clickstack/observability/features/event-deltas)。        |
+| **链路追踪瀑布图**                                           | 以 span 树的形式返回单个 trace。                                                     |
+| **搜索事件**、**聚合表**、**时间序列图表** | 浏览行、执行聚合，并绘制值随时间变化的图表。                                                     |
+| **Raw SQL Query**                                             | 运行 ClickHouse SQL，处理其他工具无法实现的查询需求。                                         |
+
+每个工具都会被标记为只读或会更改内容 (例如保存仪表盘) ，以便客户端在 agent 做出任何修改之前征求你的确认。在 Claude Code 中，`/mcp` 会列出所有工具及其标记。
+
+## 无法连接时的排查 {#if-it-does-not-connect}
+
+* 如果登录页面没有打开，请从客户端手动发起登录。在 Claude Code 中，运行 `/mcp`，选择 `clickstack`，然后选择 **Authenticate**。在 Codex 中，运行 `codex mcp login clickstack`。在 OpenCode 中，运行 `opencode mcp auth clickstack`。
+* 如果登录未能完成，请检查浏览器是否拦截了重定向，然后重试。用于登录的账户必须具有该服务的访问权限。
+* 如果 Claude Code 的 `/mcp` 列表中没有出现 `clickstack`，请在当初运行该命令的目录中启动 Claude Code，或使用 `--scope user` 重新添加该服务器。
+* 如果客户端无法连接到服务器，请确认 **远程 MCP 服务器** 仍显示为 **已启用**，并且 URL 以 `/clickstack?serviceId=...` 结尾。以 `/mcp` 结尾的通用 ClickHouse Cloud 端点不包含可观测性工具。
+* 如果 agent 返回的是其他服务的信息，请从目标服务重新复制连接详情。agent 查询哪个服务由 URL 中的 `serviceId` 决定。
+* 如果 agent 没有找到任何数据，请让它扩大时间范围，并在 **搜索** 中确认该服务在此时间段内确有数据。
+* 如果 agent 没有调用这些工具就直接作答，请要求它使用 `clickstack` 工具。在 Claude Desktop 中，请确认已为当前聊天启用该连接器。
+
+## 后续步骤 {#next-steps}
+
+* [ClickStack MCP 服务器](/zh/clickstack/observability/mcp)：详细了解各客户端，以及[这些工具涵盖的功能](/zh/clickstack/observability/mcp#capabilities)。
+* [我们如何为 SRE agent 构建和评估 MCP 服务器](https://clickhouse.com/blog/benchmarking-the-clickstack-mcp-server-with-hdx-evals)：介绍我们用于测试 agent 的场景，以及这些工具与单纯使用 SQL 相比的表现。
+* [事件模式](/zh/clickstack/observability/features/event-patterns)和[事件差异](/zh/clickstack/observability/features/event-deltas)：在 UI 中运行与 agent 相同的分析。
+* [Text-to-Dashboard](/zh/clickstack/observability/text-to-dashboard)：只需描述所需的仪表盘，即可在 UI 中直接生成，无需离开界面。
+* [告警](/zh/clickstack/observability/features/alerts)：让 agent 将其发现转化为告警，或自行创建告警。
