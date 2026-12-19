@@ -18,6 +18,8 @@ The following example, which returns the server version, demonstrates connecting
 
 Note we use the default native port to connect.
 
+This example connects in plain text to a local server. For a remote server, use TLS: see [TLS](/integrations/language-clients/go/configuration#using-tls).
+
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
     Addr: []string{fmt.Sprintf("%s:%d", env.Host, env.Port)},
@@ -603,7 +605,11 @@ conn, err := clickhouse.Open(&clickhouse.Options{
 if err != nil {
     return err
 }
-if err := clickhouse_tests.CheckMinServerServerVersion(conn, 22, 6, 1); err != nil {
+ok, err := clickhouse_tests.ServerVersionAtLeast(conn, 22, 6, 1)
+if err != nil {
+    return err
+}
+if !ok {
     return nil
 }
 // we can use context to pass settings to a specific API call

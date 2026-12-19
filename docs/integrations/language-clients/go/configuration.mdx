@@ -42,6 +42,8 @@ When opening a connection, an Options struct can be used to control client behav
 | `TransportFunc` | `func(*http.Transport) (http.RoundTripper, error)` | — | Custom HTTP transport factory. The default transport is passed in for selective overrides (HTTP transport only). |
 | `HTTPProxyURL` | `*url.URL` | — | HTTP proxy URL for all requests (HTTP transport only). |
 
+This example connects in plain text to a local server. For a remote server, use TLS: see [TLS](#using-tls).
+
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
     Addr: []string{fmt.Sprintf("%s:%d", env.Host, env.Port)},
@@ -92,14 +94,14 @@ if err != nil {
     return err
 }
 t := &tls.Config{}
-caCert, err := ioutil.ReadFile(path.Join(cwd, "../../tests/resources/CAroot.crt"))
+caCert, err := os.ReadFile(path.Join(cwd, "../../tests/resources/CAroot.crt"))
 if err != nil {
     return err
 }
 caCertPool := x509.NewCertPool()
 successful := caCertPool.AppendCertsFromPEM(caCert)
 if !successful {
-    return err
+    return errors.New("no CA certificate found in CAroot.crt")
 }
 t.RootCAs = caCertPool
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -123,7 +125,9 @@ fmt.Println(v.String())
 
 [Full Example](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/ssl.go)
 
-This minimal `TLS.Config` is normally sufficient to connect to the secure native port (normally 9440) on a ClickHouse server. If the ClickHouse server doesn't have a valid certificate (expired, wrong hostname, not signed by a publicly recognized root Certificate Authority), `InsecureSkipVerify` can be true, but this is strongly discouraged.
+This minimal `TLS.Config` is normally sufficient to connect to the secure native port (normally 9440) on a ClickHouse server. Without `secure=true` in the DSN or a `TLS` config, the connection is plain text: the data and the password are not encrypted. On the native protocol, a custom `DialContext` replaces the TLS dial of the client: the client doesn't apply `TLS` to the connection that `DialContext` returns, so the dialer must open the TLS connection (for example with `tls.Dialer`). On HTTP, return a plain connection from `DialContext`: the client adds TLS.
+
+Set `InsecureSkipVerify: true` (or `skip_verify=true` in the DSN) only for local tests. It turns off the check of the server certificate: the client then accepts any certificate, also one from an attacker on the network path. For a server certificate that a private Certificate Authority signed, add the CA to `RootCAs` as in the example above.
 
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -134,6 +138,7 @@ conn, err := clickhouse.Open(&clickhouse.Options{
         Password: env.Password,
     },
     TLS: &tls.Config{
+        // For local tests only.
         InsecureSkipVerify: true,
     },
 })
@@ -145,6 +150,37 @@ v, err := conn.ServerVersion()
 [Full Example](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/ssl_no_verify.go)
 
 If additional TLS parameters are necessary, the application code should set the desired fields in the `tls.Config` struct. That can include specific cipher suites, forcing a particular TLS version (like 1.2 or 1.3), adding an internal CA certificate chain, adding a client certificate (and private key) if required by the ClickHouse server, and most of the other options that come with a more specialized security setup.
+
+### Post-quantum TLS {#post-quantum-tls}
+
+With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768` in TLS 1.3 by default: you do not need to set anything. The client requires Go 1.26 or newer. The Go `crypto/tls` package offers `X25519MLKEM768` by default from Go 1.24, and also `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` from Go 1.26. ClickHouse supports `X25519MLKEM768` from version 25.11 (and 25.8.23 in the 25.8 LTS release). A proxy or load balancer that ends the TLS connection in front of the server negotiates the key exchange that it supports. See [Does ClickHouse use post-quantum cryptography?](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+
+The client also offers the classical groups, for example `X25519`. Thus it also connects to a server that doesn't support a hybrid group: the server then selects a classical group.
+
+These settings turn off the hybrid key exchange:
+
+- `tls.Config.CurvePreferences`: a list that is not empty. The client then offers only the groups in the list. To keep the post-quantum key exchange, add `tls.X25519MLKEM768`. To also connect to a server without it, add the classical groups that the server supports, for example `tls.X25519`, `tls.CurveP256` and `tls.CurveP384`. A list with `tls.X25519` as its only classical group fails with `tls: handshake failure` against a server that supports only `P-256` or `P-384`. The order of the list doesn't matter: Go uses its own order.
+- `tls.Config.MaxVersion` lower than `tls.VersionTLS13`: the hybrid key exchange is available only in TLS 1.3.
+- The `GODEBUG` settings `tlsmlkem=0` and `tlssecpmlkem=0`. How they combine with `CurvePreferences` depends on the Go version, see the `crypto/tls` docs.
+
+For more information, see [`tls.Config.CurvePreferences`](https://pkg.go.dev/crypto/tls#Config.CurvePreferences).
+
+To refuse a server that doesn't support a hybrid key exchange, set:
+
+```go
+TLS: &tls.Config{
+    MinVersion: tls.VersionTLS13,
+    CurvePreferences: []tls.CurveID{
+        tls.X25519MLKEM768,
+        tls.SecP256r1MLKEM768,
+        tls.SecP384r1MLKEM1024,
+    },
+},
+```
+
+With this config, the connection to a server without a hybrid group fails with the error `tls: handshake failure`. `Open` doesn't connect: the error comes from the first `Ping` or query.
+
+A plain text connection (the default, ports 9000 and 8123) has no key exchange and no encryption.
 
 ## Authentication {#authentication}
 
@@ -332,7 +368,7 @@ The transport is a single config switch — everything else in this guide applie
 | | TCP (Native protocol) | HTTP |
 |:---|:---|:---|
 | **Default port** | 9000 (plain), 9440 (TLS) | 8123 (plain), 8443 (TLS) |
-| **Enable** | Default — omit `Protocol` | `Protocol: clickhouse.HTTP` or use an `http://` DSN |
+| **Enable** | Default — omit `Protocol` | `Protocol: clickhouse.HTTP` or use an `http://` DSN (`https://` with `secure=true` for TLS) |
 | **Compression** | `lz4`, `zstd` | `lz4`, `zstd`, `gzip`, `deflate`, `br` |
 | **Sessions** | Built-in (always active) | Explicit — pass `session_id` as a setting |
 | **HTTP headers** | — | `HttpHeaders`, `HttpUrlPath`, `HttpMaxConnsPerHost` |
@@ -345,18 +381,22 @@ To switch either API to HTTP:
 ```go
 // ClickHouse API over HTTP
 conn, err := clickhouse.Open(&clickhouse.Options{
-    Addr:     []string{"host:8123"},
+    Addr:     []string{"host:8443"},
     Protocol: clickhouse.HTTP,
+    TLS:      &tls.Config{},
     // ... auth, etc.
 })
 
 // database/sql over HTTP — via Options
 conn := clickhouse.OpenDB(&clickhouse.Options{
-    Addr:     []string{"host:8123"},
+    Addr:     []string{"host:8443"},
     Protocol: clickhouse.HTTP,
+    TLS:      &tls.Config{},
     // ... auth, etc.
 })
 
 // database/sql over HTTP — via DSN
-conn, err := sql.Open("clickhouse", "http://host:8123?username=user&password=pass")
+conn, err := sql.Open("clickhouse", "https://host:8443?secure=true&username=user&password=pass")
 ```
+
+Without a `TLS` config, or with an `http://` DSN, the connection is plain text (port 8123). An `https://` DSN needs `secure=true`: without it, the DSN returns the error `https without TLS`. See [TLS](#using-tls).
