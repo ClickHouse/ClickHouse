@@ -192,57 +192,63 @@ size_t AsynchronousReadBufferFromFileDescriptor::readBig(char * to, size_t n)
     size_t bytes_copied = 0;
     while (bytes_copied < n)
     {
-        if (!hasPendingData())
+        if (hasPendingData())
         {
-            size_t remaining = n - bytes_copied;
-            if (remaining < internal_buffer.size() || prefetch_future.valid() || bytes_to_ignore || direct_io
-                || required_alignment > 1)
-            {
-                if (!next())
-                    break;
-            }
-            else
-            {
-                chassert(!isCanceled(), "ReadBuffer is canceled. Can't read from it.");
-                if (isNextReadAtOrPastKnownEOF())
-                    break;
-
-                /// As next() does.
-                bytes += offset();
-                /// The old data no longer ends at file_offset_of_buffer_end, so seek() must not use it.
-                resetWorkingBuffer();
-
-                size_t bytes_read = 0;
-                try
-                {
-                    IAsynchronousReader::Result result;
-                    {
-                        ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::SynchronousReadWaitMicroseconds);
-                        result = asyncReadInto(to + bytes_copied, internal_buffer.size(), DEFAULT_PREFETCH_PRIORITY).get();
-                    }
-                    bytes_read = finishRead(result);
-                }
-                catch (...)
-                {
-                    /// As next() does.
-                    cancel();
-                    throw;
-                }
-
-                bytes += bytes_read;
-                if (!bytes_read)
-                    break;
-                bytes_copied += bytes_read;
-                continue;
-            }
+            size_t bytes_to_copy = std::min(available(), n - bytes_copied);
+            ::memcpy(to + bytes_copied, pos, bytes_to_copy);
+            pos += bytes_to_copy;
+            bytes_copied += bytes_to_copy;
+            continue;
         }
 
-        size_t bytes_to_copy = std::min(available(), n - bytes_copied);
-        ::memcpy(to + bytes_copied, pos, bytes_to_copy);
-        pos += bytes_to_copy;
-        bytes_copied += bytes_to_copy;
+        const bool through_buffer = n - bytes_copied < internal_buffer.size() || prefetch_future.valid() || bytes_to_ignore
+            || direct_io || required_alignment > 1;
+        if (through_buffer)
+        {
+            if (!next())
+                break;
+            continue;
+        }
+
+        size_t bytes_read = readBufferInto(to + bytes_copied);
+        if (!bytes_read)
+            break;
+        bytes_copied += bytes_read;
     }
     return bytes_copied;
+}
+
+
+size_t AsynchronousReadBufferFromFileDescriptor::readBufferInto(char * to)
+{
+    chassert(!isCanceled(), "ReadBuffer is canceled. Can't read from it.");
+    if (isNextReadAtOrPastKnownEOF())
+        return 0;
+
+    /// As next() does.
+    bytes += offset();
+    /// The old data no longer ends at file_offset_of_buffer_end, so seek() must not use it.
+    resetWorkingBuffer();
+
+    size_t bytes_read = 0;
+    try
+    {
+        IAsynchronousReader::Result result;
+        {
+            ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::SynchronousReadWaitMicroseconds);
+            result = asyncReadInto(to, internal_buffer.size(), DEFAULT_PREFETCH_PRIORITY).get();
+        }
+        bytes_read = finishRead(result);
+    }
+    catch (...)
+    {
+        /// As next() does.
+        cancel();
+        throw;
+    }
+
+    bytes += bytes_read;
+    return bytes_read;
 }
 
 
