@@ -98,6 +98,7 @@ protected:
 
     [[nodiscard]] bool isCompression() const override { return true; }
     [[nodiscard]] bool isGenericCompression() const override { return false; }
+    [[nodiscard]] bool requiresColumnTypeToCompress() const override { return !type_idx.has_value(); }
     [[nodiscard]] std::string_view getVariantGateSettingName() const override
     {
         return isMaskVariant(variant) ? MASK_VARIANTS_GATE_SETTING_NAME : std::string_view{};

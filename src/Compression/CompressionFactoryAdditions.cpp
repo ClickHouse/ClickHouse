@@ -461,7 +461,8 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
 
                 /// A codec that needs the column type to compress (e.g. `PCO`) cannot be used where the codec is
                 /// resolved without one: the marks, primary key, default and TTL recompression codecs.
-                if (!column_type && result_codec->requiresColumnTypeToCompress())
+                /// Not on trusted paths, so that a stored `TTL ... RECOMPRESS CODEC(T64)` still loads.
+                if (settings && !column_type && result_codec->requiresColumnTypeToCompress())
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Codec {} requires the column type to compress and can only be specified for a column",
                         codec_family_name);
