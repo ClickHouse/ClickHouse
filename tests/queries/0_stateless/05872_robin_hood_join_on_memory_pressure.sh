@@ -29,6 +29,7 @@ declare -A BASE_SETTINGS=(
     [max_bytes_ratio_before_external_join]=0
     [max_memory_usage]=0
     [collect_hash_table_stats_during_joins]=0
+    [enable_robin_hood_hash_under_memory_pressure]=1
 )
 
 QUERY="SELECT count(), sum(r.v) FROM (SELECT intHash64(intHash64(number) % $KEYS) AS k FROM numbers(1000000)) AS l

@@ -8,6 +8,9 @@
 -- replicas 03733.
 -- https://github.com/ClickHouse/ClickHouse/issues/95524
 
+-- Pin to default: CI randomizes parallel_replicas_filter_pushdown off, which changes the pushed-down
+-- read condition this test asserts.
+SET parallel_replicas_filter_pushdown = 1;
 -- Disable force_primary_key_reverse_order: the test checks `Read type: InOrder`, which becomes `InReverseOrder` with a reversed sorting key
 SET force_primary_key_reverse_order = 0;
 

@@ -54,7 +54,7 @@ SELECT 'join where', count(), sum(f.id)
 FROM s3(s3_conn, filename = concat(currentDatabase(), '_05857/fact.parquet'), format = Parquet, structure = 'id Int64') AS f
 INNER JOIN dim AS d ON f.id = d.k WHERE f.id >= 0
 SETTINGS enable_join_runtime_filters = 1, join_algorithm = 'hash', enable_join_runtime_filters_index_analysis = 1,
-    join_runtime_filter_min_probe_rows = 0, query_plan_join_swap_table = 'false', query_plan_optimize_join_order_randomize = 0,
+    use_join_runtime_filters_for_iceberg_pruning = 1, join_runtime_filter_min_probe_rows = 0, query_plan_join_swap_table = 'false', query_plan_optimize_join_order_randomize = 0,
     use_hash_table_stats_for_join_reordering = 0, max_threads = 1, use_query_condition_cache = 1, log_comment = '05857_join_where';
 SELECT 'after join where', count()
 FROM s3(s3_conn, filename = concat(currentDatabase(), '_05857/fact.parquet'), format = Parquet, structure = 'id Int64')
@@ -63,7 +63,7 @@ SELECT 'join', count(), sum(f.id)
 FROM s3(s3_conn, filename = concat(currentDatabase(), '_05857/fact.parquet'), format = Parquet, structure = 'id Int64') AS f
 INNER JOIN dim AS d ON f.id = d.k
 SETTINGS enable_join_runtime_filters = 1, join_algorithm = 'hash', enable_join_runtime_filters_index_analysis = 1,
-    join_runtime_filter_min_probe_rows = 0, query_plan_join_swap_table = 'false', query_plan_optimize_join_order_randomize = 0,
+    use_join_runtime_filters_for_iceberg_pruning = 1, join_runtime_filter_min_probe_rows = 0, query_plan_join_swap_table = 'false', query_plan_optimize_join_order_randomize = 0,
     use_hash_table_stats_for_join_reordering = 0, max_threads = 1, use_cache_for_count_from_files = 1, log_comment = '05857_join';
 SELECT 'after join', countIf(number_of_rows != 5000) FROM system.schema_inference_cache
 WHERE storage = 'S3' AND format = 'Parquet' AND source LIKE concat('%', currentDatabase(), '_05857/fact.parquet');

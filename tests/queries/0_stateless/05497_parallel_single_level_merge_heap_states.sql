@@ -47,6 +47,9 @@ SELECT 'ok';
 
 SELECT 'tables merged partition by partition through their indexes';
 SET enable_adaptive_aggregator = 1;
+-- CI may inject `enable_parallel_single_level_merge_by_index = 0`, which makes the merge below walk the tables source by
+-- source like the first half instead of by the indexes of the cells.
+SET enable_parallel_single_level_merge_by_index = 1;
 
 SELECT 'uniqExact';
 SELECT

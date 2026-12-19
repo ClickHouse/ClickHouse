@@ -6,6 +6,9 @@
 -- untracked buffers.
 SET max_threads = 1, max_block_size = 2, max_untracked_memory = 0;
 SET max_bytes_ratio_before_external_limit_by = 0, max_bytes_before_external_limit_by = 1;
+-- Pin to default: without `ORDER BY`, a `LIMIT BY` that merges its files in several passes may keep any rows of a key, while
+-- the ten files here are merged in one pass, which keeps the rows of the in-memory processing.
+SET max_external_merge_fan_in = 64;
 
 SELECT count(), arraySort(groupArray(number)) FROM
 (

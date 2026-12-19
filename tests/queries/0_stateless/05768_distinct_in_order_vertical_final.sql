@@ -11,6 +11,9 @@ CREATE TABLE t_dvf_right (a UInt64) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_dvf_right SELECT number FROM numbers(5);
 
 SET optimize_distinct_in_order = 1, optimize_read_in_order = 1, query_plan_join_swap_table = 'false', join_algorithm = 'hash';
+-- CI may inject `force_primary_key_reverse_order = 1` with `optimize_read_in_reverse_order_final = 0`: `ORDER BY a, b` is
+-- then a reverse read of the key, which `FINAL` refuses, so the plan sorts instead of reading in order.
+SET optimize_read_in_reverse_order_final = 1;
 
 -- Without a `LIMIT`, `DISTINCT` does not read in order from a vertical `FINAL` read, also through a join.
 SELECT countIf(explain ILIKE '%DistinctSortedStreamTransform%') > 0, countIf(explain ILIKE '%SelectByIndicesTransform%') > 0 FROM (EXPLAIN PIPELINE SELECT DISTINCT a, b FROM t_dvf FINAL SETTINGS enable_vertical_final = 1);

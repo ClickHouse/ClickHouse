@@ -2,6 +2,8 @@
 # Tags: no-fasttest, no-parallel
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option).
 # - no-parallel: `SYSTEM DROP ICEBERG METADATA CACHE` is used.
+# The registrations counted below are those of a table that caches its metadata files, which it decides when it is created.
+# Random settings limits: use_iceberg_metadata_files_cache=(1, 1)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

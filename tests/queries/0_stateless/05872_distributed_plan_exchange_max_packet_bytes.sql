@@ -24,6 +24,8 @@ SET distributed_plan_fallback_to_local_execution = 0;
 SET distributed_plan_default_reader_bucket_count = 2, distributed_plan_default_shuffle_join_bucket_count = 2;
 SET distributed_plan_max_rows_to_broadcast = 0, query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, distributed_plan_join_runtime_filters = 1;
+-- CI may inject a 1 KiB bloom filter, whose state fits in one 4 KiB packet and is sent.
+SET join_runtime_bloom_filter_bytes = 524288;
 
 SELECT '-- the expected result';
 SELECT count(), sum(v) FROM t_packets_big, t_packets_small WHERE bid = sid SETTINGS make_distributed_plan = 0;
