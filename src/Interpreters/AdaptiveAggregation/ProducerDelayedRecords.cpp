@@ -186,6 +186,71 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
 
     const auto append_key_records = [&]<typename Record, bool with_positions>(const Record & format, std::bool_constant<with_positions>) ALWAYS_INLINE
     {
+        if constexpr (std::is_same_v<Record, StagedFixedKeyRecord<RecordKey, Record::with_count>>)
+        {
+            /// A count or key-only record of a fixed-width key has one size for the query. The loop reads its inputs
+            /// through copies that it keeps in registers (see `PartitionedRecordBuffer::appendFixed`), instead of the
+            /// variables that the lambdas above capture by reference, which it would load again after every record.
+            /// A count past `max_count` continues in further records of the key, as in the loop below.
+            const size_t bytes = format.bytesForKey(0, 0);
+            const UInt64 * const record_hashes = hashes;
+            const char * const record_keys = staged_keys;
+            const AdaptivePartitionLayout record_layout = layout;
+            char ** const positions = record_positions;
+            const UInt32 * const counts = Record::with_count ? misses.getMultiplicities().data() : nullptr;
+            size_t extra_records = 0;
+            partitions.appendFixed(
+                total,
+                bytes,
+                adaptive_append_prefetch_distance,
+                [record_hashes, record_layout](size_t i) ALWAYS_INLINE { return record_layout.partitionOf(record_hashes[i]); },
+                [=](size_t i, char * record) ALWAYS_INLINE
+                {
+                    UInt32 count = 0;
+                    if constexpr (Record::with_count)
+                        count = counts[i];
+                    else
+                        (void)counts;
+                    memcpy(Record::writeHeader(record, 0, 0, count), record_keys + i * sizeof(RecordKey), sizeof(RecordKey));
+                    chassert(format.readKey(record, 0) == unalignedLoad<RecordKey>(record_keys + i * sizeof(RecordKey)));
+                    chassert(format.bytes(record) == bytes);
+                    if constexpr (with_positions)
+                        positions[i] = record;
+                    else
+                        (void)positions;
+                },
+                [counts](size_t i) ALWAYS_INLINE
+                {
+                    if constexpr (Record::with_count)
+                        return counts[i] > Record::max_count;
+                    else
+                        return (void)counts, (void)i, false;
+                },
+                [&](size_t i, size_t partition)
+                {
+                    if constexpr (Record::with_count)
+                    {
+                        char * record = nullptr;
+                        for (UInt32 rest = counts[i]; rest;)
+                        {
+                            const UInt32 count = std::min(rest, Record::max_count);
+                            record = partitions.append(partition, bytes);
+                            memcpy(Record::writeHeader(record, 0, 0, count), record_keys + i * sizeof(RecordKey), sizeof(RecordKey));
+                            chassert(format.readKey(record, 0) == unalignedLoad<RecordKey>(record_keys + i * sizeof(RecordKey)));
+                            chassert(format.bytes(record) == bytes);
+                            rest -= count;
+                            if (rest)
+                                ++extra_records;
+                        }
+                        if constexpr (with_positions)
+                            positions[i] = record;
+                    }
+                });
+            key_bytes += (total + extra_records) * format.keyBytes(0);
+            record_bytes += (total + extra_records) * bytes;
+            return;
+        }
+
         for (size_t i = 0; i < total; ++i)
         {
             prefetch_append(i);
