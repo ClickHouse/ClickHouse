@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/SipHash.h>
+#include <base/simd.h>
 #include <base/types.h>
 
 /// The vector code of `sipHash128PaddedStrings`, for callers that inline it into their own loop over a column. It exists
@@ -8,7 +9,7 @@
 /// buckets of a chunk from `lengthBuckets`, and hashes the chunk with `hashRows`.
 /// Strings of one length need none of that: a caller hashes them `group_size` at a time with `hashGroup`.
 
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
+#if CH_SIMD_ARM || defined(__AVX2__)
 
 #    include <base/unaligned.h>
 
@@ -20,7 +21,7 @@
 #    include <type_traits>
 #    include <utility>
 
-#    if defined(__aarch64__)
+#    if CH_SIMD_ARM
 #        include <arm_neon.h>
 #    endif
 
@@ -62,11 +63,10 @@ constexpr size_t group_vectors = 2;
 constexpr size_t group_size = lanes * group_vectors + group_scalars;
 
 /// Clang vector extensions: an operation on a whole vector compiles to one NEON or AVX2 instruction.
-using UInt64Vec = UInt64 __attribute__((vector_size(8 * lanes)));
-using Int64Vec = Int64 __attribute__((vector_size(8 * lanes)));
-using UInt32Vec = UInt32 __attribute__((vector_size(8 * lanes)));
-using UInt8Vec = UInt8 __attribute__((vector_size(8 * lanes)));
-using UInt64x2 = UInt64 __attribute__((vector_size(16)));
+using UInt64Vec = UInt64VectorType<lanes>;
+using Int64Vec = Int64VectorType<lanes>;
+using UInt32Vec = UInt32VectorType<2 * lanes>;
+using UInt8Vec = UInt8VectorType<8 * lanes>;
 
 /// Calls `f(i)` for each `i` in [0, count), with `i` a compile-time constant.
 template <size_t count, typename F>
@@ -90,9 +90,14 @@ ALWAYS_INLINE UInt64Vec loadLanes(F && address)
 {
     /// Each lane is loaded as a vector of one lane, and the vectors are joined as `vcombine_u64` joins them. Building the
     /// vector from 64-bit integers would load them into general registers first.
-    using UInt64x1 = UInt64 __attribute__((vector_size(8)));
     const auto pair = [&](size_t i) ALWAYS_INLINE
-    { return __builtin_shufflevector(unalignedLoad<UInt64x1>(address(i)), unalignedLoad<UInt64x1>(address(i + 1)), 0, 1); };
+    {
+        UInt64x1 first;
+        UInt64x1 second;
+        SIMD::load(first, address(i));
+        SIMD::load(second, address(i + 1));
+        return __builtin_shufflevector(first, second, 0, 1);
+    };
     static_assert(lanes == 2 || lanes == 4);
     if constexpr (lanes == 2)
         return pair(0);
@@ -102,33 +107,33 @@ ALWAYS_INLINE UInt64Vec loadLanes(F && address)
 
 /// Element `i` = element `index(i)` of `x`.
 template <auto index, typename Vec>
-ALWAYS_INLINE Vec permute(Vec x)
+ALWAYS_INLINE Vec permute(const Vec & x)
 {
     return [&]<size_t... i>(std::index_sequence<i...>) ALWAYS_INLINE
-    { return __builtin_shufflevector(x, x, index(i)...); }(std::make_index_sequence<sizeof(Vec) / sizeof(x[0])>{});
+    { return __builtin_shufflevector(x, x, index(i)...); }(std::make_index_sequence<SIMD::lanes<Vec>>{});
 }
 
 template <int bits>
-ALWAYS_INLINE UInt64Vec rotl(UInt64Vec x)
+ALWAYS_INLINE UInt64Vec rotl(const UInt64Vec & x)
 {
-#    if defined(__aarch64__)
+#    if CH_SIMD_ARM
     /// SHL and SRI. Clang lowers the portable rotate to SHL and USRA, and USRA makes the chain of a round a cycle longer.
-    return std::bit_cast<UInt64Vec>(vsriq_n_u64(std::bit_cast<uint64x2_t>(x << bits), std::bit_cast<uint64x2_t>(x), 64 - bits));
+    return __builtin_bit_cast(UInt64Vec, vsriq_n_u64(__builtin_bit_cast(uint64x2_t, UInt64Vec(x << bits)), __builtin_bit_cast(uint64x2_t, x), 64 - bits));
 #    else
     return (x << bits) | (x >> (64 - bits));
 #    endif
 }
 
-inline ALWAYS_INLINE UInt64Vec rotl32(UInt64Vec x)
+inline ALWAYS_INLINE UInt64Vec rotl32(const UInt64Vec & x)
 {
     /// A rotation by 32 swaps the halves of each lane: one REV64 or VPSHUFD.
-    return std::bit_cast<UInt64Vec>(permute<[](size_t i) { return i ^ 1; }>(std::bit_cast<UInt32Vec>(x)));
+    return __builtin_bit_cast(UInt64Vec, permute<[](size_t i) { return i ^ 1; }>(__builtin_bit_cast(UInt32Vec, x)));
 }
 
-inline ALWAYS_INLINE UInt64Vec rotl16(UInt64Vec x)
+inline ALWAYS_INLINE UInt64Vec rotl16(const UInt64Vec & x)
 {
     /// One TBL or VPSHUFB instead of two shifts that depend on each other: byte i of a lane gets byte (i - 2) mod 8.
-    return std::bit_cast<UInt64Vec>(permute<[](size_t i) { return (i & ~size_t(7)) | ((i + 6) & 7); }>(std::bit_cast<UInt8Vec>(x)));
+    return __builtin_bit_cast(UInt64Vec, permute<[](size_t i) { return (i & ~size_t(7)) | ((i + 6) & 7); }>(__builtin_bit_cast(UInt8Vec, x)));
 }
 
 /// The SipHash states of `lanes` strings, one per lane.
@@ -179,7 +184,7 @@ struct LaneStates
         v2 = rotl32(d2);
     }
 
-    ALWAYS_INLINE void compress(UInt64Vec words)
+    ALWAYS_INLINE void compress(const UInt64Vec & words)
     {
         v3 ^= words;
         round();
@@ -198,7 +203,7 @@ struct LaneStates
     }
 
     /// The lanes where `active` is 0 get the state `saved` back.
-    ALWAYS_INLINE void keepState(Int64Vec active, const std::array<UInt64Vec, 4> & saved)
+    ALWAYS_INLINE void keepState(const Int64Vec & active, const std::array<UInt64Vec, 4> & saved)
     {
         v0 = active ? v0 : saved[0];
         v1 = active ? v1 : saved[1];
@@ -221,8 +226,10 @@ struct LaneStates
             const char * longer = size[0] > size[1] ? data[0] : data[1];
             for (size_t k = common_words; k < longer_words; ++k)
                 compress(UInt64Vec{} + unalignedLoad<UInt64>(longer + 8 * k));
-            const Int64Vec lane_sizes = std::bit_cast<Int64Vec>(sizes());
-            keepState(lane_sizes > permute<[](size_t i) { return i ^ 1; }>(lane_sizes), saved);
+            const Int64Vec lane_sizes = __builtin_bit_cast(Int64Vec, sizes());
+            Int64Vec longer_lane;
+            SIMD::greater(lane_sizes, permute<[](size_t i) { return i ^ 1; }>(lane_sizes), longer_lane);
+            keepState(longer_lane, saved);
         }
         else
         {
@@ -235,12 +242,14 @@ struct LaneStates
                     if (size[i] / 8 == longer_words)
                         longest = data[i];
                 });
-            const Int64Vec words = std::bit_cast<Int64Vec>(sizes() >> 3);
+            const Int64Vec words = __builtin_bit_cast(Int64Vec, UInt64Vec(sizes() >> 3));
             for (size_t k = common_words; k < longer_words; ++k)
             {
                 const std::array saved{v0, v1, v2, v3};
                 compress(loadLanes([&](size_t i) ALWAYS_INLINE { return (k < size[i] / 8 ? data[i] : longest) + 8 * k; }));
-                keepState(words > static_cast<Int64>(k), saved);
+                Int64Vec has_word;
+                SIMD::greater(words, Int64Vec{} + static_cast<Int64>(k), has_word);
+                keepState(has_word, saved);
             }
         }
     }
@@ -275,7 +284,7 @@ struct LaneStates
             [&](auto i) ALWAYS_INLINE
             {
                 const UInt64Vec & pairs = i % 2 ? odd : even;
-                unalignedStore<UInt64x2>(hash_at(i), __builtin_shufflevector(pairs, pairs, i / 2 * 2, i / 2 * 2 + 1));
+                SIMD::store(hash_at(i), UInt64x2(__builtin_shufflevector(pairs, pairs, i / 2 * 2, i / 2 * 2 + 1)));
             });
     }
 };
@@ -303,9 +312,10 @@ struct ScalarState
         words = size / 8;
     }
 
-    [[maybe_unused]] ALWAYS_INLINE void round() { SIPROUND; }
+    /// SipHash wraps around modulo 2^64 by design. The pragma of `SipHash.h` does not reach the `SIPROUND` expanded here.
+    [[maybe_unused]] ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW void round() { SIPROUND; }
 
-    [[maybe_unused]] ALWAYS_INLINE void compressWord(size_t k)
+    [[maybe_unused]] ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW void compressWord(size_t k)
     {
         const UInt64 word = unalignedLoad<UInt64>(data + 8 * k);
         v3 ^= word;
@@ -461,7 +471,8 @@ inline ALWAYS_INLINE BucketStats bucketStats(uint8_t * buckets, size_t num_rows)
     UInt8Vec largest{};
     for (size_t r = 0; r < padded_rows; r += sizeof(UInt8Vec))
     {
-        const UInt8Vec x = unalignedLoad<UInt8Vec>(buckets + r);
+        UInt8Vec x;
+        SIMD::load(x, buckets + r);
         smallest = __builtin_elementwise_min(smallest, x);
         largest = __builtin_elementwise_max(largest, x);
     }
@@ -473,17 +484,18 @@ inline ALWAYS_INLINE BucketStats bucketStats(uint8_t * buckets, size_t num_rows)
     /// Padding with the smallest bucket adds no row above it or at the largest.
     for (size_t r = num_rows; r < padded_rows; ++r)
         buckets[r] = min_bucket;
-    /// A comparison gives -1 in the lanes where it holds. A lane counts at most `chunk_rows / sizeof(UInt8Vec)` rows.
+    /// A lane counts the rows where its comparison holds, at most `chunk_rows / sizeof(UInt8Vec)`.
     static_assert(chunk_rows / sizeof(UInt8Vec) <= std::numeric_limits<UInt8>::max());
     UInt8Vec above_min{};
     UInt8Vec at_max{};
     for (size_t r = 0; r < padded_rows; r += sizeof(UInt8Vec))
     {
-        const UInt8Vec x = unalignedLoad<UInt8Vec>(buckets + r);
-        above_min -= x != min_bucket;
-        at_max -= x == max_bucket;
+        UInt8Vec x;
+        SIMD::load(x, buckets + r);
+        above_min += __builtin_convertvector(SIMD::notEqual(x, UInt8Vec{} + min_bucket), UInt8Vec);
+        at_max += __builtin_convertvector(SIMD::equal(x, UInt8Vec{} + max_bucket), UInt8Vec);
     }
-    using UInt16Widened = UInt16 __attribute__((vector_size(2 * sizeof(UInt8Vec))));
+    using UInt16Widened = UInt16VectorType<sizeof(UInt8Vec)>;
     return {
         min_bucket,
         max_bucket,
