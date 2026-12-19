@@ -73,6 +73,9 @@ public:
     /// Returns the current access rights.
     std::shared_ptr<const AccessRights> getAccessRights() const;
     std::shared_ptr<const AccessRights> getAccessRightsWithImplicit() const;
+    /// The rights that may be granted. Full access may grant everything, also a replay that has only some of the rights on
+    /// named collections (`ContextAccessParams::replay_named_collection_rights`), as its checks of the grant option do.
+    AccessRights getGrantableRights() const;
 
     /// Checks if a specified access is granted, and throws an exception if not.
     /// Empty database means the current database.
@@ -167,6 +170,10 @@ public:
     /// decision instead of failing the query (e.g. to decide whether an operation may look at the data
     /// at all, without disclosing through the error message what it would have seen).
     bool isGrantedWithFilter(const ContextPtr & context, const AccessFlags & flags, std::string_view parameter, std::string_view filter) const;
+
+    /// Whether SELECT on the columns of a table of the `system` database is granted other than by `always_accessible_tables`.
+    /// For a table that everyone can read but that shows some rows only to the users granted it.
+    bool isSelectGrantedWithoutPublicSystemTables(std::string_view table, const Strings & columns) const;
 
     static AccessRights addImplicitAccessRights(
         const AccessRights & access, const AccessControl & access_control, bool limited_by_authentication_grants = false);
@@ -303,6 +310,7 @@ public:
     /// Returns the current access rights.
     ALWAYS_INLINE std::shared_ptr<const AccessRights> getAccessRights() const { return access->getAccessRights(); }
     ALWAYS_INLINE std::shared_ptr<const AccessRights> getAccessRightsWithImplicit() const { return access->getAccessRightsWithImplicit(); }
+    ALWAYS_INLINE AccessRights getGrantableRights() const { return access->getGrantableRights(); }
 
     /// Checks if a specified access is granted, and throws an exception if not.
     /// Empty database means the current database.
@@ -375,6 +383,7 @@ public:
 
     /// Checks access of grants with parameter where a filter can be applied, without throwing.
     ALWAYS_INLINE bool isGrantedWithFilter(const AccessFlags & flags, std::string_view parameter, std::string_view filter) const { return access->isGrantedWithFilter(context, flags, parameter, filter); }
+    ALWAYS_INLINE bool isSelectGrantedWithoutPublicSystemTables(std::string_view table, const Strings & columns) const { return access->isSelectGrantedWithoutPublicSystemTables(table, columns); }
 
 private:
     ContextAccessPtr access;
