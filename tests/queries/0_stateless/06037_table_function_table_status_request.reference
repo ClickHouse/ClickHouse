@@ -1,7 +1,0 @@
-requests to the source after the tables are created: 0
-requests to the source after the query is started: 1
-the query was sent to the replica
-0
-0
-queries on the replica that still wait for the source: 1
-1

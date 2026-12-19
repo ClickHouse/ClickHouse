@@ -1,22 +1,24 @@
 #pragma once
 
-#include <Formats/CapnProtoMessage.h>
+#include "config.h"
+#if USE_CAPNP
+
 #include <Formats/CapnProtoSchema.h>
 #include <Formats/CapnProtoSerializer.h>
-#include <Formats/FormatSchemaInfo.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 
 namespace DB
 {
 
+class FormatSchemaInfo;
 class ReadBuffer;
 
 /** A stream for reading messages in Cap'n Proto format in given schema.
   * Like Protocol Buffers and Thrift (but unlike JSON or MessagePack),
   * Cap'n Proto messages are strongly-typed and not self-describing.
-  * The schema is read at runtime from a file in the Cap'n Proto schema language.
-  * See https://capnproto.org/language.html and https://capnproto.org/encoding.html
+  * The schema in this case cannot be compiled in, so it uses a runtime schema parser.
+  * See https://capnproto.org/cxx.html
   */
 class CapnProtoRowInputFormat final : public IRowInputFormat
 {
@@ -31,10 +33,13 @@ private:
     bool supportsCountRows() const override { return true; }
     size_t countRows(size_t max_block_size) override;
 
-    CapnProtoSchemaParser parser;
+    std::pair<kj::Array<capnp::word>, size_t> readMessagePrefix();
+    kj::Array<capnp::word> readMessage();
+    void skipMessage();
+
+    std::shared_ptr<CapnProtoSchemaParser> parser;
+    capnp::StructSchema schema;
     std::unique_ptr<CapnProtoSerializer> serializer;
-    /// Every row is a separate message.
-    CapnProto::MessageReader message;
     UInt64 max_message_size;
 };
 
@@ -50,3 +55,5 @@ private:
 };
 
 }
+
+#endif // USE_CAPNP
