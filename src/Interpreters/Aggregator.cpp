@@ -1986,7 +1986,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
         {
             auto find_result = state.findKey(method.data, 0, *aggregates_pool);
             if (find_result.isFound())
-                getInlineCountState(find_result.getMapped()) = count;
+                getInlineCountState(find_result.getMapped()) += count;
             else if (overflow_row)
                 getCountState(overflow_row) += count;
         }
