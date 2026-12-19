@@ -60,6 +60,9 @@ y	b	x
 -- native argMax / argMin --
 2	1
 1	2
+-- UDF arg_max / arg_min --
+20	10
+10	20
 -- distinct / count --
 1
 2

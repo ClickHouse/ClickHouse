@@ -74,6 +74,19 @@ datatable (A:long, B:long, V:long) [1, 2, 10, 2, 1, 20]
 | summarize argMin(A, V), argMin(B, V)
 | project arg_min_A, arg_min_B;
 
+-- Scalar user-defined functions retain the default names of KQL aggregates they expand.
+print '-- UDF arg_max / arg_min --';
+let PickMaxA = () { arg_max(A, V) };
+let PickMaxB = () { arg_max(B, V) };
+datatable (A:long, B:long, V:long) [1, 2, 10, 2, 1, 20]
+| summarize PickMaxA(), PickMaxB()
+| project arg_max_A, arg_max_B;
+let PickMinA = () { arg_min(A, V) };
+let PickMinB = () { arg_min(B, V) };
+datatable (A:long, B:long, V:long) [1, 2, 10, 2, 1, 20]
+| summarize PickMinA(), PickMinB()
+| project arg_min_A, arg_min_B;
+
 print '-- distinct / count --';
 datatable (N:long) [1, 1, 2] | distinct N | sort by N asc;
 datatable (N:long) [1, 1, 2] | count;

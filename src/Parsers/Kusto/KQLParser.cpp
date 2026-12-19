@@ -1033,7 +1033,14 @@ ASTPtr KQLParser::callScalarFunction(const String & name, const KQLToken & call_
         if (!consume(KQLTokenType::Semicolon))
             fail("expected ';' after a 'let' statement in a function body");
     }
+    const size_t expression_start = index;
     ASTPtr result = parseExpression();
+    if (in_aggregation && result->tryGetAlias().empty())
+    {
+        const String alias = defaultAggregateAlias(result, expression_start);
+        if (!alias.empty())
+            result->setAlias(alias);
+    }
 
     if (index != definition.body_end)
         fail(fmt::format("unexpected text at the end of the body of '{}'", name));
@@ -1694,37 +1701,41 @@ KQLNamedExpression KQLParser::parseNamedExpression()
     size_t expression_start = index;
     named.expression = parseExpression();
 
-    /// Name KQL aggregates at their call sites before translation loses the KQL spelling.
-    /// Native `uniqExact`, `argMax` and `argMin` must keep their existing result names.
-    /// Parentheses and unary `+` preserve the call.
+    /// Name KQL aggregates at their call sites, before lowering loses their spelling.
     if (in_aggregation && named.alias.empty())
-    {
-        const auto * function = named.expression->as<ASTFunction>();
-        if (function && (function->name == "uniqExact" || function->name == "uniqExactIf"
-                         || function->name == "argMax" || function->name == "argMin"))
-        {
-            while (tokens[expression_start].type == KQLTokenType::OpeningRoundBracket
-                   || tokens[expression_start].type == KQLTokenType::Plus)
-                ++expression_start;
-
-            const String original_name(tokens[expression_start].text());
-            const String name = Poco::toLower(original_name);
-            const bool is_count_distinct = (name == "count_distinct" && function->name == "uniqExact")
-                || (name == "count_distinctif" && function->name == "uniqExactIf");
-            const bool is_kql_arg_min_max = (name == "arg_max" && function->name == "argMax")
-                || (name == "arg_min" && function->name == "argMin");
-
-            if (!scope.functions.contains(original_name) && (is_count_distinct || is_kql_arg_min_max))
-            {
-                named.alias = name + "_";
-                const size_t name_argument_index = is_kql_arg_min_max ? 1 : 0;
-                if (function->arguments && function->arguments->children.size() > name_argument_index)
-                    if (const auto * identifier = function->arguments->children[name_argument_index]->as<ASTIdentifier>())
-                        named.alias += identifier->shortName();
-            }
-        }
-    }
+        named.alias = defaultAggregateAlias(named.expression, expression_start);
     return named;
+}
+
+String KQLParser::defaultAggregateAlias(const ASTPtr & expression, size_t expression_start) const
+{
+    const auto * function = expression->as<ASTFunction>();
+    if (!function)
+        return {};
+
+    /// Parentheses and unary plus do not change the aggregate being named.
+    while (tokens[expression_start].type == KQLTokenType::OpeningRoundBracket
+           || tokens[expression_start].type == KQLTokenType::Plus)
+        ++expression_start;
+
+    const String original_name(tokens[expression_start].text());
+    if (scope.functions.contains(original_name))
+        return {};
+
+    const String name = Poco::toLower(original_name);
+    const bool is_count_distinct = (name == "count_distinct" && function->name == "uniqExact")
+        || (name == "count_distinctif" && function->name == "uniqExactIf");
+    const bool is_kql_arg_min_max = (name == "arg_max" && function->name == "argMax")
+        || (name == "arg_min" && function->name == "argMin");
+    if (!is_count_distinct && !is_kql_arg_min_max)
+        return {};
+
+    String alias = name + "_";
+    const size_t selector_index = is_kql_arg_min_max ? 1 : 0;
+    if (function->arguments && function->arguments->children.size() > selector_index)
+        if (const auto * identifier = function->arguments->children[selector_index]->as<ASTIdentifier>())
+            alias += identifier->shortName();
+    return alias;
 }
 
 ASTPtr KQLParser::parseExpression()
