@@ -69,6 +69,13 @@ public:
     }
 
 private:
+    /// `Array` reports `canBeInsideNullable() == false`, so that no existing code path starts producing
+    /// `Nullable(Array(...))` on its own. This constructor is the only way to build one; only
+    /// `makeNullableAllowingArray` and the type itself, cloning a `Nullable(Array)`, can reach it.
+    struct AllowArrayTag {};
+    DataTypeNullable(const DataTypePtr & nested_data_type_, AllowArrayTag);
+    friend DataTypePtr makeNullableAllowingArray(const DataTypePtr & type);
+
     DataTypePtr doCloneWithChildren(const DataTypes & new_children) const override;
     SerializationPtr doGetSerialization(const SerializationInfoSettings & settings) const override;
 
@@ -77,6 +84,13 @@ private:
 
 
 DataTypePtr makeNullable(const DataTypePtr & type);
+/// Same as `makeNullable`, but also wraps `Array(T)`, which `makeNullable` rejects: the explicit opt-in
+/// for `Nullable(Array(T))`. A caller that can be reached from a query must be gated by
+/// `allow_experimental_nullable_array_type`.
+DataTypePtr makeNullableAllowingArray(const DataTypePtr & type);
+/// Whether `type` is `Nullable(Array(T))`, and whether it holds one at any nesting level, itself included.
+bool isNullableArray(const IDataType & type);
+bool hasNullableArray(const IDataType & type);
 DataTypePtr makeNullableSafe(const DataTypePtr & type);
 DataTypePtr removeNullable(const DataTypePtr & type);
 /// Same as above, but does not copy the shared pointer.

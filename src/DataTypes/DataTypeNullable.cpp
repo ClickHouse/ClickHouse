@@ -7,6 +7,7 @@
 #include <DataTypes/Serializations/SerializationNamed.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Core/Field.h>
@@ -33,6 +34,13 @@ DataTypeNullable::DataTypeNullable(const DataTypePtr & nested_data_type_)
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Nested type {} cannot be inside Nullable type", nested_data_type->getName());
 }
 
+DataTypeNullable::DataTypeNullable(const DataTypePtr & nested_data_type_, AllowArrayTag)
+    : nested_data_type{nested_data_type_}
+{
+    if (!nested_data_type->canBeInsideNullable() && !isArray(nested_data_type))
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Nested type {} cannot be inside Nullable type", nested_data_type->getName());
+}
+
 
 bool DataTypeNullable::onlyNull() const
 {
@@ -40,15 +48,18 @@ bool DataTypeNullable::onlyNull() const
 }
 
 
+/// The columns of this type go through `ColumnNullable::createAllowingArray`: if the nested type is an `Array`,
+/// this type was built through `makeNullableAllowingArray`, so its column may hold a `ColumnArray`.
+
 MutableColumnPtr DataTypeNullable::createColumn() const
 {
     /// The null map is created when the first NULL is inserted.
-    return ColumnNullable::create(nested_data_type->createColumn());
+    return ColumnNullable::createAllowingArray(nested_data_type->createColumn());
 }
 
 MutableColumnPtr DataTypeNullable::createUninitializedColumnWithSize(size_t size) const
 {
-    return ColumnNullable::create(nested_data_type->createUninitializedColumnWithSize(size), ColumnUInt8::create(size));
+    return ColumnNullable::createAllowingArray(nested_data_type->createUninitializedColumnWithSize(size), ColumnUInt8::create(size));
 }
 
 Field DataTypeNullable::getDefault() const
@@ -93,7 +104,7 @@ MutableColumnConstPtr DataTypeNullable::createColumnConst(size_t size, const Fie
 
     auto null_mask = ColumnUInt8::create(1, is_null ? static_cast<UInt8>(1) : static_cast<UInt8>(0));
 
-    auto res = ColumnNullable::create(std::move(column), std::move(null_mask));
+    auto res = ColumnNullable::createAllowingArray(std::move(column), std::move(null_mask));
     return ColumnConst::create(std::move(res), size);
 }
 
@@ -106,6 +117,9 @@ SerializationPtr DataTypeNullable::doGetSerialization(const SerializationInfoSet
 
 DataTypePtr DataTypeNullable::doCloneWithChildren(const DataTypes & new_children) const
 {
+    /// A `Nullable(Array)` was built through `makeNullableAllowingArray`, so its clone is built the same way.
+    if (isArray(nested_data_type))
+        return DataTypePtr(new DataTypeNullable(new_children[0], AllowArrayTag{}));
     return make_intrusive<DataTypeNullable>(new_children[0]);
 }
 
@@ -161,6 +175,12 @@ static DataTypePtr create(const ASTPtr & arguments)
 
     DataTypePtr nested_type = DataTypeFactory::instance().get(arguments->children[0]);
 
+    /// The factory accepts `Nullable(Array(T))`, because a type name reaches it from many places that must be able
+    /// to read one back, such as table metadata and the native protocol. `allow_experimental_nullable_array_type` is
+    /// enforced where a user's query introduces the type: `validateDataType` and the function checks.
+    if (isArray(nested_type))
+        return makeNullableAllowingArray(nested_type);
+
     return make_intrusive<DataTypeNullable>(nested_type);
 }
 
@@ -172,7 +192,7 @@ void registerDataTypeNullable(DataTypeFactory & factory)
 Allows to store special marker ([NULL](/reference/syntax)) that denotes "missing value" alongside normal values allowed by `T`. For example, a `Nullable(Int8)` type column can store `Int8` type values, and the rows that do not have a value will store `NULL`.
 
 `T` can't be any of the following composite data types:
-- [Array](/reference/data-types/array)
+- [Array](/reference/data-types/array), unless the experimental setting `allow_experimental_nullable_array_type` is enabled. `Nullable(Array(T))` is an array that can itself be `NULL`, distinct from an empty array. Its support is limited for now: only tables with the `Memory` engine can have such a column, and most functions do not accept it yet.
 - [Map](/reference/data-types/map)
 
 However, composite data types **can contain** `Nullable` type values, e.g. `Array(Nullable(Int8))` or `Tuple(Nullable(String), Nullable(Int64))`.
@@ -245,6 +265,24 @@ DataTypePtr makeNullable(const DataTypePtr & type)
     if (type->isNullable())
         return type;
     return make_intrusive<DataTypeNullable>(type);
+}
+
+DataTypePtr makeNullableAllowingArray(const DataTypePtr & type)
+{
+    if (type->isNullable())
+        return type;
+    return DataTypePtr(new DataTypeNullable(type, DataTypeNullable::AllowArrayTag{}));
+}
+
+bool isNullableArray(const IDataType & type)
+{
+    const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type);
+    return nullable_type && isArray(nullable_type->getNestedType());
+}
+
+bool hasNullableArray(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & node) { return isNullableArray(node); });
 }
 
 DataTypePtr makeNullableSafe(const DataTypePtr & type)

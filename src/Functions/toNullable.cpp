@@ -3,6 +3,8 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <Columns/ColumnNullable.h>
 #include <Core/ColumnNumbers.h>
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 
 #if USE_EMBEDDED_COMPILER
 #include <llvm/IR/IRBuilder.h>
@@ -12,6 +14,11 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool allow_experimental_nullable_array_type;
+}
+
 namespace
 {
 
@@ -21,10 +28,12 @@ class FunctionToNullable final : public IFunction
 public:
     static constexpr auto name = "toNullable";
 
-    static FunctionPtr create(ContextPtr)
+    static FunctionPtr create(ContextPtr context)
     {
-        return std::make_shared<FunctionToNullable>();
+        return std::make_shared<FunctionToNullable>(context && context->getSettingsRef()[Setting::allow_experimental_nullable_array_type]);
     }
+
+    explicit FunctionToNullable(bool allow_nullable_array_) : allow_nullable_array(allow_nullable_array_) {}
 
     [[nodiscard]] std::string getName() const override
     {
@@ -51,8 +60,19 @@ public:
         return "(T) -> Nullable(T)";
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t) const override
+    /// The column-aware overload is the one that applies the signature, so it is the one to override.
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
+        /// The experimental `Nullable(Array(T))`. Without the setting, the signature rejects an `Array`.
+        if (allow_nullable_array && arguments.size() == 1 && isArray(arguments[0].type))
+            return makeNullableAllowingArray(arguments[0].type);
+        return IFunction::getReturnTypeImpl(arguments);
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override
+    {
+        if (isNullableArray(*result_type))
+            return makeNullableAllowingArray(arguments[0].column);
         return makeNullableOrLowCardinalityNullable(arguments[0].column);
     }
 
@@ -73,6 +93,9 @@ public:
         return nativeCast(b, arguments[0], result_type);
     }
 #endif
+
+private:
+    const bool allow_nullable_array;
 
 
 };

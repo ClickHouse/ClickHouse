@@ -759,7 +759,14 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             return make_intrusive<DataTypeInterval>(IntervalKind::fromBinary(kind));
         }
         case BinaryTypeIndex::Nullable:
-            return make_intrusive<DataTypeNullable>(decodeDataTypeImpl(buf, complexity, max_complexity));
+        {
+            /// Like `DataTypeFactory`, the decoder accepts the experimental `Nullable(Array(T))`: the entry points
+            /// that create a type from a user's input enforce `allow_experimental_nullable_array_type`.
+            auto nested_type = decodeDataTypeImpl(buf, complexity, max_complexity);
+            if (isArray(nested_type))
+                return makeNullableAllowingArray(nested_type);
+            return make_intrusive<DataTypeNullable>(nested_type);
+        }
         case BinaryTypeIndex::Function:
         {
             size_t arguments_size = 0;

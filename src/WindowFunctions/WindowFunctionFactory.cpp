@@ -3,6 +3,7 @@
 #include <Interpreters/Context.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 
 #include <Core/Settings.h>
 
@@ -92,6 +93,15 @@ GeneralWindowFunctionPtr WindowFunctionFactory::get(const String & name, NullsAc
 {
     if (action == NullsAction::RESPECT_NULLS)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Function {} does not support RESPECT NULLS", name);
+
+    /// No window function supports the experimental type `Nullable(Array)` yet, like the aggregate functions.
+    for (const auto & type : argument_types)
+    {
+        if (hasNullableArray(*type))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Window function {} doesn't support the experimental type Nullable(Array) yet, but its argument has type {}",
+                name, type->getName());
+    }
 
     const Value & registration = find(name);
     const String resolved_name = getAliasToOrName(name);

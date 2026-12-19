@@ -209,6 +209,14 @@ wrapInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const
   */
 ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map);
 
+/// The variants of `wrapInNullable` for a result of type `Nullable(Array(T))`. `wrapInNullable` keeps rejecting
+/// a `ColumnArray`, so that a function whose result type is `Array(T)` cannot return a `Nullable` column by accident;
+/// these build the column through `ColumnNullable::createAllowingArray`. Only for a caller whose result type is such
+/// a type, admitted by `allow_experimental_nullable_array_type`.
+ColumnPtr
+wrapArrayInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count);
+ColumnPtr wrapArrayInNullable(const ColumnPtr & src, ColumnPtr null_map);
+
 struct NullPresence
 {
     bool has_nullable = false; /// Nullable(T)
