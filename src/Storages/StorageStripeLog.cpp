@@ -8,6 +8,7 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/FailPoint.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
@@ -31,6 +32,7 @@
 #include <DataTypes/DataTypeString.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/castColumn.h>
 
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageStripeLog.h>
@@ -71,6 +73,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int TIMEOUT_EXCEEDED;
     extern const int CANNOT_RESTORE_TABLE;
+    extern const int INCORRECT_INDEX;
     extern const int NOT_IMPLEMENTED;
     extern const int FAULT_INJECTED;
 }
@@ -192,8 +195,11 @@ private:
             return;
         }
 
+        /// The types of the columns of a block are written in the data file, and they are not always the types of the table:
+        /// the files can be restored from a backup of a table with another definition (`allow_different_table_def`).
+        /// The header of this source has the types of the table, so convert the columns to them.
         for (const auto & col : physical_columns)
-            result_columns.emplace_back(res.getByName(col.name).column);
+            result_columns.emplace_back(castColumn(res.getByName(col.name), col.type));
     }
 
     void fillVirtualColumns([[maybe_unused]] Columns & result_columns, [[maybe_unused]] UInt64 num_rows) const
@@ -417,8 +423,8 @@ size_t StorageStripeLog::getMaxReadStreams(size_t num_streams, ContextPtr local_
 VirtualColumnsDescription StorageStripeLog::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -736,12 +742,14 @@ void StorageStripeLog::restoreDataFromBackup(RestorerFromBackup & restorer, cons
         RestorerFromBackup::throwTableIsNotEmpty(getStorageID());
 
     auto lock_timeout = getLockTimeout(restorer.getContext());
+    bool check_columns = !restorer.getRestoreSettings().allow_different_table_def;
     restorer.addDataRestoreTask(
-        [storage = std::static_pointer_cast<StorageStripeLog>(shared_from_this()), backup, data_path_in_backup, lock_timeout]
-        { storage->restoreDataImpl(backup, data_path_in_backup, lock_timeout); });
+        [storage = std::static_pointer_cast<StorageStripeLog>(shared_from_this()), backup, data_path_in_backup, lock_timeout, check_columns]
+        { storage->restoreDataImpl(backup, data_path_in_backup, lock_timeout, check_columns); });
 }
 
-void StorageStripeLog::restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout)
+void StorageStripeLog::restoreDataImpl(
+    const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout, bool check_columns)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageStripeLog::restoreDataImpl");
     WriteLock lock{rwlock, lock_timeout};
@@ -764,12 +772,12 @@ void StorageStripeLog::restoreDataImpl(const BackupPtr & backup, const String & 
 
         /// Append the data file.
         auto old_data_size = file_checker.getFileSize(data_file_path);
+        String data_path_in_backup_file = joinBackupPath(data_path_in_backup, fileName(data_file_path));
         {
-            String file_path_in_backup = joinBackupPath(data_path_in_backup, fileName(data_file_path));
-            if (!backup->fileExists(file_path_in_backup))
-                throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", file_path_in_backup);
+            if (!backup->fileExists(data_path_in_backup_file))
+                throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", data_path_in_backup_file);
 
-            backup->copyFileToDisk(file_path_in_backup, disk, data_file_path, WriteMode::Append, /* sync= */ false);
+            backup->copyFileToDisk(data_path_in_backup_file, disk, data_file_path, WriteMode::Append, /* sync= */ false);
         }
 
         /// Append the index.
@@ -785,11 +793,48 @@ void StorageStripeLog::restoreDataImpl(const BackupPtr & backup, const String & 
             CompressedReadBuffer index_compressed_in{*index_in, /* allow_different_codecs = */ true};
             extra_indices.read(index_compressed_in);
 
+            /// The index comes from the backup: check that reads of the table can use it on the appended data.
+            auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+            const auto physical_columns = metadata_snapshot->getColumns().getAllPhysical();
+
             /// Adjust the offsets.
+            size_t new_data_size = disk->getFileSize(data_file_path);
             for (auto & block : extra_indices.blocks)
             {
+                if (block.columns.empty())
+                    throw Exception(ErrorCodes::INCORRECT_INDEX, "File {} in backup has a block without columns", index_path_in_backup);
+                UnorderedSetWithMemoryTracking<std::string_view> names;
                 for (auto & column : block.columns)
+                {
+                    if (!names.insert(column.name).second)
+                        throw Exception(ErrorCodes::INCORRECT_INDEX, "File {} in backup has column {} twice in a block",
+                            index_path_in_backup, column.name);
+                    if (column.location.offset_in_compressed_file >= new_data_size - old_data_size)
+                        throw Exception(ErrorCodes::INCORRECT_INDEX, "File {} in backup refers to data outside of file {}",
+                            index_path_in_backup, data_path_in_backup_file);
                     column.location.offset_in_compressed_file += old_data_size;
+                }
+                /// The backup has the definition of the table unless `allow_different_table_def`, so each block has all its columns.
+                if (check_columns)
+                    for (const auto & column : physical_columns)
+                        if (!names.contains(column.name))
+                            throw Exception(ErrorCodes::INCORRECT_INDEX, "File {} in backup has no column {} in a block",
+                                index_path_in_backup, column.name);
+            }
+
+            {
+                CompressedReadBufferFromFile data_in(
+                    disk->readFile(data_file_path, getContext()->getReadSettings().adjustBufferSize(new_data_size)),
+                    /* allow_different_codecs = */ true);
+                data_in.setReadUntilPosition(new_data_size);
+                NativeReader reader(data_in, 0, extra_indices.blocks.begin(), extra_indices.blocks.end());
+                for (size_t i = 0; i != extra_indices.blocks.size(); ++i)
+                {
+                    Block block = reader.read();
+                    if (check_columns)
+                        for (const auto & column : physical_columns)
+                            std::ignore = castColumn(block.getByName(column.name), column.type);
+                }
             }
 
             insertAtEnd(indices.blocks, std::move(extra_indices.blocks));
@@ -801,9 +846,10 @@ void StorageStripeLog::restoreDataImpl(const BackupPtr & backup, const String & 
     }
     catch (...)
     {
-        /// Rollback partial writes.
+        /// Rollback partial writes. It must not be interrupted by the memory limit, as in `StripeLogSink`.
         /// Remove excessive indices first: it cannot fail, unlike the truncation of files below. If the truncation
         /// fails, the next writer finishes it, and it must not find the indices of this write in memory.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
         removeUnsavedIndices(lock);
         file_checker.repair();
         throw;
