@@ -4,6 +4,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
@@ -25,6 +26,96 @@ namespace
             "equals",
             makeASTFunction("reinterpretAsUInt64", std::move(value)),
             make_intrusive<ASTLiteral>(PROMETHEUS_STALE_MARKER_BITS));
+    }
+
+    /// Selects on each shard and evaluates centrally, so every shard only sends raw samples.
+    ASTPtr fromRangeSelectorOnCluster(std::string_view instant_selector_text,
+                                      TimestampType min_time,
+                                      TimestampType max_time,
+                                      bool filter_stale_markers,
+                                      const ConverterContext & context)
+    {
+        /// Per shard: SELECT timeSeriesIdToTags(id) AS tags, timestamp, value FROM timeSeriesSelector(...)
+        SelectQueryBuilder shard_builder;
+
+        shard_builder.select_list.push_back(makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
+        shard_builder.select_list.back()->setAlias(ColumnNames::Tags);
+
+        shard_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Timestamp));
+        shard_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Value));
+
+        const auto & remote_storage_id = context.distributed->remote_time_series_storage_id;
+        auto selector_function = makeASTFunction("timeSeriesSelector");
+        /// An empty database name means each shard uses its own default database. Then the table is passed as
+        /// an identifier, because a string argument is split at a dot into a database and a table.
+        if (remote_storage_id.hasDatabase())
+        {
+            selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(remote_storage_id.database_name));
+            selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(remote_storage_id.getTableName()));
+        }
+        else
+        {
+            selector_function->arguments->children.push_back(make_intrusive<ASTIdentifier>(remote_storage_id.getTableName()));
+        }
+        selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{instant_selector_text}));
+        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(min_time, context.result_timestamp_type));
+        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(max_time, context.result_timestamp_type));
+        /// One sample per row, whatever a shard's table stores. An older shard refuses this value, instead of skipping the source policy.
+        selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{"timestamp_and_value_checked"}));
+        shard_builder.from_table_function = std::move(selector_function);
+
+        /// Filtered on each shard, as on the local path, see fromRangeSelector().
+        if (filter_stale_markers)
+            shard_builder.where = makeASTFunction("not", isStaleMarker(make_intrusive<ASTIdentifier>(ColumnNames::Value)));
+
+        /// SELECT tags, CAST(timestamp, <type>) AS timestamp, CAST(value, <type>) AS value FROM view(<the query above>)
+        /// cluster() takes its structure from the shard that answers first and converts the samples of the others to it:
+        /// so every shard returns the types of the Distributed table, which a SELECT from the table converts to as well.
+        SelectQueryBuilder typed_builder;
+
+        typed_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
+
+        typed_builder.select_list.push_back(makeASTFunction("CAST", make_intrusive<ASTIdentifier>(ColumnNames::Timestamp),
+                                                            make_intrusive<ASTLiteral>(context.distributed->timestamp_type->getName())));
+        typed_builder.select_list.back()->setAlias(ColumnNames::Timestamp);
+
+        typed_builder.select_list.push_back(makeASTFunction("CAST", make_intrusive<ASTIdentifier>(ColumnNames::Value),
+                                                            make_intrusive<ASTLiteral>(context.distributed->value_type->getName())));
+        typed_builder.select_list.back()->setAlias(ColumnNames::Value);
+
+        typed_builder.from_table_function = makeASTFunction("view", shard_builder.getSelectQuery());
+
+        /// SELECT tags, timestamp, value FROM cluster(<cluster>, view(<typed shard query>))
+        SelectQueryBuilder cluster_builder;
+
+        cluster_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
+        cluster_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Timestamp));
+        cluster_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Value));
+
+        /// Set on cluster() so that the settings of the caller still override them.
+        auto cluster_settings = make_intrusive<ASTSetQuery>();
+        cluster_settings->is_standalone = false;
+        cluster_settings->changes.emplace_back("skip_unavailable_shards", context.distributed->skip_unavailable_shards);
+        cluster_settings->changes.emplace_back("skip_unavailable_shards_mode", context.distributed->skip_unavailable_shards_mode);
+
+        cluster_builder.from_table_function = makeASTFunction(
+            "cluster",
+            make_intrusive<ASTLiteral>(context.distributed->cluster_name),
+            makeASTFunction("view", typed_builder.getSelectQuery()),
+            std::move(cluster_settings));
+
+        /// Group numbers are node-local, so view() keeps this part on the initiator instead of the shards.
+        SelectQueryBuilder builder;
+
+        builder.select_list.push_back(makeASTFunction("timeSeriesTagsToGroup", make_intrusive<ASTIdentifier>(ColumnNames::Tags)));
+        builder.select_list.back()->setAlias(ColumnNames::Group);
+
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Timestamp));
+        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Value));
+
+        builder.from_table_function = makeASTFunction("view", cluster_builder.getSelectQuery());
+
+        return builder.getSelectQuery();
     }
 
     SQLQueryPiece fromRangeSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node,
@@ -51,6 +142,19 @@ namespace
                     && !matcher.label_value.empty();
             });
         res.metric_name_count = single_metric_name ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
+
+        /// The range is (start_time - window, end_time] at the result scale. The table function converts the bounds to the scale
+        /// of the table itself, rounding them towards the inside of the range.
+        TimestampType min_time = node_range.start_time - node_range.window + 1;
+        TimestampType max_time = node_range.end_time;
+
+        /// The shards return one sample per row, whatever their tables store.
+        if (context.distributed)
+        {
+            res.store_method = StoreMethod::TIMESTAMP_AND_VALUE;
+            res.select_query = fromRangeSelectorOnCluster(instant_selector_node->toString(*context.promql_tree), min_time, max_time, filter_stale_markers, context);
+            return res;
+        }
 
         /// SELECT timeSeriesIdToGroup(id) AS group, samples
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'samples')
@@ -98,11 +202,6 @@ namespace
             if (filter_stale_markers)
                 builder.where = makeASTFunction("not", isStaleMarker(make_intrusive<ASTIdentifier>(ColumnNames::Value)));
         }
-
-        /// The range is (start_time - window, end_time] at the result scale. The table function converts the bounds to the scale
-        /// of the table itself, rounding them towards the inside of the range.
-        TimestampType min_time = node_range.start_time - node_range.window + 1;
-        TimestampType max_time = node_range.end_time;
 
         builder.from_table_function = makeASTFunction(
             "timeSeriesSelector",
