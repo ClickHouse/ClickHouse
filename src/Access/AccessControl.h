@@ -4,6 +4,7 @@
 #include <mutex>
 
 #include <Access/AccessChangesNotifier.h>
+#include <Access/ImplicitExpansionSettings.h>
 #include <Access/MultipleAccessStorage.h>
 #include <Access/Common/AuthenticationType.h>
 #include <Common/SettingsChanges.h>
@@ -234,6 +235,19 @@ public:
 
     void setTableEnginesRequireGrant(bool enable) { table_engines_require_grant = enable; }
     bool doesTableEnginesRequireGrant() const { return table_engines_require_grant; }
+
+    /// Reads the settings used by `ContextAccess::addImplicitAccessRights` once so
+    /// the calculation and cache key use the same values. Each flag is atomic;
+    /// this does not provide an atomic snapshot of all four flags.
+    ImplicitExpansionSettings getImplicitExpansionSettings() const
+    {
+        ImplicitExpansionSettings settings;
+        settings.select_from_system_db_requires_grant = select_from_system_db_requires_grant;
+        settings.select_from_information_schema_requires_grant = select_from_information_schema_requires_grant;
+        settings.user_query_log_enabled = user_query_log_enabled;
+        settings.table_engines_require_grant = table_engines_require_grant;
+        return settings;
+    }
 
     /// Whether `CREATE TABLE ... AS` requires the `INHERIT TABLE SECRETS` privilege on a source table with secrets
     /// in its definition. Otherwise it requires `SELECT` on the source table and no row policies on it.
