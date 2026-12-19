@@ -112,6 +112,8 @@ ThreadGroup::ThreadGroup(ContextPtr query_context_, Int32 os_threads_nice_value_
     , fatal_error_callback(fatal_error_callback_)
     , os_threads_nice_value(os_threads_nice_value_)
 {
+    memory_tracker.setMemoryCreditsCounters(&performance_counters);
+
     shared_data.query_is_canceled_predicate = [this] () -> bool {
             if (auto context_locked = query_context.lock())
             {
@@ -136,6 +138,7 @@ ThreadGroup::ThreadGroup(const ContextWeakPtr & global_context_)
     , os_threads_nice_value(0)
     , memory_tracker(&total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor*/ false)
 {
+    memory_tracker.setMemoryCreditsCounters(&performance_counters);
 }
 
 // c-tor for methods createForMaterializedView, createForExplainAnalyze and createWithoutQueryMemoryTracker
@@ -154,6 +157,13 @@ ThreadGroup::ThreadGroup(ThreadGroupPtr parent_thread_group, bool charge_memory_
           /*log_peak_memory_usage_in_destructor*/ false)
     , shared_data(parent->getSharedData())
 {
+    /// The counters are nested in the counters of the parent group. If the memory is not, the parent group and its
+    /// user must not receive `MemoryCredits` of memory that is charged to the server alone.
+    memory_tracker.setMemoryCreditsCounters(
+        &performance_counters,
+        charge_memory_to_parent ? MemoryTracker::MemoryCreditsPublishing::EnclosingCounters
+                                : MemoryTracker::MemoryCreditsPublishing::OwnAndServerCounters);
+
     /// Mirror the memory-tracker parent so a nested group's monitor escalates against the outer query.
     memory_pressure_monitor.setParent(parent->memory_pressure_monitor);
 }
@@ -168,6 +178,10 @@ ThreadGroup::ThreadGroup(ContextPtr query_context_, ThreadGroupPtr parent_thread
     , performance_counters(VariableContext::Process, &parent->performance_counters)
     , memory_tracker(&parent->memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor*/ false)
 {
+    /// The flush runs for the user that queued the inserts, whose quota is charged from these counters, while its memory
+    /// is charged to the query that runs `SYSTEM FLUSH ASYNC INSERT QUEUE`, which integrates it for itself as well.
+    memory_tracker.setMemoryCreditsCounters(&performance_counters, MemoryTracker::MemoryCreditsPublishing::OwnCountersOnly);
+
     /// Mirror the memory-tracker parent so a nested group's monitor escalates against the outer query.
     memory_pressure_monitor.setParent(parent->memory_pressure_monitor);
 
@@ -286,6 +300,9 @@ ThreadGroupPtr ThreadGroup::createForMergeMutate(ContextPtr storage_context, Thr
     if (query_thread_group)
     {
         group->performance_counters.setParent(&query_thread_group->performance_counters);
+        /// The memory of the merge is charged to the background tracker and not to the query, so its `MemoryCredits`
+        /// are reported by the merge (in `system.part_log`) and not by the query and its user.
+        group->memory_tracker.setMemoryCreditsCounters(&group->performance_counters, MemoryTracker::MemoryCreditsPublishing::OwnAndServerCounters);
         group->parent = std::move(query_thread_group);
     }
     return group;
