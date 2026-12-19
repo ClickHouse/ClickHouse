@@ -407,7 +407,7 @@ ALWAYS_INLINE void loadPartialLine(MatrixLine & line, const char * src, UInt32 p
 
 /// Inverse of `transpose64x8` reading only the first `num_bits` planes (the rest are 0): bit i of plane p becomes bit p of byte i.
 template <size_t... i>
-ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits, std::index_sequence<i...>)
+ALWAYS_INLINE void reverseTransposePlanes(const char * src, UInt64 * matrix, UInt32 num_bits, std::index_sequence<i...>)
 {
     /// Output byte i takes bit i % 8 of plane byte i / 8.
     constexpr UInt8x64 pattern = {static_cast<UInt8>(1u << (i % 8))...};
@@ -423,7 +423,7 @@ ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits, std:
     for (UInt32 bit = num_bits; bit > 0; --bit)
     {
         UInt8x8 plane;
-        memcpy(&plane, &matrix[bit - 1], sizeof(plane));
+        SIMD::load(plane, src + (bit - 1) * sizeof(plane));
         const UInt8x64 expanded = __builtin_shufflevector(plane, plane, (little ? i / 8 : 7 - i / 8)...);
         /// 1 where the bit is set.
         const UInt8x64 hit = __builtin_convertvector(SIMD::nonZero(UInt8x64(expanded & pattern)), UInt8x64);
@@ -441,38 +441,25 @@ ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits, std:
     memcpy(matrix, &output, sizeof(output));
 }
 
-ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits)
+ALWAYS_INLINE void reverseTransposePlanes(const char * src, UInt64 * matrix, UInt32 num_bits)
 {
-    reverseTransposePlanes(matrix, num_bits, std::make_index_sequence<64>{});
+    reverseTransposePlanes(src, matrix, num_bits, std::make_index_sequence<64>{});
 }
 
 template <size_t N>
 ALWAYS_INLINE void loadPlanes(UInt64 (&matrix)[N], const char * src, UInt32 num_bits)
 {
     static_assert(N % 8 == 0);
-    if constexpr (N == 8)
-    {
-        if (num_bits == N)
-        {
-            memcpy(matrix, src, sizeof(matrix));
-            return;
-        }
-        for (UInt32 i = 0; i < N; ++i)
-            matrix[i] = i < num_bits ? unalignedLoad<UInt64>(src + i * sizeof(UInt64)) : 0;
-    }
-    else
-    {
-        const UInt32 full_lines = num_bits / 8;
+    const UInt32 full_lines = num_bits / 8;
 #pragma clang loop unroll(full)
-        for (UInt32 line_index = 0; line_index < N / 8; ++line_index)
-        {
-            MatrixLine line = {};
-            if (line_index < full_lines)
-                SIMD::load(line, src + sizeof(MatrixLine) * line_index);
-            else if (line_index == full_lines)
-                loadPartialLine(line, src + sizeof(MatrixLine) * line_index, num_bits % 8);
-            memcpy(&matrix[8 * line_index], &line, sizeof(line));
-        }
+    for (UInt32 line_index = 0; line_index < N / 8; ++line_index)
+    {
+        MatrixLine line = {};
+        if (line_index < full_lines)
+            SIMD::load(line, src + sizeof(MatrixLine) * line_index);
+        else if (line_index == full_lines)
+            loadPartialLine(line, src + sizeof(MatrixLine) * line_index, num_bits % 8);
+        memcpy(&matrix[8 * line_index], &line, sizeof(line));
     }
 }
 
@@ -489,11 +476,10 @@ void), reverseTransposeImpl, MULTITARGET_FUNCTION_BODY((
     if (num_bits <= 8)
     {
         alignas(64) UInt64 matrix[8];
-        loadPlanes(matrix, src, num_bits);
-
-        /// Always the plane loop. The shuffle measured slower here even at six to eight planes.
         if (full || part_bits)
-            reverseTransposePlanes(matrix, num_bits);
+            reverseTransposePlanes(src, matrix, num_bits);
+        else
+            memcpy(matrix, src, sizeof(matrix));
 
         const auto * values = reinterpret_cast<const unsigned char *>(matrix);
         for (UInt32 col = 0; col < tail; ++col)
@@ -526,7 +512,7 @@ void), reverseTransposeImpl, MULTITARGET_FUNCTION_BODY((
         if (full && part_bits >= 4)
             T64Transpose::active::reverseTranspose64x8(matrix_line);
         else
-            reverseTransposePlanes(matrix_line, part_bits);
+            reverseTransposePlanes(reinterpret_cast<const char *>(matrix_line), matrix_line, part_bits);
     }
 
     T64Transpose::active::reverseTransposeMatrixBytes(matrix, dst, tail, common_negative, common_positive, sign_bit);
