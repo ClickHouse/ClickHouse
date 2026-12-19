@@ -149399,47 +149399,47 @@
     },
     {
       "fileId": "162db9f26b19b39c0674c8e36751aaf7b039468d757e4513590b36fcf7ea707b",
-      "versionId": "ad6ebf93eadd46c7da3f229914368b527b65b8379e6bfd91a7edb418380b132b",
+      "versionId": "4adea73e56d32f90b2dc5184590165041779982b5a22d2d2aac5f77e21659022",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.824Z",
-          "fileName": "pt-BR/concepts/features/operations/select/join-execution.mdx",
-          "postProcessHash": "e672daaf074c45e84befbd800b9cb7b54ff5debf977473163e08ba4dd5358d6e"
-        },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:39.860Z",
-          "fileName": "ko/concepts/features/operations/select/join-execution.mdx",
-          "postProcessHash": "a5b9854afb0738f11d9580c09f0abb1e7525b3056f67cba2e29dc400fe419de1"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.881Z",
-          "fileName": "es/concepts/features/operations/select/join-execution.mdx",
-          "postProcessHash": "9e8b39285d875259d2aa0844b32e04e38b5a6dd1462c619d339314b815171683"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.884Z",
-          "fileName": "zh/concepts/features/operations/select/join-execution.mdx",
-          "postProcessHash": "3aeb6cba4476586dfeed384ff58adbeac4e942f90562eba624185dc03db2ba59"
+        "ar": {
+          "updatedAt": "2026-12-19T12:43:55.987Z",
+          "fileName": "ar/concepts/features/operations/select/join-execution.mdx",
+          "postProcessHash": "3283ab61c9edcc2d08988dc2eb36a72154dfb65a2fbdc42fd8711072bea1b6c6"
         },
         "fr": {
-          "updatedAt": "2026-11-25T16:59:39.885Z",
+          "updatedAt": "2026-12-19T12:43:55.989Z",
           "fileName": "fr/concepts/features/operations/select/join-execution.mdx",
-          "postProcessHash": "087426de8c60dc3d07808ce4afa46aff78ec85f2192f79a46553a6e822569063"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.889Z",
-          "fileName": "ja/concepts/features/operations/select/join-execution.mdx",
-          "postProcessHash": "6da73e132e3b12874e6987dedbe817f816671e4dfc5b1bda0824c6b3111c890f"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.889Z",
-          "fileName": "ar/concepts/features/operations/select/join-execution.mdx",
-          "postProcessHash": "349df2ea8ee24108f2e4265863fa0ad8256b32acf739bfdd83318d110213e9d8"
+          "postProcessHash": "4bb3e5df42260d0eab16d814662418df5631bf9eed9713fc585160fe33490a4e"
         },
         "ru": {
-          "updatedAt": "2026-11-25T16:59:39.890Z",
+          "updatedAt": "2026-12-19T12:43:55.990Z",
           "fileName": "ru/concepts/features/operations/select/join-execution.mdx",
-          "postProcessHash": "1dc3b687115f1620bf12b1ec890765bafd75b5fb81a00d3a44145ccdf0d3413f"
+          "postProcessHash": "58f784d99fe7d34133b934ad94cb963df4f0a94b182ef52ef50b000d7f231874"
+        },
+        "zh": {
+          "updatedAt": "2026-12-19T12:43:55.991Z",
+          "fileName": "zh/concepts/features/operations/select/join-execution.mdx",
+          "postProcessHash": "43dca5487721b4f4008874674f857189c0dd6b1523d353865d753b694a93d981"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T12:43:55.991Z",
+          "fileName": "es/concepts/features/operations/select/join-execution.mdx",
+          "postProcessHash": "5788ee6347b5f9b77e952a0ddef0bcf953117d55f0641aa885373c9366b16507"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-19T12:43:55.992Z",
+          "fileName": "pt-BR/concepts/features/operations/select/join-execution.mdx",
+          "postProcessHash": "6a3138cc23b721a4d20b37129221c2c97192f3eb7ae9dcdab82fe8d4f0f97664"
+        },
+        "ko": {
+          "updatedAt": "2026-12-19T12:43:55.992Z",
+          "fileName": "ko/concepts/features/operations/select/join-execution.mdx",
+          "postProcessHash": "ae5098a8a28d8e3464bbc657dc7d38db053c7d097283b34f296346bc17a6bbeb"
+        },
+        "ja": {
+          "updatedAt": "2026-12-19T12:43:55.993Z",
+          "fileName": "ja/concepts/features/operations/select/join-execution.mdx",
+          "postProcessHash": "e05e85da1d5896f1b4cd0b68b0419dd9e02782db81dbcbf2247f3d66ca938572"
         }
       },
       "fileName": "concepts/features/operations/select/join-execution.mdx"
