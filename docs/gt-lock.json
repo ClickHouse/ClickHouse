@@ -81236,47 +81236,47 @@
     },
     {
       "fileId": "65b78c1c6b68ba9f79262414cf11e3de50956e35547c21cef77b8fd5e055f0f9",
-      "versionId": "3417d1df5eddf9f897e5d695e46f855fff7eb2fae46c1dc7c80d5a9124db3c39",
+      "versionId": "c5807aa1ca98d8c651dfdcad4b2523cd51053d4644acebe699e1c5172663fb5d",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-11-25T20:36:02.741Z",
-          "fileName": "pt-BR/products/cloud/features/ai-ml/index.mdx",
-          "postProcessHash": "2f5e1a7c9649feac8fece1e834e56309fa7b5c3e63d3fe7daafdece66da39955"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T20:36:02.741Z",
-          "fileName": "es/products/cloud/features/ai-ml/index.mdx",
-          "postProcessHash": "f11e382d6d3a06264997b620fcbf041d76e27f284e038ac938ac4ed2baebc496"
-        },
         "ja": {
-          "updatedAt": "2026-11-25T20:36:02.742Z",
+          "updatedAt": "2026-12-19T00:09:57.212Z",
           "fileName": "ja/products/cloud/features/ai-ml/index.mdx",
-          "postProcessHash": "0c7da62ea5c43e5d7ec4db174edfa9636112bbb7d4f0afc0db675a3fbba405e1"
+          "postProcessHash": "732443dcd6c80dd88bade19f6f5a41bb08c4f4378ba8cbb71fa86f57406a109f"
         },
         "zh": {
-          "updatedAt": "2026-11-25T20:36:02.743Z",
+          "updatedAt": "2026-12-19T00:09:57.213Z",
           "fileName": "zh/products/cloud/features/ai-ml/index.mdx",
-          "postProcessHash": "8835d94034c33b4efce6843b666bf390ba6751bb7a3fa0130476c399e4af4a9a"
+          "postProcessHash": "e342d7df1f4a9948e4f9506abc51a4b7504fe2a8f781046a6397e3ff5c91948a"
         },
         "fr": {
-          "updatedAt": "2026-11-25T20:36:02.743Z",
+          "updatedAt": "2026-12-19T00:09:57.214Z",
           "fileName": "fr/products/cloud/features/ai-ml/index.mdx",
-          "postProcessHash": "45212bd6601e531eb7588c896ea7c79ec5f5d6500c1deb7078816087172a432d"
+          "postProcessHash": "9deaabf0ab729465393b15baa305e5b15d60c40b3d74ef43c1a2c269fa018201"
         },
         "ru": {
-          "updatedAt": "2026-11-25T20:36:02.743Z",
+          "updatedAt": "2026-12-19T00:09:57.214Z",
           "fileName": "ru/products/cloud/features/ai-ml/index.mdx",
-          "postProcessHash": "322ac716f23e7e326eaa59cd0ca77af920298edbb6ab3153ce014db40d1a874b"
+          "postProcessHash": "51472e73d2bddda7622b4d02b71681c28c70699b92f604f0e0b4537bba6466b8"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-19T00:09:57.214Z",
+          "fileName": "pt-BR/products/cloud/features/ai-ml/index.mdx",
+          "postProcessHash": "b0e2e0d9bd69fb4f0c093fb2b6da4b567a4c25166b66f50eb90e8e0bb244fac1"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T00:09:57.214Z",
+          "fileName": "es/products/cloud/features/ai-ml/index.mdx",
+          "postProcessHash": "a360de310d42d5ab315dd2c4d81c56aab96080315da83b315d7196e5e9caad4b"
         },
         "ar": {
-          "updatedAt": "2026-11-25T20:36:02.743Z",
+          "updatedAt": "2026-12-19T00:09:57.215Z",
           "fileName": "ar/products/cloud/features/ai-ml/index.mdx",
-          "postProcessHash": "e6d8436508ab3e9cb7f2e58dec7d8e955590b4e6d17d064e51b9c88a606c5059"
+          "postProcessHash": "7298cbb1c9223a6f653f3368a21adfe801fa9caf49567b54b0cd10eaddbb3549"
         },
         "ko": {
-          "updatedAt": "2026-11-25T20:36:02.743Z",
+          "updatedAt": "2026-12-19T00:09:57.215Z",
           "fileName": "ko/products/cloud/features/ai-ml/index.mdx",
-          "postProcessHash": "037477e48be5202e10fd69fb7e9731720a5cb68cd0647d76a01f092635e7c8b8"
+          "postProcessHash": "1d5116ebb095a4334e952f6758da6d437921b7096998bfe7011c9e591fec5c05"
         }
       },
       "fileName": "products/cloud/features/ai-ml/index.mdx"
@@ -153019,47 +153019,47 @@
     },
     {
       "fileId": "91493dd65eb30ee1169b58ceda0a00d0d8696f6af0db419985f973f29a0154fb",
-      "versionId": "a6e95c184c73a75f07c59f32b4e906a97861c430adf8d045fbf76ce137855b75",
+      "versionId": "2f3c1c494e9daa5559aa404f372d1f0138e74a113c7e8a8da5d61649a8e15aa3",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-25T20:36:02.744Z",
-          "fileName": "ja/products/cloud/features/ai-ml/schema-advisor.mdx",
-          "postProcessHash": "467bd798fc67c4be233f658bf3b0574ce10e26dffe40158c2a154e245c3164d9"
-        },
-        "ko": {
-          "updatedAt": "2026-11-25T20:36:02.744Z",
-          "fileName": "ko/products/cloud/features/ai-ml/schema-advisor.mdx",
-          "postProcessHash": "7bf8d616ce541b7f007d3375f1bb797ebeb3573d6e86a20b03618b9ae672855d"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T20:36:02.744Z",
-          "fileName": "zh/products/cloud/features/ai-ml/schema-advisor.mdx",
-          "postProcessHash": "e63b86c078d3406b4d7f74b642d254c655c7e8d2ea761cb04b3618caf5d80c92"
+        "pt-BR": {
+          "updatedAt": "2026-12-19T00:09:57.215Z",
+          "fileName": "pt-BR/products/cloud/features/ai-ml/schema-advisor.mdx",
+          "postProcessHash": "139976754b30d9c0fc396527113094720b277f905e6cea74e19423bc8fb4267c"
         },
         "ru": {
-          "updatedAt": "2026-11-25T20:36:02.745Z",
+          "updatedAt": "2026-12-19T00:09:57.215Z",
           "fileName": "ru/products/cloud/features/ai-ml/schema-advisor.mdx",
-          "postProcessHash": "4c57db93e87c6b8119259459b310c208d2285587865eff5c4cc5d5318e33c33d"
+          "postProcessHash": "f79a2bc5b079f2aff9d5b0b74cd14165755106920463b240e5edf29e7208f478"
         },
         "fr": {
-          "updatedAt": "2026-11-25T20:36:02.745Z",
+          "updatedAt": "2026-12-19T00:09:57.216Z",
           "fileName": "fr/products/cloud/features/ai-ml/schema-advisor.mdx",
-          "postProcessHash": "f111c69088af72e0356838c792107a6b91872d767a1f15f14ff887c66f00ccbb"
+          "postProcessHash": "25008b9559502395bf143ffbbd679444a9b00f9c7e349e15b0dd741cac071cbc"
         },
-        "ar": {
-          "updatedAt": "2026-11-25T20:36:02.746Z",
-          "fileName": "ar/products/cloud/features/ai-ml/schema-advisor.mdx",
-          "postProcessHash": "ba20f9d161f9214c37663ca1c78c843407fb556f57ad99d1c6dd5792c42753f3"
+        "zh": {
+          "updatedAt": "2026-12-19T00:09:57.216Z",
+          "fileName": "zh/products/cloud/features/ai-ml/schema-advisor.mdx",
+          "postProcessHash": "8de6f8c253b31c9ff674ea0c4fa0da102733c7bf093fd591a2be7290b09b558e"
         },
         "es": {
-          "updatedAt": "2026-11-25T20:36:02.746Z",
+          "updatedAt": "2026-12-19T00:09:57.216Z",
           "fileName": "es/products/cloud/features/ai-ml/schema-advisor.mdx",
-          "postProcessHash": "0939272bad8b37ad66259994d33be5492b44b399a6755db43b266fc7f1329e00"
+          "postProcessHash": "1e42ceed422df46739f096c1a6660df6b6eb4bc8e3a6f8ce739405feab422665"
         },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T20:36:02.747Z",
-          "fileName": "pt-BR/products/cloud/features/ai-ml/schema-advisor.mdx",
-          "postProcessHash": "edeab27274f6d277651cba0a8353f9ade60724c59627fa555ae1343335c9bbb4"
+        "ja": {
+          "updatedAt": "2026-12-19T00:09:57.216Z",
+          "fileName": "ja/products/cloud/features/ai-ml/schema-advisor.mdx",
+          "postProcessHash": "8858e3b6840662c315cf6cc1676b0719f4a2514640662ddb30781d91b79f4940"
+        },
+        "ar": {
+          "updatedAt": "2026-12-19T00:09:57.216Z",
+          "fileName": "ar/products/cloud/features/ai-ml/schema-advisor.mdx",
+          "postProcessHash": "b22741f419e65417d90849b20f64eb8f1079ffd7dc81e5204684c972f10b1012"
+        },
+        "ko": {
+          "updatedAt": "2026-12-19T00:09:57.217Z",
+          "fileName": "ko/products/cloud/features/ai-ml/schema-advisor.mdx",
+          "postProcessHash": "22b95d4b06ae9a44f22ed76f849c22a8b897f03b014a9eb0149ad68e11128fb2"
         }
       },
       "fileName": "products/cloud/features/ai-ml/schema-advisor.mdx"
@@ -160019,6 +160019,53 @@
         }
       },
       "fileName": "clickstack/observability/demo-days/2026/2026-12-04.mdx"
+    },
+    {
+      "fileId": "89f71a60a6a28f8c8e0f84a105b989f26095bbc95d349ce8330b1070a542f5b5",
+      "versionId": "382a72db182b898677b676071640afffb88695edb433f96fc6b625bf5e39e182",
+      "translations": {
+        "ja": {
+          "updatedAt": "2026-12-19T00:09:57.217Z",
+          "fileName": "ja/products/cloud/features/ai-ml/schema-advisor-api.mdx",
+          "postProcessHash": "1c4c8c91cccdd46d3808a35c497c04198ca4dd66d8e77b411eeab0f8909303a3"
+        },
+        "zh": {
+          "updatedAt": "2026-12-19T00:09:57.218Z",
+          "fileName": "zh/products/cloud/features/ai-ml/schema-advisor-api.mdx",
+          "postProcessHash": "0582da40de0b0b2a005f2e3dd23e948e90cfa0955c48c9c4717bb3822ef476a1"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-19T00:09:57.218Z",
+          "fileName": "pt-BR/products/cloud/features/ai-ml/schema-advisor-api.mdx",
+          "postProcessHash": "d4c10270a06de038367c5300046e71c5fff6ea04bdba8e60be209df831541446"
+        },
+        "ru": {
+          "updatedAt": "2026-12-19T00:09:57.219Z",
+          "fileName": "ru/products/cloud/features/ai-ml/schema-advisor-api.mdx",
+          "postProcessHash": "56a8454955e2728bf781ec13fb5dee106debb300f5f53056d6b5078d1cb077c9"
+        },
+        "fr": {
+          "updatedAt": "2026-12-19T00:09:57.688Z",
+          "fileName": "fr/products/cloud/features/ai-ml/schema-advisor-api.mdx",
+          "postProcessHash": "9816d4a8a67a149cb4629ad939b8057ae8ce8b984e9f0473e6e6712ba608b024"
+        },
+        "ar": {
+          "updatedAt": "2026-12-19T00:09:58.455Z",
+          "fileName": "ar/products/cloud/features/ai-ml/schema-advisor-api.mdx",
+          "postProcessHash": "4b22e7c2bb10f860f0b33ac70963788524d9c8b53ad8898a8aaca7afb0776807"
+        },
+        "ko": {
+          "updatedAt": "2026-12-19T00:09:58.455Z",
+          "fileName": "ko/products/cloud/features/ai-ml/schema-advisor-api.mdx",
+          "postProcessHash": "81ab4529b5bc1dd3055d6aec825d642ed2f9eac3aa61e6448d74b8d06f15940b"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T00:09:58.455Z",
+          "fileName": "es/products/cloud/features/ai-ml/schema-advisor-api.mdx",
+          "postProcessHash": "705aebbbab98352a02227cb558a143b09da77f0ba4b0541486644484c9065ba4"
+        }
+      },
+      "fileName": "products/cloud/features/ai-ml/schema-advisor-api.mdx"
     }
   ]
 }
