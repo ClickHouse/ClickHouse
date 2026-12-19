@@ -31,6 +31,15 @@ SELECT
     numericIndexedVectorToMap(numericIndexedVectorPointwiseEqual(v, 44)),
     numericIndexedVectorToMap(numericIndexedVectorPointwiseEqual(v, 300));
 
+-- Values that fit the declared bits: the bits above the stored ones must be zero.
+WITH (SELECT groupNumericIndexedVectorState('BSI', 8, 0)(idx, val) FROM values('idx UInt32, val UInt32', (1, 200), (2, 44))) AS v
+SELECT
+    numericIndexedVectorToMap(v),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseEqual(v, 44)),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseEqual(v, 300)),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseEqual(v, 456)),
+    JSONExtractUInt(numericIndexedVectorShortDebugString(v), 'integer_bit_num');
+
 -- Signed values are not changed.
 WITH numericIndexedVectorBuild(map(1::UInt32, toInt8(-128), 2::UInt32, toInt8(127))) AS v
 SELECT
