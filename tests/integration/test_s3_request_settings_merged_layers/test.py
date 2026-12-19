@@ -130,6 +130,20 @@ def test_endpoint_section_valid_with_global_section(started_cluster):
     )
 
 
+def test_global_section_valid_with_endpoint_section(started_cluster):
+    # The global max 8 MiB is valid only with the endpoint min 5 MiB over it (the default min is 16 MiB).
+    configure(
+        s3=f"<max_upload_part_size>{8 * MIB}</max_upload_part_size>"
+        + endpoint("g", "g", f"<min_upload_part_size>{5 * MIB}</min_upload_part_size>")
+    )
+    url = f"'{MINIO}/g/x.tsv', {CREDS}, 'TSV', 'x UInt8'"
+
+    node.query(
+        f"INSERT INTO FUNCTION s3({url}) SETTINGS s3_truncate_on_insert = 1 SELECT 1"
+    )
+    assert node.query(f"SELECT x FROM s3({url})").strip() == "1"
+
+
 def test_disk_section_makes_endpoint_section_valid(started_cluster):
     configure(
         disk=f"<s3_min_upload_part_size>{5 * MIB}</s3_min_upload_part_size>",
