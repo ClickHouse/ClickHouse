@@ -19,6 +19,7 @@ namespace Setting
 {
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 }
 
 namespace
@@ -32,19 +33,27 @@ class FunctionIfNull final : public IFunction
 public:
     static constexpr auto name = "ifNull";
 
-    explicit FunctionIfNull(ContextPtr context, bool use_variant_as_common_type_, bool allow_lossy_numeric_supertype_)
+    explicit FunctionIfNull(
+        ContextPtr context,
+        bool use_variant_as_common_type_,
+        bool allow_lossy_numeric_supertype_,
+        bool use_variant_as_common_type_for_tuple_elements_)
         : is_not_null(FunctionFactory::instance().get("isNotNull", context))
         , assume_not_null(FunctionFactory::instance().get("assumeNotNull", context))
         , if_function(FunctionFactory::instance().get("if", context))
         , use_variant_as_common_type(use_variant_as_common_type_)
         , allow_lossy_numeric_supertype(allow_lossy_numeric_supertype_)
+        , use_variant_as_common_type_for_tuple_elements(use_variant_as_common_type_for_tuple_elements_)
     {}
 
     static FunctionPtr create(ContextPtr context)
     {
         const auto & settings = context->getSettingsRef();
         return std::make_shared<FunctionIfNull>(
-            context, settings[Setting::use_variant_as_common_type], settings[Setting::allow_lossy_numeric_supertype]);
+            context,
+            settings[Setting::use_variant_as_common_type],
+            settings[Setting::allow_lossy_numeric_supertype],
+            settings[Setting::use_variant_as_common_type_for_tuple_elements]);
     }
 
     [[nodiscard]] std::string getName() const override
@@ -120,7 +129,7 @@ public:
         auto args = DataTypes{removeNullable(arguments[0]), arguments[1]};
         bool has_variant = std::any_of(args.begin(), args.end(), [](const auto & t) { return isVariant(t); });
         if (use_variant_as_common_type || has_variant)
-            return getLeastSupertypeOrVariant(args, allow_lossy_numeric_supertype);
+            return getLeastSupertypeOrVariant(args, allow_lossy_numeric_supertype, use_variant_as_common_type_for_tuple_elements);
         return getLeastSupertype(args, allow_lossy_numeric_supertype);
     }
 
@@ -184,6 +193,7 @@ private:
     FunctionOverloadResolverPtr if_function;
     bool use_variant_as_common_type = false;
     bool allow_lossy_numeric_supertype = false;
+    bool use_variant_as_common_type_for_tuple_elements = true;
 };
 
 }

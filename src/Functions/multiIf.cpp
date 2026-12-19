@@ -41,6 +41,7 @@ namespace Setting
     extern const SettingsBool optimize_if_transform_strings_to_enum;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool allow_lossy_numeric_supertype;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 }
 
 namespace ErrorCodes
@@ -81,6 +82,7 @@ public:
             settings[Setting::allow_execute_multiif_columnar],
             settings[Setting::use_variant_as_common_type],
             settings[Setting::allow_lossy_numeric_supertype],
+            settings[Setting::use_variant_as_common_type_for_tuple_elements],
             use_low_cardinality_optimisation);
     }
 
@@ -88,10 +90,12 @@ public:
         bool allow_execute_multiif_columnar_,
         bool use_variant_as_common_type_,
         bool allow_lossy_numeric_supertype_ = false,
+        bool use_variant_as_common_type_for_tuple_elements_ = true,
         bool optimize_if_transform_const_strings_to_lowcardinality_ = false)
         : allow_execute_multiif_columnar(allow_execute_multiif_columnar_)
         , use_variant_as_common_type(use_variant_as_common_type_)
         , allow_lossy_numeric_supertype(allow_lossy_numeric_supertype_)
+        , use_variant_as_common_type_for_tuple_elements(use_variant_as_common_type_for_tuple_elements_)
         , optimize_if_transform_const_strings_to_lowcardinality(optimize_if_transform_const_strings_to_lowcardinality_)
     {}
 
@@ -144,9 +148,9 @@ public:
     }
 
     /// The declarative signature cannot express `allow_lossy_numeric_supertype` (the `leastSupertype`
-    /// type-function always uses the strict mode), so when that setting is enabled, compute the common
-    /// type explicitly, mirroring the legacy implementation. It also cannot express the `LowCardinality`
-    /// result for constant string branches, which depends on the constness of the arguments.
+    /// type-function always uses the strict mode) or a disabled `use_variant_as_common_type_for_tuple_elements`,
+    /// so in those modes compute the common type explicitly, mirroring the legacy implementation. It also cannot
+    /// express the `LowCardinality` result for constant string branches, which depends on the constness of the arguments.
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & args) const override
     {
         /// Arguments are the following: cond1, then1, cond2, then2, ... condN, thenN, else.
@@ -165,12 +169,12 @@ public:
             f(args.back());
         };
 
-        /// Unless `allow_lossy_numeric_supertype` is enabled, the declarative signature is authoritative for the
+        /// Unless one of those modes is enabled, the declarative signature is authoritative for the
         /// validation of the arguments and for the common type. Apply it to the LowCardinality-stripped arguments,
         /// restoring the contract of the default LowCardinality implementation this function opted out of
         /// (see `useDefaultImplementationForLowCardinalityColumns` above).
         DataTypePtr signature_result_type;
-        if (!allow_lossy_numeric_supertype)
+        if (!allow_lossy_numeric_supertype && (!use_variant_as_common_type || use_variant_as_common_type_for_tuple_elements))
         {
             ColumnsWithTypeAndName stripped_args;
             stripped_args.reserve(args.size());
@@ -350,7 +354,7 @@ public:
             return signature_result_type;
 
         if (use_variant_as_common_type)
-            return getLeastSupertypeOrVariant(types_of_branches, allow_lossy_numeric_supertype);
+            return getLeastSupertypeOrVariant(types_of_branches, allow_lossy_numeric_supertype, use_variant_as_common_type_for_tuple_elements);
 
         return getLeastSupertype(types_of_branches, allow_lossy_numeric_supertype);
     }
@@ -830,6 +834,7 @@ private:
     const bool allow_execute_multiif_columnar;
     const bool use_variant_as_common_type;
     const bool allow_lossy_numeric_supertype;
+    const bool use_variant_as_common_type_for_tuple_elements;
     const bool optimize_if_transform_const_strings_to_lowcardinality;
 };
 
@@ -899,12 +904,14 @@ FunctionOverloadResolverPtr createInternalMultiIfOverloadResolver(
     bool allow_execute_multiif_columnar,
     bool use_variant_as_common_type,
     bool allow_lossy_numeric_supertype,
+    bool use_variant_as_common_type_for_tuple_elements,
     bool optimize_if_transform_const_strings_to_lowcardinality)
 {
     return std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionMultiIf>(
         allow_execute_multiif_columnar,
         use_variant_as_common_type,
         allow_lossy_numeric_supertype,
+        use_variant_as_common_type_for_tuple_elements,
         optimize_if_transform_const_strings_to_lowcardinality));
 }
 }

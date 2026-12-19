@@ -6,6 +6,7 @@
 #include <Common/assert_cast.h>
 #include <Core/Field.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Interpreters/castColumn.h>
 
 
 namespace DB
@@ -83,7 +84,10 @@ ColumnsWithTypeAndName reconcileConstness(
     return common;
 }
 
-ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const ColumnWithTypeAndName *> & columns, bool use_variant_as_common_type)
+ColumnWithTypeAndName getLeastSuperColumn(
+    const VectorWithMemoryTracking<const ColumnWithTypeAndName *> & columns,
+    bool use_variant_as_common_type,
+    bool use_variant_as_common_type_for_tuple_elements)
 {
     if (columns.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No src columns for supercolumn");
@@ -101,7 +105,9 @@ ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const C
             ++num_const;
     }
 
-    result.type = use_variant_as_common_type ? getLeastSupertypeOrVariant(types) : getLeastSupertype(types);
+    result.type = use_variant_as_common_type
+        ? getLeastSupertypeOrVariant(types, /*allow_lossy_numeric=*/ false, use_variant_as_common_type_for_tuple_elements)
+        : getLeastSupertype(types);
 
     /// Create supertype column saving constness if possible.
 
@@ -122,8 +128,30 @@ ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const C
         }
     }
 
+    /// Branches compare their raw constant with the header's `Field` before the cast, and a `Field` drops the `Variant`
+    /// alternative, so the header stays Const only if no cast changes a constant and all are equal in the result type.
+    ColumnPtr header_data;
     if (save_constness)
-        result.column = result.type->createColumnConst(0, assert_cast<const ColumnConst &>(*columns[0]->column).getField());
+    {
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            const auto & column_const = assert_cast<const ColumnConst &>(*columns[i]->column);
+            ColumnPtr converted = types[i]->equals(*result.type)
+                ? column_const.getDataColumnPtr()
+                : castColumn({column_const.getDataColumnPtr(), types[i], ""}, result.type);
+            if ((*converted)[0] != column_const.getField()
+                || (header_data && converted->compareAt(0, 0, *header_data, /*nan_direction_hint=*/ 1) != 0))
+            {
+                save_constness = false;
+                break;
+            }
+            if (i == 0)
+                header_data = std::move(converted);
+        }
+    }
+
+    if (save_constness)
+        result.column = ColumnConst::create(header_data, 0);
     else
         result.column = result.type->createColumn();
 

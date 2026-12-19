@@ -111,6 +111,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 #include <Core/NamesAndTypes.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionFactory.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -127,6 +128,7 @@ namespace Setting
     extern const SettingsUInt64 merge_table_max_tables_to_look_for_schema_inference;
     extern const SettingsBool parallel_replicas_allow_merge_tables;
     extern const SettingsBool parallel_replicas_plan_based;
+    extern const SettingsBool use_variant_as_common_type_for_tuple_elements;
 }
 
 namespace MergeTreeSetting
@@ -339,8 +341,10 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
     auto access = query_context->getAccess();
     size_t table_num = 0;
     ColumnsDescription res;
+    /// Each source table must be castable to the common type, so it is derived from all source types at once.
+    UnorderedMapWithMemoryTracking<String, DataTypes> source_column_types;
 
-    traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp, [&table_num, &access, &res, max_tables_to_look, &query_context, source_metadata](auto && t)
+    traverseTablesUntilImpl(query_context, ignore_self, database_name_or_regexp, [&table_num, &access, &res, &source_column_types, max_tables_to_look, &query_context, source_metadata](auto && t)
     {
         if (!t)
             return false;
@@ -370,6 +374,7 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
         String prev_column_name;
         for (const ColumnDescription & column : structure)
         {
+            source_column_types[column.name].push_back(column.type);
             if (!res.has(column.name))
             {
                 res.add(column, prev_column_name);
@@ -378,7 +383,6 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
             {
                 res.modify(column.name, [&column](ColumnDescription & what)
                 {
-                    what.type = getLeastSupertypeOrVariant(DataTypes{what.type, column.type});
                     if (what.default_desc != column.default_desc)
                         what.default_desc = {};
                 });
@@ -389,6 +393,16 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTablesImpl(
         ++table_num;
         return table_num >= max_tables_to_look;
     });
+
+    const bool per_tuple_element = query_context->getSettingsRef()[Setting::use_variant_as_common_type_for_tuple_elements];
+    for (const auto & [name, types] : source_column_types)
+    {
+        if (types.size() > 1)
+            res.modify(
+                name,
+                [&types, per_tuple_element](ColumnDescription & what)
+                { what.type = getLeastSupertypeOrVariant(types, /*allow_lossy_numeric=*/ false, per_tuple_element); });
+    }
 
     return res;
 }
@@ -674,7 +688,8 @@ std::optional<String> getColumnToReadInsteadOfSubcolumn(
 /// The name a child table reads to serve `column_name`: the name itself if the child declares it as a column or a
 /// subcolumn, otherwise the whole column it is derived from after the conversion to the `Merge` type (see
 /// `getColumnToReadInsteadOfSubcolumn`). Empty if the child does not read anything for it, then it gets a default.
-/// Both the read and the access check of a child use it, so the check authorizes exactly the column that is read.
+/// Both the read and the access check of a child use it, so the check authorizes the column that is read, or for a
+/// `Tuple` element that the child lacks (see `childReadsNothingForMissingTupleElement`) the column it belongs to.
 std::optional<String> getChildColumnToRead(
     const String & column_name,
     const ColumnsDescription & child_columns,
@@ -687,6 +702,63 @@ std::optional<String> getChildColumnToRead(
         && (is_child_dependency || !childResolvesSubcolumnToAnotherColumn(column_name, child_columns, merge_columns)))
         return column_name;
     return getColumnToReadInsteadOfSubcolumn(column_name, child_columns, merge_columns);
+}
+
+/// Whether `CAST` from `child_type` to `merge_type` fills the subcolumn `subcolumn_name` of `merge_type` with its default,
+/// because a named `Tuple` of the child lacks the element on the way. Only `Tuple` levels are followed.
+bool isTupleElementMissing(const DataTypePtr & child_type, const DataTypePtr & merge_type, std::string_view subcolumn_name)
+{
+    const auto * child_tuple = typeid_cast<const DataTypeTuple *>(child_type.get());
+    const auto * merge_tuple = typeid_cast<const DataTypeTuple *>(merge_type.get());
+    if (!child_tuple || !merge_tuple || !child_tuple->hasExplicitNames() || !merge_tuple->hasExplicitNames())
+        return false;
+
+    const auto positions = tryGetTupleCastElementPositions(*child_tuple, *merge_tuple);
+    if (!positions)
+        return false;
+
+    const auto & merge_names = merge_tuple->getElementNames();
+    const std::string_view first_name = subcolumn_name.substr(0, subcolumn_name.find('.'));
+    std::optional<size_t> element;
+    for (size_t i = 0; i < merge_names.size(); ++i)
+    {
+        if (merge_names[i] != subcolumn_name && merge_names[i] != first_name)
+            continue;
+        if (element)
+            return false;
+        element = i;
+    }
+
+    if (!element)
+        return false;
+    const auto & source_position = (*positions)[*element];
+    if (!source_position)
+        return true;
+    if (merge_names[*element] == subcolumn_name)
+        return false;
+    return isTupleElementMissing(
+        child_tuple->getElements()[*source_position],
+        merge_tuple->getElements()[*element],
+        subcolumn_name.substr(merge_names[*element].size() + 1));
+}
+
+/// Whether the child reads nothing for `column_name`, a `Tuple` element it lacks: it gets the default, like a missing column.
+bool childReadsNothingForMissingTupleElement(
+    const IStorage & child, const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
+{
+    /// A remote child keeps reading the column, so the query it sends reads at least one of its columns.
+    if (child.isRemote() || child_columns.has(column_name))
+        return false;
+
+    /// A default expression of the column would be computed from columns that are not read.
+    auto parent = getColumnToReadInsteadOfSubcolumn(column_name, child_columns, merge_columns);
+    if (!parent || child_columns.hasDefault(*parent))
+        return false;
+
+    return isTupleElementMissing(
+        child_columns.get(*parent).type,
+        merge_columns.get(*parent).type,
+        std::string_view(column_name).substr(parent->size() + 1));
 }
 
 /// Whether a subcolumn of a column a child does not have is taken from the column's default. A subcolumn that only a
@@ -1849,6 +1921,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 {
                     auto name_to_read = getChildColumnToRead(
                         column_name, child_columns, merge_columns, read_through_aliases || child_dependency_names.contains(column_name));
+                    if (childReadsNothingForMissingTupleElement(*storage, column_name, child_columns, merge_columns))
+                        continue;
                     /// The subcolumn is extracted from the whole column in `convertAndFilterSourceStream`.
                     if (name_to_read && !child_supports_subcolumns && !child_columns.has(*name_to_read))
                         if (auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, *name_to_read);
@@ -2209,7 +2283,10 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             /// A child that runs the query above `FetchColumns` (e.g. `Distributed`) evaluates this
             /// query tree itself, so the subcolumn is derived there from the whole column cast to the
             /// `Merge` type, as `convertAndFilterSourceStream` does for a child read at `FetchColumns`.
-            if (auto column_to_read = getColumnToReadInsteadOfSubcolumn(column_name, storage_columns, merge_storage_snapshot->metadata->getColumns()))
+            const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
+            if (auto column_to_read = childReadsNothingForMissingTupleElement(*storage, column_name, storage_columns, merge_columns)
+                    ? std::nullopt
+                    : getColumnToReadInsteadOfSubcolumn(column_name, storage_columns, merge_columns))
             {
                 auto child_column = storage_snapshot_->tryGetColumn(get_column_options, *column_to_read);
                 auto merge_root_column = merge_storage_snapshot->metadata->getColumns().tryGetColumn(GetColumnsOptions::All, *column_to_read);
@@ -2276,7 +2353,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 /// A subcolumn of a column the child has under a different type is served by reading
                 /// the whole column and extracting the subcolumn from it after the cast to the `Merge`
                 /// type (see `getColumnToReadInsteadOfSubcolumn`), so read that column instead.
-                if (!resolved_pair && !isSubcolumnOfAliasColumn(storage_columns, column))
+                if (!resolved_pair && !isSubcolumnOfAliasColumn(storage_columns, column)
+                    && !childReadsNothingForMissingTupleElement(*storage, column, storage_columns, merge_storage_snapshot->metadata->getColumns()))
                 {
                     if (auto column_to_read = getColumnToReadInsteadOfSubcolumn(
                             column, storage_columns, merge_storage_snapshot->metadata->getColumns()))

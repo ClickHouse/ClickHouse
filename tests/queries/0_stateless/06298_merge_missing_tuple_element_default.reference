@@ -1,0 +1,46 @@
+-- t is not read for t.y
+0
+1
+-- values
+0	0
+1	0
+2	0
+0	1000
+0	0	0
+1	1	0
+2	2	0
+0	(0,0)	0
+1	(1,0)	0
+2	(2,0)	0
+\N	1	Nullable(UInt64)
+\N	1	Nullable(UInt64)
+\N	1	Nullable(UInt64)
+1000
+-- nested
+0	0	0	(0)	0
+1	1	0	(0)	0
+2	2	0	(0)	0
+0	0	1000
+1
+-- the column is still read
+1	(1,0)	0
+2	\N	\N
+3	(3,0)	0
+1	[0,0]
+2	[]
+3	[0]
+1	1	0
+2	2	0
+1	10
+2	20
+-- a child with an ALIAS column
+1
+0	0	0
+1	1	0
+-- merge() over both versions
+Tuple(x UInt64, y UInt64)
+0	0	0
+9	999	0
+100	5000	21
+101	5001	22
+43	1002

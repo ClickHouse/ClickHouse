@@ -379,6 +379,35 @@ SELECT map('a', range(number), 'b', number, 'c', 'str_' || toString(number)) as 
 └───────────────────────────────┘
 ```
 
+Since version 27.1, when `Tuple`s of the same size have no common type, the common type is computed for each element.
+Only the elements without a common type become a `Variant`:
+
+```sql
+SET use_variant_as_common_type = 1;
+SELECT toTypeName([(1, 2), (3, '4')]);
+```
+
+```text
+┌─toTypeName([(1, 2), (3, '4')])──────────────┐
+│ Array(Tuple(UInt8, Variant(String, UInt8))) │
+└─────────────────────────────────────────────┘
+```
+
+Since version 27.1, named `Tuple`s without a common type are matched by name.
+The common type has the union of their elements, and a row without an element gets the default value of its type:
+
+```sql
+SET use_variant_as_common_type = 1;
+SELECT toTypeName([CAST(tuple(1), 'Tuple(x UInt64)'), CAST((1, 2), 'Tuple(x UInt64, y UInt64)')]);
+```
+
+The result is `Array(Tuple(x UInt64, y UInt64))`.
+
+`Merge` tables and the `merge` table function derive their column types with these rules also when `use_variant_as_common_type` is disabled.
+
+With the setting `use_variant_as_common_type_for_tuple_elements = 0`, the common type is a `Variant` of the whole tuples, as before:
+`Array(Variant(Tuple(UInt8, String), Tuple(UInt8, UInt8)))`.
+
 ## Reading Variant nested types as subcolumns {#reading-variant-nested-types-as-subcolumns}
 
 Variant type supports reading a single nested type from a Variant column using the type name as a subcolumn.
