@@ -49,6 +49,23 @@ $CLICKHOUSE_CLIENT -q "SYSTEM STOP MOVES src; INSERT INTO src VALUES ('2020-01-0
 wait_for "SELECT count() FROM dst" 3
 $CLICKHOUSE_CLIENT -q "SELECT x FROM dst ORDER BY x; SELECT x FROM src ORDER BY x"
 
+echo "a partition with an unexpired row is not moved"
+# 202001 has one part with an expired and an unexpired row, 202002 an expired and an unexpired part.
+# The partitions are moved in order, so 202003 is moved after them.
+$CLIENT -q "
+    CREATE TABLE dst_m (d Date, ts DateTime, x UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY x;
+    CREATE TABLE src_m (d Date, ts DateTime, x UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY x
+        TTL ts + INTERVAL 1 DAY TO TABLE dst_m;
+    SYSTEM STOP MOVES src_m;
+    INSERT INTO src_m VALUES ('2020-01-01', '2020-01-01 00:00:00', 1), ('2020-01-02', now() + INTERVAL 1000 DAY, 2);
+    INSERT INTO src_m VALUES ('2020-02-01', '2020-02-01 00:00:00', 3);
+    INSERT INTO src_m VALUES ('2020-02-02', now() + INTERVAL 1000 DAY, 4);
+    INSERT INTO src_m VALUES ('2020-03-01', '2020-03-01 00:00:00', 5);
+    SYSTEM START MOVES src_m;
+"
+wait_for "SELECT has(groupArray(x), 5) FROM dst_m" 1
+$CLICKHOUSE_CLIENT -q "SELECT groupArraySorted(10)(x) FROM dst_m; SELECT groupArraySorted(10)(x) FROM src_m"
+
 echo "the destination is bound to the database when the rule is defined"
 destination src
 $CLICKHOUSE_CLIENT -q "

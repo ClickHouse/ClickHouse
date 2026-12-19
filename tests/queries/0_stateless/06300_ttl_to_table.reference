@@ -9,6 +9,9 @@ rows inserted later into a moved partition are moved too
 2
 4
 3
+a partition with an unexpired row is not moved
+[5]
+[1,2,3,4]
 the destination is bound to the database when the rule is defined
 TO TABLE db.dst
 CREATE TABLE t (`d` Date) ENGINE = MergeTree ORDER BY d TTL d TO TABLE db1.t1, d + 1
