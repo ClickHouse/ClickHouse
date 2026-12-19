@@ -45,6 +45,7 @@ namespace Setting
     extern const SettingsUInt64 predicate_statistics_sample_rate;
     extern const SettingsBool use_page_cache_lookahead_for_text_index;
     extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
+    extern const SettingsUInt64 merge_tree_compact_parts_min_granules_to_multibuffer_read;
 }
 
 namespace MergeTreeSetting
@@ -76,6 +77,8 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool compress_per_substream_in_compact_parts;
     extern const MergeTreeSettingsBool enable_adaptive_codec_selection;
     extern const MergeTreeSettingsNonZeroUInt64 adaptive_codec_selection_period;
+    extern const MergeTreeSettingsUInt64 compact_parts_max_bytes_to_buffer;
+    extern const MergeTreeSettingsNonZeroUInt64 compact_parts_max_granules_to_buffer;
 }
 
 namespace ErrorCodes
@@ -121,6 +124,8 @@ MergeTreeWriterSettings::MergeTreeWriterSettings(
     , rewrite_primary_key(rewrite_primary_key_)
     , save_marks_in_cache(save_marks_in_cache_)
     , save_primary_index_in_memory(save_primary_index_in_memory_)
+    , compact_parts_max_bytes_to_buffer((*storage_settings)[MergeTreeSetting::compact_parts_max_bytes_to_buffer])
+    , compact_parts_max_granules_to_buffer((*storage_settings)[MergeTreeSetting::compact_parts_max_granules_to_buffer])
     , blocks_are_granules_size(blocks_are_granules_size_)
     , query_write_settings(query_write_settings_)
     , low_cardinality_max_dictionary_size(global_settings[Setting::low_cardinality_max_dictionary_size])
@@ -189,10 +194,14 @@ MergeTreeReaderSettings MergeTreeReaderSettings::createFromContext(const Context
     return result;
 }
 
-MergeTreeReaderSettings MergeTreeReaderSettings::createForQuery(const ContextPtr & context, const MergeTreeSettings & /*storage_settings*/, const SelectQueryInfo & query_info)
+MergeTreeReaderSettings MergeTreeReaderSettings::createForQuery(const ContextPtr & context, const MergeTreeSettings & storage_settings, const SelectQueryInfo & query_info)
 {
     auto result = createFromContext(context);
+    const auto & settings = context->getSettingsRef();
     result.read_in_order = query_info.input_order_info != nullptr;
+    result.compact_parts_read_method = storage_settings[MergeTreeSetting::compact_parts_max_granules_to_buffer] >= settings[Setting::merge_tree_compact_parts_min_granules_to_multibuffer_read]
+        ? CompactPartsReadMethod::MultiBuffer
+        : CompactPartsReadMethod::SingleBuffer;
     return result;
 }
 

@@ -381,6 +381,11 @@ void MergeTreeReaderCompact::readData(
 
 void MergeTreeReaderCompact::readSubcolumnsPrefixes(size_t from_mark)
 {
+    readSubcolumnsPrefixes(from_mark, last_mark_to_read);
+}
+
+void MergeTreeReaderCompact::readSubcolumnsPrefixes(size_t from_mark, size_t right_mark)
+{
     if (!has_subcolumns || !has_substream_marks)
         return;
 
@@ -388,7 +393,7 @@ void MergeTreeReaderCompact::readSubcolumnsPrefixes(size_t from_mark)
     /// We don't call it during prefixes deserialization because we can get prefixes from cache and
     /// don't call it at all.
     for (auto index : column_to_subcolumns_indexes | std::views::values | std::views::join)
-        getStream(columns_to_read[index]).adjustRightMark(last_mark_to_read);
+        getStream(columns_to_read[index]).adjustRightMark(right_mark);
 
     /// Second, deserialize prefixes of get the from cache.
     auto deserialize = [&]() -> DeserializeBinaryBulkStateMap
@@ -548,6 +553,14 @@ void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, Mer
     }
     else
     {
+        if (column.isSubcolumn() && cached_subcolumn_prefixes.contains(column.name))
+        {
+            const auto & state = cached_subcolumn_prefixes[column.name];
+            ISerialization::DeserializeBinaryBulkStateCloneContext clone_context;
+            deserialize_binary_bulk_state_map[column.name] = state ? state->clone(clone_context) : nullptr;
+            return;
+        }
+
         const auto & serialization = serializations[column_idx];
         auto & state = deserialize_binary_bulk_state_map[column.name];
         readPrefix(column, serialization, state, buffer_getter, seek_to_substream_mark ? cache : nullptr, check_stream_exists_callback);

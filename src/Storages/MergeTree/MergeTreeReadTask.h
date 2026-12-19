@@ -176,6 +176,7 @@ public:
         StorageSnapshotPtr storage_snapshot{};
         ValueSizeMap value_size_map{};
         ReadBufferFromFileBase::ProfileCallback profile_callback{};
+        std::optional<MergeTreeReaderSettings> patch_reader_settings{};
     };
 
     struct Readers

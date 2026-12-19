@@ -47,12 +47,15 @@ private:
 
     void fillIndexGranularity(size_t index_granularity_for_block, size_t rows_in_block) override;
 
-    /// Write block of rows into .bin file and marks in .mrk files
-    void writeDataBlock(const Block & block, const Granules & granules);
+    using BlockAndGranules = std::pair<Block, Granules>;
+    using BlocksAndGranules = std::vector<BlockAndGranules>;
+
+    /// Write blocks of rows into .bin file and marks in .mrk files
+    void writeDataBlock(const BlocksAndGranules & blocks_and_granules);
 
     /// Write block of rows into .bin file and marks in .mrk files, primary index in .idx file
     /// and skip indices in their corresponding files.
-    void writeDataBlockPrimaryIndexAndSkipIndices(const Block & block, const Granules & granules);
+    void writeDataBlockPrimaryIndexAndSkipIndices(const BlocksAndGranules & blocks_and_granules);
 
     void addToChecksums(MergeTreeDataPartChecksums & checksums);
 
@@ -62,18 +65,28 @@ private:
 
     Block header;
 
-    /** Simplified SquashingTransform. The original one isn't suitable in this case
-      *  as it can return smaller block from buffer without merging it with larger block if last is enough size.
-      * But in compact parts we should guarantee, that written block is larger or equals than index_granularity.
-      */
+    /// A buffer that accumualtes columns needed
+    /// to write and the corresponding to them granules.
+    /// Allows to flush data by complete granules.
     class ColumnsBuffer
     {
     public:
-        void add(MutableColumns && columns);
-        [[nodiscard]] size_t size() const;
-        Columns releaseColumns();
+        void add(Columns && columns, Granules && granules);
+        std::vector<std::pair<Columns, Granules>> flush(size_t num_granules);
+        std::vector<std::pair<Columns, Granules>> flushAll();
+
+        [[nodiscard]] size_t getNumBytes() const;
+        [[nodiscard]] size_t getNumCompleteGranules() const { return complete_granules.size(); }
+        [[nodiscard]] size_t getNumRowsInLastIncompleteGranule() const;
+
+        [[nodiscard]] size_t getNumRows() const;
+        [[nodiscard]] bool empty() const { return getNumRows() == 0; }
+
     private:
-        MutableColumns accumulated_columns;
+        std::list<Columns> complete_granules_columns;
+        MutableColumns incomplete_granule_columns;
+        std::vector<std::pair<Granule, std::list<Columns>::iterator>> complete_granules;
+        ssize_t last_complete_granule_mark_number = -1;
     };
 
     ColumnsBuffer columns_buffer;

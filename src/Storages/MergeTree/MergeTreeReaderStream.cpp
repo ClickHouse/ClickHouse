@@ -299,6 +299,134 @@ size_t findNextDifferentMark(const MergeTreeMarksGetter & marks, size_t from, si
     return findNextDifferentPosition(from, marks_count, [&](size_t index) { return marks.getMark(index, 0); });
 }
 
+struct MarkCell
+{
+    MarkInCompressedFile mark;
+    size_t row;
+    size_t position;
+};
+
+/// The earliest of three candidate marks after `value` that can start the data continuing after the cell (`row`,
+/// `position`), where the mark of the cell is not greater than `value`. A mark is after `value` if it is greater, or not
+/// less if `or_equal`. In row `row`, only positions from `begin_position_in_row` are candidates.
+///
+/// Marks do not decrease along rows and positions, so the cells whose marks are not after `value` form a staircase
+/// from the top-left corner, and the nearest mark after `value` is just outside one of its corners. The candidates are
+/// the corners near the cell, found by binary searches. The result may be later than the nearest mark after `value`,
+/// which only gives a later right bound, still safe.
+///
+/// For the cell `o` of a part with stripes of three granules, where the cell `e` is empty, so its mark equals the
+/// mark of `o`:
+///
+///                     p0 p1 p2
+///                     x  x  A    <- start of the stripe
+///   (row, position)   x  o  x
+///                     x  e  B
+///                     C  x  x    <- start of the next stripe
+///
+/// A: the first position after `value` in row `row`, in the earliest row where it is still after `value`: the next
+///    position in the stripe, or in the granule if a stripe is one granule.
+/// B: the first position after `value` in row `row + 1`: the same position in the next granule, here the next
+///    position because `e` is empty, or the start of the next stripe.
+/// C: the first row after `row` where `position` is after `value`, at its first position after `value`: the data
+///    after the granules that are empty or in the compressed block of `value`, here the start of the next stripe.
+std::optional<MarkCell> findFirstMarkAfter(
+    const MergeTreeMarksGetter & marks,
+    size_t marks_count,
+    const MarkInCompressedFile & value,
+    size_t row,
+    size_t position,
+    bool or_equal,
+    size_t begin_position_in_row = 0)
+{
+    chassert(marks.getMark(row, position) <= value);
+    auto is_before = [&](const MarkInCompressedFile & mark) { return or_equal ? mark < value : mark <= value; };
+
+    /// On equal marks the first candidate stays. Its cell anchors the search of the block end in
+    /// `getRightOffsetByMarks`, where any cell with that mark gives a safe bound, so the order of the candidates
+    /// can change only how tight the bound is.
+    std::optional<MarkCell> result;
+    auto update = [&](size_t mark_row, size_t mark_position)
+    {
+        auto mark = marks.getMark(mark_row, mark_position);
+        if (!result || mark < result->mark)
+            result = MarkCell{mark, mark_row, mark_position};
+    };
+
+    auto first_in_row = [&](size_t current_row, size_t begin_position, size_t end_position) -> std::optional<size_t>
+    {
+        auto positions = collections::range(begin_position, end_position);
+        auto it = std::partition_point(positions.begin(), positions.end(), [&](size_t current_position) { return is_before(marks.getMark(current_row, current_position)); });
+        return it == positions.end() ? std::nullopt : std::optional<size_t>(*it);
+    };
+
+    auto first_at_position = [&](size_t current_position, size_t begin_row, size_t end_row) -> std::optional<size_t>
+    {
+        auto rows = collections::range(begin_row, end_row);
+        auto it = std::partition_point(rows.begin(), rows.end(), [&](size_t current_row) { return is_before(marks.getMark(current_row, current_position)); });
+        return it == rows.end() ? std::nullopt : std::optional<size_t>(*it);
+    };
+
+    const size_t num_positions = marks.getNumColumns();
+
+    /// A. The mark in row `row` is after `value`, so the search of the earliest row finds one.
+    if (auto a_position = first_in_row(row, begin_position_in_row, num_positions))
+        update(*first_at_position(*a_position, 0, row + 1), *a_position);
+
+    /// B. Row `row + 1` has no candidate if none of its marks is after `value`.
+    std::optional<size_t> b_position;
+    if (row + 1 < marks_count)
+    {
+        b_position = first_in_row(row + 1, 0, num_positions);
+        if (b_position)
+            update(row + 1, *b_position);
+    }
+
+    /// C. The mark of `position` in the found row is after `value`, so the search up to it finds one. If B is at or
+    /// before `position`, C is the cell of B, so it is searched only otherwise.
+    if (!b_position || *b_position > position)
+    {
+        if (auto c_row = first_at_position(position, row + 1, marks_count))
+            update(*c_row, *first_in_row(*c_row, 0, position + 1));
+    }
+
+    return result;
+}
+
+/// The mark where the data that follows the cell (`row`, `position`) in the file starts, or a later mark, which only
+/// gives a later right bound. It is the earliest of the marks after the mark of the cell found by `findFirstMarkAfter`
+/// and the marks of the cells that always come later in the file: the next position in the same granule and the first
+/// position of the column in the next granule. Those are taken even when they equal the mark of the cell, which is
+/// what an empty piece of data looks like.
+std::optional<MarkCell> findNextDataStart(
+    const MergeTreeMarksGetter & marks, size_t marks_count, size_t row, size_t position, size_t first_column_position)
+{
+    const auto value = marks.getMark(row, position);
+    auto result = findFirstMarkAfter(marks, marks_count, value, row, position, /*or_equal=*/ false);
+    auto take = [&](const MarkCell & cell)
+    {
+        if (!result || cell.mark < result->mark)
+            result = cell;
+    };
+
+    if (position + 1 < marks.getNumColumns())
+        take(MarkCell{marks.getMark(row, position + 1), row, position + 1});
+    if (row + 1 < marks_count)
+        take(MarkCell{marks.getMark(row + 1, first_column_position), row + 1, first_column_position});
+
+    /// A column's granule is written as one run of its substreams. If the run starts before the cell's mark,
+    /// a cell outside the run with an equal mark comes after the cell in the file, as does any cell after the cell
+    /// in the run, so the search in row `row` starts after the cell. If the run starts at the cell's mark, an equal mark
+    /// outside it may be an empty cell written before the run, so it proves nothing.
+    if (first_column_position < position && marks.getMark(row, first_column_position) < value)
+    {
+        if (auto equal = findFirstMarkAfter(marks, marks_count, value, row, position, /*or_equal=*/ true, position + 1))
+            take(*equal);
+    }
+
+    return result;
+}
+
 }
 
 bool MergeTreeReaderStream::hasAtMostNDistinctMarks(size_t max_transitions) const
@@ -742,11 +870,9 @@ void MergeTreeReaderStreamSingleColumnWholePart::seekToMark(size_t row_index)
     seekToStart();
 }
 
-size_t MergeTreeReaderStreamMultipleColumns::getRightOffsetOneColumn(size_t right_mark_non_included, size_t column_position)
+size_t MergeTreeReaderStreamMultipleColumns::getRightOffsetOneColumn(
+    size_t right_mark_non_included, size_t column_position, size_t first_column_position)
 {
-    /// NOTE: if we are reading the whole file, then right_mark == marks_count
-    /// and we will use max_read_buffer_size for buffer size, thus avoiding the need to load marks.
-
     /// Special case, can happen in Collapsing/Replacing engines
     if (marks_count == 0)
         return 0;
@@ -754,37 +880,56 @@ size_t MergeTreeReaderStreamMultipleColumns::getRightOffsetOneColumn(size_t righ
     chassert(right_mark_non_included <= marks_count);
     loadMarks();
 
+    return getRightOffsetByMarks(
+        *marks_getter, marks_count, file_size, right_mark_non_included, column_position, first_column_position);
+}
+
+/// Marks below are {offset in the file : offset in the decompressed block}. For example, a stripe of two granules of
+/// `a Array(UInt64)` with a specialized codec, whose sizes and elements are in separate blocks and whose elements are
+/// empty, followed by a `String` column:
+///
+///          sizes      elements   String
+///   g0     {0:0}      {100:0}    {200:0}
+///   g1     {100:0}    {200:0}    {4194504:0}
+///
+/// The empty elements of g1 end where the `String` column of g0 starts, at the equal mark {200:0}, while the first
+/// greater mark is {4194504:0}. The sizes of g1 start before the elements, so the equal mark is after them in the file
+/// and is taken: the bound of the elements up to g1 is 200, not 4194504.
+///
+/// If the next data starts inside a block, the whole block is needed. For `n Nullable(UInt64)` in a part with stripes
+/// of one granule, with the null map at {0:0}, the values at {0:8} in the same block and the next column at {96:0},
+/// the data after the null map starts inside the block at 0, so the bound of the null map is the next block, 96.
+size_t MergeTreeReaderStreamMultipleColumns::getRightOffsetByMarks(
+    const MergeTreeMarksGetter & marks,
+    size_t num_marks,
+    size_t total_file_size,
+    size_t right_mark_non_included,
+    size_t column_position,
+    size_t first_column_position)
+{
+    chassert(first_column_position <= column_position);
+
     if (right_mark_non_included == 0)
-        return marks_getter->getMark(right_mark_non_included, column_position).offset_in_compressed_file;
+        return marks.getMark(0, column_position).offset_in_compressed_file;
 
-    size_t right_mark_included = right_mark_non_included - 1;
-    if (right_mark_non_included != marks_count
-        && marks_getter->getMark(right_mark_non_included, column_position).offset_in_decompressed_block != 0)
-         ++right_mark_included;
+    /// The needed data ends where the next data in the file starts.
+    size_t last_row = right_mark_non_included - 1;
+    auto next = findNextDataStart(marks, num_marks, last_row, column_position, first_column_position);
+    if (!next)
+        return total_file_size;
 
-    /// The right bound for case, where there is no smaller suitable mark
-    /// is the start of the next stripe (in which the next column is written)
-    /// because each stripe always start from a new compressed block.
-    const auto & right_mark_in_file = marks_getter->getMark(right_mark_included, column_position);
-    auto next_stripe_right_mark_in_file = getStartOfNextStripeMark(right_mark_included, column_position);
+    /// The next data starts a compressed block, so the needed data ends with the previous block.
+    if (next->mark.offset_in_decompressed_block == 0)
+        return next->mark.offset_in_compressed_file;
 
-    /// Try to find suitable right mark in current stripe.
-    for (size_t mark = right_mark_included + 1; mark < marks_count; ++mark)
-    {
-        const auto & current_mark = marks_getter->getMark(mark, column_position);
-        /// We found first mark that starts from the new compressed block.
-        if (current_mark.offset_in_compressed_file > right_mark_in_file.offset_in_compressed_file)
-        {
-            /// If it is in current stripe return it to reduce amount of read data.
-            if (current_mark < next_stripe_right_mark_in_file)
-                return current_mark.offset_in_compressed_file;
+    /// The next data starts inside the block with the end of the needed data, so the whole block is needed:
+    /// up to the first mark in a later block. Only a greater mark proves a later block, so equal marks are of no use here.
+    MarkInCompressedFile end_of_block{
+        .offset_in_compressed_file = next->mark.offset_in_compressed_file,
+        .offset_in_decompressed_block = std::numeric_limits<size_t>::max()};
 
-            /// Otherwise return start of new stripe as an upper bound.
-            break;
-        }
-    }
-
-    return next_stripe_right_mark_in_file.offset_in_compressed_file;
+    auto after_block = findFirstMarkAfter(marks, num_marks, end_of_block, next->row, next->position, /*or_equal=*/ false);
+    return after_block ? after_block->mark.offset_in_compressed_file : total_file_size;
 }
 
 std::optional<size_t> MergeTreeReaderStreamMultipleColumns::getLeftOffsetOneColumn(size_t mark, size_t column_position)
@@ -799,8 +944,8 @@ std::optional<size_t> MergeTreeReaderStreamMultipleColumns::getLeftOffsetOneColu
     return marks_getter->getMark(mark, column_position).offset_in_compressed_file;
 }
 
-std::pair<size_t, size_t>
-MergeTreeReaderStreamMultipleColumns::estimateMarkRangeBytesOneColumn(const MarkRanges & mark_ranges, size_t column_position)
+std::pair<size_t, size_t> MergeTreeReaderStreamMultipleColumns::estimateMarkRangeBytesOneColumn(
+    const MarkRanges & mark_ranges, size_t column_position, size_t first_column_position)
 {
     loadMarks();
 
@@ -820,7 +965,8 @@ MergeTreeReaderStreamMultipleColumns::estimateMarkRangeBytesOneColumn(const Mark
             /// We found a start of new stripe, now update values.
             if (current_mark > start_of_next_stripe_mark)
             {
-                auto current_range_bytes = getRightOffsetOneColumn(mark, column_position) - start_of_stripe_mark.offset_in_compressed_file;
+                auto current_range_bytes
+                    = getRightOffsetOneColumn(mark, column_position, first_column_position) - start_of_stripe_mark.offset_in_compressed_file;
 
                 max_range_bytes = std::max(max_range_bytes, current_range_bytes);
                 sum_range_bytes += current_range_bytes;
@@ -830,7 +976,8 @@ MergeTreeReaderStreamMultipleColumns::estimateMarkRangeBytesOneColumn(const Mark
             }
         }
 
-        auto current_range_bytes = getRightOffsetOneColumn(mark_range.end, column_position) - start_of_stripe_mark.offset_in_compressed_file;
+        auto current_range_bytes
+            = getRightOffsetOneColumn(mark_range.end, column_position, first_column_position) - start_of_stripe_mark.offset_in_compressed_file;
 
         max_range_bytes = std::max(max_range_bytes, current_range_bytes);
         sum_range_bytes += current_range_bytes;
@@ -890,17 +1037,20 @@ MarkInCompressedFile MergeTreeReaderStreamMultipleColumns::getStartOfNextStripeM
 
 size_t MergeTreeReaderStreamOneOfMultipleColumns::getRightOffset(size_t right_mark_non_included)
 {
-    return getRightOffsetOneColumn(right_mark_non_included, column_position);
+    /// Marks per column, so the column is a single position.
+    return getRightOffsetOneColumn(right_mark_non_included, column_position, column_position);
 }
 
 std::pair<size_t, size_t> MergeTreeReaderStreamOneOfMultipleColumns::estimateMarkRangeBytes(const MarkRanges & mark_ranges)
 {
-    return estimateMarkRangeBytesOneColumn(mark_ranges, column_position);
+    return estimateMarkRangeBytesOneColumn(mark_ranges, column_position, column_position);
 }
 
 size_t MergeTreeReaderStreamAllOfMultipleColumns::getRightOffset(size_t right_mark_non_included)
 {
-    return getRightOffsetOneColumn(right_mark_non_included, marks_loader->getNumColumns() - 1);
+    /// The stream covers all positions, so the column of a position is unknown.
+    size_t last_position = marks_loader->getNumColumns() - 1;
+    return getRightOffsetOneColumn(right_mark_non_included, last_position, last_position);
 }
 
 std::pair<size_t, size_t> MergeTreeReaderStreamAllOfMultipleColumns::estimateMarkRangeBytes(const MarkRanges & mark_ranges)
@@ -911,7 +1061,7 @@ std::pair<size_t, size_t> MergeTreeReaderStreamAllOfMultipleColumns::estimateMar
     loadMarks();
     const size_t num_columns = marks_getter->getNumColumns();
     if (num_columns == 1)
-        return estimateMarkRangeBytesOneColumn(mark_ranges, 0);
+        return estimateMarkRangeBytesOneColumn(mark_ranges, 0, 0);
 
     /// The stream reads all columns, and all columns of a stripe lie together in the file, from the mark of the first
     /// column to the start of the next stripe. So walk whole stripes instead of estimating every column separately for
@@ -921,11 +1071,11 @@ std::pair<size_t, size_t> MergeTreeReaderStreamAllOfMultipleColumns::estimateMar
     ///
     /// The sum is the size of the whole stripes. The maximum sizes the read buffer, and the reader seeks to every column
     /// it reads, skipping the others, so it is the largest span of a single column, not the whole stripe: otherwise
-    /// reading one of many separately compressed columns would read the whole stripe. The span is the same as in
-    /// `estimateMarkRangeBytesOneColumn`, which estimated every column before: from the mark of the column to its end in
-    /// the stripe, or to its end in the next stripe if its mark there is in the middle of a compressed block (see
-    /// `getRightOffsetOneColumn`). The latter is not a tight bound, but a smaller buffer makes reading several columns of
-    /// a stripe slower: the reader refills the buffer more often and reads the skipped columns between them again.
+    /// reading one of many separately compressed columns would read the whole stripe. The span is from the mark of the
+    /// column to its end in the stripe, or to its end in the next stripe if its mark there is in the middle of a
+    /// compressed block. The latter is looser than the right offset of the column, but a smaller buffer makes reading
+    /// several columns of a stripe slower: the reader refills the buffer more often and reads the skipped columns
+    /// between them again.
     const size_t last_column = num_columns - 1;
     size_t max_range_bytes = 0;
     size_t sum_range_bytes = 0;
@@ -1000,6 +1150,33 @@ std::pair<size_t, size_t> MergeTreeReaderStreamAllOfMultipleColumns::estimateMar
     }
 
     return {max_range_bytes, sum_range_bytes};
+}
+
+size_t MergeTreeReaderStreamRangeOfMultipleColumns::getRightOffset(size_t right_mark_non_included)
+{
+    return getRightOffsetOneColumn(right_mark_non_included, last_column_position, first_column_position);
+}
+
+std::pair<size_t, size_t> MergeTreeReaderStreamRangeOfMultipleColumns::estimateMarkRangeBytes(const DB::MarkRanges & mark_ranges)
+{
+    size_t max_range_bytes = 0;
+    size_t sum_range_bytes = 0;
+
+    for (size_t i = first_column_position; i <= last_column_position; ++i)
+    {
+        auto [current_max, current_sum] = estimateMarkRangeBytesOneColumn(mark_ranges, i, first_column_position);
+
+        max_range_bytes = std::max(max_range_bytes, current_max);
+        sum_range_bytes += current_sum;
+    }
+
+    return {max_range_bytes, sum_range_bytes};
+}
+
+void MergeTreeReaderStreamRangeOfMultipleColumns::adjustRange(size_t first_column_position_, size_t last_column_position_)
+{
+    first_column_position = first_column_position_;
+    last_column_position = last_column_position_;
 }
 
 }
