@@ -5,22 +5,25 @@
 #include <array>
 #include <string_view>
 
+#include <base/simd.h>
+
 #if defined(__SSE2__)
     #include <emmintrin.h>
 #endif
 #if defined(__SSE4_2__)
     #include <nmmintrin.h>
 #endif
-#if defined(__aarch64__)
-    #include <arm_neon.h>
-#endif
+
+/// No <arm_neon.h> or <arm_sve.h> here: this header is included by thousands of translation units, and the two
+/// headers are ~4 MB of preprocessed text, which every build has to preprocess (and a compiler cache to hash) for
+/// each of them. The NEON code below uses clang vector extensions, which compile to the same instructions, and the
+/// SVE2 code is out of line in find_symbols.cpp.
 
 /// SVE2 is detected at runtime with `__builtin_cpu_supports`, which reads the feature bits that compiler-rt
 /// fills from `AT_HWCAP2` before any constructor of the program runs. Linux and FreeBSD only, like the SVE
 /// dispatch in `TargetSpecific.h`: Darwin has no SVE.
 #if defined(__aarch64__) && defined(__clang__) && (defined(__linux__) || defined(__FreeBSD__))
     #define FIND_SYMBOLS_USE_SVE2 1
-    #include <arm_sve.h>
 #else
     #define FIND_SYMBOLS_USE_SVE2 0
 #endif
@@ -77,31 +80,23 @@ inline __m128i mm_is_in(__m128i bytes)
 
 #endif
 
-#if defined(__aarch64__)
-/// On AArch64 we use NEON. There is no direct equivalent of pmovmskb, so we
-/// use the well-known shrn-by-4 trick to compress a 16-byte vector of all-0/all-1
-/// bytes into a 64-bit value where each input byte is represented by a 4-bit
-/// nibble. The position of the lowest (or highest) matching byte is then
-/// recovered as `__builtin_ctzll(mask) >> 2` (or `__builtin_clzll(mask) >> 2`).
+#if CH_SIMD_ARM
+/// On AArch64 we use NEON through the helpers of base/simd.h, which are clang vector extensions instead of the
+/// intrinsics of <arm_neon.h> (see the top of the file). There is no direct equivalent of pmovmskb, so
+/// `getNibbleMask` compresses the 16 bytes of all-0/all-1 into a 64-bit value with a 4-bit nibble per byte (`shrn`).
+/// The position of the lowest (or highest) matching byte is then `__builtin_ctzll(mask) >> 2` (or `clzll`).
 template <char s0>
-inline uint8x16_t neon_is_in(uint8x16_t bytes)
+inline UInt8x16 neon_is_in(const UInt8x16 & bytes)
 {
-    return vceqq_u8(bytes, vdupq_n_u8(static_cast<uint8_t>(s0)));
+    return simdEqual(bytes, UInt8x16{} + static_cast<uint8_t>(s0));
 }
 
 template <char s0, char s1, char... tail>
-inline uint8x16_t neon_is_in(uint8x16_t bytes)
+inline UInt8x16 neon_is_in(const UInt8x16 & bytes)
 {
-    uint8x16_t eq0 = vceqq_u8(bytes, vdupq_n_u8(static_cast<uint8_t>(s0)));
-    uint8x16_t eq = neon_is_in<s1, tail...>(bytes);
-    return vorrq_u8(eq0, eq);
-}
-
-/// Compresses a 16-byte all-0/all-1 vector into a 64-bit value where each input
-/// byte occupies a 4-bit nibble (all bits set if matched, all clear otherwise).
-inline uint64_t neon_to_bitmask(uint8x16_t eq)
-{
-    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)), 0);
+    UInt8x16 eq0 = simdEqual(bytes, UInt8x16{} + static_cast<uint8_t>(s0));
+    UInt8x16 eq = neon_is_in<s1, tail...>(bytes);
+    return eq0 | eq;
 }
 #endif
 
@@ -117,14 +112,14 @@ constexpr uint16_t maybe_negate(uint16_t x)
         return static_cast<uint16_t>(~x);
 }
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 template <bool positive>
-inline uint8x16_t maybe_negate(uint8x16_t x)
+inline UInt8x16 maybe_negate(const UInt8x16 & x)
 {
     if constexpr (positive)
         return x;
     else
-        return vmvnq_u8(x);
+        return ~x;
 }
 #endif
 
@@ -137,63 +132,36 @@ enum class ReturnMode : uint8_t
 
 #if FIND_SYMBOLS_USE_SVE2
 /// SVE2 `MATCH` compares every byte with a set of up to 16 bytes in one instruction, so unlike the NEON
-/// body below its cost does not grow with the number of symbols. The set is replicated into every
-/// 128-bit segment and `MATCH` compares each byte with the set in its own segment, so the code works
-/// for any vector length.
-template <bool positive>
-[[gnu::always_inline]] __attribute__((target("+sve2")))
-inline svbool_t sve2_match(svbool_t pg, svuint8_t bytes, svuint8_t set)
+/// body below its cost does not grow with the number of symbols. Defined in find_symbols.cpp, the only file
+/// that includes <arm_sve.h>. `set` is 16 bytes; returns the first byte of [begin, end) that is in the set
+/// (`_match`) or not in the set (`_nmatch`), or `not_found`. Call only if the CPU supports SVE2.
+const char * find_first_symbols_sve2_match(const char * begin, const char * end, const uint8_t * set, const char * not_found);
+const char * find_first_symbols_sve2_nmatch(const char * begin, const char * end, const uint8_t * set, const char * not_found);
+
+/// Unused slots repeat the first symbol: padding with zero bytes would make `MATCH` find zero bytes.
+template <char... symbols>
+alignas(16) inline constexpr std::array<uint8_t, 16> sve2_symbols_set = []
 {
-    if constexpr (positive)
-        return svmatch_u8(pg, bytes, set);
-    else
-        return svnmatch_u8(pg, bytes, set);
-}
+    constexpr char symbols_array[] = {symbols...};
+    std::array<uint8_t, 16> res{};
+    for (size_t i = 0; i < res.size(); ++i)
+        res[i] = static_cast<uint8_t>(symbols_array[i % sizeof...(symbols)]);
+    return res;
+}();
 
 template <bool positive, ReturnMode return_mode, char... symbols>
-[[gnu::noinline]] __attribute__((target("+sve2")))
-const char * find_first_symbols_sve2(const char * const begin, const char * const end)
+inline const char * find_first_symbols_sve2(const char * const begin, const char * const end)
     requires(sizeof...(symbols) > 0)
 {
-    /// Unused slots repeat the first symbol: padding with zero bytes would make `MATCH` find zero bytes.
-    static constexpr char symbols_array[] = {symbols...};
-    static constexpr auto set_bytes = []
-    {
-        std::array<uint8_t, 16> res{};
-        for (size_t i = 0; i < res.size(); ++i)
-            res[i] = static_cast<uint8_t>(symbols_array[i % sizeof...(symbols)]);
-        return res;
-    }();
-
-    const svbool_t all = svptrue_b8();
-    const svuint8_t set = svld1rq_u8(all, set_bytes.data());
-
-    const auto * const data = reinterpret_cast<const uint8_t *>(begin);
-    const auto size = static_cast<uint64_t>(end - begin);
-    const uint64_t step = svcntb();
-
-    uint64_t i = 0;
-    for (; i + step <= size; i += step)
-    {
-        svbool_t found = sve2_match<positive>(all, svld1_u8(all, data + i), set);
-        if (svptest_any(all, found))
-            return begin + i + svcntp_b8(all, svbrkb_b_z(all, found));
-    }
-
-    /// The tail is shorter than a vector: the predicated load does not touch the bytes past `end`.
-    if (i < size)
-    {
-        svbool_t pg = svwhilelt_b8_u64(i, size);
-        svbool_t found = sve2_match<positive>(pg, svld1_u8(pg, data + i), set);
-        if (svptest_any(pg, found))
-            return begin + i + svcntp_b8(pg, svbrkb_b_z(pg, found));
-    }
-
-    return return_mode == ReturnMode::End ? end : nullptr;
+    const char * not_found = return_mode == ReturnMode::End ? end : nullptr;
+    if constexpr (positive)
+        return find_first_symbols_sve2_match(begin, end, sve2_symbols_set<symbols...>.data(), not_found);
+    else
+        return find_first_symbols_sve2_nmatch(begin, end, sve2_symbols_set<symbols...>.data(), not_found);
 }
 #endif
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 /// NEON body for long haystacks (>= 16 bytes), kept out-of-line so the inline
 /// dispatcher above stays small enough for the compiler to keep auto-vectorising
 /// the scalar fast path and avoid extra branches in callers that handle one
@@ -222,17 +190,18 @@ template <bool positive, ReturnMode return_mode, char... symbols>
     /// Like the SSE 4.2 threshold on x86: for up to 3 symbols the NEON loop below needs about as many
     /// compares as `MATCH`, and the out-of-line call, the feature check and the load of the set make
     /// SVE2 slower for short haystacks and early matches. Measured on Graviton 4.
-    if (sizeof...(symbols) >= 4 && __builtin_cpu_supports("sve2"))
-        return find_first_symbols_sve2<positive, return_mode, symbols...>(pos, end);
+    if constexpr (sizeof...(symbols) >= 4)
+        if (__builtin_cpu_supports("sve2"))
+            return find_first_symbols_sve2<positive, return_mode, symbols...>(pos, end);
 #endif
 
     for (; pos + 15 < end; pos += 16)
     {
-        uint8x16_t bytes = vld1q_u8(reinterpret_cast<const uint8_t *>(pos));
+        UInt8x16 bytes = simdLoad16(pos);
 
-        uint8x16_t eq = maybe_negate<positive>(neon_is_in<symbols...>(bytes));
+        UInt8x16 eq = maybe_negate<positive>(neon_is_in<symbols...>(bytes));
 
-        uint64_t bit_mask = neon_to_bitmask(eq);
+        uint64_t bit_mask = getNibbleMask(eq);
         if (bit_mask)
             return pos + (__builtin_ctzll(bit_mask) >> 2);
     }
@@ -262,7 +231,7 @@ inline const char * find_first_symbols_sse2(const char * const begin, const char
         if (bit_mask)
             return pos + __builtin_ctz(bit_mask);
     }
-#elif defined(__aarch64__)
+#elif CH_SIMD_ARM
     /// Short haystacks (< 16 bytes) dominate many callers (e.g. `trim` on
     /// `toString(number)`). Tail-call the out-of-line NEON helper so the
     /// inline body collapses to the original scalar loop on master.
@@ -277,7 +246,7 @@ inline const char * find_first_symbols_sse2(const char * const begin, const char
     return return_mode == ReturnMode::End ? end : nullptr;
 }
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 /// See the forward variant above. Out-of-lined for the same reason.
 /// Always returns either a matching pointer or `nullptr`; the inline caller
 /// translates `nullptr` to `end` when `return_mode == End`.
@@ -296,11 +265,11 @@ template <bool positive, char... symbols>
 
     for (; pos - 16 >= begin; pos -= 16)
     {
-        uint8x16_t bytes = vld1q_u8(reinterpret_cast<const uint8_t *>(pos - 16));
+        UInt8x16 bytes = simdLoad16(pos - 16);
 
-        uint8x16_t eq = maybe_negate<positive>(neon_is_in<symbols...>(bytes));
+        UInt8x16 eq = maybe_negate<positive>(neon_is_in<symbols...>(bytes));
 
-        uint64_t bit_mask = neon_to_bitmask(eq);
+        uint64_t bit_mask = getNibbleMask(eq);
         if (bit_mask)
             return pos - 1 - (__builtin_clzll(bit_mask) >> 2);
     }
@@ -331,7 +300,7 @@ inline const char * find_last_symbols_sse2(const char * const begin, const char 
         if (bit_mask)
             return pos - 1 - (__builtin_clz(bit_mask) - 16);    /// because __builtin_clz works with mask as uint32.
     }
-#elif defined(__aarch64__)
+#elif CH_SIMD_ARM
     if (end - begin >= 16) [[unlikely]]
     {
         const char * found = find_last_symbols_neon_long<positive, symbols...>(begin, end);
