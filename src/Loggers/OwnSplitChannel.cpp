@@ -218,7 +218,7 @@ bool OwnSplitChannelBase::filteredOut(const Poco::Message & msg)
 
     try
     {
-        Poco::RegularExpression::Match mtch;
+        Poco::RegularExpression::Match mtch{};
         if (rule->positive && rule->positive->match(formatted, 0, mtch, 0) == 0)
             return true;
         if (rule->negative && rule->negative->match(formatted, 0, mtch, 0) != 0)
@@ -230,7 +230,7 @@ bool OwnSplitChannelBase::filteredOut(const Poco::Message & msg)
         /// Poco's fixed ovector can hold, so disable the rule for the rest of this snapshot (until
         /// the next reload); PCRE match/depth limits are message-dependent, so leave the rule enabled.
         const std::string exception_message = getCurrentExceptionMessage(true);
-        const bool pattern_dependent = exception_message.find("too many captured substrings") != std::string::npos;
+        const bool pattern_dependent = exception_message.contains("too many captured substrings");
         if (pattern_dependent)
             rule->match_failed->store(true, std::memory_order_relaxed);
 
