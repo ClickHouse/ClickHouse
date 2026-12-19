@@ -50,6 +50,8 @@ struct PartLogElement
         /// 6 is reserved for a feature implemented in the private repository (Iceberg compaction).
         /// Merge assigned to aggregate rows by a `GROUP BY` TTL
         TTL_GROUP_BY_MERGE = 7,
+        /// Merge assigned to clear skip index files from parts
+        TTL_CLEAR_INDEX_MERGE = 8,
     };
 
     String query_id;
