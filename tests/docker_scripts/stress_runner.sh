@@ -53,7 +53,16 @@ configure
 cd /repo && python3 /repo/ci/jobs/scripts/clickhouse_proc.py logs_export_config
 
 cd /repo && python3 /repo/ci/jobs/scripts/clickhouse_proc.py start_seaweedfs stateless || { echo "Failed to start seaweedfs"; exit 1; }
-cd /repo && python3 /repo/ci/jobs/scripts/clickhouse_proc.py start_azurite || { echo "Failed to start azurite"; exit 1; }
+# A stress run cancels many of its writes (killed queries, stopped merges, restarts), and a cancelled
+# multi-block upload to Azure leaves its staged blocks behind. Azure drops them a week after the last
+# `Put Block` on the blob, and so does azurite-rs by default. It keeps them in memory, so they pile up
+# until the end of the run: about 34 GiB in one run, and the server, which shares the memory of the
+# container with it, rejects queries with `MEMORY_LIMIT_EXCEEDED`
+# (https://github.com/ClickHouse/ClickHouse/pull/107667#issuecomment-7453524159).
+# Drop them after five minutes instead: a quarter of the stress phase of a regular run
+# (`--global-time-limit` below). The price: an upload that stays idle for longer between two blocks,
+# or between the last block and the commit, fails with `InvalidBlockList`.
+cd /repo && python3 /repo/ci/jobs/scripts/clickhouse_proc.py start_azurite --uncommitted-block-ttl 300 || { echo "Failed to start azurite"; exit 1; }
 
 # Start Redpanda (Kafka-compatible broker) so that Kafka engine tests work and
 # do not leave behind broken StorageKafka tables whose background threads cause

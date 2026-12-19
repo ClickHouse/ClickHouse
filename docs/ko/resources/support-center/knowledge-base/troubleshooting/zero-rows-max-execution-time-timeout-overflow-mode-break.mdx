@@ -1,0 +1,136 @@
+---
+title: 'max_execution_time이 설정되어 있을 때 쿼리가 오류 없이 0개의 행을 반환하는 이유는 무엇입니까?'
+sidebarTitle: 'max_execution_time과 break 설정 시 0개 행 반환'
+slug: /resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break
+description: 'timeout_overflow_mode = break 설정에서 max_execution_time으로 중단된 쿼리는 오류 없이 종료되며 빈 결과를 반환할 수 있습니다. system.query_log에서 이를 확인하고 해결하는 방법을 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Settings', 'System Tables']
+keywords: ['max_execution_time', 'timeout_overflow_mode', 'break', 'zero rows', 'empty result', 'OverflowBreak', 'query_log']
+---
+
+쿼리 실행 시간이 [`max_execution_time`](/ko/reference/settings/session-settings/max-execution#max_execution_time)을 초과하고 [`timeout_overflow_mode`](/ko/reference/settings/session-settings/timeout-overflow-mode#timeout_overflow_mode)가 `break`로 설정되어 있으면, ClickHouse는 오류 없이 쿼리를 중단하고 그 시점까지 생성된 결과를 반환합니다. 집계나 정렬을 수행하는 쿼리는 그 시점까지 아무 결과도 생성하지 않았으므로 빈 결과를 반환합니다. 같은 쿼리라도 제한 시간 내에 완료되거나, 제한 값이 더 높은 세션 또는 기본 모드인 `throw`가 적용된 세션에서 실행되면 행을 반환합니다. 이 때문에 동작이 일관되지 않은 것처럼 보입니다.
+
+## 동작 재현하기 {#reproduce-the-behaviour}
+
+다음 쿼리에서 `sleepEachRow(0.3)`은 각 행을 처리할 때마다 0.3초씩 소요되게 하고, `max_block_size = 1`은 각 행을 별도의 블록에 담습니다. 따라서 이 쿼리는 실행에 약 3초가 걸립니다.
+
+```sql
+SELECT count()
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1;
+```
+
+```text
+10
+```
+
+제한 시간을 1초로, 모드를 `break`로 설정하면 쿼리는 약 1초 후에 중지됩니다. `GROUP BY` 없는 `count`는 원래 항상 1개의 행을 반환하지만, 이때는 행을 하나도 반환하지 않으며 오류도 보고하지 않습니다.
+
+```sql
+SELECT count()
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1, max_execution_time = 1, timeout_overflow_mode = 'break';
+```
+
+집계(aggregation)는 첫 번째 행을 반환하기 전에 모든 입력을 받아야 하므로, 쿼리가 중지되면 반환할 결과가 없습니다. `ORDER BY`가 포함된 쿼리도 마찬가지입니다. 반면 데이터를 읽는 즉시 행을 클라이언트로 스트리밍하는 쿼리는 제한에 도달하기 전까지 준비된 행을 반환합니다.
+
+```sql
+SELECT number
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1, max_execution_time = 1, timeout_overflow_mode = 'break';
+```
+
+```text
+0
+1
+2
+```
+
+두 경우 모두 결과(result)가 불완전하지만, 응답에는 이 사실을 클라이언트에 알려 주는 내용이 전혀 없습니다.
+
+## 쿼리 로그(query log)에서 확인하기 {#confirm-it-in-the-query-log}
+
+[`system.query_log`](/ko/reference/system-tables/query_log)에는 쿼리에서 변경된 설정과 중단된 실행 횟수를 나타내는 카운터가 기록됩니다. 로그 항목은 몇 초 정도 지연된 후 기록되며, `SYSTEM FLUSH LOGS`를 실행하면 즉시 기록됩니다.
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    query_duration_ms,
+    result_rows,
+    exception_code,
+    Settings['max_execution_time'] AS max_execution_time,
+    Settings['timeout_overflow_mode'] AS timeout_overflow_mode,
+    ProfileEvents['OverflowBreak'] AS overflow_break
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND Settings['timeout_overflow_mode'] = 'break'
+    AND ProfileEvents['OverflowBreak'] > 0
+ORDER BY event_time;
+```
+
+위의 두 쿼리를 실행하면 다음 결과가 반환됩니다(소요 시간과 카운터의 정확한 값은 실행할 때마다 조금씩 다릅니다).
+
+```text
+   ┌─query_duration_ms─┬─result_rows─┬─exception_code─┬─max_execution_time─┬─timeout_overflow_mode─┬─overflow_break─┐
+1. │              1212 │           0 │              0 │ 1                  │ break                 │              8 │
+2. │              1204 │           3 │              0 │ 1                  │ break                 │              8 │
+   └───────────────────┴─────────────┴────────────────┴────────────────────┴───────────────────────┴────────────────┘
+```
+
+`break` 모드에서 시간 제한으로 중단된 쿼리에는 다음과 같은 특징이 나타납니다.
+
+* `type`이 `QueryFinish`이고 `exception_code`가 `0`입니다. 즉, 쿼리는 성공한 것으로 기록됩니다.
+* `query_duration_ms`가 `max_execution_time`과 같거나 약간 더 큽니다. 제한은 데이터 처리 과정의 특정 시점에서만 검사되므로 쿼리가 제한을 약간 넘어서게 됩니다.
+* `Settings['timeout_overflow_mode']`가 `break`입니다. `Settings` 맵에는 해당 쿼리에서 변경된 설정만 포함되므로, 값이 비어 있으면 기본값인 `throw`라는 뜻입니다.
+* `ProfileEvents['OverflowBreak']`가 `1` 이상입니다. 이 카운터는 오버플로우 모드가 `break`인 제한에 의해 데이터 처리가 중단될 때마다 증가합니다. 다른 제한(예: `read_overflow_mode = 'break'`가 설정된 `max_rows_to_read`)에서도 이 카운터를 사용하므로, 쿼리에서 `timeout_overflow_mode`로도 필터링합니다.
+
+특정 쿼리의 실행 기록을 찾으려면 select 목록에 `event_time`, `query_id`, `user`, `query`를 추가하고 `normalized_query_hash` 또는 쿼리 텍스트(query text)의 일부로 필터링하십시오.
+
+쿼리 로그(query log)는 레플리카마다 별도로 존재합니다. ClickHouse Cloud 또는 자가 관리형 클러스터에서는 [노드 및 버전 전반에 걸친 쿼리 실행(Querying)](/ko/products/cloud/features/monitoring/system-tables#querying-across-nodes)에 설명된 대로 `clusterAllReplicas`를 사용하여 모든 레플리카의 로그를 읽으십시오.
+
+## 해결 방법 {#how-to-fix-it}
+
+먼저 두 설정이 어디에서 지정되는지 확인하십시오. 영향을 받는 애플리케이션이나 도구가 사용하는 것과 같은 종류의 연결에서 다음을 실행하십시오:
+
+```sql
+SELECT name, value, changed
+FROM system.settings
+WHERE name IN ('max_execution_time', 'timeout_overflow_mode');
+```
+
+기본값은 시간 제한 없음, 모드는 `throw`입니다.
+
+```text
+   ┌─name──────────────────┬─value─┬─changed─┐
+1. │ max_execution_time    │ 0     │       0 │
+2. │ timeout_overflow_mode │ throw │       0 │
+   └───────────────────────┴───────┴─────────┘
+```
+
+변경된 값은 사용자 설정이나 설정 프로파일(Settings Profile), 세션의 `SET` 문, 쿼리의 `SETTINGS` 절, 또는 클라이언트, 드라이버, BI 도구의 연결 옵션에서 올 수 있습니다. 적용 우선순위는 [쿼리 수준 세션 설정](/ko/concepts/features/configuration/settings/settings-query-level)을 참조하십시오.
+
+그런 다음 아래 방법 중 하나를 선택하십시오.
+
+* **불완전한 결과를 반환하지 않고 실패하도록 합니다.** 비어 있거나 일부만 포함된 결과가 오해를 일으킬 수 있는 쿼리, 사용자 또는 도구에 `timeout_overflow_mode = 'throw'`를 설정하십시오. 그러면 쿼리가 `TIMEOUT_EXCEEDED`(코드 159)로 실패하며, 클라이언트는 오류를 보고하거나 재시도할 수 있습니다. 사용자에 설정하는 예시는 다음과 같습니다.
+
+  ```sql
+  ALTER USER report_user SETTINGS timeout_overflow_mode = 'throw';
+  ```
+
+* **쿼리 실행 시간을 늘립니다.** 현재 값이 설정된 곳에서 이 워크로드의 `max_execution_time`을 늘리십시오.
+
+* **쿼리가 제한 시간 내에 완료되도록 합니다.** 시간 범위를 좁히거나, 프라이머리 키 컬럼으로 필터링하거나, 사전 집계된 테이블에서 데이터를 읽으십시오.
+
+* **불완전한 결과가 허용되는 경우에만 `break`를 유지합니다.** 예를 들어 제시간에 도착한 데이터만 표시하는 도구로 행을 스트리밍하는 쿼리가 이에 해당합니다.
+
+## 관련 설정 {#related-settings}
+
+* [`max_execution_time_leaf`](/ko/reference/settings/session-settings/max-execution#max_execution_time_leaf) 및 [`timeout_overflow_mode_leaf`](/ko/reference/settings/session-settings/timeout-overflow-mode#timeout_overflow_mode_leaf)는 분산 쿼리의 리프 노드(leaf nodes)에 적용되는 동일한 설정 쌍입니다.
+* [쿼리 복잡도 제한](/ko/concepts/features/configuration/settings/query-complexity)에서는 그 밖의 제한과 각 제한의 오버플로우 모드를 설명합니다.
+* [쿼리 실행 시간 제한 설정](/ko/resources/support-center/knowledge-base/performance-optimization/query-max-execution-time)에서는 쿼리가 `TIMEOUT_EXCEEDED`로 실패하는 기본 동작을 설명합니다.

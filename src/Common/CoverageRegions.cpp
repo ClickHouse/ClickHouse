@@ -8,6 +8,7 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/WriteHelpers.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/coverage.h>
 #include <base/sanitizer_defs.h>
 
@@ -376,7 +377,7 @@ bool isCoverageFileSinkEnabled()
 
 void initCoverageFromEnvironment(const std::string & log_path)
 {
-    const char * test_name = std::getenv("CLICKHOUSE_COVERAGE_TEST_NAME"); // NOLINT(concurrency-mt-unsafe)
+    const char * test_name = clickhouseGetEnv("CLICKHOUSE_COVERAGE_TEST_NAME");
     if (!test_name || !*test_name)
         return;
     if (log_path.empty())
