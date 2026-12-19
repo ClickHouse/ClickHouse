@@ -3700,10 +3700,31 @@ class QueryResultElement extends HTMLElement
                     scrollbar-color: var(--border-color) transparent;
                 }
 
-                #image
+                /* A picture: an image result, or the picture of the Chart format. Its frame has the
+                   controls of the picture at the top right corner (see #picture-controls), so it is as
+                   wide as the image, and as wide as the result for a vector image. In full page mode
+                   the frame is moved to #picture-dialog, and this element keeps its place in the page. */
+                #picture
                 {
                     display: none;
                     margin-top: 1rem;
+                }
+
+                #picture-frame
+                {
+                    position: relative;
+                    width: fit-content;
+                    max-width: 100%;
+                }
+
+                #picture.vector #picture-frame
+                {
+                    width: 100%;
+                }
+
+                #image
+                {
+                    display: none;
                     max-width: 100%;
                     background-color: var(--element-background-color);
                 }
@@ -3723,8 +3744,115 @@ class QueryResultElement extends HTMLElement
                 #vector-image
                 {
                     display: none;
-                    margin-top: 1rem;
                     background-color: var(--element-background-color);
+                }
+
+                /* The controls of a picture: show it over the whole page, and save it as a file. Like
+                   the toggles in the header of a table, they are shown only while the picture is
+                   hovered or while one of them has the keyboard focus, so they do not cover the picture
+                   otherwise; they are hidden with opacity, so they stay in the tab order. */
+                #picture-controls
+                {
+                    position: absolute;
+                    top: 0.5rem;
+                    right: 0.5rem;
+                    display: flex;
+                    gap: 0.25rem;
+                    opacity: 0;
+                    pointer-events: none;
+                    transition: opacity 0.15s;
+                }
+
+                #picture-frame:hover #picture-controls,
+                #picture-controls:focus-within
+                {
+                    opacity: 1;
+                    pointer-events: auto;
+                }
+
+                /* There is no hover on a touch device, so the controls are always shown there. */
+                @media (hover: none), (pointer: coarse)
+                {
+                    #picture-controls
+                    {
+                        opacity: 1;
+                        pointer-events: auto;
+                    }
+                }
+
+                .picture-button
+                {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: 0.25em;
+                    /* A button does not inherit the font, and the icon is sized in em. */
+                    font: inherit;
+                    font-size: 0.8rem;
+                    line-height: 1;
+                    padding: 0.3rem 0.4rem;
+                    border: 1px solid var(--border-color);
+                    color: var(--text-color);
+                    background-color: var(--element-background-color);
+                    cursor: pointer;
+                    user-select: none;
+                }
+
+                .picture-button:hover, .picture-button:focus-visible
+                {
+                    color: var(--button-active-text-color);
+                    background-color: var(--button-active-color);
+                }
+
+                .picture-button[hidden]
+                {
+                    display: none;
+                }
+
+                .picture-button svg
+                {
+                    width: 1em;
+                    height: 1em;
+                }
+
+                /* Of the two icons of the full page button, the one of the current mode is shown. */
+                #picture-dialog .icon-full-page,
+                #picture .icon-exit-full-page
+                {
+                    display: none;
+                }
+
+                /* The full page mode: a modal dialog over the whole page, in the top layer, so nothing
+                   of the page can be over it, whatever the place of the result in the page is. The
+                   picture is scaled to fit and keeps its proportions. The Escape key closes it. */
+                #picture-dialog
+                {
+                    width: 100vw;
+                    height: 100vh;
+                    max-width: none;
+                    max-height: none;
+                    margin: 0;
+                    padding: 1rem;
+                    border: none;
+                    color: var(--text-color);
+                    background-color: var(--background-color);
+                }
+
+                #picture-dialog #picture-frame
+                {
+                    width: 100%;
+                    height: 100%;
+                    max-width: none;
+                }
+
+                #picture-dialog #image,
+                #picture-dialog #vector-image
+                {
+                    width: 100%;
+                    height: 100%;
+                    max-width: none;
+                    object-fit: contain;
+                    background-color: transparent;
+                    box-shadow: none;
                 }
 
                 td
@@ -4963,8 +5091,23 @@ class QueryResultElement extends HTMLElement
                     <pre class="monospace shadow" id="data-unparsed"></pre>
                     <div class="monospace" id="pagination"></div>
                 </div>
-                <img id="image" class="shadow" alt="Query result image">
-                <div id="vector-image" class="shadow"></div>
+                <div id="picture"><div id="picture-frame">
+                    <img id="image" class="shadow" alt="Query result image">
+                    <div id="vector-image" class="shadow"></div>
+                    <div id="picture-controls">
+                        <button type="button" class="picture-button" id="picture-full-page" title="Show the picture over the whole page" aria-label="Show the picture over the whole page">
+                            <svg class="icon-full-page" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+                            <svg class="icon-exit-full-page" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+                        </button>
+                        <button type="button" class="picture-button" id="picture-save">
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span id="picture-save-format"></span>
+                        </button>
+                        <button type="button" class="picture-button" id="picture-save-png" title="Save the picture as a PNG file, with the colors of the current theme" aria-label="Save the picture as a PNG file">
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>PNG
+                        </button>
+                    </div>
+                </div></div>
+                <dialog id="picture-dialog" aria-label="The picture over the whole page"></dialog>
                 <div id="chart"></div>
                 <div id="graph"></div>
                 <p id="error" class="monospace shadow"></p>
@@ -5064,6 +5207,25 @@ class QueryResultElement extends HTMLElement
         /// rules like `text` and `.title`, which would otherwise apply to the whole result.
         this._vectorImage = this.shadowRoot.getElementById('vector-image');
         this._vectorImageRoot = this._vectorImage.attachShadow({ mode: 'open' });
+        this._picture = this.shadowRoot.getElementById('picture');
+        this._pictureFrame = this.shadowRoot.getElementById('picture-frame');
+        this._pictureDialog = this.shadowRoot.getElementById('picture-dialog');
+        this._pictureFullPage = this.shadowRoot.getElementById('picture-full-page');
+        this._pictureSave = this.shadowRoot.getElementById('picture-save');
+        this._pictureSaveFormat = this.shadowRoot.getElementById('picture-save-format');
+        this._pictureSavePNG = this.shadowRoot.getElementById('picture-save-png');
+        this._pictureFullPage.addEventListener('click', () =>
+        {
+            if (this._pictureDialog.open) this._exitPictureFullPage();
+            else this._showPictureFullPage();
+        });
+        /// The dialog is also closed by the Escape key.
+        this._pictureDialog.addEventListener('close', () => this._exitPictureFullPage());
+        /// The page is under the dialog, so its keyboard shortcuts (the navigation in the table of
+        /// this element, running a query) do not apply. The Escape key still closes the dialog.
+        this._pictureDialog.addEventListener('keydown', e => e.stopPropagation());
+        this._pictureSave.addEventListener('click', () => this._saveImage());
+        this._pictureSavePNG.addEventListener('click', () => this._saveImageAsPNG());
         this._chart = this.shadowRoot.getElementById('chart');
         this._graph = this.shadowRoot.getElementById('graph');
         this._error = this.shadowRoot.getElementById('error');
@@ -5158,6 +5320,9 @@ class QueryResultElement extends HTMLElement
         this._imageObjectURL = null;
         /// The two style sheets of the displayed picture (see `applyThemeToImage`), or null.
         this._vectorImageStyleSheets = null;
+        /// The response of the displayed image and its type, for the Save buttons of the picture.
+        this._imageBytes = null;
+        this._imageMime = '';
 
         this._max_rows = 1_000;
         this._max_cells = 100_000;
@@ -8054,6 +8219,18 @@ class QueryResultElement extends HTMLElement
     {
         this._clearImage();
         const is_vector = mime.startsWith('image/svg+xml');
+        this._imageBytes = bytes;
+        this._imageMime = mime;
+        this._picture.classList.toggle('vector', is_vector);
+        this._picture.style.display = 'block';
+        /// The response is saved as it is, in its own format: for the picture of the `Chart` format it
+        /// is the SVG with the colors of both themes. A vector image can be saved as PNG as well.
+        const format = imageFileExtension(mime);
+        this._pictureSaveFormat.textContent = format.toUpperCase();
+        this._pictureSave.title = 'Save the picture as ' + (is_vector ? 'an SVG' : 'a ' + format.toUpperCase()) + ' file';
+        this._pictureSave.setAttribute('aria-label', this._pictureSave.title);
+        this._pictureSavePNG.hidden = !is_vector;
+
         const picture = is_vector ? buildSVGPicture(new TextDecoder().decode(bytes)) : null;
         if (picture)
         {
@@ -8069,6 +8246,84 @@ class QueryResultElement extends HTMLElement
         this._image.style.display = 'block';
     }
 
+    /// Show the picture over the whole page: its frame, with the controls, is moved to a modal dialog.
+    /// The place of the picture in the page is kept, so the page does not scroll under the dialog.
+    _showPictureFullPage()
+    {
+        this._picture.style.height = this._picture.offsetHeight + 'px';
+        this._pictureDialog.append(this._pictureFrame);
+        /// The picture fits the dialog by both dimensions; the `viewBox` keeps its proportions.
+        const svg = this._vectorImageRoot.firstElementChild;
+        if (svg) svg.style.height = '100%';
+        this._pictureDialog.showModal();
+        this._pictureFullPage.title = 'Exit the full page mode (Escape)';
+        this._pictureFullPage.setAttribute('aria-label', this._pictureFullPage.title);
+    }
+
+    _exitPictureFullPage()
+    {
+        if (this._pictureDialog.open) this._pictureDialog.close();
+        if (this._pictureFrame.parentNode === this._picture) return;
+        this._picture.append(this._pictureFrame);
+        this._picture.style.height = '';
+        const svg = this._vectorImageRoot.firstElementChild;
+        if (svg) svg.style.height = 'auto';
+        this._pictureFullPage.title = 'Show the picture over the whole page';
+        this._pictureFullPage.setAttribute('aria-label', this._pictureFullPage.title);
+    }
+
+    _saveImage()
+    {
+        if (!this._imageBytes) return;
+        downloadFile('result.' + imageFileExtension(this._imageMime), new Blob([this._imageBytes], { type: this._imageMime }));
+    }
+
+    /// Draw the vector image on a canvas, at the resolution of the screen, and save it as PNG. The
+    /// picture built by `buildSVGPicture` is drawn as it is displayed, with the colors of the current
+    /// theme of the page: it is serialized with the style sheets that it has now. An SVG shown by the
+    /// `<img>` is drawn from the response.
+    async _saveImageAsPNG()
+    {
+        if (!this._imageBytes) return;
+        let svg_blob;
+        const svg = this._vectorImageRoot.firstElementChild;
+        if (svg)
+        {
+            const copy = svg.cloneNode(true);
+            copy.removeAttribute('style');
+            const style = document.createElementNS(SVG_PICTURE_NAMESPACE, 'style');
+            style.textContent = this._vectorImageRoot.adoptedStyleSheets
+                .flatMap(sheet => [...sheet.cssRules].map(rule => rule.cssText)).join('\n');
+            copy.prepend(style);
+            svg_blob = new Blob([new XMLSerializer().serializeToString(copy)], { type: 'image/svg+xml' });
+        }
+        else
+        {
+            svg_blob = new Blob([this._imageBytes], { type: 'image/svg+xml' });
+        }
+
+        const url = URL.createObjectURL(svg_blob);
+        try
+        {
+            const image = new Image();
+            image.src = url;
+            await image.decode();
+            const scale = Math.max(1, window.devicePixelRatio || 1);
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(image.naturalWidth * scale);
+            canvas.height = Math.round(image.naturalHeight * scale);
+            if (!canvas.width || !canvas.height) throw new Error('the picture has no size');
+            canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+            const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+            if (!png) throw new Error('the picture is too large');
+            downloadFile('result.png', png);
+        }
+        finally
+        {
+            URL.revokeObjectURL(url);
+        }
+    }
+
     /// The picture built by `buildSVGPicture` has the colors of the dark theme in a style sheet of
     /// its own, which is used while the page has the dark theme. (In an `<img>` the same rules
     /// follow the `color-scheme` of the page by themselves.)
@@ -8081,6 +8336,10 @@ class QueryResultElement extends HTMLElement
 
     _clearImage()
     {
+        this._exitPictureFullPage();
+        this._picture.style.display = 'none';
+        this._imageBytes = null;
+        this._imageMime = '';
         if (this._imageObjectURL)
         {
             URL.revokeObjectURL(this._imageObjectURL);
@@ -11177,6 +11436,13 @@ function buildSVGPicture(text)
     svg.style.width = '100%';
     svg.style.height = 'auto';
     return { svg, ...style_sheets };
+}
+
+/// The extension of a file of the image type `mime`: `svg` for `image/svg+xml`, `jpg` for `image/jpeg`.
+function imageFileExtension(mime)
+{
+    const subtype = mime.replace(/^image\//, '').split(/[;+]/)[0].trim();
+    return subtype === 'jpeg' ? 'jpg' : (subtype || 'bin');
 }
 
 /// If the bytes begin with a known image signature, return the corresponding MIME type, else null.
@@ -16525,7 +16791,12 @@ function parseTabsMarkdown(text) {
 
 /// Hand `text` to the browser as a downloaded attachment.
 function downloadTextFile(name, text) {
-    const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+    downloadFile(name, new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+}
+
+/// Hand the `Blob` to the browser as a downloaded attachment.
+function downloadFile(name, blob) {
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
     link.download = name;
