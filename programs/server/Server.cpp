@@ -11,6 +11,9 @@
 #endif
 #include <sys/stat.h>
 #include <sys/types.h>
+#if defined(OS_LINUX)
+#include <sys/auxv.h>
+#endif
 #if !defined(OS_WINDOWS)
 #include <pwd.h>
 #endif
@@ -4338,7 +4341,8 @@ try
 #if defined(OS_LINUX)
         /// With `quick_startup` nothing reads the code at startup (the `mlock` and the integrity check are skipped), so the
         /// first queries fault it in a little at a time, one disk read per fault, and wait for every read in turn.
-        /// So ask the kernel to read all the code into the page cache in the background. It sends many reads at once.
+        /// So ask the kernel to read the code of the startup and of common queries into the page cache in the background.
+        /// It sends many reads at once.
         /// One `MADV_WILLNEED` reads at most the readahead window of the device (`force_page_cache_ra` in
         /// https://github.com/torvalds/linux/blob/master/mm/readahead.c), so ask in steps not larger than the default window.
         /// The calls block while the queue of the device is full, so they run in their own thread.
@@ -4358,9 +4362,21 @@ try
                 {
                     auto [addr, len] = getMappedArea(reinterpret_cast<void *>(mainEntryClickHouseServer));
                     constexpr size_t step = 128 * 1024;
+                    /// The startup symbol order (utils/startup-symbol-order) puts the code of the startup and of common queries
+                    /// right after the entry point: the start of `.text` on x86-64, its middle on AArch64 (lld places the ordered
+                    /// functions there so that fewer calls need range extension thunks). 64 MiB covers that code with a margin.
+                    char * begin = static_cast<char *>(addr);
+                    char * entry = reinterpret_cast<char *>(getauxval(AT_ENTRY));
+                    if (entry > begin && entry < begin + len)
+                    {
+                        size_t skip = static_cast<size_t>(entry - begin) / step * step;
+                        begin += skip;
+                        len -= skip;
+                    }
+                    len = std::min<size_t>(len, 64 * 1024 * 1024);
                     for (size_t offset = 0; offset < len && !stop_code_readahead; offset += step)
                     {
-                        if (0 != madvise(static_cast<char *>(addr) + offset, std::min(step, len - offset), MADV_WILLNEED))
+                        if (0 != madvise(begin + offset, std::min(step, len - offset), MADV_WILLNEED))
                         {
                             LOG_WARNING(log, "Cannot read the code into the page cache: {}", errnoToString());
                             return;

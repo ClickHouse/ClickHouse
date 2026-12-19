@@ -53,6 +53,63 @@ TRAINING_QUERIES = [
 ]
 
 
+# The same query shapes over a copy of the table in the file formats that are read directly (`File` tables, `file()`),
+# so that the first queries over such files after a cold start do not read the reader code from all over the executable.
+# The files are written before the trace by an untraced `clickhouse local`: the writers are not needed by the reads.
+TRAINING_FORMATS = [
+    # (format, table, file, settings of the writer)
+    ("Parquet", "train_parquet", "train.parquet", "output_format_parquet_compression_method = 'snappy'"),
+    ("Vortex", "train_vortex", "train.vortex", ""),
+]
+TRAINING_FORMAT_COLUMNS = ("id UInt64, t DateTime, d Date, k UInt32, u UInt64, s String, url String, f Float64, i Int16, "
+                           "k32 Int32, u64 Int64")
+TRAINING_FORMAT_SELECT = (
+    "SELECT number AS id, toDateTime('2024-01-01 00:00:00') + number * 37 % 31536000 AS t, toDate(t) AS d, "
+    "toUInt32(number % 1000) AS k, cityHash64(number) % 100000 AS u, "
+    "if(number % 3 = 0, '', concat('w', toString(number % 5000))) AS s, "
+    "concat('https://site', toString(number % 300), '.example/', toString(number % 20000)) AS url, number / 3 AS f, "
+    "toInt16(number % 7) AS i, toInt32(k) - 500 AS k32, toInt64(u) - 50000 AS u64 FROM numbers(1000000)")
+TRAINING_FORMAT_QUERIES = TRAINING_QUERIES + [
+    "SELECT k32, count() AS c FROM train WHERE k32 > 0 GROUP BY k32 ORDER BY c DESC LIMIT 10",
+    "SELECT sum(u64), avg(k32) FROM train WHERE u64 = 4242",
+]
+
+
+def write_format_files(binary, workdir, user_files):
+    """Writes the files of the formats of `TRAINING_FORMATS` that the binary supports (a build can leave some out) with
+    an untraced `clickhouse local`, and returns these formats."""
+    home = os.path.join(workdir, "writer")
+    os.makedirs(home)
+    config = os.path.join(home, "config.xml")
+    with open(config, "w") as f:
+        f.write("<clickhouse></clickhouse>\n")
+
+    def local(query, **kwargs):
+        return subprocess.run([binary, "local", "--config-file", config, "--query", query], check=True, timeout=600,
+                              env=clean_environment(HOME=home), cwd=home, **kwargs)
+
+    supported = set(local("SELECT name FROM system.formats WHERE is_input AND is_output", capture_output=True,
+                          text=True).stdout.split())
+    formats = [entry for entry in TRAINING_FORMATS if entry[0] in supported]
+    os.makedirs(user_files, exist_ok=True)
+    for fmt, _, file, settings in formats:
+        query = f"{TRAINING_FORMAT_SELECT} INTO OUTFILE '{os.path.join(user_files, file)}' FORMAT {fmt}"
+        if settings:
+            query += f" SETTINGS {settings}"
+        local(query, stdout=subprocess.DEVNULL)
+    return formats
+
+
+def format_training_queries(formats):
+    """The table definitions and the queries over the files of `formats`."""
+    result = []
+    for fmt, table, file, _ in formats:
+        result.append(f"CREATE TABLE {table} ({TRAINING_FORMAT_COLUMNS}) ENGINE = File({fmt}, '{file}')")
+        result += [re.sub(r"\btrain\b", table, text) for text in TRAINING_FORMAT_QUERIES]
+        result.append(f"SELECT count(), sum(k) FROM file('{file}', {fmt})")
+    return result
+
+
 def free_ports(count):
     sockets = []
     for _ in range(count):
@@ -129,6 +186,8 @@ def trace_server(binary, workdir, config_source):
 </clickhouse>
 """)
 
+    formats = write_format_files(binary, workdir, os.path.join(data, "user_files"))
+
     # Without it, the client would read the configuration of the user (`~/.clickhouse-client`) or of the system.
     client_config = os.path.join(root, "client.xml")
     with open(client_config, "w") as f:
@@ -158,6 +217,11 @@ def trace_server(binary, workdir, config_source):
                 for text in TRAINING_TABLE + TRAINING_QUERIES:
                     query(text, timeout=600)
                 for text in TRAINING_QUERIES:
+                    subprocess.run([binary, "client", "--config-file", client_config, "--host", "127.0.0.1",
+                                    "--port", str(tcp), "--query", text],
+                                   check=True, stdout=subprocess.DEVNULL, timeout=600,
+                                   env=clean_environment(HOME=root), cwd=root)
+                for text in format_training_queries(formats):
                     subprocess.run([binary, "client", "--config-file", client_config, "--host", "127.0.0.1",
                                     "--port", str(tcp), "--query", text],
                                    check=True, stdout=subprocess.DEVNULL, timeout=600,

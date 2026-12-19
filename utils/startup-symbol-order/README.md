@@ -39,8 +39,13 @@ functions, and other builds name and inline functions differently:
 `generate.py` traces two runs of the binary and merges them: `clickhouse local --query 'SELECT 1'`, and
 `clickhouse server` with the packaged configuration from `programs/server` up to accepting connections, one
 query over HTTP, a few common queries over a small MergeTree table (`TRAINING_QUERIES`, over HTTP and the
-native protocol), and the shutdown. The functions of these queries follow the startup functions in the list,
-so that the first queries after a cold start do not read their code from all over the executable.
+native protocol), the same query shapes over a Parquet and a Vortex file (`TRAINING_FORMATS`, over the native
+protocol), and the shutdown. The functions of these queries follow the startup functions in the list, so that the
+first queries after a cold start do not read their code from all over the executable. An untraced `clickhouse local`
+writes the files before the trace; a format that the build does not have is skipped.
+
+With `quick_startup`, the server reads the 64 MiB that follow the entry point (`_start`, the first function of the
+list) into the page cache, so the code of the list should stay well below that.
 
 To see the list of a binary by hand, use a build of the current source that has a symbol table (not stripped):
 
