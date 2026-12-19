@@ -6,6 +6,7 @@
 // fallback, glidesort pivot selection and sorting-network small-sort).
 //
 // API: ipnsort::sort(T* first, T* last, Less less)  where  less(a, b) -> bool  (a < b).
+//      ipnsort::try_select(T* first, T* nth, T* last, Less less, limit = 16) -> bool  (selection).
 //
 // Performance-critical paths (sorting networks, branchless lomuto-cyclic partition,
 // branchless bidirectional merge) are used for trivially-copyable T. Other types use a
@@ -826,6 +827,64 @@ template <typename T>
 inline void sort(T * first, T * last)
 {
     sort(first, last, [](const T & a, const T & b) { return a < b; });
+}
+
+/// Moves the element of sorted rank `nth - first` to `nth`, with no greater element before it and no smaller one
+/// after it: introselect with the pivot choice, partition and small sort of `sort`. Returns false if `limit` rounds
+/// of partitioning did not finish; the range then holds the same elements in another order.
+template <typename T, typename Less>
+inline bool try_select(T * first, T * nth, T * last, Less less, std::uint32_t limit = 16)
+{
+    if (nth >= last)
+        return true;
+
+    T * v = first;
+    std::size_t len = static_cast<std::size_t>(last - first);
+    std::size_t index = static_cast<std::size_t>(nth - first);
+    const T * ancestor_pivot = nullptr;
+    for (;; --limit)
+    {
+        if (len <= detail::small_sort_threshold<T>())
+        {
+            detail::small_sort(v, len, less);
+            return true;
+        }
+
+        if (limit == 0)
+            return false;
+
+        std::size_t pivot_pos = detail::choose_pivot(v, len, less);
+
+        /// The pivot is not greater than the pivot that bounds the range from the left, so it is the minimum of the
+        /// range: split the range into the elements equal to it and the greater ones.
+        if (ancestor_pivot && !less(*ancestor_pivot, v[pivot_pos]))
+        {
+            auto less_or_equal = [&](const T & a, const T & b) { return !less(b, a); };
+            std::size_t num_le = detail::partition(v, len, pivot_pos, less_or_equal) + 1;
+            if (index < num_le)
+                return true;
+            v += num_le;
+            len -= num_le;
+            index -= num_le;
+            ancestor_pivot = nullptr;
+            continue;
+        }
+
+        std::size_t num_lt = detail::partition(v, len, pivot_pos, less);
+        if (index < num_lt)
+        {
+            len = num_lt;
+        }
+        else if (index > num_lt)
+        {
+            ancestor_pivot = v + num_lt;
+            v += num_lt + 1;
+            len -= num_lt + 1;
+            index -= num_lt + 1;
+        }
+        else
+            return true;
+    }
 }
 
 } // namespace ipnsort
