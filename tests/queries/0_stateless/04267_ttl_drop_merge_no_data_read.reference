@@ -28,3 +28,7 @@ TTLDropMerge	0	0
 TTLDropMerge	0	0
 0
 ['event_time + toIntervalHour(1)']	[0]	[0]
+-- Case 10: Rows TTL + move TTL + projection is not short-circuited
+TTLDropMerge	0	1
+0
+['p']

@@ -1024,7 +1024,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     /// and allocating read/prefetch buffers.
     ///
     /// Move and recompression TTLs only record the bounds of the rows they see. Column, GROUP BY and WHERE-clause TTLs
-    /// do more than that, so such tables take the pipeline.
+    /// do more than that, so such tables take the pipeline. The pipeline also writes empty projection parts, which this
+    /// path does not, so with projections only a table with just a rows TTL skips it, as older versions do.
     ///
     /// A merge cancelled after selection has `need_remove_expired_values` cleared above and must
     /// not drop rows, so it falls through to the normal pipeline, which runs no TTL algorithm.
@@ -1034,6 +1035,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         && !global_ctx->metadata_snapshot->hasAnyRowsWhereTTL()
         && !global_ctx->metadata_snapshot->hasAnyGroupByTTL()
         && !global_ctx->metadata_snapshot->hasAnyColumnTTL()
+        && (global_ctx->metadata_snapshot->hasOnlyRowsTTL() || !global_ctx->metadata_snapshot->hasProjections())
         && ctx->need_remove_expired_values
         && std::ranges::all_of(global_ctx->future_part->parts, [&](const auto & part) { return isRowsTTLExpired(*part, global_ctx->time_of_merge); });
 
