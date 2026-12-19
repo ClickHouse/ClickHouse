@@ -469,8 +469,9 @@ Without OpAMP, OIDC, or `OTLP_AUTH_TOKEN`, the standalone OTLP receiver has no a
 | `HYPERDX_OTEL_EXPORTER_METRICS_TTL` | `HYPERDX_OTEL_EXPORTER_TABLES_TTL` | Metrics retention for migration-managed tables. |
 | `HYPERDX_OTEL_EXPORTER_SESSIONS_TTL` | `HYPERDX_OTEL_EXPORTER_TABLES_TTL` | Session retention for migration-managed tables. |
 | `HYPERDX_OTEL_EXPORTER_RECONCILE_TABLE_TTL` | `false` | Opt in to applying configured TTLs to existing migration-managed tables. Review retention changes before enabling this: shorter TTLs can remove existing data. |
+| `HYPERDX_OTEL_EXPORTER_SET_TEXT_INDEX_BLOCK_SIZE` | `true` | On ClickHouse 26.6 and later, the migration tool sets [`text_index_dictionary_block_size`](/reference/settings/merge-tree-settings/text-index#text_index_dictionary_block_size) to `8192` on `otel_logs`, `otel_traces`, and `hyperdx_sessions`, unless a table already sets it. Set to `false` to leave the tables unchanged. |
 
-The per-signal TTLs and reconciliation setting apply to the migration tool, which is skipped when legacy schema creation is enabled.
+The per-signal TTLs, reconciliation, and text index block size settings apply to the migration tool, which is skipped when legacy schema creation is enabled.
 
 ### Migration TLS {#collector-migration-tls}
 

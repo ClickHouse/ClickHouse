@@ -62,6 +62,8 @@ Add the ClickStack Helm repository:
 helm repo add clickstack https://clickhouse.github.io/ClickStack-helm-charts
 helm repo update
 ```
+
+The charts are also published to the GitHub Container Registry (GHCR) as OCI artifacts. To install them without adding the repository, replace `clickstack/<chart>` with `oci://ghcr.io/clickhouse/charts/<chart>` in the commands on this page, for example `helm install clickstack-operators oci://ghcr.io/clickhouse/charts/clickstack-operators`.
 </Step>
 <Step title="Install the operators" id="install-the-operators">
 
