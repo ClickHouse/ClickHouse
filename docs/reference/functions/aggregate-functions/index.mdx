@@ -134,3 +134,21 @@ ORDER BY col
 │ 2_14  │    11 │                11 │                ᴺᵁᴸᴸ │
 └───────┴───────┴───────────────────┴─────────────────────┘
 ```
+
+## NaN processing {#nan-processing}
+
+By default, NaN values of floating-point arguments take part in aggregation as any other values. For example, the result of `sum` or `avg` is NaN if at least one of the values is NaN.
+
+If the setting `aggregate_functions_skip_nan` is enabled, aggregate functions skip NaN values of floating-point arguments the same way as they skip `NULL` values. If the aggregation has several arguments, it ignores any row in which one or more of the floating-point arguments are NaN.
+
+```sql
+SELECT sum(x), avg(x), count(x), count()
+FROM values('x Float64', 1, nan, 3)
+SETTINGS aggregate_functions_skip_nan = 1
+```
+
+```text
+┌─sum(x)─┬─avg(x)─┬─count(x)─┬─count()─┐
+│      4 │      2 │        2 │       3 │
+└────────┴────────┴──────────┴─────────┘
+```

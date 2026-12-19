@@ -3,6 +3,7 @@
 #if USE_GPU
 
 #include <Access/EnabledRowPolicies.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnTuple.h>
 #include <Compression/CompressionFactory.h>
@@ -114,6 +115,10 @@ std::optional<std::vector<std::vector<GPU::GPUAggregationKind>>> gpuAggregations
     aggregations.reserve(params.aggregates.size());
     for (const auto & aggregate : params.aggregates)
     {
+        /// The device does not skip the rows with NaN, and the adapter that skips them has the name of its function.
+        if (isAggregateFunctionSkippingNaN(*aggregate.function))
+            return {};
+
         if (sumCountElements(aggregate))
         {
             aggregations.push_back({GPU::GPUAggregationKind::Sum, GPU::GPUAggregationKind::Count});

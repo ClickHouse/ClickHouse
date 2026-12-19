@@ -3,6 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
@@ -1276,8 +1277,12 @@ QueryPlan decorrelateQueryPlan(
                 DataTypes argument_types = aggregate.function->getArgumentTypes();
                 argument_types.push_back(marker_type);
                 AggregateFunctionProperties properties;
+                const bool skip_nan = isAggregateFunctionSkippingNaN(*aggregate.function);
                 auto function_with_marker = AggregateFunctionFactory::instance().get(
                     aggregate.function->getName() + "If", NullsAction::EMPTY, argument_types, aggregate.parameters, properties);
+                /// The factory does not know about the setting `aggregate_functions_skip_nan` of the query.
+                if (skip_nan)
+                    function_with_marker = makeAggregateFunctionSkippingNaN(function_with_marker);
                 if (function_with_marker->getResultType()->equals(*aggregate.function->getResultType()))
                 {
                     aggregate.function = std::move(function_with_marker);
@@ -1287,13 +1292,53 @@ QueryPlan decorrelateQueryPlan(
 
                 /// The -If form can put the Nullable adapter outside of the function (e.g. outside of -State), which
                 /// changes the result type. The -Array form nests the function itself: a filler row passes empty arrays.
+                ///
+                /// The adapter that skips NaN values does not see them inside arrays, and an adapter inside of the -Array
+                /// form would be lost in a serialized query plan, where the functions are created by name. So a row with
+                /// NaN in a floating-point argument passes empty arrays as well, and the -Array form is the plain function.
+                const ActionsDAG::Node * array_size_node = marker_node;
+                if (skip_nan)
+                {
+                    ActionsDAG::NodeRawConstPtrs conditions{marker_node};
+                    for (size_t argument_index = 0; argument_index < aggregate.argument_names.size(); ++argument_index)
+                    {
+                        const auto * argument_node = &filter_dag.findInOutputs(aggregate.argument_names[argument_index]);
+                        if (!WhichDataType(removeNullable(removeLowCardinality(argument_node->result_type))).isFloat())
+                            continue;
+                        String prefix = fmt::format("{}_{}_{}_nan", marker_name, aggregate_index, argument_index);
+                        if (argument_node->result_type->lowCardinality())
+                            argument_node = &filter_dag.addCast(
+                                *argument_node, removeLowCardinality(argument_node->result_type), prefix + "_full", query_context);
+                        const auto * is_nan = &filter_dag.addFunction(
+                            FunctionFactory::instance().get("isNaN", query_context), {argument_node}, prefix + "_is");
+                        /// `isNaN` of NULL is NULL; such a row is passed, and the function skips the NULL by itself.
+                        if (is_nan->result_type->isNullable())
+                        {
+                            const auto * zero = &filter_dag.addColumn(marker_type->createColumnConst(0, 0u), marker_type, prefix + "_zero");
+                            is_nan = &filter_dag.addFunction(
+                                FunctionFactory::instance().get("ifNull", query_context), {is_nan, zero}, prefix + "_or_null");
+                        }
+                        conditions.push_back(&filter_dag.addFunction(
+                            FunctionFactory::instance().get("not", query_context), {is_nan}, prefix + "_not"));
+                    }
+                    if (conditions.size() > 1)
+                    {
+                        array_size_node = &filter_dag.addFunction(
+                            FunctionFactory::instance().get("and", query_context),
+                            conditions,
+                            fmt::format("{}_{}_size", marker_name, aggregate_index));
+                        array_size_node = &filter_dag.addCast(
+                            *array_size_node, marker_type, fmt::format("{}_{}_size_cast", marker_name, aggregate_index), query_context);
+                    }
+                }
+
                 DataTypes array_argument_types;
                 for (size_t argument_index = 0; argument_index < aggregate.argument_names.size(); ++argument_index)
                 {
                     const auto & argument_node = filter_dag.findInOutputs(aggregate.argument_names[argument_index]);
                     const auto & array_node = filter_dag.addFunction(
                         FunctionFactory::instance().get("arrayWithConstant", query_context),
-                        {marker_node, &argument_node},
+                        {array_size_node, &argument_node},
                         fmt::format("{}_{}_{}", marker_name, aggregate_index, argument_index));
                     filter_dag.getOutputs().push_back(&array_node);
                     aggregate.argument_names[argument_index] = array_node.result_name;

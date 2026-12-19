@@ -12,6 +12,7 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 
 #include <WindowFunctions/WindowFunctionFactory.h>
 
@@ -42,6 +43,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsBool group_by_use_nulls;
 }
 
@@ -463,6 +465,15 @@ std::optional<WindowAnalysisResult> analyzeWindow(
 
             window_function.argument_types = std::move(actual_argument_types);
         }
+    }
+
+    /// The aggregate functions have their final argument types here.
+    if (planner_context->getQueryContext()->getSettingsRef()[Setting::aggregate_functions_skip_nan])
+    {
+        for (auto & window_description : window_descriptions)
+            for (auto & window_function : window_description.window_functions)
+                if (window_function.aggregate_function)
+                    window_function.aggregate_function = makeAggregateFunctionSkippingNaN(window_function.aggregate_function);
     }
 
     ColumnsWithTypeAndName window_functions_additional_columns;

@@ -3,6 +3,7 @@
 #include <Functions/IFunction.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
@@ -19,6 +20,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsBool optimize_injective_functions_inside_uniq;
 }
 
@@ -114,6 +116,12 @@ public:
 
         /// uniqCombined returns nullable with nullable arguments so the result type might change which breaks the pass
         if (!replaced_aggregate_function->getResultType()->equals(*current_aggregate_function->getResultType()))
+            return;
+
+        /// With `aggregate_functions_skip_nan`, `uniq*` skips the rows with NaN in an argument of a floating-point type,
+        /// and not in arguments of other types: `uniq(toString(x))` counts 'nan', while `uniq(x)` skips it.
+        if (getSettings()[Setting::aggregate_functions_skip_nan]
+            && (canAggregateFunctionSkipNaN(*current_aggregate_function) || canAggregateFunctionSkipNaN(*replaced_aggregate_function)))
             return;
 
         function_node->getArguments().getNodes() = std::move(replaced_uniq_function_arguments_nodes);

@@ -274,6 +274,10 @@ ContextMutablePtr createProjectionAnalysisContext(const ASTPtr & query_ast, cons
     /// a function must not depend on the settings of an insert, a merge or a query: a state passed to a function of the
     /// same name is an ordinary value, as when the projection was created. States are merged with -Merge or `merge`.
     query_context->setSetting("implicit_merge_of_aggregate_function_states", false);
+    /// For the same reason the functions of a projection process NaN values: the states of the parts would differ
+    /// by the settings of the inserts and merges otherwise. An aggregate function of a query that skips NaN values
+    /// is not calculated from a projection (see `matchAggregateFunctions`).
+    query_context->setSetting("aggregate_functions_skip_nan", false);
     /// A projection is stored SQL: read table names in it as written.
     query_context->setAllowCompoundTableIdentifierQualification(false);
     query_context->resetSettingsToDefaultValue(kept_settings | std::ranges::to<Strings>());

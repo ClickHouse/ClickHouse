@@ -3,6 +3,7 @@
 #include <memory>
 #include <unordered_set>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
@@ -79,6 +80,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_disable_thaw;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_rows;
+    extern const QueryPlanSerializationSettingsBool aggregate_functions_skip_nan;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
@@ -542,7 +544,8 @@ bool AggregatingStep::canUseRadixUniqExact() const
         aggregate.function->getArgumentTypes().begin(),
         aggregate.function->getArgumentTypes().end(),
         [](const auto & type) { return canContainNull(*type) && !type->isNullable(); });
-    return !has_internal_nulls
+    /// The transform reads the values of the argument itself, so it does not skip the rows that an adapter skips.
+    return !has_internal_nulls && !isAggregateFunctionSkippingNaN(*aggregate.function)
         && aggregate.function->getName() == "uniqExact" && aggregate.parameters.empty() && aggregate.argument_names.size() == 1
         && WhichDataType(aggregate.function->getResultType()).isUInt64();
 }
@@ -1491,6 +1494,12 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
             || params.group_by_two_level_threshold != 0 || params.group_by_two_level_threshold_bytes != 0)
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
+
+    /// The aggregate functions are serialized by name, and the adapter that skips NaN values has the name of its
+    /// function, so the peer adds the adapter by this setting. A peer that does not know the name rejects the plan
+    /// instead of processing NaN values, because the setting is `IMPORTANT`.
+    if (std::ranges::any_of(params.aggregates, [](const auto & aggregate) { return isAggregateFunctionSkippingNaN(*aggregate.function); }))
+        settings[QueryPlanSerializationSetting::aggregate_functions_skip_nan] = true;
 }
 
 void AggregatingStep::serialize(Serialization & ctx) const
@@ -1630,6 +1639,12 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 
     AggregateDescriptions aggregates;
     deserializeAggregateDescriptions(aggregates, ctx.in, ctx.max_type_complexity);
+
+    /// The functions are created by the factory, which does not add the adapter that skips NaN values.
+    if (ctx.settings[QueryPlanSerializationSetting::aggregate_functions_skip_nan])
+        for (auto & aggregate : aggregates)
+            aggregate.function = makeAggregateFunctionSkippingNaN(aggregate.function);
+
     const auto & input_header = *ctx.input_headers.front();
     if (only_merge)
     {

@@ -629,7 +629,9 @@ public:
     const Array & getParameters() const override { return parameters; }
 
     /// Description of AggregateFunction in form of name(parameters)(argument_types).
-    String getDescription() const;
+    /// It identifies the code compiled for the function, so an adapter that has the name of its nested function,
+    /// the same arguments and different code has to add something to it.
+    virtual String getDescription() const;
 
     /// Is function JIT compilable
     virtual bool isCompilable() const { return false; }

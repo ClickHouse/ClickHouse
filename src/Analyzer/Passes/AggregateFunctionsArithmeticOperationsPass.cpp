@@ -1,6 +1,7 @@
 #include <Analyzer/Passes/AggregateFunctionsArithmeticOperationsPass.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 
 #include <Core/Field.h>
 #include <Functions/FunctionFactory.h>
@@ -23,6 +24,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsBool optimize_arithmetic_operations_in_aggregate_functions;
 }
 
@@ -166,6 +168,15 @@ public:
         const auto * constant_node = right_argument_constant_node ? right_argument_constant_node : left_argument_constant_node;
         if ((arithmetic_function_name == "multiply" || arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact")
             && !isFiniteNonZero(constant_node->getValue()))
+            return;
+
+        /// With `aggregate_functions_skip_nan`, the function skips the rows in which the operation gives NaN, and
+        /// the operation on the result of the function is not the same. If every row of a group is skipped,
+        /// `min(x + 1)` is the default value, 0, while `min(x) + 1` is 1, and `sum(x * -2)` is 0, while `sum(x) * -2` is -0.
+        /// For a constant that is NaN or infinity, the skipped rows are not the rows in which the argument is NaN:
+        /// `inf - inf` is NaN.
+        if (getSettings()[Setting::aggregate_functions_skip_nan]
+            && canAggregateFunctionSkipNaN(*aggregate_function_node->getAggregateFunction()))
             return;
 
         /** Need reverse max <-> min for:

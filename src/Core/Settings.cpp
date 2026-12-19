@@ -7254,6 +7254,53 @@ With `aggregate_functions_null_for_empty = 1` the result would be:
 └───────────────┴──────────────┘
 ```
 )", 0) \
+    DECLARE(Bool, aggregate_functions_skip_nan, false, R"(
+Makes the aggregate functions of a query skip NaN values of floating-point arguments, the same way as they skip `NULL` values.
+
+Some data formats and tables use NaN to indicate the absence of a value. By default, NaN values take part in aggregation as any other values: for example, the result of `sum` or `avg` is NaN if at least one of the values is NaN.
+
+If the setting is enabled, an aggregate function does not process the rows in which an argument of the type `Float32`, `Float64` or `BFloat16` (also inside `Nullable` or `LowCardinality`) is NaN, so the result is the same as if there were no such rows:
+
+- `sum`, `avg`, `min`, `max`, `uniq`, `quantile`, `groupArray` and other functions are calculated over the values that are not NaN.
+- `count(x)` returns the number of values that are neither NaN nor `NULL`, while `count()` still returns the number of rows.
+- A function of several arguments, such as `corr`, `argMax` or `avgWeighted`, skips a row if any of its floating-point arguments is NaN.
+- If all values are NaN, the result is the same as for an empty set of rows, which depends on the function and the type of its argument: for example, `sum` returns `NULL` for a `Nullable` argument and `0` otherwise, `avg` returns `NULL` for a `Nullable` argument and NaN otherwise, and `count` returns `0`.
+
+The setting applies to the aggregate functions calculated by `GROUP BY` and to the aggregate functions used as window functions, with any combinators, such as `-If`, `-State` and `-OrNull`. The states of aggregate functions do not depend on the setting: it only changes which rows are added to a state. The query of a materialized view is executed with the setting of the `INSERT` query, unless it has the setting in its own `SETTINGS` clause.
+
+The setting does not apply to:
+
+- NaN values inside arguments of other types, such as `Array`, `Tuple`, `Map` and `Variant`, so `sumArray`, `sumForEach` and `sumMap` are not affected.
+- The functions that process `NULL` values instead of skipping them, such as `any_respect_nulls`.
+- Aggregate functions calculated in other places than `GROUP BY` and window functions of a query: `arrayReduce`, `initializeAggregation`, merges of `SummingMergeTree` and `AggregatingMergeTree` tables, `TTL` with `GROUP BY`, aggregate projections (an aggregate function that skips NaN values is not calculated from a projection), and queries in PromQL.
+- Queries executed without the analyzer (`enable_analyzer = 0`).
+
+Possible values:
+
+- 0 — NaN values are processed as any other values.
+- 1 — NaN values are skipped.
+
+**Example**
+
+```sql
+SELECT sum(x), avg(x), count(x), min(x), max(x) FROM values('x Float64', 1, nan, 3);
+```
+
+With `aggregate_functions_skip_nan = 0` the result is:
+```text
+┌─sum(x)─┬─avg(x)─┬─count(x)─┬─min(x)─┬─max(x)─┐
+│    nan │    nan │        3 │      1 │      3 │
+└────────┴────────┴──────────┴────────┴────────┘
+```
+
+With `aggregate_functions_skip_nan = 1` the result is:
+```text
+┌─sum(x)─┬─avg(x)─┬─count(x)─┬─min(x)─┬─max(x)─┐
+│      4 │      2 │        2 │      1 │      3 │
+└────────┴────────┴──────────┴────────┴────────┘
+```
+)", IMPORTANT, \
+        {"27.1", false, false, "New setting to skip NaN values in aggregate functions."}) \
     DECLARE(AggregateFunctionInputFormat, aggregate_function_input_format, "state", R"(
 How the input formats read columns of the `AggregateFunction` type.
 

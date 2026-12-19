@@ -1,4 +1,8 @@
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
+
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
+#include <AggregateFunctions/IAggregateFunction.h>
+
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeString.h>
 
@@ -64,6 +68,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsMap additional_table_filters;
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool join_use_nulls;
@@ -869,6 +874,11 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
             NameAndTypePair column{ctx.column.name + ".null", make_intrusive<DataTypeUInt8>()};
             if (sourceHasColumn(ctx.column_source, column.name)
                 || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationNullable::isNullMapSubcolumn, column.type))
+                return;
+
+            /// With `aggregate_functions_skip_nan`, `count` does not count NaN values either, and they are not in the null map.
+            if (ctx.context->getSettingsRef()[Setting::aggregate_functions_skip_nan]
+                && canAggregateFunctionSkipNaN(*function_node.getAggregateFunction()))
                 return;
 
             auto & function_arguments_nodes = function_node.getArguments().getNodes();

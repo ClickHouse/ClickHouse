@@ -22,6 +22,7 @@
 #include <Functions/FunctionFactory.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
@@ -137,6 +138,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsMap additional_table_filters;
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
@@ -615,6 +617,11 @@ QueryTreeNodePtr getTrivialCountAggregate(
     if (!typeid_cast<const AggregateFunctionCount *>(function_node.getAggregateFunction().get()))
         return nullptr;
 
+    /// `count(x)` does not count the rows with NaN. The functions of the query tree are without the adapter
+    /// that skips them: it is added to the functions of the query plan.
+    if (settings[Setting::aggregate_functions_skip_nan] && canAggregateFunctionSkipNaN(*function_node.getAggregateFunction()))
+        return nullptr;
+
     if (!canAnswerWholeTableAggregateFromMetadata(table_expression, query_context, /*needs_stored_values=*/ false))
         return nullptr;
 
@@ -869,6 +876,11 @@ bool applyTrivialMinMaxIfPossible(
         const auto & name = function->getName();
         const bool is_count = name == "count";
         if ((!is_count && name != "min" && name != "max") || !function->getParameters().empty())
+            return false;
+
+        /// The statistics of a column are calculated with NaN values. The functions of the query tree are without
+        /// the adapter that skips them: it is added to the functions of the query plan.
+        if (settings[Setting::aggregate_functions_skip_nan] && canAggregateFunctionSkipNaN(*function))
             return false;
 
         if (is_count

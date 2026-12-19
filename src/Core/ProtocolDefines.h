@@ -188,6 +188,9 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 24 is the version of release 27.1. It renames the `adaptive_aggregator_combine_arg_min_max` plan setting to
 /// `adaptive_aggregator_combine_rows`, written only towards a peer at this version or above. The old name is an alias
 /// of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
+/// Version 24 also registers the `aggregate_functions_skip_nan` plan setting of the `Aggregating` and `Window` steps.
+/// It is written only if the aggregate functions of the step skip NaN values, and it is declared `IMPORTANT`, so a
+/// peer that does not know the name rejects the plan instead of processing NaN values.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.

@@ -27,6 +27,7 @@
 #include <Processors/Sources/NullSource.h>
 
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryNode.h>
 
@@ -356,6 +357,11 @@ static std::optional<AggregateFunctionMatches> matchAggregateFunctions(
 
     for (const auto & aggregate : aggregates)
     {
+        /// The states of a projection are calculated with NaN values (see `createProjectionAnalysisContext`),
+        /// and the adapter that skips them has the name and the state of its function.
+        if (isAggregateFunctionSkippingNaN(*aggregate.function))
+            return {};
+
         /// Get a list of candidates by name first.
         auto it = projection_aggregate_functions.find(GatherFunctionQuantileData::toFusedNameOrSelf(aggregate.function->getName()));
         if (it == projection_aggregate_functions.end())
@@ -686,6 +692,10 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
     for (const auto & aggregate : aggregates)
     {
         if (!aggregate.parameters.empty())
+            return {};
+
+        /// The statistics of a column are calculated with NaN values.
+        if (isAggregateFunctionSkippingNaN(*aggregate.function))
             return {};
 
         const bool is_count = typeid_cast<const AggregateFunctionCount *>(aggregate.function.get());
