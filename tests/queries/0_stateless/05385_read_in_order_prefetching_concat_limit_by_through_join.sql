@@ -1,16 +1,15 @@
 -- Tags: no-random-settings, no-random-merge-tree-settings
 -- An `ORDER BY ... LIMIT BY ...` or a `DISTINCT` above an order-preserving `LEFT JOIN` installs
 -- per-stream work (the `LimitBySortedStreamTransform` pre-filter, the preliminary distinct) above
--- the join, and the probe side is read in order through it. The opt-out from
--- `PrefetchingConcatProcessor` must reach the probe-side read, otherwise the single-part read
--- collapses into one stream before the join and serializes that per-stream work.
+-- the join, and the probe side is read in order through it. The single-part read must not
+-- collapse into one stream before the join, which would serialize that per-stream work: the
+-- streams above a `JoinStep` are merged, not concatenated by `PrefetchingConcatProcessor`.
 --
 -- The pipeline shape depends on many `MergeTree` and query-plan settings, so randomization is
 -- disabled and the relevant ones are pinned.
 SET read_in_order_two_level_merge_threshold = 100;
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 SET optimize_move_to_prewhere = 0;
-SET query_plan_optimize_prewhere = 0;
 SET enable_parallel_replicas = 0;
 SET max_threads = 4;
 SET optimize_read_in_order = 1;

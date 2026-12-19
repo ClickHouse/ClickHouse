@@ -199,9 +199,9 @@ public:
 
         DataTypes types = {getDataTypeFromTypeIndex(x_type, x_scale), getDataTypeFromTypeIndex(y_type, y_scale)};
 
-        auto tuple = std::make_shared<DataTypeTuple>(std::move(types));
+        auto tuple = make_intrusive<DataTypeTuple>(std::move(types));
 
-        return std::make_shared<DataTypeArray>(tuple);
+        return make_intrusive<DataTypeArray>(tuple);
     }
 
     static DataTypePtr getDataTypeFromTypeIndex(TypeIndex type_index, UInt32 scale)
@@ -210,19 +210,19 @@ public:
         switch (type_index)
         {
             case TypeIndex::Date:
-                data_type = std::make_shared<DataTypeDate>();
+                data_type = make_intrusive<DataTypeDate>();
                 break;
             case TypeIndex::Date32:
-                data_type = std::make_shared<DataTypeDate32>();
+                data_type = make_intrusive<DataTypeDate32>();
                 break;
             case TypeIndex::DateTime:
-                data_type = std::make_shared<DataTypeDateTime>();
+                data_type = make_intrusive<DataTypeDateTime>();
                 break;
             case TypeIndex::DateTime64:
-                data_type = std::make_shared<DataTypeDateTime64>(scale);
+                data_type = make_intrusive<DataTypeDateTime64>(scale);
                 break;
             default:
-                data_type = std::make_shared<DataTypeNumber<Float64>>();
+                data_type = make_intrusive<DataTypeNumber<Float64>>();
         }
         return data_type;
     }

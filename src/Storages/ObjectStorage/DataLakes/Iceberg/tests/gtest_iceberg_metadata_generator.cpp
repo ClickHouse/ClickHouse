@@ -10,6 +10,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
 
 using namespace DB;
 
@@ -97,6 +98,37 @@ TEST(IcebergMetadataGenerator, AppendOperationForInsert)
 {
     auto metadata = makeMinimalV2Metadata();
     EXPECT_EQ(snapshotOperation(metadata, /*added_delete_files=*/ 0, /*num_deleted_rows=*/ 0), Iceberg::f_append);
+}
+
+TEST(IcebergMetadataGenerator, RenameAfterReactivatingOlderSchema)
+{
+    auto metadata = Poco::JSON::Parser().parse(R"json({
+        "format-version": 2,
+        "last-column-id": 2,
+        "current-schema-id": 0,
+        "schemas": [
+            {"type": "struct", "schema-id": 0, "fields": [
+                {"id": 1, "name": "id", "type": "int", "required": true}
+            ]},
+            {"type": "struct", "schema-id": 1, "fields": [
+                {"id": 1, "name": "id", "type": "int", "required": true},
+                {"id": 2, "name": "x", "type": "int", "required": false}
+            ]}
+        ]
+    })json").extract<Poco::JSON::Object::Ptr>();
+
+    MetadataGenerator(metadata, std::nullopt).generateRenameColumnMetadata("id", "renamed_id");
+
+    const auto schemas = metadata->getArray(Iceberg::f_schemas);
+    ASSERT_EQ(schemas->size(), 3u);
+    EXPECT_EQ(schemas->getObject(0)->getValue<Int32>(Iceberg::f_schema_id), 0);
+    EXPECT_EQ(schemas->getObject(1)->getValue<Int32>(Iceberg::f_schema_id), 1);
+    EXPECT_EQ(metadata->getValue<Int32>(Iceberg::f_current_schema_id), 2);
+    const auto new_schema = schemas->getObject(2);
+    EXPECT_EQ(new_schema->getValue<Int32>(Iceberg::f_schema_id), 2);
+    const auto fields = new_schema->getArray(Iceberg::f_fields);
+    ASSERT_EQ(fields->size(), 1u);
+    EXPECT_EQ(fields->getObject(0)->getValue<String>(Iceberg::f_name), "renamed_id");
 }
 
 /// A merge-on-read DELETE writes position-delete files, so its snapshot must be labelled `overwrite`

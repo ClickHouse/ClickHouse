@@ -2,32 +2,116 @@
 slug: /whats-new/changelog/cloud
 sidebarTitle: '2026'
 title: 'Cloud 변경 로그 - 2026'
-description: '각 ClickHouse Cloud 릴리스의 새로운 기능을 설명하는 ClickHouse Cloud 변경 로그'
+description: '각 ClickHouse Cloud 릴리스의 새로운 내용을 설명하는 ClickHouse Cloud 변경 로그'
 doc_type: 'changelog'
-keywords: ['변경 로그', '릴리스 노트', '업데이트', '새로운 기능', 'Cloud 변경 사항']
+keywords: ['changelog', 'release notes', 'updates', 'new features', 'cloud changes']
 rss: true
 ---
 
 이 ClickHouse Cloud 변경 로그와 함께 [Cloud 호환성](/ko/products/cloud/guides/cloud-compatibility) 페이지도 참조하십시오.
 
+<Update label="2026-12-07">
+  이번 주에는 대상 ClickHouse Cloud 및 BYOC 배포에서 복제본 인식 라우팅(replica-aware routing)이 일반 제공되며, ClickHouse Private 및 ClickHouse Government에서 Everpure FlashBlade를 지원합니다. 또한 Postgres 및 MySQL CDC ClickPipes에서 네이티브 JSON 유형 매핑을 지원하며, ClickHouse에서 dbt를 사용하는 방법을 다루는 새로운 온디맨드 강좌도 소개합니다.
+
+  ## 새로운 기능 {#2026-12-07-new-features}
+
+  ### 복제본 인식 라우팅(replica-aware routing) 일반 제공 {#replica-aware-routing-is-now-generally-available}
+
+  이제 대상 ClickHouse Cloud 및 BYOC 배포에서 [복제본 인식 라우팅(replica-aware routing)](/ko/products/cloud/features/infrastructure/replica-aware-routing)이 일반 제공됩니다. 이 기능은 HTTP/HTTPS 또는 네이티브 프로토콜을 통해 관련 요청을 동일한 레플리카로 라우팅하므로, 세션 상태를 유지하고 레플리카 로컬 캐시를 재사용하며 쓰기 후 읽기(read-after-write) 일관성을 보장하는 데 도움이 됩니다.
+
+  ### ClickHouse Private 및 ClickHouse Government용 Everpure FlashBlade 지원 {#everpure-flashblade-support-for-clickhouse-private-and-clickhouse-government}
+
+  이제 [ClickHouse Private](/ko/products/cloud/guides/infrastructure/deployment-options/clickhouse-private#supported-configurations) 및 [ClickHouse Government](/ko/products/cloud/guides/infrastructure/deployment-options/clickhouse-government#supported-configurations)에서 MinIO AIStor와 더불어 Everpure FlashBlade를 오브젝트 스토어 옵션으로 사용할 수 있으며, 일반 제공됩니다. 이미 FlashBlade를 운영 중인 조직은 별도의 스토리지 플랫폼을 추가하지 않고도 온프레미스 ClickHouse 배포에 FlashBlade를 활용할 수 있습니다.
+
+  ## ClickPipes {#2026-12-07-clickpipes}
+
+  ### Postgres 및 MySQL CDC ClickPipes의 네이티브 JSON 매핑 {#native-json-mapping-for-postgres-and-mysql-cdc-clickpipes}
+
+  이제 Postgres `json` 및 `jsonb`, MySQL/MariaDB `JSON` 소스 컬럼을 `String` 대신 네이티브 ClickHouse `JSON`으로 복제할 수 있습니다. 따라서 JSON 문자열에서 값을 반복적으로 추출할 필요 없이 유형이 지정된 하위 컬럼을 직접 쿼리할 수 있습니다. ClickPipes UI, OpenAPI 또는 Terraform에서 새 파이프를 생성할 때 네이티브 JSON 매핑을 활성화하십시오. 기존 파이프는 다시 생성해야 합니다. ClickHouse `JSON`은 최상위 수준에서 객체만 허용하므로 스칼라 및 배열 값은 `_value` 아래에 래핑됩니다. 자세한 내용은 [Postgres](https://clickhouse.com/docs/integrations/clickpipes/postgres/faq#postgres-native-json) 및 [MySQL/MariaDB](https://clickhouse.com/docs/integrations/clickpipes/mysql/datatypes#native-json) 문서를 참조하십시오.
+
+  ## 통합 {#2026-12-07-integrations}
+
+  ### dbt Platform의 ClickHouse 지원 공개 베타 출시 {#clickhouse-on-dbt-platform-enters-public-beta}
+
+  dbt Platform의 퍼스트 파티 ClickHouse 지원이 공개 베타로 제공됩니다. 어댑터를 직접 관리하지 않고도 ClickHouse Cloud를 대상으로 dbt 변환을 빌드하고 실행할 수 있습니다. 이 통합은 새로운 v2 어댑터와 [ClickHouse ADBC 드라이버](https://clickhouse.com/blog/introducing-the-clickhouse-adbc-driver)를 기반으로 구축되었으며, 계정 수준의 기능 플래그 없이도 dbt Platform에서 ClickHouse 어댑터를 찾아 사용할 수 있습니다. 자세한 내용은 [AWS re:Invent 발표](https://clickhouse.com/blog/aws-reinvent-2026)를 참조하십시오.
+
+  ### 새로운 온디맨드 강좌: ClickHouse with dbt {#new-on-demand-course-clickhouse-with-dbt}
+
+  [ClickHouse with dbt](https://learn.clickhouse.com/clickhouse-with-dbt) 온디맨드 강좌에서는 ClickHouse에서 다계층 dbt 프로젝트를 빌드, 테스트, 문서화 및 배포하는 방법을 배울 수 있습니다. 메달리온 아키텍처(Medallion Architecture), 구체화(materialization), 증분 전략, 구체화된 뷰(Materialized View), 데이터 품질 테스트, 스키마 검증, 배포 등의 주제를 다룹니다.
+</Update>
+
+<Update label="2026-11-30">
+  이번 주에는 ClickHouse에서 Power BI로 더 빠르게 연결되는 경로가 추가되고 ClickHouse Agents가 전반적으로 개선되었습니다. Arrow Flight SQL 기반의 새로운 Power BI 커넥터가 공개 미리 보기로 제공되며, ClickHouse에서 Power BI까지 데이터를 열 지향 형식 그대로 유지합니다. ClickHouse Agents에는 ClickHouse 네이티브 인터페이스, Cloud 제품 및 조직 간의 간편한 전환, 에이전트 질문에 대한 인라인 답변, 병렬 에이전트 작업에 대한 향상된 가시성, 더 매끄러운 일상 채팅 경험이 추가되었습니다.
+
+  ## 통합 {#2026-11-30-integrations}
+
+  ### Arrow Flight SQL 기반 Power BI 커넥터(공개 미리 보기) {#power-bi-connector-on-arrow-flight-sql}
+
+  ADBC / Arrow Flight SQL 기반의 새로운 Power BI 커넥터가 공개 미리 보기로 제공됩니다. 이 커넥터는 행 기반 ODBC 경로를 대체하므로, 대용량 가져오기와 갱신 과정 전체에서 데이터가 열 지향 형식으로 유지됩니다. 또한 게이트웨이가 필요 없으며, 생성되는 SQL을 더 세밀하게 제어할 수 있습니다. 연결하려면 먼저 ClickHouse Cloud 서비스에서 TLS를 사용하는 Arrow Flight SQL을 활성화해야 합니다. 시작하려면 [출시 블로그](https://clickhouse.com/blog/power-bi-arrow-flight-connector-public-preview)를 참고하십시오.
+
+  ## 콘솔 / UI {#2026-11-30-console-ui}
+
+  ### ClickHouse Agents에서 Cloud 제품 및 조직 간 간편한 전환 {#easier-switching-between-cloud-products-and-organizations-in-clickhouse-agents}
+
+  새로운 앱 전환기가 ClickHouse Agents를 ClickHouse Cloud의 다른 영역과 연결하며, Agents와 Databases 사이를 이동해도 현재 조직이 유지됩니다. 조직 변경도 이제 더 매끄럽고 안정적입니다. 실행 중인 에이전트 작업은 시작된 조직에 고정되며, 데이터베이스 활동에는 더 명확한 레이블이 표시됩니다.
+
+  ## 새로운 기능 {#2026-11-30-new-features}
+
+  ### 대화에서 에이전트 질문에 바로 답변 {#answer-agent-questions-directly-in-the-conversation}
+
+  에이전트가 추가 설명을 요청하면 이제 질문이 채팅에 인라인으로 표시됩니다. 선택 카드 또는 자유 텍스트로 답변할 수 있습니다. 장기 실행 에이전트 작업 중의 메시지 중지, 재개, 방향 조정, 대기열 추가도 더 안정적으로 동작합니다.
+
+  ### 한곳에서 병렬 에이전트 작업 확인 {#follow-parallel-agent-work-from-one-place}
+
+  이제 하위 에이전트 실행의 실시간 활동이 더 명확하게 표시되고, 각 작업이 개별적으로 스트리밍되며, 해당 대화도 더 쉽게 열 수 있습니다. 새로운 Session 레일은 현재 채팅의 하위 에이전트와 기타 백그라운드 작업을 하나의 뷰에 모아 보여줍니다.
+
+  ## 개선 사항 {#2026-11-30-improvements}
+
+  ### ClickHouse Agents의 더 매끄러운 일상 채팅 경험 {#smoother-everyday-chat-experience-in-clickhouse-agents}
+
+  저장된 초안이 더 안정적으로 복원되며, Read Aloud의 스트리밍이 더 빨리 시작됩니다. 오른쪽에서 왼쪽으로 쓰는(RTL) 레이아웃이 이제 인터페이스의 더 많은 영역에서 지원되며, 대화를 불러오고 렌더링하는 속도도 더 효율적으로 개선되었습니다.
+</Update>
+
+<Update label="2026-11-23">
+  이번 주 릴리스에서는 운영 환경 데이터베이스에 대한 보호 장치가 강화되고, 보안 사고 관련 커뮤니케이션이 개선되었으며, Claude 사용량 청구를 위한 새로운 옵션이 추가되었습니다.
+
+  ## 새로운 기능 {#2026-11-23-new-features}
+
+  ### Managed Postgres의 삭제 방지 {#deletion-protection-for-managed-postgres}
+
+  이제 [ClickHouse Managed Postgres](/ko/cloud/managed-postgres) 서비스의 **설정** 페이지 또는 OpenAPI를 통해 삭제 방지를 활성화할 수 있습니다. 보호가 활성화된 동안에는 보호를 해제할 때까지 콘솔이나 API에서 보낸 삭제 요청이 `409`로 거부되므로, 운영 환경 데이터베이스가 실수로 삭제되는 것을 방지할 수 있습니다. 읽기 복제본에서는 아직 삭제 방지를 사용할 수 없습니다.
+
+  ## 통합 {#2026-11-23-integrations}
+
+  ### Anthropic Claude Platform과의 연결 청구 {#linked-billing-with-anthropics-claude-platform}
+
+  이제 ClickHouse Cloud 조직은 **Organization settings → Claude organization**에서 Claude Platform 조직을 연결할 수 있습니다. 연결되면 Anthropic이 [ClickHouse Agents](/ko/agents/index)를 포함하여 지원되는 ClickHouse Cloud 제품 전반의 Claude 사용량을 해당 조직에 직접 청구하며, 기존 Anthropic 약정 금액에서 차감합니다. API 키를 공유하지 않고도 Claude에서 연결을 승인할 수 있고, Claude Console에서 변경 가능한 월별 지출 한도를 설정할 수 있으며, 어느 쪽에서든 연결을 해제할 수 있습니다. 연결된 조직은 Opus 5.5 및 Haiku 5.5를 포함한 ClickHouse 카탈로그의 Claude 모델을 사용할 수 있습니다. 이 옵트인 기능은 모든 대상 조직에서 사용할 수 있습니다. 자세한 내용은 [Claude Platform과의 연결 청구](/ko/products/cloud/features/ai-ml/linked-billing-claude-platform)를 참고하십시오.
+
+  ## 보안 {#2026-11-23-security}
+
+  ### 조직의 보안 담당자 지정 {#designate-security-contacts-for-your-organization}
+
+  이제 조직 관리자는 최대 3명의 보안 담당자를 지정할 수 있습니다. 보안 사고가 발생하면 ClickHouse가 조직 내 누구에게 연락해야 하는지 정확히 파악할 수 있습니다. 이 기능은 일반 제공(GA) 상태입니다.
+</Update>
+
 <Update label="2026-11-16">
-  이번 주 업데이트에서는 Cloud 서비스와 지원 세션을 위한 보호 장치가 추가되고, 더 안전한 인증 정보 관리 기능이 프리뷰로 제공됩니다. 또한 이제 ClickHouse Observability와 ClickHouse Managed Postgres를 사용할 수 있습니다.
+  이번 주 업데이트에서는 클라우드 서비스와 지원 세션을 위한 보호 장치가 추가되었으며, 보다 안전한 자격 증명 관리 기능을 프리뷰로 제공합니다. 또한 이제 ClickHouse Observability와 ClickHouse Managed Postgres를 사용할 수 있습니다.
 
-  ### Cloud 서비스 삭제 보호 {#deletion-protection-for-cloud-services}
+  ### 클라우드 서비스 삭제 방지 {#deletion-protection-for-cloud-services}
 
-  이제 서비스가 실수로 삭제되지 않도록 보호할 수 있습니다. 삭제 보호가 활성화된 동안에는 누군가 이 설정을 끄기 전까지 서비스를 삭제할 수 없으므로, 파괴적인 작업을 수행하기 전에 의도적인 확인 단계를 한 번 더 거치게 됩니다. 이 설정은 모든 조직에서 클라우드 콘솔과 OpenAPI를 통해 사용할 수 있습니다. 자세한 내용은 [삭제 보호](/ko/products/cloud/guides/deletion-protection)를 참조하십시오.
+  이제 서비스가 실수로 삭제되지 않도록 보호할 수 있습니다. 삭제 방지가 활성화되어 있으면 누군가 해당 설정을 끄기 전까지 서비스를 삭제할 수 없으므로, 파괴적인 작업을 수행하기 전에 의도적인 확인 단계를 한 번 더 거치게 됩니다. 이 설정은 모든 조직에서 클라우드 콘솔과 OpenAPI를 통해 사용할 수 있습니다. 자세한 내용은 [삭제 방지](/ko/products/cloud/guides/deletion-protection)를 참조하십시오.
 
   ### 모니터링 대시보드 액세스 제한 {#restrict-access-to-monitoring-dashboards}
 
-  이제 클라우드 콘솔 역할별로 **View monitoring** 권한을 구성할 수 있습니다. 관리자는 이 권한을 비활성화하여 해당 역할이 할당된 사용자가 콘솔 내 모니터링 대시보드를 볼 수 없도록 할 수 있습니다. 이 권한은 기본적으로 활성화되어 있습니다.
+  이제 클라우드 콘솔 역할별로 **View monitoring** 권한(permission)을 구성할 수 있습니다. 관리자는 이 권한을 비활성화하여 해당 역할이 할당된 사용자가 콘솔 내 모니터링 대시보드를 볼 수 없도록 할 수 있습니다. 이 권한은 기본적으로 활성화되어 있습니다.
 
-  ### 지원 세션을 위한 쿼리 마스킹(masking) {#query-masking-for-support-sessions}
+  ### 지원 세션을 위한 쿼리 마스킹 {#query-masking-for-support-sessions}
 
-  서비스에 쿼리 마스킹을 요청하여 ClickHouse 지원팀이 볼 수 있는 쿼리 텍스트를 제한할 수 있습니다. 마스킹이 활성화되면 지원팀에는 `system.query_log`의 쿼리가 `[REDACTED]`로 표시되며, `system.text_log`의 민감한 값도 마스킹됩니다. 마스킹되지 않은 로그에 액세스하려면 조사 건별로 명시적인 승인이 필요하며, 감사가 가능한 별도의 계정이 사용됩니다. 쿼리 마스킹은 기본적으로 꺼져 있으며 ClickHouse `26.6.1-2397` 이상, `26.8.1-548` 이상, `26.10.2-15` 이상 및 `26.11`에서 사용할 수 있습니다. 서비스에 활성화하려면 지원팀에 문의하십시오.
+  서비스에 쿼리 마스킹(masking)을 요청하여 ClickHouse 지원팀이 볼 수 있는 쿼리 텍스트를 제한할 수 있습니다. 마스킹이 활성화되면 지원팀에는 `system.query_log`의 쿼리가 `[REDACTED]`로 표시되며, `system.text_log`의 민감한 값도 마스킹됩니다. 마스킹되지 않은 로그에 액세스하려면 조사에 대해 사용자의 명시적인 승인이 필요하며, 감사 가능한 별도의 계정이 사용됩니다. 쿼리 마스킹은 기본적으로 꺼져 있으며 ClickHouse `26.6.1-2397` 이상, `26.8.1-548` 이상, `26.10.2-15` 이상 및 `26.11`에서 사용할 수 있습니다. 서비스에서 활성화하려면 지원팀에 문의하십시오.
 
-  ### 보안 이름이 지정된 컬렉션, 공개 베타 출시 {#secure-named-collections-entering-public-beta}
+  ### 보안 이름이 지정된 컬렉션 공개 베타 출시 예정 {#secure-named-collections-entering-public-beta}
 
-  보안 이름이 지정된 컬렉션은 2026년 11월, 모든 Cloud 제공업체의 fast-release 채널에서 ClickHouse `26.10`과 함께 공개 베타로 제공될 예정입니다. 이 기능을 사용하면 S3 키 등의 인증 정보를 `CREATE NAMED COLLECTION`으로 한 번만 암호화하여 저장한 뒤, 쿼리에 인증 정보를 직접 넣는 대신 컬렉션 이름으로 참조할 수 있습니다. 자세한 내용은 [이름이 지정된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections)을 참조하십시오.
+  보안 이름이 지정된 컬렉션은 2026년 11월에 모든 Cloud 제공업체의 fast-release 채널에서 ClickHouse `26.10`과 함께 공개 베타로 출시될 예정입니다. 이 기능을 사용하면 S3 키와 같은 자격 증명을 `CREATE NAMED COLLECTION`으로 한 번만 암호화하여 저장한 뒤, 쿼리에 자격 증명을 직접 넣는 대신 컬렉션 이름으로 참조할 수 있습니다. 자세한 내용은 [이름이 지정된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections)을 참조하십시오.
 </Update>
 
 <Update label="Nov 11, 2026">
@@ -201,7 +285,7 @@ rss: true
 
   ### PromQL 지원 비공개 프리뷰 {#promql-support-in-private-preview}
 
-  이제 Prometheus 메트릭을 `TimeSeries` 테이블 엔진에 저장하고 ClickHouse 서비스에 대해 PromQL로 직접 쿼리할 수 있습니다. 트랜스파일러나 프록시가 필요 없으므로 기존 수집기, Grafana 대시보드, Prometheus 도구를 변경 없이 그대로 사용할 수 있습니다. Prometheus remote-write v1으로 쓰고 Prometheus HTTP API를 통해 읽거나, `prometheusQuery` 및 `prometheusQueryRange` 테이블 함수를 사용해 SQL 세션에서 PromQL을 실행할 수 있습니다. AWS, GCP, Azure에서 [비공개 프리뷰 대기 목록](https://clickhouse.com/cloud/promql-support-waitlist)을 통해 선정된 ClickHouse Cloud 및 BYOC 고객에게 제공됩니다. [Prometheus 인터페이스 문서](/ko/concepts/features/interfaces/prometheus) 및 [발표 내용](https://clickhouse.com/blog/introducing-promql)을 참고하십시오.
+  이제 Prometheus 메트릭을 `TimeSeries` 테이블 엔진에 저장하고 ClickHouse 서비스에 대해 PromQL로 직접 쿼리할 수 있습니다. 트랜스파일러나 프록시가 필요 없으므로 기존 수집기, Grafana 대시보드, Prometheus 도구를 변경 없이 그대로 사용할 수 있습니다. Prometheus remote-write v1으로 쓰고 Prometheus HTTP API를 통해 읽거나, `prometheusQuery` 및 `prometheusQueryRange` 테이블 함수를 사용해 SQL 세션에서 PromQL을 실행할 수 있습니다. AWS, GCP, Azure에서 [비공개 프리뷰 대기 목록](https://clickhouse.com/cloud/promql-support-waitlist)을 통해 선정된 ClickHouse Cloud 및 BYOC 고객에게 제공됩니다. [Prometheus 인터페이스 문서](/ko/concepts/features/connect-to-clickhouse/prometheus) 및 [발표 내용](https://clickhouse.com/blog/introducing-promql)을 참고하십시오.
 
   <a id="on-demand-compute-now-in-private-preview" />
 
