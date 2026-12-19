@@ -79,11 +79,9 @@ EXCEPTIONS = {
     ("src/Parsers/ASTCreateIcebergWarehouseQuery.cpp", "Databases/DataLake/DataLakeConstants.h"),
 
     ("src/Parsers/ASTJSONHelpers.h", "Formats/FormatSettings.h"),
-    ("src/Parsers/IAST.cpp", "Formats/FormatSettings.h"),
 
 
 
-    ("src/Parsers/Access/ASTUserNameWithHost.cpp", "Interpreters/Context_fwd.h"),
 
 
     ("src/Parsers/FieldFromAST.cpp", "Interpreters/InDepthNodeVisitor.h"),
