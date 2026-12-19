@@ -32,11 +32,8 @@ public:
 
         gamma = (1 + relative_accuracy) / (1 - relative_accuracy);
         multiplier = 1 / std::log(gamma);
-        min_possible = std::numeric_limits<Float64>::min() * gamma;
-        max_possible = std::numeric_limits<Float64>::max() / gamma;
+        updateBounds();
     }
-
-    ~DDSketchLogarithmicMapping() = default;
 
     [[nodiscard]] int key(Float64 value) const
     {
@@ -44,7 +41,12 @@ public:
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Value {} is out of range [{}, {}]", value, min_possible, max_possible);
         }
-        return static_cast<int>(logGamma(value) + offset);
+        /// floor, not truncation: bin `k` is [γ^k, γ^(k+1)) for negative `k` too, else values below 1 land one bin
+        /// too high, and `changeMapping` drops counts
+        /// Values of the partial bin below `min_key` go one bin up: `validKeyRange` rejects that bin, and released
+        /// versions check the same range, so they must be able to read the states we write. That bin is outside the
+        /// relative accuracy guarantee
+        return static_cast<int>(std::max(std::floor(logGamma(value) + offset), min_key));
     }
 
     [[nodiscard]] Float64 value(int key) const { return lowerBound(key) * (1 + relative_accuracy); }
@@ -78,7 +80,7 @@ public:
 
     [[nodiscard]] Float64 getMinPossible() const { return min_possible; }
 
-    [[nodiscard]] [[maybe_unused]] Float64 getMaxPossible() const { return max_possible; }
+    [[nodiscard]] Float64 getMaxPossible() const { return max_possible; }
 
     bool operator==(const DDSketchLogarithmicMapping & other) const
     {
@@ -125,8 +127,8 @@ public:
         /// serialized gamma defines the bins, so derive accuracy from it (inverse of the constructor)
         /// otherwise value() would mix the stored gamma with the accuracy from the aggregate type
         relative_accuracy = (gamma - 1) / (gamma + 1);
-        /// relative accuracy outside (0,1) will lead to huge gamma which will break on merge
-        if (!std::isfinite(relative_accuracy) || relative_accuracy <= 0.0 || relative_accuracy >= 1.0)
+        /// the accuracy of a huge gamma rounds to 1, a larger one can't come from the constructor
+        if (!std::isfinite(relative_accuracy) || relative_accuracy <= 0.0 || relative_accuracy > 1.0)
         {
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
@@ -134,15 +136,25 @@ public:
                 relative_accuracy,
                 gamma);
         }
-        min_possible = std::numeric_limits<Float64>::min() * gamma;
-        max_possible = std::numeric_limits<Float64>::max() / gamma;
+        updateBounds();
     }
 
 protected:
+    void updateBounds()
+    {
+        min_possible = std::numeric_limits<Float64>::min() * gamma;
+        max_possible = std::numeric_limits<Float64>::max() / gamma;
+        /// the same truncation as in `validKeyRange`
+        min_key = std::trunc(logGamma(min_possible) + offset);
+    }
+
     Float64 relative_accuracy;
     Float64 gamma;
-    Float64 min_possible;
-    Float64 max_possible;
+    /// These three are set by `updateBounds`
+    Float64 min_possible = 0;
+    Float64 max_possible = 0;
+    /// The lowest key `key` returns
+    Float64 min_key = 0;
     Float64 multiplier;
     Float64 offset;
 };
