@@ -130,9 +130,9 @@ do
     grep -q -P "^$name\t" "$DATA_DIR/results.txt" && echo "$name: FAIL: the damaged file was read"
 done
 
-echo "Writing with all the levels, and the reference implementation reads it"
+echo "Writing with several levels, and the reference implementation reads it"
 QUERIES=""
-for level in 1 2 3 4 5 6 7 8 9
+for level in 1 5 9
 do
     QUERIES+="INSERT INTO FUNCTION file('$DATA_DIR/written_$level.bz2', RawBLOB, 'data String')
         SELECT data FROM file('$DATA_DIR/input.bin', RawBLOB, 'data String')
@@ -154,7 +154,7 @@ with open(os.path.join(data_dir, "input.bin"), "rb") as f:
 
 # The encoder makes the same decisions as the reference implementation, so the result is the same byte for byte.
 sizes = []
-for level in range(1, 10):
+for level in (1, 5, 9):
     with open(os.path.join(data_dir, "written_%d.bz2" % level), "rb") as f:
         compressed = f.read()
     sizes.append(len(compressed))

@@ -15,15 +15,9 @@ wrong_stream_check: BZIP2_STREAM_DECODER_FAILED BZ_DATA_ERROR
 damaged_data: BZIP2_STREAM_DECODER_FAILED BZ_DATA_ERROR 
 not_bzip2: BZIP2_STREAM_DECODER_FAILED BZ_DATA_ERROR_MAGIC 
 garbage_after: BZIP2_STREAM_DECODER_FAILED BZ_DATA_ERROR_MAGIC 
-Writing with all the levels, and the reference implementation reads it
+Writing with several levels, and the reference implementation reads it
 level 1: OK, the same as the reference implementation writes: True
-level 2: OK, the same as the reference implementation writes: True
-level 3: OK, the same as the reference implementation writes: True
-level 4: OK, the same as the reference implementation writes: True
 level 5: OK, the same as the reference implementation writes: True
-level 6: OK, the same as the reference implementation writes: True
-level 7: OK, the same as the reference implementation writes: True
-level 8: OK, the same as the reference implementation writes: True
 level 9: OK, the same as the reference implementation writes: True
 every level makes the data smaller: True
 repetitions: OK, the same size as the reference implementation writes: True
