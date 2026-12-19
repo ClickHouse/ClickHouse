@@ -11,6 +11,7 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
 
 namespace DB
@@ -28,7 +29,7 @@ JoinNode::JoinNode(QueryTreeNodePtr left_table_expression_,
     JoinStrictness strictness_,
     JoinKind kind_,
     bool is_using_join_expression_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::JOIN, children_size)
     , locality(locality_)
     , strictness(strictness_)
     , kind(kind_)
@@ -121,6 +122,7 @@ ASTPtr JoinNode::toASTTableJoin() const
     join_ast->strictness = strictness;
     join_ast->kind = kind;
     join_ast->is_natural = is_natural && !hasJoinExpression();
+    join_ast->lateral = lateral;
 
     if (children[join_expression_child_index])
     {
@@ -141,6 +143,8 @@ ASTPtr JoinNode::toASTTableJoin() const
 
 void JoinNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const
 {
+    checkStackSize();
+
     buffer << std::string(indent, ' ') << "JOIN id: " << format_state.getNodeId(this);
 
     if (locality != JoinLocality::Unspecified)
@@ -150,6 +154,9 @@ void JoinNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, si
         buffer << ", strictness: " << toString(strictness);
 
     buffer << ", kind: " << toString(kind);
+
+    if (lateral)
+        buffer << ", lateral: true";
 
     /// Use the raw node accessors: in an unresolved tree (e.g. EXPLAIN QUERY TREE
     /// with run_passes = 0) the children are still identifiers, not table expressions.
@@ -171,7 +178,7 @@ bool JoinNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
     const auto & rhs_typed = assert_cast<const JoinNode &>(rhs);
     return locality == rhs_typed.locality && strictness == rhs_typed.strictness && kind == rhs_typed.kind &&
         is_using_join_expression == rhs_typed.is_using_join_expression &&
-        is_natural == rhs_typed.is_natural;
+        is_natural == rhs_typed.is_natural && lateral == rhs_typed.lateral;
 }
 
 void JoinNode::updateTreeHashImpl(HashState & state, CompareOptions) const
@@ -181,6 +188,7 @@ void JoinNode::updateTreeHashImpl(HashState & state, CompareOptions) const
     state.update(kind);
     state.update(is_using_join_expression);
     state.update(is_natural);
+    state.update(lateral);
 }
 
 QueryTreeNodePtr JoinNode::cloneImpl() const
@@ -191,6 +199,7 @@ QueryTreeNodePtr JoinNode::cloneImpl() const
         getJoinExpression(),
         locality, strictness, kind, is_using_join_expression);
     clone->is_natural = is_natural;
+    clone->lateral = lateral;
     return clone;
 }
 
@@ -229,13 +238,13 @@ void JoinNode::crossToInner(const QueryTreeNodePtr & join_expression_)
 
 
 CrossJoinNode::CrossJoinNode(QueryTreeNodePtr table_expression)
-    : ITableExpressionNode(1)
+    : ITableExpressionNode(QueryTreeNodeType::CROSS_JOIN, 1)
 {
     children = {std::move(table_expression)};
 }
 
 CrossJoinNode::CrossJoinNode(QueryTreeNodes table_expressions, JoinTypes join_types_)
-    : ITableExpressionNode(table_expressions.size())
+    : ITableExpressionNode(QueryTreeNodeType::CROSS_JOIN, table_expressions.size())
     , join_types(std::move(join_types_))
 {
     children = std::move(table_expressions);

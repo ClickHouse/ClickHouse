@@ -7,21 +7,19 @@ description: 'Comment mettre à l’échelle les répliques et les shards ClickH
 doc_type: 'guide'
 ---
 
-Pour mettre un cluster à l’échelle, modifiez le nombre de répliques et de shards dans la ressource personnalisée. L’opérateur fait converger le cluster en cours d’exécution vers la nouvelle topologie : il crée ou supprime les StatefulSets associés à chaque réplique, maintient le schéma synchronisé et indique l’avancement via les conditions d’état.
+Pour mettre un cluster à l’échelle, modifiez le nombre de répliques et de shards dans la ressource personnalisée. L’opérateur fait converger le cluster en cours d’exécution vers la nouvelle topologie : il crée ou supprime les StatefulSets associés à chaque réplique, maintient le schéma synchronisé et indique l’avancement via les conditions d’état.
 
 Ce guide explique comment mettre à l’échelle les répliques et les shards d’un `ClickHouseCluster`, comment redimensionner en toute sécurité le quorum d’un `KeeperCluster`, et quelles conditions surveiller pendant une opération de mise à l’échelle.
 
 <Note>
-  Un `ClickHouseCluster` a toujours besoin d’un Keeper, référencé via le champ requis `spec.keeperClusterRef` — l’opérateur coordonne le cluster par son intermédiaire, quelle que soit sa taille. Pour exécuter plus d’une réplique par shard, les données doivent également résider dans des tables `ReplicatedMergeTree`, car seule la réplication permet à une deuxième réplique de servir les mêmes lignes.
+  Un `ClickHouseCluster` a toujours besoin d’un Keeper, défini via `spec.keeperClusterRef` ou `spec.externalKeeper` — l’opérateur coordonne le cluster par son intermédiaire, quelle que soit sa taille. Pour exécuter plus d’une réplique par shard, les données doivent également résider dans des tables `ReplicatedMergeTree`, car seule la réplication permet à une deuxième réplique de servir les mêmes lignes.
 </Note>
 
-<div id="scaling-replicas">
-  ## Mise à l’échelle des répliques
-</div>
+## Mise à l’échelle des répliques {#scaling-replicas}
 
 `spec.replicas` définit le nombre de répliques dans chaque shard. Chaque réplique s’exécute dans son propre StatefulSet nommé `<cluster>-clickhouse-<shard>-<replica>`, de sorte qu’un cluster avec `shards: 2` et `replicas: 3` exécute six StatefulSets.
 
-Augmentez ou réduisez ce nombre directement :
+Augmentez ou réduisez ce nombre directement :
 
 ```yaml
 spec:
@@ -30,11 +28,10 @@ spec:
     name: my-keeper
 ```
 
-Lors d’une montée en charge, l’opérateur crée les nouveaux StatefulSets par réplique, attend que chaque pod soit prêt, puis synchronise le schéma sur les nouvelles répliques (voir [Synchronisation automatique du schéma](#automatic-schema-sync)). Lors d’une réduction d’échelle, il supprime les StatefulSets en trop et nettoie les enregistrements obsolètes des répliques de bases de données répliquées laissés par les répliques supprimées.
+Lors d’une augmentation de la capacité, l’opérateur crée les nouveaux StatefulSets par réplique, synchronise le schéma sur les nouvelles répliques (voir [Synchronisation automatique du schéma](#automatic-schema-sync)), puis seulement ensuite autorise chaque nouveau groupe de conteneurs à passer à l’état prêt pour recevoir le trafic client.
+Lors d’une réduction de la capacité, il supprime les StatefulSets en trop et nettoie les enregistrements obsolètes des répliques de bases de données répliquées laissés par les répliques supprimées, sauf en cas de [mise à l’échelle à zéro](#scaling-to-zero).
 
-<div id="scaling-shards">
-  ## Mise à l’échelle des shards
-</div>
+## Mise à l’échelle des shards {#scaling-shards}
 
 `spec.shards` définit le nombre de shards. Chaque nouveau shard ajoute un ensemble complet de StatefulSets par réplique, et l’opérateur crée un [PodDisruptionBudget par shard](/fr/products/kubernetes-operator/guides/configuration#pod-disruption-budgets) afin qu’une perturbation sur un shard ne soit pas comptabilisée sur un autre.
 
@@ -44,26 +41,34 @@ spec:
   replicas: 2
 ```
 
-Chaque shard contient une portion distincte des données, et l’opérateur ne copie ni ne déplace de lignes d’un shard à l’autre. Une table `Distributed` ou un schéma de routage explicite détermine sur quel shard une ligne est écrite ; ainsi, l’ajout d’un shard fournit une nouvelle destination pour les écritures à venir sans modifier les lignes déjà stockées sur les shards existants.
+Chaque shard contient une portion distincte des données, et l’opérateur ne copie ni ne déplace de lignes d’un shard à l’autre.
+Une table `Distributed` ou un schéma de routage explicite détermine sur quel shard une ligne est écrite ; ainsi, l’ajout d’un shard fournit une nouvelle destination pour les écritures à venir sans modifier les lignes déjà stockées sur les shards existants.
 
-<div id="automatic-schema-sync">
-  ## Synchronisation automatique du schéma
-</div>
+## Mise à l’échelle à zéro {#scaling-to-zero}
 
-Lorsque `spec.settings.enableDatabaseSync` vaut `true` (par défaut), l’opérateur maintient le schéma synchronisé à mesure que la topologie évolue :
+Définissez `replicas: 0` pour arrêter un `ClickHouseCluster` ou un `KeeperCluster`. L’opérateur supprime les ressources propres à chaque réplique, telles que les StatefulSets et les ConfigMaps, ainsi que les PodDisruptionBudgets qu’il gère, mais conserve les PersistentVolumeClaims et les enregistrements des répliques dans Keeper. Une fois qu’il ne reste plus aucun groupe de conteneurs de réplique, le cluster indique `Ready` avec la raison `ScaledToZero`. Pour reprendre, revenez au nombre de répliques précédent : chaque réplique rattache alors son volume.
 
-* **En cas d’augmentation du nombre de répliques** — dès qu’au moins deux répliques sont prêtes, l’opérateur réplique les définitions de bases de données vers les répliques nouvellement créées, afin qu’une nouvelle réplique rejoigne le cluster avec les mêmes bases de données `Replicated` et d’intégration que le reste du cluster.
-* **En cas de réduction du nombre de répliques** — avant qu’une réplique ne disparaisse, l’opérateur supprime l’enregistrement de cette réplique de chaque base de données `Replicated` avec `SYSTEM DROP DATABASE REPLICA`, afin que le cluster réduit n’attende pas une réplique de base de données `Replicated` qui n’existe plus.
+Contrairement à une réduction de la capacité classique, l’arrêt ne réplique pas les données entre les répliques : chaque réplique conserve ses propres données sur son volume. Si vous reprenez avec moins de répliques qu’auparavant, les données détenues uniquement par les autres répliques restent donc sur leurs volumes. Les données ne sont conservées que sur des volumes persistants : un `ClickHouseCluster` sans `dataVolumeClaimSpec` perd ses données, et un `KeeperCluster` qui en est dépourvu perd les métadonnées de réplication de chaque `ClickHouseCluster` qui l’utilise.
 
-Cela couvre les bases de données `Replicated` et les moteurs de base de données d’intégration. Cela ne déplace pas les données des tables — les données des lignes résident dans des tables `ReplicatedMergeTree` et sont répliquées via Keeper indépendamment de cette synchronisation du schéma. Avec une seule réplique prête, il n’y a rien à répliquer ; l’opérateur ignore donc cette étape et consigne l’absence de cible.
+Un `KeeperCluster` arrête et reprend tous les membres du quorum simultanément plutôt qu’un par un ; reprenez-le donc avec le même nombre de répliques qu’auparavant.
 
-Définissez `enableDatabaseSync: false` pour désactiver ce comportement, par exemple lorsqu’un outil externe gère la propagation du schéma. L’opérateur signale alors la raison `SchemaSyncDisabled` sur la condition `SchemaInSync`.
+Pour arrêter ClickHouse avec son Keeper, réduisez d’abord le `ClickHouseCluster` à zéro, attendez qu’il indique `ScaledToZero`, puis réduisez le `KeeperCluster`. Reprenez dans l’ordre inverse : attendez que toutes les répliques du `KeeperCluster` soient prêtes (`status.readyReplicas`) avant d’augmenter la capacité du `ClickHouseCluster`. Tant qu’un `ClickHouseCluster` fonctionne sans nœuds Keeper, l’opérateur émet l’événement d’avertissement [`NoKeeperNodes`](/fr/products/kubernetes-operator/guides/kubernetes-events#keeper-availability).
 
-<div id="scaling-conditions">
-  ## Conditions à surveiller
-</div>
+## Synchronisation automatique du schéma {#automatic-schema-sync}
 
-Suivez la progression de la ressource personnalisée pendant l’exécution d’une opération de mise à l’échelle :
+Lorsque `spec.settings.enableDatabaseSync` vaut `true` (valeur par défaut), l&#39;opérateur maintient la cohérence du schéma à mesure que la topologie évolue :
+
+* **Lors d&#39;une augmentation de la capacité** — l&#39;opérateur réplique les définitions de bases de données des répliques qui servent déjà le trafic client vers les répliques nouvellement créées, de sorte qu&#39;une nouvelle réplique rejoint le cluster avec les mêmes bases de données `Replicated` et d&#39;intégration que les autres. Avant qu&#39;une réplique ne serve du trafic, par exemple lors de la création du cluster, les définitions de toutes les répliques joignables sont fusionnées. Les répliques qui servent déjà du trafic ne sont jamais modifiées ; créez donc les bases de données avec `ON CLUSTER` pour qu&#39;elles existent sur chaque réplique.
+  Tant qu&#39;il existe des répliques ayant servi du trafic mais qu&#39;aucune d&#39;entre elles n&#39;est joignable, les nouvelles répliques restent en attente.
+* **Lors d&#39;une réduction de la capacité** — une fois qu&#39;une réplique a disparu, l&#39;opérateur supprime son enregistrement de chaque base de données `Replicated` avec `SYSTEM DROP DATABASE REPLICA`, afin que le cluster réduit n&#39;attende pas une réplique de base de données `Replicated` qui n&#39;existe plus. La [mise à l&#39;échelle à zéro](#scaling-to-zero) conserve les enregistrements en vue de la reprise.
+
+Ce mécanisme couvre les bases de données `Replicated` et les moteurs de base de données d&#39;intégration. Il ne déplace pas les données des tables : les lignes résident dans des tables `ReplicatedMergeTree` et sont répliquées via Keeper, indépendamment de cette synchronisation du schéma. Avec une seule réplique, il n&#39;y a rien à répliquer.
+
+Définissez `enableDatabaseSync: false` pour désactiver ce comportement, par exemple lorsqu&#39;un outil externe gère la propagation du schéma. L&#39;opérateur indique alors la raison `SchemaSyncDisabled` dans la condition `SchemaInSync`.
+
+## Conditions à surveiller {#scaling-conditions}
+
+Suivez la progression de la ressource personnalisée pendant l’exécution d’une opération de mise à l’échelle :
 
 ```bash
 kubectl get clickhousecluster sample -o yaml | sed -n '/conditions:/,/^[^ ]/p'
@@ -76,25 +81,25 @@ kubectl get clickhousecluster sample -o yaml | sed -n '/conditions:/,/^[^ ]/p'
 | `ClusterSizeAligned` | `ScalingDown`          | L’opérateur supprime des répliques                                                                    |
 | `SchemaInSync`       | `ReplicasInSync`       | Les bases de données existent sur toutes les répliques et les métadonnées obsolètes ont été nettoyées |
 | `SchemaInSync`       | `DatabasesNotCreated`  | L’opérateur n’a pas encore terminé de créer les bases de données sur les nouvelles répliques          |
-| `SchemaInSync`       | `ReplicasNotCleanedUp` | Les métadonnées d’une réplique obsolète après une réduction ne sont pas encore supprimées             |
+| `SchemaInSync`       | `ReplicasNotCleanedUp` | Les métadonnées d’une réplique obsolète après une réduction de la capacité ne sont pas encore supprimées             |
 | `SchemaInSync`       | `SchemaSyncDisabled`   | `enableDatabaseSync` est `false`                                                                      |
 | `Ready`              | `AllShardsReady`       | Chaque shard a une réplique prête                                                                     |
 | `Ready`              | `SomeShardsNotReady`   | Au moins un shard n’a aucune réplique prête                                                           |
+| `Ready`              | `ScalingDown`          | Le cluster est réduit à zéro, mais des répliques sont encore en cours d’arrêt                         |
+| `Ready`              | `ScaledToZero`         | Le cluster est réduit à zéro et il ne reste plus aucun groupe de conteneurs de réplique               |
 
-Une opération de mise à l’échelle est terminée lorsque `ClusterSizeAligned` indique `UpToDate`, `SchemaInSync` indique `ReplicasInSync` et `Ready` indique `AllShardsReady`.
+Une opération de mise à l’échelle est terminée lorsque `ClusterSizeAligned` indique `UpToDate`, `SchemaInSync` indique `ReplicasInSync` et `Ready` indique `AllShardsReady`, ou `ScaledToZero` après une réduction à zéro.
 
-<div id="scaling-keeper">
-  ## Mise à l’échelle de Keeper
-</div>
+## Mise à l’échelle de Keeper {#scaling-keeper}
 
-Un `KeeperCluster` exécute un quorum RAFT. L’opérateur en modifie donc les membres **une réplique à la fois**, et uniquement lorsque le cluster est stable. Cela protège le quorum : un cluster `2F+1` tolère `F` membres indisponibles. Ainsi, un cluster à 3 nœuds continue de fonctionner avec un membre indisponible, et un cluster à 5 nœuds avec deux.
+Un `KeeperCluster` exécute un quorum RAFT. L’opérateur modifie donc la composition du quorum **une réplique à la fois**, et uniquement lorsque le cluster est stable, sauf lors d’une [mise à l’échelle vers ou depuis zéro](#scaling-to-zero). Cela protège le quorum : un cluster `2F+1` tolère `F` membres indisponibles. Ainsi, un cluster à 3 nœuds continue de fonctionner avec un membre indisponible, et un cluster à 5 nœuds avec deux.
 
 ```yaml
 spec:
   replicas: 5   # was 3
 ```
 
-Lors d&#39;une montée en charge, l&#39;opérateur ajoute au quorum l&#39;ID de réplique disponible le plus faible ; lors d&#39;une réduction, il supprime l&#39;ID le plus élevé. Chaque étape attend que le quorum se stabilise avant de lancer la suivante. Le [Keeper PodDisruptionBudget](/fr/products/kubernetes-operator/guides/configuration#pod-disruption-budgets) utilise par défaut `maxUnavailable: replicas/2` afin de préserver le quorum lors d&#39;interruptions volontaires.
+Lors d&#39;une augmentation de la capacité, l&#39;opérateur ajoute au quorum l&#39;ID de réplique disponible le plus faible ; lors d&#39;une réduction de la capacité, il supprime l&#39;ID le plus élevé. Chaque étape attend que le quorum se stabilise avant de lancer la suivante. Le [Keeper PodDisruptionBudget](/fr/products/kubernetes-operator/guides/configuration#pod-disruption-budgets) utilise par défaut `maxUnavailable: replicas/2` afin de préserver le quorum lors de perturbations volontaires.
 
 La condition `ScaleAllowed` indique si la composition du quorum peut être modifiée à cet instant :
 
@@ -102,8 +107,8 @@ La condition `ScaleAllowed` indique si la composition du quorum peut être modif
 | -------------------------- | ----------------------------------------------------------------------------------------- |
 | `ReadyToScale`             | Le quorum est stable et l&#39;opérateur peut ajouter ou supprimer un membre               |
 | `ReplicaHasPendingChanges` | Une réplique a encore une modification de configuration en attente                        |
-| `ReplicaNotReady`          | Une réplique n&#39;est pas prête ; les changements de membres sont donc en attente        |
-| `NoQuorum`                 | Le cluster n&#39;a pas de quorum et ne peut pas modifier sa composition en toute sécurité |
+| `ReplicaNotReady`          | Une réplique n&#39;est pas prête ; les changements de composition du quorum sont donc en attente        |
+| `NoQuorum`                 | Le cluster n&#39;a pas de quorum et ne peut pas modifier la composition du quorum en toute sécurité |
 | `WaitingFollowers`         | L&#39;opérateur attend que les followers rattrapent leur retard                           |
 
 Faites évoluer Keeper par étapes d&#39;une unité et laissez `ScaleAllowed` revenir à `ReadyToScale` entre chaque changement. Passer directement à plusieurs membres d&#39;un coup ne contourne pas la réconciliation un par un : l&#39;opérateur continue malgré tout à faire évoluer le quorum d&#39;un membre par étape.

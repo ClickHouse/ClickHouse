@@ -25,8 +25,8 @@ void enableMemoryBoundMerging(QueryPlan::Node & node)
     if (!union_step)
         return;
 
-    std::vector<ReadFromRemote *> reading_steps;
-    std::vector<ReadFromParallelRemoteReplicasStep *> async_reading_steps;
+    VectorWithMemoryTracking<ReadFromRemote *> reading_steps;
+    VectorWithMemoryTracking<ReadFromParallelRemoteReplicasStep *> async_reading_steps;
     IQueryPlanStep * local_plan = nullptr;
 
     reading_steps.reserve((union_node.children.size()));
@@ -54,6 +54,7 @@ void enableMemoryBoundMerging(QueryPlan::Node & node)
 
     SortDescription sort_description;
     bool enforce_aggregation_in_order = false;
+    bool use_explicit_sorting = false;
 
     if (auto * aggregating_step = typeid_cast<AggregatingStep *>(local_plan))
     {
@@ -61,6 +62,7 @@ void enableMemoryBoundMerging(QueryPlan::Node & node)
         {
             sort_description = aggregating_step->getSortDescription();
             enforce_aggregation_in_order = true;
+            use_explicit_sorting = aggregating_step->explicitSortingRequired();
         }
     }
     else if (auto * merging_aggeregated = typeid_cast<MergingAggregatedStep *>(local_plan))
@@ -78,14 +80,14 @@ void enableMemoryBoundMerging(QueryPlan::Node & node)
     {
         reading->enableMemoryBoundMerging();
         if (enforce_aggregation_in_order || reading->hasSerializedPlan())
-            reading->enforceAggregationInOrder(sort_description);
+            reading->enforceAggregationInOrder(sort_description, use_explicit_sorting);
     }
 
     for (auto & reading : async_reading_steps)
     {
         reading->enableMemoryBoundMerging();
         if (enforce_aggregation_in_order)
-            reading->enforceAggregationInOrder(sort_description);
+            reading->enforceAggregationInOrder(sort_description, use_explicit_sorting);
     }
 
     root_mergine_aggeregated->applyOrder(sort_description);
