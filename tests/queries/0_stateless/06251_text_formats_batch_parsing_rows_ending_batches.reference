@@ -1,0 +1,9 @@
+number
+490	122430	367290
+date_frequent
+135	10020	2475390
+date_rare
+998	498986	18724462
+date_frequent	less than a half of the rows in batches
+date_rare	most rows in batches
+number	most rows in batches
