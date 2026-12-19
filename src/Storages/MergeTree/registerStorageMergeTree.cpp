@@ -496,14 +496,16 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
 
     /// The keys resolve virtual columns, but an inserted block has none of them, so no insert could pass.
     const auto physical_columns = columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns());
-    for (const auto * key : {&partition_key, &sorting_key, &primary_key, &sampling_key})
+    auto check_no_virtual_columns = [&](const KeyDescription & key, std::string_view key_name)
     {
-        for (const auto & name : key->expression->getRequiredColumns())
-        {
+        for (const auto & name : key.expression->getRequiredColumns())
             if (!physical_columns.contains(name) && virtuals.has(name))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Virtual column `{}` cannot be used in a key of the table", name);
-        }
-    }
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Virtual column `{}` cannot be used in the {}", name, key_name);
+    };
+    check_no_virtual_columns(partition_key, "partition key");
+    check_no_virtual_columns(sorting_key, "sorting key");
+    check_no_virtual_columns(primary_key, "primary key");
+    check_no_virtual_columns(sampling_key, "sampling key");
 
     for (const auto & index : expressions->indices)
         IndexDescription::getIndexFromAST(
