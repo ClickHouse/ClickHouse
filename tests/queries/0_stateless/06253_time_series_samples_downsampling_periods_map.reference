@@ -1,0 +1,12 @@
+-- every form is stored as the map in the order of the offsets
+ts_list	{\'30d\':\'5m\', \'180d\':\'1h\'}
+ts_map	{\'30d\':\'5m\', \'180d\':\'1h\'}
+ts_map_function	{\'30d\':\'5m\', \'180d\':\'1h\'}
+ts_map_text	{\'30d\':\'5m\', \'180d\':\'1h\'}
+-- every form gives the same rules
+4	1	['2592000','15552000']	['300','3600']
+-- altering another setting keeps the stored map
+{\'30d\':\'5m\', \'180d\':\'1h\'}
+-- an empty map keeps every sample
+0
+-- invalid values
