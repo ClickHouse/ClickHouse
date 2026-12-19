@@ -832,7 +832,7 @@ String serializeTaskWithDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiv
     DistributedQueryTaskBatch::Task batch_task;
     batch_task.task.task_id = "t0";
     batch_task.task.runtime_filter_descriptors = std::move(descriptors);
-    batch.stages.push_back({"stage_1", std::make_shared<const String>(), {std::move(batch_task)}});
+    batch.stages.push_back({"stage_1", std::make_shared<const String>(), {std::move(batch_task)}, nullptr});
     WriteBufferFromOwnString out;
     serializeTaskBatch(batch, out);
     return out.str();
@@ -912,8 +912,8 @@ DistributedQueryTaskBatch makeBatch()
     batch.exchanges[exchange.name] = exchange;
     batch.settings_changes.emplace_back("max_threads", Field(UInt64(4)));
     batch.stages.push_back({"stage_1", std::make_shared<const String>("plan of stage_1"),
-        {makeBatchTask("stage_1_0", "exchange_0"), makeBatchTask("stage_1_1", "exchange_0")}});
-    batch.stages.push_back({"main", std::make_shared<const String>("plan of main"), {makeBatchTask("main", "exchange_1")}});
+        {makeBatchTask("stage_1_0", "exchange_0"), makeBatchTask("stage_1_1", "exchange_0")}, nullptr});
+    batch.stages.push_back({"main", std::make_shared<const String>("plan of main"), {makeBatchTask("main", "exchange_1")}, nullptr});
     return batch;
 }
 
@@ -949,4 +949,34 @@ TEST(DistributedTaskSerialization, TaskBatchRoundTrip)
     for (size_t pos = bytes.find("plan of stage_1"); pos != String::npos; pos = bytes.find("plan of stage_1", pos + 1))
         ++plan_occurrences;
     EXPECT_EQ(plan_occurrences, 1u);
+}
+
+/// The payloads of a stage come back with their names and blobs, and a stage without payloads gets none.
+TEST(DistributedTaskSerialization, WorkerPayloadsRoundTrip)
+{
+    auto batch = makeBatch();
+    auto shared_blob = std::make_shared<const String>("a blob that two payloads hold");
+    auto payloads = std::make_shared<WorkerPayloads>();
+    payloads->push_back({"first", {shared_blob, std::make_shared<const String>("")}});
+    payloads->push_back({"second", {shared_blob}});
+    batch.stages[0].worker_payloads = payloads;
+    const String bytes = serializeBatch(batch);
+
+    ReadBufferFromString in(bytes);
+    DistributedQueryTaskBatch restored;
+    deserializeTaskBatch(restored, in);
+    EXPECT_TRUE(in.eof());
+    const auto & restored_payloads = restored.stages.at(0).worker_payloads;
+    ASSERT_TRUE(restored_payloads);
+    ASSERT_EQ(restored_payloads->size(), 2u);
+    EXPECT_EQ((*restored_payloads)[0].name, "first");
+    ASSERT_EQ((*restored_payloads)[0].blobs.size(), 2u);
+    EXPECT_EQ(*(*restored_payloads)[0].blobs[0], *shared_blob);
+    EXPECT_EQ(*(*restored_payloads)[0].blobs[1], "");
+    EXPECT_EQ(*(*restored_payloads)[1].blobs.at(0), *shared_blob);
+    EXPECT_EQ(findWorkerPayload(restored_payloads.get(), "second"), &(*restored_payloads)[1]);
+    EXPECT_EQ(findWorkerPayload(restored_payloads.get(), "third"), nullptr);
+    /// A stage without payloads gets none.
+    EXPECT_FALSE(restored.stages.at(1).worker_payloads);
+    EXPECT_EQ(serializeBatch(restored), bytes);
 }

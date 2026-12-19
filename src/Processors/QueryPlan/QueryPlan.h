@@ -14,6 +14,7 @@
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/RuntimeFilterGeometry.h>
+#include <Processors/QueryPlan/WorkerPayload.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/ListWithMemoryTracking.h>
 
@@ -487,6 +488,10 @@ struct DistributedQueryStage
     /// The stage only merges and sends a runtime filter (an `rf_merge_*` stage); it produces no
     /// query data. See `waitsForFilterOnlyStages` for whether an executor waits for it.
     bool filter_only = false;
+
+    /// Build the data that the tasks of the stage share on each worker, when the tasks are dispatched.
+    /// Not sent to workers: they get what the builders build.
+    VectorWithMemoryTracking<WorkerPayloadBuilderPtr> worker_payload_builders;
 };
 
 /// A stage that another stage reads from, and the exchange between them.

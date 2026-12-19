@@ -293,6 +293,7 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
             DistributedQueryTaskDescription task_description;
             task_description.initial_query_id = batch.initial_query_id;
             task_description.serialized_query_plan = stage.serialized_query_plan;
+            task_description.worker_payloads = stage.worker_payloads;
             task_description.exchanges = batch.exchanges;
             task_description.settings_changes = batch.settings_changes;
             task_description.serialization_version = batch.serialization_version;

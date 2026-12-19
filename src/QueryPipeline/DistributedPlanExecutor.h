@@ -230,6 +230,8 @@ struct DistributedQueryTaskDescription
     DistributedQueryTask task;
     /// Shared by the tasks of a stage, so the stage's plan is kept once.
     SerializedQueryPlanPtr serialized_query_plan;
+    /// The data that the tasks of the stage share on this worker, shared by them as the plan is. Null when the stage has none.
+    WorkerPayloadsPtr worker_payloads;
     ExchangeDescriptions exchanges;
     ExchangeStreamSources exchange_stream_sources;
     /// The initiator's changed settings, applied on the worker so query limits and execution-affecting
@@ -254,6 +256,9 @@ struct DistributedQueryTaskBatch
         String name;
         SerializedQueryPlanPtr serialized_query_plan;
         VectorWithMemoryTracking<Task> tasks;
+        /// What the `worker_payload_builders` of the stage built for this worker, written after the tasks of the stage.
+        /// Null when the stage has none.
+        WorkerPayloadsPtr worker_payloads;
     };
 
     String initial_query_id;
