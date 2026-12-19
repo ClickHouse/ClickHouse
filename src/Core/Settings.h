@@ -56,6 +56,8 @@ class WriteBuffer;
     M(CLASS_NAME, BoolForce) \
     M(CLASS_NAME, CapnProtoEnumComparingMode) \
     M(CLASS_NAME, Char) \
+    M(CLASS_NAME, ChartOutput) \
+    M(CLASS_NAME, ChartType) \
     M(CLASS_NAME, DateTimeInputFormat) \
     M(CLASS_NAME, DateTimeOutputFormat) \
     M(CLASS_NAME, DateTimeOverflowBehavior) \
@@ -114,6 +116,7 @@ class WriteBuffer;
     M(CLASS_NAME, S3RequestPayer) \
     M(CLASS_NAME, S3UriStyle) \
     M(CLASS_NAME, SQLSecurityType) \
+    M(CLASS_NAME, SQLSecurityViewIsolation) \
     M(CLASS_NAME, StreamingHandleErrorMode) \
     M(CLASS_NAME, String) \
     M(CLASS_NAME, TextIndexPostingListApplyMode) \
@@ -123,6 +126,7 @@ class WriteBuffer;
     M(CLASS_NAME, TransactionsWaitCSNMode) \
     M(CLASS_NAME, UInt64) \
     M(CLASS_NAME, UInt64Auto) \
+    M(CLASS_NAME, UInt64ZeroOrAtLeastTwo) \
     M(CLASS_NAME, URI) \
     M(CLASS_NAME, VectorSearchFilterStrategy) \
     M(CLASS_NAME, GeoToH3ArgumentOrder) \
@@ -131,11 +135,13 @@ class WriteBuffer;
     M(CLASS_NAME, JoinOrderAlgorithm) \
     M(CLASS_NAME, JoinOrderConflictDetector) \
     M(CLASS_NAME, HashJoinLayout) \
+    M(CLASS_NAME, HashJoinAmacMode) \
     M(CLASS_NAME, DeduplicateInsertSelectMode) \
     M(CLASS_NAME, DeduplicateInsertMode) \
     M(CLASS_NAME, FileLikeEngineDefaultPartitionStrategy) \
     M(CLASS_NAME, UniqueKeyProbeImplementation) \
-    M(CLASS_NAME, SkipUnavailableShardsMode)
+    M(CLASS_NAME, SkipUnavailableShardsMode) \
+    M(CLASS_NAME, VortexCompression)
 
 
 COMMON_SETTINGS_SUPPORTED_TYPES(Settings, DECLARE_SETTING_TRAIT)
@@ -223,6 +229,8 @@ struct Settings
     static Field stringToValueUtil(std::string_view name, const String & str);
     static bool hasBuiltin(std::string_view name);
     static std::optional<SettingsTierType> tryGetTierOfBuiltin(std::string_view name);
+    /// Names of the settings marked as `FEATURE_GATE`: the ones that only permit using a feature.
+    static const std::vector<std::string_view> & getFeatureGateNames();
     static std::string_view resolveName(std::string_view name);
     static void checkNoSettingNamesAtTopLevel(const Poco::Util::AbstractConfiguration & config, const String & config_path);
 
