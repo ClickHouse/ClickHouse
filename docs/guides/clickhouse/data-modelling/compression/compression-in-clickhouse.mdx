@@ -113,7 +113,7 @@ In most cases you don't have to choose. A column without a `CODEC` clause gets t
 
 General-purpose codecs, such as `LZ4` and `ZSTD`, compress any bytes. Lightweight codecs, such as `Delta`, `T64` and `ALP`, use properties of the data type and are usually followed by a general-purpose codec. The [`CODEC` reference](/reference/statements/create/table/codec#specialized-codecs) lists these codecs, with others, as specialized codecs.
 
-The following recommendations are in order of importance:
+The following recommendations are in order of importance. They apply to ClickHouse 26.12 and later. For earlier versions, see the [pre-26.12 recommendations](#pre-26-12-recommendations).
 
 Recommendation                                     | Reasoning
 ---                                                |    ---
@@ -157,6 +157,20 @@ ORDER BY name, table
 ```
 
 The hypothesis holds for `Id` only, which is 10% smaller with `Delta`. `ViewCount` and `AnswerCount` are about a third larger than in `posts_v3`, where [adaptive codec selection](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) chose their codecs. So `Delta` is worth keeping on `Id` only. Only a measurement could tell.
+
+### Pre-26.12 recommendations {#pre-26-12-recommendations}
+
+Before ClickHouse 26.12, adaptive codec selection is not enabled by default, so codecs such as `T64` are used only where you set them. The following recommendations, in order of importance, apply to those versions:
+
+Recommendation                                     | Reasoning
+---                                                |    ---
+**`ZSTD` all the way**                             | `ZSTD` compression offers the best rates of compression. By default, ClickHouse uses `LZ4` for parts smaller than 100 MiB and `ZSTD(3)` for larger parts. The default selection works well for most common types, so a codec usually doesn't need to be specified explicitly. To always use `ZSTD(3)`, specify `CODEC(ZSTD(3))` or set `default_compression_codec = 'ZSTD(3)'` at the table level. Higher rates of compression can be tried by modifying the numeric value. We rarely see sufficient benefits on values higher than 3 for the increased cost of compression (slower insertion).
+**`Delta` for date and integer sequences**         | `Delta`-based codecs work well whenever you have monotonic sequences or small deltas in consecutive values. More specifically, the Delta codec works well, provided the derivatives yield small numbers. If not, `DoubleDelta` is worth trying (this typically adds little if the first-level derivative from `Delta` is already very small). Sequences where the monotonic increment is uniform, will compress even better  e.g. DateTime fields.
+**`Delta` improves `ZSTD`**                        | `ZSTD` is an effective codec on delta data - conversely, delta encoding can improve `ZSTD` compression. In the presence of `ZSTD`, other codecs rarely offer further improvement.
+**`LZ4` over `ZSTD` if possible**                  | if you get comparable compression between `LZ4` and `ZSTD`, favor the former since it offers faster decompression and needs less CPU. However, `ZSTD` will outperform `LZ4` by a significant margin in most cases. Some of these codecs may work faster in combination with `LZ4` while providing similar compression compared to `ZSTD` without a codec. This will be data specific, however, and requires testing.
+**`T64` for sparse or small ranges**               | `T64` can be effective on sparse data or when the range in a block is small. Avoid `T64` for random numbers.
+**`Gorilla` and `T64` for unknown patterns?**      | If the data has an unknown pattern, it may be worth trying `Gorilla` and `T64`.
+**`Gorilla` for gauge data**                       | `Gorilla` can be effective on floating point data, specifically that which represents gauge readings, i.e. random spikes.
 
 ### Compression in ClickHouse Cloud {#compression-in-clickhouse-cloud}
 
