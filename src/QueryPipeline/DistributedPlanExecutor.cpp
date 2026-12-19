@@ -478,8 +478,9 @@ private:
     class SourceFromInMemoryExchange final : public ISource
     {
     public:
+        /// The task that sent the rows read them, so they are not counted as read again.
         SourceFromInMemoryExchange(SharedHeader header_, InMemoryExchangePtr exchange_)
-            : ISource(header_)
+            : ISource(header_, false)
             , exchange(std::move(exchange_))
         {
         }
@@ -1185,7 +1186,8 @@ ContextMutablePtr makeLocalTaskContext(const ContextPtr & context)
     return task_context;
 }
 
-static void executeTask(const UUID & unique_query_id, const DistributedQueryTaskDescription & task, ContextPtr context, DistributedQueryCancellationPtr cancellation)
+static void executeTask(const UUID & unique_query_id, const DistributedQueryTaskDescription & task, ContextPtr context, DistributedQueryCancellationPtr cancellation,
+    ProgressCallback progress_callback)
 {
     auto [object_storage, object_storage_path] = getObjectStorageForTemporaryFiles(toString(unique_query_id), context);
 
@@ -1211,15 +1213,17 @@ static void executeTask(const UUID & unique_query_id, const DistributedQueryTask
 
     /// Only DistributedQueryPlanExecutorLocal reaches here, so the task always runs in-process.
     doExecuteTask(task, object_storage, object_storage_path, toString(unique_query_id), std::move(task_context),
-        /*execute_locally=*/true, [cancellation]() -> bool { return cancellation->isCancelled(); });
+        /*execute_locally=*/true, [cancellation]() -> bool { return cancellation->isCancelled(); }, std::move(progress_callback));
 }
 
 /// Runs tasks in local threads. Useful for testing and debugging.
 class DistributedQueryPlanExecutorLocal final : public DistributedQueryPlanExecutor
 {
 public:
-    DistributedQueryPlanExecutorLocal(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_)
-        : DistributedQueryPlanExecutor(unique_query_id_, distributed_query_plan_, makeContextForLocalExecution(context_), std::move(cancellation_), std::move(stage_wakeup_))
+    DistributedQueryPlanExecutorLocal(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_,
+        ProgressCallback task_progress_callback_)
+        : DistributedQueryPlanExecutor(unique_query_id_, distributed_query_plan_, makeContextForLocalExecution(context_), std::move(cancellation_), std::move(stage_wakeup_),
+            std::move(task_progress_callback_))
     {
     }
 
@@ -1260,7 +1264,7 @@ protected:
 
         /// A raw thread inherits no tracing context (unlike a `ThreadPool` job), so hand the initiator's context over explicitly.
         threads.emplace_back([promise = std::move(task_promise), query_id = unique_query_id, task_description, ctx = context, cancellation = this->cancellation, stage_wakeup = this->stage_wakeup,
-            parent_trace_context = OpenTelemetry::CurrentContext()]() mutable
+            progress_callback = task_progress_callback, parent_trace_context = OpenTelemetry::CurrentContext()]() mutable
         {
             ThreadStatus thread_status;
             /// A guard, not a `TracingContextHolder`: the holder would log a span of its own for this
@@ -1272,7 +1276,7 @@ protected:
 
             try
             {
-                executeTask(query_id, task_description, ctx, cancellation);
+                executeTask(query_id, task_description, ctx, cancellation, progress_callback);
                 promise.set_value();
             }
             catch (...)
@@ -1514,8 +1518,10 @@ public:
         TaskToHostMapPtr task_to_host_map_,
         ContextPtr context_,
         DistributedQueryCancellationPtr cancellation_,
-        StageWakeupPtr stage_wakeup_)
-        : DistributedQueryPlanExecutor(unique_query_id_, distributed_query_plan_, std::move(context_), std::move(cancellation_), std::move(stage_wakeup_))
+        StageWakeupPtr stage_wakeup_,
+        ProgressCallback task_progress_callback_)
+        : DistributedQueryPlanExecutor(unique_query_id_, distributed_query_plan_, std::move(context_), std::move(cancellation_), std::move(stage_wakeup_),
+            std::move(task_progress_callback_))
         , task_to_host_map(std::move(task_to_host_map_))
     {
         /// A null map belongs to an in-process plan, which createDistributedQueryExecutor routes to
@@ -1523,7 +1529,7 @@ public:
         chassert(task_to_host_map);
         dispatcher.emplace(unique_query_id, task_to_host_map->getWorkerAddresses(), logicalQueryId(context->getClientInfo()),
             distributed_query_plan.exchange_descriptions, /// TODO: add only exchanges for this stage
-            getTaskSettingsChanges(context), context, cancellation, stage_wakeup, logger);
+            getTaskSettingsChanges(context), context, cancellation, stage_wakeup, task_progress_callback, logger);
         QueryStatusPtr query_status = context->getProcessListElement();
         Strings worker_hosts;
         for (const auto & worker : task_to_host_map->getWorkerAddresses())
@@ -1718,13 +1724,15 @@ void notifyStageWakeup(const StageWakeupPtr & stage_wakeup) noexcept
     }
 }
 
-DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_)
+DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_,
+    ProgressCallback task_progress_callback_)
     : unique_query_id(unique_query_id_)
     , distributed_query_plan(distributed_query_plan_)
     , context(std::move(context_))
     , query_status(context->getProcessListElement())
     , cancellation(std::move(cancellation_))
     , stage_wakeup(std::move(stage_wakeup_))
+    , task_progress_callback(std::move(task_progress_callback_))
     , logger(getLogger("DistributedQueryPlanExecutor"))
 {
 }
@@ -1850,7 +1858,8 @@ std::unique_ptr<DistributedQueryPlanExecutor> createDistributedQueryExecutor(
     TaskToHostMapPtr task_to_host_map,
     ContextPtr context,
     DistributedQueryCancellationPtr cancellation,
-    StageWakeupPtr stage_wakeup)
+    StageWakeupPtr stage_wakeup,
+    ProgressCallback task_progress_callback)
 {
     /// A null map means the plan was built for in-process execution, so it carries no worker hosts.
     /// Deriving the branch from the map instead of re-reading `distributed_plan_execute_locally` keeps
@@ -1859,10 +1868,12 @@ std::unique_ptr<DistributedQueryPlanExecutor> createDistributedQueryExecutor(
     if (!task_to_host_map)
     {
         ProfileEvents::increment(ProfileEvents::DistributedPlanLocalExecution);
-        executor = std::make_unique<DistributedQueryPlanExecutorLocal>(unique_query_id, distributed_query_plan, context, cancellation, stage_wakeup);
+        executor = std::make_unique<DistributedQueryPlanExecutorLocal>(unique_query_id, distributed_query_plan, context, cancellation, stage_wakeup,
+            std::move(task_progress_callback));
     }
     else
-        executor = std::make_unique<DistributedQueryPlanExecutorRemote>(unique_query_id, distributed_query_plan, task_to_host_map, context, cancellation, stage_wakeup);
+        executor = std::make_unique<DistributedQueryPlanExecutorRemote>(unique_query_id, distributed_query_plan, task_to_host_map, context, cancellation, stage_wakeup,
+            std::move(task_progress_callback));
 
     return executor;
 }

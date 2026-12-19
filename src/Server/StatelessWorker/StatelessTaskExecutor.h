@@ -157,6 +157,9 @@ private:
         std::shared_ptr<FailureSlot> failure = std::make_shared<FailureSlot>();
         std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false);
         std::shared_ptr<Progress> progress = std::make_shared<Progress>();
+        /// The progress that the replies with the final status carry. Such a reply is sent again until it is acknowledged, so a
+        /// lost one does not lose the task's last progress.
+        Progress final_progress;
         /// What the coordinator asked to collect for this task.
         TaskCollectors collectors;
         /// Filled by the task's setup only when logs are collected; drained by `getStatuses`.

@@ -36,6 +36,10 @@ public:
 
     Status prepare() override;
 
+    /// Reports the progress of the tasks as the progress of this source, so the pipeline of the query applies it as it
+    /// applies the progress of `RemoteSource`: to the quota, the query's own counters and the client.
+    std::optional<ReadProgress> getReadProgress() override;
+
 #if defined(OS_LINUX) || defined(OS_DARWIN)
     std::tuple<int, uint32_t, Int64> scheduleForEvent() override;
     void onAsyncJobReady() override;
@@ -63,6 +67,9 @@ private:
     /// failures of the tasks and of the source reading the result, so `tryGenerate` reports the
     /// query's failure instead of a plain cancellation. Its wakeup wakes a parked source at once.
     const DistributedQueryCancellationPtr cancellation;
+
+    /// The progress of the tasks not reported yet. Shared with the executor, whose threads add to it.
+    const std::shared_ptr<Progress> task_progress = std::make_shared<Progress>();
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
     /// This source only dispatches the plan's stages and waits for them; the query result arrives

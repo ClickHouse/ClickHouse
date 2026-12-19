@@ -8,11 +8,12 @@
 namespace DB
 {
 
+/// Reads an exchange from a temporary file. The task that sent the rows read them, so they are not counted as read again.
 class NativeCompressedSource final : public ISource
 {
 public:
     NativeCompressedSource(SharedHeader header_, std::unique_ptr<ReadBuffer> in_, const String & stream_name_)
-        : ISource(std::move(header_))
+        : ISource(std::move(header_), false)
         , stream_name(stream_name_)
         , in(std::move(in_))
     {

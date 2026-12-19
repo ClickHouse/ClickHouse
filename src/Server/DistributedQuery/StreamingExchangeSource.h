@@ -36,6 +36,7 @@ using DistributedQueryCancellationPtr = std::shared_ptr<DistributedQueryCancella
 class StreamingExchangeSource final : public ISource
 {
 public:
+    /// The task that sent the rows read them, so they are not counted as read again.
     explicit StreamingExchangeSource(
         SharedHeader header_,
         String query_id_,
@@ -47,7 +48,7 @@ public:
         bool output_is_serialized_ = false,
         bool advisory_ = false,
         UInt64 max_packet_body_bytes_ = StreamingExchangeProtocol::DEFAULT_MAX_DATA_PACKET_BODY_BYTES)
-        : ISource(output_is_serialized_ ? StreamingExchangeProtocol::packetStreamHeader() : header_)
+        : ISource(output_is_serialized_ ? StreamingExchangeProtocol::packetStreamHeader() : header_, false)
         , output_is_serialized(output_is_serialized_)
         , advisory(advisory_)
         , max_packet_body_bytes(max_packet_body_bytes_)
