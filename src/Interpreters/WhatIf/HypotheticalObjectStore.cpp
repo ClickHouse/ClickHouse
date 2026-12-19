@@ -4,6 +4,7 @@
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
@@ -237,8 +238,7 @@ HypotheticalBinding bindDefinition(
     for (const auto & name : required_columns)
         bindColumn(name, columns, binding);
     /// The matchers are built from AST names and compared with real columns: read the names as written.
-    auto build_context = Context::createCopy(context);
-    build_context->setIdentifiersReadAsWritten(true);
+    auto build_context = copyContextReadingIdentifiersAsWritten(context);
     bindNames(*definition, columns, build_context, {}, binding);
     bindExpansions(definition, columns, build_context, binding);
     for (const auto & [matcher, names] : binding.expansions)

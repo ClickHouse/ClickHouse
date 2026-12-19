@@ -58,6 +58,7 @@
 #include <Analyzer/Identifier.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
@@ -272,9 +273,8 @@ QueryTreeNodePtr prepareQueryAffectedQueryTree(
     auto ast = prepareQueryAffectedAST(commands, storage, context);
     if (result == QueryAffectedResult::DeletedRowsByCommands)
         ast->as<ASTSelectQuery &>().select()->children = {makeDeletedRowsByCommandsExpression(commands, storage, context)};
-    /// Mutation commands are stored SQL: read their identifiers as written (decision D).
-    auto build_context = Context::createCopy(context);
-    build_context->setIdentifiersReadAsWritten(true);
+    /// Mutation commands are stored SQL: read their identifiers as written.
+    auto build_context = copyContextReadingIdentifiersAsWritten(context);
     auto query_tree = buildQueryTree(ast, build_context);
 
     auto & query_node = query_tree->as<QueryNode &>();

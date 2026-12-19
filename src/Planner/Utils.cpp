@@ -779,7 +779,7 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
             matcher->formatForErrorMessage(),
             filter_expression->formatForErrorMessage());
 
-    /// A filter is query text (a row policy too, decision C); whether its names are lower-cased is decided by `query_context`.
+    /// A filter is query text (a row policy too); whether its names are lower-cased is decided by `query_context`.
     auto filter_query_tree = buildQueryTree(filter_expression, query_context);
 
     /// The filter reads the source table only in its subqueries, which read the view source iff `view_source_in_subqueries`.

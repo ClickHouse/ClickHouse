@@ -141,7 +141,7 @@ protected:
         {
             auto execution_context = Context::createCopy(context);
             execution_context->setSetting("enable_parallel_blocks_marshalling", false);
-            /// The table function argument is read as written (ruling Q4).
+            /// The table function argument is read as written.
             execution_context->setIdentifiersReadAsWritten(true);
 
             auto expression = buildQueryTree(predicate, execution_context);

@@ -30,6 +30,7 @@
 #include <AggregateFunctions/AggregateFunctionCount.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
@@ -16309,8 +16310,7 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
         return;
 
     /// The dropped column name is compared with the real identifier names of the mutation command: read them as written.
-    auto build_context = Context::createCopy(local_context);
-    build_context->setIdentifiersReadAsWritten(true);
+    auto build_context = copyContextReadingIdentifiersAsWritten(local_context);
 
     auto throw_exception = [] (
         const std::string & mutation_name,

@@ -39,6 +39,15 @@ bool isCaseInsensitiveIdentifiersSettingActive(const ContextPtr & context)
         && !context->areIdentifiersReadAsWritten();
 }
 
+ContextPtr copyContextReadingIdentifiersAsWritten(const ContextPtr & context)
+{
+    if (!isCaseInsensitiveIdentifiersSettingActive(context))
+        return context;
+    auto copy = Context::createCopy(context);
+    copy->setIdentifiersReadAsWritten(true);
+    return copy;
+}
+
 namespace
 {
 

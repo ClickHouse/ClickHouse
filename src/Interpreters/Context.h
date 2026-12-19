@@ -2262,7 +2262,8 @@ public:
     void setAnalyzingBackgroundExpressions(bool value) { is_analyzing_background_expressions = value; }
 
     bool isCompoundTableIdentifierQualificationAllowed() const { return allow_compound_table_identifier_qualification; }
-    void setAllowCompoundTableIdentifierQualification(bool value) { allow_compound_table_identifier_qualification = value; }
+    /// Marking a copy as a stored definition drops any inherited `identifiers_read_as_written` pin, so it wins over the pin.
+    void setAllowCompoundTableIdentifierQualification(bool value) { allow_compound_table_identifier_qualification = value; identifiers_read_as_written.reset(); }
 
     /// Identifiers in the text analyzed with this context are compared as written; `enable_case_insensitive_identifiers` does not apply.
     bool areIdentifiersReadAsWritten() const { return identifiers_read_as_written.value_or(!allow_compound_table_identifier_qualification); }

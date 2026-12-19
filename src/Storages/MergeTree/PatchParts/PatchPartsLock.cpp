@@ -5,6 +5,7 @@
 #include <Core/Settings.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -424,8 +425,7 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
     UpdateAffectedColumns res;
 
     /// The "used" identifier names are compared with the real "updated" column names: read them as written.
-    auto build_context = Context::createCopy(context);
-    build_context->setIdentifiersReadAsWritten(true);
+    auto build_context = copyContextReadingIdentifiersAsWritten(context);
 
     for (const auto & command : commands)
     {

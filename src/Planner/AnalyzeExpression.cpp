@@ -12,6 +12,7 @@
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
@@ -304,7 +305,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     }
 
     auto execution_context = Context::createCopy(context);
-    /// A DDL expression is case-sensitive (decision D): read its identifiers as written.
+    /// A DDL expression is case-sensitive: read its identifiers as written.
     execution_context->setIdentifiersReadAsWritten(true);
 
     /// `rewrite_in_to_join` turns `x IN (SELECT ...)` into a correlated `EXISTS`, whose subquery
