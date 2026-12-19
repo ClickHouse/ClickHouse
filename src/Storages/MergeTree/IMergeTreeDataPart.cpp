@@ -114,6 +114,8 @@ namespace ProfileEvents
     extern const Event LoadedPrimaryIndexRows;
     extern const Event LoadedPrimaryIndexBytes;
     extern const Event LoadedStatisticsMicroseconds;
+    extern const Event LoadedPartStatistics;
+    extern const Event LoadedPartStatisticsMicroseconds;
 }
 
 namespace DimensionalMetrics
@@ -1378,6 +1380,8 @@ std::shared_ptr<StatisticsCacheCell> IMergeTreeDataPart::loadStatisticsFile(
     const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc) const
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedStatisticsMicroseconds);
+    ProfileEventTimeIncrement<Microseconds> part_watch(ProfileEvents::LoadedPartStatisticsMicroseconds);
+    ProfileEvents::increment(ProfileEvents::LoadedPartStatistics);
     auto read_settings = storage.getContext()->getReadSettings();
 
     std::unique_ptr<ReadBufferFromFileBase> file_buf;
