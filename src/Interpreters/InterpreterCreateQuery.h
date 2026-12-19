@@ -4,6 +4,7 @@
 #include <Core/NamesAndAliases.h>
 #include <Core/QualifiedTableName.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/Common/SQLSecurityDefs.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Interpreters/IInterpreter.h>
 #include <Storages/ColumnsDescription.h>
@@ -16,6 +17,7 @@ namespace DB
 {
 
 class ASTCreateQuery;
+class ASTSQLSecurity;
 class ASTColumns;
 class ASTColumnDeclaration;
 class ASTExpressionList;
@@ -24,6 +26,7 @@ class IDatabase;
 class DDLGuard;
 using DatabasePtr = std::shared_ptr<IDatabase>;
 using DDLGuardPtr = std::unique_ptr<DDLGuard>;
+struct Settings;
 
 
 /** Allows to create new table or database,
@@ -131,6 +134,26 @@ public:
     static String getDatabaseDefaultTableEngineName(const ASTCreateQuery & create, ContextPtr local_context);
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
+
+    /// The SQL security a `CREATE` ends up with, once the defaults are applied and `CURRENT_USER` is resolved.
+    struct ResolvedSQLSecurity
+    {
+        SQLSecurityType type = SQLSecurityType::INVOKER;
+        /// Empty where the resolved security has none, and where an empty `default_view_definer` left a
+        /// `DEFINER` type without one, which `processSQLSecurityOption` refuses.
+        String definer;
+        /// Stated, or defaulted, as `CURRENT_USER`, whether or not there was a user to resolve it to.
+        bool definer_is_current_user = false;
+        /// This resolution supplied the definer, so the query has to be given it; one the query already
+        /// carries stays as it was written.
+        bool definer_from_resolution = false;
+    };
+
+    /// The decision half of `processSQLSecurityOption`, without its access checks and without touching the
+    /// query, so a caller predicting the outcome on another host asks this rather than reimplementing it.
+    /// `sql_security` is null when the `CREATE` states no clause, `current_user_name` empty for a host with no user.
+    static ResolvedSQLSecurity resolveSQLSecurity(
+        const ASTSQLSecurity * sql_security, bool is_materialized_view, std::string_view current_user_name, const Settings & settings);
 
     /// The grants that the stated `SQL SECURITY` of a view, or of a table of a streaming engine, requires, checked where the
     /// query is not executed by the user (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.

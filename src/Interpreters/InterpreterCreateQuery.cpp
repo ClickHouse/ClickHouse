@@ -2803,6 +2803,13 @@ LoadingStrictnessLevel InterpreterCreateQuery::getTableLoadingStrictnessLevel(co
         create.attach, /*force_attach*/ false, /*has_force_restore_data_flag*/ false, is_replay, full_definition, is_restore_from_backup);
 }
 
+/// A refreshable view reaches the defaults even with `ignore_empty_sql_security_in_create_view_query`.
+static bool defaultsSQLSecurity(const ASTCreateQuery & create, const ContextPtr & context)
+{
+    return create.supportSQLSecurity()
+        && (create.refresh_strategy || !context->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]);
+}
+
 BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 {
     auto component_guard = Coordination::setCurrentComponent("InterpreterCreateQuery::createTable");
@@ -2835,7 +2842,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (isFreshDefinition(mode))
         checkXGBoostLayoutIsAllowed(create, getContext());
 
-    if (!create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
+    if (!create.sql_security && defaultsSQLSecurity(create, getContext()))
         create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
 
     /// The initiator of an `ON CLUSTER` query does it too, before the query is sent to the hosts: they run it
@@ -5142,80 +5149,102 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
     }
 }
 
+InterpreterCreateQuery::ResolvedSQLSecurity InterpreterCreateQuery::resolveSQLSecurity(
+    const ASTSQLSecurity * sql_security, bool is_materialized_view, std::string_view current_user_name, const Settings & settings)
+{
+    ResolvedSQLSecurity resolved;
+    resolved.definer_is_current_user = sql_security && sql_security->is_definer_current_user;
+
+    if (sql_security && sql_security->type)
+    {
+        resolved.type = *sql_security->type;
+        if (sql_security->definer)
+            resolved.definer = sql_security->definer->toString();
+    }
+    else
+    {
+        resolved.type = is_materialized_view ? settings[Setting::default_materialized_view_sql_security]
+                                             : settings[Setting::default_normal_view_sql_security];
+
+        if (resolved.type == SQLSecurityType::DEFINER)
+        {
+            const String & default_definer = settings[Setting::default_view_definer];
+            if (default_definer == "CURRENT_USER")
+                resolved.definer_is_current_user = true;
+            else if (!default_definer.empty())
+            {
+                resolved.definer = default_definer;
+                resolved.definer_from_resolution = true;
+            }
+            /// An empty `default_view_definer` leaves a `DEFINER` type with no definer. Not refused here:
+            /// this also predicts what another host resolves, and that host's own
+            /// `ignore_empty_sql_security_in_create_view_query` decides whether it reads the setting at all.
+        }
+    }
+
+    /// With no user to resolve to - a first attach after migration, or an `ON CLUSTER` host carrying none -
+    /// the type changes instead, and the clause keeps saying `CURRENT_USER` in the stored definition.
+    if (resolved.definer_is_current_user)
+    {
+        if (current_user_name.empty())
+            resolved.type = is_materialized_view ? SQLSecurityType::NONE : SQLSecurityType::INVOKER;
+        else
+        {
+            resolved.definer = current_user_name;
+            resolved.definer_from_resolution = true;
+        }
+    }
+
+    return resolved;
+}
+
 AccessRightsElements InterpreterCreateQuery::getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user)
 {
     AccessRightsElements required_access;
 
-    /// The same defaults as `execute` and `processSQLSecurityOption` apply where the view is created.
     const auto * sql_security = create.sql_security ? &create.sql_security->as<const ASTSQLSecurity &>() : nullptr;
-    if (!sql_security
-        && (!create.supportSQLSecurity()
-            || (!create.refresh_strategy && context_->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query])))
+    if (!sql_security && !defaultsSQLSecurity(create, context_))
         return required_access;
 
-    std::optional<SQLSecurityType> type = sql_security ? sql_security->type : std::nullopt;
-    bool definer_is_current_user = sql_security && sql_security->is_definer_current_user;
-    String definer = sql_security && sql_security->definer ? sql_security->definer->toString() : "";
+    /// Authorize the security the creating host will resolve, so ask the function that host uses: a
+    /// `CURRENT_USER` it cannot resolve is what makes a materialized view `SQL SECURITY NONE`.
+    const String current_user_name = context_->getUserName();
+    const std::string_view host_user_name = created_without_user ? std::string_view{} : current_user_name;
+    const auto resolved
+        = resolveSQLSecurity(sql_security, create.is_materialized_view, host_user_name, context_->getSettingsRef());
 
-    const auto & settings = context_->getSettingsRef();
-    if (!type)
-    {
-        type = create.is_materialized_view ? settings[Setting::default_materialized_view_sql_security]
-                                           : settings[Setting::default_normal_view_sql_security];
-        if (*type == SQLSecurityType::DEFINER)
-        {
-            const String & default_definer = settings[Setting::default_view_definer];
-            definer_is_current_user = default_definer == "CURRENT_USER";
-            definer = definer_is_current_user ? "" : default_definer;
-        }
-    }
-
-    /// Without a user, `processSQLSecurityOption` resolves `CURRENT_USER` to `NONE` for a materialized view.
-    if (*type == SQLSecurityType::NONE || (created_without_user && definer_is_current_user && create.is_materialized_view))
+    if (resolved.type == SQLSecurityType::NONE)
         required_access.emplace_back(AccessType::ALLOW_SQL_SECURITY_NONE);
-    if (!definer.empty() && !definer_is_current_user && definer != context_->getUserName())
-        required_access.emplace_back(AccessType::SET_DEFINER, definer);
+    if (!resolved.definer.empty() && resolved.definer != current_user_name)
+        required_access.emplace_back(AccessType::SET_DEFINER, resolved.definer);
     return required_access;
 }
 
 void InterpreterCreateQuery::processSQLSecurityOption(ContextMutablePtr context_, ASTSQLSecurity & sql_security, bool is_materialized_view, LoadingStrictnessLevel mode)
 {
-    /// If no SQL security is specified, apply default from default_*_view_sql_security setting.
-    if (!sql_security.type)
-    {
-        SQLSecurityType default_security = {};
-
-        if (is_materialized_view)
-            default_security = context_->getSettingsRef()[Setting::default_materialized_view_sql_security];
-        else
-            default_security = context_->getSettingsRef()[Setting::default_normal_view_sql_security];
-
-        if (default_security == SQLSecurityType::DEFINER)
-        {
-            String default_definer = context_->getSettingsRef()[Setting::default_view_definer];
-            if (default_definer == "CURRENT_USER")
-                sql_security.is_definer_current_user = true;
-            else
-                sql_security.definer = make_intrusive<ASTUserNameWithHost>(default_definer);
-        }
-
-        sql_security.type = default_security;
-    }
-
-    /// Resolves `DEFINER = CURRENT_USER`. Can change the SQL security type if we try to resolve the user during the attachment.
     const auto current_user_name = context_->getUserName();
-    if (sql_security.is_definer_current_user)
+    const auto resolved = resolveSQLSecurity(&sql_security, is_materialized_view, current_user_name, context_->getSettingsRef());
+
+    /// Only an empty `default_view_definer` reaches this state, so the message names it: a stated
+    /// `SQL SECURITY DEFINER` with no `DEFINER =` is given `CURRENT_USER` by the parser, and a `CURRENT_USER`
+    /// with nobody to resolve it to changes the type instead. Carried on, the empty name reaches the
+    /// `ASTIdentifier` of `ASTUserNameWithHost`, whose constructor asserts it is not empty.
+    if (resolved.type == SQLSecurityType::DEFINER && resolved.definer.empty() && !resolved.definer_is_current_user)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Setting `default_view_definer` is empty, so a view that states no `DEFINER` cannot be given one. "
+            "Set it to a user name, or to `CURRENT_USER`");
+
+    /// The query is what gets stored as the definition, so a definer the user wrote stays as written:
+    /// `DEFINER = 'alice'` keeps the quotes that the definition comparison of `RESTORE` and `ATTACH` goes by.
+    sql_security.type = resolved.type;
+    sql_security.is_definer_current_user = resolved.definer_is_current_user;
+    if (resolved.definer_from_resolution)
     {
-        if (current_user_name.empty())
-            /// This can happen only when attaching a view for the first time after migration and with `CURRENT_USER` default.
-            if (is_materialized_view)
-                sql_security.type = SQLSecurityType::NONE;
-            else
-                sql_security.type = SQLSecurityType::INVOKER;
-        else if (sql_security.definer)
-            sql_security.definer->replace(current_user_name);
+        if (sql_security.definer)
+            sql_security.definer->replace(resolved.definer);
         else
-            sql_security.definer = make_intrusive<ASTUserNameWithHost>(current_user_name);
+            sql_security.definer = make_intrusive<ASTUserNameWithHost>(resolved.definer);
     }
 
     /// Checks the permissions for the specified definer user.
