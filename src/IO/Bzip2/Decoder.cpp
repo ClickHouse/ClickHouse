@@ -1,6 +1,9 @@
 #include <IO/Bzip2/Bzip2.h>
 #include <IO/Bzip2/Bzip2Common.h>
 
+#include <base/simd.h>
+#include <base/simd_intrinsics.h>
+
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -107,6 +110,61 @@ ALWAYS_INLINE inline UInt32 findRunStart(const uint8_t * p)
 #endif
 }
 
+#if defined(BZIP2_USE_SSSE3) || defined(BZIP2_USE_NEON)
+
+/// 256 bytes of ones and then zeros: the 16 bytes at the offset `255 - pos + i` are the mask of the bytes of the list
+/// from `i` that are not after `pos`.
+struct MoveToFrontShiftMasks
+{
+    alignas(64) uint8_t masks[512];
+};
+
+constexpr MoveToFrontShiftMasks makeMoveToFrontShiftMasks()
+{
+    MoveToFrontShiftMasks res{};
+    for (size_t i = 0; i < 256; ++i)
+        res.masks[i] = 0xFF;
+    return res;
+}
+
+constexpr MoveToFrontShiftMasks MOVE_TO_FRONT_SHIFT_MASKS = makeMoveToFrontShiftMasks();
+
+/** Moves the byte at the position `pos`, which is 16 or more, to the front of the move-to-front list:
+  * the bytes before it are shifted by one. `front` is the first 16 bytes of the list, the memory has the rest.
+  *
+  * The list is processed in pieces of 16 bytes at fixed places: a piece shifted by one byte, with the last byte
+  * of the previous piece put in front, is one instruction, and a mask keeps the bytes after `pos`.
+  * `num_pieces` pieces after the first one are processed whatever `pos` is, so there are no branches that depend
+  * on it, and every piece is read whole from where it was written whole. A `memmove` of `pos` bytes is slower:
+  * it chooses the code by the size, and the list is then read across the bytes that were written just before,
+  * which waits for them to leave the store buffer. A loop over the pieces up to `pos` is not faster than `memmove`,
+  * because the number of its iterations is unpredictable. Most positions are small in the data that compresses well,
+  * and all are equally likely in the data that does not, so there are two variants: for the first 64 bytes of the list
+  * and for all of it. Measured against `memmove` on Sapphire Rapids, Zen 3, Neoverse V1 and V2: the decoding
+  * of incompressible data is 1.2 to 1.6 times faster, of binary columns 1.06 to 1.27 times, and nothing changes for text.
+  */
+template <size_t num_pieces>
+ALWAYS_INLINE inline void shiftMoveToFrontList(uint8_t * list, UInt8x16 & front, UInt32 pos, uint8_t byte)
+{
+    const uint8_t * const masks = MOVE_TO_FRONT_SHIFT_MASKS.masks + 255 - pos;
+    UInt8x16 previous = front;
+    for (size_t i = 1; i <= num_pieces; ++i)
+    {
+        UInt8x16 piece;
+        UInt8x16 mask;
+        SIMD::load(piece, list + 16 * i);
+        SIMD::load(mask, masks + 16 * i);
+        const UInt8x16 shifted = __builtin_shufflevector(previous, piece, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30);
+        SIMD::store(list + 16 * i, UInt8x16((shifted & mask) | (piece & ~mask)));
+        previous = piece;
+    }
+    UInt8x16 first{};
+    first[0] = byte;
+    front = __builtin_shufflevector(first, front, 0, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30);
+}
+
+#endif
+
 /// The independent walks along the linked list of the inverse BWT: `N` walks, `WALK_STEPS` steps of each.
 /// The elements are saved as they are, the bytes and the flags are taken from them afterwards.
 template <size_t N>
@@ -212,7 +270,7 @@ struct Decoder::Impl /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-mem
 
     /// The bytes that are used in the block, in the increasing order.
     uint8_t used_bytes[256] = {};
-    uint8_t move_to_front[256] = {};
+    alignas(64) uint8_t move_to_front[256] = {};
     UInt32 byte_counts[256] = {};
 
     /// The table of every group; while the header is read, the positions in the move-to-front list of the tables.
@@ -521,12 +579,11 @@ struct Decoder::Impl /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-mem
         uint8_t * const list = move_to_front;
         uint8_t * const dst = bytes.get();
 
-#if defined(BZIP2_USE_SSSE3)
-        __m128i front = _mm_loadu_si128(reinterpret_cast<const __m128i *>(list));
-#    define BZIP2_FRONT_BYTE() static_cast<uint8_t>(_mm_cvtsi128_si32(front))
-#elif defined(BZIP2_USE_NEON)
-        uint8x16_t front = vld1q_u8(list);
-#    define BZIP2_FRONT_BYTE() vgetq_lane_u8(front, 0)
+#if defined(BZIP2_USE_SSSE3) || defined(BZIP2_USE_NEON)
+        /// The first 16 bytes of the list are in a register.
+        UInt8x16 front;
+        SIMD::load(front, list);
+#    define BZIP2_FRONT_BYTE() front[0]
 #else
 #    define BZIP2_FRONT_BYTE() list[0]
 #endif
@@ -551,33 +608,21 @@ struct Decoder::Impl /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-mem
 
             const UInt32 pos = symbol - 1;
             uint8_t byte = 0;
-#if defined(BZIP2_USE_SSSE3)
+#if defined(BZIP2_USE_SSSE3) || defined(BZIP2_USE_NEON)
             if (likely(pos < 16))
             {
-                front = _mm_shuffle_epi8(front, _mm_load_si128(reinterpret_cast<const __m128i *>(MOVE_TO_FRONT_MASKS.masks[pos])));
-                byte = BZIP2_FRONT_BYTE();
+                UInt8x16 mask;
+                SIMD::load(mask, MOVE_TO_FRONT_MASKS.masks[pos]);
+                front = SIMD::shuffleBytes(front, mask);
+                byte = front[0];
             }
             else
             {
-                _mm_storeu_si128(reinterpret_cast<__m128i *>(list), front);
                 byte = list[pos];
-                memmove(list + 1, list, pos);
-                list[0] = byte;
-                front = _mm_loadu_si128(reinterpret_cast<const __m128i *>(list));
-            }
-#elif defined(BZIP2_USE_NEON)
-            if (likely(pos < 16))
-            {
-                front = vqtbl1q_u8(front, vld1q_u8(MOVE_TO_FRONT_MASKS.masks[pos]));
-                byte = BZIP2_FRONT_BYTE();
-            }
-            else
-            {
-                vst1q_u8(list, front);
-                byte = list[pos];
-                memmove(list + 1, list, pos);
-                list[0] = byte;
-                front = vld1q_u8(list);
+                if (pos < 64)
+                    shiftMoveToFrontList<3>(list, front, pos, byte);
+                else
+                    shiftMoveToFrontList<15>(list, front, pos, byte);
             }
 #else
             byte = list[pos];
@@ -589,10 +634,8 @@ struct Decoder::Impl /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-mem
             ++byte_counts[byte];
         }
 
-#if defined(BZIP2_USE_SSSE3)
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(list), front);
-#elif defined(BZIP2_USE_NEON)
-        vst1q_u8(list, front);
+#if defined(BZIP2_USE_SSSE3) || defined(BZIP2_USE_NEON)
+        SIMD::store(list, front);
 #endif
 #undef BZIP2_FRONT_BYTE
         return true;
