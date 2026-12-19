@@ -38,7 +38,8 @@ namespace ErrorCodes
 namespace
 {
 
-void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const Block & sample_block, size_t start, ContextPtr context)
+void parseAndInsertValues(
+    MutableColumns & res_columns, const ASTs & args, const Block & sample_block, size_t start, bool tuple_arguments_are_rows, ContextPtr context)
 {
     /// The query's format settings, so that a constant outside the window of a `DateTime64` / `Time64` column
     /// follows `date_time_overflow_behavior` exactly as the same constant does in `INSERT ... VALUES`.
@@ -49,8 +50,18 @@ void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const
         for (size_t i = start; i < args.size(); ++i)
         {
             const auto value = evaluateConstantExpressionAsColumn(args[i], context);
-            const auto & value_column = value.getColumn();
-            const auto & value_type = value.getType();
+            ColumnPtr value_column = value.getColumn();
+            DataTypePtr value_type = value.getType();
+
+            /// The structure was inferred from the elements of the tuple (`getTypesFromArgument`).
+            const auto * type_tuple = typeid_cast<const DataTypeTuple *>(value_type.get());
+            if (tuple_arguments_are_rows && type_tuple)
+            {
+                chassert(type_tuple->getElements().size() == 1);
+                ColumnPtr full_tuple = value_column->convertToFullColumnIfConst();
+                value_column = assert_cast<const ColumnTuple &>(*full_tuple).getColumnPtr(0);
+                value_type = type_tuple->getElement(0);
+            }
 
             ColumnPtr converted = convertColumnToTypeOrThrow(
                 *value_column, value_type, sample_block.getByPosition(0).type, format_settings, /*convert_inexact_floats=*/true);
@@ -97,14 +108,14 @@ DataTypes getTypesFromArgument(const ASTPtr & arg, ContextPtr context)
     return {value_type};
 }
 
-Block evaluateRows(const ColumnsDescription & structure, const ASTs & args, size_t start, ContextPtr context)
+Block evaluateRows(const ColumnsDescription & structure, const ASTs & args, size_t start, bool tuple_arguments_are_rows, ContextPtr context)
 {
     Block sample_block;
     for (const auto & name_type : structure.getOrdinary())
         sample_block.insert({ name_type.type->createColumn(), name_type.type, name_type.name });
 
     MutableColumns res_columns = sample_block.cloneEmptyColumns();
-    parseAndInsertValues(res_columns, args, sample_block, start, context);
+    parseAndInsertValues(res_columns, args, sample_block, start, tuple_arguments_are_rows, context);
     return sample_block.cloneWithColumns(std::move(res_columns));
 }
 
@@ -162,7 +173,7 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
         String error;
         if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, types_context, error))
         {
-            data = evaluateRows(structure, args, 1, getContextToEvaluateArguments(types_context));
+            data = evaluateRows(structure, args, 1, /*tuple_arguments_are_rows=*/ false, getContextToEvaluateArguments(types_context));
             return;
         }
     }
@@ -184,7 +195,7 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     for (size_t i = 0; i != data_types.size(); ++i)
         names_and_types.emplace_back("c" + std::to_string(i + 1), data_types[i]);
     structure = ColumnsDescription(names_and_types);
-    data = evaluateRows(structure, args, 0, getContextToEvaluateArguments(types_context));
+    data = evaluateRows(structure, args, 0, /*tuple_arguments_are_rows=*/ true, getContextToEvaluateArguments(types_context));
 }
 
 template <bool interpret_first_argument_as_structure>
