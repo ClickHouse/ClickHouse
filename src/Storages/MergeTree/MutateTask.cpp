@@ -3202,6 +3202,8 @@ struct MutationContext
     NameToNameVector files_to_rename;
 
     bool need_sync{};
+    /// The commit stores the removal of the source part durably, so the result must be durable too.
+    bool commit_records_removal = false;
     bool changes_storage_type{};
     ExecuteTTLType execute_ttl_type{ExecuteTTLType::NONE};
     bool recalculate_ttl_only = false;
@@ -5025,6 +5027,7 @@ bool MutateTask::execute()
 
 void MutateTask::setResultPart(MergeTreeData::MutableDataPartPtr part)
 {
+    part->sync_before_commit = ctx->commit_records_removal;
     result_part = std::move(part);
     FailPointInjection::pauseFailPoint(FailPoints::merge_mutate_task_pause_after_part_handoff);
 }
@@ -5440,6 +5443,8 @@ bool MutateTask::prepare()
     if (ctx->future_part->parts.size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to mutate {} parts, not one. "
             "This is a bug.", ctx->future_part->parts.size());
+
+    ctx->commit_records_removal = ctx->txn || ctx->data->transactions_enabled.load(std::memory_order_relaxed);
 
     ctx->num_mutations = std::make_unique<CurrentMetrics::Increment>(CurrentMetrics::PartMutation);
 
@@ -5874,7 +5879,8 @@ bool MutateTask::prepare()
     ctx->mrk_extension = ctx->source_part->index_granularity_info.mark_type.getFileExtension();
 
     const auto data_settings = ctx->data->getSettings();
-    ctx->need_sync = data_settings->needSyncPart(ctx->source_part->rows_count, ctx->source_part->getBytesOnDisk());
+    ctx->need_sync = ctx->commit_records_removal
+        || data_settings->needSyncPart(ctx->source_part->rows_count, ctx->source_part->getBytesOnDisk());
     ctx->execute_ttl_type = ExecuteTTLType::NONE;
 
     if (ctx->mutating_pipeline_builder.initialized())
