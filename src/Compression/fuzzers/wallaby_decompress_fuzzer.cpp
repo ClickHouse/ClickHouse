@@ -8,7 +8,7 @@
 #include <base/types.h>
 
 using namespace DB;
-ContextMutablePtr context;
+static ContextMutablePtr context;
 
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
@@ -32,11 +32,14 @@ namespace DB
     CompressionCodecPtr getCompressionCodecWallaby(UInt8 float_width);
 }
 
+namespace
+{
 struct AuxiliaryRandomData
 {
     UInt8 float_width_index;
     size_t decompressed_size;
 };
+}
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 try
