@@ -1,6 +1,10 @@
 
 SELECT isMergeTreePartCoveredBy('broken_2_3_3_4', 'broken_1_4_5_4');
 
+SELECT isMergeTreePartCoveredBy('broken_2_3_3_4', 'broken_1_4_5_4', false);
+
+SELECT isMergeTreePartCoveredBy('broken-on-start_1_2_3_0', 'broken-on-start_1_4_5_0');
+
 SELECT isMergeTreePartCoveredBy('broken-on-start_1_2_3_0', 'broken-on-start_1_4_5_0', true);
 
 SELECT isMergeTreePartCoveredBy('broken-on-start_1_2_3_0', 'broken-on-start_1_2_4_1', true);

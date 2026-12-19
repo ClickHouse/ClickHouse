@@ -185,7 +185,7 @@ public:
     {
         auto result_column = ColumnUInt8::create();
         const ColumnPtr & input_column = arguments.front().column;
-        const bool is_detached = arguments.size() == 3 && arguments[2].column->getBool(0);
+        const bool is_detached = arguments.size() == 2 || arguments[2].column->getBool(0);
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -224,7 +224,7 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnPtr & input_column = arguments[0].column;
-        const bool is_detached = arguments.size() == 2 && arguments[1].column->getBool(0);
+        const bool is_detached = arguments.size() == 1 || arguments[1].column->getBool(0);
 
         auto partition_column = ColumnString::create();
         auto prefix_column = ColumnString::create();
@@ -271,7 +271,8 @@ Function which checks if the part of the first argument is covered by the part o
         {"nested_part", "Name of expected nested part.", {"String"}},
         {"covering_part", "Name of expected covering part.", {"String"}},
         {"is_detached",
-         "If true, parse both names as detached parts. Both arguments must use the same naming convention.",
+         "If true (default), prefer known detached prefixes for both names. "
+         "Pass false to prefer regular part names. Both names must use the same naming convention.",
          {"const Bool"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_coverage = {"Returns `1` if it covers, `0` otherwise.", {"UInt8"}};
@@ -301,7 +302,9 @@ Function that helps to cut the useful values out of the `MergeTree` part name.
     FunctionDocumentation::Syntax syntax_info = "mergeTreePartInfo(part_name[, is_detached])";
     FunctionDocumentation::Arguments arguments_info = {
         {"part_name", "Name of part to unpack.", {"String"}},
-        {"is_detached", "If true, parse the name as a detached part. This is needed for names which are also valid regular part names.", {"const Bool"}}
+        {"is_detached",
+         "If true (default), prefer known detached prefixes. Pass false to prefer regular part names.",
+         {"const Bool"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_info = {
         "Returns a Tuple with subcolumns: `partition_id`, `prefix`, `suffix`, "

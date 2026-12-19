@@ -17,6 +17,14 @@ SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_blo
 WITH mergeTreePartInfo('broken-on-start_1_2_3_0_try100', true) AS info
 SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
 
+WITH mergeTreePartInfo('broken_2025_3000_3000_0') AS info
+SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
+
+WITH mergeTreePartInfo('broken_2025_3000_3000_0', true) AS info
+SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
+
+SELECT mergeTreePartInfo('broken_1_2_1_0'); -- { serverError 36 }
+
 SELECT mergeTreePartInfo('broken_1_2_1_0', true); -- { serverError 36 }
 
 SELECT mergeTreePartInfo('broken_1_2_3', true); -- { serverError 36 }
