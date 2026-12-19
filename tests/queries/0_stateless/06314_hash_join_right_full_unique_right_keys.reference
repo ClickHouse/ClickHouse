@@ -1,0 +1,39 @@
+hash	RIGHT	two keys	2000	1533	23	2336052	1999000
+hash	RIGHT	string key	6750	0	24995000	2590375
+hash	RIGHT	right condition	2000	1768	1157505	1999000
+hash	RIGHT	unmatched	[0,2,4,6,9]	[]
+hash	FULL	two keys	11533	1637	9556	49995000	1999000
+hash	FULL	string key	11750	0	49995000	2590375
+hash	FULL	right condition	11768	1872	49995000	1999000
+hash	FULL	unmatched	[0,2,4,6,9]	[0,1,2,3,4]
+parallel_hash	RIGHT	two keys	2000	1533	23	2336052	1999000
+parallel_hash	RIGHT	string key	6750	0	24995000	2590375
+parallel_hash	RIGHT	right condition	2000	1768	1157505	1999000
+parallel_hash	RIGHT	unmatched	[0,2,4,6,9]	[]
+parallel_hash	FULL	two keys	11533	1637	9556	49995000	1999000
+parallel_hash	FULL	string key	11750	0	49995000	2590375
+parallel_hash	FULL	right condition	11768	1872	49995000	1999000
+parallel_hash	FULL	unmatched	[0,2,4,6,9]	[0,1,2,3,4]
+grace_hash	RIGHT	two keys	2000	1533	23	2336052	1999000
+grace_hash	RIGHT	string key	6750	0	24995000	2590375
+grace_hash	RIGHT	right condition	2000	1768	1157505	1999000
+grace_hash	RIGHT	unmatched	[0,2,4,6,9]	[]
+grace_hash	FULL	two keys	11533	1637	9556	49995000	1999000
+grace_hash	FULL	string key	11750	0	49995000	2590375
+grace_hash	FULL	right condition	11768	1872	49995000	1999000
+grace_hash	FULL	unmatched	[0,2,4,6,9]	[0,1,2,3,4]
+amac	hash	RIGHT	two keys	2000	1533	23	2336052	1999000
+amac	hash	RIGHT	unmatched	[0,2,4,6,9]	[]
+amac	hash	FULL	two keys	11533	1637	9556	49995000	1999000
+amac	hash	FULL	unmatched	[0,2,4,6,9]	[0,1,2,3,4]
+amac	parallel_hash	RIGHT	two keys	2000	1533	23	2336052	1999000
+amac	parallel_hash	RIGHT	unmatched	[0,2,4,6,9]	[]
+amac	parallel_hash	FULL	two keys	11533	1637	9556	49995000	1999000
+amac	parallel_hash	FULL	unmatched	[0,2,4,6,9]	[0,1,2,3,4]
+all matched	10007	7	104
+hash table scans	0	0	0
+hash table scans	1	0	0
+amac lookups	amac_hash_FULL	1
+amac lookups	amac_hash_RIGHT	1
+amac lookups	amac_parallel_hash_FULL	1
+amac lookups	amac_parallel_hash_RIGHT	1
