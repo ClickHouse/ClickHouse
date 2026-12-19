@@ -18,6 +18,7 @@ cleanup()
 {
     $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id LIKE '${CLICKHOUSE_DATABASE}_nested_%' FORMAT Null" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP DICTIONARY IF EXISTS d" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP DICTIONARY IF EXISTS d_distributed" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP WORKLOAD IF EXISTS ${WORKLOAD}" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS ${RESOURCE}" 2>/dev/null
 }
@@ -30,6 +31,11 @@ $CLICKHOUSE_CLIENT -m -q "
     CREATE VIEW v AS SELECT number % 10 AS k, sum(cityHash64(number)) AS v FROM numbers(10000000) GROUP BY k;
     CREATE DICTIONARY d (k UInt64, v UInt64) PRIMARY KEY k
         SOURCE(CLICKHOUSE(TABLE 'v' DB '${CLICKHOUSE_DATABASE}')) LAYOUT(DIRECT());
+    -- The same dictionary, its query a distributed plan run by the stateless workers of the test config.
+    -- The GROUP BY limit of the CI profile would keep the plan local.
+    CREATE DICTIONARY d_distributed (k UInt64, v UInt64) PRIMARY KEY k
+        SOURCE(CLICKHOUSE(TABLE 'v' DB '${CLICKHOUSE_DATABASE}')) LAYOUT(DIRECT())
+        SETTINGS(make_distributed_plan = 1, max_rows_to_group_by = 0);
 
     CREATE OR REPLACE RESOURCE ${RESOURCE} (CONSUME CPU);
     CREATE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 1;
@@ -38,7 +44,7 @@ $CLICKHOUSE_CLIENT -m -q "
 run()
 {
     timeout 60 $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_nested_$1" -q "$2
-        SETTINGS workload = '${WORKLOAD}', use_concurrency_control = 1, max_threads = $3, enable_materialized_cte = 1" \
+        SETTINGS workload = '${WORKLOAD}', use_concurrency_control = 1, max_threads = $3, enable_materialized_cte = 1${4:+, $4}" \
         || echo "The query has failed or has not finished"
 }
 
@@ -58,6 +64,18 @@ queries()
 
     echo "dictGet on a direct dictionary"
     run "dict_$1" "SELECT countIf(dictGet('d', 'v', number) != 0) FROM numbers(10)" 1
+
+    echo "dictGet on a direct dictionary with a distributed plan"
+    # A distributed outer query runs without concurrency control, so with no CPU lease: keep it local.
+    run "dict_distributed_$1" "SELECT countIf(dictGet('d_distributed', 'v', number) != 0) FROM numbers(10)" 1 "make_distributed_plan = 0"
 }
 
 queries one_slot
+
+echo "The dictionary's plan dispatched remote tasks"
+$CLICKHOUSE_CLIENT -m -q "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT argMax(ProfileEvents['DistributedPlanRemoteTasks'], event_time_microseconds) > 0 AS distributed
+    FROM system.query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
+        AND query_id = '${CLICKHOUSE_DATABASE}_nested_dict_distributed_one_slot'"

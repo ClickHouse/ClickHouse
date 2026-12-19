@@ -1,5 +1,6 @@
 #include <GPU/GPUDevice.h>
 #include <GPU/GPUKernelCache.h>
+#include <base/clickhouseGetEnv.h>
 
 #if USE_GPU
 
@@ -75,7 +76,7 @@ cudaMemPool_t defaultMemoryPool()
 /// The queues of work of the device, as `CUDA_DEVICE_MAX_CONNECTIONS` sets them, 8 by default.
 size_t numDeviceQueues()
 {
-    const char * connections = std::getenv("CUDA_DEVICE_MAX_CONNECTIONS"); // NOLINT(concurrency-mt-unsafe): read before any thread sets it.
+    const char * connections = clickhouseGetEnv("CUDA_DEVICE_MAX_CONNECTIONS");
     if (!connections || !*connections)
         return 8;
     const size_t queues = std::strtoull(connections, nullptr, 10);

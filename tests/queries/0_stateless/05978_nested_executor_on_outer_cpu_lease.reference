@@ -4,3 +4,7 @@ materialized CTE built for the primary key analysis
 99990
 dictGet on a direct dictionary
 10
+dictGet on a direct dictionary with a distributed plan
+10
+The dictionary's plan dispatched remote tasks
+1
