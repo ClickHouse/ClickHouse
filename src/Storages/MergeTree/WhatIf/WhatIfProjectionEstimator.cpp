@@ -1,6 +1,5 @@
 #include <Storages/MergeTree/WhatIf/WhatIfProjectionEstimator.h>
 
-#include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -1351,37 +1350,6 @@ bool tryEstimateProjection(
 
 }
 
-std::optional<ProjectionDescription> refreshHypotheticalProjection(
-    const HypotheticalObjectStore::ProjectionEntry & hypothetical,
-    const MergeTreeData & data,
-    const StorageMetadataPtr & metadata,
-    const ContextPtr & context,
-    String & reason)
-{
-    if (!hypothetical.projection.required_columns.empty())
-        context->checkAccess(
-            AccessType::SELECT,
-            data.getStorageID(),
-            metadata->getColumns().getColumnNamesForSelectAccessCheck(hypothetical.projection.required_columns, context, data.getStorageID()));
-    context->checkAccess(AccessType::ALTER_ADD_PROJECTION, data.getStorageID());
-
-    /// the binding does not cover names, and the parts of a real projection would be read with this definition
-    if (metadata->projections.has(hypothetical.projection.name))
-    {
-        reason = "Hypothetical projection can no longer be added to this table: projection with this name already exists. "
-                 "Drop the real projection or use another name";
-        return std::nullopt;
-    }
-
-    const auto change = hypothetical.binding.changeIn(*metadata, context, data.getStorageID());
-    if (!change.empty())
-    {
-        reason = "Hypothetical projection no longer matches the table: " + change + ". Run CREATE HYPOTHETICAL PROJECTION again";
-        return std::nullopt;
-    }
-    return hypothetical.projection.clone();
-}
-
 WhatIfCandidateResult evaluateProjection(
     const HypotheticalObjectStore::ProjectionEntry & hypothetical,
     ReadFromMergeTree * read_step,
@@ -1402,7 +1370,7 @@ WhatIfCandidateResult evaluateProjection(
     result.total_parts = data.getActivePartsCount();
     result.total_marks = data.getTotalMarksCount();
 
-    /// before the refresh: a projection-served read carries that projection's metadata
+    /// a projection-served read carries that projection's metadata
     if (analysis.readFromProjection() && !baseline_parts.empty())
     {
         result.not_applicable_reason = "The query is already served from projection '" + baseline_parts.front().data_part->name
@@ -1411,10 +1379,8 @@ WhatIfCandidateResult evaluateProjection(
     }
 
     auto metadata = read_step->getStorageMetadata();
-    auto projection = refreshHypotheticalProjection(hypothetical, data, metadata, context, result.not_applicable_reason);
-    if (!projection)
-        return result;
-    const bool aggregate = projection->type == ProjectionDescription::Type::Aggregate;
+    const auto & projection = hypothetical.projection;
+    const bool aggregate = projection.type == ProjectionDescription::Type::Aggregate;
 
     /// Same as for indexes: building the projection reads every row, including the rows a row policy hides
     if (getEffectiveRowPolicyFilter(data, context))
@@ -1429,7 +1395,7 @@ WhatIfCandidateResult evaluateProjection(
         return result;
     }
 
-    if (!projection->metadata->getSecondaryIndices().empty())
+    if (!projection.metadata->getSecondaryIndices().empty())
     {
         result.not_applicable_reason = "EXPLAIN WHATIF does not estimate projections with their own skip indexes yet";
         return result;
@@ -1438,7 +1404,7 @@ WhatIfCandidateResult evaluateProjection(
     /// the optimization of aggregate projections matches the aggregation of the query, not the columns that the query reads
     for (const auto & column_name : aggregate ? Names{} : read_step->getAllColumnNames())
     {
-        if (!projection->providesColumn(column_name, metadata->getColumns()))
+        if (!projection.providesColumn(column_name, metadata->getColumns()))
         {
             result.not_applicable_reason = fmt::format(
                 "Projection does not contain column {} required by the query, so it could only filter the base table's "
@@ -1448,7 +1414,7 @@ WhatIfCandidateResult evaluateProjection(
         }
     }
 
-    const auto & proj_key = projection->metadata->getSortingKey();
+    const auto & proj_key = projection.metadata->getSortingKey();
     if (proj_key.column_names.empty())
     {
         result.not_applicable_reason = aggregate
@@ -1469,7 +1435,7 @@ WhatIfCandidateResult evaluateProjection(
             return result;
         }
         /// the key of an aggregate projection is over its own `GROUP BY` columns
-        const auto & stored = aggregate ? projection->metadata : metadata;
+        const auto & stored = aggregate ? projection.metadata : metadata;
         if (!stored->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, required))
         {
             result.not_applicable_reason = fmt::format(
@@ -1480,7 +1446,7 @@ WhatIfCandidateResult evaluateProjection(
     }
 
     /// the writer builds these only on merge, so fresh parts have none
-    if (projection->with_block_number)
+    if (projection.with_block_number)
     {
         result.not_applicable_reason = fmt::format(
             "Projection stores {}, so it is built only when a part is merged, which EXPLAIN WHATIF does not estimate yet",
@@ -1495,10 +1461,10 @@ WhatIfCandidateResult evaluateProjection(
         const auto predicate_dag = std::make_shared<ActionsDAGWithInversionPushDown>(
             filter_dag->getOutputs().front(), context, /* boolean_context */ true);
         const bool skip_folding = !context->getSettingsRef()[Setting::use_constant_folding_in_index_analysis];
-        const auto & proj_columns = projection->metadata->getColumns();
-        if (!projection->with_parent_part_offset && !proj_columns.has("_part_offset"))
+        const auto & proj_columns = projection.metadata->getColumns();
+        if (!projection.with_parent_part_offset && !proj_columns.has("_part_offset"))
         {
-            const auto & proj_metadata = projection->metadata;
+            const auto & proj_metadata = projection.metadata;
             filters_on_offsets
                 = (!proj_columns.has("_part")
                    && MergeTreeDataSelectExecutor::buildKeyConditionFromPartOffset(predicate_dag, proj_metadata, skip_folding, context))
@@ -1513,7 +1479,7 @@ WhatIfCandidateResult evaluateProjection(
         : read_settings[Setting::prefer_optimize_projection] ? "prefer_optimize_projection" : "";
 
     /// with no parts, the optimizer still rejects a projection that the query cannot use, and WHATIF reads no data
-    auto probe = std::make_shared<HypotheticalProjection>(projection->clone());
+    auto probe = std::make_shared<HypotheticalProjection>(projection.clone());
     weigh(probe);
 
     /// neither the baseline nor the read of the optimizer has parts: the optimizer finds no projection parts to read, whatever the settings
@@ -1543,7 +1509,7 @@ WhatIfCandidateResult evaluateProjection(
         /// the optimizer weighs a projection on its own read: an exact count and deferred skip indexes remove parts only from the baseline
         const auto & parts_to_scan = probe->outcome.parent_read;
         if (tryEstimateProjection(
-                result, *projection, filters_on_offsets, relaxing_setting, read_step, parts_to_scan,
+                result, projection, filters_on_offsets, relaxing_setting, read_step, parts_to_scan,
                 settings.projection_scan_budget_rows, budget, weigh)
             || budget.count_only)
             return result;

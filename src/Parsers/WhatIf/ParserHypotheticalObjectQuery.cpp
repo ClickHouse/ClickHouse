@@ -211,7 +211,7 @@ Clears every hypothetical index defined in the current session, regardless of ta
 - Hypothetical indexes live only in the **current session** — they are invisible to other sessions and discarded when the session ends.
 - Defining or dropping one builds no index and never affects ordinary queries against the table. Empirical `EXPLAIN WHATIF` does read table data to build the candidate index in memory, and that scan counts against the session's read limits and quotas.
 - Inspect the current session's hypothetical indexes via [`system.hypothetical_indexes`](/reference/system-tables/hypothetical_indexes).
-- `CREATE` records the columns that the index reads, with their types and defaults. If an `ALTER` later changes or drops one of them, `EXPLAIN WHATIF` reports `status: not_applicable` and names the change. Run `CREATE HYPOTHETICAL INDEX` again to use the new structure.
+- Since version 27.1, each `EXPLAIN WHATIF` checks the stored definition again against the table as it is now, with the checks of `CREATE`. After an `ALTER` that keeps the definition valid, the estimate uses the changed table. If the table no longer accepts the definition, `EXPLAIN WHATIF` fails with the error of that check, and the message names the index. Drop the index to continue.
 
 ## Limitations {#limitations}
 
@@ -224,6 +224,8 @@ The empirical `skip_ratio` is an **upper bound**: it counts each surviving granu
 ## Required privileges {#required-privileges}
 
 `CREATE HYPOTHETICAL INDEX` requires `SELECT` on the columns referenced by the index expression — column-level `SELECT` (for example `GRANT SELECT(b)`) is sufficient — because empirical `EXPLAIN WHATIF` reads those columns. It also requires `SHOW COLUMNS` on the table, because it runs the checks of `ALTER TABLE ... ADD INDEX`, which validate the whole table and can name any of its columns in an error.
+
+Since version 27.1, `EXPLAIN WHATIF` on a table with a hypothetical index runs the same checks again, so it also requires `SHOW COLUMNS` on the table.
 
 `DROP HYPOTHETICAL INDEX` and `DROP ALL HYPOTHETICAL INDEXES` require no extra privilege; they only remove entries from the session-local store.
 
@@ -293,7 +295,7 @@ Clears every hypothetical projection defined in the current session, regardless 
 - Hypothetical projections live only in the **current session** — they are invisible to other sessions and discarded when the session ends.
 - Defining or dropping one builds no projection and never affects ordinary queries against the table.
 - Inspect the current session's hypothetical projections via [`system.hypothetical_projections`](/reference/system-tables/hypothetical_projections).
-- `CREATE` records the columns that the projection reads, with their types and defaults, and the ordered list of columns that each `*` or `COLUMNS('regexp')` matches. If an `ALTER` later changes one of them, `EXPLAIN WHATIF` reports `status: not_applicable` and names the change. Run `CREATE HYPOTHETICAL PROJECTION` again to use the new structure.
+- Since version 27.1, each `EXPLAIN WHATIF` checks the stored definition again against the table as it is now, with the checks of `CREATE`. After an `ALTER` that keeps the definition valid, the estimate uses the changed table. If the table no longer accepts the definition, `EXPLAIN WHATIF` fails with the error of that check, and the message names the projection. Drop the projection to continue.
 
 ## Required privileges {#required-privileges}
 

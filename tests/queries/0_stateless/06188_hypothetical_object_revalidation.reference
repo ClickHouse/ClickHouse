@@ -1,0 +1,49 @@
+--- COLUMNS(a, b) EXCEPT b, then a new type of b ---
+With p (normal projection, hypothetical):
+status:       applicable
+twin: ok
+--- a new table setting ---
+With i_b (minmax, hypothetical):
+status:       applicable
+With p_b (normal projection, hypothetical):
+status:       applicable
+twin: ok
+--- a real index under the name of the hypothetical one ---
+ILLEGAL_COLUMN
+ILLEGAL_COLUMN
+--- a new type of a column that the index reads: the estimate is empirical ---
+With i_b (minmax, hypothetical):
+status:       applicable
+skip_ratio:   90.0%
+source:           empirical
+twin: ok
+--- a new column under *: the estimate reads it ---
+With p (normal projection, hypothetical):
+status:       applicable
+twin: ok
+--- a dropped column that the index reads: the error names the index ---
+UNKNOWN_IDENTIFIER
+hypothetical index `i_c`
+--- a dropped column that the projection reads: the error names the projection ---
+UNKNOWN_IDENTIFIER
+hypothetical projection `p_c`
+--- a temporary table: the error names the table as the session knows it, and its advice drops the object ---
+of table tmp
+DROP HYPOTHETICAL INDEX `i_c` ON tmp
+of table tmp
+DROP HYPOTHETICAL PROJECTION `p_c` ON tmp
+0	0
+--- a column that EXCEPT STRICT or REPLACE STRICT names becomes MATERIALIZED or ALIAS: the error of ADD PROJECTION ---
+* EXCEPT STRICT b, MATERIALIZED: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
+* EXCEPT STRICT b, ALIAS: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
+* REPLACE STRICT (a + 1 AS b), MATERIALIZED: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
+* REPLACE STRICT (a + 1 AS b), ALIAS: (BAD_ARGUMENTS), twin: (BAD_ARGUMENTS)
+--- a subquery over a table of the same database, then EXPLAIN WHATIF in another database ---
+With p (normal projection, hypothetical):
+status:       applicable
+twin: ok
+--- without SHOW COLUMNS an estimate with a hypothetical index is denied ---
+ACCESS_DENIED
+SHOW COLUMNS
+--- without SELECT on a column of a hypothetical index the error does not say to drop the index ---
+ACCESS_DENIED

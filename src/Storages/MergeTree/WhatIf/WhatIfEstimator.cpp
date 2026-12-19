@@ -8,7 +8,9 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/traverseQueryTree.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
+#include <Interpreters/WhatIf/InterpreterHypotheticalObjectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
@@ -128,6 +130,12 @@ std::shared_ptr<MergeTreeData> tryResolveSingleMergeTree(const QueryTreeNodePtr 
     return result;
 }
 
+StorageMetadataPtr getCurrentMetadata(const MergeTreeData & data, const ContextPtr & context)
+{
+    const auto metadata = data.getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
+    return StorageMetadataPtr(metadata);
+}
+
 /// the baseline counts the marks after the skip indexes of the table, so its reads do not defer them to the data read
 ContextMutablePtr withSkipIndexesInIndexAnalysis(const ContextPtr & context)
 {
@@ -161,14 +169,90 @@ void appendNoCandidatesRow(WhatIfResult & result)
     result.candidates.push_back(std::move(none));
 }
 
+/// the stored hypothetical objects of the table, each validated against the table as it is now, as `CREATE` validates it
+struct HypotheticalObjects
+{
+    std::vector<HypotheticalObjectStore::Entry> indexes;
+    std::vector<HypotheticalObjectStore::ProjectionEntry> projections;
+};
+
+/// A query cannot name `_temporary_and_external_tables`, so a temporary table is named as its session knows it.
+String getTableNameForUser(const StorageID & table_id, const ContextPtr & context)
+{
+    if (table_id.getDatabaseName() == DatabaseCatalog::TEMPORARY_DATABASE && context->hasSessionContext())
+    {
+        for (const auto & [name, table] : context->getSessionContext()->getExternalTables())
+            if (table->getStorageID().uuid == table_id.uuid)
+                return backQuoteIfNeed(name);
+    }
+    return table_id.getFullTableName();
+}
+
+HypotheticalObjects validateHypotheticalObjects(
+    const HypotheticalObjectStore & store, const MergeTreeData & data, const StorageMetadataPtr & metadata, const ContextPtr & context)
+{
+    const auto table_id = data.getStorageID();
+    const String table_name = getTableNameForUser(table_id, context);
+    HypotheticalObjects objects{store.getForTable(table_id), store.getProjectionsForTable(table_id)};
+    if (!objects.indexes.empty())
+        checkHypotheticalObjectTableAccess(/* is_projection = */ false, table_id.getDatabaseName(), table_id.getTableName(), context);
+    if (!objects.projections.empty())
+        checkHypotheticalObjectTableAccess(/* is_projection = */ true, table_id.getDatabaseName(), table_id.getTableName(), context);
+
+    for (auto & entry : objects.indexes)
+    {
+        const ASTPtr declaration = entry.index.definition_ast;
+        auto validate = [&](auto && step)
+        {
+            try
+            {
+                step();
+            }
+            catch (Exception & e)
+            {
+                e.addMessage(
+                    "While validating hypothetical index {} of table {} against the table as it is now. "
+                    "Drop it with DROP HYPOTHETICAL INDEX {} ON {}",
+                    backQuote(entry.name()), table_name, backQuote(entry.name()), table_name);
+                throw;
+            }
+        };
+        validate([&] { entry.index = describeHypotheticalIndex(declaration, metadata, context); });
+        /// a missing grant does not make the definition wrong
+        checkHypotheticalIndexColumnsAccess(entry.index, declaration, table_id, metadata, context);
+        validate([&] { validateHypotheticalIndex(entry.index, declaration, data, metadata, context); });
+    }
+    for (auto & entry : objects.projections)
+    {
+        try
+        {
+            entry.projection = buildHypotheticalProjection(entry.projection.definition_ast, data, metadata, context);
+        }
+        catch (Exception & e)
+        {
+            e.addMessage(
+                "While validating hypothetical projection {} of table {} against the table as it is now. "
+                "Drop it with DROP HYPOTHETICAL PROJECTION {} ON {}",
+                backQuote(entry.name()), table_name, backQuote(entry.name()), table_name);
+            throw;
+        }
+        /// the estimate reads the projection's columns
+        if (!entry.projection.required_columns.empty())
+            context->checkAccess(
+                AccessType::SELECT,
+                table_id,
+                metadata->getColumns().getColumnNamesForSelectAccessCheck(entry.projection.required_columns, context, table_id));
+    }
+    return objects;
+}
+
 /// nothing was scanned, so every candidate gets the same reason
-WhatIfResult buildResultWithoutScan(
-    const MergeTreeData & data, const HypotheticalObjectStore & store, const String & reason, const ContextPtr & context)
+WhatIfResult buildResultWithoutScan(const MergeTreeData & data, const HypotheticalObjects & objects, const String & reason)
 {
     WhatIfResult result;
     result.database = data.getStorageID().getDatabaseName();
     result.table = data.getStorageID().getTableName();
-    for (const auto & hypothetical : store.getForTable(data.getStorageID()))
+    for (const auto & hypothetical : objects.indexes)
     {
         WhatIfCandidateResult r;
         r.name = hypothetical.index.name;
@@ -177,15 +261,13 @@ WhatIfResult buildResultWithoutScan(
         r.not_applicable_reason = reason;
         result.candidates.push_back(std::move(r));
     }
-    auto metadata = data.getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
-    for (const auto & hypothetical : store.getProjectionsForTable(data.getStorageID()))
+    for (const auto & hypothetical : objects.projections)
     {
         WhatIfCandidateResult r;
         r.name = hypothetical.projection.name;
         r.type = hypothetical.projection.type == ProjectionDescription::Type::Aggregate ? "aggregate projection" : "normal projection";
         r.status = WhatIfCandidateResult::NotApplicable;
         r.not_applicable_reason = reason;
-        refreshHypotheticalProjection(hypothetical, data, metadata, context, r.not_applicable_reason);
         result.candidates.push_back(std::move(r));
     }
     if (result.candidates.empty())
@@ -270,13 +352,6 @@ WhatIfCandidateResult evaluateIndex(
     }
 
     const auto & metadata = read_step->getStorageMetadata();
-    const auto change = hypothetical.binding.changeIn(*metadata, context, data.getStorageID());
-    if (!change.empty())
-    {
-        result.status = WhatIfCandidateResult::NotApplicable;
-        result.not_applicable_reason = "Hypothetical index no longer matches the table: " + change + ". Run CREATE HYPOTHETICAL INDEX again";
-        return result;
-    }
     /// keeps a reference to `hypothetical.index`
     auto index_helper = MergeTreeIndexFactory::instance().get(metadata, hypothetical.index, *data.getSettings());
 
@@ -426,12 +501,14 @@ WhatIfResult estimateHypotheticalObjects(
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "EXPLAIN WHATIF does not support a recursive CTE in a query whose plan reads no MergeTree family table");
 
-        const auto & store = local_context->getHypotheticalObjectStore();
         if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
         {
+            const auto objects
+                = validateHypotheticalObjects(context->getHypotheticalObjectStore(), *mt, getCurrentMetadata(*mt, context), context);
+
             /// Empty table -> ReadNothing, report a zero baseline
             if (mt->getActivePartsCount() == 0)
-                return buildResultWithoutScan(*mt, store, "Table is empty, so there is no data to estimate a benefit", local_context);
+                return buildResultWithoutScan(*mt, objects, "Table is empty, so there is no data to estimate a benefit");
 
             /// The plan answers the query without reading the table's parts at all: a trivial
             /// count, a minmax_count or exact-count projection, or a projection that selected no
@@ -454,10 +531,7 @@ WhatIfResult estimateHypotheticalObjects(
             }
 
             return buildResultWithoutScan(
-                *mt,
-                store,
-                "The query is answered without reading the table's parts, so an index on them would not be read",
-                local_context);
+                *mt, objects, "The query is answered without reading the table's parts, so an index on them would not be read");
         }
 
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -502,6 +576,13 @@ WhatIfResult estimateHypotheticalObjects(
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN WHATIF: query analysis result is not available");
     const auto & analysis = *analysis_ptr;
 
+    /// the candidates scan with the read step's metadata; a read served from a projection carries the projection's and scans nothing
+    const auto objects = validateHypotheticalObjects(
+        context->getHypotheticalObjectStore(),
+        data,
+        analysis.readFromProjection() ? getCurrentMetadata(data, context) : read_step->getStorageMetadata(),
+        context);
+
     const RangesInDataParts & baseline_parts = analysis.parts_with_ranges;
 
     WhatIfResult result;
@@ -543,9 +624,8 @@ WhatIfResult estimateHypotheticalObjects(
                     backQuoteIfNeed(name));
     };
 
-    const auto & store = context->getHypotheticalObjectStore();
-    auto hypo_indexes = store.getForTable(data.getStorageID());
-    const auto hypo_projections = store.getProjectionsForTable(data.getStorageID());
+    const auto & hypo_indexes = objects.indexes;
+    const auto & hypo_projections = objects.projections;
     WhatIfScanBudget scan_budget;
     /// the read limits of a query count all its reads, also the ones that build the sets of `IN` subqueries
     auto count_reads_since = [&](const ProgressValues & before)
