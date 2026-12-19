@@ -64,6 +64,55 @@ $reader.Close()
 $conn.Close()
 ```
 
+## Instalación en Linux {#installation-on-linux}
+
+Cada versión publicada en
+[https://github.com/ClickHouse/clickhouse-odbc/releases/latest](https://github.com/ClickHouse/clickhouse-odbc/releases/latest)
+incluye un controlador precompilado para Linux x86&#95;64, `clickhouse-odbc-linux-Clang-UnixODBC-Release.zip`. El controlador se utiliza
+a través del gestor de controladores [unixODBC](https://www.unixodbc.org/), por lo que primero debe instalar unixODBC, por ejemplo, con
+`sudo apt install unixodbc` en Debian y Ubuntu.
+
+Descargue el archivo comprimido y extraiga el controlador, por ejemplo, en `/opt/clickhouse-odbc`:
+
+```bash
+curl -LO https://github.com/ClickHouse/clickhouse-odbc/releases/latest/download/clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+unzip clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+sudo mkdir -p /opt/clickhouse-odbc
+sudo tar -xzf clickhouse-odbc-*-Linux.tar.gz -C /opt/clickhouse-odbc --strip-components=1
+```
+
+El archivo comprimido contiene el controlador ANSI `lib/libclickhouseodbc.so`, el controlador Unicode `lib/libclickhouseodbcw.so` y
+archivos de configuración de ejemplo en `share/doc/clickhouse-odbc/config`.
+
+Para registrar los controladores, añada lo siguiente a `/etc/odbcinst.ini`:
+
+```ini
+[ClickHouse ODBC Driver (ANSI)]
+Description = ODBC Driver (ANSI) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbc.so
+
+[ClickHouse ODBC Driver (Unicode)]
+Description = ODBC Driver (Unicode) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbcw.so
+```
+
+A continuación, defina un origen de datos en `~/.odbc.ini` e indique su URL, usuario y contraseña:
+
+```ini
+[ClickHouse]
+Driver   = ClickHouse ODBC Driver (Unicode)
+Url      = http://127.0.0.1:8123/
+Username = default
+Password =
+```
+
+Para probar el controlador, ejecute una consulta con la herramienta `isql` incluida en unixODBC. Debería mostrar la versión de su
+servidor de ClickHouse:
+
+```bash
+echo "select version()" | isql -b ClickHouse
+```
+
 ## Parámetros de configuración {#configuration-parameters}
 
 Los siguientes parámetros son los ajustes más utilizados para establecer una conexión con el controlador ODBC de
@@ -102,6 +151,62 @@ Driver={ClickHouse ODBC Driver (Unicode)};Url=http://localhost:8123/;Username=de
 ```plaintext
 Driver={ClickHouse ODBC Driver (Unicode)};Url=https://you-instance-url.gcp.clickhouse.cloud:8443/;Username=default;Password=your-password
 ```
+
+## TLS poscuántico {#post-quantum-tls}
+
+El controlador no dispone de ningún parámetro de configuración para el intercambio de claves TLS. Es su biblioteca TLS la que determina los grupos de intercambio de claves que ofrece el controlador,
+y el servidor elige uno de ellos. Un intercambio de claves poscuántico solo es posible en conexiones HTTPS con TLS 1.3.
+Con su configuración predeterminada, ClickHouse 25.11 y versiones posteriores, así como la versión 25.8 LTS a partir de la 25.8.23, seleccionan el grupo
+híbrido `X25519MLKEM768` cuando el cliente lo ofrece. Si un proxy o un balanceador de carga termina la conexión TLS, el controlador negocia
+el grupo con ese componente, no con ClickHouse. Para obtener información sobre el lado del servidor y sobre cómo comprobar qué negocia un endpoint de servidor,
+consulte
+[¿Usa ClickHouse criptografía poscuántica?](/es/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography).
+
+* **Linux:** El controlador incluye su propio OpenSSL, enlazado estáticamente, por lo que la versión de OpenSSL del sistema no
+  importa. A partir de la versión 1.6.0, se trata de OpenSSL 3.5. Las versiones anteriores incluyen un OpenSSL más antiguo sin grupos
+  poscuánticos. Si la variable de entorno `OPENSSL_CONF` está definida, el controlador lee el archivo de configuración de OpenSSL que
+  esta indica. Si no lo está, el controlador lee `/etc/ssl/openssl.cnf`. Si ese archivo no contiene ningún parámetro de configuración `Groups`, el controlador ofrece
+  primero `X25519MLKEM768`. Con un servidor que admite un grupo clásico pero no `X25519MLKEM768`, utiliza ese
+  grupo clásico. De los grupos híbridos, el controlador solo ofrece `X25519MLKEM768` de forma predeterminada. Con un servidor que
+  solo admite otro grupo híbrido, por ejemplo `SecP256r1MLKEM768` o `SecP384r1MLKEM1024`, el handshake TLS
+  falla.
+
+  Un parámetro de configuración `Groups` reemplaza los grupos que ofrece el controlador. El archivo de una distribución de Linux puede definirlo: por
+  ejemplo, en Rocky Linux 9.9 la política criptográfica predeterminada solo define grupos clásicos. El archivo de
+  [Cómo exigirlo](/es/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)
+  muestra dónde se coloca el parámetro. En un parámetro `Groups`, `DEFAULT` es la lista de grupos que ofrece el controlador cuando no hay ningún
+  parámetro `Groups`. Con `Groups = DEFAULT`, el controlador ofrece `X25519MLKEM768` y los grupos clásicos predeterminados. Para
+  añadir un grupo, colóquelo después de `DEFAULT`. Por ejemplo, para un servidor que solo admite `SecP384r1MLKEM1024`, defina
+  `Groups = DEFAULT:SecP384r1MLKEM1024`. Para el intercambio de claves poscuántico con un servidor de ClickHouse con su
+  configuración predeterminada, una lista sin `DEFAULT` debe incluir `X25519MLKEM768`. Para conectarse también a un servidor que solo tenga
+  grupos clásicos, la lista debe incluir uno de ellos, por ejemplo `X25519`, `P-256` o `P-384`. Con la lista
+  `X25519MLKEM768:X25519`, un servidor que admite TLS 1.3 y solo `P-256` o `P-384` rechaza la conexión. Si un
+  parámetro `Groups` menciona un grupo que el OpenSSL incluido no reconoce, el controlador ignora el parámetro sin mostrar ningún
+  error y ofrece sus grupos predeterminados. Por lo tanto, si hay un nombre de grupo mal escrito en el archivo de &quot;Cómo exigirlo&quot;, el
+  controlador puede conectarse con un grupo clásico.
+
+  Cuando `OPENSSL_CONF` apunta al archivo de
+  [Cómo exigirlo](/es/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it),
+  el controlador no ofrece ningún grupo aparte de `X25519MLKEM768`. En ese caso, una conexión a un servidor que admite TLS 1.3 pero no
+  `X25519MLKEM768` falla con SQLSTATE `HY000` y el mensaje `TLS connect error: ... handshake failure`. El
+  controlador ignora la línea `MinProtocol` del archivo y también acepta TLS 1.2. Por tanto, con un servidor que solo admite
+  TLS 1.2, puede conectarse mediante un intercambio de claves RSA o DHE, que no es poscuántico. `OPENSSL_CONF` también se aplica
+  a las demás bibliotecas OpenSSL de la aplicación, no solo al controlador.
+
+  De forma predeterminada, `SQLConnect` y `SQLDriverConnect` no abren una conexión con el servidor. Es la primera llamada que envía una
+  consulta la que devuelve el error de TLS, por ejemplo `SQLExecDirect`, `SQLExecute`, `SQLNumResultCols` después de `SQLPrepare`,
+  `SQLTables`, `SQLColumns` y `SQLGetInfo` con `SQL_DBMS_VER`. Si el DSN o la cadena de conexión definen
+  `VerifyConnectionEarly=on`, es `SQLConnect` o `SQLDriverConnect` quien devuelve el error.
+* **macOS:** El controlador utiliza el mismo OpenSSL incluido que en Linux, no la pila TLS de macOS. Se aplica lo indicado para
+  Linux.
+* **Windows:** El controlador utiliza la pila TLS de Windows (Schannel), por lo que los grupos se definen en la configuración de Windows.
+  Schannel admite grupos híbridos solo a partir de las compilaciones de Windows 11 y Windows Server 2025 Insider Preview que
+  indica Microsoft. En Windows, `X25519MLKEM768` se denomina `x25519_mlkem768`. Los grupos híbridos solo funcionan con TLS 1.3
+  y están desactivados de forma predeterminada. El administrador del equipo puede activarlos mediante directivas de grupo (Group Policy) o con los cmdlets de PowerShell
+  para TLS. Consulte
+  [Grupos admitidos de TLS en Windows](https://learn.microsoft.com/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later).
+  Conserve los grupos clásicos en la lista. Windows utiliza únicamente los grupos de la lista, y un servidor que no admita el grupo
+  híbrido necesita un grupo clásico.
 
 ## Integración con Microsoft Power BI {#powerbi-integration}
 

@@ -152031,47 +152031,47 @@
     },
     {
       "fileId": "c78d6d5e3b124c02ce467c5d6995dc60c56c4fee55ca7861825ed56ec65aa49f",
-      "versionId": "61c50a299b98a6cfa2ae80ca1da194491e4118fc8bba7d1adc24ac365825fb0a",
+      "versionId": "ff3851039688e6f9b62078fe633991b5d57fce7ab96d24ba3246166b60d2b94c",
       "translations": {
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.163Z",
-          "fileName": "zh/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
-          "postProcessHash": "9cdf85acce9c2583ead484f25d6b7ada7b14eea22146b24cea0ad7f513eb3369"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.170Z",
-          "fileName": "es/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
-          "postProcessHash": "1349550e83e062224e4fe05d0dbebe545409cdb190f14cebbfa70892489b3316"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.366Z",
-          "fileName": "ja/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
-          "postProcessHash": "62ffc0feec7c7860f24578526559cf0017dcd7572510bb5abf8a0e149ebdf14b"
+        "ru": {
+          "updatedAt": "2026-12-19T11:37:42.594Z",
+          "fileName": "ru/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
+          "postProcessHash": "d6c598c05513459cd8dc4917e7cad5332e92ea779df71739fff53cc022d44428"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.609Z",
+          "updatedAt": "2026-12-19T11:37:42.594Z",
           "fileName": "pt-BR/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
-          "postProcessHash": "9f20ac7285356ebb9c2ed315a0f2c215bf08d1bff439bd2378e15fc765b3d5c8"
+          "postProcessHash": "251aa4fae3e869ff058b203a9a12e5769dd252542cc9328a77a5ad664095e569"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T11:37:42.594Z",
+          "fileName": "es/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
+          "postProcessHash": "7a8d0445e8bccf670811d43783d9c459d581a660de04eee23fb9409fbbf5f5ae"
+        },
+        "zh": {
+          "updatedAt": "2026-12-19T11:37:42.594Z",
+          "fileName": "zh/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
+          "postProcessHash": "1a8365cb1f86cc89895d26777dbc6cac72b0150fb7484b7f4033657f8c6e621a"
+        },
+        "ja": {
+          "updatedAt": "2026-12-19T11:37:42.595Z",
+          "fileName": "ja/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
+          "postProcessHash": "fcc6c5e17071438a1b147dac4abd4458e90d760aae0a73cba7e4d93dbf1dd9d7"
         },
         "fr": {
-          "updatedAt": "2026-11-25T16:59:39.623Z",
+          "updatedAt": "2026-12-19T11:37:42.595Z",
           "fileName": "fr/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
-          "postProcessHash": "589fad44dda751eae5c42a5c57b5b5ddd97fd9a950b49023f60742d2182aca51"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.642Z",
-          "fileName": "ru/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
-          "postProcessHash": "0d3288af9491069e1ac8ac3616162a73e2a6a7b90ba65920215d91b0b4f376d7"
-        },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:39.785Z",
-          "fileName": "ko/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
-          "postProcessHash": "a5b8e93f426d61da4e32b9578af2b0682406f8d06e4934f9679993e89f7a51cf"
+          "postProcessHash": "6973bd88924e0bb3eb3d8ea62ae7868bc6d3164945a964c06148830d1ebf0bbd"
         },
         "ar": {
-          "updatedAt": "2026-11-25T16:59:39.846Z",
+          "updatedAt": "2026-12-19T11:37:42.595Z",
           "fileName": "ar/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
-          "postProcessHash": "20df3542ab7930b9971979f94bd1c8fa6ca13eacc28134375db21adebd550cb6"
+          "postProcessHash": "485272a23674ae3713d983e5f3a2d132d9a22f020b0e3b96f60772180be4a3a5"
+        },
+        "ko": {
+          "updatedAt": "2026-12-19T11:37:42.595Z",
+          "fileName": "ko/concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx",
+          "postProcessHash": "2ee6c4634dea756638e3ab9ddb26d9441ad83e076651b26ea0dac5e635c3d56c"
         }
       },
       "fileName": "concepts/features/connect-to-clickhouse/drivers/odbc/index.mdx"
@@ -159692,47 +159692,47 @@
     },
     {
       "fileId": "aac9a24ae0ca3123538952bd169b58451a675a2c12a5bea0c815afb6a0fd202c",
-      "versionId": "521cd38622ce2b0035f88a6d51884907e3b6acafe1bc8ded79e4cb87d53601fe",
+      "versionId": "61ce0cf0c95327c6bd5b0ce829bccefbcd2513585b89f68e5a7ec734943ee6f5",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-19T06:37:28.323Z",
+          "updatedAt": "2026-12-19T11:37:42.592Z",
           "fileName": "es/clickstack/observability/features/apps/overview.mdx",
-          "postProcessHash": "745c5a728598c1bba3bcb94d2a275d03a5f2392519955b3d26843a5f36c5dffb"
-        },
-        "ja": {
-          "updatedAt": "2026-12-19T06:37:28.323Z",
-          "fileName": "ja/clickstack/observability/features/apps/overview.mdx",
-          "postProcessHash": "ddcd7eecb125f6343c1a6a31c13d42eb91935bf2e0707828b3c71cf86cf93b13"
+          "postProcessHash": "3a6a7ef450efc9fe4f1ba42b056a898629fb034b3753df207a859470b8e95477"
         },
         "ko": {
-          "updatedAt": "2026-12-19T06:37:28.324Z",
+          "updatedAt": "2026-12-19T11:37:42.593Z",
           "fileName": "ko/clickstack/observability/features/apps/overview.mdx",
-          "postProcessHash": "27ca2cec723d45d59a21a5008a425e95618c420ca71faba4b274486213c55b9c"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-19T06:37:28.324Z",
-          "fileName": "pt-BR/clickstack/observability/features/apps/overview.mdx",
-          "postProcessHash": "a256951079fc9412ae513015d9710b2e072d65a3b874f9a043f99e15fdfef79f"
-        },
-        "ru": {
-          "updatedAt": "2026-12-19T06:37:28.324Z",
-          "fileName": "ru/clickstack/observability/features/apps/overview.mdx",
-          "postProcessHash": "b8e5ecfa8f0ee8ca8a22c82aebf24ccf3dbdee968055a3dcad012201e4a21ff5"
+          "postProcessHash": "5711083e8e30ba00c32e616c4557cc2dc307eabcf515030d61cdb397e63d17bf"
         },
         "zh": {
-          "updatedAt": "2026-12-19T06:37:28.324Z",
+          "updatedAt": "2026-12-19T11:37:42.593Z",
           "fileName": "zh/clickstack/observability/features/apps/overview.mdx",
-          "postProcessHash": "6bd056990cc7851771e378644a0a2e82db0067aa1594446bdd60cd4f69349ead"
+          "postProcessHash": "952968cd59b5b10b0c96800aaeb44b8b9ef6483f28819de187241cb75a1f1ec8"
         },
-        "ar": {
-          "updatedAt": "2026-12-19T06:37:28.324Z",
-          "fileName": "ar/clickstack/observability/features/apps/overview.mdx",
-          "postProcessHash": "ca91e26372b7a205d1803fb90c988c135a6a64b45c2d9a9a42a6397d063c1148"
+        "pt-BR": {
+          "updatedAt": "2026-12-19T11:37:42.593Z",
+          "fileName": "pt-BR/clickstack/observability/features/apps/overview.mdx",
+          "postProcessHash": "a095decd63dfeaba614168028775b476db8c091ded7a1e88f9388e991569f6ac"
         },
         "fr": {
-          "updatedAt": "2026-12-19T06:37:28.324Z",
+          "updatedAt": "2026-12-19T11:37:42.593Z",
           "fileName": "fr/clickstack/observability/features/apps/overview.mdx",
-          "postProcessHash": "0b304e95164ed21bedf443250fa9ed11250fc8ab2ffec0728554d4d8771a0e4f"
+          "postProcessHash": "251cb068ca4caafd14158b632c8ac954b1ca07f96ba0c14d3c10615e4b1424c5"
+        },
+        "ru": {
+          "updatedAt": "2026-12-19T11:37:42.594Z",
+          "fileName": "ru/clickstack/observability/features/apps/overview.mdx",
+          "postProcessHash": "c2bee1483d6c3aa93e04fd2c698bf194ff2557fc0a9a8f8be764f34be99c7612"
+        },
+        "ja": {
+          "updatedAt": "2026-12-19T11:37:42.594Z",
+          "fileName": "ja/clickstack/observability/features/apps/overview.mdx",
+          "postProcessHash": "db93753498995247b22e54ea3ed2be5349902d3a8551c956910dd9ed5a1df7fe"
+        },
+        "ar": {
+          "updatedAt": "2026-12-19T11:37:42.594Z",
+          "fileName": "ar/clickstack/observability/features/apps/overview.mdx",
+          "postProcessHash": "c55c3cb8ab8c46e3ec84b2239d55559a072d3b6653df20c17f03bbf862ada9b1"
         }
       },
       "fileName": "clickstack/observability/features/apps/overview.mdx"

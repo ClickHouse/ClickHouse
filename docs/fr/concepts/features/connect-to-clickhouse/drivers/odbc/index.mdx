@@ -64,6 +64,55 @@ $reader.Close()
 $conn.Close()
 ```
 
+## Installation sous Linux {#installation-on-linux}
+
+Chaque version disponible à l&#39;adresse
+[https://github.com/ClickHouse/clickhouse-odbc/releases/latest](https://github.com/ClickHouse/clickhouse-odbc/releases/latest)
+inclut un driver précompilé pour Linux x86&#95;64, `clickhouse-odbc-linux-Clang-UnixODBC-Release.zip`. Le driver s&#39;utilise
+via le gestionnaire de drivers [unixODBC](https://www.unixodbc.org/) ; installez donc d&#39;abord unixODBC, par exemple avec
+`sudo apt install unixodbc` sous Debian et Ubuntu.
+
+Téléchargez l&#39;archive et extrayez le driver, par exemple dans `/opt/clickhouse-odbc` :
+
+```bash
+curl -LO https://github.com/ClickHouse/clickhouse-odbc/releases/latest/download/clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+unzip clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+sudo mkdir -p /opt/clickhouse-odbc
+sudo tar -xzf clickhouse-odbc-*-Linux.tar.gz -C /opt/clickhouse-odbc --strip-components=1
+```
+
+L&#39;archive contient le driver ANSI `lib/libclickhouseodbc.so`, le driver Unicode `lib/libclickhouseodbcw.so`, ainsi que
+des exemples de fichiers de configuration dans `share/doc/clickhouse-odbc/config`.
+
+Enregistrez les drivers en ajoutant les lignes suivantes au fichier `/etc/odbcinst.ini` :
+
+```ini
+[ClickHouse ODBC Driver (ANSI)]
+Description = ODBC Driver (ANSI) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbc.so
+
+[ClickHouse ODBC Driver (Unicode)]
+Description = ODBC Driver (Unicode) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbcw.so
+```
+
+Définissez ensuite une source de données dans `~/.odbc.ini` en indiquant votre URL, votre nom d&#39;utilisateur et votre mot de passe :
+
+```ini
+[ClickHouse]
+Driver   = ClickHouse ODBC Driver (Unicode)
+Url      = http://127.0.0.1:8123/
+Username = default
+Password =
+```
+
+Pour tester le driver, exécutez une requête avec l&#39;outil `isql` fourni avec unixODBC. Elle devrait afficher la version de votre
+serveur ClickHouse :
+
+```bash
+echo "select version()" | isql -b ClickHouse
+```
+
 ## Paramètres de configuration {#configuration-parameters}
 
 Les paramètres ci-dessous sont les plus couramment utilisés pour établir une connexion avec le pilote ODBC
@@ -102,6 +151,62 @@ Driver={ClickHouse ODBC Driver (Unicode)};Url=http://localhost:8123/;Username=de
 ```plaintext
 Driver={ClickHouse ODBC Driver (Unicode)};Url=https://you-instance-url.gcp.clickhouse.cloud:8443/;Username=default;Password=your-password
 ```
+
+## TLS post-quantique {#post-quantum-tls}
+
+Le driver ne propose aucun paramètre pour l&#39;échange de clés TLS. C&#39;est sa bibliothèque TLS qui détermine les groupes d&#39;échange de clés proposés par le driver,
+et le serveur en sélectionne un. Un échange de clés post-quantique n&#39;est possible que pour les connexions HTTPS, avec TLS 1.3.
+Avec leur configuration par défaut, ClickHouse 25.11 et les versions ultérieures, ainsi que la version LTS 25.8 à partir de 25.8.23, sélectionnent le groupe
+hybride `X25519MLKEM768` lorsque le client le propose. Si un proxy ou un répartiteur de charge termine la connexion TLS, le driver négocie
+le groupe avec ce composant, et non avec ClickHouse. Pour la configuration côté serveur, et pour savoir comment vérifier ce que négocie un endpoint de serveur,
+consultez
+[Does ClickHouse use post-quantum cryptography?](/fr/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography).
+
+* **Linux :** Le driver inclut sa propre bibliothèque OpenSSL, liée statiquement ; la version d’OpenSSL du système n’a donc
+  pas d’importance. Depuis la version 1.6.0, il s’agit d’OpenSSL 3.5. Les versions antérieures incluent un OpenSSL plus ancien sans groupes
+  post-quantiques. Si la variable d’environnement `OPENSSL_CONF` est définie, le driver lit le fichier de configuration OpenSSL qu’elle
+  désigne. Sinon, le driver lit `/etc/ssl/openssl.cnf`. Si ce fichier ne contient aucun paramètre `Groups`, le driver propose
+  `X25519MLKEM768` en premier. Avec un serveur qui prend en charge un groupe classique mais pas `X25519MLKEM768`, il utilise ce
+  groupe classique. Parmi les groupes hybrides, le driver ne propose par défaut que `X25519MLKEM768`. Avec un serveur qui
+  ne prend en charge qu’un autre groupe hybride, par exemple `SecP256r1MLKEM768` ou `SecP384r1MLKEM1024`, la poignée de main TLS
+  échoue.
+
+  Un paramètre `Groups` remplace les groupes proposés par le driver. Le fichier d’une distribution Linux peut le définir : par
+  exemple, sur Rocky Linux 9.9, la politique cryptographique par défaut ne définit que des groupes classiques. Le fichier présenté dans
+  [Comment l’exiger](/fr/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)
+  montre où placer ce paramètre. Dans un paramètre `Groups`, `DEFAULT` désigne la liste des groupes que le driver propose en l’absence de
+  paramètre `Groups`. Avec `Groups = DEFAULT`, le driver propose `X25519MLKEM768` et les groupes classiques par défaut. Pour
+  ajouter un groupe, placez-le après `DEFAULT`. Par exemple, pour un serveur qui ne prend en charge que `SecP384r1MLKEM1024`, définissez
+  `Groups = DEFAULT:SecP384r1MLKEM1024`. Pour un échange de clés post-quantique avec un serveur ClickHouse dans sa configuration
+  par défaut, une liste sans `DEFAULT` doit inclure `X25519MLKEM768`. Pour pouvoir également vous connecter à un serveur qui ne prend en charge que des
+  groupes classiques, la liste doit inclure l’un d’entre eux, par exemple `X25519`, `P-256` ou `P-384`. Avec la liste
+  `X25519MLKEM768:X25519`, un serveur qui prend en charge TLS 1.3 et uniquement `P-256` ou `P-384` refuse la connexion. Si un
+  paramètre `Groups` désigne un groupe inconnu de l’OpenSSL intégré, le driver ignore le paramètre sans renvoyer
+  d’erreur. Il propose alors ses groupes par défaut. Ainsi, si un nom de groupe est mal orthographié dans le fichier de « Comment l’exiger », le
+  driver peut se connecter avec un groupe classique.
+
+  Lorsque `OPENSSL_CONF` désigne le fichier présenté dans
+  [Comment l’exiger](/fr/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it),
+  le driver ne propose aucun autre groupe que `X25519MLKEM768`. Une connexion à un serveur qui prend en charge TLS 1.3 mais pas
+  `X25519MLKEM768` échoue alors avec le SQLSTATE `HY000` et le message `TLS connect error: ... handshake failure`. Le
+  driver ignore la ligne `MinProtocol` du fichier et accepte également TLS 1.2. Avec un serveur qui ne prend en charge que
+  TLS 1.2, il peut alors se connecter avec un échange de clés RSA ou DHE, qui n’est pas post-quantique. `OPENSSL_CONF` s’applique également
+  aux autres bibliothèques OpenSSL de l’application, et pas seulement au driver.
+
+  Par défaut, `SQLConnect` et `SQLDriverConnect` n’ouvrent pas de connexion au serveur. C’est le premier appel envoyant une
+  requête qui renvoie l’erreur TLS, par exemple `SQLExecDirect`, `SQLExecute`, `SQLNumResultCols` après `SQLPrepare`,
+  `SQLTables`, `SQLColumns` et `SQLGetInfo` avec `SQL_DBMS_VER`. Si le DSN ou la chaîne de connexion définit
+  `VerifyConnectionEarly=on`, c’est `SQLConnect` ou `SQLDriverConnect` qui renvoie l’erreur.
+* **macOS :** Le driver utilise le même OpenSSL intégré que sous Linux, et non la pile TLS de macOS. Les indications données pour Linux
+  s’appliquent.
+* **Windows :** Le driver utilise la pile TLS de Windows (Schannel) ; ce sont donc les paramètres de Windows qui déterminent les groupes.
+  Schannel ne prend en charge les groupes hybrides qu&#39;à partir des versions compilées Windows 11 et Windows Server 2025 Insider Preview
+  répertoriées par Microsoft. Sous Windows, `X25519MLKEM768` porte le nom `x25519_mlkem768`. Les groupes hybrides fonctionnent uniquement avec TLS 1.3,
+  et ils sont désactivés par défaut. L&#39;administrateur de la machine les active au moyen d&#39;une stratégie de groupe (Group Policy) ou des cmdlets PowerShell
+  dédiées à TLS. Consultez
+  [TLS supported groups in Windows](https://learn.microsoft.com/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later).
+  Conservez les groupes classiques dans la liste. Windows n&#39;utilise que les groupes de la liste, et un serveur qui ne prend pas en charge le groupe
+  hybride a besoin d&#39;un groupe classique.
 
 ## Intégration de Microsoft Power BI {#powerbi-integration}
 
