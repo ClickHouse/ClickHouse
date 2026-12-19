@@ -115,7 +115,7 @@ Temps passé, en secondes, dans les opérations d’écriture demandées à chaq
 
 ### CGroupMaxCPU {#cgroupmaxcpu}
 
-Le nombre maximal de cœurs CPU selon les CGroups.
+Le nombre maximal de cœurs CPU selon les CGroups : le minimum entre le quota CPU divisé par sa période et le nombre de CPU dans le cpuset effectif.
 
 ### CGroupMemoryInactiveFile {#cgroupmemoryinactivefile}
 
@@ -249,9 +249,17 @@ Somme de la taille de l’ensemble résident (VmRSS) de tous les processus en co
 
 Nombre de processus en cours d’exécution lancés pour les fonctions définies par l’utilisateur `executable` et `executable_pool`, y compris leurs processus descendants.
 
+### FilesystemCacheActiveBytes {#filesystemcacheactivebytes}
+
+Octets uniques du système de fichiers virtuel `cache` servis depuis le cache au cours de la dernière fenêtre d’efficacité complète (`efficiency_window_sec`), arrondis au multiple supérieur de granules de 64 Kio. Seuls les octets servis depuis le cache sont comptabilisés ; une lecture qui remplit le cache ne l’est pas. Pour un succès de cache, ce sont les octets que le cache place dans le tampon de lecture qui sont comptabilisés (un tampon, de taille `prefetch_buffer_size` par défaut, tronqué à la fin de la lecture), et non les octets que la requête décompresse. Une lecture est comptabilisée lorsque le lecteur libère le segment de fichier ; une lecture en fin de fenêtre peut donc être comptabilisée dans la fenêtre suivante. La fenêtre est gelée au plus tard une mise à jour des métriques asynchrones après sa fin. La somme des octets actifs, passifs et inactifs correspond à la taille du cache, hors données temporaires et hors téléchargements en cours.
+
 ### Octets du cache du système de fichiers {#filesystemcachebytes}
 
 Nombre total d’octets dans le système de fichiers virtuel `cache`. Ce cache est stocké sur disque.
+
+### FilesystemCacheBytesBySegmentSize {#filesystemcachebytesbysegmentsize}
+
+Octets présents dans le système de fichiers virtuel `cache`, répartis selon la plage de taille du segment de fichier. La clé correspond à la borne supérieure incluse du bucket de taille, en octets, ou à `inf`. Les données temporaires ne sont pas comptabilisées. Un téléchargement est comptabilisé lorsque le composant de téléchargement libère le segment de fichier.
 
 ### FilesystemCacheCapacity {#filesystemcachecapacity}
 
@@ -260,6 +268,30 @@ Capacité totale du système de fichiers virtuel `cache`. Ce cache est stocké s
 ### FilesystemCacheFiles {#filesystemcachefiles}
 
 Nombre total de segments de fichier mis en cache dans le système de fichiers virtuel `cache`. Ce cache est stocké sur disque.
+
+### FilesystemCacheFileSegmentsBySize {#filesystemcachefilesegmentsbysize}
+
+Nombre de segments de fichier dans le système de fichiers virtuel `cache`, répartis selon la taille de leur plage. La clé correspond à la borne supérieure incluse du bucket de taille, en octets, ou à `inf`. Les données temporaires ne sont pas comptabilisées. Un téléchargement est comptabilisé lorsque le composant de téléchargement libère le segment de fichier.
+
+### FilesystemCacheIdleBytes {#filesystemcacheidlebytes}
+
+Octets du système de fichiers virtuel `cache` situés dans des segments de fichier n&#39;ayant enregistré aucun succès de cache (cache hit) au cours de la dernière fenêtre d&#39;efficacité complète. Les données temporaires ne sont pas comptabilisées.
+
+### FilesystemCacheLargeSegmentsActiveBytes {#filesystemcachelargesegmentsactivebytes}
+
+Part de `FilesystemCacheActiveBytes` correspondant aux grands segments de fichier, c&#39;est-à-dire ceux dont la plage est supérieure à `boundary_alignment`.
+
+### FilesystemCacheLargeSegmentsIdleBytes {#filesystemcachelargesegmentsidlebytes}
+
+Part de `FilesystemCacheIdleBytes` correspondant aux grands segments de fichier, c&#39;est-à-dire ceux dont la plage est supérieure à `boundary_alignment`.
+
+### FilesystemCacheLargeSegmentsPassiveBytes {#filesystemcachelargesegmentspassivebytes}
+
+La part de `FilesystemCachePassiveBytes` correspondant aux segments de fichier de grande taille, c&#39;est-à-dire ceux dont la plage est supérieure à `boundary_alignment`.
+
+### FilesystemCachePassiveBytes {#filesystemcachepassivebytes}
+
+Octets du système de fichiers virtuel `cache` non servis depuis le cache au cours de la dernière fenêtre d&#39;efficacité complète, dans les segments de fichier ayant enregistré au moins un succès de cache. L&#39;efficacité du cache se calcule comme suit : actifs / (actifs + passifs).
 
 ### FilesystemLogsPathAvailableBytes {#filesystemlogspathavailablebytes}
 
@@ -451,7 +483,7 @@ Une métrique interne de l’allocateur mémoire de bas niveau (jemalloc). Voir 
 
 ### jemalloc.mergetree_arena.active_bytes {#jemallocmergetree_arenaactive_bytes}
 
-Octets actifs cumulés dans le pool d’arenas jemalloc MergeTree dédié (arenas `jemalloc.mergetree_arena.count`). Contient l’état à long terme des tables, pour tous les moteurs et pas uniquement MergeTree : l’objet de stockage et ses métadonnées tels que construits par `StorageFactory::get`, ainsi que, pour MergeTree, les métadonnées par part (`SerializationInfoByName`, l’arbre `MergeTreeDataPartChecksums`, les délégués `Poco::LRUCache<String, ColumnSize>` à l’intérieur de chaque `IMergeTreeDataPart`, les maps `ColumnSize`/`IndexSize` par part, `MinMaxIndex`, `VersionMetadataOnDisk` et l’objet `MergeTreeDataPart{Compact,Wide}` lui-même), les métadonnées partagées entre les parts d’une table (`NamesAndTypesList`, `column_name_to_position`, la map `serializations` et `ColumnsSubstreams`, voir `SharedPartColumns.h`) ainsi que les métadonnées par table (clones de `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` initialisés par `setProperties`, l’agrégation `serialization_hints` et le `shared_part_columns_cache`). Les parts actives et les parts obsolètes en attente de nettoyage y contribuent toutes deux. Séparée de l’arena de cache et de l’arena JIT. Les colonnes par part `system.parts.primary_key_bytes_in_memory[_allocated]` et `system.parts.index_granularity_bytes_in_memory[_allocated]` sont des sous-ensembles de cette métrique (lorsque leurs valeurs sont non nulles). L’index primaire est alloué ici même lorsqu’il appartient à `PrimaryIndexCache` (volontairement : le réallouer à la limite du cache pourrait échouer après qu’une part a déjà été validée), de sorte que `PrimaryIndexCacheBytes` chevauche cette métrique.
+Octets actifs cumulés dans le pool dédié d’arènes jemalloc pour MergeTree (arenas `jemalloc.mergetree_arena.count`). Contient l’état à long terme des tables, pour tous les moteurs et pas uniquement MergeTree : l’objet de stockage et ses métadonnées tels que construits par `StorageFactory::get`, ainsi que, pour MergeTree, les métadonnées par part (`SerializationInfoByName`, l’arbre `MergeTreeDataPartChecksums`, le cache des tailles de sous-colonnes de chaque `IMergeTreeDataPart`, les maps `ColumnSize`/`IndexSize` par part, `MinMaxIndex`, `VersionMetadataOnDisk` et l’objet `MergeTreeDataPart{Compact,Wide}` lui-même), les métadonnées partagées entre les parts d’une table (`NamesAndTypesList`, `column_name_to_position`, la map `serializations` et `ColumnsSubstreams`, voir `SharedPartColumns.h`) ainsi que les métadonnées par table (clones de `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` initialisés par `setProperties`, l’agrégation `serialization_hints` et le `shared_part_columns_cache`). Les parts actives et les parts obsolètes en attente de nettoyage y contribuent toutes deux. Séparée de l’arena de cache et de l’arène JIT. Les colonnes par part `system.parts.primary_key_bytes_in_memory[_allocated]` et `system.parts.index_granularity_bytes_in_memory[_allocated]` sont des sous-ensembles de cette métrique (lorsque leurs valeurs sont non nulles). L’index primaire est alloué ici même lorsqu’il appartient à `PrimaryIndexCache` (volontairement : le réallouer à la limite du cache pourrait échouer après qu’une part a déjà été validée), de sorte que `PrimaryIndexCacheBytes` chevauche cette métrique.
 
 ### jemalloc.mergetree_arena.count {#jemallocmergetree_arenacount}
 
@@ -575,7 +607,7 @@ Nombre d’entrées stockées dans le cache en mémoire des logs les plus récen
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-Mémoire occupée par le cache en mémoire des logs les plus récents : les entrées de log elles-mêmes ainsi que le surcoût d&#39;allocation par entrée de log. Il s&#39;agit de la valeur bornée par `latest_logs_cache_size_threshold`
+Mémoire occupée par le cache en mémoire des logs les plus récents : les entrées de log elles-mêmes ainsi que le surcoût d&#39;allocation par entrée de log. Il s&#39;agit de la valeur bornée par `latest_logs_cache_size_threshold`, qui est ignorée pour les logs compressés (`compress_logs`)
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 
