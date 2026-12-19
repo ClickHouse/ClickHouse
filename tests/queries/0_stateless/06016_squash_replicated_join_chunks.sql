@@ -74,3 +74,19 @@ SETTINGS query_plan_min_columns_for_join_lazy_indexing = 1, min_joined_block_siz
 SELECT count(), sum(length(s1) + length(s2) + length(s3)), sum(cityHash64(s1, s2, s3)) FROM squash_dst;
 
 DROP TABLE squash_dst;
+
+-- One chunk repeats a 64 KiB row 2048 times, the other has 2048 distinct rows: the squash keeps both replicated.
+SELECT count(), sum(length(l.s)), sum(cityHash64(l.s))
+FROM (SELECT number AS a, repeat('x', if(number = 0, 65536, 0)) || toString(number) AS s FROM numbers(8192)) AS l
+ALL INNER JOIN (SELECT if(number < 2048, 0, number + 2048) AS a FROM numbers(4096)) AS r ON l.a = r.a
+ALL INNER JOIN (SELECT number AS a FROM numbers(8192)) AS t ON l.a = t.a
+SETTINGS max_block_size = 4096, min_joined_block_size_rows = 4096, query_plan_min_columns_for_join_lazy_indexing = 1,
+    max_memory_usage = 100000000;
+
+-- The same with the repeated row in the second chunk.
+SELECT count(), sum(length(l.s)), sum(cityHash64(l.s))
+FROM (SELECT number AS a, repeat('x', if(number = 4096, 65536, 0)) || toString(number) AS s FROM numbers(8192)) AS l
+ALL INNER JOIN (SELECT if(number < 2048, number, 4096) AS a FROM numbers(4096)) AS r ON l.a = r.a
+ALL INNER JOIN (SELECT number AS a FROM numbers(8192)) AS t ON l.a = t.a
+SETTINGS max_block_size = 4096, min_joined_block_size_rows = 4096, query_plan_min_columns_for_join_lazy_indexing = 1,
+    max_memory_usage = 100000000;

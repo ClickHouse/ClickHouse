@@ -1316,11 +1316,11 @@ ColumnPtr convertToFullColumnIfReplicationNotUseful(const ColumnPtr & column, bo
     return column;
 }
 
-void compactReplicatedColumns(Columns & columns)
+void compactReplicatedColumns(Columns & columns, bool with_size_check)
 {
     /// Step 1: Materialize columns where replication provides no benefit.
     for (auto & col : columns)
-        col = convertToFullColumnIfReplicationNotUseful(col);
+        col = convertToFullColumnIfReplicationNotUseful(col, with_size_check);
 
     /// Step 2: Compact remaining ColumnReplicated columns.
     /// First map shared indexes to the corresponding nested columns and their positions in the original columns.
