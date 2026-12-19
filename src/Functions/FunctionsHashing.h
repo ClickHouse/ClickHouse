@@ -54,6 +54,10 @@
 #include <memory>
 #include <DataTypes/Serializations/ISerialization.h>
 
+#if USE_X86_64_MULTITARGET_CODE
+#include <immintrin.h>
+#endif
+
 /// Hash functions are built on wrapping arithmetic: multiplications by large odd constants,
 /// additions of the length and of the block words. Switch off the check for unsigned integer
 /// overflow for the whole file instead of annotating every single implementation.
@@ -446,6 +450,8 @@ struct MurmurHash2Impl64
 {
     static constexpr auto name = "murmurHash2_64";
     using ReturnType = UInt64;
+    /// `apply` is `MurmurHash64A` with this seed, see `murmurHash64AShortStrings`.
+    static constexpr UInt64 murmur_hash_64a_seed = 0;
 
     static UInt64 apply(const char * data, const size_t size)
     {
@@ -506,6 +512,7 @@ struct GccMurmurHashImpl
 {
     static constexpr auto name = "gccMurmurHash";
     using ReturnType = UInt64;
+    static constexpr UInt64 murmur_hash_64a_seed = 0xc70f6907UL;
 
     static UInt64 apply(const char * data, const size_t size)
     {
@@ -1149,6 +1156,65 @@ public:
 private:
     std::unique_ptr<IFunction> impl;
 };
+
+#if USE_X86_64_MULTITARGET_CODE
+/// If every string of the groups of 8 strings that fit in `num_rows` is shorter than 8 bytes, sets `hashes[i]` to `MurmurHash64A`
+/// of string `i` with `seed` for the rows of these groups, 8 strings at a time, and returns their number, `num_rows` rounded down to a
+/// multiple of 8. Otherwise returns 0 and writes nothing. String `i` is [chars + offsets[i - 1], chars + offsets[i]), as in a
+/// `ColumnString`, so `offsets[-1]` must be readable.
+X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE inline size_t
+murmurHash64AShortStrings(const char * chars, const UInt64 * offsets, size_t num_rows, UInt64 seed, UInt64 * hashes)
+{
+    const __m512i eight = _mm512_set1_epi64(8);
+    for (size_t i = 0; i + 8 <= num_rows; i += 8)
+        if (_mm512_cmpge_epu64_mask(_mm512_sub_epi64(_mm512_loadu_si512(offsets + i), _mm512_loadu_si512(offsets + i - 1)), eight))
+            return 0;
+
+    const __m512i m = _mm512_set1_epi64(0xc6a4a7935bd1e995ULL);
+    const __m512i seeds = _mm512_set1_epi64(seed);
+    const __m512i one = _mm512_set1_epi64(1);
+    /// Copies the low 16-bit word of each 64-bit lane to its 4 words (`vpshufb` indexes bytes within 128-bit lanes).
+    const __m512i low_word_to_all = _mm512_set_epi64(
+        0x0908090809080908ULL, 0x0100010001000100ULL, 0x0908090809080908ULL, 0x0100010001000100ULL,
+        0x0908090809080908ULL, 0x0100010001000100ULL, 0x0908090809080908ULL, 0x0100010001000100ULL);
+    const __m512i word_steps = _mm512_set1_epi64(0x0003000200010000ULL);
+
+    size_t i = 0;
+    for (; i + 8 <= num_rows; i += 8)
+    {
+        const __m512i begins = _mm512_loadu_si512(offsets + i - 1);
+        const __m512i sizes = _mm512_sub_epi64(_mm512_loadu_si512(offsets + i), begins);
+
+        __m512i h = _mm512_xor_si512(seeds, _mm512_mullo_epi64(sizes, m));
+
+        if (const __mmask8 has_tail = _mm512_test_epi64_mask(sizes, sizes))
+        {
+            /// The 8 strings take at most 56 contiguous bytes: load them, zeros after.
+            const UInt64 group_begin = offsets[static_cast<ssize_t>(i) - 1];
+            const __m512i bytes = _mm512_maskz_loadu_epi8(_bzhi_u64(~0ULL, offsets[i + 7] - group_begin), chars + group_begin);
+            /// Lane j takes the 4 words starting at word rel / 2, rel being the offset of string j in `bytes`. With
+            /// one byte shifted out for an odd rel, they start with its at most 7 bytes.
+            const __m512i rel = _mm512_sub_epi64(begins, _mm512_set1_epi64(group_begin));
+            const __m512i word_index = _mm512_add_epi16(_mm512_shuffle_epi8(_mm512_srli_epi64(rel, 1), low_word_to_all), word_steps);
+            __m512i tail = _mm512_permutexvar_epi16(word_index, bytes);
+            tail = _mm512_srlv_epi64(tail, _mm512_slli_epi64(_mm512_and_si512(rel, one), 3));
+            tail = _mm512_and_si512(tail, _mm512_sub_epi64(_mm512_sllv_epi64(one, _mm512_slli_epi64(sizes, 3)), one));
+            h = _mm512_mask_mullo_epi64(h, has_tail, _mm512_xor_si512(h, tail), m);
+        }
+
+        h = _mm512_xor_si512(h, _mm512_srli_epi64(h, 47));
+        h = _mm512_mullo_epi64(h, m);
+        h = _mm512_xor_si512(h, _mm512_srli_epi64(h, 47));
+        _mm512_storeu_si512(hashes + i, h);
+    }
+    return i;
+}
+#else
+inline size_t murmurHash64AShortStrings(const char *, const UInt64 *, size_t, UInt64, UInt64 *)
+{
+    return 0;
+}
+#endif
 
 DECLARE_X86_64_MULTITARGET_CODE(
 
@@ -2028,7 +2094,15 @@ private:
         else if (which.isDecimal512()) executeBigIntType<Decimal512, first>(key_cols, icolumn, vec_to);
         else if (which.isFloat32()) executeIntType<Float32, first>(key_cols, icolumn, vec_to);
         else if (which.isFloat64()) executeIntType<Float64, first>(key_cols, icolumn, vec_to);
-        else if (which.isString()) executeString<first>(key_cols, icolumn, vec_to);
+        else if (which.isString())
+        {
+            if constexpr (BuildArch == TargetArch::x86_64_v4 && first && !Keyed && requires { Impl::murmur_hash_64a_seed; })
+            {
+                if (executeShortStrings(icolumn, vec_to))
+                    return;
+            }
+            executeString<first>(key_cols, icolumn, vec_to);
+        }
         else if (which.isFixedString()) executeString<first>(key_cols, icolumn, vec_to);
         else if (which.isArray()) executeArray<first>(key_cols, from_type, icolumn, vec_to);
         else if (which.isNothing()) executeNothing<first>(key_cols, icolumn, vec_to);
@@ -2263,6 +2337,27 @@ public:
             [[clang::always_inline]] return Impl::apply(value, size);
         else
             return apply(key, value, size);
+    }
+
+    /// The `x86_64_v4` body of `murmurHash2_64` and `gccMurmurHash` hashes a `ColumnString` here when `murmurHash64AShortStrings`
+    /// takes all its groups of 8 rows, then the last `size % 8` rows one at a time. For any other column it returns false without
+    /// writing anything, and `executeString` hashes it.
+    static bool executeShortStrings(const IColumn * column, typename ColumnVector<ToType>::Container & vec_to)
+    {
+        const ColumnString * col_from = checkAndGetColumn<ColumnString>(column);
+        if (!col_from)
+            return false;
+
+        const char * chars = reinterpret_cast<const char *>(col_from->getChars().data());
+        typename ColumnString::OffsetsView offsets = col_from->getOffsets();
+        const size_t size = offsets.size();
+        size_t i = murmurHash64AShortStrings(chars, offsets.data(), size, Impl::murmur_hash_64a_seed, vec_to.data());
+        if (i == 0)
+            return false;
+
+        for (; i < size; ++i)
+            vec_to[i] = Impl::apply(chars + offsets[i - 1], offsets[i] - offsets[i - 1]);
+        return true;
     }
 
     /// For data that is followed by at least 7 readable bytes, such as a value of a padded column.
