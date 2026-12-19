@@ -39,6 +39,53 @@ std::shared_ptr<User> makeUser(const String & name)
 
 }
 
+namespace DB::ErrorCodes
+{
+    extern const int SUPPORT_IS_DISABLED;
+}
+
+TEST(AccessEntityIO, RejectsExplicitFunctionGrantsWhenDisabled)
+{
+    for (const char * definition : {
+             "ATTACH ROLE r; ATTACH GRANT FUNCTION ON hex TO r;",
+             "ATTACH USER u; ATTACH REVOKE FUNCTION ON * FROM u;",
+             "ATTACH USER u IDENTIFIED WITH plaintext_password BY 'p' GRANTS (FUNCTION ON hex);"})
+    {
+        SCOPED_TRACE(definition);
+        try
+        {
+            deserializeAccessEntity(definition);
+            ADD_FAILURE() << "Expected SUPPORT_IS_DISABLED";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+        }
+    }
+
+    EXPECT_NO_THROW(deserializeAccessEntity("ATTACH ROLE r; ATTACH GRANT ALL ON *.* TO r;"));
+}
+
+TEST(AccessEntityIO, RoundTripImplicitFunctionGrant)
+{
+    for (const char * grants : {
+             "ATTACH GRANT ALL ON *.* TO r; ATTACH REVOKE SELECT ON db.t FROM r;",
+             "ATTACH GRANT ALL ON *.* TO r; ATTACH GRANT INSERT ON *.* TO r WITH GRANT OPTION; "
+             "ATTACH REVOKE SELECT ON *.* FROM r; ATTACH GRANT SELECT ON db.t TO r;",
+             "ATTACH GRANT ALL ON *.* TO r WITH GRANT OPTION; ATTACH REVOKE GRANT OPTION FOR SELECT ON *.* FROM r; "
+             "ATTACH REVOKE INSERT ON db.t FROM r;"})
+    {
+        SCOPED_TRACE(grants);
+        auto role = deserializeAccessEntity(String{"ATTACH ROLE r; "} + grants);
+        auto stored = serializeAccessEntity(*role);
+        SCOPED_TRACE(stored);
+
+        EXPECT_NE(stored.find("GRANT ALL ON *.*"), String::npos);
+        EXPECT_EQ(stored.find("FUNCTION ON"), String::npos);
+        EXPECT_EQ(*role, *deserializeAccessEntity(stored));
+    }
+}
+
 TEST(AccessEntityIO, RejectsQueryParameters)
 {
     EXPECT_THROW(deserializeAccessEntity("ATTACH ROLE {r:Identifier};"), Exception);

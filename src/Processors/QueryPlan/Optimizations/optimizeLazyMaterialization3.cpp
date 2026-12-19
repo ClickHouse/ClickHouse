@@ -303,7 +303,8 @@ ActionsDAG makeAboveReadDAG(
     const VectorWithMemoryTracking<size_t> & consumed_positions,
     const String & index_name,
     bool nullable,
-    const VectorWithMemoryTracking<ColumnCopy> & copies)
+    const VectorWithMemoryTracking<ColumnCopy> & copies,
+    const ContextPtr & context)
 {
     ActionsDAG dag(read_header.getColumnsWithTypeAndName());
     const auto inputs = dag.getInputs();
@@ -325,13 +326,13 @@ ActionsDAG makeAboveReadDAG(
         const ActionsDAG::Node * index = inputs.at(index_positions.front());
         if (index_positions.size() == 2)
         {
-            auto plus = FunctionFactory::instance().get("plus", nullptr);
+            auto plus = FunctionFactory::instance().get("plus", context);
             index = &dag.addFunction(plus, {index, inputs.at(index_positions.back())}, {});
         }
 
         if (nullable)
         {
-            auto to_nullable = FunctionFactory::instance().get("toNullable", nullptr);
+            auto to_nullable = FunctionFactory::instance().get("toNullable", context);
             index = &dag.addFunction(to_nullable, {index}, {});
         }
 
@@ -1144,7 +1145,7 @@ private:
         if (copies.empty())
             return;
 
-        auto dag = makeAboveReadDAG(*assembled.plan.getCurrentHeader(), {}, {}, {}, false, copies);
+        auto dag = makeAboveReadDAG(*assembled.plan.getCurrentHeader(), {}, {}, {}, false, copies, context);
         auto step = std::make_unique<ExpressionStep>(assembled.plan.getCurrentHeader(), std::move(dag));
         step->setStepDescription("Columns carried across the LIMIT");
         assembled.plan.addStep(std::move(step));
@@ -1310,7 +1311,9 @@ private:
         /// Below a join that can leave the source unmatched the index is `Nullable`.
         const bool nullable_index = merged.getNearestPaddedSideOfSource(source) != nullptr;
 
-        auto above_read = makeAboveReadDAG(*plan.getCurrentHeader(), index_positions, consumed_positions, index_name, nullable_index, copies);
+        auto above_read = makeAboveReadDAG(
+            *plan.getCurrentHeader(), index_positions, consumed_positions, index_name, nullable_index, copies,
+            merge_tree ? merge_tree->getContext() : object_storage->getContext());
         auto step = std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(above_read));
         step->setStepDescription("Row index");
         result.has_added_step_on_top = true;
