@@ -6677,6 +6677,16 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     auto & table_function_arguments = table_function_node_typed.getArguments().getNodes();
     size_t table_function_arguments_size = table_function_arguments.size();
 
+    /// A table name may be an identifier on the shard or a constant alias in the caller's scope.
+    auto resolve_identifier_argument = [&](const QueryTreeNodePtr & argument)
+    {
+        const auto & identifier = argument->as<IdentifierNode &>().getIdentifier();
+        auto result = tryResolveIdentifier({identifier, IdentifierLookupContext::EXPRESSION}, scope, { .allow_to_resolve_niladic_functions = false });
+        if (result && result.resolved_identifier->getNodeType() == QueryTreeNodeType::CONSTANT)
+            return std::move(result.resolved_identifier);
+        return argument;
+    };
+
     for (size_t table_function_argument_index = 0; table_function_argument_index < table_function_arguments_size; ++table_function_argument_index)
     {
         auto & table_function_argument = table_function_arguments[table_function_argument_index];
@@ -6690,19 +6700,12 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             continue;
         }
 
-        if (auto * identifier_node = table_function_argument->as<IdentifierNode>())
+        if (table_function_argument->as<IdentifierNode>())
         {
-            const auto & unresolved_identifier = identifier_node->getIdentifier();
-            auto identifier_resolve_result = tryResolveIdentifier({unresolved_identifier, IdentifierLookupContext::EXPRESSION}, scope, { .allow_to_resolve_niladic_functions = false });
-            auto resolved_identifier = std::move(identifier_resolve_result.resolved_identifier);
-
-            if (resolved_identifier && resolved_identifier->getNodeType() == QueryTreeNodeType::CONSTANT)
-                result_table_function_arguments.push_back(std::move(resolved_identifier));
-            else
-                result_table_function_arguments.push_back(table_function_argument);
-
+            result_table_function_arguments.push_back(resolve_identifier_argument(table_function_argument));
             continue;
         }
+
         /// Argument is already a resolved TableFunctionNode (e.g. when the parent table function node
         /// is re-analyzed in a synthetic subquery created by `analyzer_compatibility_join_using_top_level_identifier`).
         if (table_function_argument->as<TableFunctionNode>())
@@ -6740,14 +6743,20 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     /// For example: SELECT count() FROM remote('host', merge(currentDatabase(), '^test'))
                     if (table_function_argument_function_name == "timeSeriesSelector")
                     {
-                        /// Its other arguments are constants, which may use aliases of this query: resolved here, as the arguments
-                        /// of this table function are. The table arguments are left to the shards, like `currentDatabase()` in them.
-                        /// `[database, ] table, selector, min_time, max_time[, return_columns]`.
+                        /// Bind aliases before forwarding the selector without its outer `WITH` clause. Leave source
+                        /// expressions such as `currentDatabase()` for the shard.
+                        /// `[database, ] table, selector, min_time, max_time, return_columns`.
                         auto & selector_arguments = table_function_argument_function->getArguments().getNodes();
                         const size_t table_arguments = selector_arguments.size() >= 6 ? 2 : 1;
-                        for (size_t i = table_arguments; i < selector_arguments.size(); ++i)
-                            resolveExpressionNode(selector_arguments[i], scope, false /*allow_lambda_expression*/,
-                                false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
+                        for (size_t i = 0; i < selector_arguments.size(); ++i)
+                        {
+                            auto & argument = selector_arguments[i];
+                            if (i >= table_arguments)
+                                resolveExpressionNode(argument, scope, false /*allow_lambda_expression*/,
+                                    false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
+                            else if (argument->as<IdentifierNode>())
+                                argument = resolve_identifier_argument(argument);
+                        }
                     }
                     skip_analysis_arguments_indexes.push_back(table_function_argument_index);
                 }
