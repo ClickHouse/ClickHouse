@@ -157,7 +157,9 @@
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
 #include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
+#include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularityAdaptive.h>
+#include <Storages/MergeTree/MergeTreeIndexReader.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -459,6 +461,7 @@ namespace ServerSetting
     extern const ServerSettingsDouble primary_index_cache_prewarm_ratio;
     extern const ServerSettingsDouble statistics_cache_prewarm_ratio;
     extern const ServerSettingsDouble index_mark_cache_prewarm_ratio;
+    extern const ServerSettingsDouble vector_similarity_index_cache_prewarm_ratio;
 }
 
 namespace FailPoints
@@ -5149,6 +5152,17 @@ MergeTreeData::CachesToPrewarm MergeTreeData::getCachesToPrewarm(size_t part_unc
     return result;
 }
 
+static MergeTreeData::DataPartsVector getDataPartsForPrewarming(const MergeTreeData & storage)
+{
+    auto parts = storage.getDataPartsVectorForInternalUsage();
+    /// Prefer recent partitions, then recently modified parts.
+    std::ranges::sort(parts, std::greater{}, [](const auto & part)
+    {
+        return std::make_tuple(part->getMinMaxDate().second, part->getMinMaxTime().second, part->modification_time);
+    });
+    return parts;
+}
+
 void MergeTreeData::prewarmCaches(ThreadPool & pool, const CachesToPrewarm & caches)
 {
     if (!caches.hasAny())
@@ -5157,20 +5171,7 @@ void MergeTreeData::prewarmCaches(ThreadPool & pool, const CachesToPrewarm & cac
     Stopwatch watch;
     LOG_TRACE(log, "Prewarming caches");
 
-    auto data_parts = getDataPartsVectorForInternalUsage();
-
-    /// Prewarm caches firstly for the most fresh parts according
-    /// to time columns in partition key (if exists) and by modification time.
-
-    auto to_tuple = [](const auto & part)
-    {
-        return std::make_tuple(part->getMinMaxDate().second, part->getMinMaxTime().second, part->modification_time);
-    };
-
-    std::sort(data_parts.begin(), data_parts.end(), [&to_tuple](const auto & lhs, const auto & rhs)
-    {
-        return to_tuple(lhs) > to_tuple(rhs);
-    });
+    auto data_parts = getDataPartsForPrewarming(*this);
 
     double index_ratio_to_prewarm = getContext()->getServerSettings()[ServerSetting::primary_index_cache_prewarm_ratio];
     double marks_ratio_to_prewarm = getContext()->getServerSettings()[ServerSetting::mark_cache_prewarm_ratio];
@@ -5259,6 +5260,89 @@ void MergeTreeData::prewarmCaches(ThreadPool & pool, const CachesToPrewarm & cac
 
     runner.waitForAllToFinishAndRethrowFirstError();
     LOG_TRACE(log, "Prewarmed caches in {:.3f} seconds", watch.elapsedSeconds());
+}
+
+void MergeTreeData::prewarmVectorSimilarityIndexCache(ThreadPool & pool, const ContextPtr & query_context, const String & index_name)
+{
+    const auto cache = query_context->getVectorSimilarityIndexCache();
+    if (!cache)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Vector similarity index cache is not configured");
+
+    const auto metadata = getInMemoryMetadataPtr(query_context, false);
+    const auto & indices = metadata->getSecondaryIndices();
+    MergeTreeIndices vector_indices;
+    for (const auto & desc : indices)
+    {
+        if (!index_name.empty() && desc.name != index_name)
+            continue;
+        if (desc.type == "vector_similarity")
+            vector_indices.push_back(MergeTreeIndexFactory::instance().get(metadata, desc, *getSettings()));
+        else if (!index_name.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Index {} has type {}, expected vector_similarity", backQuote(index_name), desc.type);
+    }
+
+    if (vector_indices.empty())
+    {
+        if (index_name.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table {} has no vector similarity index", getStorageID().getNameForLogs());
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table {} has no index {}{}",
+            getStorageID().getNameForLogs(), backQuote(index_name), indices.getHintsMessage(index_name));
+    }
+
+    const auto query_status = query_context->getProcessListElementSafe();
+    const double ratio = query_context->getServerSettings()[ServerSetting::vector_similarity_index_cache_prewarm_ratio];
+    const auto should_stop = [&, generation = cache->getGeneration()]
+    {
+        if (query_status && !query_status->checkTimeLimit())
+            return true;
+
+        const size_t max_entries = cache->maxCount();
+        return (max_entries && cache->count() >= max_entries)
+            || static_cast<double>(cache->sizeInBytes()) >= static_cast<double>(cache->maxSizeInBytes()) * ratio
+            || cache->getGeneration() != generation;
+    };
+
+    if (should_stop())
+        return;
+
+    const auto reader_settings = MergeTreeReaderSettings::createFromContext(query_context);
+    const auto mark_cache = query_context->getIndexMarkCache();
+    const auto uncompressed_cache = query_context->getIndexUncompressedCache();
+    const auto prewarm = [&, component = Coordination::getCurrentComponent()](const DataPartPtr & part, const MergeTreeIndexPtr & index)
+    {
+        auto component_guard = Coordination::setCurrentComponent(component);
+        if (should_stop() || !index->getDeserializedFormat(*part, index->getFileName()))
+            return;
+
+        const size_t marks = part->index_granularity->getMarksCountForSkipIndex(index->getGranularity());
+        if (!marks)
+            return;
+
+        auto part_info = std::make_shared<LoadedMergeTreeDataPartInfoForReader>(part, std::make_shared<AlterConversions>());
+        MergeTreeIndexReader reader(
+            index, part_info, marks, MarkRanges{{0, marks}}, mark_cache.get(), uncompressed_cache.get(),
+            cache.get(), reader_settings, /*interruptible_marks_read=*/ true);
+
+        for (size_t mark = 0; mark < marks; ++mark)
+        {
+            if (should_stop() || part->getState() != DataPartState::Active)
+                break;
+
+            MergeTreeIndexGranulePtr granule;
+            reader.read(mark, /*condition=*/ nullptr, granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
+        }
+    };
+
+    ThreadPoolCallbackRunnerLocal<void> runner(pool, ThreadName::MERGETREE_PREWARM_CACHE);
+    for (const auto & part : getDataPartsForPrewarming(*this))
+    {
+        if (should_stop())
+            break;
+
+        for (const auto & index : vector_indices)
+            runner.enqueueAndKeepTrack([&prewarm, part, index] { prewarm(part, index); });
+    }
+    runner.waitForAllToFinishAndRethrowFirstError();
 }
 
 /// Is the part directory old.

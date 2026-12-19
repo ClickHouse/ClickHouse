@@ -33,6 +33,7 @@ public:
         CLEAR_CONNECTIONS_CACHE,
         PREWARM_MARK_CACHE,
         PREWARM_PRIMARY_INDEX_CACHE,
+        PREWARM_VECTOR_SIMILARITY_INDEX_CACHE,
         CLEAR_MARK_CACHE,
         CLEAR_PRIMARY_INDEX_CACHE,
         CLEAR_STATISTICS_CACHE,
@@ -184,10 +185,12 @@ public:
 
     ASTPtr database;
     ASTPtr table;
+    ASTPtr index;
     ASTPtr query_settings;
 
     String getDatabase() const;
     String getTable() const;
+    String getIndex() const;
 
     void setDatabase(const String & name);
     void setTable(const String & name);
@@ -249,12 +252,11 @@ public:
         RESUME
     };
     FailPointAction fail_point_action = FailPointAction::UNSPECIFIED;
+    SyncReplicaMode sync_replica_mode = SyncReplicaMode::DEFAULT;
 
     String delta_kernel_tracing_level;
 
     String coverage_test_name;
-
-    SyncReplicaMode sync_replica_mode = SyncReplicaMode::DEFAULT;
 
     Strings src_replicas;
 
@@ -292,6 +294,7 @@ public:
 
         if (database) { res->database = database->clone(); res->children.push_back(res->database); }
         if (table) { res->table = table->clone(); res->children.push_back(res->table); }
+        if (index) { res->index = index->clone(); res->children.push_back(res->index); }
         if (query_settings) { res->query_settings = query_settings->clone(); res->children.push_back(res->query_settings); }
         if (backup_source) { res->backup_source = backup_source->clone(); res->children.push_back(res->backup_source); }
         if (scheduled_merge_parts) { res->scheduled_merge_parts = scheduled_merge_parts->clone(); res->children.push_back(res->scheduled_merge_parts); }

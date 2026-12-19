@@ -832,19 +832,25 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                 return false;
             break;
         }
+        case Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE:
         case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
         {
-            /// SYSTEM CLEAR VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster] [FOR TABLE [db.]table]
             if (!parseQueryWithOnCluster(res, pos, expected))
                 return false;
 
+            const bool prewarm = res->type == Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE;
             if (ParserKeyword{Keyword::FOR}.ignore(pos, expected))
             {
-                if (!ParserKeyword{Keyword::TABLE}.ignore(pos, expected))
+                if (!ParserKeyword{Keyword::TABLE}.ignore(pos, expected)
+                    || !parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
                     return false;
-                if (!parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
+
+                if (prewarm && ParserKeyword{Keyword::INDEX}.ignore(pos, expected)
+                    && !ParserIdentifier{}.parse(pos, res->index, expected))
                     return false;
             }
+            else if (prewarm)
+                return false;
             break;
         }
         case Type::CLEAR_FILESYSTEM_CACHE:
@@ -1253,6 +1259,8 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
         res->children.push_back(res->database);
     if (res->table)
         res->children.push_back(res->table);
+    if (res->index)
+        res->children.push_back(res->index);
     if (res->query_settings)
         res->children.push_back(res->query_settings);
 
@@ -1429,6 +1437,20 @@ SYSTEM CLEAR|DROP VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] [FOR T
 With `FOR TABLE`, only the cache entries of the given `MergeTree` table are removed.
 
 Requires the `SYSTEM DROP VECTOR SIMILARITY INDEX CACHE` privilege for all or a single table.
+
+## SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE {#prewarm-vector-similarity-index-cache}
+
+Loads HNSW granules of a `MergeTree` table into the [vector similarity index cache](#drop-vector-similarity-index-cache) before the first search.
+Use `INDEX` to preload a single index.
+
+Prewarming stops when the cache reaches `vector_similarity_index_cache_prewarm_ratio` of its capacity or its entry limit.
+Loads already in progress can exceed the threshold and evict cached granules.
+
+Requires the `SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE` privilege on the table.
+
+```sql
+SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] FOR TABLE [db.]table [INDEX index_name]
+```
 
 ## SYSTEM CLEAR|DROP CONNECTIONS CACHE {#drop-connections-cache}
 
@@ -2668,6 +2690,7 @@ SYSTEM UNLOAD DICTIONARIES | DICTIONARY [db.]name
 SYSTEM [CLEAR|DROP] ... CACHE [ON CLUSTER cluster_name]
 SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure]
 SYSTEM PREWARM MARK CACHE | PRIMARY INDEX CACHE [ON CLUSTER cluster_name] [db.]table
+SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] FOR TABLE [db.]table [INDEX index_name]
 SYSTEM DROP REPLICA 'replica_name' [FROM TABLE|DATABASE|ZKPATH ...]
 SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] [FROM DATABASE|ZKPATH ...]
 SYSTEM FLUSH LOGS [table [, ...]]

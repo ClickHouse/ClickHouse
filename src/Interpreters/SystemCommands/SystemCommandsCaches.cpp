@@ -72,6 +72,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsMaxThreads max_threads;
 }
 
@@ -94,6 +95,7 @@ public:
     void clearTimeSeriesCaches();
     void prewarmMarkCache();
     void prewarmPrimaryIndexCache();
+    void prewarmVectorSimilarityIndexCache(const ASTSystemQuery & query);
 };
 
 void TableCacheCommands::clearTimeSeriesCaches()
@@ -160,6 +162,31 @@ void TableCacheCommands::prewarmPrimaryIndexCache()
     merge_tree->prewarmCaches(pool, caches);
 }
 
+void TableCacheCommands::prewarmVectorSimilarityIndexCache(const ASTSystemQuery & query)
+{
+    if (table_id.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table is not specified for PREWARM VECTOR SIMILARITY INDEX CACHE command");
+
+    getContext()->checkAccess(AccessType::SYSTEM_PREWARM_VECTOR_SIMILARITY_INDEX_CACHE, table_id);
+
+    auto table = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(table_id, getContext()));
+    auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
+    if (!merge_tree)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Command PREWARM VECTOR SIMILARITY INDEX CACHE is supported only for MergeTree tables, but got: {}", table->getName());
+
+    const auto & settings = getContext()->getSettingsRef();
+    auto table_lock = merge_tree->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    getContext()->onQueryExecutionStarted();
+    ThreadPool pool(
+        CurrentMetrics::MergeTreePartsLoaderThreads,
+        CurrentMetrics::MergeTreePartsLoaderThreadsActive,
+        CurrentMetrics::MergeTreePartsLoaderThreadsScheduled,
+        settings[Setting::max_threads]);
+
+    merge_tree->prewarmVectorSimilarityIndexCache(pool, getContext(), query.getIndex());
+}
+
 }
 
 void registerSystemCommandsCaches(SystemCommandFactory & factory)
@@ -210,6 +237,15 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         [](ASTSystemQuery &, SystemCommandContext & context)
         {
             TableCacheCommands(context).prewarmPrimaryIndexCache();
+            return BlockIO{};
+        });
+
+    factory.registerCommand(
+        Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE,
+        tableAccessOnCluster(AccessType::SYSTEM_PREWARM_VECTOR_SIMILARITY_INDEX_CACHE),
+        [](ASTSystemQuery & query, SystemCommandContext & context)
+        {
+            TableCacheCommands(context).prewarmVectorSimilarityIndexCache(query);
             return BlockIO{};
         });
 

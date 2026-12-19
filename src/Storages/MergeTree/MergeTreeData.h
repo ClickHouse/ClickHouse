@@ -813,6 +813,9 @@ public:
     /// Prewarm mark cache, index mark cache, primary index cache and statistics cache for the most recent data parts.
     void prewarmCaches(ThreadPool & pool, const CachesToPrewarm & caches);
 
+    /// An empty `index_name` selects all vector similarity indexes.
+    void prewarmVectorSimilarityIndexCache(ThreadPool & pool, const ContextPtr & query_context, const String & index_name);
+
     String getLogName() const { return log.loadName(); }
 
     Int64 getMaxBlockNumber() const;
