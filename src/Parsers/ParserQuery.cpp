@@ -9,12 +9,13 @@
 #include <Parsers/ParserDropResourceQuery.h>
 #include <Parsers/ParserDropIndexQuery.h>
 #include <Parsers/ParserDropNamedCollectionQuery.h>
+#include <Parsers/ParserIcebergWarehouseQueries.h>
 #include <Parsers/ParserAlterNamedCollectionQuery.h>
 #include <Parsers/ParserCreateHandlerQuery.h>
 #include <Parsers/ParserDropHandlerQuery.h>
 #include <Parsers/ParserDropQuery.h>
 #include <Parsers/ParserParallelWithQuery.h>
-#include <Parsers/ParserHypotheticalObjectQuery.h>
+#include <Parsers/WhatIf/ParserHypotheticalObjectQuery.h>
 #include <Parsers/ParserInsertQuery.h>
 #include <Parsers/ParserOptimizeQuery.h>
 #include <Parsers/ParserQuery.h>
@@ -119,6 +120,8 @@ bool ParserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserCreateNamedCollectionQuery create_named_collection_p;
     ParserDropNamedCollectionQuery drop_named_collection_p;
     ParserAlterNamedCollectionQuery alter_named_collection_p;
+    ParserCreateIcebergWarehouseQuery create_iceberg_warehouse_p;
+    ParserDropIcebergWarehouseQuery drop_iceberg_warehouse_p;
     ParserCreateHandlerQuery create_handler_p(end);
     ParserDropHandlerQuery drop_handler_p;
     ParserCreateIndexQuery create_index_p;
@@ -145,6 +148,8 @@ bool ParserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         || create_named_collection_p.parse(pos, node, expected)
         || drop_named_collection_p.parse(pos, node, expected)
         || alter_named_collection_p.parse(pos, node, expected)
+        || create_iceberg_warehouse_p.parse(pos, node, expected)
+        || drop_iceberg_warehouse_p.parse(pos, node, expected)
         || create_handler_p.parse(pos, node, expected)
         || drop_handler_p.parse(pos, node, expected)
         || create_index_p.parse(pos, node, expected)
