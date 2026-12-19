@@ -71,8 +71,8 @@ public:
         const IDataType * from_type = arguments[0].type.get();
         WhichDataType which(from_type);
         if ((which.isDate32() || which.isDateTime64()) && enable_extended_results_for_datetime_functions)
-            return std::make_shared<DataTypeDate32>();
-        return std::make_shared<DataTypeDate>();
+            return make_intrusive<DataTypeDate32>();
+        return make_intrusive<DataTypeDate>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
