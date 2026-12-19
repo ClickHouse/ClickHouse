@@ -5,6 +5,7 @@
 #include <Common/Base64.h>
 #include <Common/HTTPConnectionPool.h>
 #include <Common/JSONWebKey.h>
+#include <Common/NameResolutionFilter.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/ProfileEvents.h>
 #include <Common/config_version.h>
@@ -69,6 +70,10 @@ namespace
 
         LOG_TEST(log, "Requesting URL: {}", url.toString());
 
+        /// The ACME server comes from the server configuration (`acme.directory_url` and the URLs of its
+        /// directory), so the connections to it are not subject to `remote_url_allow_hosts`.
+        NameResolutionFilter::InternalScope internal_scope;
+
         std::string result;
         ReadSettings read_settings;
         auto reader = std::make_unique<ReadBufferFromWebServer>(
@@ -111,6 +116,9 @@ std::string API::requestNonce() const
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Directory is not initialized");
 
     LOG_TEST(log, "Requesting nonce from {}", directory->new_nonce.toString());
+
+    /// See `readURLUntilEOF`.
+    NameResolutionFilter::InternalScope internal_scope;
 
     auto uri = Poco::URI(directory->new_nonce);
     auto r = Poco::Net::HTTPRequest(Poco::Net::HTTPRequest::HTTP_HEAD, uri.getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
@@ -169,6 +177,9 @@ std::string API::doJWSRequest(
     r.set("User-Agent", fmt::format("ClickHouse/{}", VERSION_STRING));
     r.set("Content-Type", APPLICATION_JOSE_JSON);
     r.set("Content-Length", std::to_string(request_data.size()));
+
+    /// See `readURLUntilEOF`.
+    NameResolutionFilter::InternalScope internal_scope;
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, url, connection_timeout_settings, proxy_configuration);
     session->setKeepAlive(false);
