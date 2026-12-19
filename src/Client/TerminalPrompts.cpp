@@ -5,17 +5,22 @@
 #include <Common/TerminalSize.h>
 #include <Common/UTF8Helpers.h>
 #include <IO/WriteBuffer.h>
+#include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/WriteHelpers.h>
 
+#include <Common/scope_guard_safe.h>
 #include <fmt/format.h>
 
 #include <base/clickhouseGetEnv.h>
 #include <base/defines.h>
+#include <readpassphrase/readpassphrase.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <fcntl.h>
 
 #if defined(OS_WINDOWS)
 #include <io.h>
@@ -31,6 +36,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+extern const int CANNOT_OPEN_FILE;
 extern const int CANNOT_POLL;
 extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
 extern const int SYSTEM_ERROR;
@@ -136,6 +142,8 @@ public:
             throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot get the settings of the terminal (tcgetattr)");
 
         struct termios mode = original;
+        /// Disable software flow control so Ctrl+S and Ctrl+Q reach `readKey` (e.g. after Ctrl+V).
+        mode.c_iflag &= ~static_cast<tcflag_t>(IXON);
         mode.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO | ECHONL | ISIG | IEXTEN);
         mode.c_cc[VMIN] = 1;
         mode.c_cc[VTIME] = 0;
@@ -178,6 +186,8 @@ enum class Key : uint8_t
     Backspace,
     /// Ctrl+U.
     EraseAll,
+    /// Ctrl+V.
+    LiteralNext,
     Escape,
     /// Ctrl+C.
     Interrupt,
@@ -427,6 +437,8 @@ KeyPress readKey(int fd)
             return {.key = Key::Up};
         case 0x15:
             return {.key = Key::EraseAll};
+        case 0x16:
+            return {.key = Key::LiteralNext};
         case 0x1B:
             return {.key = readKeyAfterEscape(fd)};
         default:
@@ -533,7 +545,9 @@ bool terminalShowsBulletInOneColumn()
             return !locale.starts_with("zh") && !locale.starts_with("ja") && !locale.starts_with("ko");
         }
     }
-    return false;
+    /// On Windows, `terminalSupportsUTF8` checks the console output code page (`CP_UTF8`) rather
+    /// than POSIX locale variables, so no locale variable is expected to be set.
+    return true;
 }
 
 class MenuScreen
@@ -622,6 +636,7 @@ public:
                     }
                     break;
 
+                case Key::LiteralNext:
                 case Key::Other:
                     break;
             }
@@ -793,27 +808,7 @@ private:
     size_t drawn_rows = 0;
 };
 
-}
-
-std::optional<size_t> chooseInTerminal(int in_fd, WriteBuffer & out, const TerminalMenu & menu)
-{
-    if (menu.items.empty())
-        return {};
-
-    const KeyByKeyMode mode(in_fd);
-    MenuScreen screen(in_fd, out, menu);
-    try
-    {
-        return screen.run();
-    }
-    catch (...)
-    {
-        screen.restoreAfterFailure();
-        throw;
-    }
-}
-
-std::optional<String> readSecretInTerminal(int in_fd, WriteBuffer & out, std::string_view prompt)
+std::optional<String> readSecretInTerminalImpl(int in_fd, WriteBuffer & out, int out_fd, std::string_view prompt)
 {
     const std::string_view bullet = terminalShowsBulletInOneColumn() ? "●" : "*";
 
@@ -839,7 +834,7 @@ std::optional<String> readSecretInTerminal(int in_fd, WriteBuffer & out, std::st
         const size_t last = columns - 1;
         --columns;
 
-        const size_t terminal_columns = getTerminalWidth(in_fd);
+        const size_t terminal_columns = getTerminalWidth(in_fd, out_fd);
         if (!terminal_columns)
         {
             writeString("\b \b", out);
@@ -871,6 +866,16 @@ std::optional<String> readSecretInTerminal(int in_fd, WriteBuffer & out, std::st
             erase_bullet();
     };
 
+    const auto append_byte = [&](char c)
+    {
+        if (secret.size() < MAX_SECRET_BYTES)
+        {
+            secret += c;
+            if (!isContinuationByte(c))
+                show_bullet();
+        }
+    };
+
     const auto end_line = [&]
     {
         writeChar('\n', out);
@@ -887,9 +892,11 @@ std::optional<String> readSecretInTerminal(int in_fd, WriteBuffer & out, std::st
                 return secret;
 
             case Key::EndOfFile:
+                end_line();
                 if (!secret.empty())
-                    break;
-                [[fallthrough]];
+                    return secret;
+                return {};
+
             case Key::Escape:
             case Key::Interrupt:
             case Key::InputEnded:
@@ -904,13 +911,20 @@ std::optional<String> readSecretInTerminal(int in_fd, WriteBuffer & out, std::st
                     erase_character();
                 break;
 
-            case Key::Character:
-                if (secret.size() < MAX_SECRET_BYTES)
+            case Key::LiteralNext:
+            {
+                unsigned char byte = 0;
+                if (readByte(in_fd, -1, byte) == ReadStatus::InputEnded)
                 {
-                    secret += press.character;
-                    if (!isContinuationByte(press.character))
-                        show_bullet();
+                    end_line();
+                    return {};
                 }
+                append_byte(static_cast<char>(byte));
+                break;
+            }
+
+            case Key::Character:
+                append_byte(press.character);
                 break;
 
             case Key::Up:
@@ -924,6 +938,166 @@ std::optional<String> readSecretInTerminal(int in_fd, WriteBuffer & out, std::st
         }
         out.next();
     }
+}
+
+std::optional<String> readPasswordViaReadpassphrase(std::string_view prompt)
+{
+    String prompt_str(prompt);
+    std::array<char, MAX_SECRET_BYTES + 1> buf{};
+    SCOPE_EXIT({ std::fill(buf.begin(), buf.end(), '\0'); });
+    errno = 0;
+    if (auto * result = readpassphrase(prompt_str.c_str(), buf.data(), buf.size(), 0))
+        return String(result);
+    throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read password");
+}
+
+}
+
+std::optional<size_t> chooseInTerminal(int in_fd, WriteBuffer & out, const TerminalMenu & menu)
+{
+    if (menu.items.empty())
+        return {};
+
+    const KeyByKeyMode mode(in_fd);
+    MenuScreen screen(in_fd, out, menu);
+    try
+    {
+        return screen.run();
+    }
+    catch (...)
+    {
+        screen.restoreAfterFailure();
+        throw;
+    }
+}
+
+std::optional<String> readSecretInTerminal(int in_fd, WriteBuffer & out, std::string_view prompt)
+{
+    return readSecretInTerminalImpl(in_fd, out, STDERR_FILENO, prompt);
+}
+
+String escapeForPrompt(std::string_view text)
+{
+    String result;
+    result.reserve(text.size());
+    static constexpr char hex[] = "0123456789abcdef";
+    for (const unsigned char byte : text)
+    {
+        if (byte >= 0x20 && byte < 0x7F)
+        {
+            result += static_cast<char>(byte);
+        }
+        else
+        {
+            result += "\\x";
+            result += hex[(byte >> 4) & 0xF];
+            result += hex[byte & 0xF];
+        }
+    }
+    return result;
+}
+
+std::optional<String> readPassword(std::string_view prompt, bool * used_terminal)
+{
+#if defined(OS_WINDOWS)
+    HANDLE conin = CreateFileA(
+        "CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    DWORD unused_mode = 0;
+    int in_fd = -1;
+    bool close_in_fd = false;
+
+    if (conin != INVALID_HANDLE_VALUE)
+    {
+        if (GetConsoleMode(conin, &unused_mode))
+        {
+            in_fd = _open_osfhandle(reinterpret_cast<intptr_t>(conin), _O_RDWR);
+            if (in_fd != -1)
+                close_in_fd = true;
+            else
+                CloseHandle(conin);
+        }
+        else
+        {
+            CloseHandle(conin);
+        }
+    }
+
+    if (in_fd == -1 && GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &unused_mode))
+        in_fd = _fileno(stdin);
+
+    if (in_fd != -1)
+    {
+        SCOPE_EXIT({
+            if (close_in_fd)
+            {
+                [[maybe_unused]] int closed = _close(in_fd);
+            }
+        });
+
+        int out_fd = _fileno(stderr);
+        bool close_out_fd = false;
+        if (!GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), &unused_mode))
+        {
+            HANDLE conout = CreateFileA(
+                "CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (conout != INVALID_HANDLE_VALUE)
+            {
+                const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(conout), _O_RDWR);
+                if (fd != -1)
+                {
+                    out_fd = fd;
+                    close_out_fd = true;
+                }
+                else
+                {
+                    CloseHandle(conout);
+                }
+            }
+        }
+
+        SCOPE_EXIT({
+            if (close_out_fd)
+            {
+                [[maybe_unused]] int closed = _close(out_fd);
+            }
+        });
+
+        if (used_terminal)
+            *used_terminal = true;
+        WriteBufferFromFileDescriptor out(out_fd);
+        return readSecretInTerminalImpl(in_fd, out, out_fd, prompt);
+    }
+#else
+    const int tty_fd = ::open("/dev/tty", O_RDWR | O_CLOEXEC);
+    if (tty_fd == -1 && errno != ENXIO && errno != ENOENT)
+        throw ErrnoException(ErrorCodes::CANNOT_OPEN_FILE, "Cannot open /dev/tty");
+
+    if (tty_fd != -1)
+    {
+        SCOPE_EXIT({
+            [[maybe_unused]] int closed = ::close(tty_fd);
+        });
+        if (::isatty(tty_fd))
+        {
+            if (used_terminal)
+                *used_terminal = true;
+            WriteBufferFromFileDescriptor out(tty_fd);
+            return readSecretInTerminalImpl(tty_fd, out, tty_fd, prompt);
+        }
+    }
+    else if (::isatty(STDIN_FILENO))
+    {
+        if (used_terminal)
+            *used_terminal = true;
+        const int out_fd = ::isatty(STDERR_FILENO) ? STDERR_FILENO : STDIN_FILENO;
+        WriteBufferFromFileDescriptor out(out_fd);
+        return readSecretInTerminalImpl(STDIN_FILENO, out, out_fd, prompt);
+    }
+#endif
+
+    if (used_terminal)
+        *used_terminal = false;
+    return readPasswordViaReadpassphrase(prompt);
 }
 
 }
