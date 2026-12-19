@@ -4,6 +4,7 @@ DROP TABLE IF EXISTS t_sc_shared;
 DROP TABLE IF EXISTS t_sc_shared_l;
 DROP TABLE IF EXISTS t_sc_shared_r;
 DROP TABLE IF EXISTS t_sc_shared_or;
+DROP TABLE IF EXISTS t_sc_shared_mut;
 
 CREATE TABLE t_sc_shared (k UInt64, a UInt64, b UInt64, n Nullable(UInt64)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_sc_shared VALUES (1, 0, 0, 0), (2, 5, 1, 5);
@@ -51,7 +52,18 @@ CREATE TABLE t_sc_shared_or (id UInt64, a UInt8) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_sc_shared_or VALUES (1, 5), (10, 0), (11, 0);
 SELECT if(a = 0, 1, intDiv(id, a)) FROM t_sc_shared_or WHERE a = 0 OR intDiv(id, a) > 0 ORDER BY ALL;
 
+SELECT 'Mutation';
+CREATE TABLE t_sc_shared_mut (a Int64, b Int64, c Int64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_sc_shared_mut VALUES (0, 0, 0), (5, 0, 0);
+ALTER TABLE t_sc_shared_mut
+    UPDATE b = b + 1 WHERE 1,
+    DELETE WHERE if(a != 0, intDiv(100, a) < 0, 0),
+    UPDATE c = if(a != 0, intDiv(100, a), 0) WHERE 1
+SETTINGS mutations_sync = 2;
+SELECT * FROM t_sc_shared_mut ORDER BY a;
+
 DROP TABLE t_sc_shared;
 DROP TABLE t_sc_shared_l;
 DROP TABLE t_sc_shared_r;
 DROP TABLE t_sc_shared_or;
+DROP TABLE t_sc_shared_mut;
