@@ -1,4 +1,8 @@
 -- https://github.com/ClickHouse/ClickHouse/issues/143721
+-- After `max_rows_to_group_by` is reached with `group_by_overflow_mode = 'any'`, `count()` of a block with a constant key
+-- must add to the existing group, not overwrite it. One thread and one union stream keep the blocks in order, and
+-- `optimize_constant_columns_after_filter` makes the filtered key constant. The second query is the control without
+-- the constant-key path.
 
 SET max_threads = 1, max_streams_for_union_step = 1, optimize_constant_columns_after_filter = 1, enable_adaptive_aggregator = 0;
 SET max_rows_to_group_by = 1, group_by_overflow_mode = 'any';
