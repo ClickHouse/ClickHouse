@@ -152,15 +152,15 @@ a shim in a browser.
 
 ## What it costs
 
-Stripped, 368 translation units, `-Oz` with full LTO and `-fvirtual-function-elimination`, built
+Stripped, 374 translation units, `-Oz` with full LTO and `-fvirtual-function-elimination`, built
 with wasi-sdk 33:
 
 | build | bytes | gzip -9 | brotli -q 11 | zstd --ultra -22 |
 | --- | ---: | ---: | ---: | ---: |
-| everything | 2007366 | 593083 | 431773 | 461523 |
-| `-DENABLE_DCL=OFF` | 1785903 | 519855 | 379037 | 405731 |
-| `-DENABLE_FORMATTING=OFF` | 1100589 | 365979 | 280494 | 299644 |
-| both off | 879494 | 286378 | 220072 | 235865 |
+| everything | 2166196 | 614605 | 443313 | 474000 |
+| `-DENABLE_DCL=OFF` | 1859685 | 532960 | 387531 | 414800 |
+| `-DENABLE_FORMATTING=OFF` | 1103666 | 366659 | 281706 | 300864 |
+| both off | 881397 | 287019 | 220858 | 236240 |
 
 Formatting builds carry the AST JSON machinery, which is most of their weight: `writeJSON` and
 `readJSON` for every node, `Poco::JSON` and `Poco::Dynamic::Var` cost about 715 KB raw and
@@ -190,15 +190,15 @@ Sorted by brotli, which is what a browser negotiates:
 | [`@clickhouse/parser`](https://github.com/ClickHouse/clickhouse-js-parser) 0.3.0 + `zod`, JS | 1128583 | 196944 | 153347 | 161974 |
 | [`libpg-query`](https://github.com/launchql/libpg-query-node) 17.7.4, wasm | 1150984 | 229158 | 168575 | 176785 |
 | — its emscripten glue, on top of that | 58903 | 16679 | 14888 | 15718 |
-| **this, both off** | 879494 | 286378 | 220072 | 235865 |
+| **this, both off** | 881397 | 287019 | 220858 | 236240 |
 | [`sql.js`](https://github.com/sql-js/sql.js) 1.14.1, wasm | 659730 | 322193 | 278641 | 289690 |
 | `node-sql-parser` 5.4.0, all 20+ dialects, JS | 2609025 | 504010 | 333174 | 360819 |
-| **this, everything** | 2007366 | 593083 | 431773 | 461523 |
+| **this, everything** | 2166196 | 614605 | 443313 | 474000 |
 | [`@polyglot-sql/sdk`](https://github.com/tobilg/polyglot) 0.6.2, wasm | 21656938 | 4805067 | 2020675 | 2150089 |
 
 The row to measure against is **`libpg-query`**: the same idea, a production database's own parser
 compiled to WebAssembly rather than reimplemented. With its glue it is 183463 brotli against this
-build's 220013 — the same ballpark, for a grammar of comparable size. The full build is not that
+build's 220858 — the same ballpark, for a grammar of comparable size. The full build is not that
 comparison: none of the others ship an AST-as-JSON interface in both directions, which is what
 separates its row from the minimal one.
 

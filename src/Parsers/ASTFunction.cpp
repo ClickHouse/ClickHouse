@@ -400,6 +400,13 @@ void ASTFunction::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) 
     if (name == "__compose"sv)
         hash_state.update(isOperator());
 
+    /// A call of the parameterized view `db.view(...)` and a call of the view `` `db.view` ``(...), whose
+    /// one-part name contains a dot, have the same name and arguments, but name different views (see
+    /// `extractDatabaseAndTableNameForParameterizedView`). Only the compound names are marked, so that
+    /// the hash of every other call stays as it was.
+    if (isCompoundName())
+        hash_state.update(true);
+
     if (isWindowFunction())
     {
         hash_state.update(window_name.size());
