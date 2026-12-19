@@ -2714,10 +2714,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     SharedHeader left_sample_block = blockWithActionsDAGOutput(left_dag);
     SharedHeader right_sample_block = blockWithActionsDAGOutput(right_dag);
 
-    const bool right_has_strings = std::any_of(right_sample_block->begin(), right_sample_block->end(), [](const auto & column)
-    {
-        return isString(removeNullable(removeLowCardinality(column.type)));
-    });
+    const bool right_has_strings = !QueryPlanOptimizations::getStringColumnNames(*right_sample_block).empty();
     /// The row store and the packed `String` keys need the average sizes of the right columns.
     const bool needs_right_column_avg_bytes
         = join_settings.enable_hash_join_row_store || join_settings.enable_packed_string_keys_in_hash_join;
@@ -2729,9 +2726,11 @@ static QueryPlanNode buildPhysicalJoinImpl(
         auto right_column_stats = right_relation_column_stats;
         if (right_column_stats.empty() || needs_local_rows)
         {
+            const NameSet string_columns = QueryPlanOptimizations::getStringColumnNames(*children[1]->step->getOutputHeader());
             auto local_estimate = QueryPlanOptimizations::estimateReadRowsCount(
                 *children[1],
-                QueryPlanOptimizations::RelationStatsOptions{.find_single_node_read = &optimization_settings.find_single_node_read});
+                QueryPlanOptimizations::RelationStatsOptions{
+                    .find_single_node_read = &optimization_settings.find_single_node_read, .required_columns = &string_columns});
             if (needs_local_rows)
                 join_algorithm_params.local_rhs_rows_estimation = local_estimate.estimated_rows;
             if (right_column_stats.empty())
