@@ -1,0 +1,10 @@
+-- 10. the sibling is resized by an UPDATE in the same ALTER
+Compact
+Wide
+1	[0,0,0]	[4,5,6]	[1,1,1]	1
+1	[0,0,0]	[4,5,6]	[1,1,1]	1
+-- 16. a whole-part rewrite applied with the CLEAR writes a sibling the source part does not store
+Compact
+Wide
+1	[0,0]	[0,0]	[1,1]	1
+1	[0,0]	[0,0]	[1,1]	1
