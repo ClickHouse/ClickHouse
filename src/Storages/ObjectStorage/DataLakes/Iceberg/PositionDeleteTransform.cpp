@@ -16,6 +16,7 @@
 #include <IO/ReadBufferFromFileBase.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -117,6 +118,9 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
 
     for (const auto & position_deletes_object : iceberg_object_info->info.position_deletes_objects)
     {
+        if (auto query_status = context->getProcessListElementSafe())
+            query_status->checkTimeLimit();
+
         if (position_deletes_object.reference_data_file_path.has_value()
             && position_deletes_object.reference_data_file_path != iceberg_data_path)
         {
@@ -206,6 +210,9 @@ Chunk IcebergPositionDeletesReader::readPositionDeleteChunk(size_t file_index)
     auto & position_delete_file = position_delete_files[file_index];
     while (true)
     {
+        if (auto query_status = context->getProcessListElementSafe())
+            query_status->checkTimeLimit();
+
         auto chunk = position_delete_file.format->read();
         if (!chunk.hasRows() || filterChunkToCurrentDataFile(chunk, position_delete_file.filename_index) != 0)
             return chunk;
@@ -319,7 +326,7 @@ void IcebergStreamingPositionDeleteTransform::initialize()
     {
         iterator_at_latest_chunks.push_back(0);
         last_positions.push_back(0);
-        latest_chunks.emplace_back();
+        pending_positions.emplace_back();
         if (!fetchNewChunkFromSource(i))
         {
             has_unordered_positions = true;
@@ -335,9 +342,11 @@ bool IcebergStreamingPositionDeleteTransform::fetchNewChunkFromSource(size_t pos
     /// The position delete file is sorted by (file_path, pos), so positions for one data file
     /// arrive in ascending order, once the rows of other data files are dropped.
     auto chunk = reader.readPositionDeleteChunk(position_delete_file_index);
+    ColumnPtr positions_column;
     if (chunk.hasRows())
     {
-        const auto & positions = *chunk.getColumns()[reader.positionColumnIndex(position_delete_file_index)];
+        positions_column = chunk.getColumns()[reader.positionColumnIndex(position_delete_file_index)];
+        const auto & positions = *positions_column;
         auto & last_position = last_positions[position_delete_file_index];
         for (size_t row = 0; row < positions.size(); ++row)
         {
@@ -348,7 +357,7 @@ bool IcebergStreamingPositionDeleteTransform::fetchNewChunkFromSource(size_t pos
         }
         latest_positions.emplace(positions.get64(0), position_delete_file_index);
     }
-    latest_chunks[position_delete_file_index] = std::move(chunk);
+    pending_positions[position_delete_file_index] = std::move(positions_column);
     return true;
 }
 
@@ -389,8 +398,8 @@ void IcebergStreamingPositionDeleteTransform::transform(Chunk & chunk)
                 {
                     const size_t position_delete_file_index = it->second;
                     latest_positions.erase(it);
-                    if (iterator_at_latest_chunks[position_delete_file_index] + 1 >= latest_chunks[position_delete_file_index].getNumRows()
-                        && latest_chunks[position_delete_file_index].getNumRows() > 0)
+                    if (pending_positions[position_delete_file_index]
+                        && iterator_at_latest_chunks[position_delete_file_index] + 1 >= pending_positions[position_delete_file_index]->size())
                     {
                         if (!fetchNewChunkFromSource(position_delete_file_index))
                             throw Exception(
@@ -403,8 +412,7 @@ void IcebergStreamingPositionDeleteTransform::transform(Chunk & chunk)
                     else
                     {
                         ++iterator_at_latest_chunks[position_delete_file_index];
-                        const auto position_index = reader.positionColumnIndex(position_delete_file_index);
-                        const size_t next_position = latest_chunks[position_delete_file_index].getColumns()[position_index]->get64(iterator_at_latest_chunks[position_delete_file_index]);
+                        const size_t next_position = pending_positions[position_delete_file_index]->get64(iterator_at_latest_chunks[position_delete_file_index]);
                         latest_positions.emplace(next_position, position_delete_file_index);
                     }
                 }
