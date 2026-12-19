@@ -8,7 +8,9 @@ from helpers.cluster import ClickHouseCluster
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
-    "node", main_configs=["configs/async_insert.xml"], stay_alive=True
+    "node",
+    main_configs=["configs/async_insert.xml", "configs/remote_servers.xml"],
+    stay_alive=True,
 )
 node_no_flush = cluster.add_instance(
     "node_no_flush",
@@ -26,6 +28,14 @@ SETTINGS = {
     "async_insert_use_adaptive_busy_timeout": 0,
     "async_insert_busy_timeout_min_ms": 3600000,
     "async_insert_busy_timeout_max_ms": 3600000,
+}
+DEADLOCK_SETTINGS = {
+    "async_insert": 1,
+    "wait_for_async_insert": 1,
+    "wait_for_async_insert_timeout": 5,
+    "async_insert_use_adaptive_busy_timeout": 0,
+    "async_insert_busy_timeout_min_ms": 50,
+    "async_insert_busy_timeout_max_ms": 50,
 }
 
 
@@ -293,3 +303,72 @@ def test_failed_schedule_finishes_batch_and_keeps_deadline_worker(tables):
         assert metric("PendingAsyncInsert") == 0
     finally:
         node.query(f"SYSTEM DISABLE FAILPOINT {SCHEDULE_FAILPOINT}")
+
+
+def forwarded_inserts_async_insert_query(log_comment):
+    node.query("SYSTEM FLUSH LOGS query_log")
+    return node.query(
+        "SELECT ProfileEvents['AsyncInsertQuery'] FROM system.query_log "
+        f"WHERE log_comment = '{log_comment}' AND is_initial_query = 0 "
+        "AND query_kind = 'Insert' AND type = 'QueryFinish'"
+    )
+
+
+def drop_loopback_tables():
+    node.query("SYSTEM FLUSH ASYNC INSERT QUEUE", timeout=30)
+    for table in ("mv", "rmt", "src", "dist", "dst"):
+        node.query(f"DROP TABLE IF EXISTS {table}")
+
+
+@pytest.mark.parametrize("target", ["distributed", "remote_function"])
+def test_flush_does_not_wait_for_queued_remote_insert(target):
+    log_comment = f"sync_send_{uuid4().hex}"
+    settings = {**DEADLOCK_SETTINGS, "log_comment": log_comment}
+    node.query("CREATE TABLE dst (x UInt64) ENGINE = MergeTree ORDER BY x")
+    try:
+        if target == "distributed":
+            node.query(
+                "CREATE TABLE dist AS dst "
+                "ENGINE = Distributed(self_via_loopback, currentDatabase(), dst)"
+            )
+            settings["distributed_foreground_insert"] = 1
+            insert = "INSERT INTO dist VALUES (1)"
+        else:
+            node.query("CREATE TABLE src (x UInt64) ENGINE = MergeTree ORDER BY x")
+            node.query(
+                "CREATE TABLE rmt (x UInt64) "
+                "AS remote('127.0.0.2', currentDatabase(), 'dst')"
+            )
+            node.query("CREATE MATERIALIZED VIEW mv TO rmt AS SELECT x FROM src")
+            insert = "INSERT INTO src VALUES (1)"
+
+        # The flush holds the only worker while it sends the rows to this server
+        # and waits for them, so a queued forwarded insert is never flushed.
+        node.query(insert, settings=settings, timeout=60)
+        assert node.query("SELECT x FROM dst") == "1\n"
+        assert forwarded_inserts_async_insert_query(log_comment) == "0\n"
+    finally:
+        drop_loopback_tables()
+
+
+def test_background_send_from_flush_still_uses_remote_async_insert():
+    log_comment = f"background_send_{uuid4().hex}"
+    settings = {
+        **DEADLOCK_SETTINGS,
+        "distributed_foreground_insert": 0,
+        "log_comment": log_comment,
+    }
+    node.query("CREATE TABLE dst (x UInt64) ENGINE = MergeTree ORDER BY x")
+    try:
+        node.query(
+            "CREATE TABLE dist AS dst "
+            "ENGINE = Distributed(self_via_loopback, currentDatabase(), dst)"
+        )
+        node.query("INSERT INTO dist VALUES (1)", settings=settings, timeout=60)
+        node.query("SYSTEM FLUSH DISTRIBUTED dist", timeout=60)
+        assert node.query("SELECT x FROM dst") == "1\n"
+        # The flush does not wait for a background send, so the receiving server
+        # still decides, and its default queues the insert.
+        assert forwarded_inserts_async_insert_query(log_comment) == "1\n"
+    finally:
+        drop_loopback_tables()
