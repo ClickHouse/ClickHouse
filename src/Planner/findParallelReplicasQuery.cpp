@@ -1,3 +1,4 @@
+#include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
@@ -6,11 +7,13 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/WindowFunctionsUtils.h>
 #include <Core/Settings.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Planner/PlannerJoinTree.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/Utils.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -129,6 +132,19 @@ static bool canUseTableFunctionForParallelReplicas(
     return isStorageEligibleForParallelReplicas(table_function_node.getStorage(), has_final, context);
 }
 
+bool canRunQueryOnEachReplicaShare(const QueryNode & query_node)
+{
+    return !(query_node.hasGroupBy() || query_node.hasHaving()
+        || query_node.hasWindow() || query_node.hasQualify()
+        || query_node.hasOrderBy() || query_node.isShuffle() || query_node.isDistinct()
+        || query_node.hasLimitByLimit() || query_node.hasLimitByOffset()
+        || query_node.hasLimitBy()
+        || query_node.hasLimit() || query_node.hasOffset()
+        || query_node.hasLimitAfter() || query_node.hasLimitUntil()
+        || hasWindowFunctionNodes(query_node.getProjectionNode())
+        || hasAggregateFunctionNodes(query_node.getProjectionNode()));
+}
+
 bool canUseTableForParallelReplicas(const TableNode & table_node, const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
@@ -208,6 +224,11 @@ static std::vector<const QueryNode *> getSupportingParallelReplicasQueries(const
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
+                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                    && mayEvaluateInWithJoin(query_node_to_process))
+                    return {};
+
                 current_context = query_node_to_process.getContext();
                 query_tree_node = query_node_to_process.getJoinTreeNode().get();
                 res.push_back(&query_node_to_process);
@@ -566,6 +587,9 @@ const QueryNode * findQueryForParallelReplicas(const QueryTreeNodePtr & query_tr
     if (!context->canUseParallelReplicasOnInitiator())
         return nullptr;
 
+    if (ClusterProxy::queryUsesTimeSeriesTags(context))
+        return nullptr;
+
     /// Plan-based chooses what to read with replicas while optimizing the plan, so the costly analysis
     /// below (cloning the tree and building a throwaway plan) is not needed.
     if (context->getSettingsRef()[Setting::parallel_replicas_plan_based])
@@ -673,6 +697,11 @@ static const ITableExpressionNode * findTableForParallelReplicas(const IQueryTre
             case QueryTreeNodeType::QUERY:
             {
                 const auto & query_node_to_process = query_tree_node->as<QueryNode &>();
+                /// Like a `JOIN`, an `IN` that a step may evaluate with a join.
+                if (!settings[Setting::parallel_replicas_for_queries_with_multiple_tables]
+                    && mayEvaluateInWithJoin(query_node_to_process))
+                    return nullptr;
+
                 current_context = query_node_to_process.getContext();
                 query_tree_node = query_node_to_process.getJoinTreeNode().get();
                 break;
