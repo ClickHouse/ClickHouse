@@ -575,6 +575,9 @@ public:
     /// Get information about the queue.
     Status getStatus() const;
 
+    /// The largest alter_version of the ALTER_METADATA entries in the queue, -1 if there are none.
+    int getMaxMetadataAlterVersion() const;
+
     /// Get the data of the queue elements.
     using LogEntriesData = std::vector<ReplicatedMergeTreeLogEntryData>;
     void getEntries(LogEntriesData & res) const;
