@@ -248,8 +248,13 @@ def test_concurrent_transactions(started_cluster):
         count2 = instance.query(
             f"SELECT count() FROM (SELECT * FROM test_database.postgresql_replica_{i})"
         )
-        print(int(count1), int(count2), sep=" ")
+        # Reads no column: it must not count the deleted rows, which remain in the nested table.
+        count3 = instance.query(
+            f"SELECT count() FROM test_database.postgresql_replica_{i}"
+        )
+        print(int(count1), int(count2), int(count3), sep=" ")
         assert int(count1) == int(count2)
+        assert int(count1) == int(count3)
 
 
 def test_abrupt_connection_loss_while_heavy_replication(started_cluster):
@@ -297,9 +302,6 @@ def test_abrupt_connection_loss_while_heavy_replication(started_cluster):
     time.sleep(2)
 
     with started_cluster.pause_container_using_signal("postgres1"):
-        # for i in range(NUM_TABLES):
-        #     result = instance.query(f"SELECT count() FROM test_database.postgresql_replica_{i}")
-        #     print(result) # Just debug
         pass
 
     check_several_tables_are_synchronized(instance, NUM_TABLES)

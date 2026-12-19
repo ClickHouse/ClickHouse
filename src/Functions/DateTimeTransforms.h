@@ -101,19 +101,6 @@ inline Int64 minTicksForDateTime64(Int64 scale_multiplier)
     return std::numeric_limits<Int64>::min();
 }
 
-/// `Time64` holds a signed clock reading within `[-999:59:59.9..., 999:59:59.9...]`, so both ends carry the
-/// sub-second tail of the last representable second and never come close to the `Int64` tick limit.
-/// `Time64` caps the scale at 9, so this cannot overflow `Int64`.
-inline Int64 maxTicksForTime64(Int64 scale_multiplier)
-{
-    return MAX_TIME_TIMESTAMP * scale_multiplier + scale_multiplier - 1;
-}
-
-inline Int64 minTicksForTime64(Int64 scale_multiplier)
-{
-    return -maxTicksForTime64(scale_multiplier);
-}
-
 /// The largest value of the floating-point type `T` that does not exceed `bound`, and the smallest one that is not
 /// below it. A conversion of an `Int64` bound to a floating-point type rounds to either side, and a bound that
 /// crossed the real one would let `convertToDecimal` overflow the `Int64` ticks (or make the cast of the product
@@ -3248,7 +3235,8 @@ struct ToYYYYMMDDhhmmssImpl
     }
     static UInt64 execute(UInt32 t, const DateLUTImpl & time_zone)
     {
-        return time_zone.toNumYYYYMMDDhhmmss(t);
+        /// A `DateTime` is a `UInt32`, so it is never outside the lookup table.
+        return time_zone.toNumYYYYMMDDhhmmss<false>(t);
     }
     static UInt64 execute(Int32 d, const DateLUTImpl & time_zone)
     {
@@ -3256,7 +3244,8 @@ struct ToYYYYMMDDhhmmssImpl
     }
     static UInt64 execute(UInt16 d, const DateLUTImpl & time_zone)
     {
-        return time_zone.toNumYYYYMMDDhhmmss(time_zone.toDate(DayNum(d)));
+        /// `toDate` of a `DayNum` is a start-of-day timestamp read out of the lookup table.
+        return time_zone.toNumYYYYMMDDhhmmss<false>(time_zone.toDate(DayNum(d)));
     }
     static constexpr bool hasPreimage() { return false; }
 
@@ -3470,6 +3459,31 @@ struct Transformer
                                     && seconds <= MAX_DATE32_TIMESTAMP && seconds % DATE_SECONDS_PER_DAY == 0;
                             else
                                 is_valid_input = seconds >= 0 && seconds <= static_cast<Int64>(0xFFFFFFFFL);
+                        }
+                    }
+                    else if constexpr ((std::is_same_v<ToType, DataTypeDateTime> && is_any_of<FromType, DataTypeDate, DataTypeDate32, DataTypeDateTime64>)
+                        || (std::is_same_v<ToType, DataTypeDate> && is_any_of<FromType, DataTypeDate32, DataTypeDateTime, DataTypeDateTime64>))
+                    {
+                        /// The start of the day, or the day of the whole seconds, in `time_zone` must lie in the target's range.
+                        if constexpr (std::is_same_v<ToType, DataTypeDateTime>)
+                        {
+                            Int64 seconds = 0;
+                            if constexpr (std::is_same_v<FromType, DataTypeDateTime64>)
+                                seconds = wholeSecondsRoundedDown(vec_from[i].value, transform.getScaleMultiplier());
+                            else
+                                seconds = time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(vec_from[i])));
+                            is_valid_input = seconds >= 0 && seconds <= static_cast<Int64>(MAX_DATETIME_TIMESTAMP);
+                        }
+                        else
+                        {
+                            Int64 day = 0;
+                            if constexpr (std::is_same_v<FromType, DataTypeDate32>)
+                                day = vec_from[i];
+                            else if constexpr (std::is_same_v<FromType, DataTypeDateTime>)
+                                day = time_zone.toDayNum(static_cast<Int64>(vec_from[i]));
+                            else
+                                day = time_zone.toDayNum(wholeSecondsRoundedDown(vec_from[i].value, transform.getScaleMultiplier()));
+                            is_valid_input = day >= 0 && day <= DATE_LUT_MAX_DAY_NUM;
                         }
                     }
                     else if constexpr (std::is_same_v<ToType, DataTypeTime>)
