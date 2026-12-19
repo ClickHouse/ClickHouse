@@ -222,7 +222,7 @@ public:
             found = !castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load);
     }
 
-    bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node) const
+    [[nodiscard]] bool needChildVisit(const QueryTreeNodePtr &, const QueryTreeNodePtr & child_node) const
     {
         auto child_node_type = child_node->getNodeType();
         return !found && !(child_node_type == QueryTreeNodeType::QUERY || child_node_type == QueryTreeNodeType::UNION);
