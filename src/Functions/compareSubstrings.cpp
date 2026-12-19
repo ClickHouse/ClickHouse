@@ -42,7 +42,7 @@ public:
         return "(StringOrFixedString, StringOrFixedString, const UnsignedInteger, const UnsignedInteger, const UnsignedInteger) -> Int8";
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeInt8>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeInt8>(); }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
@@ -64,10 +64,11 @@ public:
 
         bool has_five_args = arguments.size() == 5;
 
-        size_t str1_offset = has_five_args ? arguments[2].column->getUInt(0) : 0;
-        size_t str2_offset = has_five_args ? arguments[3].column->getUInt(0) : 0;
+        size_t str1_offset = has_five_args ? clampUnsignedIntegerColumnToUInt64(arguments[2].column)->getUInt(0) : 0;
+        size_t str2_offset = has_five_args ? clampUnsignedIntegerColumnToUInt64(arguments[3].column)->getUInt(0) : 0;
 
-        size_t num_bytes = has_five_args ? arguments[4].column->getUInt(0) : std::numeric_limits<size_t>::max();
+        size_t num_bytes
+            = has_five_args ? clampUnsignedIntegerColumnToUInt64(arguments[4].column)->getUInt(0) : std::numeric_limits<size_t>::max();
         if (num_bytes == 0)
         {
             col_result->insertMany(0, input_rows_count);
