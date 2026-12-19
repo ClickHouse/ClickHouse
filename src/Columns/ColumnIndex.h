@@ -36,6 +36,7 @@ public:
     [[nodiscard]] size_t size() const { return indexes->size(); }
     [[nodiscard]] size_t capacity() const { return indexes->capacity(); }
     void shrinkToFit() { indexes->shrinkToFit(); }
+    void ensureOwnership() { indexes->ensureOwnership(); }
 
     static size_t getSizeOfIndexType(const IColumn & column, size_t hint);
     [[nodiscard]] size_t getSizeOfIndexType() const { return size_of_type; }

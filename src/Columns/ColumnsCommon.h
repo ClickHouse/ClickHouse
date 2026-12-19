@@ -17,6 +17,7 @@ namespace DB
 [[noreturn]] void throwUnsupportedIndexesColumnType(const std::string & name);
 /// Out of line and taking values by value: an inlined `throw` gives the per-row `insertRangeFrom` a stack canary.
 [[noreturn]] void throwInsertRangeFromOutOfBound(std::string_view column_name, size_t start, size_t length, size_t size);
+[[noreturn]] void throwSliceOutOfBound(std::string_view column_name, size_t start, size_t length, size_t size);
 
 /// Implements `IColumn::insertFromEither` for columns of fixed-size values: appends `condition.size()` values,
 /// `src_true[i]` where `condition[i]` is non-zero and `src_false[i]` otherwise (`[0]` for a constant source).

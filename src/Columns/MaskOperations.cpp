@@ -33,6 +33,10 @@ void expandDataByMask(PaddedPODArray<T> & data, PaddedSpan<const UInt8> mask, bo
     if (mask.size() < data.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
 
+    /// The values are moved in place, so they must not be in memory that the array does not own
+    /// (`resize_exact` leaves such an array as it is if the size does not change).
+    data.makeOwned();
+
     ssize_t from = static_cast<ssize_t>(data.size()) - 1;
     ssize_t index = static_cast<ssize_t>(mask.size()) - 1;
     data.resize_exact(mask.size());
