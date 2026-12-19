@@ -1,0 +1,203 @@
+---
+title: '그룹별 최신 행을 유지하는 방법: materialized view와 프로젝션(projection) 비교'
+sidebarTitle: '그룹별 최신 행: materialized view와 프로젝션 비교'
+slug: /resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection
+description: 'LIMIT BY 또는 argMax로 각 키의 최신 행을 조회한 뒤, AggregatingMergeTree materialized view 또는 집계 프로젝션으로 결과를 미리 계산합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Performance and Optimizations']
+keywords: ['latest row per group', 'last point query', 'argMax', 'materialized view', 'projection', 'AggregatingMergeTree']
+---
+
+각 키의 최신 행을 조회하려면(「last point」 쿼리) `LIMIT 1 BY` 또는 [`argMax`](/ko/reference/functions/aggregate-functions/argMax) 집계 함수를 사용하십시오. 두 방법 모두 테이블의 모든 행을 읽습니다. 이를 피하려면 `argMax` 상태를 미리 계산해 두십시오. materialized view로 채워지는 [`AggregatingMergeTree`](/ko/reference/engines/table-engines/mergetree-family/aggregatingmergetree) 테이블에 저장하거나, 원본 테이블의 집계 프로젝션(projection)에 저장할 수 있습니다. 두 방식에 저장되는 상태는 동일하며, 정의 방법, 쿼리 방법, 유지 관리 방법에서 차이가 있습니다.
+
+## 예시 데이터 {#example-data}
+
+```sql
+CREATE TABLE device_status
+(
+    device_id UInt32,
+    updated_at DateTime,
+    status String,
+    battery UInt8
+)
+ENGINE = MergeTree
+ORDER BY (device_id, updated_at);
+
+INSERT INTO device_status VALUES
+    (1, '2026-01-01 10:00:00', 'online', 90),
+    (1, '2026-01-01 11:00:00', 'idle', 85),
+    (1, '2026-01-01 12:00:00', 'online', 80),
+    (2, '2026-01-01 10:30:00', 'online', 60),
+    (2, '2026-01-01 11:30:00', 'offline', 55);
+```
+
+## 쿼리 시점에 최신 행 계산하기 {#compute-the-latest-row-at-query-time}
+
+[`LIMIT 1 BY`](/ko/reference/statements/select/limit-by)는 `ORDER BY`로 지정한 순서에 따라 각 그룹의 첫 번째 행(First row)만 남깁니다.
+
+```sql
+SELECT *
+FROM device_status
+ORDER BY device_id ASC, updated_at DESC
+LIMIT 1 BY device_id;
+```
+
+```text
+   ┌─device_id─┬──────────updated_at─┬─status──┬─battery─┐
+1. │         1 │ 2026-01-01 12:00:00 │ online  │      80 │
+2. │         2 │ 2026-01-01 11:30:00 │ offline │      55 │
+   └───────────┴─────────────────────┴─────────┴─────────┘
+```
+
+`Nullable`이 아닌 컬럼에서는 집계(aggregation)를 사용해도 동일한 결과를 얻을 수 있습니다. `argMax(status, updated_at)`는 `updated_at` 값이 가장 큰 행의 `status`를 반환합니다.
+
+```sql
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMax(status, updated_at) AS last_status,
+    argMax(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id
+ORDER BY device_id;
+```
+
+```text
+   ┌─device_id─┬─────last_updated_at─┬─last_status─┬─last_battery─┐
+1. │         1 │ 2026-01-01 12:00:00 │ online      │           80 │
+2. │         2 │ 2026-01-01 11:30:00 │ offline     │           55 │
+   └───────────┴─────────────────────┴─────────────┴──────────────┘
+```
+
+이 쿼리와 관련하여 알아 두어야 할 사항은 세 가지입니다.
+
+* `argMax`는 첫 번째 인수가 `NULL`인 행을 건너뛰므로, `Nullable` 컬럼을 사용하면 결과 행 하나의 값들이 서로 다른 원본 행에서 올 수 있습니다. `status`가 `Nullable(String)`이고 어떤 디바이스의 최신 행에서 이 값이 `NULL`이라면, `argMax(status, updated_at)`는 최신 행의 `battery`와 함께 이전 행의 `status`를 반환합니다. 모든 값을 같은 행에서 가져오려면 `argMax((status, battery), updated_at)`처럼 값들을 하나의 튜플로 묶어 전달하십시오. 튜플 자체는 `NULL`이 아니므로 해당 행을 건너뛰지 않으며, 튜플 안의 `NULL`이 그대로 반환됩니다. 아래에서 설명하는 materialized view와 프로젝션(projection)에 저장되는 상태(state)도 같은 방식으로 동작합니다.
+* 한 그룹에서 가장 큰 `updated_at` 값을 가진 행이 여러 개이면, `argMax`가 선택하는 행은 비결정적입니다. 동률을 처리하려면 `argMax(status, (updated_at, battery))`처럼 두 번째 인수로 튜플을 전달하십시오.
+* 결과에는 원본 컬럼과 다른 이름을 지정하십시오. 같은 쿼리에 `max(updated_at) AS updated_at`가 있으면 `argMax` 내부의 `updated_at`가 별칭을 참조하게 되어, 쿼리가 `Aggregate function max(updated_at) AS updated_at is found inside another aggregate function in query. (ILLEGAL_AGGREGATION)` 오류와 함께 실패합니다. 이 규칙은 [`prefer_column_name_to_alias`](/ko/reference/settings/session-settings/prefer#prefer_column_name_to_alias) 설정으로 변경할 수 있습니다.
+
+## materialized view로 사전 계산하기 {#precompute-with-a-materialized-view}
+
+집계 함수 상태(aggregate function states)를 저장할 target table을 생성하고, [`-State`](/ko/reference/functions/aggregate-functions/combinators#-state) 조합자(Combinator)로 이 상태를 기록하는 materialized view를 생성하십시오.
+
+```sql
+CREATE TABLE device_status_latest
+(
+    device_id UInt32,
+    last_updated_at SimpleAggregateFunction(max, DateTime),
+    last_status AggregateFunction(argMax, String, DateTime),
+    last_battery AggregateFunction(argMax, UInt8, DateTime)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY device_id;
+
+CREATE MATERIALIZED VIEW device_status_latest_mv TO device_status_latest AS
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMaxState(status, updated_at) AS last_status,
+    argMaxState(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id;
+```
+
+뷰(view)는 생성된 이후에 삽입된 행만 처리하므로, 기존 행은 동일한 `SELECT`로 [백필](/ko/guides/clickhouse/data-modelling/backfilling)하십시오. `max`와 `argMax`는 같은 행이 두 번 집계되어도 동일한 결과를 반환하므로, 어떤 행이 뷰와 백필 양쪽으로 들어오더라도 문제가 되지 않습니다.
+
+```sql
+INSERT INTO device_status_latest
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMaxState(status, updated_at) AS last_status,
+    argMaxState(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id;
+```
+
+이제 새로 삽입되는 행(rows)이 target table에 반영됩니다. 이 테이블에는 백그라운드 머지로 행이 결합되기 전까지 `device_id`마다 여러 행이 존재할 수 있으므로, `GROUP BY`와 [`-Merge`](/ko/reference/functions/aggregate-functions/combinators#-merge) 조합자(Combinator)를 사용하여 조회하십시오.
+
+```sql
+INSERT INTO device_status VALUES
+    (2, '2026-01-01 12:30:00', 'online', 50),
+    (3, '2026-01-01 12:45:00', 'online', 100);
+
+SELECT
+    device_id,
+    max(last_updated_at) AS updated_at,
+    argMaxMerge(last_status) AS status,
+    argMaxMerge(last_battery) AS battery
+FROM device_status_latest
+GROUP BY device_id
+ORDER BY device_id;
+```
+
+```text
+   ┌─device_id─┬──────────updated_at─┬─status─┬─battery─┐
+1. │         1 │ 2026-01-01 12:00:00 │ online │      80 │
+2. │         2 │ 2026-01-01 12:30:00 │ online │      50 │
+3. │         3 │ 2026-01-01 12:45:00 │ online │     100 │
+   └───────────┴─────────────────────┴────────┴─────────┘
+```
+
+## 프로젝션으로 미리 계산하기 {#precompute-with-a-projection}
+
+프로젝션(projection)을 사용하면 별도의 테이블도, 백필도 필요하지 않습니다. [`MATERIALIZE PROJECTION`](/ko/reference/statements/alter/projection#materialize-projection)은 이미 존재하는 파트에 대해 프로젝션을 빌드하며, 이후의 모든 삽입 작업에서는 새 파트와 함께 프로젝션도 기록됩니다:
+
+```sql
+ALTER TABLE device_status
+    ADD PROJECTION latest_by_device
+    (
+        SELECT
+            device_id,
+            max(updated_at),
+            argMax(status, updated_at),
+            argMax(battery, updated_at)
+        GROUP BY device_id
+    );
+
+ALTER TABLE device_status
+    MATERIALIZE PROJECTION latest_by_device
+    SETTINGS mutations_sync = 1;
+```
+
+`GROUP BY`가 포함된 프로젝션(projection)은 앞의 materialized view의 target table과 마찬가지로 집계 함수 상태(aggregate function states)를 저장합니다. [`system.projection_parts_columns`](/ko/reference/system-tables/projection_parts_columns) 테이블에서 이를 확인할 수 있습니다. 이 프로젝션의 `argMax(status, updated_at)` 컬럼은 `AggregateFunction(argMax, String, DateTime)` 유형입니다.
+
+프로젝션은 이름을 지정해 쿼리하지 않습니다. 원본 테이블에서 집계를 실행하면 됩니다. 쿼리가 프로젝션과 동일한 키로 그룹화하고, 프로젝션에 포함된 집계 함수만 동일한 인수로 호출하면 ClickHouse가 해당 프로젝션을 읽습니다:
+
+```sql
+EXPLAIN
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMax(status, updated_at) AS last_status,
+    argMax(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id
+ORDER BY device_id;
+```
+
+```text
+    ┌─explain──────────────────────────────────────────────────────────────────────────────────────────────┐
+ 1. │ Output: device_id, max(updated_at), argMax(status, updated_at), argMax(battery, updated_at)          │
+ 2. │                                                                                                      │
+ 3. │ Sorting (Sorting for ORDER BY)                                                                       │
+ 4. │ │  Sort description: device_id ASC                                                                   │
+ 5. │ └──Aggregating                                                                                       │
+ 6. │    │  Keys: device_id                                                                                │
+ 7. │    │  Aggregates: max(updated_at), argMax(status, updated_at), argMax(battery, updated_at)           │
+ 8. │    │  Skip merging: 0                                                                                │
+ 9. │    └──ReadFromMergeTree (latest_by_device)                                                           │
+10. │          Read type: Default                                                                          │
+11. │          Parts: 2 | Granules: 2                                                                      │
+12. │          Output: device_id, max(updated_at), argMax(status, updated_at), argMax(battery, updated_at) │
+    └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+계획의 레이아웃은 버전에 따라 다릅니다. 확인할 줄은 `ReadFromMergeTree (latest_by_device)`이며, 이 줄에는 `default.device_status` 대신 프로젝션 이름이 표시됩니다. 쿼리를 실행한 후에는 [`system.query_log`](/ko/reference/system-tables/query_log)의 `projections` 컬럼에서도 해당 프로젝션을 확인할 수 있습니다. 자세한 내용은 [쿼리에서 프로젝션이 사용되는지 확인하는 방법](/ko/resources/support-center/knowledge-base/materialized-views/projection-example)을 참조하십시오. 반면 `LIMIT 1 BY` 쿼리나 `argMax(status, (updated_at, battery))`처럼 인수가 다른 집계는 프로젝션 대신 기반 테이블을 읽습니다.
+
+## 무엇을 선택해야 하나요 {#which-one-to-choose}
+
+* 프로젝션(projection)은 정의가 더 간단하고, 쿼리를 바꿀 필요가 없으며, 원본 테이블의 변경 사항을 그대로 따릅니다. `ALTER TABLE ... DELETE` 뮤테이션을 실행하면 프로젝션도 재구성됩니다. 프로젝션이 있는 테이블에서 경량 `DELETE`(lightweight `DELETE`)를 실행하면, `MergeTree` 설정 [`lightweight_mutation_projection_mode`](/ko/reference/settings/merge-tree-settings/other#lightweight_mutation_projection_mode)를 변경하지 않는 한 `SUPPORT_IS_DISABLED` 오류와 함께 실패합니다.
+* materialized view의 대상은 자체 정렬 키, 파티셔닝, TTL을 갖는 일반 테이블이며, 뷰(view)에서 집계하기 전에 필터링하거나 조인할 수 있습니다. 반면 백필을 직접 수행하고 대상 테이블을 명시적으로 쿼리해야 하며, 원본 테이블의 행이 삭제되거나 업데이트되어도 대상 테이블에는 반영되지 않습니다.
+
+전체 비교는 [Materialized view와 프로젝션 비교](/ko/concepts/features/projections/materialized-views-versus-projections) 및 [프로젝션 가이드](/ko/concepts/features/projections/projections)를 참조하십시오.
