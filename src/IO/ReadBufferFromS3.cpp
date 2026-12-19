@@ -34,6 +34,7 @@ namespace ProfileEvents
     extern const Event ReadBufferFromS3InitMicroseconds;
     extern const Event ReadBufferFromS3Bytes;
     extern const Event ReadBufferFromS3RequestsErrors;
+    extern const Event ReadBufferFromS3RequestsFailed;
     extern const Event ReadBufferFromS3RequestsCut;
     extern const Event ReadBufferSeekCancelConnection;
     extern const Event S3GetObject;
@@ -235,7 +236,10 @@ bool ReadBufferFromS3::nextImpl()
         catch (...)
         {
             if (!processException(getPosition(), attempt) || last_attempt)
+            {
+                ProfileEvents::increment(ProfileEvents::ReadBufferFromS3RequestsFailed, 1);
                 throw;
+            }
 
             /// Drop the failed request before pausing. Its connection is of no use to this buffer
             /// anymore, and keeping it during the back-off would only take it away from the others.
@@ -357,7 +361,10 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
             observe_request_metrics();
 
             if (!processException(range_begin, attempt) || last_attempt)
+            {
+                ProfileEvents::increment(ProfileEvents::ReadBufferFromS3RequestsFailed, 1);
                 throw;
+            }
 
             /// Drop the failed request before pausing, for the same reason as in `nextImpl`: its
             /// connection is of no use to this read anymore, and holding it during the back-off
