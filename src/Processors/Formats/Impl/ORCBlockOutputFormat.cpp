@@ -1,12 +1,13 @@
 #include <Processors/Formats/Impl/ORCBlockOutputFormat.h>
 
-#include <unordered_map>
 
 #include <fmt/ranges.h>
 
 #if USE_ORC
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Formats/FormatFactory.h>
 
 #include <Columns/ColumnFixedString.h>
@@ -79,7 +80,7 @@ String orcTypeDedupKey(const ORC::Type & type)
     if (kind == ORC::TypeKind::DECIMAL)
         return fmt::format("decimal({},{})", type.getPrecision(), type.getScale());
 
-    std::vector<String> children;
+    VectorWithMemoryTracking<String> children;
     for (size_t i = 0; i < type.getSubtypeCount(); ++i)
     {
         auto child = orcTypeDedupKey(*type.getSubtype(i));
@@ -115,6 +116,8 @@ ORCBlockOutputFormat::ORCBlockOutputFormat(WriteBuffer & out_, SharedHeader head
 
 std::unique_ptr<ORC::Type> ORCBlockOutputFormat::getORCType(const DataTypePtr & type, const String & column_path)
 {
+    checkStackSize();
+
     /// Nullable(T) maps to the same ORC node as T; only the Iceberg `required` flag differs.
     /// A complex container (list/map/struct) is never wrapped in Nullable, so its Iceberg
     /// optionality is not recoverable from the type: consult the per-path Iceberg metadata when
@@ -192,7 +195,10 @@ std::unique_ptr<ORC::Type> ORCBlockOutputFormat::getORCType(const DataTypePtr & 
         case TypeIndex::UInt128: [[fallthrough]];
         case TypeIndex::Int256: [[fallthrough]];
         case TypeIndex::UInt256: [[fallthrough]];
+        case TypeIndex::Int512: [[fallthrough]];
+        case TypeIndex::UInt512: [[fallthrough]];
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
             result = ORC::Type::createPrimitiveType(ORC::TypeKind::BINARY);
             break;
         case TypeIndex::String:
@@ -273,7 +279,7 @@ std::unique_ptr<ORC::Type> ORCBlockOutputFormat::getORCType(const DataTypePtr & 
             /// both ORC `int`) would produce a union with duplicate branches, which the reader
             /// rejects. Branches whose ORC types merely read back as one ClickHouse type collide the
             /// same way, so they are keyed by `orcTypeDedupKey` rather than by the ORC type itself.
-            std::unordered_map<String, std::pair<String, String>> variant_by_orc_type;
+            UnorderedMapWithMemoryTracking<String, std::pair<String, String>> variant_by_orc_type;
             /// A union child is addressed by its type name, the way a `Variant` subcolumn is
             /// (`v.Int32`). Iceberg has no union type, so no field id is expected to be found there.
             for (const auto & nested_type : variant_type.getVariants())

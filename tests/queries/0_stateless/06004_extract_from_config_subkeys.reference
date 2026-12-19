@@ -1,0 +1,16 @@
+the elements under a key, a repeated one with its index:
+native
+bootstrap
+bootstrap[1]
+the elements under a repeated element:
+type
+host
+port
+the value of an element found this way:
+::
+the elements of the top level:
+tcp_port
+protocols
+empty_element
+nothing for a key without elements under it, an empty one or a missing one:
+exit code: 0
