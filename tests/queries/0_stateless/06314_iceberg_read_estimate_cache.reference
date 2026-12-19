@@ -28,3 +28,5 @@ t08	0	1
 t09	0	1
 t10	0	0
 t11	0	0
+--- the cache size is changeable without a restart
+iceberg_read_estimate_cache_size	Yes

@@ -304,6 +304,11 @@ estimate="--use_datalake_metadata_statistics=1 --use_iceberg_read_estimate_cache
     --enable_join_runtime_filters=0 --enable_parallel_replicas=0"
 explain_join="SELECT count() > 0 FROM (EXPLAIN keep_logical_steps = 1 SELECT s FROM $(f m) AS a JOIN (SELECT 'secret' AS s) AS b USING s)"
 run $estimate -q "$explain_join"
+run $estimate --query_id="${CLICKHOUSE_DATABASE}_06074_estimate_hit" -q "$explain_join"
+run -q "SYSTEM FLUSH LOGS query_log"
+run -q "SELECT ProfileEvents['IcebergReadEstimateCacheHits'] > 0 FROM system.query_log
+    WHERE event_date >= yesterday() AND type = 'QueryFinish' AND current_database = currentDatabase()
+    AND query_id = '${CLICKHOUSE_DATABASE}_06074_estimate_hit'"
 as_user $estimate -q "$explain_join"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh, ${user}_hint, ${user}_slash, ${user}_pct, ${user}_wh, ${user}_rel"

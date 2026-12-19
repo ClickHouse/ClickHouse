@@ -10609,7 +10609,13 @@ With [`use_datalake_metadata_statistics`](#use_datalake_metadata_statistics) ena
         {"26.12", false, true, "Enabled by default."}, \
         {"26.11", false, false, "New setting to take the numbers of distinct values of Iceberg columns from the table statistics in `metadata.json` for join reordering."}) \
     DECLARE(Bool, use_iceberg_read_estimate_cache, true, R"(
-With [`use_datalake_metadata_statistics`](#use_datalake_metadata_statistics) enabled, keep the estimate of an Iceberg read (its rows and column statistics, computed from the manifest files) in a server-wide cache, so that the next query that reads the same snapshot with the same columns, filter and settings does not read the manifest files again during planning. A snapshot never changes, so an entry never becomes stale. A filter with a set built from a subquery or a table is not cached.
+With [`use_datalake_metadata_statistics`](#use_datalake_metadata_statistics) enabled, keep the estimate of an Iceberg read (its rows and column statistics, computed from the manifest files) in a server-wide cache, so that the next query that reads the same snapshot with the same columns, filter and settings does not read the manifest files again during planning. A snapshot never changes, so an entry never becomes stale.
+
+Not cached:
+
+- a read whose filter has a set built from a subquery or a table, or `indexHint`;
+- a table function allowed by a source grant with a filter;
+- a read from a storage other than local files and S3, or from S3 with `gcp_oauth`.
 
 The size of the cache is set by the server setting [`iceberg_read_estimate_cache_size`](/reference/settings/server-settings/settings), and `SYSTEM CLEAR ICEBERG METADATA CACHE` clears it. The estimates drive join reordering and condition estimates only and never change query results. Available since version 27.1.
 )", 0, \

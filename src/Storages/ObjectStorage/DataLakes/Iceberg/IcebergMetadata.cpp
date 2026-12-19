@@ -2147,6 +2147,8 @@ IcebergMetadata::estimateRead(
     IcebergReadEstimateCachePtr estimate_cache;
     if (settings[Setting::use_iceberg_read_estimate_cache] && !persistent_components.path_resolver.hasAccessCheck())
         estimate_cache = context->getIcebergReadEstimateCache();
+    if (estimate_cache && estimate_cache->maxSizeInBytes() == 0)
+        estimate_cache.reset();
 
     std::optional<UInt128> estimate_cache_key;
     if (estimate_cache)

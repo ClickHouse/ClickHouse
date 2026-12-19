@@ -6396,8 +6396,23 @@ void Context::setIcebergReadEstimateCache(size_t max_size_in_bytes)
     if (shared->iceberg_read_estimate_cache)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Iceberg read estimate cache has been already created.");
 
-    if (max_size_in_bytes)
-        shared->iceberg_read_estimate_cache = std::make_shared<IcebergReadEstimateCache>(max_size_in_bytes);
+    shared->iceberg_read_estimate_cache = std::make_shared<IcebergReadEstimateCache>(max_size_in_bytes);
+}
+
+void Context::updateIcebergReadEstimateCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (!shared->iceberg_read_estimate_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Iceberg read estimate cache was not created yet.");
+
+    size_t size = config.getUInt64("iceberg_read_estimate_cache_size", DEFAULT_ICEBERG_READ_ESTIMATE_CACHE_MAX_SIZE);
+    if (size > max_cache_size)
+    {
+        size = max_cache_size;
+        LOG_DEBUG(shared->log, "Lowered Iceberg read estimate cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(size));
+    }
+    shared->iceberg_read_estimate_cache->setMaxSizeInBytes(size);
 }
 
 std::shared_ptr<IcebergReadEstimateCache> Context::getIcebergReadEstimateCache() const

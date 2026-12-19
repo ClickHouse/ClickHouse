@@ -35,6 +35,7 @@
 #include <Interpreters/Cache/QueryResultCache.h>
 #if USE_AVRO
 #    include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
+#    include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergReadEstimateCache.h>
 #    include <Storages/ObjectStorage/DataLakes/Paimon/PaimonMetadataFilesCache.h>
 #endif
 #if USE_PARQUET
@@ -4349,6 +4350,10 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"iceberg_metadata_files_cache_max_entries",
              {std::to_string(context->getIcebergMetadataFilesCache()->maxCount()), ChangeableWithoutRestart::Yes}});
     }
+    if (context->getIcebergReadEstimateCache())
+        changeable_settings.insert(
+            {"iceberg_read_estimate_cache_size",
+             {std::to_string(context->getIcebergReadEstimateCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}});
     if (context->getPaimonMetadataFilesCache())
     {
         changeable_settings.insert(

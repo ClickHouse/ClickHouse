@@ -1962,7 +1962,13 @@ void LocalServer::processConfig()
         LOG_INFO(log, "Lowered Iceberg metadata cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(iceberg_metadata_files_cache_size));
     }
     global_context->setIcebergMetadataFilesCache(iceberg_metadata_files_cache_policy, iceberg_metadata_files_cache_size, iceberg_metadata_files_cache_max_entries, iceberg_metadata_files_cache_size_ratio);
-    global_context->setIcebergReadEstimateCache(server_settings[ServerSetting::iceberg_read_estimate_cache_size]);
+    size_t iceberg_read_estimate_cache_size = server_settings[ServerSetting::iceberg_read_estimate_cache_size];
+    if (iceberg_read_estimate_cache_size > max_cache_size)
+    {
+        iceberg_read_estimate_cache_size = max_cache_size;
+        LOG_INFO(log, "Lowered Iceberg read estimate cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(iceberg_read_estimate_cache_size));
+    }
+    global_context->setIcebergReadEstimateCache(iceberg_read_estimate_cache_size);
 
     String paimon_metadata_files_cache_policy = server_settings[ServerSetting::paimon_metadata_files_cache_policy];
     size_t paimon_metadata_files_cache_size = server_settings[ServerSetting::paimon_metadata_files_cache_size];

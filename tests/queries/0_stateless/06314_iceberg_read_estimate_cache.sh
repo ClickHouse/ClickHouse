@@ -54,7 +54,8 @@ ${CLICKHOUSE_CLIENT} ${PINS} --query "
     INSERT INTO mt SELECT number, number FROM numbers(100);
 "
 FIRST_ID=$(${CLICKHOUSE_CLIENT} --query "
-    SELECT min(snapshot_id) FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'ice'")
+    SELECT snapshot_id FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'ice' AND parent_id NOT IN
+        (SELECT snapshot_id FROM system.iceberg_history WHERE database = currentDatabase() AND table = 'ice')")
 
 Q="SELECT count() FROM ice AS a JOIN mt AS m ON a.k = m.k WHERE a.v < 500"
 
@@ -93,5 +94,8 @@ ${CLICKHOUSE_CLIENT} --query "
     WHERE event_date >= yesterday() AND type = 'QueryFinish' AND current_database = currentDatabase()
         AND startsWith(query_id, currentDatabase() || '_t')
     ORDER BY query_id"
+
+echo '--- the cache size is changeable without a restart'
+${CLICKHOUSE_CLIENT} --query "SELECT name, changeable_without_restart FROM system.server_settings WHERE name = 'iceberg_read_estimate_cache_size'"
 
 rm -rf "${LAKE}"
