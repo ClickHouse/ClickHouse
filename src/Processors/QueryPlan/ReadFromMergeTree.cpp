@@ -1069,7 +1069,7 @@ bool ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
         || settings[Setting::use_indexes_refiner_in_read_pools] || isQueryWithFinal() || output_each_partition_through_separate_port)
         return false;
 
-    const size_t max_granularity = index_build_context->index_reader_pool->getMaxGranularityOfPlainSkipIndexes();
+    const size_t max_granularity = index_build_context->index_reader_pool->getMaxGranularityOfSkipIndexes();
     if (!max_granularity)
         return false;
 
@@ -7074,6 +7074,19 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     if (skip_index_reader && runtime_prune_global_row_index && global_row_index_predicate_builder)
         skip_index_reader->setGlobalRowIndexPruning(std::move(global_row_index_predicate_builder));
+
+    if (skip_index_reader && runtime_filter_lookup && !runtime_filters_for_data_read.empty())
+        skip_index_reader->setRuntimeFiltersReady(
+            [lookup = runtime_filter_lookup, descriptors = runtime_filters_for_data_read]
+            {
+                for (const auto & descriptor : descriptors)
+                {
+                    auto filter = lookup->find(descriptor.filter_id);
+                    if (!filter || !filter->isReady())
+                        return false;
+                }
+                return true;
+            });
 
     if (skip_index_reader && top_k_primary_key_column_position)
         skip_index_reader->setTopKPrimaryKeyPruning(*top_k_primary_key_column_position, top_k_filter_info->threshold_tracker);

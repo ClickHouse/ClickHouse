@@ -104,10 +104,11 @@ struct MergeTreeIndexBuildContext
 
     /// Set on a read by parallel replicas: a task evaluates the skip indexes over its own ranges instead
     /// of waiting for one thread to evaluate them over the whole part. The coordinator hands all threads of a replica
-    /// pieces of the same part, so a build per part would run the evaluation of the parts one after another. Only for
-    /// plain skip indexes and no projection index. With an index whose granule spans several marks, only in parts whose
-    /// tasks have at least `min_marks_to_evaluate_skip_indexes_per_task` marks (see `PartEvaluatedPerTask`): in a smaller
-    /// task most of the granules it reads would be read by other tasks too.
+    /// pieces of the same part, so a build per part would run the evaluation of the parts one after another. Not with a
+    /// projection index: the projection part is sorted by its own key, so every task would read it whole. With an index
+    /// whose granule spans several marks, only in parts whose tasks have at least
+    /// `min_marks_to_evaluate_skip_indexes_per_task` marks (see `PartEvaluatedPerTask`): in a smaller task most of the
+    /// granules it reads would be read by other tasks too.
     bool evaluate_skip_indexes_per_task = false;
     size_t min_marks_to_evaluate_skip_indexes_per_task = 0;
 

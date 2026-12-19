@@ -3994,9 +3994,11 @@ MergeTreeIndexBulkGranulesMinMaxPtr MergeTreeDataSelectExecutor::getMinMaxIndexG
     const MergeTreeReaderSettings & reader_settings,
     MarkCache * mark_cache,
     UncompressedCache * uncompressed_cache,
-    VectorSimilarityIndexCache * vector_similarity_index_cache)
+    VectorSimilarityIndexCache * vector_similarity_index_cache,
+    std::unique_ptr<MergeTreeIndexReader> * kept_reader)
 {
-    if (!skip_index_minmax->getDeserializedFormat(*part_info, skip_index_minmax->getFileName()))
+    /// A reader kept between calls is only created for an index whose file the part has.
+    if (!(kept_reader && *kept_reader) && !skip_index_minmax->getDeserializedFormat(*part_info, skip_index_minmax->getFileName()))
     {
         return nullptr;
     }
@@ -4015,7 +4017,11 @@ MergeTreeIndexBulkGranulesMinMaxPtr MergeTreeDataSelectExecutor::getMinMaxIndexG
         index_ranges.push_back(index_range);
     }
 
-    MergeTreeIndexReader reader(
+    /// As in `filterMarksUsingIndex`: a kept reader is created over the granules of the first call, later calls extend it.
+    std::unique_ptr<MergeTreeIndexReader> own_reader;
+    auto & reader_ptr = kept_reader ? *kept_reader : own_reader;
+    if (!reader_ptr)
+        reader_ptr = std::make_unique<MergeTreeIndexReader>(
             skip_index_minmax,
             part_info,
             index_granularity.getMarksCountForSkipIndex(skip_index_granularity),
@@ -4025,6 +4031,9 @@ MergeTreeIndexBulkGranulesMinMaxPtr MergeTreeDataSelectExecutor::getMinMaxIndexG
             vector_similarity_index_cache,
             reader_settings,
             /*interruptible_marks_read=*/ true);
+    else
+        reader_ptr->adjustRightMark(getLastMark(index_ranges));
+    MergeTreeIndexReader & reader = *reader_ptr;
 
     auto min_max_granules = std::make_shared<MergeTreeIndexBulkGranulesMinMax>(skip_index_minmax->index.name,
                                     skip_index_minmax->index.sample_block, skip_index_granularity, direction,

@@ -33,6 +33,11 @@ struct SkipIndexReadersOfPart
     /// A null reader: the part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized),
     /// later tasks skip it without looking for the file again.
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> readers;
+    /// The same for the skip indexes of JOIN runtime filters, apart: an index can be both useful and one of them, and each
+    /// use reads its own granules.
+    UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> runtime_filter_readers;
+    /// The reader of the `minmax` index of top-K pruning.
+    std::unique_ptr<MergeTreeIndexReader> top_k_reader;
 };
 
 struct SkipIndexReadResult
@@ -73,6 +78,9 @@ public:
     /// Whether a dynamic skip index should be applied at read time.
     using DynamicSkipIndexFilter = std::function<bool(const IMergeTreeIndex &)>;
 
+    /// Whether all JOIN runtime filters of the read are built, so a predicate built from them does not change anymore.
+    using RuntimeFiltersReady = std::function<bool()>;
+
     MergeTreeSkipIndexReader(
         UsefulSkipIndexes skip_indexes_,
         IndexReadTasks index_read_tasks_,
@@ -99,14 +107,15 @@ public:
         const NameSet & value_updated_columns,
         SkipIndexReadersOfPart * readers_of_part = nullptr);
 
-    /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open,
+    /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per result, of a part or of a task, fail-open,
     /// so its result must not be built before the build side has published the filters.
     bool hasRuntimeFilters() const;
 
-    /// The largest `GRANULARITY` of the skip indexes `read` evaluates, or 0 if it also prunes by top-K, by JOIN runtime
-    /// filters or by a text index, which are evaluated per part. `read` decides each mark of its input by the index
-    /// granules of that mark alone, so each task of a part can call it over its own ranges.
-    size_t getMaxGranularityOfPlainSkipIndexes() const;
+    /// The largest `GRANULARITY` of the skip indexes `read` evaluates: the useful ones, the `minmax` index of top-K pruning
+    /// and those of JOIN runtime filters; 0 without any, or if it also prunes by a text index, which is evaluated per
+    /// part. `read` decides each mark of its input by the index granules of that mark alone, so each task of a part can
+    /// call it over its own ranges.
+    size_t getMaxGranularityOfSkipIndexes() const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
     /// while reading (see `TopKThresholdTracker`): the threshold column is the primary key column at
@@ -115,6 +124,10 @@ public:
 
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
+
+    /// Once `ready` is true, the conditions built from the JOIN runtime filters are kept for the next calls of `read`,
+    /// instead of being built again for every part or task.
+    void setRuntimeFiltersReady(RuntimeFiltersReady ready) { runtime_filters_ready = std::move(ready); }
 
     void cancel() noexcept { is_cancelled = true; }
 
@@ -142,6 +155,18 @@ private:
     TopKThresholdTrackerPtr top_k_threshold_tracker;
     ContextPtr context;
     LoggerPtr log;
+
+    /// The predicates of the JOIN runtime filters and the conditions on the primary key, the global row index and the
+    /// skip indexes made from them, which do not depend on the part.
+    struct RuntimeFilterConditions;
+    std::shared_ptr<const RuntimeFilterConditions> buildRuntimeFilterConditions(const StorageMetadataPtr & metadata_snapshot) const;
+    std::shared_ptr<const RuntimeFilterConditions> getRuntimeFilterConditions(const StorageMetadataPtr & metadata_snapshot);
+
+    RuntimeFiltersReady runtime_filters_ready;
+    std::mutex runtime_filter_conditions_mutex;
+    /// Built once the runtime filters were ready, for `runtime_filter_conditions_metadata`.
+    std::shared_ptr<const RuntimeFilterConditions> runtime_filter_conditions TSA_GUARDED_BY(runtime_filter_conditions_mutex);
+    StorageMetadataPtr runtime_filter_conditions_metadata TSA_GUARDED_BY(runtime_filter_conditions_mutex);
 
     std::atomic_bool is_cancelled = false;
 };
@@ -401,10 +426,10 @@ public:
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }
 
-    /// See `MergeTreeSkipIndexReader::getMaxGranularityOfPlainSkipIndexes`; 0 also with a projection index.
-    size_t getMaxGranularityOfPlainSkipIndexes() const
+    /// See `MergeTreeSkipIndexReader::getMaxGranularityOfSkipIndexes`; 0 also with a projection index.
+    size_t getMaxGranularityOfSkipIndexes() const
     {
-        return skip_index_reader && !projection_index_reader ? skip_index_reader->getMaxGranularityOfPlainSkipIndexes() : 0;
+        return skip_index_reader && !projection_index_reader ? skip_index_reader->getMaxGranularityOfSkipIndexes() : 0;
     }
 
     /// Whether index read results depend on JOIN runtime filters (see MergeTreeSkipIndexReader::hasRuntimeFilters).
