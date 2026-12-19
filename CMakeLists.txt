@@ -575,6 +575,10 @@ elseif (OS_WINDOWS)
     # has no equivalent of the `.gnu_debuglink` arrangement the Linux packages use to carry it in a
     # separate file. A crash therefore symbolizes to module and offset rather than to file and line.
     set (DEBUG_INFO_FLAGS "-g0")
+elseif (ENABLE_FUZZING)
+    # Every fuzzer links its own copy of the debug info, and sanitizer and libFuzzer reports need
+    # only the line tables.
+    set (DEBUG_INFO_FLAGS "-g1")
 endif()
 
 # OMIT_HEAVY_DEBUG_SYMBOLS gives the heavy targets -g1, which comes after the build type's flags. In a build
@@ -668,9 +672,10 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fstrict-vtable-pointers")
 # Do not remove this after that bug is fixed: our own code reaches `unreachable` too when a place marked unreachable
 # (`__builtin_unreachable`, `std::unreachable`) is reached by mistake, for example after a call that was expected not to
 # return, and stopping there is better than continuing with wrong results.
+# Compile-only: CMAKE_*_FLAGS also reach the link step, where clang warns that `-mllvm` is unused.
+# The C/C++ code of Rust crates gets them in contrib/corrosion-cmake.
 set (TRAP_UNREACHABLE_FLAGS "-mllvm -trap-unreachable -mllvm -no-trap-after-noreturn")
-set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
-set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
+add_compile_options ("$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:${TRAP_UNREACHABLE_FLAGS}>")
 
 # CFI requires ThinLTO. Validate here, after ENABLE_THINLTO has been resolved by
 # the option() call above. sanitize.cmake is included earlier (before the option()
@@ -1049,7 +1054,7 @@ endif()
 # Sets dummy launchers to suppress linking. Used for clang-tidy builds.
 enable_dummy_launchers_if_needed()
 
-if (NOT ENABLE_JEMALLOC)
+if (NOT ENABLE_JEMALLOC AND NOT SANITIZE)
     message (WARNING "Non default allocator is disabled. This is not recommended for production builds.")
 endif ()
 
@@ -1202,10 +1207,9 @@ if (FUZZER)
                 message(STATUS "${target} instrumented with fuzzer")
                 target_link_libraries(${target} PUBLIC ch_contrib::fuzzer)
                 # Every fuzzer statically links the whole of ClickHouse with its own copy of the
-                # ASan-instrumented DWARF: ~5 GiB per binary, more than 80% of it `.debug_*`. Thirty
-                # of them exceed the CI runner disk while linking the last ones, so keep the debug
-                # sections compressed in the linked binary (2.5-3x smaller; the object files are
-                # already `-gz=zlib`, gated by the same option). `llvm-symbolizer`, which ASan and
+                # DWARF (line tables, see `DEBUG_INFO_FLAGS`), so keep the debug sections compressed
+                # in the linked binary (the object files are already `-gz=zlib`, gated by the same
+                # option). `llvm-symbolizer`, which ASan and
                 # libFuzzer use for reports, reads compressed sections transparently; the in-process
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
                 # Unlike the compiler, a linker built without zlib does not ignore the option, it fails:
