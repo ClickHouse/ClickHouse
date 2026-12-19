@@ -12,7 +12,7 @@ ON="$CLICKHOUSE_CLIENT --enable_table_namespaces=1"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.\`system.columns\` (x UInt8) ENGINE = Memory"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.\`system.tables\` (x UInt8) ENGINE = Memory"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.\`system.one\` (x UInt8) ENGINE = Memory"
-$CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.t (a UInt64, b String, INDEX idx b TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY a"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE ${db}.t (a UInt64, b String, INDEX idx b TYPE bloom_filter GRANULARITY 1) ENGINE = MergeTree ORDER BY a SETTINGS add_minmax_index_for_numeric_columns = 0"
 
 echo '-- SHOW COLUMNS'
 $ON -q "SHOW COLUMNS FROM t"

@@ -6,18 +6,14 @@ title: 'Guia de estilo para C++'
 doc_type: 'guide'
 ---
 
-<div id="general-recommendations">
-  ## Recomendações gerais
-</div>
+## Recomendações gerais {#general-recommendations}
 
 As recomendações a seguir não são requisitos.
 Se você estiver editando código, faz sentido seguir a formatação já existente.
 O estilo de código é necessário para manter a consistência. A consistência facilita a leitura do código e também a pesquisa nele.
 Muitas das regras não têm uma justificativa lógica; elas são ditadas por práticas consolidadas.
 
-<div id="formatting">
-  ## Formatação
-</div>
+## Formatação {#formatting}
 
 **1.** A maior parte da formatação é feita automaticamente pelo `clang-format`.
 
@@ -207,9 +203,7 @@ Para classes e structs template, não separe as declarações dos métodos da im
 for (Names::const_iterator it = column_names.begin(); it != column_names.end(); ++it)
 ```
 
-<div id="comments">
-  ## Comentários
-</div>
+## Comentários {#comments}
 
 **1.** Certifique-se de adicionar comentários em todas as partes não triviais do código.
 
@@ -228,14 +222,14 @@ Isso é muito importante. Escrever o comentário pode ajudar você a perceber qu
 **3.** Coloque os comentários antes do código que eles descrevem. Em casos raros, os comentários podem vir depois do código, na mesma linha.
 
 ```cpp
-/** Analisa e executa a consulta.
+/** Parses and executes the query.
 */
 void executeQuery(
-    ReadBuffer & istr, /// De onde ler a consulta (e os dados para INSERT, se aplicável)
-    WriteBuffer & ostr, /// Onde escrever o resultado
-    Context & context, /// BD, tabelas, tipos de dados, motores, funções, funções de agregação...
-    BlockInputStreamPtr & query_plan, /// Aqui pode ser escrita a descrição de como a consulta foi executada
-    QueryProcessingStage::Enum stage = QueryProcessingStage::Complete /// Até qual estágio processar a consulta SELECT
+    ReadBuffer & istr, /// Where to read the query from (and data for INSERT, if applicable)
+    WriteBuffer & ostr, /// Where to write the result
+    Context & context, /// DB, tables, data types, engines, functions, aggregate functions...
+    BlockInputStreamPtr & query_plan, /// Here could be written the description on how query was executed
+    QueryProcessingStage::Enum stage = QueryProcessingStage::Complete /// Up to which stage process the SELECT query
     )
 ```
 
@@ -276,9 +270,9 @@ Observação: Você pode usar o Doxygen para gerar documentação a partir desse
 
 **9.** Comentários de várias linhas não devem ter linhas em branco no início nem no fim (exceto a linha que fecha um comentário de várias linhas).
 
-**10.** Para comentar trechos de código, use comentários básicos, não comentários de &quot;documentação&quot;.
+**10.** Código comentado é proibido. Exclua-o antes de fazer o commit: o código ou está ativo ou foi excluído, e o Git guarda o código excluído. Um fragmento comentado não é compilado, não é testado nem é revisado novamente, então um fragmento &quot;temporário&quot; acaba se tornando permanente sem que ninguém perceba. A única exceção é um fragmento curto (até três linhas) de logging de depuração, como `// LOG_TRACE(log, "...");`; use comentários básicos para ele, não comentários de &quot;documentação&quot;. Se for necessário poder ativar ou desativar uma solução alternativa, transforme-a em uma configuração ou em uma constante nomeada, com um comentário explicando por que ela existe e quando removê-la.
 
-**11.** Exclua as partes comentadas do código antes de fazer o commit.
+**11.** Se uma explicação precisar de um trecho de código, escreva-a como uma frase com o código entre backticks, e não como uma linha de código isolada. A verificação de estilo `commented_out_code` aplica esta regra e a anterior para C++, Python, shell e JavaScript.
 
 **12.** Não use palavrões em comentários nem no código.
 
@@ -306,9 +300,7 @@ Observação: Você pode usar o Doxygen para gerar documentação a partir desse
 /// for
 ```
 
-<div id="names">
-  ## Nomes
-</div>
+## Nomes {#names}
 
 **1.** Use letras minúsculas com sublinhados nos nomes de variáveis e membros da classe.
 
@@ -432,9 +424,7 @@ Você também pode usar uma abreviação se o nome completo estiver incluído ao
 
 Não `Clickhouse`, `clickHouse`, `click_house`, `CLICK_HOUSE`, `click-house`, `Click House`
 
-<div id="how-to-write-code">
-  ## Como escrever código
-</div>
+## Como escrever código {#how-to-write-code}
 
 **1.** Gerenciamento de memória.
 
@@ -701,9 +691,7 @@ auto s = std::string{"Hello"};
 
 **26.** Para funções virtuais, escreva `virtual` na classe base, mas use `override` em vez de `virtual` nas classes derivadas.
 
-<div id="unused-features-of-c">
-  ## Funcionalidades não utilizadas do C++
-</div>
+## Funcionalidades não utilizadas do C++ {#unused-features-of-c}
 
 **1.** Herança virtual não é usada.
 
@@ -750,17 +738,15 @@ auto func(const E<G> & e) // tipo de retorno auto (C++14)
 }
 ```
 
-<div id="platform">
-  ## Plataforma
-</div>
+## Plataforma {#platform}
 
 **1.** Escrevemos código para uma plataforma específica.
 
 Mas, mantidas as demais condições, dá-se preferência a código multiplataforma ou portável.
 
-**2.** Linguagem: C++20 (veja a lista de [recursos disponíveis do C++20](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B20_features)).
+**2.** Linguagem: C++23 (veja a lista de [características disponíveis do C++23](https://en.cppreference.com/w/cpp/compiler_support#C.2B.2B23_features)).
 
-**3.** Compilador: `clang`. No momento em que este texto foi escrito (março de 2025), o código é compilado com clang versão &gt;= 19.
+**3.** Compilador: `clang`, versão &gt;= 22 (exigida por `CLANG_MINIMUM_VERSION` em `cmake/tools.cmake`). A CI compila com o clang 23.
 
 A biblioteca padrão utilizada é a `libc++`.
 
@@ -776,9 +762,7 @@ O conjunto de instruções da CPU é o conjunto mínimo compatível entre nossos
 
 **8.** O código é desenvolvido e depurado com configurações de release.
 
-<div id="tools">
-  ## Ferramentas
-</div>
+## Ferramentas {#tools}
 
 **1.** O KDevelop é uma boa IDE.
 
@@ -806,19 +790,15 @@ Se o seu código na branch `master` ainda não puder ser compilado, exclua-o da 
 
 **10.** Código não utilizado é removido do repositório.
 
-<div id="libraries">
-  ## Bibliotecas
-</div>
+## Bibliotecas {#libraries}
 
-**1.** A biblioteca padrão do C++20 é usada (extensões experimentais são permitidas), assim como os frameworks `boost` e `Poco`.
+**1.** A biblioteca padrão do C++23 é usada (extensões experimentais são permitidas), assim como os frameworks `boost` e `Poco`.
 
-**2.** Não é permitido usar bibliotecas de pacotes do sistema operacional. Também não é permitido usar bibliotecas pré-instaladas. Todas as bibliotecas devem ser incluídas como código-fonte no diretório `contrib` e compiladas com o ClickHouse. Consulte [Diretrizes para adicionar novas bibliotecas de terceiros](/pt-BR/resources/develop-contribute/contribute/contrib#adding-and-maintaining-third-party-libraries) para mais detalhes.
+**2.** Não é permitido usar bibliotecas de pacotes do SO. Também não é permitido usar bibliotecas pré-instaladas. Todas as bibliotecas devem ser incluídas como código-fonte no diretório `contrib` e compiladas com o ClickHouse. Consulte [Diretrizes para adicionar novas bibliotecas de terceiros](/pt-BR/resources/develop-contribute/contribute/contrib#adding-and-maintaining-third-party-libraries) para mais detalhes.
 
 **3.** A preferência é sempre por bibliotecas que já estão em uso.
 
-<div id="general-recommendations">
-  ## Recomendações gerais
-</div>
+## Recomendações gerais {#general-recommendations-1}
 
 **1.** Escreva o mínimo de código possível.
 
@@ -832,9 +812,7 @@ Se o seu código na branch `master` ainda não puder ser compilado, exclua-o da 
 
 **6.** A simplificação do código é incentivada. Reduza o tamanho do código sempre que possível.
 
-<div id="additional-recommendations">
-  ## Recomendações adicionais
-</div>
+## Recomendações adicionais {#additional-recommendations}
 
 **1.** Especificar explicitamente `std::` para tipos de `stddef.h`
 

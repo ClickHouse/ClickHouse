@@ -162,7 +162,7 @@ ENV HOME="/home"
 
 # Download azurite-rs (Azure Blob Storage emulator in Rust)
 # https://github.com/ClickHouse/azurite-rs
-ARG AZURITE_RS_VERSION=v0.1.0-1bc0ba9
+ARG AZURITE_RS_VERSION=v0.1.0-1d92c4f
 RUN arch=${TARGETARCH:-amd64} \
     && for attempt in 1 2 3 4 5; do \
         curl -fsSL --connect-timeout 60 --max-time 600 \
