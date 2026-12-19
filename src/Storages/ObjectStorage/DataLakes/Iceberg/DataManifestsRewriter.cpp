@@ -116,9 +116,9 @@ std::optional<std::pair<UInt32, UInt32>> tryParseIcebergDecimal(const String & s
 }
 
 /// The Avro primitive type `getAvroType` declares for `type`.
-String getDeclaredAvroPartitionType(const DataTypePtr & type)
+String getDeclaredAvroPartitionType(const DataTypePtr & type, bool is_binary)
 {
-    auto avro_type = getAvroType(removeNullable(type), /* field_id */ 0);
+    auto avro_type = getAvroType(removeNullable(type), /* field_id */ 0, is_binary);
     if (avro_type.type() == typeid(Poco::JSON::Object::Ptr))
         return avro_type.extract<Poco::JSON::Object::Ptr>()->getValue<String>("type");
     return avro_type.convert<String>();
@@ -150,7 +150,7 @@ DataTypePtr getManifestPartitionType(const DataTypePtr & partitioner_type, const
         return partitioner_type->isNullable() ? makeNullable(result) : result;
     }
 
-    String declared = getDeclaredAvroPartitionType(partitioner_type);
+    String declared = getDeclaredAvroPartitionType(partitioner_type, source_type == "binary");
     if (declared == required)
         return partitioner_type;
 
@@ -680,8 +680,8 @@ const DataManifestsRewriter::ResolvedPartitionSpec & DataManifestsRewriter::reso
     }
 
     /// The return types of the transform functions are not the Iceberg partition types: e.g. `icebergBucket` returns
-    /// `UInt32` for the Iceberg `int`, and the identity of a `uuid` or a `binary` column is a `UUID` or a `String`,
-    /// which `getAvroType` declares as `string`. The manifest schema and the bounds of the manifest-list partition
+    /// `UInt32` for the Iceberg `int`, and the identity of a `uuid` column is a `UUID`, which `getAvroType` declares as
+    /// `string`. The manifest schema and the bounds of the manifest-list partition
     /// summary must keep the physical types the Iceberg spec defines for the partition type, so the partition types are
     /// derived from the Iceberg types, and a spec whose partition values cannot be written that way is not rewritten.
     for (size_t i = 0; i < partitioner_types.size(); ++i)
