@@ -1,5 +1,6 @@
 <clickhouse>
     <distributed_ddl_use_initial_user_and_roles>1</distributed_ddl_use_initial_user_and_roles>
+    <custom_local_disks_base_directory>/var/lib/clickhouse/custom_disks/</custom_local_disks_base_directory>
     <remote_servers>
         <default>
             <shard>

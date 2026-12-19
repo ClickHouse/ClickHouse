@@ -435,6 +435,12 @@ ContextMutablePtr DDLTaskBase::makeQueryContext(ContextPtr from_context, const Z
             submitting_user_context->getAuthenticationGrants(),
             submitting_user_context->getAuthenticationValidUntil());
         query_context->setCurrentRoles(submitting_user_context->getCurrentRoles(), /* check_grants = */ false);
+        /// The other replicas run the entry with these names, see the branch below.
+        if (!entry.initiator_user.empty())
+        {
+            query_context->setCurrentUserName(entry.initiator_user);
+            query_context->setInitialUserName(entry.initiator_user);
+        }
     }
     else if (auto initiator_user_and_roles = resolveInitiatorUserAndRoles(from_context, /* throw_if_not_found= */ true))
     {
