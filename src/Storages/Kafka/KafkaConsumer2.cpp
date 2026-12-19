@@ -1,11 +1,14 @@
 #include <Storages/Kafka/KafkaConsumer2.h>
 
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/WriteBufferFromString.h>
+#include <Storages/Kafka/KafkaStatisticsWriter.h>
 #include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/Clients/Net/Transport.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 #include <Storages/Kafka/Clients/Types.h>
 #include <fmt/ranges.h>
+#include <base/scope_guard.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/DateLUT.h>
 #include <Common/ProfileEvents.h>
@@ -88,6 +91,8 @@ void KafkaConsumer2::createConsumer(Configuration configuration)
     fetch_max_wait = configuration.fetch_max_wait;
     poll_max_bytes = configuration.poll_max_bytes;
     offset_reset_policy = configuration.offset_reset_policy;
+    statistics_interval = configuration.statistics_interval;
+    client_id = configuration.client.client_id;
     client = std::make_unique<Kafka::Client>(std::move(configuration.client));
 }
 
@@ -119,10 +124,13 @@ void KafkaConsumer2::updateOffsets(TopicPartitionOffsets && topic_partition_offs
         /// Without an offset, where to start is asked from the brokers at the first poll of the partition, see `readerFor`.
         if (offset == INVALID_OFFSET)
             readers.erase(tp);
-        else if (const auto it = readers.find(tp); it != readers.end())
-            it->second.seek(offset);
         else
-            createReader(tp, offset);
+        {
+            const auto it = readers.find(tp);
+            auto & reader = it == readers.end() ? createReader(tp, offset) : it->second;
+            reader.seek(offset);
+            reader.setCommittedOffset(offset);
+        }
     }
 
     messages.clear();
@@ -202,6 +210,15 @@ void KafkaConsumer2::notifyStopped() const
 KafkaConsumer2::Messages
 KafkaConsumer2::pollReader(Kafka::PartitionReader & reader, size_t max_messages, std::chrono::milliseconds timeout)
 {
+    /// Keep the consumer totals across partition reassignments, including fetches that fail.
+    const auto requests_before = reader.fetchRequests();
+    const auto errors_before = reader.fetchErrors();
+    const auto bytes_before = reader.getStatistics().bytes_consumed;
+    SCOPE_EXIT({
+        fetch_requests += reader.fetchRequests() - requests_before;
+        fetch_errors += reader.fetchErrors() - errors_before;
+        bytes_consumed += reader.getStatistics().bytes_consumed - bytes_before;
+    });
     try
     {
         return reader.poll(timeout, max_messages);
@@ -311,11 +328,14 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
                 topic_partition.partition_id,
                 e.message());
         setExceptionInfo(e.message(), /* with_stacktrace = */ false);
+        if (reader)
+            updateStatistics();
         stalled_status = StalledStatus::ERRORS_RETURNED;
         return nullptr;
     }
 
     num_messages_read += new_messages.size();
+    updateStatistics();
 
     resetIfStopped();
     if (stalled_status == StalledStatus::CONSUMER_STOPPED)
@@ -360,6 +380,9 @@ ReadBufferPtr KafkaConsumer2::consume(const TopicPartition & topic_partition, co
 void KafkaConsumer2::commit(const TopicPartitionOffset & topic_partition_offset)
 {
     chassert(client);
+    /// Keeper has already committed this offset. The broker commit below is only a mirror.
+    if (auto it = readers.find(topic_partition_offset); it != readers.end())
+        it->second.setCommittedOffset(topic_partition_offset.offset);
     static constexpr auto max_retries = 5;
     bool committed = false;
 
@@ -466,21 +489,39 @@ KafkaConsumer2::TopicPartitionOffsets KafkaConsumer2::getAllTopicPartitionOffset
 
 KafkaConsumer2::Stat KafkaConsumer2::getStat() const
 {
-    return {
-        .current_offsets = std::invoke(
-            [&]()
-            {
-                std::lock_guard lock(offsets_snapshot_mutex);
-                return offsets_snapshot;
-            }),
-        .num_messages_read = num_messages_read.load(),
-        .exceptions_buffer = std::invoke(
-            [&]()
-            {
-                std::lock_guard lock(exception_mutex);
-                return exceptions_buffer;
-            }),
-    };
+    Stat stat;
+    {
+        std::lock_guard lock(offsets_snapshot_mutex);
+        stat.current_offsets = offsets_snapshot;
+        stat.statistics_json = statistics_json;
+    }
+    stat.num_messages_read = num_messages_read.load();
+    {
+        std::lock_guard lock(exception_mutex);
+        stat.exceptions_buffer = exceptions_buffer;
+    }
+    return stat;
+}
+
+void KafkaConsumer2::updateStatistics()
+{
+    if (statistics_interval == 0ms)
+        return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_statistics_update)
+        return;
+
+    WriteBufferFromOwnString out;
+    writeKafkaStatisticsHeader(out, client_id, num_messages_read.load(), bytes_consumed, fetch_requests, fetch_errors);
+    KafkaStatisticsTopicsWriter topics_writer(out);
+    for (const auto & entry : readers)
+        topics_writer.writePartition(entry.second.getStatistics());
+    topics_writer.finish();
+    out << '}';
+
+    std::lock_guard lock(offsets_snapshot_mutex);
+    statistics_json = std::move(out.str());
+    next_statistics_update = now + statistics_interval;
 }
 
 void KafkaConsumer2::setExceptionInfo(const std::string & text, bool with_stacktrace)

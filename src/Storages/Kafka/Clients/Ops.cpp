@@ -148,6 +148,7 @@ FetchResult fetchFrom(
     FetchResult result;
     if (p->preferred_read_replica >= 0 && p->preferred_read_replica != node_id)
         result.preferred_read_replica = p->preferred_read_replica;
+    result.leader = leader.node_id;
     result.high_watermark = p->high_watermark;
     result.log_start_offset = p->log_start_offset;
     result.last_stable_offset = p->last_stable_offset;

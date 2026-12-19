@@ -14,24 +14,24 @@ namespace DB::Kafka
 
 PartitionReader::PartitionReader(Client & client_, TopicPartition tp_, Int64 start_offset_)
     : client(client_)
-    , tp(std::move(tp_))
-    , pos(start_offset_)
+    , statistics{.partition = std::move(tp_), .position = start_offset_, .fetch_offset = start_offset_}
 {
 }
 
 PartitionReader::PartitionReader(Client & client_, TopicPartition tp_, OffsetSpec start, std::chrono::milliseconds timeout)
     : client(client_)
-    , tp(std::move(tp_))
-    , pos(client_.listOffset(tp, start, timeout))
+    , statistics{.partition = std::move(tp_)}
 {
+    seek(client.listOffset(topicPartition(), start, timeout));
 }
 
 void PartitionReader::seek(Int64 offset)
 {
-    pos = offset;
+    statistics.position = offset;
+    statistics.fetch_offset = offset;
+    statistics.records_buffered = 0;
     buffer.clear();
     buffer_pos = 0;
-    fetched_next_offset = -1;
 }
 
 void PartitionReader::serve(std::vector<Record> & out, size_t max_records)
@@ -40,7 +40,10 @@ void PartitionReader::serve(std::vector<Record> & out, size_t max_records)
     {
         out.push_back(std::move(buffer[buffer_pos]));
         ++buffer_pos;
-        pos = out.back().offset + 1;
+        const auto & record = out.back();
+        statistics.position = record.offset + 1;
+        ++statistics.records_consumed;
+        statistics.bytes_consumed += (record.key ? record.key->size() : 0) + (record.value ? record.value->size() : 0);
     }
     if (buffer_pos >= buffer.size())
     {
@@ -48,8 +51,9 @@ void PartitionReader::serve(std::vector<Record> & out, size_t max_records)
         buffer_pos = 0;
         /// The last fetch may end past the last record (control batches,
         /// compaction gaps) — skip the dead range on the next fetch.
-        pos = std::max(pos, fetched_next_offset);
+        statistics.position = std::max(statistics.position, statistics.fetch_offset);
     }
+    statistics.records_buffered = buffer.size() - buffer_pos;
 }
 
 std::vector<Record> PartitionReader::poll(std::chrono::milliseconds max_wait, size_t max_records)
@@ -84,18 +88,19 @@ bool PartitionReader::hasMore() const
 
     /// A fetch returns the records below the high watermark, and when only the committed ones are read,
     /// below the last stable offset: the records after it belong to transactions that are not decided yet.
-    Int64 end = high_watermark;
-    if (last_stable_offset >= 0 && client.getCluster().getConfig().isolation_level == IsolationLevel::ReadCommitted)
-        end = std::min(end, last_stable_offset);
-    return pos < end;
+    Int64 end = statistics.high_watermark;
+    if (statistics.last_stable_offset >= 0 && client.getCluster().getConfig().isolation_level == IsolationLevel::ReadCommitted)
+        end = std::min(end, statistics.last_stable_offset);
+    return position() < end;
 }
 
 bool PartitionReader::fetchIntoBuffer(std::chrono::milliseconds wait)
 {
     FetchSpec spec;
+    const auto & tp = topicPartition();
     spec.topic = tp.topic;
     spec.partition = tp.partition;
-    spec.offset = pos;
+    spec.offset = position();
     spec.max_wait_ms = static_cast<Int32>(wait.count());
     spec.max_bytes = fetch_max_bytes;
     spec.min_bytes = fetch_min_bytes;
@@ -110,10 +115,22 @@ bool PartitionReader::fetchIntoBuffer(std::chrono::milliseconds wait)
         spec.read_replica = source && Clock::now() < source->expires_at ? source->node_id : -1;
 
         /// Margin on top of the broker-side long poll for the round trip itself.
-        auto result = client.fetch(spec, wait + std::chrono::milliseconds{5'000});
+        ++fetch_requests;
+        FetchResult result;
+        try
+        {
+            result = client.fetch(spec, wait + std::chrono::milliseconds{5'000});
+        }
+        catch (const Exception & e)
+        {
+            if (e.getKind() != ErrorKind::Wakeup)
+                ++fetch_errors;
+            throw;
+        }
 
         if (result.read_replica_error != BrokerError::NONE)
         {
+            ++fetch_errors;
             LOG_DEBUG(
                 client.getCluster().getLogger(),
                 "{}[{}]: the fetch from the replica {} was answered with {}, going back to the leader",
@@ -140,9 +157,11 @@ bool PartitionReader::fetchIntoBuffer(std::chrono::milliseconds wait)
         else if (spec.read_replica >= 0)
             read_replica = source;
 
-        high_watermark = result.high_watermark;
-        last_stable_offset = result.last_stable_offset;
-        fetched_next_offset = result.next_offset;
+        statistics.leader = result.leader;
+        statistics.log_start_offset = result.log_start_offset;
+        statistics.high_watermark = result.high_watermark;
+        statistics.last_stable_offset = result.last_stable_offset;
+        statistics.fetch_offset = result.next_offset;
         buffer = std::move(result.records);
         buffer_pos = 0;
         break;

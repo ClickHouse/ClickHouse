@@ -8,6 +8,7 @@
 #include <Storages/Kafka/Clients/PartitionReader.h>
 #include <base/types.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/MapWithMemoryTracking.h>
 
 #include <mutex>
 #include <unordered_map>
@@ -81,6 +82,7 @@ public:
         CurrentOffsetsMap current_offsets;
         UInt64 num_messages_read{};
         ExceptionsBuffer exceptions_buffer;
+        String statistics_json;
     };
 
     using TopicPartitionOffsets = std::vector<TopicPartitionOffset>;
@@ -117,6 +119,7 @@ public:
         /// `auto.offset.reset`: where to read a partition from when there is no offset for it,
         /// or when its offset is out of range (the records were deleted, the topic was created again).
         Kafka::OffsetResetPolicy offset_reset_policy = Kafka::OffsetResetPolicy::Earliest;
+        std::chrono::milliseconds statistics_interval{};
     };
 
     /// Creating the client is cheap (it owns no threads and connects lazily),
@@ -248,7 +251,16 @@ private:
 
     /// One positioned reader per assigned topic-partition whose start offset is known. The
     /// assigned topic-partitions are the keys of `offsets_snapshot`.
-    std::unordered_map<TopicPartition, Kafka::PartitionReader, TopicPartitionHash, TopicPartitionEquality> readers;
+    MapWithMemoryTracking<TopicPartition, Kafka::PartitionReader> readers;
+
+    std::chrono::milliseconds statistics_interval{};
+    std::chrono::steady_clock::time_point next_statistics_update{};
+    String client_id;
+    String statistics_json TSA_GUARDED_BY(offsets_snapshot_mutex);
+    UInt64 fetch_requests = 0;
+    UInt64 fetch_errors = 0;
+    UInt64 bytes_consumed = 0;
+    void updateStatistics();
 
     /// Reader positions for `getStat`, which runs concurrently with `consume`
     /// (PartitionReader itself is single-threaded). `INVALID_OFFSET` for a partition
