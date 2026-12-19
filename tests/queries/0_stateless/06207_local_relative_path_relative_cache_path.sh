@@ -34,3 +34,22 @@ EOF
 $CLICKHOUSE_LOCAL --config-file config_empty_caches_path.yaml --path data --query "
     SELECT cache_name, match(path, '^/.+/data/caches/relative_cache/?$') FROM system.filesystem_cache_settings ORDER BY cache_name
 "
+
+cat > config_external_cache_disk.yaml <<EOF
+filesystem_caches_path: ''
+storage_configuration:
+    disks:
+        a_local:
+            type: object_storage
+            object_storage_type: local
+            path: '${WORK_DIR}/blobs/'
+        b_cache:
+            type: cache
+            disk: a_local
+            path: '${WORK_DIR}/external_cache/'
+            max_size: '1G'
+EOF
+
+$CLICKHOUSE_LOCAL --config-file config_external_cache_disk.yaml --path data --query "
+    SELECT name FROM system.disks WHERE name = 'b_cache'
+"

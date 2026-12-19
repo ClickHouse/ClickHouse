@@ -837,9 +837,8 @@ void LocalServer::tryInitPath()
     /// `FileCacheSettings::validate` requires an absolute cache path, and clickhouse-local keeps a relative `--path` as is,
     /// so a relative cache path is resolved against the absolute data path, like in the server.
     String filesystem_caches_path(getClientConfiguration().getString("filesystem_caches_path", "cache/"));
-    if (filesystem_caches_path.empty())
-        filesystem_caches_path = "caches/";
-    global_context->setFilesystemCachesPath(pathToGenericString(fs::absolute(path) / pathFromString(filesystem_caches_path)));
+    if (!filesystem_caches_path.empty())
+        global_context->setFilesystemCachesPath(pathToGenericString(fs::absolute(path) / pathFromString(filesystem_caches_path)));
 
     /// top_level_domains_lists
     const std::string & top_level_domains_path = getClientConfiguration().getString("top_level_domains_path", pathToGenericString(path / "top_level_domains/"));
