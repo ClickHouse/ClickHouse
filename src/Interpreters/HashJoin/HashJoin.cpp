@@ -2531,7 +2531,10 @@ void HashJoin::runPostBuildPhase()
     tryConvertToFixedHashMap();
     publishSharedRuntimeFilters();
     if (!join_bloom_filter_candidates.empty() && data && data->rows_to_join)
-        join_bloom_filter = HashJoinBloomFilter::create(*data->tables.front(), takeJoinBloomFilterCandidates());
+        join_bloom_filter = HashJoinBloomFilter::create(
+            *data->tables.front(),
+            takeJoinBloomFilterCandidates(),
+            joinBloomFilterMaxBytes(data->growth_budget.getSpillThreshold(), table_join->sizeLimits().max_bytes));
 }
 
 void HashJoin::takeOverJoinBloomFilters()

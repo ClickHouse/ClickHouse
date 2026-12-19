@@ -85,6 +85,7 @@ public:
 
     /// The threshold of `SpillingHashJoin`, 0 if the join cannot spill. Call it before the first insert.
     void setSpillThreshold(size_t max_bytes_before_external_join_) { max_bytes_before_external_join = max_bytes_before_external_join_; }
+    [[nodiscard]] size_t getSpillThreshold() const { return max_bytes_before_external_join; }
 
     /// Answer yes from now on, as after the first yes of `Table::preferSmallerTable`.
     void latch() { latched.store(true, std::memory_order_relaxed); }

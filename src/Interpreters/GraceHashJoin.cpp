@@ -1357,7 +1357,7 @@ void GraceHashJoin::prepareJoinBloomFilter(VectorWithMemoryTracking<JoinBloomFil
         return;
     /// A standalone `grace_hash` join in legacy mode has no threshold. Its cap is `max_bytes_in_join`, and zero does not
     /// mean unlimited here: the filter starts at the stream filter's size.
-    const size_t max_filter_bytes = external_join_threshold ? external_join_threshold / 2 : table_join->sizeLimits().max_bytes;
+    const size_t max_filter_bytes = joinBloomFilterMaxBytes(external_join_threshold, table_join->sizeLimits().max_bytes);
     join_bloom_filter
         = std::make_unique<GraceJoinBloomFilter>(query_context->getRuntimeFilterLookup(), std::move(candidates), max_filter_bytes);
 }

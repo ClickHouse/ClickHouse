@@ -1,0 +1,5 @@
+over the limit	2000	397999000
+within the limit	2000	397999000
+-- profile events: left to the join, built, declined by cost, declined by memory, not built for the table
+join_bloom_memory_over_limit	1	0	0	1	0
+join_bloom_memory_within_limit	1	1	0	0	0

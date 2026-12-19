@@ -40,8 +40,8 @@ struct JoinBloomFilterCandidate
 /// 4. After the build, the join finds the merged filters of the one key column it builds that wait for it.
 /// 5. The join replaces them with one Bloom filter (`JoinBloomFilterOfKeyColumn::publish`). Whatever it does not replace keeps
 ///    passing every row: the filters of other key columns of a hash join, also after it spills to a grace hash join, and the
-///    filters of a table made direct-addressed after the build, of a cost check or a sizing that fails, of a filter over its fill
-///    limit, of an empty build table, or of a probe that ends first.
+///    filters of a table made direct-addressed after the build, of a cost check or a sizing that fails, of a build over its memory
+///    limit, of a filter over its fill limit, of an empty build table, or of a probe that ends first.
 /// Every mark precedes the first build chunk, because no processor runs before the whole pipeline is built. The build streams
 /// register their filters before closing their output, so the join finds them unless it stopped reading its build side early.
 
@@ -49,6 +49,10 @@ struct JoinBloomFilterCandidate
 /// it reads its build side, so take over only the filters of the key column it will build.
 VectorWithMemoryTracking<JoinBloomFilterCandidate>
 leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows);
+
+/// The memory limit of a join Bloom filter: half of `spill_threshold`, the spill threshold of the join, or `max_bytes_in_join` if
+/// the join has no spill threshold.
+size_t joinBloomFilterMaxBytes(size_t spill_threshold, size_t max_bytes_in_join);
 
 /// Shared by all targets of its key column.
 class JoinBloomFilterOfKeyColumn
@@ -93,6 +97,7 @@ private:
 /// scratch arrays of `8 * C` bytes, one per chunk task running at once, and small lists of ranges and free scratch. `S` is the
 /// number of slots whose hashes fit in `max(L2 / 2, 8 * T * (keys / PARTITIONS - C / 2))` bytes, but at most one per range, so
 /// the hashes of both rounds and the scratch take at most `max(16 * T * keys / PARTITIONS, L2 + 8 * T * C)` bytes.
+/// `create` checks the filter and this bound against the memory limit before anything is allocated.
 /// Termination: a walk either finishes its range or fills its scratch and returns one shorter tail, so the range list never
 /// outgrows its initial size. Walks fill the oldest round before the other, and only the oldest round inserts, once its walks
 /// are done and it is full or no range is left, so no walk adds to an inserting round. The build is complete when a round has
@@ -109,13 +114,14 @@ class HashJoinBloomFilter
     using Target = JoinBloomFilterOfKeyColumn::Target;
 
 public:
-    /// Call after the build. Returns null without a query context, if the streams left no filter to the join, or if `table` is
-    /// direct-addressed. `table` must stay unchanged and outlive the object, which reads it during the probe. `HashJoin`
+    /// Call after the build. Returns null without a query context, if the streams left no filter to the join, if `table` is
+    /// direct-addressed, or if the filter and the hashes of the build can take more than a nonzero `max_bytes` (see
+    /// `joinBloomFilterMaxBytes`). `table` must stay unchanged and outlive the object, which reads it during the probe. `HashJoin`
     /// ensures both: `runPostBuildPhase` calls `create` after the last change to the maps and before the probe starts, and the
     /// join, which outlives its probe, keeps the object in a member declared after `data`, which holds `table`. Before a spill
     /// frees the maps, `SpillingHashJoin` moves the candidates to `GraceHashJoin`, whose in-memory joins get none.
     static std::unique_ptr<HashJoinBloomFilter>
-    create(const HashJoinTable & table, std::span<const JoinBloomFilterCandidate> candidates);
+    create(const HashJoinTable & table, std::span<const JoinBloomFilterCandidate> candidates, size_t max_bytes);
 
     HashJoinBloomFilter(
         RuntimeFilterLookupPtr lookup_,
