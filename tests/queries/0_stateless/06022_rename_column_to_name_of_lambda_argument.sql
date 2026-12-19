@@ -39,7 +39,7 @@ INSERT INTO t_constraint (a, y) VALUES (2, 1); -- { serverError VIOLATED_CONSTRA
 SELECT a, y FROM t_constraint;
 
 SELECT 'an index';
-CREATE TABLE t_index (a UInt64, c UInt64, INDEX i arraySum(arrayMap(x -> x + c, [1])) TYPE minmax) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE t_index (a UInt64, c UInt64, INDEX i arraySum(arrayMap(x -> x + c, [1])) TYPE minmax) ENGINE = MergeTree ORDER BY a SETTINGS add_minmax_index_for_numeric_columns = 0;
 ALTER TABLE t_index RENAME COLUMN c TO x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_index RENAME COLUMN c TO y;
 SELECT expr FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_index';
