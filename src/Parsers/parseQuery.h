@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Types_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/IParser.h>
 
@@ -20,6 +21,9 @@ struct ParserDiagnostics
     /// The token the error message points at ("failed at position N" counts from its begin).
     /// Only filled in when parsing fails; for an empty query it is the end-of-stream token.
     Token error_token{};
+
+    /// How many times the parser has backtracked: it is limited by `max_parser_backtracks`.
+    size_t backtracks = 0;
 };
 
 /// Parse query or set 'out_error_message'.
@@ -83,7 +87,7 @@ ASTPtr parseQueryFromText(IParser & parser, std::string_view query);
   */
 std::pair<const char *, bool> splitMultipartQuery(
     const std::string & queries,
-    std::vector<std::string> & queries_list,
+    Strings & queries_list,
     size_t max_query_size,
     size_t max_parser_depth,
     size_t max_parser_backtracks,
