@@ -431,6 +431,7 @@ Block NativeReader::read()
 
                 /// A NULL that the target column cannot hold takes the default like a row of the defaults mask: the conversion
                 /// below would mark it as missing at its position in the column, which lacks the rows already in the mask.
+                /// Filtering the NULLs out is also cheaper than letting the conversion replace them: it rebuilds the column.
                 if (with_defaults_masks && format_settings && format_settings->null_as_default
                     && isNullableOrLowCardinalityNullable(column.type) && !isNullableOrLowCardinalityNullable(header_column.type))
                     moveNullsToDefaultsMask(column, rows, defaults_mask);
