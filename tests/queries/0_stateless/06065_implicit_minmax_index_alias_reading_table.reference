@@ -1,0 +1,13 @@
+create	auto_minmax_index_lit
+create	auto_minmax_index_parity
+10000
+90000
+50000
+3
+attach	auto_minmax_index_lit
+attach	auto_minmax_index_parity
+10000
+alter	auto_minmax_index_lit
+alter	auto_minmax_index_parity
+10000
+empty at create	10000

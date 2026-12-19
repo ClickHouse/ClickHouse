@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <base/arithmeticOverflow.h>
 #include <limits>
 
 
@@ -19,6 +20,7 @@ struct Settings;
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
@@ -44,7 +46,15 @@ struct AggregateFunctionSimpleLinearRegressionData final
 
     void merge(const AggregateFunctionSimpleLinearRegressionData & other)
     {
-        count += other.count;
+        size_t merged_count = 0;
+        if (common::addOverflow(count, other.count, merged_count))
+            throw Exception(
+                ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+                "Cannot merge states of aggregate function simpleLinearRegression: the number of rows ({} + {}) does not fit into UInt64",
+                count,
+                other.count);
+
+        count = merged_count;
         sum_x += other.sum_x;
         sum_y += other.sum_y;
         sum_xx += other.sum_xx;
@@ -69,7 +79,7 @@ struct AggregateFunctionSimpleLinearRegressionData final
         readBinary(sum_xy, buf);
     }
 
-    Float64 getK() const
+    [[nodiscard]] Float64 getK() const
     {
         Float64 divisor = sum_xx * static_cast<Float64>(count) - sum_x * sum_x;
 
@@ -79,7 +89,7 @@ struct AggregateFunctionSimpleLinearRegressionData final
         return (sum_xy * static_cast<Float64>(count) - sum_x * sum_y) / divisor;
     }
 
-    Float64 getB(Float64 k) const
+    [[nodiscard]] Float64 getB(Float64 k) const
     {
         if (count == 0)
             return std::numeric_limits<Float64>::quiet_NaN();
@@ -144,8 +154,8 @@ public:
     {
         DataTypes types
         {
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
         };
 
         Strings names
@@ -154,7 +164,7 @@ public:
             "b",
         };
 
-        return std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );
@@ -222,8 +232,9 @@ SELECT arrayReduce('simpleLinearRegression', [0, 1, 2, 3], [0, 1, 2, 3]);
         )",
         R"(
 ┌─arrayReduce('simpleLinearRegression', [0, 1, 2, 3], [0, 1, 2, 3])─┐
-│ (1,0)                                                             │
-└───────────────────────────────────────────────────────────────────┘
+├───────────────────────────────k─┬───────────────────────────────b─┤
+│                               1 │                               0 │
+└─────────────────────────────────┴─────────────────────────────────┘
         )"
     },
     {
@@ -233,8 +244,9 @@ SELECT arrayReduce('simpleLinearRegression', [0, 1, 2, 3], [3, 4, 5, 6]);
         )",
         R"(
 ┌─arrayReduce('simpleLinearRegression', [0, 1, 2, 3], [3, 4, 5, 6])─┐
-│ (1,3)                                                             │
-└───────────────────────────────────────────────────────────────────┘
+├───────────────────────────────k─┬───────────────────────────────b─┤
+│                               1 │                               3 │
+└─────────────────────────────────┴─────────────────────────────────┘
         )"
     }
     };
@@ -242,7 +254,7 @@ SELECT arrayReduce('simpleLinearRegression', [0, 1, 2, 3], [3, 4, 5, 6]);
     FunctionDocumentation::Category category_simpleLinearRegression = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_simpleLinearRegression = {description_simpleLinearRegression, syntax_simpleLinearRegression, arguments_simpleLinearRegression, parameters_simpleLinearRegression, returned_value_simpleLinearRegression, examples_simpleLinearRegression, introduced_in_simpleLinearRegression, category_simpleLinearRegression};
 
-    factory.registerFunction("simpleLinearRegression", {createAggregateFunctionSimpleLinearRegression, documentation_simpleLinearRegression});
+    factory.registerFunction("simpleLinearRegression", {createAggregateFunctionSimpleLinearRegression, documentation_simpleLinearRegression, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
 }
 
 }
