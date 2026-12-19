@@ -2,14 +2,18 @@
 #include <Disks/getDiskConfigurationFromAST.h>
 #include <Disks/DiskSelector.h>
 #include <Disks/IStoragePolicy.h>
+#include <Access/Common/AccessFlags.h>
+#include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/SipHash.h>
 #include <Common/Config/ConfigProcessor.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/isDiskFunction.h>
 #include <Interpreters/Context.h>
 #include <IO/WriteHelpers.h>
@@ -19,6 +23,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <set>
 
 namespace DB
@@ -28,6 +33,18 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+}
+
+/// `encrypted` and `read_only` wrap a disk; a `cache` layer holds the object storages of the disk it wraps.
+static void checkBackendsSourceAccess(const DiskPtr & disk, const ContextPtr & context)
+{
+    DiskPtr inner = disk;
+    while (!dynamic_cast<const DiskObjectStorage *>(inner.get()) && inner->getDelegateDiskIfExists())
+        inner = inner->getDelegateDiskIfExists();
+
+    if (const auto * object_disk = dynamic_cast<const DiskObjectStorage *>(inner.get()))
+        for (const auto & [_, storage] : object_disk->getObjectStorages())
+            DiskFromAST::checkObjectStorageSourceAccess(storage->getType(), context);
 }
 
 /// Resolve `include`, `from_env` and `from_zk` in a disk definition.
@@ -80,7 +97,8 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
     const std::vector<std::string> & serializations,
     ContextPtr context,
     bool attach,
-    bool for_system_database)
+    bool for_system_database,
+    bool stored_definition)
 {
     Poco::AutoPtr<Poco::Util::XMLConfiguration> config;
     bool uses_server_credentials = false;
@@ -173,6 +191,11 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
                 " Enable the setting `s3_allow_server_credentials_in_user_queries` to allow it."
 #endif
                 , wrapped->first);
+
+        /// A wrapper takes the disk it names from the map, so no object storage is built (and checked) for it.
+        /// Checked before the wrapper is built: `cache` starts the wrapped disk, which writes to it.
+        if (!attach && !stored_definition && wrapped != disks_map.end())
+            checkBackendsSourceAccess(wrapped->second, context);
 
         auto result = DiskFactory::instance().create(
             disk_name, *config, /* config_path */"", context, disks_map, /* attach */attach, /* custom_disk */true);
@@ -328,7 +351,8 @@ static std::vector<FlattenedDisk> flattenDiskConfiguration(ASTPtr & flat, const 
     /// The disk is created, if it is, from the disks used below.
     set_disks_below(combinations.front());
 
-    const auto matches = getOrCreateCustomDisk(args, serializations, data.context, data.attach, data.for_system_database);
+    const auto matches = getOrCreateCustomDisk(
+        args, serializations, data.context, data.attach, data.for_system_database, data.stored_definition);
 
     std::vector<DiskAlternative> alternatives;
     for (const auto & [index, name] : matches)
@@ -447,6 +471,97 @@ void DiskFromAST::ensureDiskIsNotCustom(const std::string & disk_name, ContextPt
             "Disk name `{}` is a custom disk that is used in other table. "
             "That disk could not be used by a reference by other tables. The custom disk should be fully specified with a disk function.",
             disk_name);
+}
+
+
+namespace
+{
+
+std::optional<AccessTypeObjects::Source> getSourceOfObjectStorage(ObjectStorageType type)
+{
+    switch (type)
+    {
+        case ObjectStorageType::S3:
+            return AccessTypeObjects::Source::S3;
+        case ObjectStorageType::Azure:
+            return AccessTypeObjects::Source::AZURE;
+        case ObjectStorageType::HDFS:
+            return AccessTypeObjects::Source::HDFS;
+        case ObjectStorageType::Web:
+            return AccessTypeObjects::Source::URL;
+        case ObjectStorageType::None:
+        case ObjectStorageType::Local:
+        case ObjectStorageType::Max:
+            break;
+    }
+    return std::nullopt;
+}
+
+}
+
+void DiskFromAST::checkObjectStorageSourceAccess(ObjectStorageType type, const ContextPtr & context)
+{
+    if (const auto source = getSourceOfObjectStorage(type))
+        context->checkAccess(AccessType::READ | AccessType::WRITE, AccessTypeObjects::toStringSource(*source));
+}
+
+void DiskFromAST::checkDiskSourceAccess(const DiskPtr & disk, ContextPtr context)
+{
+    if (disk->isCustomDisk())
+        checkBackendsSourceAccess(disk, context);
+}
+
+/// Whether `name` is a custom disk, or a policy with one (`__<disk>`). A name not found here can be found on the host that
+/// builds the table, or by the time it does.
+static bool namesCustomDisk(const String & name, bool is_policy, const ContextPtr & context)
+{
+    if (is_policy)
+    {
+        const auto storage_policy = context->tryGetStoragePolicy(name);
+        return !storage_policy
+            || std::ranges::any_of(storage_policy->getDisks(), [](const DiskPtr & disk) { return disk->isCustomDisk(); });
+    }
+    const auto disks = context->getDisksMap();
+    const auto disk = disks.find(name);
+    return disk == disks.end() || disk->second->isCustomDisk();
+}
+
+bool DiskFromAST::usesCustomDisk(const ASTPtr & ast, const ContextPtr & context)
+{
+    checkStackSize();
+    if (!ast)
+        return false;
+
+    if (const auto * set_query = ast->as<ASTSetQuery>())
+    {
+        for (const auto & change : set_query->changes)
+        {
+            if (change.name != "disk" && change.name != "storage_policy")
+                continue;
+            if (change.value.getType() == Field::Types::String
+                    ? namesCustomDisk(change.value.safeGet<String>(), /* is_policy */ change.name == "storage_policy", context)
+                    : change.name == "disk")
+                return true;
+        }
+    }
+
+    /// The fifth argument of `Distributed` is a policy, which can also be given by a constant expression.
+    if (const auto * storage = ast->as<ASTStorage>(); storage && storage->engine && storage->engine->name == "Distributed"
+        && storage->engine->arguments && storage->engine->arguments->children.size() >= 5)
+    {
+        const auto & argument = storage->engine->arguments->children[4];
+        String name;
+        if (const auto * literal = argument->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+            name = literal->value.safeGet<String>();
+        else if (const auto * identifier = argument->as<ASTIdentifier>())
+            name = identifier->name();
+        else
+            return true;
+        if (namesCustomDisk(name, /* is_policy */ true, context))
+            return true;
+    }
+
+    return std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return usesCustomDisk(child, context); });
 }
 
 }

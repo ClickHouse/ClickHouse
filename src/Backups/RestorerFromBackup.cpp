@@ -21,6 +21,7 @@
 #include <Databases/DatabaseBackup.h>
 #include <Databases/DatabaseFactory.h>
 #include <Databases/IDatabase.h>
+#include <Disks/DiskFromAST.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -356,6 +357,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                         && create.storage->engine->arguments)
                         DatabaseBackup::parseAndAuthorizeLocator(create.storage->engine->arguments->children, context);
                 }
+                /// The hosts of `RESTORE ... ON CLUSTER` build the disks without the user, as for `CREATE ... ON CLUSTER`.
+                if (mode == Mode::CHECK_ACCESS_ONLY && DiskFromAST::usesCustomDisk(database_info.create_database_query, context))
+                    required_access.emplace_back(AccessType::READ | AccessType::WRITE);
             }
 
             if (!flags)
@@ -476,6 +480,10 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                                  create.as_table_function->ptr(), context))
                         required_access.push_back(std::move(*access));
                 }
+
+                /// The hosts of `RESTORE ... ON CLUSTER` build the disks without the user, as for `CREATE ... ON CLUSTER`.
+                if (mode == Mode::CHECK_ACCESS_ONLY && DiskFromAST::usesCustomDisk(table_info.create_table_query, context))
+                    required_access.emplace_back(AccessType::READ | AccessType::WRITE);
             }
 
             if (restore_settings.shouldRestoreTableData() && table_info.has_data)
