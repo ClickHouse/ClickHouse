@@ -253,8 +253,7 @@ reverseTransposeMatrixBytes(const UInt64 * matrix, char * dst, UInt32 tail, T co
 }
 
 /// A full matrix of the byte variant stores `num_bits / 8` rows of 64 bytes, row k holding byte k of every value, then the
-/// `num_bits % 8` bit planes of the next byte. `reverseTransposeByteRows` reads the rows in place and interleaves them into
-/// values sixteen at a time.
+/// `num_bits % 8` bit planes of the next byte.
 namespace byte_rows
 {
 
