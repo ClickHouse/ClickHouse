@@ -105,8 +105,8 @@ public:
 
 private:
     void formatVector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         ColumnUInt8::MutablePtr & res_null_map,

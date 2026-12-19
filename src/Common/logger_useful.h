@@ -7,6 +7,7 @@
 #include <Poco/Logger.h>
 #include <Poco/Message.h>
 #include <Common/AtomicLogger.h>
+#include <Common/IO.h>
 #include <Common/CurrentThreadHelpers.h>
 #include <Common/Logger.h>
 #include <Common/LoggingFormatStringHelpers.h>
