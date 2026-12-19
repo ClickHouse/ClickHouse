@@ -1406,6 +1406,10 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                         PrimitiveColumnInfo & pc = primitive_columns[ci];
                         if (pc.name != (*bbox_cols)[bi])
                             continue;
+                        /// A node read for a subcolumn of it has its own output, not the bbox column.
+                        const auto & output_idx = sample_block_to_output_columns_idx.at(pc.idx_in_output_block);
+                        if (output_idx.has_value() && !output_columns[*output_idx].subcolumn.empty())
+                            continue;
                         if (bbox_pc_indices[bi] == SIZE_MAX)
                             bbox_pc_indices[bi] = ci;
                         pc.used_by_key_condition = true;
@@ -2502,6 +2506,10 @@ void Reader::preparePrewhere()
                     continue;
                 /// Only plain String leaves, not inside arrays, decoded without conversion.
                 if (pc.max_array_def != 0 || !pc.decoder.string_converter || !pc.decoder.string_converter->isTrivial())
+                    continue;
+                /// The values of a node read for a subcolumn of it are not the values the filter is on.
+                const auto & output_idx = sample_block_to_output_columns_idx.at(pc.idx_in_output_block);
+                if (output_idx.has_value() && !output_columns[*output_idx].subcolumn.empty())
                     continue;
                 /// A column decoded with the filter has empty strings in place of the values that
                 /// don't match, so it must not be written to the columns cache. It is still filtered
@@ -4351,6 +4359,12 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
                     has_substituted_defaults = memchr(null_map.data(), 1, null_map.size()) != nullptr;
                 }
             }
+            else if (!output_info.subcolumn.empty())
+            {
+                /// The cast in formOutputColumn replaces a NULL of this subcolumn with the default of the requested type.
+                has_substituted_defaults = isNullableOrLowCardinalityNullable(output_info.input_type)
+                    && !isNullableOrLowCardinalityNullable(output_info.output_type);
+            }
         }
 
         state.column = formOutputColumn(row_subgroup, output_idx.value(), row_subgroup.filter.rows_pass);
@@ -5213,7 +5227,15 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
 
     /// Rows of a primitive column whose values are not data: NULLs filled with defaults, or rows of a NULL struct around the leaf.
     ColumnPtr rows_without_values;
-    if (output_info.is_primitive)
+    if (!output_info.subcolumn.empty())
+    {
+        const size_t whole_idx = output_info.nested_columns.at(0);
+        ColumnPtr whole = formOutputColumn(row_subgroup, whole_idx, num_rows);
+        ColumnPtr subcolumn = output_columns.at(whole_idx).output_type->getSubcolumn(output_info.subcolumn, whole);
+        whole.reset();
+        res = IColumn::mutate(std::move(subcolumn));
+    }
+    else if (output_info.is_primitive)
     {
         /// Primitive column.
         chassert(output_info.primitive_start + 1 == output_info.primitive_end);
@@ -5314,6 +5336,17 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
         if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
             castColumnToRequestedType(
                 column, output_info.output_type, *null_map, RequestedTypeCastSettings{.check_conversion_from_numbers_to_enum = check_enum});
+        else if (!output_info.subcolumn.empty())
+        {
+            const bool report_defaults = output_info.idx_in_output_block.has_value()
+                && *output_info.idx_in_output_block < row_subgroup.block_missing_values.getNumColumns();
+            castColumnToRequestedType(
+                column,
+                output_info.output_type,
+                RequestedTypeCastSettings{
+                    .null_as_default = options.format.null_as_default, .check_conversion_from_numbers_to_enum = check_enum},
+                report_defaults ? *output_info.idx_in_output_block : 0, report_defaults ? &row_subgroup.block_missing_values : nullptr);
+        }
         else
             column.column = castColumn(
                 column, output_info.output_type, InternalCastSettings{.check_conversion_from_numbers_to_enum = check_enum});
