@@ -150,6 +150,7 @@ namespace DB
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
     PAUSEABLE_ONCE(file_cache_background_eviction_pause_after_push) \
     PAUSEABLE_ONCE(file_cache_slru_pause_promotion_before_downgrade) \
+    PAUSEABLE_ONCE(file_cache_pause_free_space_keeping_after_size_read) \
     PAUSEABLE(file_segment_pause_before_write) \
     PAUSEABLE(remote_fs_gather_pause_in_read) \
     PAUSEABLE(plain_object_storage_pause_on_file_copy) \
@@ -377,6 +378,7 @@ namespace DB
     ONCE(backup_fail_lock_file_write_after_open) \
     ONCE(backup_fail_reading_archive_size) \
     ONCE(backup_coordination_finish_zk_fail_before_op) \
+    REGULAR(backup_coordination_prepare_memory_limit_exceeded) \
     PAUSEABLE_ONCE(backup_pause_before_lock_file_creation) \
     PAUSEABLE_ONCE(backup_pause_after_lock_file_creation) \
     PAUSEABLE(backup_pause_before_reading_file_contents) \
@@ -389,6 +391,7 @@ namespace DB
     PAUSEABLE_ONCE(backup_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_before_data_restore_tasks) \
+    ONCE(backup_metadata_finder_fail_to_track_task) \
     PAUSEABLE_ONCE(backups_pause_before_publishing_progress) \
     REGULAR(backups_hold_registration_until_ddl_worker_stops) \
     PAUSEABLE_ONCE(restore_pause_before_publishing_final_progress) \

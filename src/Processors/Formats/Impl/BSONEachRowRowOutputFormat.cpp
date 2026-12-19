@@ -4,6 +4,7 @@
 #include <Formats/BSONTypes.h>
 
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <Common/isValidUTF8.h>
 
 #include <Columns/ColumnArray.h>
@@ -20,6 +21,8 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypesDecimal.h>
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferValidUTF8.h>
@@ -250,6 +253,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Array:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto & nested_type = assert_cast<const DataTypeArray *>(data_type.get())->getNestedType();
@@ -270,6 +274,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Tuple:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto * tuple_type = assert_cast<const DataTypeTuple *>(data_type.get());
@@ -292,6 +297,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Map:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto & map_type = assert_cast<const DataTypeMap &>(*data_type);
@@ -426,7 +432,11 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
         }
         case TypeIndex::DateTime64:
         {
-            writeBSONNumber<ColumnDecimal<DateTime64>, Decimal64>(BSONType::DATETIME, column, row_num, name, out);
+            const auto & datetime_column = assert_cast<const ColumnDecimal<DateTime64> &>(column);
+            auto milliseconds = convertDecimals<DataTypeDateTime64, DataTypeDateTime64>(
+                datetime_column.getElement(row_num), datetime_column.getScale(), BSON_DATETIME_SCALE);
+            writeBSONTypeAndKeyName(BSONType::DATETIME, name, out);
+            writeBinaryLittleEndian(milliseconds.value, out);
             break;
         }
         case TypeIndex::Decimal64:

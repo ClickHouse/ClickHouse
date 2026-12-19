@@ -173,7 +173,7 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
         String error;
         if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, types_context, error))
         {
-            data = evaluateRows(structure, args, 1, /*tuple_arguments_are_rows=*/ false, types_context);
+            data = evaluateRows(structure, args, 1, /*tuple_arguments_are_rows=*/ false, getContextToEvaluateArguments(types_context));
             return;
         }
     }
@@ -195,7 +195,7 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     for (size_t i = 0; i != data_types.size(); ++i)
         names_and_types.emplace_back("c" + std::to_string(i + 1), data_types[i]);
     structure = ColumnsDescription(names_and_types);
-    data = evaluateRows(structure, args, 0, /*tuple_arguments_are_rows=*/ true, types_context);
+    data = evaluateRows(structure, args, 0, /*tuple_arguments_are_rows=*/ true, getContextToEvaluateArguments(types_context));
 }
 
 template <bool interpret_first_argument_as_structure>
