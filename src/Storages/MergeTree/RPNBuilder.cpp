@@ -426,7 +426,7 @@ const ActionsDAG::Node * getDynamicRoundTripSource(const ActionsDAG::Node & node
     if (isStringOrFixedString(removeNullable(removeLowCardinality(source->result_type))))
         return nullptr;
 
-    if (!isLosslessConversion(source->result_type, node.result_type, /*allow_drop_nullable=*/ false))
+    if (!isLosslessConversion(source->result_type, node.result_type, /*allow_drop_nullable=*/ false, /*is_wrapper=*/ false))
         return nullptr;
 
     return source;
