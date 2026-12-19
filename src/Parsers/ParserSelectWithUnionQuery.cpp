@@ -3,6 +3,7 @@
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -43,9 +44,9 @@ bool ParserSelectWithUnionQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-std::map<String, Documentation> ParserSelectWithUnionQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSelectWithUnionQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["UNION"] =
     {
