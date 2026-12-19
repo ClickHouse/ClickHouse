@@ -523,7 +523,10 @@ public:
         return true;
     }
 
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     [[nodiscard]] bool isState() const override
     {

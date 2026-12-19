@@ -32,8 +32,8 @@ struct TupArg
 {
     const ColumnPtr & key_column;
     const ColumnPtr & val_column;
-    const IColumn::Offsets & key_offsets;
-    const IColumn::Offsets & val_offsets;
+    IColumn::OffsetsView key_offsets;
+    IColumn::OffsetsView val_offsets;
     bool is_const;
 };
 using TupleMaps = VectorWithMemoryTracking<TupArg>;
@@ -135,8 +135,8 @@ private:
             {
                 key_type = k->getNestedType();
                 val_type = promoted_val_type;
-                res = std::make_shared<DataTypeTuple>(
-                    DataTypes{std::make_shared<DataTypeArray>(k->getNestedType()), std::make_shared<DataTypeArray>(promoted_val_type)});
+                res = make_intrusive<DataTypeTuple>(
+                    DataTypes{make_intrusive<DataTypeArray>(k->getNestedType()), make_intrusive<DataTypeArray>(promoted_val_type)});
             }
             else
                 checkTypes(key_type, val_type, k->getNestedType(), promoted_val_type);
@@ -167,7 +167,7 @@ private:
             {
                 key_type = map->getKeyType();
                 val_type = promoted_val_type;
-                res = std::make_shared<DataTypeMap>(DataTypes({key_type, promoted_val_type}));
+                res = make_intrusive<DataTypeMap>(DataTypes({key_type, promoted_val_type}));
             }
             else
                 checkTypes(key_type, val_type, map->getKeyType(), promoted_val_type);
@@ -357,8 +357,8 @@ private:
 
             /* determine output type */
             res_value_type = val_array_type->getNestedType()->promoteNumericType();
-            res_type = std::make_shared<DataTypeTuple>(DataTypes{
-                std::make_shared<DataTypeArray>(key_array_type->getNestedType()), std::make_shared<DataTypeArray>(res_value_type)});
+            res_type = make_intrusive<DataTypeTuple>(DataTypes{
+                make_intrusive<DataTypeArray>(key_array_type->getNestedType()), make_intrusive<DataTypeArray>(res_value_type)});
 
             for (const auto & col : arguments)
             {
@@ -393,7 +393,7 @@ private:
             {
                 key_type = map_type->getKeyType();
                 res_value_type = map_type->getValueType()->promoteNumericType();
-                res_type = std::make_shared<DataTypeMap>(DataTypes{map_type->getKeyType(), res_value_type});
+                res_type = make_intrusive<DataTypeMap>(DataTypes{map_type->getKeyType(), res_value_type});
 
                 for (const auto & col : arguments)
                 {
