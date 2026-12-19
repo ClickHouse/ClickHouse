@@ -1,0 +1,16 @@
+1	2	1	1
+1	2	1
+0	1	2
+1	1	2
+2	0	0
+3	1	2
+Dynamic	0	0	0	1124	29431
+Variant	0	0
+Dynamic needle	0	0
+NULL needle	0	0
+small blocks	1124	29431
+mixed	0	0	0	748	17063
+mixed, small blocks	748	17063
+mixed, constant needle	1350	10800
+row mixing alternatives	0	['UInt64','Int64']	1	1
+row mixing alternatives	1	['Int64','Int64']	1	2
