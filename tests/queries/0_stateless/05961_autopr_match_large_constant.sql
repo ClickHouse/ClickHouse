@@ -1,7 +1,7 @@
 -- Automatic parallel replicas hand the index analysis of the single-node plan to the plan with parallel replicas when
 -- the two match. The statistics keys leave out a constant value over 1 KiB, so the plans must be matched on keys that
--- take it: the plan with parallel replicas is built with another `automatic_parallel_replicas_mode`, so the cutoff
--- below differs between the plans. With `optimize_const_name_size = -1` the plan with parallel replicas keeps the
+-- take it. Such a constant is identified by the column holding it, and each analysis folds the cutoff below into its
+-- own column, so the plans do not match. With `optimize_const_name_size = -1` the plan with parallel replicas keeps the
 -- constant as it is rather than reading it through `__getScalar`, which would tell the plans apart on its own.
 
 DROP TABLE IF EXISTS t_autopr_large_constant;
@@ -31,9 +31,8 @@ SETTINGS log_comment = 'large_scalar_1';
 SELECT count() FROM t_autopr_large_constant WHERE s > (SELECT concat('0', repeat('7', 2000)))
 SETTINGS log_comment = 'large_scalar_2';
 
--- A lambda is identified by its body as well. `getSetting` is folded into the body, so the body is
--- `toInt64(length(x))` in the single-node plan and `-toInt64(length(x))` in the plan with parallel replicas, which is
--- built with another `automatic_parallel_replicas_mode`: the plans must not match.
+-- A lambda is identified by its body as well. `getSetting` is folded into the body, and both plans see the value the
+-- query set, so the body is `toInt64(length(x))` in both: the plans match and the optimization applies.
 SELECT sum(arraySum(arrayMap(x -> if(getSetting('automatic_parallel_replicas_mode'), toInt64(length(x)), -toInt64(length(x))), [s])))
 FROM t_autopr_large_constant
 SETTINGS log_comment = 'large_lambda_1';
