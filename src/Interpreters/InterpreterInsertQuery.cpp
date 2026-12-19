@@ -208,8 +208,10 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
             throw Exception(ErrorCodes::READONLY, "{}: Cannot execute query in readonly mode", current_context->getUserName());
         }
 
+        /// The table function evaluates its arguments in the query itself (`currentDatabase()` becomes a literal):
+        /// the query is then forwarded to other servers, or kept for an asynchronous insert, with this context gone.
         const auto & factory = TableFunctionFactory::instance();
-        TableFunctionPtr table_function_ptr = factory.get(query.table_function, current_context);
+        TableFunctionPtr table_function_ptr = factory.get(query.mutableChild(query.table_function), current_context);
 
         /// If table function needs structure hint from select query
         /// we can create a temporary pipeline and get the header.

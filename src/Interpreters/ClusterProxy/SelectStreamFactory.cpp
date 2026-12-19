@@ -190,7 +190,8 @@ void SelectStreamFactory::createForShard(
 
         if (table_func_ptr)
         {
-            TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().get(table_func_ptr, context);
+            /// The table function evaluates its arguments in the tree that the storage holds, see `getStructureOfRemoteTableInShard`.
+            TableFunctionPtr table_function_ptr = TableFunctionFactory::instance().get(table_func_ptr->assumeMutableRef(), context);
             main_table_storage = table_function_ptr->execute(table_func_ptr, context, table_function_ptr->getName());
         }
         else
