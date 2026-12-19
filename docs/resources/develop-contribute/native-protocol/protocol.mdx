@@ -680,6 +680,15 @@ The Query field 4 (`auth_hash`) is **not** the shared cluster secret on the wire
 
    Since version 27.1, the server also rejects a `ClientHello` whose `salt` starts with `hash_v3:` but whose protocol version is below v54503. Such a client computes the v54503 digest, so its version was lowered on the way.
 
+The hash covers the query text, and the query text comes after the hash. So the server must read the whole Query packet before it can check the hash. Until the check, the server does not parse the values in the packet. It only reads their bytes and checks two limits:
+
+- All fields before the query text take at most 4 MiB together. These fields are `query_id`, ClientInfo, the settings, `external_roles`, `auth_hash`, `stage` and `compression`.
+- The parameters list is empty (a single `VarUInt 0`). An initiator puts the parameter values into the query text, so it never sends parameters.
+
+If a packet breaks a limit, the server rejects it. If no query on the connection has passed the hash check yet, the server closes the connection and sends no reply. Otherwise, it sends an `Exception` packet.
+
+The server parses the values of the settings only after the hash check.
+
 External (non-inter-server) clients never enter this mode and always send an empty `auth_hash`.
 
 ### Setting {#setting}

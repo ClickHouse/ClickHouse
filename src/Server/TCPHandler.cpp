@@ -4,6 +4,7 @@
 #include <mutex>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <Access/AccessControl.h>
 #include <Access/Credentials.h>
 #include <Client/SecondaryQuerySettings.h>
@@ -2746,7 +2747,22 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     chassert(!state);
     state = std::make_shared<QueryState>();
 
-    readStringBinary(state->query_id, *in, MAX_HELLO_STRING_SIZE);
+    /// In interserver mode the whole packet is read before the peer is authenticated: the secret hash in the
+    /// middle of it covers the query text after it. So every field must follow these rules:
+    /// - Read only the bytes. Do not parse a value by its type: the settings are parsed after the hash check.
+    /// - Bound the field. The part before the query text is read from `header_in`, which bounds it as a whole.
+    /// - Throw on anything unexpected. Until a query on the connection is authenticated, it is closed without a reply.
+    std::optional<LimitReadBuffer> limited_in;
+    if (is_interserver_mode)
+        limited_in.emplace(*in, LimitReadBuffer::Settings{
+            .read_no_more = DBMS_MAX_INTERSERVER_QUERY_HEADER_SIZE,
+            .expect_eof = true,
+            .excetion_hint = fmt::format(
+                "the part of an interserver Query packet before the query text is larger than {} bytes",
+                DBMS_MAX_INTERSERVER_QUERY_HEADER_SIZE)});
+    ReadBuffer & header_in = limited_in ? static_cast<ReadBuffer &>(*limited_in) : *in;
+
+    readStringBinary(state->query_id, header_in, MAX_HELLO_STRING_SIZE);
 
     /// In interserver mode,
     /// initial_user can be empty in case of Distributed INSERT via Buffer/Kafka,
@@ -2761,7 +2777,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     ClientInfo client_info = session->getClientInfo();
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_CLIENT_INFO)
     {
-        client_info.read(*in, client_tcp_protocol_version);
+        client_info.read(header_in, client_tcp_protocol_version);
 
         /// Validate query_kind: only INITIAL_QUERY and SECONDARY_QUERY are valid
         /// in a Query packet. NO_QUERY and any other value would bypass the
@@ -2799,12 +2815,15 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         }
     }
 
-    /// Per query settings are also passed via TCP.
-    /// We need to check them before applying due to they can violate the settings constraints.
+    /// Per query settings are also passed via TCP. In interserver mode their values are parsed after the hash check.
     Settings passed_settings;
+    UnparsedSettingsChanges passed_settings_unparsed;
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_SETTINGS_SERIALIZED_AS_STRINGS)
     {
-        passed_settings.read(*in);
+        if (is_interserver_mode)
+            passed_settings_unparsed = Settings::readUnparsed(header_in);
+        else
+            passed_settings.read(header_in);
     }
     else
     {
@@ -2812,7 +2831,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         /// They can still send queries without settings: an empty list is the same in both formats,
         /// a single empty name (its length is 0) that marks the end of settings.
         UInt64 first_setting_name_size = 0;
-        readVarUInt(first_setting_name_size, *in);
+        readVarUInt(first_setting_name_size, header_in);
         if (first_setting_name_size != 0)
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
@@ -2826,17 +2845,17 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     // TODO: check if having `is_interserver_mode` doesn't break interoperability with the CH-client.
     if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_EXTERNALLY_GRANTED_ROLES)
     {
-        readStringBinary(received_extra_roles, *in, MAX_EXTRA_ROLES_SIZE);
+        readStringBinary(received_extra_roles, header_in, MAX_EXTRA_ROLES_SIZE);
     }
 
     /// Interserver secret.
     std::string received_hash;
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET)
     {
-        readStringBinary(received_hash, *in, 32);
+        readStringBinary(received_hash, header_in, 32);
     }
 
-    readVarUInt(stage, *in);
+    readVarUInt(stage, header_in);
     if (stage >= QueryProcessingStage::MAX && stage != QueryProcessingStage::QueryPlan)
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
@@ -2844,7 +2863,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
             stage);
     state->stage = QueryProcessingStage::Enum(stage);
 
-    readVarUInt(compression, *in);
+    readVarUInt(compression, header_in);
     if (compression > 1)
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
@@ -2852,11 +2871,27 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
             compression);
     state->compression = static_cast<Protocol::Compression>(compression);
 
+    /// Return the position to `in`, which reads the query text. Do not use `header_in` after this.
+    limited_in.reset();
+
     readStringBinary(state->query, *in);
 
     NameToNameMap passed_params;
     if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_PARAMETERS)
-        passed_params = readQueryParameters(*in);
+    {
+        if (is_interserver_mode)
+        {
+            /// An initiator substitutes the query parameters into the query text and never sends them.
+            UInt64 first_parameter_name_size = 0;
+            readVarUInt(first_parameter_name_size, *in);
+            if (first_parameter_name_size != 0)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected query parameters in an interserver query");
+        }
+        else
+        {
+            passed_params = readQueryParameters(*in);
+        }
+    }
 
     /// The packet is read, so the data packets that always follow it are owed from here on, whether
     /// or not the rest of the query is set up successfully. Marking it any later would strand that
@@ -2948,6 +2983,10 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// only a connection that uses the cluster secret is interserver.
     else if (client_info.interface == ClientInfo::Interface::TCP_INTERSERVER)
         client_info.interface = ClientInfo::Interface::TCP;
+
+    /// The peer is authenticated, so the values of the settings can be parsed. The raw values are freed after it.
+    if (is_interserver_mode)
+        passed_settings.applyUnparsed(std::exchange(passed_settings_unparsed, {}));
 
     /// `client_info` is what the upstream sent us about itself; the parallel-replicas protocol
     /// version, however, is negotiated at hello time per-connection — not over the wire as part of

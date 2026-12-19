@@ -1,11 +1,23 @@
 #pragma once
 
 #include <Core/Field.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <vector>
 
 namespace DB
 {
+
+/// An element of a settings sequence as it comes from the wire (see `BaseSettings::write`), before
+/// its value is parsed. Reading the sequence into these finds its end without parsing any value.
+struct UnparsedSettingChange
+{
+    String name;
+    UInt64 flags = 0;
+    String value;
+};
+
+using UnparsedSettingsChanges = VectorWithMemoryTracking<UnparsedSettingChange>;
 
 struct SettingChange
 {

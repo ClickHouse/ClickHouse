@@ -103,6 +103,9 @@ struct BaseSettingsHelpers
     static void writeFlags(Flags flags, WriteBuffer & out);
     static UInt64 readFlags(ReadBuffer & in);
 
+    /// Read a sequence written by `BaseSettings::write` up to its end, without parsing the values.
+    static UnparsedSettingsChanges readUnparsed(ReadBuffer & in);
+
 private:
     /// For logging the summary of unknown settings instead of logging each one separately.
     /// Defined out of line: a definition in the header gives every shared object its own copy.
@@ -338,6 +341,10 @@ public:
     /// With `skip_invalid_values`, a non-important setting whose value is rejected keeps its default instead of failing the read.
     void read(ReadBuffer & in, bool skip_invalid_values = false);
 
+    /// Do what `read` does with a sequence read by `BaseSettingsHelpers::readUnparsed`: parse the values and
+    /// replace the settings with them.
+    void applyUnparsed(const UnparsedSettingsChanges & changes, bool skip_invalid_values = false);
+
     /// Write only changed settings in binary format.
     /// Used for serialization of object storage settings (`S3Settings`, `DataLakeStorageSettings`),
     /// including by code outside of this repository, so do not remove it as unused.
@@ -457,6 +464,9 @@ private:
     SettingFieldCustom & getCustomSetting(std::string_view name);
     [[nodiscard]] const SettingFieldCustom & getCustomSetting(std::string_view name) const;
     [[nodiscard]] const SettingFieldCustom * tryGetCustomSetting(std::string_view name) const;
+
+    /// Parse one element of a sequence written by `write`, for `read` and `applyUnparsed`.
+    void applyUnparsedChange(const String & read_name, UInt64 flags, const String & value, bool skip_invalid_values);
 
 protected:
     std::conditional_t<Traits::allow_custom_settings, CustomSettingMap, boost::blank> custom_settings_map;
@@ -853,7 +863,6 @@ template <typename TTraits>
 void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
 {
     resetToDefault();
-    const auto & accessor = Traits::Accessor::instance();
     size_t num_settings = 0;
     while (true)
     {
@@ -864,53 +873,67 @@ void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
         if (++num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
             BaseSettingsHelpers::throwTooManySettings("settings");
 
-        std::string_view name = TTraits::resolveName(read_name);
-        size_t index = accessor.find(name);
-
-        using Flags = BaseSettingsHelpers::Flags;
         UInt64 flags = BaseSettingsHelpers::readFlags(in);
-        bool is_important = (flags & Flags::IMPORTANT);
-        bool is_custom = (flags & Flags::CUSTOM);
+        applyUnparsedChange(read_name, flags, BaseSettingsHelpers::readString(in), skip_invalid_values);
+    }
+    BaseSettingsHelpers::flushWarnings();
+}
 
-        if (is_custom && Traits::allow_custom_settings && index == static_cast<size_t>(-1))
+template <typename TTraits>
+void BaseSettings<TTraits>::applyUnparsed(const UnparsedSettingsChanges & changes, bool skip_invalid_values)
+{
+    resetToDefault();
+    for (const auto & change : changes)
+        applyUnparsedChange(change.name, change.flags, change.value, skip_invalid_values);
+    BaseSettingsHelpers::flushWarnings();
+}
+
+template <typename TTraits>
+void BaseSettings<TTraits>::applyUnparsedChange(const String & read_name, UInt64 flags, const String & value, bool skip_invalid_values)
+{
+    const auto & accessor = Traits::Accessor::instance();
+    std::string_view name = TTraits::resolveName(read_name);
+    size_t index = accessor.find(name);
+
+    using Flags = BaseSettingsHelpers::Flags;
+    bool is_important = (flags & Flags::IMPORTANT);
+    bool is_custom = (flags & Flags::CUSTOM);
+
+    if (is_custom && Traits::allow_custom_settings && index == static_cast<size_t>(-1))
+    {
+        getCustomSetting(read_name).parseFromString(value);
+    }
+    else if (index != static_cast<size_t>(-1))
+    {
+        if (is_custom)
         {
-            getCustomSetting(read_name).parseFromString(BaseSettingsHelpers::readString(in));
-        }
-        else if (index != static_cast<size_t>(-1))
-        {
-            if (is_custom)
-            {
-                SettingFieldCustom temp;
-                temp.parseFromString(BaseSettingsHelpers::readString(in));
-                accessor.setValue(*this, index, static_cast<Field>(temp));
-            }
-            else
-            {
-                String value = BaseSettingsHelpers::readString(in);
-                try
-                {
-                    accessor.setValueString(*this, index, value);
-                }
-                catch (const Exception & e)
-                {
-                    if (!skip_invalid_values || is_important || !BaseSettingsHelpers::skipInvalidSettingValue(name, e))
-                        throw;
-                    /// A failed parse may have assigned the field already.
-                    accessor.resetValueToDefault(*this, index);
-                }
-            }
-        }
-        else if (is_important)
-        {
-            BaseSettingsHelpers::throwSettingNotFound(name);
+            SettingFieldCustom temp;
+            temp.parseFromString(value);
+            accessor.setValue(*this, index, static_cast<Field>(temp));
         }
         else
         {
-            BaseSettingsHelpers::warningSettingNotFound(name);
-            BaseSettingsHelpers::readString(in);
+            try
+            {
+                accessor.setValueString(*this, index, value);
+            }
+            catch (const Exception & e)
+            {
+                if (!skip_invalid_values || is_important || !BaseSettingsHelpers::skipInvalidSettingValue(name, e))
+                    throw;
+                /// A failed parse may have assigned the field already.
+                accessor.resetValueToDefault(*this, index);
+            }
         }
     }
-    BaseSettingsHelpers::flushWarnings();
+    else if (is_important)
+    {
+        BaseSettingsHelpers::throwSettingNotFound(name);
+    }
+    else
+    {
+        BaseSettingsHelpers::warningSettingNotFound(name);
+    }
 }
 
 template <typename TTraits>

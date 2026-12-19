@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+
+# In interserver mode, a server reads the whole `Query` packet before it checks the hash of the cluster
+# secret: the hash is in the middle of the packet and covers the query text after it. This test acts as
+# an initiator with the secret of `test_cluster_interserver_secret` and checks what the server does with
+# the packet before the check:
+# 1. It parses the values of the settings only after the check. A bad hash with an unparsable setting
+#    value is an authentication failure, which the shell part finds in `system.session_log`.
+# 2. It accepts only an empty sequence of query parameters, because an initiator never sends any.
+# 3. It reads at most 4 MiB before the query text.
+# A query with a valid hash and a 1 MiB custom setting still runs with its settings.
+#
+# Before the authentication the server closes the connection without a reply, so a rejected query is
+# checked by the closed connection with no bytes sent back.
+#
+# The client is pinned to revision 54482, so the revision-gated fields do not drift.
+
+import hashlib
+import os
+import socket
+import struct
+import sys
+import time
+import urllib.parse
+import urllib.request
+import uuid
+
+CLICKHOUSE_HOST = os.environ.get("CLICKHOUSE_HOST", "127.0.0.1")
+CLICKHOUSE_PORT = int(os.environ.get("CLICKHOUSE_PORT_TCP", "9000"))
+CLICKHOUSE_PORT_HTTP = int(os.environ.get("CLICKHOUSE_PORT_HTTP", "8123"))
+CLICKHOUSE_DATABASE = os.environ.get("CLICKHOUSE_DATABASE", "default")
+
+REVISION = 54482
+CLUSTER = "test_cluster_interserver_secret"
+SECRET = b"123457"
+INTERSERVER_MARKER = " INTERSERVER SECRET "
+INITIAL_USER = b"default"
+HEADER_LIMIT = 4 * 1024 * 1024
+
+SECONDARY_QUERY = 2
+FLAG_CUSTOM = 2
+
+# The client name of this run. The shell part finds the rows of `system.session_log` by it.
+CLIENT_NAME = sys.argv[1]
+
+
+def writeVarUInt(x, ba):
+    for _ in range(0, 9):
+        byte = x & 0x7F
+        if x > 0x7F:
+            byte |= 0x80
+
+        ba.append(byte)
+
+        x >>= 7
+        if x == 0:
+            return
+
+
+def writeStringBinary(s, ba):
+    b = s if isinstance(s, bytes) else s.encode("utf-8")
+    writeVarUInt(len(b), ba)
+    ba.extend(b)
+
+
+def readStrict(s, size=1):
+    res = bytearray()
+    while size:
+        cur = s.recv(size)
+        if not cur:
+            raise RuntimeError("Socket is closed")
+        size -= len(cur)
+        res.extend(cur)
+
+    return res
+
+
+def readVarUInt(s):
+    x = 0
+    for i in range(9):
+        byte = readStrict(s)[0]
+        x |= (byte & 0x7F) << (7 * i)
+
+        if not byte & 0x80:
+            return x
+
+    return x
+
+
+def readStringBinary(s):
+    size = readVarUInt(s)
+    return readStrict(s, size).decode("utf-8", "replace")
+
+
+def receiveHello(s):
+    assert readVarUInt(s) == 0  # Hello
+    readStringBinary(s)  # server name
+    readVarUInt(s)  # major
+    readVarUInt(s)  # minor
+    readVarUInt(s)  # revision
+    readVarUInt(s)  # parallel replicas protocol version (>= 54471)
+    readStringBinary(s)  # timezone (>= 54058)
+    readStringBinary(s)  # display name (>= 54372)
+    readVarUInt(s)  # version patch (>= 54401)
+    readStringBinary(s)  # proto_send chunked (>= 54470)
+    readStringBinary(s)  # proto_recv chunked (>= 54470)
+    for _ in range(readVarUInt(s)):  # password complexity rules (>= 54461)
+        readStringBinary(s)
+        readStringBinary(s)
+    nonce = struct.unpack("<Q", readStrict(s, 8))[0]  # nonce (>= 54462)
+    while True:  # changed server settings, until an empty name (>= 54474)
+        if readStringBinary(s) == "":
+            break
+        readVarUInt(s)  # flags
+        readStringBinary(s)  # value
+    readVarUInt(s)  # query plan serialization version (>= 54477)
+    readVarUInt(s)  # cluster function protocol version (>= 54479)
+    return nonce
+
+
+def connect():
+    s = socket.create_connection((CLICKHOUSE_HOST, CLICKHOUSE_PORT), timeout=30)
+    salt = os.urandom(32)
+
+    ba = bytearray()
+    writeVarUInt(0, ba)  # Hello
+    writeStringBinary(CLIENT_NAME, ba)
+    writeVarUInt(24, ba)  # major
+    writeVarUInt(9, ba)  # minor
+    writeVarUInt(REVISION, ba)
+    writeStringBinary(CLICKHOUSE_DATABASE, ba)
+    writeStringBinary(INTERSERVER_MARKER, ba)  # user
+    writeStringBinary("", ba)  # password
+    writeStringBinary(CLUSTER, ba)
+    writeStringBinary(salt, ba)
+    s.sendall(ba)
+
+    nonce = receiveHello(s)
+
+    ba = bytearray()
+    writeStringBinary("", ba)  # quota key (>= 54458)
+    writeStringBinary("notchunked", ba)  # proto_send chunked (>= 54470)
+    writeStringBinary("notchunked", ba)  # proto_recv chunked (>= 54470)
+    writeVarUInt(0, ba)  # parallel replicas protocol version (>= 54471)
+    s.sendall(ba)
+    return s, salt, nonce
+
+
+def serializeClientInfo(ba, query_id):
+    ba.append(SECONDARY_QUERY)
+    writeStringBinary(INITIAL_USER, ba)  # initial_user
+    writeStringBinary(query_id, ba)  # initial_query_id
+    writeStringBinary("127.0.0.1:9000", ba)  # initial_address
+    ba.extend([0] * 8)  # initial_query_start_time_microseconds (>= 54449)
+    ba.append(1)  # interface = TCP
+    writeStringBinary("os_user", ba)
+    writeStringBinary("client_hostname", ba)
+    writeStringBinary(CLIENT_NAME, ba)
+    writeVarUInt(24, ba)  # client major
+    writeVarUInt(9, ba)  # client minor
+    writeVarUInt(REVISION, ba)  # client tcp protocol version
+    writeStringBinary("", ba)  # quota key (>= 54060)
+    writeVarUInt(1, ba)  # distributed_depth (>= 54448)
+    writeVarUInt(1, ba)  # client version patch (>= 54401)
+    ba.append(0)  # opentelemetry: no trace id (>= 54442)
+    writeVarUInt(0, ba)  # parallel replicas: collaborate_with_initiator (>= 54453)
+    writeVarUInt(0, ba)  # parallel replicas: obsolete count
+    writeVarUInt(0, ba)  # parallel replicas: number_of_current_replica
+    writeVarUInt(0, ba)  # script query number (>= 54475)
+    writeVarUInt(0, ba)  # script line number (>= 54475)
+    ba.append(0)  # jwt: none (>= 54476)
+
+
+def sendQuery(s, salt, nonce, query, settings=(), parameters=(), valid_hash=True):
+    query_id = uuid.uuid4().hex
+
+    ba = bytearray()
+    writeVarUInt(1, ba)  # Query
+    writeStringBinary(query_id, ba)
+    serializeClientInfo(ba, query_id)
+    for name, flags, value in settings:
+        writeStringBinary(name, ba)
+        writeVarUInt(flags, ba)
+        writeStringBinary(value, ba)
+    writeStringBinary("", ba)  # end of settings
+    writeStringBinary("", ba)  # externally granted roles (>= 54472)
+
+    # The hash of revision 54482: salt, nonce, secret, query, query id, initial user, granted roles.
+    data = salt + str(nonce).encode() + SECRET + query.encode() + query_id.encode() + INITIAL_USER + b""
+    digest = hashlib.sha256(data).digest()
+    if not valid_hash:
+        digest = bytes(b ^ 0xFF for b in digest)
+    writeStringBinary(digest, ba)  # (>= 54441)
+
+    writeVarUInt(2, ba)  # stage = Complete
+    writeVarUInt(0, ba)  # no compression
+    writeStringBinary(query, ba)
+    for name, value in parameters:
+        writeStringBinary(name, ba)
+        writeVarUInt(FLAG_CUSTOM, ba)
+        writeStringBinary(value, ba)
+    writeStringBinary("", ba)  # end of query parameters (>= 54459)
+
+    # The empty block that ends the external tables.
+    writeVarUInt(2, ba)  # Data
+    writeStringBinary("", ba)  # table name
+    writeVarUInt(1, ba)  # block info: field 1
+    ba.append(0)  # is_overflows = false
+    writeVarUInt(2, ba)  # block info: field 2
+    ba.extend(struct.pack("<i", -1))  # bucket_num = -1
+    writeVarUInt(0, ba)  # end of block info
+    writeVarUInt(0, ba)  # columns
+    writeVarUInt(0, ba)  # rows
+
+    try:
+        s.sendall(ba)
+    except (BrokenPipeError, ConnectionResetError):
+        pass  # The server closed the connection before it read the whole packet.
+    return query_id
+
+
+def closedWithoutReply(s):
+    try:
+        return s.recv(1) == b""
+    except ConnectionResetError:
+        return True
+
+
+def httpQuery(query):
+    params = urllib.parse.urlencode({"database": CLICKHOUSE_DATABASE})
+    url = f"http://{CLICKHOUSE_HOST}:{CLICKHOUSE_PORT_HTTP}/?{params}"
+    with urllib.request.urlopen(url, data=query.encode(), timeout=60) as response:
+        return response.read().decode().strip()
+
+
+def waitForQueryLog(query_id):
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        httpQuery("SYSTEM FLUSH LOGS query_log")
+        row = httpQuery(
+            "SELECT type, Settings['max_threads'], length(Settings['custom_filler']), exception "
+            "FROM system.query_log WHERE current_database = currentDatabase() "
+            f"AND event_date >= yesterday() AND query_id = '{query_id}' AND type != 'QueryStart'"
+        )
+        if row:
+            return row
+        time.sleep(0.5)
+    raise RuntimeError(f"The query {query_id} did not finish")
+
+
+def validHashScenario():
+    s, salt, nonce = connect()
+    filler = "'" + "x" * (1024 * 1024) + "'"
+    query_id = sendQuery(
+        s,
+        salt,
+        nonce,
+        "SELECT 1",
+        settings=[("max_threads", 0, "3"), ("custom_filler", FLAG_CUSTOM, filler)],
+    )
+    row = waitForQueryLog(query_id)
+    s.close()
+    print("valid hash:", row)
+
+
+def rejectedScenario(name, **kwargs):
+    s, salt, nonce = connect()
+    sendQuery(s, salt, nonce, **kwargs)
+    print(name + ":", "closed without a reply" if closedWithoutReply(s) else "replied")
+    s.close()
+
+
+def main():
+    validHashScenario()
+
+    rejectedScenario(
+        "bad hash, unparsable setting value",
+        query="SELECT 1",
+        settings=[("max_threads", 0, "not a number")],
+        valid_hash=False,
+    )
+
+    rejectedScenario(
+        "query parameters",
+        query="SELECT {p:UInt8}",
+        parameters=[("p", "'1'")],
+    )
+
+    rejectedScenario(
+        "more than 4 MiB before the query text",
+        query="SELECT 1",
+        settings=[("log_comment", 0, "x" * HEADER_LIMIT)],
+    )
+
+
+if __name__ == "__main__":
+    main()

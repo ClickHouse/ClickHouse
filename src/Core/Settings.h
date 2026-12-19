@@ -215,6 +215,10 @@ struct Settings
 
     void write(WriteBuffer & out) const;
     void read(ReadBuffer & in, bool skip_invalid_values = false);
+    /// The same as `read`, in two steps: `readUnparsed` reads the sequence up to its end without parsing
+    /// the values, `applyUnparsed` parses them and replaces the settings with them.
+    static UnparsedSettingsChanges readUnparsed(ReadBuffer & in);
+    void applyUnparsed(const UnparsedSettingsChanges & changes, bool skip_invalid_values = false);
     /// Equivalent to Settings().write(out) but faster.
     static void writeEmpty(WriteBuffer & out);
 

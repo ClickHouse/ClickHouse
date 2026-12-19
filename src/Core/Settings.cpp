@@ -13978,6 +13978,16 @@ void Settings::read(ReadBuffer & in, bool skip_invalid_values)
     impl->read(in, skip_invalid_values);
 }
 
+UnparsedSettingsChanges Settings::readUnparsed(ReadBuffer & in)
+{
+    return BaseSettingsHelpers::readUnparsed(in);
+}
+
+void Settings::applyUnparsed(const UnparsedSettingsChanges & changes, bool skip_invalid_values)
+{
+    impl->applyUnparsed(changes, skip_invalid_values);
+}
+
 void Settings::writeEmpty(WriteBuffer & out)
 {
     BaseSettingsHelpers::writeString("", out);

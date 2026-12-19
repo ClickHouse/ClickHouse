@@ -1,0 +1,6 @@
+valid hash: QueryFinish	3	1048578
+bad hash, unparsable setting value: closed without a reply
+query parameters: closed without a reply
+more than 4 MiB before the query text: closed without a reply
+authentication failures	1
+server alive
