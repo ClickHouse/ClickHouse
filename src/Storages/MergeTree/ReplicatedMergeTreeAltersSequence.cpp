@@ -103,4 +103,9 @@ bool ReplicatedMergeTreeAltersSequence::canExecuteMetaAlter(int alter_version, s
     /// We can execute only alters of metadata which are in head.
     return queue_state.begin()->first == alter_version;
 }
+
+void ReplicatedMergeTreeAltersSequence::clear(std::unique_lock<SharedMutex> & /*state_lock*/)
+{
+    queue_state.clear();
+}
 }
