@@ -1,4 +1,4 @@
-#include <Parsers/CreateQueryUUIDs.h>
+#include <Interpreters/CreateQueryUUIDs.h>
 
 #include <Core/ServerSettings.h>
 #include <Core/UUID.h>
@@ -243,6 +243,16 @@ void CreateQueryUUIDs::copyToQuery(ASTCreateQuery & query) const
                 query.targets->setInnerUUID(kind, inner_uuid);
         }
     }
+}
+
+void generateRandomUUIDs(ASTCreateQuery & query)
+{
+    CreateQueryUUIDs{query, /* generate_random= */ true}.copyToQuery(query);
+}
+
+void resetUUIDs(ASTCreateQuery & query)
+{
+    CreateQueryUUIDs{}.copyToQuery(query);
 }
 
 }

@@ -72,7 +72,6 @@ EXCEPTIONS = {
     ("src/Parsers/FunctionParameterValuesVisitor.cpp", "Core/ConstantValue.h"),
     ("src/Parsers/Prometheus/parseTimeSeriesTypes.cpp", "Core/ConstantValue.h"),
 
-    ("src/Parsers/CreateQueryUUIDs.cpp", "Core/ServerSettings.h"),
 
     ("src/Parsers/ASTSetQuery.cpp", "Core/SettingsSecrets.h"),
     ("src/Parsers/Access/ASTSettingsProfileElement.cpp", "Core/SettingsSecrets.h"),
@@ -102,7 +101,6 @@ EXCEPTIONS = {
     ("src/Parsers/ASTCreateWasmFunctionQuery.cpp", "Functions/UserDefined/UserDefinedWebAssembly.h"),
     ("src/Parsers/ASTCreateWasmFunctionQuery.h", "Functions/UserDefined/UserDefinedWebAssembly.h"),
 
-    ("src/Parsers/CreateQueryUUIDs.cpp", "Interpreters/Context.h"),
 
     ("src/Parsers/Access/ASTUserNameWithHost.cpp", "Interpreters/Context_fwd.h"),
     ("src/Parsers/FunctionParameterValuesVisitor.h", "Interpreters/Context_fwd.h"),

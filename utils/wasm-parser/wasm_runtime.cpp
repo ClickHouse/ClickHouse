@@ -375,8 +375,8 @@ const AccessControl & Context::getAccessControl() const
 
 /// `Interpreters/Context.cpp` is not built either, and these two are defined there. There is no
 /// server context in a browser, so they stay null and every `Context::getGlobalContextInstance`
-/// in the parser - the `storage_shared_set_join_use_inner_uuid` lookup in `CreateQueryUUIDs`, the
-/// access-control lookups in `AccessRightsElement` - takes its contextless branch.
+/// that the parser reaches - the access-control lookups in `AccessRightsElement` - takes its
+/// contextless branch.
 ContextPtr ContextData::global_context_instance;
 ContextPtr ContextData::background_context_instance;
 

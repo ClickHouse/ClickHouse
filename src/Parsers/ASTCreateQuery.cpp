@@ -15,7 +15,6 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/CommonParsers.h>
-#include <Parsers/CreateQueryUUIDs.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <Interpreters/StorageID.h>
@@ -1309,17 +1308,6 @@ NameToNameMap ASTCreateQuery::getQueryParameters() const
 
     return select->getQueryParameters();
 }
-
-void ASTCreateQuery::generateRandomUUIDs()
-{
-    CreateQueryUUIDs{*this, /* generate_random= */ true}.copyToQuery(*this);
-}
-
-void ASTCreateQuery::resetUUIDs()
-{
-    CreateQueryUUIDs{}.copyToQuery(*this);
-}
-
 
 StorageID ASTCreateQuery::getTargetTableID(ViewTarget::Kind target_kind) const
 {

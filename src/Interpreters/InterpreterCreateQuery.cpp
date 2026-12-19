@@ -77,6 +77,7 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/CreateQueryUUIDs.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -2652,7 +2653,7 @@ void InterpreterCreateQuery::assertOrSetUUID(ASTCreateQuery & create, const Data
         {
             UUID old_uuid = create.uuid;
             create.uuid = UUIDHelpers::Nil;
-            create.generateRandomUUIDs();
+            generateRandomUUIDs(create);
             LOG_WARNING(
                 &Poco::Logger::get("InterpreterCreateQuery"),
                 "Replaced a user-provided UUID ({}) with a random one ({}) "
@@ -2686,7 +2687,7 @@ void InterpreterCreateQuery::assertOrSetUUID(ASTCreateQuery & create, const Data
                             kind_upper, create.table->formatForErrorMessage());
         }
 
-        create.generateRandomUUIDs();
+        generateRandomUUIDs(create);
     }
     else
     {
@@ -2705,7 +2706,7 @@ void InterpreterCreateQuery::assertOrSetUUID(ASTCreateQuery & create, const Data
         /// The database doesn't support UUID so we'll ignore it. The UUID could be set here because of either
         /// a) the initiator of `ON CLUSTER` query generated it to ensure the same UUIDs are used on different hosts; or
         /// b) `RESTORE from backup` query generated it to ensure the same UUIDs are used on different hosts.
-        create.resetUUIDs();
+        resetUUIDs(create);
     }
 }
 
@@ -4836,7 +4837,7 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
 
     /// For CREATE query generate UUID on initiator, so it will be the same on all hosts.
     /// It will be ignored if database does not support UUIDs.
-    create.generateRandomUUIDs();
+    generateRandomUUIDs(create);
 
     /// The initiator normalizes the query with its own default database, which differs between the replicas
     /// of a cross-replication cluster.
