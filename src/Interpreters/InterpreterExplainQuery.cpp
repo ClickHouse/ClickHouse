@@ -662,6 +662,8 @@ struct QueryPlanSettings
     bool optimize = true;
     bool keep_logical_steps = false;
     bool json = false;
+    /// The level of the report of the Cascades choices (`cascades_choices = 1`); 0 prints the plan as usual.
+    Int64 cascades_choices = 0;
 
     constexpr static char name[] = "PLAN";
 
@@ -687,7 +689,10 @@ struct QueryPlanSettings
             {"estimates", query_plan_options.estimates},
     };
 
-    std::unordered_map<std::string, std::reference_wrapper<Int64>> integer_settings;
+    std::unordered_map<std::string, std::reference_wrapper<Int64>> integer_settings =
+    {
+            {"cascades_choices", cascades_choices},
+    };
 };
 
 struct QueryPipelineSettings
@@ -1301,7 +1306,22 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 optimization_settings.is_explain = true;
                 optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
+                if (settings.cascades_choices > 0)
+                {
+                    optimization_settings.cascades_choices_level = settings.cascades_choices;
+                    optimization_settings.cascades_choices_report = std::make_shared<QueryPlanOptimizationSettings::CascadesChoicesReport>();
+                }
                 plan.optimize(optimization_settings);
+
+                if (settings.cascades_choices > 0)
+                {
+                    if (optimization_settings.cascades_choices_report->text.empty())
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "Option 'cascades_choices' needs a plan of the Cascades optimizer "
+                            "(make_distributed_plan = 1, enable_cascades_optimizer = 1)");
+                    buf << optimization_settings.cascades_choices_report->text;
+                    break;
+                }
 
                 if (settings.query_plan_options.fragments || settings.query_plan_options.tree)
                 {

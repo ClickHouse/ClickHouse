@@ -1,0 +1,30 @@
+-- 1. a broadcast join pinned to a shuffle join
+chosen: JoinLogical (Broadcast HashJoin
+pinned: JoinLogical (Shuffle HashJoin
+2
+Pin <label>: 'Shuffle HashJoin', the search chose 'Broadcast HashJoin'
+same result
+-- 2. a shuffle join pinned to a broadcast join
+chosen: JoinLogical (Shuffle HashJoin
+pinned: JoinLogical (Broadcast HashJoin
+same result
+-- 3. an aggregation on one node pinned to a distributed aggregation
+chosen:
+Aggregating
+pinned:
+GatherExchange
+Aggregating
+ShuffleExchange
+same result
+-- 4. a plan of an IN subquery, which only the trace log shows, pinned with the labels from the log
+has 1 pins
+Pin <label>: 'GatherExchange', the search chose 'Filter HAVING'
+same result
+plans: 3, distinct fingerprints: 3
+-- 5. errors
+is not a key label of the form
+is not in this plan
+has no alternative 'No such join'
+its alternatives are: 1 'Broadcast HashJoin swapped', 2 'Shuffle HashJoin swapped', 3 'Broadcast HashJoin', 4 'Shuffle HashJoin
+was not used
+other plan: 0 lines

@@ -356,6 +356,17 @@ struct QueryPlanOptimizationSettings
 
     bool is_explain;
 
+    /// `EXPLAIN cascades_choices = <level>`: the level of the report of the Cascades choices, and the report the
+    /// optimizer writes it to. Zero and null outside that `EXPLAIN`.
+    struct CascadesChoicesReport
+    {
+        String text;
+        /// The plans in the report: the next plan gets the label `P<plans + 1>`.
+        size_t plans = 0;
+    };
+    UInt64 cascades_choices_level = 0;
+    std::shared_ptr<CascadesChoicesReport> cascades_choices_report;
+
     /// Assigns a unique id to each join cluster during reordering so EXPLAIN ANALYZE scopes actual cost
     /// per cluster like the optimizer scopes the estimated cost
     mutable UInt64 join_reorder_next_cluster_id = 0;

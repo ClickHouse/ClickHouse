@@ -14,6 +14,8 @@ namespace CascadesParams
     constexpr auto CLUSTER_NODE_COUNT = "_internal_cascades_cluster_node_count";
     constexpr auto TASK_LIMIT = "_internal_cascades_task_limit";
     constexpr auto COST_CONFIG = "_internal_cascades_cost_config";
+    /// Pins of choices of the memo, written from the report of `EXPLAIN cascades_choices = 1` (see `PlanChoices.h`).
+    constexpr auto CHOOSE = "_internal_cascades_choose";
 }
 
 /// Returns the value of `_internal_cascades_cluster_node_count`, or 0 if not set. Used by the
