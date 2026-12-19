@@ -120,6 +120,16 @@ FROM
 WHERE id > 4
 ORDER BY id;
 
+SELECT 'rows leaving after an overflow';
+SELECT id, round(exponentialTimeDecayedAvg(10)(v, t) OVER (ORDER BY id ROWS BETWEEN 3 PRECEDING AND CURRENT ROW), 6) AS a
+FROM VALUES('id UInt32, t Float64, v Float64', (1, 0, 1), (2, 0, 1), (3, 7800, 0), (4, 700, 1), (5, 700, 1), (6, 700, 1))
+ORDER BY id;
+
+SELECT id, round(exponentialTimeDecayedAvg(10)(v, t) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING), 6) AS a
+FROM VALUES('id UInt32, t Float64, v Float64', (1, 0, 1), (2, 0, 1), (3, 7800, 0), (4, 700, 1), (5, 700, 1), (6, 700, 1))
+ORDER BY id
+LIMIT 3;
+
 SELECT 'compared with the exact values';
 -- Exact values from the whole frame, relative to its latest time m.
 SELECT
