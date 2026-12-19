@@ -272,11 +272,18 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// the transformation unsound. We additionally require the column to NOT also
     /// appear on the other side: if both inputs carry a column with this name the
     /// analyzer would have renamed one, but defensively avoid ambiguity.
+    const auto & join_output_header = join_node->step->getOutputHeader();
     for (const auto & sort_col : description)
     {
-        if (!preserved_input_header->has(sort_col.column_name))
+        const auto * preserved_column = preserved_input_header->findByName(sort_col.column_name);
+        if (!preserved_column)
             return 0;
         if (other_input_header->has(sort_col.column_name))
+            return 0;
+        /// `USING` outputs its key cast to the supertype of both sides under the input's name, and the input does not sort like
+        /// the cast: `Enum8` sorts by value code, `String` by bytes.
+        const auto * output_column = join_output_header->findByName(sort_col.column_name);
+        if (!output_column || !output_column->type->equals(*preserved_column->type))
             return 0;
     }
 

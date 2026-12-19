@@ -14,6 +14,7 @@
 #include <openssl/core_names.h>
 #include <openssl/obj_mac.h>
 #include <openssl/pem.h>
+#include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
 #include <base/scope_guard.h>
@@ -67,6 +68,51 @@ void encodeSHA256(const void * text, size_t size, unsigned char * out)
 
     if (!EVP_DigestFinal(ctx.get(), out, nullptr))
         throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestFinal failed: {}", getOpenSSLErrors());
+}
+
+MessageDigest::MessageDigest(const EVP_MD * md)
+    : ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free)
+{
+    if (!ctx)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MD_CTX_new failed: {}", getOpenSSLErrors());
+
+    if (EVP_DigestInit_ex(ctx.get(), md, nullptr) != 1)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestInit_ex failed: {}", getOpenSSLErrors());
+}
+
+void MessageDigest::update(const void * data, size_t size)
+{
+    if (EVP_DigestUpdate(ctx.get(), data, size) != 1)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestUpdate failed: {}", getOpenSSLErrors());
+}
+
+std::string MessageDigest::finalize()
+{
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int size = 0;
+    if (EVP_DigestFinal_ex(ctx.get(), digest, &size) != 1)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestFinal_ex failed: {}", getOpenSSLErrors());
+    return std::string(reinterpret_cast<const char *>(digest), size);
+}
+
+void MessageDigest::finalize(unsigned char * out)
+{
+    if (EVP_DigestFinal_ex(ctx.get(), out, nullptr) != 1)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestFinal_ex failed: {}", getOpenSSLErrors());
+}
+
+std::string encodeSHA1(std::string_view text)
+{
+    MessageDigest digest(EVP_sha1());
+    digest.update(text);
+    return digest.finalize();
+}
+
+void encodeSHA1(const void * text, size_t size, unsigned char * out)
+{
+    MessageDigest digest(EVP_sha1());
+    digest.update(text, size);
+    digest.finalize(out);
 }
 
 std::string rsaSHA256Sign(EVP_PKEY * pkey, const std::string & data)
@@ -285,6 +331,20 @@ String getOpenSSLErrors()
         out.append(str, len);
         return 1;
     }, &res);
+    return res;
+}
+
+TLSConnectionParameters getTLSConnectionParameters(SSL * ssl)
+{
+    if (!ssl || !SSL_is_init_finished(ssl))
+        return {};
+
+    TLSConnectionParameters res;
+    res.version = SSL_get_version(ssl);
+    if (const SSL_CIPHER * cipher = SSL_get_current_cipher(ssl))
+        res.cipher = SSL_CIPHER_get_name(cipher);
+    if (const char * group = SSL_get0_group_name(ssl))
+        res.group = group;
     return res;
 }
 

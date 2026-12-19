@@ -103,6 +103,22 @@ MergeTree family のテーブルで動作します。
 
 このチェックは、テーブル自体の主キーに対して行われます。プロジェクションがクエリに使用されるのは、クエリがそのプロジェクション自身のキーでもデータ範囲を絞り込んでいる場合に限られます。そうでない場合、プロジェクションはスキップされ、代わりにテーブルが読み取られます。[force&#95;optimize&#95;projection](/ja/reference/settings/session-settings/force-optimize#force_optimize_projection) で強制したプロジェクションのキーが使用されない場合、クエリは例外をスローします。
 
+## force_primary_key_reverse_order {#force_primary_key_reverse_order}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "逆順キー機能のストレステスト用に、すべての ORDER BY カラムを強制的に DESC にする新しいテスト用設定"}]}]} />
+
+テスト目的で、CREATE TABLE 内のすべての ORDER BY カラムを自動的に DESC に強制します。
+有効にすると、ORDER BY 内のすべてのカラムが、元の方向にかかわらず DESC に設定されます。
+すべての機能テストを通して逆順キー機能のストレステストを行う場合に便利です。
+`CREATE TABLE ... CLONE AS ...` およびバックアップからの復元では、この書き換えはスキップされます。これらの操作では、元の順序で物理的にソート済みの既存のデータパーツをアタッチするためです。
+sorting key をエンジンの引数として指定する非推奨の `MergeTree` 構文
+(例: `MergeTree(date, key, 8192)`) で作成されたテーブルは影響を受けません。この構文は `DESC` キーをサポートしていないためです。
+`ENGINE = TimeSeries` を使用する materialized view の背後にある隠し `TimeSeries` テーブルの内部テーブルは、常に
+元のキーを保持します。これらの定義はビューの定義に永続化されず、バックアップからの復元時に
+再生成されるためです。
+
 ## force_read_through_distributed_cache {#force_read_through_distributed_cache}
 
 <CloudOnlyBadge />
