@@ -7540,6 +7540,23 @@ Possible values:
 
 - string: name of preferred projection
 )", 0) \
+    DECLARE_WITH_ALIAS(Bool, optimize_use_projection_time_keys, true, R"(
+Allows an aggregate projection keyed by a `DateTime` expression rounded to a unit of time to serve a query that asks for a function of the same or of a larger unit.
+
+A key such as `toStartOfMinute(t)`, `toStartOfHour(t)`, `toDate(t)` or `toStartOfMonth(t)` has one group per unit of time. A function that has one value over every such group is computed from the key instead of `t`, in the keys and in the filter of a query, so the projection is read and its groups are merged further. Without this setting the projection is used only if the query contains the expression of the key itself.
+
+- A key that is a day (`toStartOfDay(t)`, `toDate(t)`, `toDate32(t)`, a `CAST` of `t` to `Date` or `Date32`) or a longer unit (`toMonday(t)`, `toStartOfWeek(t)`, `toStartOfMonth(t)`, `toStartOfQuarter(t)`, `toStartOfYear(t)`, `toStartOfInterval(t, INTERVAL 1 MONTH)`) computes the functions of a calendar day that have one value over the unit. For example, `toStartOfDay(t)` computes `CAST(t AS Date)`, `toStartOfWeek(t)`, `toStartOfMonth(t)`, `toYYYYMM(t)` and `toYear(t)`, and `toStartOfMonth(t)` computes `toYYYYMM(t)`, `toStartOfQuarter(t)` and `toYear(t)`.
+- A key that is a part of a day (`toStartOfMinute(t)`, `toStartOfFiveMinutes(t)`, `toStartOfTenMinutes(t)`, `toStartOfFifteenMinutes(t)`, `timeSlot(t)`, `toStartOfHour(t)`, `toStartOfInterval(t, INTERVAL 30 MINUTE)`, `dateTrunc('hour', t)`) computes the functions of a calendar day and the functions of a part of a day that is a whole number of the parts of the key long. For example, `toStartOfMinute(t)` computes `toStartOfFifteenMinutes(t)`, `toStartOfHour(t)`, `toHour(t)`, `toDate(t)` and `toStartOfMonth(t)`.
+- A comparison of `t` with a constant is computed from a key that does not decrease when `t` grows, if the constant is a boundary between its groups: `t >= '2024-03-01 10:00:00'` from the key `toStartOfHour(t)`, `t < '2024-04-01 00:00:00'` from the keys `toDate(t)`, `toStartOfMonth(t)` and `toYYYYMM(t)`. It also covers filters such as `toYear(t) = 2024`, which the setting `optimize_time_filter_with_preimage` rewrites to such comparisons.
+
+The result is the same as without the projection: whether a function has one value over the groups of a key depends on the time zones, and it is checked when the query is planned. For example, `toStartOfHour(t)` computes `toDate(t)` in `UTC` and in `Asia/Kolkata`, and it computes `toDate(t, 'Europe/Berlin')` for a `DateTime('UTC')` column, but not `toDate(t, 'Asia/Kolkata')`, where the days start at half past an hour of `UTC`. `toStartOfTenMinutes(t)` does not compute `toDate(t)` in `Asia/Kathmandu`, whose offset from `UTC` is 5:45. In a time zone east of `UTC`, `toDate(t)` is not computed from the key `toStartOfDay(t)`, because `toStartOfDay` of the first hours of 1970-01-01 `UTC` is the start of the next day there, while the key `toDate(t)` computes everything. `DateTime64` expressions are not supported.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, optimize_use_projection_day_keys, \
+        {"26.12", false, true, "New setting to compute functions of time from a key of an aggregate projection that is the time rounded to a unit."}) \
     DECLARE(UInt64, max_projection_rows_to_use_projection_index, 1'000'000, R"(
 If the number of rows to read from the projection index is less than or equal to this threshold, ClickHouse will try to apply the projection index during query execution.
 )", 0, \

@@ -156,10 +156,14 @@ void applyActionsToSortDescription(
 /// a consistent input substitution map cannot be constructed.
 ///
 /// The primary use case is to construct the input substitution map required by `ActionsDAG::foldActionsByProjection`.
+///
+/// A node found in `substitutions` needs no match: the caller computes it another way and passes the same map to
+/// `ActionsDAG::foldActionsByProjection`. A match of the node itself still takes precedence.
 std::optional<UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>> resolveMatchedInputs(
     const MatchedTrees::Matches & matches,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & allowed_inputs,
-    const ActionsDAG::NodeRawConstPtrs & nodes);
+    const ActionsDAG::NodeRawConstPtrs & nodes,
+    const UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> * substitutions = nullptr);
 
 /// The arguments of a function node in the shape `IFunctionBase` methods expect: the result type of
 /// every child, and its constant column where the child has one. Whether a function is injective or
