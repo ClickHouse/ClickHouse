@@ -250,6 +250,26 @@ void MergeTreeIndexReader::read(size_t mark, size_t current_granule_num, MergeTr
     stream_mark = mark + 1;
 }
 
+size_t MergeTreeIndexReader::readRange(size_t mark_begin, size_t max_granules, size_t first_granule_num, IMergeTreeIndexBulkGranules & granules)
+{
+    chassert(max_granules > 0);
+
+    initStreamIfNeeded();
+    if (streams.size() != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Bulk range read is not supported for indexes with multiple streams. Have {} streams for index {}", streams.size(), index->getFileName());
+
+    auto * stream = streams.at(MergeTreeIndexSubstream::Type::Regular);
+    if (stream_mark != mark_begin)
+        stream->seekToMark(mark_begin);
+
+    const size_t granules_read = granules.deserializeBinaryBulk(first_granule_num, max_granules, *stream->getDataBuffer(), version);
+    if (granules_read == 0 || granules_read > max_granules)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Bulk range read of index {} returned {} granules, expected from 1 to {} granules starting from mark {}", index->getFileName(), granules_read, max_granules, mark_begin);
+
+    stream_mark = mark_begin + granules_read;
+    return granules_read;
+}
+
 void MergeTreeIndexReader::adjustRightMark(size_t right_mark)
 {
     for (const auto & stream : stream_holders)

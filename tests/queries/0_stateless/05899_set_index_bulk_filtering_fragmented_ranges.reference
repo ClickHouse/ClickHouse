@@ -1,0 +1,16 @@
+set, scalar	576	2306016
+set, bulk	576	2306016
+set, bulk, bulk minmax	576	2306016
+minmax, scalar	2504	8762748
+minmax, bulk	2504	8762748
+minmax, bulk, small batches	2504	8762748
+granules	Granules: 1000/1000
+granules	Granules: 500/1000
+granules	Granules: 313/500
+granules	Granules: 45/313
+granules, bulk	Granules: 1000/1000
+granules, bulk	Granules: 500/1000
+granules, bulk	Granules: 313/500
+granules, bulk	Granules: 45/313
+set events	500	1
+minmax events	1500	15
