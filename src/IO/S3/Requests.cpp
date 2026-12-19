@@ -130,6 +130,20 @@ RequestChecksum::Algorithm RequestChecksum::getDeleteChecksumAlgorithm(
     return Algorithm::MD5;
 }
 
+std::optional<RequestChecksum::Algorithm> RequestChecksum::getPrecalculatedChecksumAlgorithm(std::optional<Algorithm> configured)
+{
+    if (!configured)
+        return std::nullopt;
+
+    /// When the `MD5` digest is unavailable (FIPS) the SDK drops `Content-MD5`, so the request goes out
+    /// with no checksum header at all -- the historical behavior. Precalculating a value that could never
+    /// be attached would be a wasted hash, so skip it.
+    if (*configured == Algorithm::MD5 && !OpenSSLInitializer::instance().isMD5Available())
+        return std::nullopt;
+
+    return configured;
+}
+
 namespace
 {
 

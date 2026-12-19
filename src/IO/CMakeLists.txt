@@ -1,6 +1,10 @@
 add_subdirectory (Deflate)
 add_subdirectory (LZMA)
 
+if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
+    add_subdirectory (benchmarks)
+endif ()
+
 if (ENABLE_EXAMPLES)
     add_subdirectory (examples)
 endif ()
