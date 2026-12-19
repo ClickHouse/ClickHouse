@@ -471,6 +471,9 @@ TEST(PulsarProtocol, Batches)
     expect_corrupted(batch, std::numeric_limits<Int32>::max());
     /// Fewer entries than declared.
     expect_corrupted(batch, 4);
+    /// More entries than declared: the rest of the payload would be lost silently.
+    expect_corrupted(batch, 2);
+    expect_corrupted(batch + "x", 3);
     /// An entry size beyond the end.
     expect_corrupted(be32(THREE_GIB) + String(8, 'x'), 1);
     /// A payload size beyond the end.
