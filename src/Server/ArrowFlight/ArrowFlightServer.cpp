@@ -684,7 +684,7 @@ private:
 Result<ArrowFlightServer::DecodeResult> ArrowFlightServer::decodeDescriptor(
     const FlightDescriptor & descriptor,
     bool for_put_operation,
-    const std::string & username) const
+    const UUID & user_id) const
 {
     switch (descriptor.type())
     {
@@ -709,7 +709,7 @@ Result<ArrowFlightServer::DecodeResult> ArrowFlightServer::decodeDescriptor(
             /// If the command resolved to a prepared statement handle, look up the actual query.
             if (isPreparedStatementHandle(sql_set->sql))
             {
-                FLIGHT_ASSIGN_OR_RAISE(auto ps_info, calls_data->getPreparedStatement(sql_set->sql, username))
+                FLIGHT_ASSIGN_OR_RAISE(auto ps_info, calls_data->getPreparedStatement(sql_set->sql, user_id))
                 FLIGHT_ASSIGN_OR_RAISE(auto resolved_query, buildQueryWithValues(ps_info.query_parts, ps_info.bound_parameters))
                 return DecodeResult {std::move(resolved_query), ArrowFlight::SchemaModifier{}, ArrowFlight::BlockModifier{}, ArrowFlight::TablePtr{}, false};
             }
@@ -997,7 +997,7 @@ Status ArrowFlightServer::getFlightInfo(const AuthMiddleware & auth, const Fligh
     bool skip_query_cache = false;
     String schema;
 
-    FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUsername()))
+    FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUserID()))
     chassert(!sql.empty() || table);
 
     Int64 total_rows = 0;
@@ -1063,7 +1063,7 @@ Status ArrowFlightServer::getSchema(const AuthMiddleware & auth, const FlightDes
         TablePtr table;
         bool skip_query_cache = false;
 
-        FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUsername()))
+        FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUserID()))
         chassert(!sql.empty() || table);
 
         if (table)
@@ -1152,7 +1152,7 @@ Status ArrowFlightServer::pollFlightInfo(const AuthMiddleware & auth, const Flig
         TablePtr table;
         bool skip_query_cache = false;
 
-        FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUsername()))
+        FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUserID()))
         chassert(!sql.empty() || table);
 
         if (table)
@@ -1451,7 +1451,7 @@ Status ArrowFlightServer::doPut(
             LOG_DEBUG(log, "DoPut: binding parameters for prepared statement {}", handle);
 
             /// Before the parameters are read: there is nothing to bind them to if the handle is unknown.
-            FLIGHT_RETURN_NOT_OK(calls_data->getPreparedStatement(handle, auth.getUsername()).status());
+            FLIGHT_RETURN_NOT_OK(calls_data->getPreparedStatement(handle, auth.getUserID()).status());
 
             std::optional<Strings> params;
             {
@@ -1469,7 +1469,7 @@ Status ArrowFlightServer::doPut(
 
                 FLIGHT_ASSIGN_OR_RAISE(params, readParameterLiterals(next_message, query_context))
             }
-            FLIGHT_RETURN_NOT_OK(calls_data->bindParameters(handle, auth.getUsername(), std::move(params)));
+            FLIGHT_RETURN_NOT_OK(calls_data->bindParameters(handle, auth.getUserID(), std::move(params)));
 
             /// Return DoPutPreparedStatementResult with the same handle.
             protocol::sql::DoPutPreparedStatementResult result;
@@ -1488,7 +1488,7 @@ Status ArrowFlightServer::doPut(
     ArrowFlight::BlockModifier block_modifier;
     TablePtr table;
 
-    FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, std::ignore), decodeDescriptor(request, true, auth.getUsername()))
+    FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, std::ignore), decodeDescriptor(request, true, auth.getUserID()))
     /// DoPut command should only produce sql query
     chassert(!sql.empty() && !schema_modifier && !block_modifier && !table);
 
@@ -1813,13 +1813,13 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         if (calls_data->usesSessionTimeoutForPsLifetime() && auth.getSessionTimeout().count() > 0)
             session_timeout_for_ps = std::chrono::duration_cast<ArrowFlight::Duration>(auth.getSessionTimeout());
 
-        FLIGHT_ASSIGN_OR_RAISE(auto handle, calls_data->createPreparedStatement(std::move(info), auth.getSessionId(), session_timeout_for_ps))
+        FLIGHT_ASSIGN_OR_RAISE(auto handle, calls_data->createPreparedStatement(std::move(info), auth.getUserID(), auth.getSessionId(), session_timeout_for_ps))
 
         /// Build the protobuf result.
         protocol::sql::ActionCreatePreparedStatementResult result;
         result.set_prepared_statement_handle(handle);
 
-        if (auto ps_res = calls_data->getPreparedStatement(handle, auth.getUsername()); ps_res.ok())
+        if (auto ps_res = calls_data->getPreparedStatement(handle, auth.getUserID()); ps_res.ok())
         {
             const auto & ps_info = ps_res.ValueUnsafe();
             if (ps_info.dataset_schema)
@@ -1853,14 +1853,14 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         if (handle.empty())
         {
             const auto & sid = auth.getSessionId();
-            LOG_DEBUG(log, "ClosePreparedStatement request: closing all statements for user={}, session={}",
-                auth.getUsername(), sid.empty() ? "(none)" : sid);
-            calls_data->closeAllPreparedStatements(auth.getUsername(), sid);
+            LOG_DEBUG(log, "ClosePreparedStatement request: closing all statements for user={} ({}), session={}",
+                auth.getUsername(), auth.getUserID(), sid.empty() ? "(none)" : sid);
+            calls_data->closeAllPreparedStatements(auth.getUserID(), sid);
         }
         else
         {
             LOG_DEBUG(log, "ClosePreparedStatement request: handle={}", handle);
-            calls_data->closePreparedStatement(handle, auth.getUsername());
+            calls_data->closePreparedStatement(handle, auth.getUserID());
         }
 
         /// ClosePreparedStatement has no response body per the spec.

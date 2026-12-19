@@ -6,6 +6,7 @@
 
 #include <Server/ArrowFlight/PollSession.h>
 
+#include <Core/UUID.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 
@@ -132,7 +133,7 @@ struct PreparedStatementInfo
     /// For "SELECT ? + ?" this is ["SELECT ", " + ", ""].
     /// The number of parameters equals query_parts.size() - 1.
     std::vector<String> query_parts;
-    /// The user who created this prepared statement.
+    /// The name of the user who created this prepared statement, for messages.
     String username;
     /// Schema of the result set (may be nullptr for non-SELECT queries).
     /// The schema of the result, serialized as Arrow Flight does, when it is known.
@@ -210,37 +211,37 @@ public:
 
     void stopWaitingNextExpirationTime();
 
-    /// Creates a prepared statement and returns its opaque handle.
+    /// Creates a prepared statement owned by user_id and returns its opaque handle.
     /// If session_id is non-empty, the prepared statement is associated with
     /// that session and will be cleaned up when the session closes.
     /// If session_timeout is provided and use_session_timeout_for_ps_lifetime is true,
     /// it overrides prepared_statements_lifetime for expiration.
-    [[nodiscard]] Result<String> createPreparedStatement(PreparedStatementInfo info, const String & session_id = {}, std::optional<Duration> session_timeout = {});
+    [[nodiscard]] Result<String> createPreparedStatement(PreparedStatementInfo info, const UUID & user_id, const String & session_id = {}, std::optional<Duration> session_timeout = {});
 
     /// Returns a snapshot copy of a prepared statement's info by handle.
-    /// Checks that the caller's username matches the owner.
-    [[nodiscard]] Result<PreparedStatementInfo> getPreparedStatement(const String & handle, const String & username) const;
+    /// Checks that the caller is the owner.
+    [[nodiscard]] Result<PreparedStatementInfo> getPreparedStatement(const String & handle, const UUID & user_id) const;
 
     /// Binds parameter values to a prepared statement.
-    /// Checks that the caller's username matches the owner.
-    [[nodiscard]] Status bindParameters(const String & handle, const String & username, std::optional<Strings> params);
+    /// Checks that the caller is the owner.
+    [[nodiscard]] Status bindParameters(const String & handle, const UUID & user_id, std::optional<Strings> params);
 
     /// Closes (removes) a prepared statement by handle.
-    /// Checks that the caller's username matches the owner.
-    void closePreparedStatement(const String & handle, const String & username);
+    /// Checks that the caller is the owner.
+    void closePreparedStatement(const String & handle, const UUID & user_id);
 
     /// Closes all prepared statements owned by a user.
     /// If session_id is non-empty, only closes statements associated with that session.
     /// If session_id is empty, only closes session-less statements (statements
     /// created with a session are left intact).
-    void closeAllPreparedStatements(const String & username, const String & session_id = {});
+    void closeAllPreparedStatements(const UUID & user_id, const String & session_id = {});
 
     /// Closes all prepared statements associated with a session and user.
-    void closeSessionPreparedStatements(const String & session_id, const String & username);
+    void closeSessionPreparedStatements(const String & session_id, const UUID & user_id);
 
     /// Refreshes expiration time of all prepared statements in a session.
     /// Called on each request when use_session_timeout_for_ps_lifetime is true.
-    void refreshSessionPreparedStatements(const String & session_id, const String & username, Duration session_timeout);
+    void refreshSessionPreparedStatements(const String & session_id, const UUID & user_id, Duration session_timeout);
 
     bool usesSessionTimeoutForPsLifetime() const { return use_session_timeout_for_ps_lifetime; }
     std::optional<Duration> getPreparedStatementsLifetime() const { return prepared_statements_lifetime; }
@@ -290,14 +291,14 @@ private:
     {
         String handle;
         String session_id; /// Empty means no session association.
-        String username;
+        UUID user_id;
         Timestamp expiration_time; /// Timestamp::max() means no expiration.
         std::shared_ptr<PreparedStatementInfo> info;
     };
 
     struct ByHandle {};
     struct BySessionId {};
-    struct ByUsername {};
+    struct ByUserID {};
     struct ByExpirationTime {};
 
     using PreparedStatementsContainer = boost::multi_index_container<
@@ -310,8 +311,9 @@ private:
                 boost::multi_index::tag<BySessionId>,
                 boost::multi_index::member<PreparedStatementEntry, String, &PreparedStatementEntry::session_id>>,
             boost::multi_index::hashed_non_unique<
-                boost::multi_index::tag<ByUsername>,
-                boost::multi_index::member<PreparedStatementEntry, String, &PreparedStatementEntry::username>>,
+                boost::multi_index::tag<ByUserID>,
+                boost::multi_index::member<PreparedStatementEntry, UUID, &PreparedStatementEntry::user_id>,
+                std::hash<UUID>>,
             boost::multi_index::ordered_non_unique<
                 boost::multi_index::tag<ByExpirationTime>,
                 boost::multi_index::member<PreparedStatementEntry, Timestamp, &PreparedStatementEntry::expiration_time>>>>;
