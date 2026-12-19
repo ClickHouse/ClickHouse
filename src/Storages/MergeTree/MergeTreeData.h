@@ -2261,7 +2261,7 @@ public:
     /// For generating names of temporary parts during insertion.
     SimpleIncrement insert_increment;
 
-    bool has_non_adaptive_index_granularity_parts = false;
+    std::atomic_bool has_non_adaptive_index_granularity_parts = false;
 
     /// True if at least one part contains a lightweight delete mask.
     /// Used as a fallback in `supportsTrivialCountOptimization` when

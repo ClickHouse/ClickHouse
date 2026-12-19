@@ -233,7 +233,7 @@ public:
         std::string prefix = "storage_configuration.disks." + name;
         auto disk = factory.create(
             name,
-            getContext().context->getConfigRef(),
+            getContext().context->getConfigRefSlow(),
             prefix,
             getContext().context,
             initialized_disks,

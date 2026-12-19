@@ -115,7 +115,7 @@ public:
 };
 
 /// Installed once at startup by every program that formats an AST hiding its secrets: `SecretArgumentsRegistry`
-/// where the engines are registered (`server`, `local`, `client`, `format`), `NoSecretArgumentsFinder` elsewhere.
+/// where the engines are registered (`server`, `local`, `client`, `format`, `obfuscator`), `NoSecretArgumentsFinder` elsewhere.
 void setSecretArgumentsFinder(const ISecretArgumentsFinder * finder);
 /// Throws `LOGICAL_ERROR` if no finder is installed, so a program that forgets to install one can't show secrets.
 const ISecretArgumentsFinder & getSecretArgumentsFinder();

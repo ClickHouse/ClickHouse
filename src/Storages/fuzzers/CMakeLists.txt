@@ -30,3 +30,12 @@ if (NOT OS_WINDOWS)
     clickhouse_add_executable (kafka_record_batch_fuzzer kafka_record_batch_fuzzer.cpp)
     target_link_libraries (kafka_record_batch_fuzzer PRIVATE dbms)
 endif()
+
+# The Iceberg reader is compiled only with Avro.
+if (USE_AVRO)
+    clickhouse_add_executable (iceberg_metadata_fuzzer iceberg_metadata_fuzzer.cpp)
+    target_link_libraries (iceberg_metadata_fuzzer PRIVATE clickhouse_functions dbms)
+
+    clickhouse_add_executable (iceberg_manifest_fuzzer iceberg_manifest_fuzzer.cpp)
+    target_link_libraries (iceberg_manifest_fuzzer PRIVATE clickhouse_functions dbms)
+endif()
