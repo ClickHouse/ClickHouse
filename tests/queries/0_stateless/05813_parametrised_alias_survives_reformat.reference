@@ -32,3 +32,15 @@ v_alias_table	[('a','Identifier')]	1
 []	0
 7
 1
+[('n','UInt8'),('a','Identifier')]
+1	7
+v_alias_parallel_off	[]
+v_alias_parallel_on	[('a','Identifier')]
+8
+9
+v_alias_execute_as	[('a','Identifier')]
+v_alias_execute_as_off	[]
+v_alias_execute_as_on	[('a','Identifier')]
+10
+11
+12

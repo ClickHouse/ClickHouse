@@ -95,5 +95,42 @@ SELECT parameterized_view_parameters, position(create_table_query, '{a:Identifie
 SELECT from_session FROM v_alias_compatibility;
 CREATE VIEW v_alias_compatibility_in AS WITH [1, 2] AS {a:Identifier} SELECT 1 IN from_session AS hit;
 SELECT hit FROM v_alias_compatibility_in;
+-- A view with other parameters keeps its alias parameters.
+CREATE VIEW v_alias_compatibility_mixed AS SELECT {n:UInt8} AS n, 7 AS {a:Identifier};
+DETACH TABLE v_alias_compatibility_mixed;
+ATTACH TABLE v_alias_compatibility_mixed;
+SELECT parameterized_view_parameters FROM system.tables WHERE database = currentDatabase() AND name = 'v_alias_compatibility_mixed';
+SELECT * FROM v_alias_compatibility_mixed(n = 1, a = 'y');
+DROP VIEW v_alias_compatibility_mixed;
 DROP VIEW v_alias_compatibility_in;
 DROP VIEW v_alias_compatibility;
+
+-- Each `PARALLEL WITH` subquery is substituted with its own `SETTINGS`.
+DROP VIEW IF EXISTS v_alias_parallel_on;
+DROP VIEW IF EXISTS v_alias_parallel_off;
+CREATE VIEW v_alias_parallel_on AS SELECT 8 AS {a:Identifier} SETTINGS parameterize_view_by_alias_parameter = 1
+PARALLEL WITH
+CREATE VIEW v_alias_parallel_off AS SELECT 9 AS {a:Identifier};
+SELECT name, parameterized_view_parameters FROM system.tables WHERE database = currentDatabase() AND name LIKE 'v_alias_parallel_%' ORDER BY name;
+SELECT x FROM v_alias_parallel_on(a = 'x');
+SELECT from_session FROM v_alias_parallel_off;
+DROP VIEW v_alias_parallel_off;
+DROP VIEW v_alias_parallel_on;
+
+-- So is the statement of `EXECUTE AS`, also each statement of `PARALLEL WITH` in it.
+DROP USER IF EXISTS {CLICKHOUSE_DATABASE:Identifier};
+CREATE USER {CLICKHOUSE_DATABASE:Identifier};
+GRANT CREATE VIEW ON *.* TO {CLICKHOUSE_DATABASE:Identifier};
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} CREATE VIEW v_alias_execute_as AS SELECT 10 AS {a:Identifier} SETTINGS parameterize_view_by_alias_parameter = 1;
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier}
+CREATE VIEW v_alias_execute_as_on AS SELECT 11 AS {a:Identifier} SETTINGS parameterize_view_by_alias_parameter = 1
+PARALLEL WITH
+CREATE VIEW v_alias_execute_as_off AS SELECT 12 AS {a:Identifier};
+SELECT name, parameterized_view_parameters FROM system.tables WHERE database = currentDatabase() AND name LIKE 'v_alias_execute_as%' ORDER BY name;
+SELECT x FROM v_alias_execute_as(a = 'x');
+SELECT x FROM v_alias_execute_as_on(a = 'x');
+SELECT from_session FROM v_alias_execute_as_off;
+DROP VIEW v_alias_execute_as_off;
+DROP VIEW v_alias_execute_as_on;
+DROP VIEW v_alias_execute_as;
+DROP USER {CLICKHOUSE_DATABASE:Identifier};
