@@ -3,12 +3,14 @@
 #include <Core/Block.h>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -124,6 +126,42 @@ std::optional<ColumnPtr> convertColumnToTypeCheckEnum(
     }
 }
 
+bool isDynamicFixedStringMember(const SetMember & member)
+{
+    if (!isDynamic(member.type))
+        return false;
+
+    const auto & dynamic = assert_cast<const ColumnDynamic &>(*member.column);
+    const auto type = dynamic.getTypeAt(0);
+    return type && isFixedString(type);
+}
+
+ColumnsWithTypeAndName buildStringSetWithDynamicFixedStrings(
+    const SetMembers & members, const DataTypePtr & lhs_type, GetSetElementParams params)
+{
+    DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
+    auto column = dynamic_type->createColumn();
+    column->reserve(members.size());
+    for (const auto & member : members)
+    {
+        if (isDynamicFixedStringMember(member))
+        {
+            column->insertFrom(*member.column, 0);
+            continue;
+        }
+
+        /// Keep the existing literal conversion for other members. Cast the resulting `String`
+        /// with its type so it cannot be inserted into an existing `FixedString` alternative.
+        auto converted = convertColumnToTypeCheckEnum(*member.column, member.type, lhs_type, params.forbid_unknown_enum_values);
+        if (converted && (!(*converted)->isNullAt(0) || (params.transform_null_in && canContainNull(*lhs_type))))
+        {
+            auto dynamic = castColumnAccurate({*converted, lhs_type, ""}, dynamic_type);
+            column->insertFrom(*dynamic, 0);
+        }
+    }
+    return {{std::move(column), dynamic_type, ""}};
+}
+
 /// Whether a whole `source`-typed column can be converted to `lhs_type` with one accurate batch cast
 /// instead of per-element conversion: both must be plain native numbers (no
 /// `Bool`/`Decimal`/`Enum`/`Nullable`/wide-int). This is exactly the case where
@@ -231,6 +269,71 @@ const ColumnTuple & getMemberTuple(const ColumnPtr & member_column, ColumnPtr & 
     return assert_cast<const ColumnTuple &>(*holder);
 }
 
+/// Keep the probe type for ordinary fields. Promote only String leaves
+/// compared to a Dynamic FixedString, including inside nested tuples.
+DataTypePtr storageTypeForMember(const DataTypePtr & current, const SetMember & member)
+{
+    if (isString(removeLowCardinalityAndNullable(current)) && isDynamicFixedStringMember(member))
+        return make_intrusive<DataTypeDynamic>();
+
+    const auto * target = getTupleType(current);
+    if (!target)
+        return current;
+    const auto * source = getTupleType(member.type);
+    if (!source || source->getElements().size() != target->getElements().size() || member.column->isNullAt(0))
+        return current;
+
+    ColumnPtr holder;
+    const auto & fields = getMemberTuple(member.column, holder);
+    DataTypes types = target->getElements();
+    for (size_t i = 0; i < types.size(); ++i)
+        types[i] = storageTypeForMember(types[i], {fields.getColumnPtr(i), source->getElements()[i]});
+    if (types == target->getElements())
+        return current;
+    DataTypePtr tuple = target->hasExplicitNames()
+        ? make_intrusive<DataTypeTuple>(types, target->getElementNames())
+        : make_intrusive<DataTypeTuple>(types);
+    return current->isNullable() ? makeNullable(tuple) : tuple;
+}
+
+/// Preserve a FixedString alternative without bypassing conversion checks
+/// on sibling fields (for example, a number outside the probe's range).
+std::optional<ColumnPtr> convertSetMember(
+    const SetMember & member, const DataTypePtr & probe, const DataTypePtr & storage, GetSetElementParams params)
+{
+    if (storage != probe)
+    {
+        if (isDynamicFixedStringMember(member) && isDynamic(storage))
+            return member.column;
+        if (const auto * dest = getTupleType(storage); dest && !member.column->isNullAt(0))
+        {
+            const auto * source = getTupleType(member.type);
+            if (!source || source->getElements().size() != dest->getElements().size())
+                return std::nullopt;
+            const auto & probe_types = assert_cast<const DataTypeTuple &>(*removeNullable(probe)).getElements();
+            ColumnPtr holder;
+            const auto & fields = getMemberTuple(member.column, holder);
+            Columns converted;
+            converted.reserve(probe_types.size());
+            for (size_t i = 0; i < probe_types.size(); ++i)
+            {
+                auto field = convertSetMember(
+                    {fields.getColumnPtr(i), source->getElements()[i]}, probe_types[i], dest->getElements()[i], params);
+                if (!field)
+                    return std::nullopt;
+                converted.push_back(std::move(*field));
+            }
+            ColumnPtr tuple = ColumnTuple::create(std::move(converted));
+            return storage->isNullable() ? makeNullable(tuple) : tuple;
+        }
+    }
+
+    auto value = convertColumnToTypeCheckEnum(*member.column, member.type, probe, params.forbid_unknown_enum_values);
+    if (!value || storage == probe)
+        return value;
+    return castColumnAccurate({*value, probe, ""}, storage);
+}
+
 /// Build the converted set columns from the set members (each a size-1 column). Column-native
 /// counterpart of the previous `Field`-based `createBlockFromCollection`.
 ///
@@ -248,6 +351,25 @@ ColumnsWithTypeAndName createBlockFromCollection(
     {
         const auto & lhs_type = lhs_unpacked_types[0];
 
+        if (isString(removeNullable(lhs_type)) && std::ranges::any_of(members, isDynamicFixedStringMember))
+            return buildStringSetWithDynamicFixedStrings(members, lhs_type, params);
+
+        if (isTuple(lhs_type))
+        {
+            auto storage = lhs_type;
+            for (const auto & member : members)
+                storage = storageTypeForMember(storage, member);
+            if (storage != lhs_type)
+            {
+                auto column = storage->createColumn();
+                column->reserve(members.size());
+                for (const auto & member : members)
+                    if (auto value = convertSetMember(member, lhs_type, storage, params))
+                        column->insertFrom(**value, 0);
+                return {{std::move(column), storage, ""}};
+            }
+        }
+
         /// For `Nullable(Tuple(...))` we process tuple members element-by-element:
         /// - to correctly skip unknown enum literals when `validate_enum_literals_in_operators = 0`
         /// - to skip members with a NULL field that the key's non-nullable field cannot hold; a NULL field
@@ -259,7 +381,11 @@ ColumnsWithTypeAndName createBlockFromCollection(
         if (lhs_tuple)
         {
             const auto & lhs_tuple_element_types = lhs_tuple->getElements();
-            MutableColumnPtr column = lhs_type->createColumn();
+            auto storage = lhs_type;
+            for (const auto & member : members)
+                storage = storageTypeForMember(storage, member);
+            const auto & storage_types = assert_cast<const DataTypeTuple &>(*removeNullable(storage)).getElements();
+            MutableColumnPtr column = storage->createColumn();
             column->reserve(members.size());
             auto & nullable_column = assert_cast<ColumnNullable &>(*column);
 
@@ -296,11 +422,8 @@ ColumnsWithTypeAndName createBlockFromCollection(
                 bool skip_tuple_value = false;
                 for (size_t i = 0; i < rhs_tuple_element_types.size(); ++i)
                 {
-                    auto converted = convertColumnToTypeCheckEnum(
-                        *member_tuple.getColumnPtr(i),
-                        rhs_tuple_element_types[i],
-                        lhs_tuple_element_types[i],
-                        params.forbid_unknown_enum_values);
+                    auto converted = convertSetMember(
+                        {member_tuple.getColumnPtr(i), rhs_tuple_element_types[i]}, lhs_tuple_element_types[i], storage_types[i], params);
 
                     /// `convertColumnToTypeCheckEnum` reports a value that the field cannot hold,
                     /// including a NULL in a non-nullable field, as not representable.
@@ -329,7 +452,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
             }
 
             ColumnsWithTypeAndName res(1);
-            res[0].type = lhs_type;
+            res[0].type = storage;
             res[0].column = std::move(column);
             return res;
         }
@@ -361,10 +484,23 @@ ColumnsWithTypeAndName createBlockFromCollection(
         return res;
     }
 
+    /// Retain Dynamic alternatives only in positions that require mixed string comparison.
+    DataTypes storage_types = lhs_unpacked_types;
+    for (const auto & member : members)
+    {
+        const auto * tuple = getTupleType(member.type);
+        if (!tuple || tuple->getElements().size() != num_elements || member.column->isNullAt(0))
+            continue;
+        ColumnPtr holder;
+        const auto & fields = getMemberTuple(member.column, holder);
+        for (size_t i = 0; i < num_elements; ++i)
+            storage_types[i] = storageTypeForMember(storage_types[i], {fields.getColumnPtr(i), tuple->getElements()[i]});
+    }
+
     MutableColumns columns(num_elements);
     for (size_t i = 0; i < num_elements; ++i)
     {
-        columns[i] = lhs_unpacked_types[i]->createColumn();
+        columns[i] = storage_types[i]->createColumn();
         columns[i]->reserve(members.size());
     }
 
@@ -393,8 +529,8 @@ ColumnsWithTypeAndName createBlockFromCollection(
         size_t i = 0;
         for (; i < num_elements; ++i)
         {
-            auto converted = convertColumnToTypeCheckEnum(
-                *member_tuple.getColumnPtr(i), rhs_element_unpacked_types[i], lhs_unpacked_types[i], params.forbid_unknown_enum_values);
+            auto converted = convertSetMember(
+                {member_tuple.getColumnPtr(i), rhs_element_unpacked_types[i]}, lhs_unpacked_types[i], storage_types[i], params);
             if (!converted)
                 break;
 
@@ -415,7 +551,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
     ColumnsWithTypeAndName res(num_elements);
     for (size_t i = 0; i < num_elements; ++i)
     {
-        res[i].type = lhs_unpacked_types[i];
+        res[i].type = storage_types[i];
         res[i].column = std::move(columns[i]);
     }
 

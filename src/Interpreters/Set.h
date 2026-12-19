@@ -7,6 +7,7 @@
 #include <Storages/MergeTree/BoolMask.h>
 
 #include <Common/callOnce.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SharedMutex.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ProcessorMemoryStats.h>
@@ -154,6 +155,7 @@ public:
     size_t getSetElementsBytes() const;
 
     const DataTypes & getDataTypes() const { return data_types; }
+    bool hasDynamicFixedStringKeys() const;
     const DataTypes & getElementsTypes() const { return set_elements_types; }
 
     bool hasExplicitSetElements() const;
@@ -222,6 +224,15 @@ private:
       */
     DataTypes data_types;
 
+    /// Widths of the `FixedString` alternatives in a single `Dynamic` key.
+    SetWithMemoryTracking<size_t> dynamic_fixed_string_widths;
+    using Widths = VectorWithMemoryTracking<size_t>;
+    SetWithMemoryTracking<Widths> tuple_widths;
+    void recordTupleWidths(const ColumnRawPtrs & keys);
+    void matchTupleKeys(
+        const ColumnsWithTypeAndName & columns, const ColumnRawPtrs & keys,
+        ColumnUInt8::Container & result, bool negative, std::optional<NullMapView> null_map) const;
+
     /// Types for set_elements.
     DataTypes set_elements_types;
 
@@ -268,6 +279,11 @@ private:
     /// nothing, the values that do not fit the key type, and the `DateTime64` values that the key type does
     /// not hold exactly.
     ColumnPtr castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const;
+    void recordDynamicFixedStringWidths(const IColumn & column);
+    void matchDynamicFixedStringKeys(
+        const IColumn & probe, ColumnUInt8::Container & result, bool negative, std::optional<NullMapView> null_map) const;
+    void executeKeyColumns(
+        const ColumnRawPtrs & key_columns, ColumnUInt8::Container & result, bool negative, std::optional<NullMapView> null_map) const;
 
     template <typename Method>
     size_t insertFromBlockImpl(

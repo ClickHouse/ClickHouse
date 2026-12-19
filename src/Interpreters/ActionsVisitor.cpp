@@ -547,20 +547,15 @@ FutureSetPtr makeExplicitSet(
             ErrorCodes::LOGICAL_ERROR,
             "Function 'in' second argument evaluated to Block with no columns");
 
-    DataTypes set_element_types;
-    set_element_types.reserve(block.size());
-    for (const auto & elem : block)
-        set_element_types.push_back(elem.type);
-
     auto set_element_keys = Set::getElementTypes(
-        std::move(set_element_types),
+        getInKeyColumnTypes(left_arg_type),
         context->getSettingsRef()[Setting::transform_null_in]);
 
     auto set_key = right_arg->getTreeHash(/*ignore_aliases=*/ true);
     if (auto set = prepared_sets.findTuple(set_key, set_element_keys))
         return set; /// Already prepared.
 
-    return prepared_sets.addFromTuple(set_key, right_arg_func, std::move(block), context->getSettingsRef());
+    return prepared_sets.addFromTuple(set_key, right_arg_func, std::move(block), context->getSettingsRef(), std::move(set_element_keys));
 }
 
 class ScopeStack::Index
