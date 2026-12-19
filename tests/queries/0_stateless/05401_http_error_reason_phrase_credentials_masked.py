@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import TCPServer
 
 CLICKHOUSE_HOST = os.environ.get("CLICKHOUSE_HOST", "127.0.0.1")
 CLICKHOUSE_PORT_HTTP = os.environ.get("CLICKHOUSE_PORT_HTTP", "8123")
@@ -44,7 +45,14 @@ class ReflectingHandler(BaseHTTPRequestHandler):
         pass
 
 
-class HTTPServerV6(HTTPServer):
+class HTTPServerWithoutLookup(HTTPServer):
+    # Without the reverse DNS lookup of HTTPServer.server_bind, which takes 35 s on the macOS CI runners.
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+class HTTPServerV6(HTTPServerWithoutLookup):
     address_family = socket.AF_INET6
 
 
@@ -61,7 +69,9 @@ def query(sql, query_id=None):
 def main():
     host = socket.getaddrinfo(CLICKHOUSE_HOST, None)[0][4][0]
     is_ipv6 = ":" in host
-    httpd = (HTTPServerV6 if is_ipv6 else HTTPServer)((host, 0), ReflectingHandler)
+    httpd = (HTTPServerV6 if is_ipv6 else HTTPServerWithoutLookup)(
+        (host, 0), ReflectingHandler
+    )
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     peer = f"[{host}]" if is_ipv6 else host
     peer_url = f"http://{peer}:{httpd.server_address[1]}/"
