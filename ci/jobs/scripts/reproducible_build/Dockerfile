@@ -2,9 +2,12 @@
 # distribution than the builder image (Debian instead of Ubuntu), with the toolchain of the builder image.
 #
 # The compilers (the optimized toolchain in /usr/local and the LLVM of the distribution), CMake, Rust and the PGO and BOLT
-# profiles are copied from the builder image to the same paths: they are inputs of the build (their versions and paths
-# are in the binary, for example in `system.build_options`), and the packages of another distribution would be other
-# versions. Everything else comes from Debian: the C library, the shell and the core utilities, Ninja, Perl, Python, Git
+# profiles are copied from the builder image: they are inputs of the build (their versions and paths are in the binary,
+# for example in `system.build_options`), and the packages of another distribution would be other versions. They keep
+# their paths, except the optimized toolchain, which the build uses: it is installed in /opt/relocated-toolchain, and
+# /usr/local/bin has links to its programs. The build calls the compiler by the same path, but the compiler finds its
+# own headers (the resource directory: `stddef.h`, `immintrin.h`, ...) next to the real location of its executable, so
+# their paths differ, as between two installations of one compiler. Everything else comes from Debian: the C library, the shell and the core utilities, Ninja, Perl, Python, Git
 # and GCC. The shared libraries of the copied tools are found through a directory that `ld.so` searches after the ones
 # of Debian, so that the programs of Debian keep using the libraries of Debian.
 ARG BUILDER
@@ -12,7 +15,7 @@ FROM ${BUILDER} AS builder
 
 # Everything to copy, under /export at the same paths.
 RUN set -e \
-    && mkdir -p /export/usr/lib /export/usr/bin /export/usr/share /export/usr/local/lib/toolchain /export/opt \
+    && mkdir -p /export/usr/lib /export/usr/bin /export/usr/share /export/usr/local/lib/toolchain /export/opt/relocated-toolchain \
     && cp -a /usr/lib/llvm-* /export/usr/lib/ \
     && for link in /usr/bin/*; do \
            if [ -L "$link" ] && readlink -f "$link" | grep -q '^/usr/lib/llvm-'; then \
@@ -23,11 +26,11 @@ RUN set -e \
     && cd /usr/local \
     && find bin lib -maxdepth 1 \( -name 'clang*' -o -name 'ld*.lld' -o -name 'lld*' -o -name 'llvm-*' -o -name 'merge-fdata' \
            -o -name 'perf2bolt' -o -name 'wasm-ld' -o -name 'libbolt_rt_*' \) -print0 \
-       | xargs -0 --no-run-if-empty cp -a --parents -t /export/usr/local \
+       | xargs -0 --no-run-if-empty cp -a --parents -t /export/opt/relocated-toolchain \
     && cd / \
     && cp -a /usr/bin/cmake /export/usr/bin/ \
     && cp -a /usr/share/cmake-* /export/usr/share/ \
-    && for binary in /usr/lib/llvm-*/bin/* /export/usr/local/bin/* /usr/bin/cmake; do \
+    && for binary in /usr/lib/llvm-*/bin/* /export/opt/relocated-toolchain/bin/* /usr/bin/cmake; do \
            ldd "$binary" 2>/dev/null | awk '$2 == "=>" && $3 ~ /^\// {print $3}'; \
        done | sort -u \
        | grep -v -E '/(libc|libm|libpthread|libdl|librt|libresolv|ld-linux[^/]*)\.so' \
@@ -65,8 +68,18 @@ RUN set -e \
     && ldconfig \
     && git config --system --add safe.directory '*' \
     && ln -s /usr/lib/*/faketime/libfaketimeMT.so.1 /usr/local/lib/libfaketimeMT.so.1 \
-    && for tool in /usr/bin/clang-[0-9]* /usr/bin/ld.lld-[0-9]* /usr/bin/cmake; do \
+    && mkdir -p /usr/local/bin \
+    && for tool in /opt/relocated-toolchain/bin/*; do \
+           ln -s "$tool" /usr/local/bin/; \
+       done \
+    && for tool in /usr/bin/clang-[0-9]* /usr/bin/ld.lld-[0-9]* /usr/local/bin/clang-[0-9]* /usr/bin/cmake; do \
            "$tool" --version > /dev/null; \
+       done \
+    && for compiler in /usr/local/bin/clang-[0-9]*; do \
+           case "$("$compiler" -print-resource-dir)" in \
+               /opt/relocated-toolchain/*) ;; \
+               *) echo "$compiler does not use the resource directory of the relocated toolchain"; exit 1 ;; \
+           esac; \
        done
 
 ENV RUSTUP_HOME=/rust/rustup

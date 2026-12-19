@@ -367,6 +367,22 @@ if (ENABLE_BUILD_PATH_MAPPING)
     set (COMPILER_FLAGS "${COMPILER_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/= -ffile-prefix-map=${CMAKE_BINARY_DIR}/=")
     set (CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -fdebug-compilation-dir=. -ffile-prefix-map=${PROJECT_SOURCE_DIR}/= -ffile-prefix-map=${CMAKE_BINARY_DIR}/=")
 
+    # The compiler takes its own headers (`stddef.h`, `immintrin.h`, ...) from its resource directory, which is next to
+    # the executable of the compiler, wherever it is installed. Their paths go into the debug info, and with ThinLTO into
+    # the module hash and the names of promoted symbols (`.llvm.<hash>`), which the stripped binary keeps. They are mapped
+    # to a fixed name, so that two installations of one compiler at different paths give the same binary.
+    if (NOT OS_WASM)
+        execute_process (COMMAND ${CMAKE_CXX_COMPILER} -print-resource-dir
+            OUTPUT_VARIABLE COMPILER_RESOURCE_DIR
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            COMMAND_ERROR_IS_FATAL ANY)
+        if (NOT IS_ABSOLUTE "${COMPILER_RESOURCE_DIR}")
+            message (FATAL_ERROR "`${CMAKE_CXX_COMPILER} -print-resource-dir` returned `${COMPILER_RESOURCE_DIR}`, not an absolute path")
+        endif ()
+        set (COMPILER_FLAGS "${COMPILER_FLAGS} -ffile-prefix-map=${COMPILER_RESOURCE_DIR}/=clang-resource-dir/")
+        set (CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -ffile-prefix-map=${COMPILER_RESOURCE_DIR}/=clang-resource-dir/")
+    endif ()
+
     # `-ffile-prefix-map` does not apply to the paths of the source file and of the headers that Clang writes into the
     # module, which go into the hashes of ThinLTO, so the compiler gets them relative to the build directory, the paths in
     # the source directory through the link `.clickhouse-source` (see the script): the same wherever the build directory is.
