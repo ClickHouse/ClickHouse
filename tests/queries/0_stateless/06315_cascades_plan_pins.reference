@@ -16,7 +16,11 @@ GatherExchange
 Aggregating
 ShuffleExchange
 same result
--- 4. errors
+-- 4. a plan of an IN subquery, which only the trace log shows, pinned with the labels from the log
+has 1 pins
+Pin <label>: 'GatherExchange', the search chose 'Filter HAVING'
+same result
+-- 5. errors
 is not a key label of the form
 is not in this plan
 has no alternative 'No such join'

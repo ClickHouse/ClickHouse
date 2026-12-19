@@ -128,7 +128,10 @@ const Fingerprints::GroupIdentity & Fingerprints::identity(GroupId group_id)
         std::sort(result.leaves.begin(), result.leaves.end());
     }
 
+    /// The step type tells apart groups with the same columns over the same tables, such as an `Expression` that keeps
+    /// the columns of the aggregation below it.
     SipHash hash;
+    updateWithString(hash, expression.getQueryPlanStep()->getName());
     hash.update(columns_hash.get64());
     for (const auto leaf : result.leaves)
         hash.update(leaf);
@@ -474,6 +477,18 @@ void formatCloseCalls(
     print(exchange_calls, "Close calls that move an exchange (gather, shuffle or broadcast at another place):");
 }
 
+}
+
+String formatCloseCalls(
+    const Memo & memo,
+    const CostConfig & cost_config,
+    const DecisionLabels & labels,
+    Fingerprints & fingerprints,
+    const VectorWithMemoryTracking<ExtractedNode> & nodes)
+{
+    WriteBufferFromOwnString out;
+    formatCloseCalls(out, memo, cost_config, labels, fingerprints, nodes);
+    return out.str();
 }
 
 String formatChoicesReport(

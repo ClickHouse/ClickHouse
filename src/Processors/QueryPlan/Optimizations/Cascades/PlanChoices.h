@@ -50,12 +50,12 @@ class Fingerprints
 public:
     explicit Fingerprints(const Memo & memo_) : memo(memo_) {}
 
-    /// The output columns of the key's group, the tables read below it and the required properties, which include the
-    /// node count of a distributed key.
+    /// The step type and output columns of the key's group, the tables read below it and the required properties, which
+    /// include the node count of a distributed key.
     [[nodiscard]] String ofKey(const DecisionKey & key);
 
-    /// The output columns of the root group and the tables read below it: the same for every planning of the same
-    /// query or subquery, and different for the plans of the `IN` subqueries of a query.
+    /// The step type and output columns of the root group and the tables read below it: the same for every planning of
+    /// the same query or subquery, and different for the plans of the `IN` subqueries of a query.
     [[nodiscard]] String ofPlan(GroupId root_group_id);
 
 private:
@@ -115,6 +115,15 @@ struct ExtractedNode
     bool pinned = false;
     Float64 subtree_cost = 0;  /// Computed again from the chosen inputs when pins are applied.
 };
+
+/// The close calls of the plan as in the report: for each decision, the cheapest other alternative and the pin that
+/// selects it. Empty when the plan has none.
+String formatCloseCalls(
+    const Memo & memo,
+    const CostConfig & cost_config,
+    const DecisionLabels & labels,
+    Fingerprints & fingerprints,
+    const VectorWithMemoryTracking<ExtractedNode> & nodes);
 
 /// The text of `EXPLAIN cascades_choices = <level>` for one plan, labeled `plan_label` (`P1.3f2a`). Level 1: the plan tree
 /// with the alternatives of each key and the keys of their inputs, then those input keys that are not in the plan.

@@ -457,6 +457,11 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
             LOG_DEBUG(log, "Cascades plan with the fingerprint {} has no pins in the pins parameter", plan_fingerprint);
     }
     const bool pins_active = pins.has_value();
+    /// With the pins parameter, the trace log has the close calls of every plan of the query, also of the plans that
+    /// `EXPLAIN cascades_choices` does not show (an `IN` subquery): their labels are needed to pin them.
+    const bool log_close_calls = has_pins_parameter
+        && ((currentThreadHasGroup() && currentThreadLogsLevel() >= LogsLevel::trace) || log->is(Poco::Message::PRIO_TRACE));
+    const bool record_nodes = report_level > 0 || log_close_calls;
     VectorWithMemoryTracking<ExtractedNode> extracted_nodes;
 
     auto label_of = [&](const DecisionKey & key)
@@ -531,9 +536,9 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
         const bool on_active_path = expression->inputs.size() == 1;
         if (on_active_path)
             active_path.insert(expression.get());
-        if (report_level > 0)
+        if (record_nodes)
             extracted_nodes.push_back({stack.size(), DecisionKey{group_id, props}, expression, pinned, 0});
-        const size_t extracted_node = report_level > 0 ? extracted_nodes.size() - 1 : 0;
+        const size_t extracted_node = record_nodes ? extracted_nodes.size() - 1 : 0;
         stack.push_back({group_id, std::move(expression), 0, {}, on_active_path, 0, extracted_node});
     };
 
@@ -597,7 +602,7 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
         const Float64 subtree_cost = pins_active
             ? frame.expression->cost->cost.total(cost_config) + frame.inputs_cost
             : frame.expression->cost->subtree_cost.total(cost_config);
-        if (report_level > 0)
+        if (record_nodes)
             extracted_nodes[frame.extracted_node].subtree_cost = subtree_cost;
 
         result->getRootNode()->cost_estimation = CostEstimationInfo
@@ -625,6 +630,15 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "The pin of {} ('{}') was not used: the pinned plan does not reach this key", pins->label_of_key.at(key),
                     getChoiceName(*alternative));
+
+    if (log_close_calls)
+    {
+        String close_calls = formatCloseCalls(memo, cost_config, *labels, *fingerprints, extracted_nodes);
+        while (!close_calls.empty() && close_calls.back() == '\n')
+            close_calls.pop_back();
+        LOG_TRACE(log, "Cascades plan with the fingerprint {}, planned for {} nodes, close calls:\n{}", plan_fingerprint,
+            memo.getContext().cluster_node_count, close_calls.empty() ? String("none") : close_calls);
+    }
 
     if (report_level > 0)
     {

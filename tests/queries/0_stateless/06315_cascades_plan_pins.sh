@@ -108,7 +108,21 @@ plan_shape "$AGGREGATION"
 same_result "$AGGREGATION"
 PINS=""
 
-echo "-- 4. errors"
+echo "-- 4. a plan of an IN subquery, which only the trace log shows, pinned with the labels from the log"
+IN_SUBQUERY="SELECT count() FROM pins_fact WHERE v IN (SELECT w FROM pins_fact2 GROUP BY w HAVING count() > 0)"
+# Empty pins make every plan of the query write its fingerprint and its close calls to the trace log.
+LOG=$(PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {}}';" run "$IN_SUBQUERY FORMAT Null SETTINGS send_logs_level = 'trace'" 2>&1)
+# The plan of the subquery is the one with the `HAVING` filter; take its first close call.
+SET_PLAN=$(awk '/Cascades plan with the fingerprint .*close calls:/ { match($0, /fingerprint [0-9a-f]+/); plan = substr($0, RSTART + 12, RLENGTH - 12); next }
+    plan != "" && /^  D[0-9]+\.[0-9a-f]+  Filter HAVING/ { print plan; exit }' <<< "$LOG")
+SET_PIN=$(awk -v plan="$SET_PLAN" '/Cascades plan with the fingerprint/ { current = ($0 ~ "fingerprint " plan ","); next }
+    current && /^  D[0-9]+\.[0-9a-f]+  Filter HAVING/ { sub(/.*%  /, ""); print; exit }' <<< "$LOG")
+PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {\"P2.$SET_PLAN\": {$SET_PIN}}}';"
+run "$IN_SUBQUERY FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1 | grep -o -E "has [0-9]+ pins|Pin D[0-9]+\.[0-9a-f]+: '[A-Za-z]+', the search chose 'Filter HAVING'" | sed -E 's/D[0-9]+\.[0-9a-f]+/<label>/'
+same_result "$IN_SUBQUERY"
+PINS=""
+
+echo "-- 5. errors"
 REPORT=$(report "$JOIN_SMALL")
 PLAN=$(plan_of "$REPORT")
 LABEL=$(label_of_chosen "$REPORT" "^ *Broadcast HashJoin")
