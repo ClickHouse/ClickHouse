@@ -69,7 +69,18 @@ void RemoteSource::setStorageLimits(const std::shared_ptr<const StorageLimitsLis
     /// Remove leaf limits for remote source.
     StorageLimitsList list;
     for (const auto & value : *storage_limits_)
+    {
         list.emplace_back(StorageLimits{value.local_limits, {}});
+
+        /// These limits are checked against the progress of the remote servers, which is deferred
+        /// while a retry after a network error (`distributed_query_retries`) is possible. They may come
+        /// from an outer query, whose settings the context of the executor does not have, so the check
+        /// of the settings in `RemoteQueryExecutor::mayRetryAfterNetworkError` does not see them.
+        const auto & local_limits = value.local_limits;
+        if (local_limits.speed_limits.min_execution_rps != 0 || local_limits.speed_limits.min_execution_bps != 0
+            || local_limits.size_limits.max_rows != 0 || local_limits.size_limits.max_bytes != 0)
+            query_executor->disableQueryRetries();
+    }
 
     storage_limits = std::make_shared<const StorageLimitsList>(std::move(list));
 }
