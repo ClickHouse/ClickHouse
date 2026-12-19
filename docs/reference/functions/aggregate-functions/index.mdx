@@ -18,6 +18,7 @@ ClickHouse also supports:
 During aggregation, all `NULL` arguments are skipped. If the aggregation has several arguments it will ignore any row in which one or more of them are NULL.
 
 There is an exception to this rule, which are the functions [`first_value`](/reference/functions/aggregate-functions/first_value), [`last_value`](/reference/functions/aggregate-functions/last_value) and their aliases (`any` and `anyLast` respectively) when followed by the modifier `RESPECT NULLS`. For example, `FIRST_VALUE(b) RESPECT NULLS`.
+Since version 27.1, [`groupArray`](/reference/functions/aggregate-functions/groupArray) and its alias `array_agg` support the `RESPECT NULLS` modifier as well, for example `array_agg(b) RESPECT NULLS`.
 
 **Examples:**
 

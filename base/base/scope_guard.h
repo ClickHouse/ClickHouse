@@ -2,10 +2,10 @@
 
 #include <exception>
 #include <functional>
-#include <memory>
 #include <utility>
 
-template <class F>
+/// `may_throw` is off by default: a `scope_guard` member must not make its owner's destructor potentially throwing when it overrides a `noexcept` one.
+template <class F, bool may_throw = false>
 class [[nodiscard]] BasicScopeGuard
 {
 public:
@@ -24,31 +24,13 @@ public:
 
     template <typename G>
     requires std::is_convertible_v<G, F>
-    constexpr BasicScopeGuard(BasicScopeGuard<G> && src) : function{src.release()} {} // NOLINT(google-explicit-constructor, cppcoreguidelines-rvalue-reference-param-not-moved, cppcoreguidelines-noexcept-move-operations)
-
-    template <typename G>
-    requires std::is_convertible_v<G, F>
-    constexpr BasicScopeGuard & operator=(BasicScopeGuard<G> && src) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved, cppcoreguidelines-noexcept-move-operations)
-    {
-        if constexpr (std::is_same_v<G, F>)
-        {
-            if (this == &src)
-                return *this;
-        }
-        invoke();
-        function = src.release();
-        return *this;
-    }
-
-    template <typename G>
-    requires std::is_convertible_v<G, F>
     constexpr BasicScopeGuard(const G & function_) : function{function_} {} // NOLINT(google-explicit-constructor)
 
     template <typename G>
     requires std::is_convertible_v<G, F>
     constexpr BasicScopeGuard(G && function_) : function{std::move(function_)} {} // NOLINT(google-explicit-constructor, bugprone-forwarding-reference-overload, bugprone-move-forwarding-reference, cppcoreguidelines-missing-std-forward)
 
-    ~BasicScopeGuard() { invoke(); }
+    ~BasicScopeGuard() noexcept(!may_throw) { invoke(); }
 
     static constexpr bool is_nullable = std::is_constructible_v<bool, F>;
 
@@ -71,26 +53,6 @@ public:
         return std::exchange(function, {});
     }
 
-    template <typename G>
-    requires std::is_convertible_v<G, F>
-    BasicScopeGuard<F> & join(BasicScopeGuard<G> && other) // NOLINT(cppcoreguidelines-rvalue-reference-param-not-moved)
-    {
-        if (other.function)
-        {
-            if (function)
-            {
-                function = [x = std::make_shared<std::pair<F, G>>(std::move(function), other.release())]()
-                {
-                    std::move(x->first)();
-                    std::move(x->second)();
-                };
-            }
-            else
-                function = other.release();
-        }
-        return *this;
-    }
-
 private:
     void invoke()
     {
@@ -99,6 +61,7 @@ private:
             if (!function)
                 return;
         }
+
         std::move(function)();
     }
 
@@ -109,7 +72,7 @@ using scope_guard = BasicScopeGuard<std::function<void()>>;
 
 
 template <class F>
-inline BasicScopeGuard<F> make_scope_guard(F && function_) { return std::forward<F>(function_); }
+inline BasicScopeGuard<F, /* may_throw = */ true> make_scope_guard(F && function_) { return std::forward<F>(function_); }
 
 #define SCOPE_EXIT_CONCAT(n, ...) \
 const auto scope_exit##n = make_scope_guard([&] { __VA_ARGS__; })

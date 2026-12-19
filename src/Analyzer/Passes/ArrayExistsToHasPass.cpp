@@ -30,7 +30,12 @@ namespace
 /// still matches a narrower element. `has` compares either the String supertype, which strips
 /// trailing NULs, or raw Fields, which are not padded. The two therefore agree only when the
 /// element and needle types are identical, and a container agrees only when its members do.
-bool stringFamilyPairIsNotEqualityEquivalent(const DataTypePtr & element_type, const DataTypePtr & needle_type)
+/// `has` over a constant array also compares raw Fields, which only works for equal types and native numbers,
+/// so any other pair, such as `IPv4` and a number or `Decimal` and an integer, keeps `arrayExists`.
+/// For `Dynamic` and `Variant`, `has` also compares the stored type, while `equals` compares the values.
+/// Native numbers of different types are only compared correctly at the top level: inside a container
+/// the raw Fields are compared, so `Int64` and `UInt16` members do not match.
+bool pairIsNotEqualityEquivalent(const DataTypePtr & element_type, const DataTypePtr & needle_type, bool top_level = true)
 {
     auto element = removeNullable(removeLowCardinality(element_type));
     auto needle = removeNullable(removeLowCardinality(needle_type));
@@ -45,7 +50,7 @@ bool stringFamilyPairIsNotEqualityEquivalent(const DataTypePtr & element_type, c
             return false;
 
         for (size_t i = 0; i < element_elements.size(); ++i)
-            if (stringFamilyPairIsNotEqualityEquivalent(element_elements[i], needle_elements[i]))
+            if (pairIsNotEqualityEquivalent(element_elements[i], needle_elements[i], false))
                 return true;
 
         return false;
@@ -54,15 +59,24 @@ bool stringFamilyPairIsNotEqualityEquivalent(const DataTypePtr & element_type, c
     const auto * element_array = typeid_cast<const DataTypeArray *>(element.get());
     const auto * needle_array = typeid_cast<const DataTypeArray *>(needle.get());
     if (element_array && needle_array)
-        return stringFamilyPairIsNotEqualityEquivalent(element_array->getNestedType(), needle_array->getNestedType());
+        return pairIsNotEqualityEquivalent(element_array->getNestedType(), needle_array->getNestedType(), false);
 
     const auto * element_map = typeid_cast<const DataTypeMap *>(element.get());
     const auto * needle_map = typeid_cast<const DataTypeMap *>(needle.get());
     if (element_map && needle_map)
-        return stringFamilyPairIsNotEqualityEquivalent(element_map->getKeyType(), needle_map->getKeyType())
-            || stringFamilyPairIsNotEqualityEquivalent(element_map->getValueType(), needle_map->getValueType());
+        return pairIsNotEqualityEquivalent(element_map->getKeyType(), needle_map->getKeyType(), false)
+            || pairIsNotEqualityEquivalent(element_map->getValueType(), needle_map->getValueType(), false);
 
-    return isStringOrFixedString(element) && isStringOrFixedString(needle) && !element->equals(*needle);
+    if (isDynamic(element) || isDynamic(needle) || isVariant(element) || isVariant(needle))
+        return true;
+
+    if (element->equals(*needle))
+        return false;
+
+    if (!top_level)
+        return true;
+
+    return !((isNativeNumber(element) || isEnum(element)) && isNativeNumber(needle));
 }
 
 bool tupleHasNullElement(const Field & field)
@@ -173,9 +187,9 @@ public:
         if (constant_node && (constant_node->getValue().isNull() || tupleHasNullElement(constant_node->getValue())))
             return;
 
-        /// Such a pair has a supertype, so the check below admits it, but the two spellings
+        /// Such a pair has a supertype, so the check below admits it, but `has` and `equals`
         /// still disagree.
-        if (stringFamilyPairIsNotEqualityEquivalent(nested_type, constant_type))
+        if (pairIsNotEqualityEquivalent(nested_type, constant_type))
             return;
 
         bool types_compatible = (isNativeNumber(nested_type) || isEnum(nested_type)) && isNativeNumber(constant_type);
