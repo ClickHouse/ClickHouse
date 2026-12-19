@@ -992,6 +992,10 @@ namespace
         if (new_version < TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING)
             old_settings.removeSetting("samples_downsampling_periods");
 
+        /// The same for the setting of the Prometheus remote-write dynamic URL routing which exists from version MIN_WITH_REMOTE_WRITE_DYNAMIC_ROUTING_SETTING.
+        if (new_version < TimeSeriesVersion::MIN_WITH_REMOTE_WRITE_DYNAMIC_ROUTING_SETTING)
+            old_settings.removeSetting("prometheus_remote_write_dynamic_routing_enabled");
+
         /// The default value of `recent_samples_ttl_seconds` is 345600 (4 days), so an absent setting doesn't disable the recent samples table.
         if (const auto * value = get_new_value("recent_samples_ttl_seconds"); value && (SettingFieldUInt64{*value}.value == 0))
             old_settings.removeSettings({"recent_samples_bucket_step_seconds", "recent_samples_partition_by",
