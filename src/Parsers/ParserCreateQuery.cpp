@@ -3386,6 +3386,14 @@ SETTINGS default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))';
 
 When the data type is not known, as for marks, the first alternative that is applicable to any data type is used, so the list must contain one. If no alternative is applicable to the data type of a column, the query fails.
 
+Since version 27.1, a codec that is applicable only to some data types, such as `T64`, `DoubleDelta` or `FPC`, is rejected where the data type is not known:
+
+- in `default_compression_codec`;
+- in `TTL ... RECOMPRESS CODEC(...)`;
+- for a `Dynamic` or `JSON` column, whose values get their data types at insert, also when `ALTER TABLE ... MODIFY COLUMN` changes a column to such a type and keeps its codec.
+
+Use it inside `FirstApplicable` there, e.g. `FirstApplicable(T64, ZSTD)`. `Delta` and `Gorilla` are accepted: without a data type they compress values of one byte. On a `JSON` column with typed paths, give `Delta` a width, e.g. `Delta(4)`. On a `Dynamic` or `JSON` column, `Gorilla` still needs `allow_suspicious_codecs`, as on any column that is not floating-point. Enabling `allow_suspicious_codecs` skips this check. For `TTL ... RECOMPRESS`, enabling `allow_suspicious_ttl_expressions` also skips it, together with the other checks of the TTL expression.
+
 ## Adaptive Codec Selection {#adaptive-codec-selection}
 
 The specialized codecs above can shrink the right data dramatically, but choosing them takes expertise, and no single choice fits a column whose data changes over time. With the MergeTree setting [`enable_adaptive_codec_selection`](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), which is enabled by default, ClickHouse chooses for you. For columns that use the default codec (`CODEC(Default)` or no `CODEC` at all), the codec that compresses a block smallest is chosen among the table's default codec, `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it. The choice is made on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks and reused for the blocks in between.
