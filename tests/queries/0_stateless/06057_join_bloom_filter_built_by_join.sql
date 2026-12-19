@@ -17,6 +17,7 @@ SET max_block_size = 8192;
 DROP TABLE IF EXISTS join_bloom_probe;
 DROP TABLE IF EXISTS join_bloom_build;
 DROP TABLE IF EXISTS join_bloom_dense;
+DROP TABLE IF EXISTS join_bloom_dates;
 
 -- 1% of the 200,000 shuffled probe keys match. Multiplying by 1013 keeps the build keys sparse. With far fewer probe rows,
 -- the filter would not pay for its build.
@@ -24,14 +25,14 @@ DROP TABLE IF EXISTS join_bloom_dense;
 CREATE TABLE join_bloom_probe
 (
     m UInt64, k UInt64, k32 UInt32, f Float64, fs FixedString(16), fs3 FixedString(3), fs40 FixedString(40),
-    lcs LowCardinality(String), nk Nullable(UInt64)
+    lcs LowCardinality(String), nk Nullable(UInt64), dt Date
 )
 ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, auto_statistics_types = '';
 
 INSERT INTO join_bloom_probe
 SELECT m, k, toUInt32(k), if(m % 1000 = 0, 0., toFloat64(k)), toFixedString(toString(k), 16),
     toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 40), toString(k),
-    if(m % 10 = 0, NULL, k)
+    if(m % 10 = 0, NULL, k), toDate('2000-01-01') + m % 50000
 FROM (SELECT (number * 7919) % 200000 AS m, m * 1013 AS k FROM numbers(200000));
 
 CREATE TABLE join_bloom_build
@@ -53,6 +54,9 @@ INSERT INTO join_bloom_build (m, f, v) VALUES (3000000, -0., 20000);
 
 CREATE TABLE join_bloom_dense (key UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO join_bloom_dense SELECT 198000 + number, number FROM numbers(20000);
+
+CREATE TABLE join_bloom_dates (dt Date, v UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO join_bloom_dates SELECT toDate('2000-01-01') + number, number FROM numbers(20000);
 
 SELECT '-- join kinds, UInt64 key';
 SELECT 'INNER k', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_probe AS p INNER JOIN join_bloom_build AS b ON p.k = b.k SETTINGS log_comment = 'join_bloom';
@@ -79,6 +83,9 @@ SELECT '-- dense keys with and without the fixed hash table as the filter';
 SELECT 'dense m fixed 0', count(), sum(cityHash64(p.m, d.v)) FROM join_bloom_probe AS p INNER JOIN join_bloom_dense AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, log_comment = 'join_bloom_dense_fixed_0';
 SELECT 'dense m fixed 0, keys only', count(), sum(cityHash64(p.m)) FROM join_bloom_probe AS p LEFT SEMI JOIN join_bloom_dense AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, log_comment = 'join_bloom_dense_fixed_0';
 SELECT 'dense m fixed 1', count(), sum(cityHash64(p.m, d.v)) FROM join_bloom_probe AS p INNER JOIN join_bloom_dense AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 1, log_comment = 'join_bloom_dense_fixed_1';
+-- A `Date` key makes the table direct-addressed from the start, so the join takes over no filter. With `forced`, the planner
+-- offers the filter to the join anyway, and the stream filter of 64 KiB holds the 20,000 dates.
+SELECT 'date fixed 0', count(), sum(d.v) FROM join_bloom_probe AS p INNER JOIN join_bloom_dates AS d ON p.dt = d.dt SETTINGS join_runtime_filter_from_fixed_hash_table = 0, join_runtime_bloom_filter_built_by_join = 'forced', join_runtime_bloom_filter_bytes = 65536, log_comment = 'join_bloom_date_fixed_0';
 
 SELECT '-- cached key count fits the stream filter';
 SET join_runtime_filter_size_from_hash_table_stats = 1, collect_hash_table_stats_during_joins = 1;
@@ -109,6 +116,12 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_da
 GROUP BY log_comment
 ORDER BY log_comment;
 
+-- The stream filter of the `Date` key drops the probe rows whose dates the build side lacks, 60% of them.
+SELECT log_comment, ProfileEvents['RuntimeFilterRowsPassed'] < ProfileEvents['RuntimeFilterRowsChecked'] / 2
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment = 'join_bloom_date_fixed_0';
+
 DROP TABLE join_bloom_probe;
 DROP TABLE join_bloom_build;
 DROP TABLE join_bloom_dense;
+DROP TABLE join_bloom_dates;

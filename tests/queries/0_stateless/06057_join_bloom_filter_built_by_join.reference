@@ -17,6 +17,7 @@ all match	200000	12938795352491819895
 dense m fixed 0	2000	16128444389862288873
 dense m fixed 0, keys only	2000	15588767924352775697
 dense m fixed 1	2000	16128444389862288873
+date fixed 0	80000	799960000
 -- cached key count fits the stream filter
 stats fit	2001	9481447120175828064
 -- estimated build rows fit the stream filter
@@ -28,9 +29,11 @@ max ratio	2001	9481447120175828064
 -- profile events: queries, left to the join, built, never built
 join_bloom	10	10	10	0
 join_bloom_all_match	1	1	0	1
+join_bloom_date_fixed_0	1	0	0	0
 join_bloom_dense_fixed_0	2	2	0	2
 join_bloom_dense_fixed_1	1	1	0	0
 join_bloom_max_ratio	1	0	0	0
 join_bloom_nullable	1	0	0	0
 join_bloom_rows_fit	1	0	0	0
 join_bloom_stats_fit	1	0	0	0
+join_bloom_date_fixed_0	1

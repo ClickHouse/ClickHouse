@@ -2536,13 +2536,17 @@ void HashJoin::runPostBuildPhase()
 
 void HashJoin::takeOverJoinBloomFilters()
 {
-    /// These tables retain only hashes, see `HashJoinTable::canWriteRuntimeBloomFilterHashes`. A direct-addressed table is declined
-    /// after the build, in `HashJoinBloomFilter::create`.
+    /// For a table that the Bloom filter build cannot read, the build streams keep their filters. A `key32` or `key64` table that
+    /// `tryConvertToFixedHashMap` makes direct-addressed after the build is declined in `HashJoinBloomFilter::create`.
     const Type key_type = keyType();
-    if (key_type == Type::hashed || key_type == Type::two_level_hashed)
+    if (!HashJoinTable::canWriteRuntimeBloomFilterHashes(key_type))
     {
         if (!table_join->getSharedRuntimeFilterDescriptors().empty())
-            LOG_TRACE(log, "{}The join does not take over runtime filters: its hash table keeps only key hashes", instance_log_id);
+            LOG_TRACE(
+                log,
+                "{}The join does not take over runtime filters: its hash table {}",
+                instance_log_id,
+                HashJoinTable::isDirectAddressed(key_type) ? "is direct-addressed" : "keeps only key hashes");
         return;
     }
     join_bloom_filter_candidates = leaveBloomFiltersToJoin(*table_join, right_table_keys, /*decides_from_probed_rows=*/true);

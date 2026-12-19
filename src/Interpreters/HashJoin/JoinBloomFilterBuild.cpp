@@ -262,8 +262,8 @@ HashJoinBloomFilter::create(const HashJoinTable & table, std::span<const JoinBlo
     if (targets.empty())
         return {};
 
-    /// A hash-only table has no candidates, see `HashJoin::takeOverJoinBloomFilters`, so this declines a direct-addressed one,
-    /// whose lookup is already cheaper than a Bloom filter check.
+    /// `HashJoin::takeOverJoinBloomFilters` gives no candidates for a hash-only or direct-addressed table, so this declines a table
+    /// that the fixed hash table conversion made direct-addressed after the build. Its lookup is already cheaper than a Bloom filter check.
     if (!HashJoinTable::canWriteRuntimeBloomFilterHashes(table.type()))
     {
         ProfileEvents::increment(ProfileEvents::RuntimeFilterJoinBloomFiltersNotBuiltForTable, targets.size());

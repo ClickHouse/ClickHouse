@@ -39,8 +39,8 @@ struct JoinBloomFilterCandidate
 ///    of building a Bloom filter, and a merge passes the drop on. The filter then passes every row until the join replaces it.
 /// 4. After the build, the join finds the merged filters of the one key column it builds that wait for it.
 /// 5. The join replaces them with one Bloom filter (`JoinBloomFilterOfKeyColumn::publish`). Whatever it does not replace keeps
-///    passing every row: the filters of other key columns, and the filters of a direct-addressed table, of a cost check or a
-///    sizing that fails, of a filter over its fill limit, of an empty build table, or of a probe that ends first.
+///    passing every row: the filters of other key columns, and the filters of a table made direct-addressed after the build, of a
+///    cost check or a sizing that fails, of a filter over its fill limit, of an empty build table, or of a probe that ends first.
 /// Every mark precedes the first build chunk, because no processor runs before the whole pipeline is built. The build streams
 /// register their filters before closing their output, so the join finds them unless it stopped reading its build side early.
 
