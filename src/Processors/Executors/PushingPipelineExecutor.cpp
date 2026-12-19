@@ -99,7 +99,6 @@ void PushingPipelineExecutor::start()
     executor = createExecutor(pipeline.processors, pipeline.process_list_element);
     executor->setReadProgressCallback(pipeline.getReadProgressCallback());
     executor->setStepProfiler(pipeline.getStepProfiler());
-    executor->setRemovedProcessorProfiles(pipeline.removed_processor_profiles);
 
     if (!executor->executeUntil(&input_wait_flag))
         throwOnUnexpectedPipelineFinish(*pushing_source);
@@ -137,12 +136,10 @@ void PushingPipelineExecutor::finish()
 void PushingPipelineExecutor::cancel()
 {
     /// Cancel execution if it wasn't finished.
-    if (finished)
-        return;
-
-    finished = true;
-    if (executor)
+    if (executor && !finished)
         executor->cancel(IProcessor::CancelReason::CancelledByUser);
+
+    finish();
 }
 
 }

@@ -96,6 +96,13 @@ void ASTWithAlias::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases)
     }
     if (parametrised_alias && !ignore_aliases)
         parametrised_alias->updateTreeHash(hash_state, ignore_aliases);
+
+    /// `prefer_alias_to_column_name` decides which name the column gets, see `appendColumnName`.
+    /// It is a part of the alias state, so the alias-insensitive hash (used to deduplicate
+    /// identical expressions and subqueries) must not depend on it either.
+    if (!ignore_aliases)
+        hash_state.update(preferAliasToColumnName());
+
     IAST::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 

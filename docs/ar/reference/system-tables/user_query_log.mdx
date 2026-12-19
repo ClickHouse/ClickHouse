@@ -11,9 +11,9 @@ doc_type: 'reference'
 
 ## الوصف {#description}
 
-يعرض للمستخدم الحالي سجلات استعلاماته في سجل الاستعلامات. يقرأ جدول سجل الاستعلامات المُهيَّأ عبر إعدادَي الخادم `query_log.database` و`query_log.table` (وهو `system.query_log` افتراضيًا)، ولا يعيد إلا الصفوف التي يطابق فيها المستخدم الذي بدأ الاستعلام `currentUser()` (يُؤخذ هذا المستخدم من `initial_user` إذا كان مُعيَّنًا، وإلا فمن `user`). ويجب أن يكون المستخدم الحالي المُصادَق عليه غير فارغ وأن يطابق المستخدم الأولي المُبلَّغ عنه. ويُستثنى من ذلك العميل `clickhouse-local` غير المُصادَق عليه، إذ يمكنه قراءة الصفوف التي يكون فيها المستخدم الذي بدأ الاستعلام فارغًا، ولكن فقط عندما تكون هويتا المستخدم كلتاهما فارغتين ويستخدم الاستعلام الواجهة `LOCAL`. وفي ما عدا ذلك، لا يعيد الجدول أي صفوف.
+يعرض للمستخدم الحالي سجلات سجل الاستعلامات الخاصة به. يقرأ جدول سجل الاستعلامات المُهيَّأ عبر إعدادَي الخادم `query_log.database` و`query_log.table` (وهو `system.query_log` افتراضيًا)، ولا يعيد إلا الصفوف التي يطابق فيها المستخدم الذي بدأ الاستعلام `currentUser()` (يُؤخذ هذا المستخدم من `initial_user` إذا كان مُعيَّنًا، وإلا فمن `user`). ويجب أن يكون المستخدم الحالي المُصادَق عليه غير فارغ وأن يطابق المستخدم الأولي المُبلَّغ عنه. ويُستثنى من ذلك العميل `clickhouse-local` غير المُصادَق عليه، إذ يمكنه قراءة الصفوف التي يكون فيها المستخدم الذي بدأ الاستعلام فارغًا، ولكن فقط عندما تكون هويتا المستخدم كلتاهما فارغتين ويستخدم الاستعلام الواجهة `LOCAL`. وفي ما عدا ذلك، لا يعيد الجدول أي صفوف.
 
-على خلاف جدول سجل الاستعلامات نفسه، يمكن قراءة `system.user_query_log` دون أي صلاحيات، ما يتيح للمستخدمين فحص استعلاماتهم الخاصة دون منحهم إمكانية الوصول إلى استعلامات الآخرين.
+على خلاف جدول سجل الاستعلامات نفسه، يمكن قراءة `system.user_query_log` دون أي صلاحيات، ما يتيح للمستخدمين فحص استعلاماتهم الخاصة دون منحهم إمكانية الوصول إلى استعلامات الآخرين. أما الجلسة المُصادَق عليها بطريقة تتضمن [عبارة `GRANTS`](/ar/reference/statements/create/user#grants-clause)، فلا يمكنها قراءته إلا إذا مُنح المستخدم أذونات قراءته صراحةً وكانت العبارة تُدرجه.
 
 لا تُعاد إلا صفوف المستوى الأعلى (`is_initial_query = 1`)، أما الصفوف الفرعية، مثل الاستعلامات التي يرسلها استعلام موزّع إلى خوادم أخرى وما يُنفَّذ تحت هوية طرق العرض من نوع `SQL SECURITY DEFINER` و`NONE`، فتُستبعد.
 
@@ -23,9 +23,9 @@ doc_type: 'reference'
 
 **التوافر**
 
-لا يُربط `system.user_query_log` إلا عند تمكين إعداد الخادم `query_log.enable_user_query_log`، وهو الوضع الافتراضي. وعندما تكون قيمة الإعداد `0`، لا يكون الجدول موجودًا وتفشل الاستعلامات عليه بالخطأ `UNKNOWN_TABLE`.
+لا يُربط `system.user_query_log` إلا عند تفعيل إعداد الخادم `query_log.enable_user_query_log`، وهو الوضع الافتراضي. وعندما تكون قيمة الإعداد `0`، لا يكون الجدول موجودًا وتفشل الاستعلامات عليه بالخطأ `UNKNOWN_TABLE`.
 
-عندما يكون `query_log.enable_user_query_log` ممكَّنًا لكن سجل الاستعلامات الأساسي غير مُهيَّأ أو لم يُنشأ جدوله بعد، يكون `system.user_query_log` موجودًا لكنه فارغ.
+عندما يكون `query_log.enable_user_query_log` مفعّلًا لكن سجل الاستعلامات الأساسي غير مُهيَّأ أو لم يُنشأ جدوله بعد، يكون `system.user_query_log` موجودًا لكنه فارغ.
 
 تُمرَّر شروط أعمدة التقسيم والمفتاح في سجل الاستعلامات (`event_date` و`event_time` و`query_start_time` و`query_id` و`type` والأعمدة القياسية المشابهة) التي تُقارن بثوابت إلى جدول سجل الاستعلامات الأساسي، لذا تحافظ عمليات البحث العادية، مثل المثال أدناه، على استبعاد الأقسام ولا تفحص السجل المحتفَظ به بالكامل.
 
@@ -78,33 +78,35 @@ doc_type: 'reference'
 * `initial_port` ([UInt16](/ar/reference/data-types/int-uint)) — منفذ العميل الذي أُطلق منه الاستعلام الأولي في سلسلة الاستعلامات نفسها.
 * `initial_query_start_time` ([DateTime](/ar/reference/data-types/datetime)) — وقت بدء الاستعلام الأولي في سلسلة الاستعلامات نفسها.
 * `initial_query_start_time_microseconds` ([DateTime64(6)](/ar/reference/data-types/datetime64)) — وقت بدء الاستعلام الأولي في سلسلة الاستعلامات نفسها، بدقة الميكروثانية.
-* `authenticated_user` ([String](/ar/reference/data-types/string)) — اسم المستخدم المُصادَق عليه في الـ session.
+* `authenticated_user` ([String](/ar/reference/data-types/string)) — اسم المستخدم الذي جرى التحقق من هويته في الـ session.
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/ar/reference/data-types/enum)) — الواجهة التي بدأ منها الاستعلام، وفقًا لما أبلغ عنه العميل. تكون القيمة `Unknown` إذا كانت الواجهة المُبلَّغ عنها غير معروفة لهذا الخادم.
-* `is_secure` ([UInt8](/ar/reference/data-types/int-uint)) — علامة تشير إلى ما إذا كان الاستعلام قد نُفّذ عبر واجهة آمنة
+* `is_secure` ([UInt8](/ar/reference/data-types/int-uint)) — علامة تشير إلى ما إذا كان الاستعلام قد نُفِّذ عبر واجهة آمنة
+* `tls_sni` ([String](/ar/reference/data-types/string)) — اسم الخادم الذي طلبه العميل في إضافة Server Name Indication (SNI) ضمن مصافحة TLS، ويُبيّن اسم المضيف الذي استخدمه العميل للوصول إلى الخادم. في الاستعلام الموزّع، تُؤخذ القيمة من الاستعلام الأولي. تكون فارغة إذا لم يكن الاتصال آمنًا أو لم يرسل العميل أي SNI.
 * `os_user` ([String](/ar/reference/data-types/string)) — اسم مستخدم نظام التشغيل الذي يشغّل clickhouse-client.
 * `client_hostname` ([String](/ar/reference/data-types/string)) — اسم المضيف لجهاز العميل الذي يعمل عليه clickhouse-client أو عميل TCP آخر.
 * `client_name` ([String](/ar/reference/data-types/string)) — اسم clickhouse-client أو عميل TCP آخر.
-* `client_agent` ([String](/ar/reference/data-types/string)) — وكيل البرمجة بالذكاء الاصطناعي الذي استدعى العميل (مثل `claude-code` و`cursor`)، ويُكتشف من متغيرات البيئة. يكون فارغًا إذا لم يُكتشف أي وكيل.
-* `client_revision` ([UInt32](/ar/reference/data-types/int-uint)) — قيمة revision لـ clickhouse-client أو عميل TCP آخر.
+* `client_agent` ([String](/ar/reference/data-types/string)) — وكيل البرمجة بالذكاء الاصطناعي الذي استدعى العميل (مثل `claude-code` و`cursor`)، ويُكتشف من متغيرات البيئة. تكون القيمة فارغة إذا لم يُكتشف أي وكيل.
+* `client_revision` ([UInt32](/ar/reference/data-types/int-uint)) — revision الخاص بـ clickhouse-client أو عميل TCP آخر.
 * `client_version_major` ([UInt32](/ar/reference/data-types/int-uint)) — الإصدار الرئيسي لـ clickhouse-client أو عميل TCP آخر.
 * `client_version_minor` ([UInt32](/ar/reference/data-types/int-uint)) — الإصدار الفرعي لـ clickhouse-client أو عميل TCP آخر.
 * `client_version_patch` ([UInt32](/ar/reference/data-types/int-uint)) — مكوّن التصحيح في إصدار clickhouse-client أو عميل TCP آخر.
-* `script_query_number` ([UInt32](/ar/reference/data-types/int-uint)) — رقم الاستعلام ضمن برنامج نصي متعدد الاستعلامات لـ clickhouse-client.
-* `script_line_number` ([UInt32](/ar/reference/data-types/int-uint)) — رقم السطر الذي يبدأ عنده الاستعلام ضمن برنامج نصي متعدد الاستعلامات لـ clickhouse-client.
+* `script_query_number` ([UInt32](/ar/reference/data-types/int-uint)) — رقم الاستعلام في برنامج نصي يحتوي على استعلامات متعددة لـ clickhouse-client.
+* `script_line_number` ([UInt32](/ar/reference/data-types/int-uint)) — رقم السطر الذي يبدأ عنده الاستعلام في برنامج نصي يحتوي على استعلامات متعددة لـ clickhouse-client.
 * `http_method` ([Enum8(&#39;UNKNOWN&#39; = 0, &#39;GET&#39; = 1, &#39;POST&#39; = 2, &#39;OPTIONS&#39; = 3, &#39;PUT&#39; = 4, &#39;DELETE&#39; = 5, &#39;HEAD&#39; = 6)](/ar/reference/data-types/enum)) — طريقة HTTP التي بدأت الاستعلام. تكون القيمة `UNKNOWN` إذا لم يصل الاستعلام عبر HTTP، أو إذا كانت الطريقة المُبلَّغ عنها غير معروفة لهذا الخادم.
-* `http_user_agent` ([String](/ar/reference/data-types/string)) — ترويسة HTTP المسماة UserAgent والمُمرَّرة في استعلام HTTP.
-* `http_referer` ([String](/ar/reference/data-types/string)) — ترويسة HTTP المسماة Referer والمُمرَّرة في استعلام HTTP (تحتوي على عنوان مطلق أو جزئي للصفحة التي أجرت الاستعلام).
-* `forwarded_for` ([String](/ar/reference/data-types/string)) — ترويسة HTTP المسماة X-Forwarded-For والمُمرَّرة في استعلام HTTP.
+* `http_host` ([String](/ar/reference/data-types/string)) — ترويسة HTTP `Host` المُمرَّرة في استعلام HTTP. توضح اسم المضيف (والمنفذ أحيانًا) الذي استخدمه العميل للوصول إلى الخادم. تكون فارغة إذا لم يصل الاستعلام عبر HTTP.
+* `http_user_agent` ([String](/ar/reference/data-types/string)) — ترويسة HTTP UserAgent المُمرَّرة في استعلام HTTP.
+* `http_referer` ([String](/ar/reference/data-types/string)) — ترويسة HTTP Referer المُمرَّرة في استعلام HTTP (تحتوي على العنوان المطلق أو الجزئي للصفحة التي أرسلت الاستعلام).
+* `forwarded_for` ([String](/ar/reference/data-types/string)) — ترويسة HTTP X-Forwarded-For المُمرَّرة في استعلام HTTP.
 * `quota_key` ([String](/ar/reference/data-types/string)) — مفتاح الحصة المحدد في إعداد الحصص (راجع keyed).
-* `distributed_depth` ([UInt64](/ar/reference/data-types/int-uint)) — عدد المرات التي أُعيد فيها توجيه الاستعلام بين الخوادم.
-* `revision` ([UInt32](/ar/reference/data-types/int-uint)) — revision الخاص بـ ClickHouse.
-* `http_handler_name` ([String](/ar/reference/data-types/string)) — اسم معالج HTTP المعرَّف عبر SQL (CREATE HANDLER) الذي استدعى الاستعلام. يكون فارغًا إذا لم يُستدعَ الاستعلام عبر معالج من هذا النوع.
-* `http_request_url` ([String](/ar/reference/data-types/string)) — مسار طلب HTTP (من دون سلسلة الاستعلام) الذي استدعى الاستعلام. تُحذف سلسلة الاستعلام لتجنّب حفظ مَعلمات الطلب الحساسة. يكون فارغًا للاستعلامات غير المنفَّذة عبر HTTP.
-* `log_comment` ([String](/ar/reference/data-types/string)) — تعليق السجل. يمكن تعيينه إلى أي string لا يتجاوز طولها max&#95;query&#95;size. تكون قيمته string فارغة إذا لم يُحدَّد.
-* `thread_ids` ([Array(UInt64)](/ar/reference/data-types/array)) — معرّفات خيوط التنفيذ المشاركة في تنفيذ الاستعلام. لا يُشترط أن تكون هذه الخيوط قد عملت في الوقت نفسه.
+* `distributed_depth` ([UInt64](/ar/reference/data-types/int-uint)) — عدد المرات التي مُرِّر فيها الاستعلام بين الخوادم.
+* `revision` ([UInt32](/ar/reference/data-types/int-uint)) — revision الخاصة بـ ClickHouse.
+* `http_handler_name` ([String](/ar/reference/data-types/string)) — اسم معالج HTTP المُعرَّف عبر SQL (CREATE HANDLER) الذي استدعى الاستعلام. يكون فارغًا إذا لم يُستدعَ الاستعلام عبر معالج من هذا النوع.
+* `http_request_url` ([String](/ar/reference/data-types/string)) — مسار طلب HTTP (دون سلسلة الاستعلام) الذي استدعى الاستعلام. تُحذف سلسلة الاستعلام حتى لا تُحفظ مَعلمات الطلب الحساسة. يكون فارغًا للاستعلامات غير الواردة عبر HTTP.
+* `log_comment` ([String](/ar/reference/data-types/string)) — تعليق السجل. يمكن تعيينه إلى أي string لا يتجاوز طولها max&#95;query&#95;size. يكون string فارغة إذا لم يُحدَّد.
+* `thread_ids` ([Array(UInt64)](/ar/reference/data-types/array)) — معرّفات خيوط التنفيذ المشاركة في تنفيذ الاستعلام. ولا يُشترط أن تكون هذه الخيوط قد عملت في آنٍ واحد.
 * `peak_threads_usage` ([UInt64](/ar/reference/data-types/int-uint)) — الحد الأقصى لعدد خيوط التنفيذ التي نفّذت الاستعلام في آنٍ واحد.
 * `ProfileEvents` ([Map(String, UInt64)](/ar/reference/data-types/map)) — أحداث ProfileEvents التي تقيس مقاييس مختلفة. يمكن الاطلاع على وصفها في الجدول system.events
-* `Settings` ([Map(String, String)](/ar/reference/data-types/map)) — الإعدادات التي غُيِّرت عندما نفّذ العميل الاستعلام. لتفعيل تسجيل التغييرات على الإعدادات، عيّن المَعلمة log&#95;query&#95;settings إلى 1.
+* `Settings` ([Map(String, String)](/ar/reference/data-types/map)) — الإعدادات التي غُيِّرت عندما نفّذ العميل الاستعلام. لتفعيل تسجيل التغييرات على الإعدادات، اضبط المَعلمة log&#95;query&#95;settings على 1.
 * `used_aggregate_functions` ([Array(String)](/ar/reference/data-types/array)) — الأسماء القياسية للدوال التجميعية التي استُخدمت أثناء تنفيذ الاستعلام.
 * `used_aggregate_function_combinators` ([Array(String)](/ar/reference/data-types/array)) — الأسماء القياسية لمُعدِّلات دوال التجميع التي استُخدمت أثناء تنفيذ الاستعلام.
 * `used_database_engines` ([Array(String)](/ar/reference/data-types/array)) — الأسماء القياسية لمحركات قواعد البيانات التي استُخدمت أثناء تنفيذ الاستعلام.
@@ -114,20 +116,20 @@ doc_type: 'reference'
 * `used_functions` ([Array(String)](/ar/reference/data-types/array)) — الأسماء القياسية للدوال التي استُخدمت أثناء تنفيذ الاستعلام.
 * `used_storages` ([Array(String)](/ar/reference/data-types/array)) — الأسماء القياسية لمكونات التخزين التي استُخدمت أثناء تنفيذ الاستعلام.
 * `used_table_functions` ([Array(String)](/ar/reference/data-types/array)) — الأسماء القياسية لدوال الجداول التي استُخدمت أثناء تنفيذ الاستعلام.
-* `used_executable_user_defined_functions` ([Array(String)](/ar/reference/data-types/array)) — الأسماء القياسية للدوال المعرّفة من قِبل المستخدم القائمة على برامج تنفيذية التي استُخدمت أثناء تنفيذ الاستعلام.
-* `used_sql_user_defined_functions` ([Array(String)](/ar/reference/data-types/array)) — الأسماء القياسية للدوال المعرّفة من قِبل المستخدم بلغة SQL التي استُخدمت أثناء تنفيذ الاستعلام.
-* `used_row_policies` ([Array(String)](/ar/reference/data-types/array)) — قائمة أسماء سياسات الصفوف التي استُخدمت أثناء تنفيذ الاستعلام.
+* `used_executable_user_defined_functions` ([Array(String)](/ar/reference/data-types/array)) — الأسماء القياسية للدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ التي استُخدمت أثناء تنفيذ الاستعلام.
+* `used_sql_user_defined_functions` ([Array(String)](/ar/reference/data-types/array)) — الأسماء القياسية للدوال المعرّفة من قِبل المستخدم عبر SQL التي استُخدمت أثناء تنفيذ الاستعلام.
+* `used_row_policies` ([Array(String)](/ar/reference/data-types/array)) — قائمة بأسماء سياسات الصفوف التي استُخدمت أثناء تنفيذ الاستعلام.
 * `used_privileges` ([Array(String)](/ar/reference/data-types/array)) — الامتيازات التي جرى التحقق منها بنجاح أثناء تنفيذ الاستعلام.
 * `missing_privileges` ([Array(String)](/ar/reference/data-types/array)) — الامتيازات المفقودة أثناء تنفيذ الاستعلام.
 * `used_number_of_joins` ([UInt64](/ar/reference/data-types/int-uint)) — عدد عمليات الربط الفعلية المنفَّذة لهذا الاستعلام. يُجمَع هذا العدد من مسارات التنفيذ أثناء بنائها، ولذا فهو يعكس عمليات الربط المتبقية بعد تطبيق جميع التحسينات، لا عدد عبارات JOIN في نص الاستعلام. تُحتسب عملية الربط أيًّا كان عمق تداخلها: فالاستعلامات الفرعية وتعبيرات الجدول الشائعة والعروض والعروض المبنية على عروض أخرى واستعلام SELECT الخاص بعرض مُجسَّد يُشغّله INSERT، كلها تُسجَّل في صف الاستعلام المُرسَل، ولذلك قد تكون هذه القيمة غير صفرية لاستعلام لا يتضمن نصه أي JOIN على الإطلاق. أما الاستعلام الذي يبني مسار تنفيذ دون تشغيله، مثل EXPLAIN PIPELINE، فيُبلغ عن عمليات الربط الخاصة بالاستعلام الذي يشرحه. وتُجمَّع بعض مسارات التنفيذ أكثر من مرة خلال تشغيل استعلام واحد: إذ يُجمَّع استعلام SELECT الخاص بالعرض المُجسَّد لكل كتلة من عملية INSERT التي تُشغّله ولكل تدفق إدراج، ويُجمَّع العضو التعاودي في تعبير الجدول الشائع التعاودي في كل تكرار، وتُجمَّع علاقة الحلقة من جديد في كل مرة يُعاد تشغيلها. ومع ذلك، تُحتسب عمليات الربط في مسار التنفيذ هذا مرة واحدة فقط، وبذلك يصف هذا الرقم الاستعلام نفسه لا عدد مرات تجميع مسارات تنفيذه.
-* `used_join_algorithms` ([Array(String)](/ar/reference/data-types/array)) — خوارزميات عمليات الربط المحتسبة في used&#95;number&#95;of&#95;joins: &#39;HASH&#39; و&#39;GRACE&#95;HASH&#39; و&#39;PARTIAL&#95;MERGE&#39; و&#39;FULL&#95;SORTING&#95;MERGE&#39; و&#39;PARALLEL&#95;FULL&#95;SORTING&#95;MERGE&#39; و&#39;INEQUALITY&#39; و&#39;BLOCK&#95;NESTED&#95;LOOP&#39; و&#39;DIRECT&#39; و&#39;PASTE&#39; و&#39;CONSTANT&#39;، مرتّبةً بعد إزالة التكرارات منها، بحيث لا تظهر الخوارزمية المشتركة بين عدة عمليات ربط إلا مرة واحدة. وهذه هي الخوارزمية التي اختيرت فعلًا لتنفيذ كل عملية ربط، لا الخوارزميات التي يسمح بها الإعداد join&#95;algorithm. ويُعدّ ربط التجزئة &#39;HASH&#39; سواء بُني جدول التجزئة الخاص به على خيط واحد أو على عدة خيوط. وقد تُستبدل خوارزمية بأخرى في أثناء التنفيذ، وفي هذه الحالة يُبلَّغ عن كلتيهما.
-* `used_join_kinds` ([Array(String)](/ar/reference/data-types/array)) — أنواع عمليات الربط المحتسبة في used&#95;number&#95;of&#95;joins، بعنصر واحد لكل عملية ربط، ولذا يتكرر ظهور النوع المشترك بين عدة عمليات ربط. وتأتي العناصر مرتّبةً لا بحسب ترتيب التنفيذ. وكل نوع هو النوع الذي نُفِّذ فعلًا، وقد يختلف عمّا ورد في نص الاستعلام، لأن المُحسِّن قد ينفّذ عملية ربط بعد تبديل طرفيها فيحوّل LEFT إلى RIGHT.
+* `used_join_algorithms` ([Array(String)](/ar/reference/data-types/array)) — خوارزميات عمليات الربط المحتسبة في used&#95;number&#95;of&#95;joins: &#39;HASH&#39; و&#39;GRACE&#95;HASH&#39; و&#39;PARTIAL&#95;MERGE&#39; و&#39;FULL&#95;SORTING&#95;MERGE&#39; و&#39;PARALLEL&#95;FULL&#95;SORTING&#95;MERGE&#39; و&#39;INEQUALITY&#39; و&#39;BLOCK&#95;NESTED&#95;LOOP&#39; و&#39;DIRECT&#39; و&#39;PASTE&#39; و&#39;CONSTANT&#39;، مرتّبةً بعد إزالة التكرارات، بحيث تظهر الخوارزمية المشتركة بين عدة عمليات ربط مرة واحدة فقط. وهي الخوارزمية التي اختيرت لتنفيذ كل عملية ربط، لا الخوارزميات التي يسمح بها الإعداد join&#95;algorithm. ويُصنَّف ربط التجزئة على أنه &#39;HASH&#39; سواء بُني جدول التجزئة الخاص به على خيط واحد أو على عدة خيوط. وقد تُستبدل خوارزمية بأخرى في أثناء التنفيذ، وفي هذه الحالة يُبلَّغ عن كلتيهما.
+* `used_join_kinds` ([Array(String)](/ar/reference/data-types/array)) — أنواع عمليات الربط المحتسبة في used&#95;number&#95;of&#95;joins، بعنصر واحد لكل عملية ربط، ولذا يظهر النوع المشترك بين عدة عمليات ربط عدة مرات. وتكون العناصر مرتّبة وليست وفق ترتيب التنفيذ. وكل نوع هو النوع الذي نُفِّذ فعليًا، وقد يختلف عمّا ورد في نص الاستعلام، لأن المُحسِّن قد ينفّذ عملية ربط بعد تبديل طرفيها فيحوّل LEFT إلى RIGHT.
 * `used_join_strictness` ([Array(String)](/ar/reference/data-types/array)) — صرامة عمليات الربط المحتسبة في used&#95;number&#95;of&#95;joins، بعنصر واحد لكل عملية ربط، وبالترتيب نفسه المتّبع في used&#95;join&#95;kinds: فالعنصر عند فهرس معيّن يصف عملية الربط نفسها في كلتا المصفوفتين.
-* `spilled_to_disk` ([Array(String)](/ar/reference/data-types/array)) — المعاملات التي كتبت بيانات إلى ملفات مؤقتة على القرص (المعالجة في ذاكرة خارجية) أثناء تنفيذ الاستعلام، مرتّبةً بعد إزالة التكرارات منها. وتعني المصفوفة الفارغة أن الاستعلام نُفِّذ بالكامل في الذاكرة.
+* `spilled_to_disk` ([Array(String)](/ar/reference/data-types/array)) — العوامل التي كتبت بيانات إلى ملفات مؤقتة على القرص (المعالجة في الذاكرة الخارجية) أثناء تنفيذ الاستعلام، مرتّبةً بعد إزالة التكرارات. وتعني المصفوفة الفارغة أن الاستعلام نُفِّذ بالكامل في الذاكرة.
 * `transaction_id` ([Tuple(UInt64, UInt64, UUID, Int64)](/ar/reference/data-types/tuple)) — معرّف المعاملة التي نُفِّذ هذا الاستعلام ضمن نطاقها.
 * `query_cache_usage` ([Enum8(&#39;Unknown&#39; = 0, &#39;None&#39; = 1, &#39;Write&#39; = 2, &#39;Read&#39; = 3)](/ar/reference/data-types/enum)) — استخدام ذاكرة التخزين المؤقت للاستعلامات أثناء تنفيذ الاستعلام. القيم: &#39;Unknown&#39; = الحالة غير معروفة، &#39;None&#39; = لم تُكتب نتيجة الاستعلام في ذاكرة التخزين المؤقت لنتائج الاستعلام ولم تُقرأ منها، &#39;Write&#39; = كُتبت نتيجة الاستعلام في ذاكرة التخزين المؤقت لنتائج الاستعلام، &#39;Read&#39; = قُرئت نتيجة الاستعلام من ذاكرة التخزين المؤقت لنتائج الاستعلام.
 * `asynchronous_read_counters` ([Map(String, UInt64)](/ar/reference/data-types/map)) — مقاييس القراءة غير المتزامنة.
-* `is_internal` ([UInt8](/ar/reference/data-types/int-uint)) — يشير إلى ما إذا كان الاستعلام استعلامًا مساعدًا مُنفَّذًا داخليًا.
+* `is_internal` ([UInt8](/ar/reference/data-types/int-uint)) — يشير إلى ما إذا كان الاستعلام استعلامًا مساعدًا يُنفَّذ داخليًا.
 * `query_plan` (`JSON`) — خطة تنفيذ الاستعلام الذي يصفه هذا الصف، مُسلسَلة بتنسيق JSON، مع إحصاءات بيئة التشغيل لكل خطوة. لا يُملأ هذا العمود إلا عندما يكون الإعداد `log_query_plans` مفعّلًا، ويكون فارغًا في صفوف `QueryStart` لعدم وجود خطة بعد في تلك المرحلة. أما في صف استعلام أطلق استثناءً، فالخطة هي تلك التي كان الاستعلام قد بناها لحظة إطلاق الاستثناء، ولا تتضمن أي إحصاءات: فالاستعلام الذي فشل أثناء تشغيله نُفِّذت خطته جزئيًا، أما الذي فشل قبل تشغيله فلم تُنفَّذ خطته إطلاقًا. تخضع الخطة لإخفاء البيانات وفق `query_masking_rules`؛ ولا تُخزَّن أي خطة للاستعلام الذي تتطابق معه إحدى القواعد، أو الذي يحتوي على وسيطات سرية.
 
 **الأسماء البديلة:**
