@@ -11,9 +11,10 @@ layout the target expects (for example, the structure line in front of the data 
 
 The output is one zip per target and source, `<out>/<target>/<source>-<YYYY-MM-DD>.zip`,
 with the inputs named by their SHA-1 (as libFuzzer names corpus units) and a `SOURCE.txt`
-with the provenance: URL, revision or SHA-256, license, the text of the `NOTICE` files named
-by `notices`, rules, and the ClickHouse version that was used. The zips are reproducible:
-the same sources and binary give the same bytes.
+with the provenance: URL, revision or SHA-256, license, rules, the ClickHouse version that
+was used, and the text of every `NOTICE`, `LICENSE` or `COPYING` file in a directory above
+a file that gave an input of the zip (third-party fixtures in `tests/queries` keep theirs
+next to the files). The zips are reproducible: the same sources and binary give the same bytes.
 
 The seed sets are kept in S3 next to the live corpus, immutable, one zip per source:
 
@@ -76,6 +77,8 @@ ZIP_DATE_TIME = (2020, 1, 1, 0, 0, 0)
 # interesting inputs of a reader, so they are kept with a trivial structure.
 UNREADABLE_SCHEMA_STRUCTURE = "x String"
 DESCRIBE_BATCH = 100
+# License and notice files of third-party data, which a copy of the data must retain.
+NOTICE_FILE = re.compile(r"(NOTICE|LICEN[CS]E|COPYING)(\.\w+)?", re.IGNORECASE)
 
 
 class Seeds:
@@ -83,21 +86,25 @@ class Seeds:
 
     def __init__(self):
         self.by_target = {}
+        # The files that gave the inputs of a target, for their license and notice files.
+        self.origins = {}
 
-    def add(self, target: str, data: bytes) -> None:
+    def add(self, target: str, data: bytes, origin=None) -> None:
         self.by_target.setdefault(target, {})[hashlib.sha1(data).hexdigest()] = data
+        if origin is not None:
+            self.origins.setdefault(target, set()).add(origin)
 
 
 def matches(path: str, patterns) -> bool:
     return any(fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(Path(path).name, pattern) for pattern in patterns)
 
 
-def rule_files(root: Path, rule: dict) -> list:
+def rule_files(root: Path, rule: dict, source_exclude=()) -> list:
     files = set()
     for pattern in rule["glob"]:
         files.update(p for p in root.glob(pattern) if p.is_file())
     max_size = rule.get("max_size", DEFAULT_MAX_SIZE)
-    exclude = rule.get("exclude", [])
+    exclude = [*source_exclude, *rule.get("exclude", [])]
     result = []
     for path in sorted(files):
         relative = str(path.relative_to(root))
@@ -107,6 +114,23 @@ def rule_files(root: Path, rule: dict) -> list:
             continue
         result.append(path)
     return result
+
+
+@functools.lru_cache(maxsize=None)
+def directory_notices(directory: Path) -> tuple:
+    return tuple(sorted(p for p in directory.iterdir() if p.is_file() and NOTICE_FILE.fullmatch(p.name)))
+
+
+def notice_files(root: Path, origins) -> list:
+    """The license and notice files in the directories between `root` (not included: its license is the one of
+    the source) and the files."""
+    found = set()
+    for path in origins:
+        for directory in path.parents:
+            if directory == root or root not in directory.parents:
+                break
+            found.update(directory_notices(directory))
+    return sorted(found)
 
 
 # ---------------------------------------------------------------------------
@@ -381,26 +405,26 @@ def apply_file_rule(rule: dict, files: list, seeds: Seeds, clickhouse) -> None:
     for path in files:
         data = path.read_bytes()
         if adapter == "raw":
-            seeds.add(target, data)
+            seeds.add(target, data, path)
         elif adapter == "format":
-            seeds.add(target, f"{rule['format']}\n{structures[path]}\n".encode(errors="surrogateescape") + data)
+            seeds.add(target, f"{rule['format']}\n{structures[path]}\n".encode(errors="surrogateescape") + data, path)
         elif adapter == "format_pinned":
-            seeds.add(target, f"{structures[path]}\n".encode(errors="surrogateescape") + data)
+            seeds.add(target, f"{structures[path]}\n".encode(errors="surrogateescape") + data, path)
         elif adapter == "strip_format":
             # An input of the generic `format_fuzzer` for this format, without its format line.
             first_line, _, rest = data.partition(b"\n")
             if first_line == rule["format"].encode():
-                seeds.add(target, rest)
+                seeds.add(target, rest, path)
         elif adapter == "deflate":
             for item in deflate_inputs(data):
-                seeds.add(target, item)
+                seeds.add(target, item, path)
         elif adapter == "lzma":
             for item in lzma_inputs(data, rule.get("container")):
-                seeds.add(target, item)
+                seeds.add(target, item, path)
         elif adapter == "iceberg_manifest":
             item = iceberg_manifest_input(path, data, rule["max_input"])
             if item is not None:
-                seeds.add(target, item)
+                seeds.add(target, item, path)
         else:
             raise RuntimeError(f"Unknown adapter {adapter}")
 
@@ -691,7 +715,7 @@ def write_zip(path: Path, inputs: dict, provenance: str) -> None:
 
 
 def build_source(source: dict, cache: Path, clickhouse, repository: Path) -> tuple:
-    """The seeds of a source and its provenance lines."""
+    """The seeds of a source, its provenance lines, and the lines of the license and notice files per target."""
     seeds = Seeds()
     provenance = [f"source: {source['name']}", f"license: {source['license']}"]
     kind = source["type"]
@@ -710,10 +734,8 @@ def build_source(source: dict, cache: Path, clickhouse, repository: Path) -> tup
         provenance.append(f"generator: {source['generator']} in tests/fuzz/seeds/make_seeds.py")
     else:
         raise RuntimeError(f"Unknown source type {kind}")
-    for notice in source.get("notices", []):
-        text = (repository / notice).read_text()
-        provenance.append(f"notice: {notice}")
-        provenance += [f"    {line}".rstrip() for line in text.rstrip().splitlines()]
+    if source.get("exclude"):
+        provenance.append(f"exclude: {json.dumps(source['exclude'])}")
 
     if kind == "generated":
         generator = source["generator"]
@@ -729,7 +751,7 @@ def build_source(source: dict, cache: Path, clickhouse, repository: Path) -> tup
             raise RuntimeError(f"Unknown generator {generator}")
     else:
         for rule in source["rules"]:
-            files = rule_files(root, rule)
+            files = rule_files(root, rule, source.get("exclude", []))
             if not files:
                 raise RuntimeError(f"No files match {rule['glob']} in {source['name']}")
             apply_file_rule(rule, files, seeds, clickhouse)
@@ -737,7 +759,15 @@ def build_source(source: dict, cache: Path, clickhouse, repository: Path) -> tup
 
     if clickhouse is not None:
         provenance.append(f"clickhouse: {clickhouse.version}")
-    return seeds, provenance
+
+    notices = {}
+    for target, origins in seeds.origins.items():
+        lines = []
+        for path in notice_files(root, origins):
+            lines.append(f"notice: {path.relative_to(root)}")
+            lines += [f"    {line}".rstrip() for line in path.read_text().rstrip().splitlines()]
+        notices[target] = lines
+    return seeds, provenance, notices
 
 
 def main():
@@ -764,10 +794,10 @@ def main():
     clickhouse = ClickHouse(args.clickhouse) if args.clickhouse else None
 
     for source in sources:
-        seeds, provenance = build_source(source, cache, clickhouse, Path(args.repository).resolve())
+        seeds, provenance, notices = build_source(source, cache, clickhouse, Path(args.repository).resolve())
         for target, inputs in sorted(seeds.by_target.items()):
             path = out / target / f"{source['name']}-{args.date}.zip"
-            lines = provenance + [f"target: {target}", f"inputs: {len(inputs)}", f"date: {args.date}"]
+            lines = provenance + [f"target: {target}", f"inputs: {len(inputs)}", f"date: {args.date}"] + notices.get(target, [])
             write_zip(path, inputs, "\n".join(lines) + "\n")
             print(f"{path}: {len(inputs)} inputs")
 
