@@ -83,7 +83,7 @@ std::vector<std::string_view> splitTypeArguments(std::string_view type_str)
     return args;
 }
 
-DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String & prefix)
+DB::DataTypePtr getType(std::string_view type_name, bool nullable)
 {
     /// Catalog controls nesting depth of this type string.
     checkStackSize();
@@ -125,12 +125,8 @@ DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String 
             if (colon == std::string_view::npos)
                 throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Invalid data type {}", type_name);
 
-            String field_name(trimView(arg.substr(0, colon)));
-            std::string_view field_type = arg.substr(colon + 1);
-            String full_field_name = prefix.empty() ? field_name : prefix + "." + field_name;
-
-            field_names.push_back(full_field_name);
-            field_types.push_back(getType(field_type, nullable, full_field_name));
+            field_names.emplace_back(trimView(arg.substr(0, colon)));
+            field_types.push_back(getType(arg.substr(colon + 1), nullable));
         }
         return make_intrusive<DB::DataTypeTuple>(field_types, field_names);
     }
