@@ -105,6 +105,7 @@ struct ColumnDescription
     DataTypePtr type;
     ColumnDefault default_desc;
     String comment;
+    std::unique_ptr<const String> declared_type;
     ASTPtr codec;
     SubcolumnCodecsDescription subcolumn_codecs;
     SettingsChanges settings;

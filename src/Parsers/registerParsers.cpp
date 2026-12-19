@@ -22,6 +22,7 @@
 #include <Parsers/ParserCreateIndexQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/ParserCreateResourceQuery.h>
+#include <Parsers/ParserCreateTypeQuery.h>
 #include <Parsers/ParserCreateWorkloadQuery.h>
 #include <Parsers/ParserDeleteQuery.h>
 #include <Parsers/ParserDescribeCacheQuery.h>
@@ -78,6 +79,7 @@ void registerParsers()
     registry.registerParser<ParserCreateRowPolicyQuery>();
     registry.registerParser<ParserCreateSettingsProfileQuery>();
     registry.registerParser<ParserCreateTokenQuery>();
+    registry.registerParser<ParserCreateTypeQuery>();
     registry.registerParser<ParserCreateUserQuery>();
     registry.registerParser<ParserCreateWorkloadQuery>();
     registry.registerParser<ParserDeleteQuery>();

@@ -88,6 +88,7 @@ public:
     }
 
     static DataTypePtr getColumnType(const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version);
+    static void expandStoredLocalTypes(ASTCreateQuery & create, const ContextPtr & context);
 
     /// Obtain information about columns, their types, default values and column comments,
     ///  for case when columns in CREATE query is specified explicitly.

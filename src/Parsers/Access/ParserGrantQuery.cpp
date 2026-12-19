@@ -456,6 +456,7 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `CREATE TABLE`
     - `CREATE VIEW`
   - `CREATE RESOURCE`
+  - `CREATE TYPE`
   - `CREATE WORKLOAD`
   - [`dictGet`](#dictget)
   - [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect)
@@ -466,6 +467,7 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `DROP TABLE`
     - `DROP VIEW`
   - `DROP RESOURCE`
+  - `DROP TYPE`
   - `DROP WORKLOAD`
   - `HANDLER ADMIN`
     - `ALTER HANDLER`
@@ -504,6 +506,7 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `SHOW DICTIONARIES`
     - `SHOW TABLES`
   - `SHOW FILESYSTEM CACHES`
+  - `SHOW TYPES`
   - [`SOURCES`](#sources)
     - `AZURE`
     - `BIGQUERY`

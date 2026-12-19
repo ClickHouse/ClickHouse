@@ -1,0 +1,39 @@
+SET async_insert = 0;
+
+-- Only the repeated predicate, the constant and the explicit check need a shared block.
+CREATE TABLE mixed_checks
+(
+    LOCAL TYPE KeyId AS UInt64
+{% for i in range(128) %}
+        CHECK VALUE != {{ 2 * i + 1 }}
+{% endfor %}
+        CHECK VALUE != 1 CHECK 1,
+    x KeyId,
+    y UInt64,
+    CONSTRAINT ordered CHECK y > x
+) ENGINE = Memory;
+
+INSERT INTO mixed_checks SELECT number * 2, number * 2 + 1 FROM numbers(262144)
+SETTINGS max_threads = 1, max_insert_threads = 1, max_block_size = 262144,
+    min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0,
+    compile_expressions = 0, max_untracked_memory = 1, max_memory_usage = '24Mi';
+
+INSERT INTO mixed_checks VALUES (255, 256); -- { serverError VIOLATED_CONSTRAINT }
+INSERT INTO mixed_checks VALUES (1, 2); -- { serverError VIOLATED_CONSTRAINT }
+INSERT INTO mixed_checks VALUES (2, 1); -- { serverError VIOLATED_CONSTRAINT }
+SELECT count(), min(x), max(y) FROM mixed_checks;
+DROP TABLE mixed_checks;
+
+-- Expansion can make the original result name resolve to a physical column.
+CREATE TABLE expanded_checks
+(
+    LOCAL TYPE KeyId AS UInt64 CHECK VALUE > 0,
+    a KeyId, b KeyId, t Tuple(UInt8, UInt8),
+    `untuple(t)` UInt8,
+    CONSTRAINT expanded CHECK untuple(t)
+) ENGINE = Memory;
+INSERT INTO expanded_checks VALUES (1, 2, (1, 1), 1);
+INSERT INTO expanded_checks VALUES (1, 2, (1, 1), 0); -- { serverError VIOLATED_CONSTRAINT }
+INSERT INTO expanded_checks VALUES (1, 0, (1, 1), 1); -- { serverError VIOLATED_CONSTRAINT }
+SELECT count() FROM expanded_checks;
+DROP TABLE expanded_checks;

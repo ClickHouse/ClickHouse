@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/quoteString.h>
 #include <Common/UTF8Helpers.h>
@@ -14,6 +15,9 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+
+#include <algorithm>
+#include <string_view>
 
 
 namespace DB
@@ -38,6 +42,67 @@ ContextPtr makeStoredDefinitionContext(const ContextPtr & context)
     return copy;
 }
 
+/// A position selects a physical input from the original chunk. An empty entry
+/// keeps that check on the shared block, in the original evaluation order.
+VectorWithMemoryTracking<std::optional<size_t>> getIndependentInputPositions(
+    const Block & header, const ASTs & constraints, const ConstraintsExpressions & expressions)
+{
+    if (expressions.size() < 2 || !header.columns() || header.getIndexByName().size() != header.columns())
+        return {};
+
+    if (std::ranges::none_of(constraints, [](const ASTPtr & ast) { return ast->as<ASTConstraintDeclaration &>().from_local_type; }))
+        return {};
+
+    VectorWithMemoryTracking<std::optional<size_t>> positions(expressions.size());
+    UnorderedMapWithMemoryTracking<std::string_view, size_t> first_producer;
+    first_producer.reserve(expressions.size());
+    for (size_t i = 0; i < expressions.size(); ++i)
+    {
+        const auto & dag = expressions[i]->getActionsDAG();
+        const auto & inputs = dag.getInputs();
+        const auto & outputs = dag.getOutputs();
+        const auto & declaration = constraints[i]->as<const ASTConstraintDeclaration &>();
+
+        /// An expanded expression such as `untuple(t)` may read another column
+        /// under its original name. Preserve the entire block for that lookup.
+        if (dag.hasArrayJoin() || outputs.empty() || outputs.front()->result_name != declaration.expr->getColumnName())
+            return {};
+
+        if (declaration.from_local_type && inputs.size() == 1 && outputs.size() == 2 && outputs.back() == inputs.front())
+        {
+            positions[i] = header.findPositionByName(inputs.front()->result_name);
+            if (!positions[i])
+                return {};
+        }
+        else
+        {
+            /// Shared checks may reorder physical columns, but must preserve them.
+            for (const auto * input : inputs)
+                if (!header.has(input->result_name) || !expressions[i]->getSampleBlock().has(input->result_name))
+                    return {};
+        }
+
+        for (const auto * output : outputs)
+        {
+            if (output->type == ActionsDAG::ActionType::INPUT)
+                continue;
+            const auto & name = output->result_name;
+            if (header.has(name))
+                return {};
+
+            /// Keep all producers of a repeated name together for Block::insert
+            /// to check types and constant values. Other checks remain independent.
+            auto [it, inserted] = first_producer.emplace(name, i);
+            if (!inserted)
+            {
+                positions[it->second].reset();
+                positions[i].reset();
+            }
+        }
+    }
+    return positions;
+}
+
 }
 
 CheckConstraintsTransform::CheckConstraintsTransform(
@@ -51,6 +116,7 @@ CheckConstraintsTransform::CheckConstraintsTransform(
     /// Constraints are stored SQL: read table names in them as written.
     , context(makeStoredDefinitionContext(context_))
     , expressions(constraints_.getExpressions(context, header->getNamesAndTypesList()))
+    , independent_input_positions(getIndependentInputPositions(*header, constraints_to_check, expressions))
 {
 }
 
@@ -84,7 +150,9 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
             for (const auto & expression : expressions)
                 VirtualColumnUtils::buildSetsForDAG(expression->getActionsDAG(), context);
 
-        Block block_to_calculate = getInputPort().getHeader().cloneWithColumns(chunk.getColumns());
+        const auto & header = getInputPort().getHeader();
+        const bool can_project = !independent_input_positions.empty() && chunk.getColumns().size() == header.columns();
+        std::optional<Block> shared;
         for (size_t i = 0; i < expressions.size(); ++i)
         {
             /// A cancellation could have landed while the previous constraint was being validated.
@@ -97,7 +165,20 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
                 return;
             }
 
-            auto constraint_expr = expressions[i];
+            /// Avoid carrying all columns and all previous `CHECK` results through every expression.
+            Block projected;
+            const bool independent = can_project && independent_input_positions[i].has_value();
+            if (independent)
+            {
+                const auto position = *independent_input_positions[i];
+                const auto & column = header.getByPosition(position);
+                projected.insert({chunk.getColumns()[position], column.type, column.name});
+            }
+            else if (!shared)
+                shared.emplace(header.cloneWithColumns(chunk.getColumns()));
+
+            Block & block_to_calculate = independent ? projected : *shared;
+            const auto & constraint_expr = expressions[i];
             constraint_expr->execute(block_to_calculate, false, false, &getCancellationFlag());
 
             /// `execute` stops between actions when cancelled, so the result column of the
@@ -110,7 +191,9 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
 
             auto * constraint_ptr = constraints_to_check[i]->as<ASTConstraintDeclaration>();
 
-            ColumnWithTypeAndName res_column = block_to_calculate.getByName(constraint_ptr->expr->getColumnName());
+            const auto & res_column = independent
+                ? projected.getByName(constraint_expr->getActionsDAG().getOutputs().front()->result_name)
+                : shared->getByName(constraint_ptr->expr->getColumnName());
 
             auto result_type = removeNullable(removeLowCardinality(res_column.type));
 

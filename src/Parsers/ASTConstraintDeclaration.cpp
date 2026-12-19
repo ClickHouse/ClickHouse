@@ -21,6 +21,7 @@ ASTPtr ASTConstraintDeclaration::clone() const
 
     res->name = name;
     res->type = type;
+    res->from_local_type = from_local_type;
 
     if (expr)
         res->set(res->expr, expr->clone());
@@ -36,6 +37,8 @@ void ASTConstraintDeclaration::updateTreeHashImpl(SipHash & hash_state, bool ign
     hash_state.update(name.size());
     hash_state.update(name);
     hash_state.update(type);
+    if (from_local_type)
+        hash_state.update(from_local_type);
     IAST::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
@@ -73,6 +76,10 @@ void ASTConstraintDeclaration::readJSON(const Poco::JSON::Object & json)
 
 void ASTConstraintDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const
 {
+    /// The table DDL emits the definition instead. Keeper stores the flattened list
+    /// independently and needs to distinguish inherited checks from user constraints.
+    if (from_local_type)
+        ostr << "LOCAL TYPE ";
     ostr << backQuoteIfNeed(name);
     ostr << (type == Type::CHECK ? " CHECK " : " ASSUME ");
     chassert(expr);

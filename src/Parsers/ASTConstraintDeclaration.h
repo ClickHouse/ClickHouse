@@ -20,6 +20,7 @@ public:
 
     String name;
     Type type{};
+    bool from_local_type = false;
     IAST * expr{};
 
     String getID(char) const override { return "Constraint"; }

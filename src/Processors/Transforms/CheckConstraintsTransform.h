@@ -4,6 +4,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/StorageID.h>
 #include <Processors/Transforms/ExceptionKeepingTransform.h>
+#include <optional>
 
 
 namespace DB
@@ -45,6 +46,7 @@ private:
     const ASTs constraints_to_check;
     ContextPtr context;
     const ConstraintsExpressions expressions;
+    const VectorWithMemoryTracking<std::optional<size_t>> independent_input_positions;
     size_t rows_written = 0;
     Chunk cur_chunk;
 };

@@ -73,6 +73,7 @@ class ASTColumns : public IAST
 {
 public:
     ASTExpressionList * columns = nullptr;
+    ASTExpressionList * local_types = nullptr;
     ASTExpressionList * codec_declarations = nullptr;
     ASTExpressionList * indices = nullptr;
     ASTExpressionList * constraints = nullptr;
@@ -88,7 +89,7 @@ public:
 
     bool empty() const
     {
-        return (!columns || columns->children.empty()) && (!codec_declarations || codec_declarations->children.empty())
+        return !local_types && (!columns || columns->children.empty()) && (!codec_declarations || codec_declarations->children.empty())
             && (!indices || indices->children.empty()) && (!constraints || constraints->children.empty())
             && (!projections || projections->children.empty());
     }
@@ -96,6 +97,7 @@ public:
     void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
     {
         f(reinterpret_cast<IAST **>(&columns), nullptr);
+        f(reinterpret_cast<IAST **>(&local_types), nullptr);
         f(reinterpret_cast<IAST **>(&codec_declarations), nullptr);
         f(reinterpret_cast<IAST **>(&indices), nullptr);
         f(&primary_key, nullptr);

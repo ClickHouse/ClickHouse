@@ -114,6 +114,11 @@ std::pair<String, StoragePtr> createTableFromAST(
         ast_create_query.attach_short_syntax = true;
     }
     ast_create_query.setDatabase(database_name);
+    if (ast_create_query.columns_list && ast_create_query.columns_list->local_types)
+    {
+        ast_create_query.replace(ast_create_query.columns_list, ast_create_query.columns_list->clone());
+        InterpreterCreateQuery::expandStoredLocalTypes(ast_create_query, context);
+    }
 
     if (ast_create_query.select && ast_create_query.isView())
         ApplyWithSubqueryVisitor::visit(*ast_create_query.select, /*max_expanded_ast_elements=*/ 0); /// Bounded when it was created.

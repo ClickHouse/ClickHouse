@@ -1,4 +1,6 @@
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTCreateTypeQuery.h>
+#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
@@ -64,13 +66,50 @@ ASTPtr ASTStorage::clone() const
     return res;
 }
 
+namespace
+{
+
+/// Render the user-facing declaration without exposing the internal expansion marker.
+ASTPtr declaredColumn(const ASTPtr & column)
+{
+    auto copy = column->clone();
+    auto & declaration = copy->as<ASTColumnDeclaration &>();
+    if (auto name = declaration.getDeclaredType())
+    {
+        declaration.setType(makeASTDataType(name->as<ASTLiteral &>().value.safeGet<String>()));
+        declaration.resetDeclaredType();
+    }
+    return copy;
+}
+
+}
+
 void ASTColumns::writeJSON(WriteBuffer & out) const
 {
     JSONObjectWriter w(out, "Columns definition");
-    w.writeChild("columns", columns);
+    if (local_types && columns)
+    {
+        auto declarations = make_intrusive<ASTExpressionList>();
+        for (const auto & column : columns->children)
+            declarations->children.push_back(declaredColumn(column));
+        w.writeChild("columns", declarations);
+        w.writeChild("local_types", local_types);
+    }
+    else
+        w.writeChild("columns", columns);
     w.writeChild("codec_declarations", codec_declarations);
     w.writeChild("indices", indices);
-    w.writeChild("constraints", constraints);
+    if (local_types && constraints)
+    {
+        auto explicit_constraints = make_intrusive<ASTExpressionList>();
+        for (const auto & constraint : constraints->children)
+            if (!constraint->as<ASTConstraintDeclaration &>().from_local_type)
+                explicit_constraints->children.push_back(constraint);
+        if (!explicit_constraints->children.empty())
+            w.writeChild("constraints", explicit_constraints);
+    }
+    else
+        w.writeChild("constraints", constraints);
     w.writeChild("projections", projections);
     /// `primary_key`/`primary_key_from_columns` are parser-intermediate slots that are always cleared
     /// on the final AST, so for any parser-produced query nothing is emitted here. They are still
@@ -101,6 +140,16 @@ void ASTColumns::readJSON(const Poco::JSON::Object & json)
     };
 
     readDeclarationList.operator()<ASTColumnDeclaration>("columns", columns);
+    readDeclarationList.operator()<ASTCreateTypeQuery>("local_types", local_types);
+    if (local_types)
+    {
+        if (!columns || local_types->children.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty LOCAL TYPE declaration or column list");
+        for (const auto & definition : local_types->children)
+            if (!definition->as<ASTCreateTypeQuery &>().local)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected LOCAL TYPE in table definition");
+    }
+
 
     /// A column-level PRIMARY KEY is a parser-intermediate bit in a CREATE column list:
     /// `ParserTablePropertiesDeclarationList` transfers it into `primary_key_from_columns` (which
@@ -340,6 +389,8 @@ ASTPtr ASTColumns::clone() const
 
     if (columns)
         res->set(res->columns, columns->clone());
+    if (local_types)
+        res->set(res->local_types, local_types->clone());
     if (codec_declarations)
         res->set(res->codec_declarations, codec_declarations->clone());
     if (indices)
@@ -360,13 +411,23 @@ void ASTColumns::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
 {
     ASTExpressionList list;
 
+    if (local_types)
+    {
+        for (const auto & definition : local_types->children)
+        {
+            auto elem = make_intrusive<ASTColumnsElement>();
+            elem->set(elem->elem, definition->clone());
+            list.children.push_back(elem);
+        }
+    }
+
     if (columns)
     {
         for (const auto & column : columns->children)
         {
             auto elem = make_intrusive<ASTColumnsElement>();
             elem->prefix = "";
-            elem->set(elem->elem, column->clone());
+            elem->set(elem->elem, local_types ? declaredColumn(column) : column->clone());
             list.children.push_back(elem);
         }
     }
@@ -394,6 +455,8 @@ void ASTColumns::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
     {
         for (const auto & constraint : constraints->children)
         {
+            if (local_types && constraint->as<ASTConstraintDeclaration &>().from_local_type)
+                continue;
             auto elem = make_intrusive<ASTColumnsElement>();
             elem->prefix = "CONSTRAINT";
             elem->set(elem->elem, constraint->clone());

@@ -3,6 +3,8 @@
 #include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTCreateTypeQuery.h>
+#include <Parsers/ParserCreateTypeQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTForeignKeyDeclaration.h>
 #include <Parsers/ASTFunction.h>
@@ -433,6 +435,13 @@ bool ParserTablePropertyDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expecte
 
     ASTPtr new_node = nullptr;
 
+    if (ParserKeyword(Keyword::LOCAL).checkWithoutMoving(pos, expected)
+        && ParserCreateTypeQuery(/* local_ */ true).parse(pos, new_node, expected))
+    {
+        node = std::move(new_node);
+        return true;
+    }
+
     if (s_index.ignore(pos, expected))
     {
         if (!index_p.parse(pos, new_node, expected))
@@ -506,8 +515,27 @@ bool ParserIndexDeclarationList::parseImpl(Pos & pos, ASTPtr & node, Expected & 
 
 bool ParserConstraintDeclarationList::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    return ParserList(std::make_unique<ParserConstraintDeclaration>(), std::make_unique<ParserToken>(TokenType::Comma), false)
-            .parse(pos, node, expected);
+    /// Only the list stored in replicated metadata accepts the internal prefix.
+    class ParserStoredConstraint final : public ParserConstraintDeclaration
+    {
+        bool parseImpl(Pos & current, ASTPtr & result, Expected & exp) override
+        {
+            auto start = current;
+            if (ParserKeyword(Keyword::LOCAL).ignore(current, exp) && ParserKeyword(Keyword::TYPE).ignore(current, exp))
+            {
+                if (!ParserConstraintDeclaration::parseImpl(current, result, exp))
+                    return false;
+                auto & constraint = result->as<ASTConstraintDeclaration &>();
+                constraint.from_local_type = true;
+                return constraint.type == ASTConstraintDeclaration::Type::CHECK;
+            }
+            current = start;
+            return ParserConstraintDeclaration::parseImpl(current, result, exp);
+        }
+    };
+
+    return ParserList(std::make_unique<ParserStoredConstraint>(), std::make_unique<ParserToken>(TokenType::Comma), false)
+        .parse(pos, node, expected);
 }
 
 bool ParserProjectionDeclarationList::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
@@ -532,6 +560,7 @@ bool ParserTablePropertiesDeclarationList::parseImpl(Pos & pos, ASTPtr & node, E
     ASTPtr projections = make_intrusive<ASTExpressionList>();
     ASTPtr primary_key;
     ASTPtr primary_key_from_columns;
+    ASTPtr local_types;
 
     for (const auto & elem : list->children)
     {
@@ -551,6 +580,12 @@ bool ParserTablePropertiesDeclarationList::parseImpl(Pos & pos, ASTPtr & node, E
                 cd->primary_key_specifier = false;
             }
             columns->children.push_back(elem);
+        }
+        else if (elem->as<ASTCreateTypeQuery>())
+        {
+            if (!local_types)
+                local_types = make_intrusive<ASTExpressionList>();
+            local_types->children.push_back(elem);
         }
         else if (elem->as<ASTCodecDeclaration>())
             codec_declarations->children.push_back(elem);
@@ -582,6 +617,8 @@ bool ParserTablePropertiesDeclarationList::parseImpl(Pos & pos, ASTPtr & node, E
 
     if (!columns->children.empty())
         res->set(res->columns, columns);
+    if (local_types)
+        res->set(res->local_types, local_types);
     if (!codec_declarations->children.empty())
         res->set(res->codec_declarations, codec_declarations);
     if (!indices->children.empty())
@@ -2167,6 +2204,14 @@ Expressions can also be defined for default values (see below).
 If necessary, primary key can be specified, with one or more key expressions.
 
 Comments can be added for columns and for the table.
+
+#### User-defined column types {#named-column-type}
+
+Use a name declared with [CREATE TYPE](/reference/statements/create/type) as the entire type of a column.
+ClickHouse saves a copy of each definition in the table schema. You can also declare a type inside the column list
+with `LOCAL TYPE name AS base_type [CHECK expression] [...]`. A local name takes precedence over a server-wide name.
+`SHOW CREATE TABLE` includes the local definitions. Storage and expressions use the base types.
+For `CREATE TABLE ... ON CLUSTER`, the initiator distributes the schema with these definitions to all nodes.
 
 ### Create a table with an existing tables schema {#with-a-schema-similar-to-other-table}
 

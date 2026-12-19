@@ -202,6 +202,7 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
     /// that only a freshly introduced definition needs.
     create.attach_short_syntax = true;
 
+    InterpreterCreateQuery::expandStoredLocalTypes(create, system_context);
     auto columns = InterpreterCreateQuery::getColumnsDescription(*create.columns_list, system_context, LoadingStrictnessLevel::ATTACH);
     auto constraints = InterpreterCreateQuery::getConstraintsDescription(create.columns_list->constraints, columns, system_context);
     auto data_path = database->getTableDataPath(create);
