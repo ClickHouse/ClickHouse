@@ -296,6 +296,11 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
     UnorderedSetWithMemoryTracking<String> processed;
     UnorderedMapWithMemoryTracking<size_t, MutableColumnPtr> mixed_columns;
 
+    const bool reuse_actions = columns_needing_defaults == cached_columns_needing_defaults;
+    VectorWithMemoryTracking<ExpressionActionsPtr> built_actions;
+    bool keep_actions = true;
+    size_t step = 0;
+
     while (processed.size() < columns_needing_defaults.size())
     {
         /// Find columns ready to process (all dependencies satisfied)
@@ -355,14 +360,28 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         }
 
         /// Evaluate defaults for the ready columns
-        auto dag = evaluateMissingDefaults(evaluate_block, required_columns_list, columns, context, false);
-        if (dag)
+        ExpressionActionsPtr actions;
+        if (reuse_actions)
         {
-            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(available_columns, dag->getRequiredColumnsNames(), context, &columns);
-            auto actions = std::make_shared<ExpressionActions>(
-                ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag)),
-                ExpressionActionsSettings(context, CompileExpressions::yes), true);
+            chassert(step < cached_actions.size());
+            actions = cached_actions[step++];
+        }
+        else
+        {
+            if (auto dag = evaluateMissingDefaults(evaluate_block, required_columns_list, columns, context, false))
+            {
+                keep_actions = keep_actions && !dag->hasStatefulFunctions();
+                auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
+                    available_columns, dag->getRequiredColumnsNames(), context, &columns);
+                actions = std::make_shared<ExpressionActions>(
+                    ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag)),
+                    ExpressionActionsSettings(context, CompileExpressions::yes), true);
+            }
+            built_actions.push_back(actions);
+        }
 
+        if (actions)
+        {
             /// Publish the actions before anything can observe the cancellation, so that a
             /// concurrent `onCancel` can always forward `cancelExecution` into a function that is
             /// about to run or already running. Publishing after the check below would leave a
@@ -448,6 +467,12 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
             res.setColumns(std::move(mutation));
             mixed_columns.clear();
         }
+    }
+
+    if (!reuse_actions && keep_actions)
+    {
+        cached_columns_needing_defaults = std::move(columns_needing_defaults);
+        cached_actions = std::move(built_actions);
     }
 
     chunk.setColumns(res.getColumns(), num_rows);
