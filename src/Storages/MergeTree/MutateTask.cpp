@@ -965,6 +965,14 @@ static void splitAndModifyMutationCommands(
         return part_columns.has(name_in_part) || part_columns.hasNested(name_in_part)
             || part->getSerializationInfos().isMissingColumn(name_in_part);
     };
+    /// `MATERIALIZE COLUMN` also writes a column that the part stores with another type, as before a pending `MODIFY COLUMN`,
+    /// which then finds the new type stored and converts nothing.
+    const auto stores_column_with_other_type = [&](const String & column_name)
+    {
+        const auto * in_part = part_columns.tryGet(nameInPart(column_name));
+        const auto * in_table = table_columns.tryGet(column_name);
+        return in_part && in_table && in_part->type->getName() != in_table->type->getName();
+    };
     UnorderedSetWithMemoryTracking<String> rebuilt_projections;
     const auto add_rebuilds_of_projections_computed_from = [&](const String & column_name, MutationCommands & rebuilds)
     {
@@ -989,7 +997,9 @@ static void splitAndModifyMutationCommands(
     {
         const bool converts_column
             = command.type == MutationCommand::Type::READ_COLUMN && command.data_type && !command.read_for_patch;
-        if ((converts_column || command.type == MutationCommand::Type::MATERIALIZE_COLUMN) && !stores_column(command.column_name))
+        const bool materializes_column = command.type == MutationCommand::Type::MATERIALIZE_COLUMN;
+        if (((converts_column || materializes_column) && !stores_column(command.column_name))
+            || (materializes_column && stores_column_with_other_type(command.column_name)))
             add_rebuilds_of_projections_computed_from(command.column_name, projection_rebuilds);
     }
 
