@@ -143,18 +143,21 @@ static String getUserName(std::string_view user_info)
     return String(user_info.substr(0, user_info.find(':')));
 }
 
-HDFSClientParameters loadHDFSClientParameters(const String & uri_str, const Poco::Util::AbstractConfiguration & config)
+HDFSClientParameters loadHDFSClientParameters(
+    const String & uri_str, const Poco::Util::AbstractConfiguration & config, HDFSDatanodeCheck datanode_check)
 {
     Poco::URI uri = parseURI(uri_str);
     if (uri.getHost().empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Illegal HDFS URI: {}", uri.toString());
+    const String uri_host = uri.getHost();
+    const UInt16 uri_port = uri.getPort();
 
     HDFS::Configuration configuration;
     /// `libhdfs3_conf` is a setting of the server, also for the disks defined in SQL, whose configuration has only their arguments:
     /// the server exported it to libhdfs3 for all clients. A relative path is relative to the working directory, or, if there is
     /// no such file, to the directory of the main configuration file.
     const auto global_context = Context::getGlobalContextInstance();
-    const Poco::Util::AbstractConfiguration & server_config = global_context ? global_context->getConfigRef() : config;
+    const Poco::Util::AbstractConfiguration & server_config = global_context ? global_context->getConfigRefSlow() : config;
     if (String file = server_config.getString("hdfs.libhdfs3_conf", ""); !file.empty())
     {
         if (fs::path(file).is_relative() && !fs::exists(file))
@@ -200,6 +203,9 @@ HDFSClientParameters loadHDFSClientParameters(const String & uri_str, const Poco
     return HDFSClientParameters{
         .host = uri.getHost(),
         .port = uri.getPort(),
+        .uri_host = uri_host,
+        .uri_port = uri_port,
+        .datanode_check = datanode_check,
         .user = std::move(user),
         .configuration = std::move(configuration),
         .kerberos = std::move(kerberos),
@@ -241,7 +247,17 @@ HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters)
             credentials.user = user.empty() ? getProcessUserName() : user;
     }
 
-    return HDFS::Client::create(parameters.host, parameters.port, std::move(credentials), configuration);
+    /// The client connects to the datanodes that the namenode returns, and they are checked with `remote_url_allow_hosts`,
+    /// see `HDFS::DatanodeHostFilter`. There is no global context without the server, for example, in the examples.
+    HDFS::DatanodeHostFilter datanode_host_filter;
+    const auto global_context = Context::getGlobalContextInstance();
+    if (global_context && parameters.datanode_check != HDFSDatanodeCheck::Never)
+    {
+        datanode_host_filter.filter = &global_context->getRemoteHostFilter();
+        if (parameters.datanode_check == HDFSDatanodeCheck::WhileEndpointIsAllowed)
+            datanode_host_filter.disk_endpoint.emplace(parameters.uri_host, parameters.uri_port);
+    }
+    return HDFS::Client::create(parameters.host, parameters.port, std::move(credentials), configuration, std::move(datanode_host_filter));
 }
 
 HDFS::ClientPtr createHDFSClient(const String & uri_str, const Poco::Util::AbstractConfiguration & config)

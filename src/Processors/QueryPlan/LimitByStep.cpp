@@ -39,6 +39,7 @@ namespace Setting
     extern const SettingsUInt64 prefer_external_sort_block_bytes;
     extern const SettingsUInt64 max_bytes_before_external_limit_by;
     extern const SettingsDouble max_bytes_ratio_before_external_limit_by;
+    extern const SettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const SettingsString temporary_files_codec;
     extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
@@ -50,6 +51,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 prefer_external_sort_block_bytes;
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_before_external_limit_by;
     extern const QueryPlanSerializationSettingsDouble max_bytes_ratio_before_external_limit_by;
+    extern const QueryPlanSerializationSettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
     extern const QueryPlanSerializationSettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const QueryPlanSerializationSettingsString temporary_files_codec;
     extern const QueryPlanSerializationSettingsNonZeroUInt64 temporary_files_buffer_size;
@@ -84,6 +86,7 @@ LimitByStep::Settings::Settings(const DB::Settings & settings_)
     max_bytes_before_external_limit_by = settings_[Setting::max_bytes_before_external_limit_by];
     max_bytes_ratio_before_external_limit_by = settings_[Setting::max_bytes_ratio_before_external_limit_by];
 
+    max_external_merge_fan_in = settings_[Setting::max_external_merge_fan_in];
     min_free_disk_space = settings_[Setting::min_free_disk_space_for_temporary_data];
     temporary_files_codec = settings_[Setting::temporary_files_codec];
     temporary_files_buffer_size = settings_[Setting::temporary_files_buffer_size];
@@ -105,6 +108,7 @@ LimitByStep::Settings::Settings(const QueryPlanSerializationSettings & settings_
     max_bytes_before_external_limit_by = settings_[QueryPlanSerializationSetting::max_bytes_before_external_limit_by];
     max_bytes_ratio_before_external_limit_by = settings_[QueryPlanSerializationSetting::max_bytes_ratio_before_external_limit_by];
 
+    max_external_merge_fan_in = settings_[QueryPlanSerializationSetting::max_external_merge_fan_in];
     min_free_disk_space = settings_[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data];
     temporary_files_codec = settings_[QueryPlanSerializationSetting::temporary_files_codec];
     temporary_files_buffer_size = clampTemporaryFilesBufferSize(settings_[QueryPlanSerializationSetting::temporary_files_buffer_size]);
@@ -120,6 +124,10 @@ void LimitByStep::Settings::updatePlanSettings(QueryPlanSerializationSettings & 
         plan_settings[QueryPlanSerializationSetting::max_bytes_before_external_limit_by] = max_bytes_before_external_limit_by;
         plan_settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_limit_by] = max_bytes_ratio_before_external_limit_by;
     }
+
+    /// Unlimited merging uses the reader's default without introducing a new setting name.
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_MERGE_FAN_IN && max_external_merge_fan_in != 0)
+        plan_settings[QueryPlanSerializationSetting::max_external_merge_fan_in] = max_external_merge_fan_in;
 
     plan_settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data] = min_free_disk_space;
     plan_settings[QueryPlanSerializationSetting::temporary_files_codec] = temporary_files_codec;
@@ -218,6 +226,7 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
             external_threshold,
             tmp_data_on_disk,
             settings.min_free_disk_space,
+            settings.max_external_merge_fan_in,
             settings.max_block_size,
             settings.prefer_external_sort_block_bytes,
             preservesInputOrder(),
@@ -349,17 +358,13 @@ void LimitByStep::serialize(Serialization & ctx) const
     /// not serialized: `limitPushDown` sets it again when the follower optimizes a plan that contains the
     /// `LIMIT`. Without the hint, a spilling `LIMIT BY` reads its whole input, which changes no result.
     const bool write_input_order = ctx.step_version >= 1 && !ctx.for_cache_key && preservesInputOrder();
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_LIMIT_BY_ALWAYS_READ_TILL_END)
-    {
-        UInt8 flags = always_read_till_end ? 1 : 0;
-        if (write_input_order)
-            flags |= 2;
-        writeIntBinary(flags, ctx.out);
-    }
+    UInt8 flags = always_read_till_end ? 1 : 0;
+    if (write_input_order)
+        flags |= 2;
+    writeIntBinary(flags, ctx.out);
 
     writeVarUInt(group_length, ctx.out);
     writeVarUInt(group_offset, ctx.out);
-
 
     writeVarUInt(columns.size(), ctx.out);
     for (const auto & column : columns)
@@ -371,19 +376,16 @@ void LimitByStep::serialize(Serialization & ctx) const
 
 QueryPlanStepPtr LimitByStep::deserialize(Deserialization & ctx)
 {
-    bool always_read_till_end = true;
-    bool preserve_input_order = false;
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_LIMIT_BY_ALWAYS_READ_TILL_END)
-    {
-        UInt8 flags = 0;
-        readIntBinary(flags, ctx.in);
-        const UInt8 known_flags = ctx.step_version >= 1 ? 3 : 1;
-        if (flags & ~known_flags)
-            throw Exception(ErrorCodes::CORRUPTED_DATA, "LimitByStep: unsupported flags={} in this version", static_cast<size_t>(flags));
+    UInt8 flags = 0;
+    readIntBinary(flags, ctx.in);
+    UInt8 known_flags = 1;
+    if (ctx.step_version >= 1)
+        known_flags = 3;
+    if (flags & ~known_flags)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "LimitByStep: unsupported flags={} in this version", static_cast<size_t>(flags));
 
-        always_read_till_end = flags & 1;
-        preserve_input_order = flags & 2;
-    }
+    const bool always_read_till_end = flags & 1;
+    const bool preserve_input_order = flags & 2;
 
     UInt64 group_length = 0;
     UInt64 group_offset = 0;
@@ -403,7 +405,7 @@ QueryPlanStepPtr LimitByStep::deserialize(Deserialization & ctx)
     if (preserve_input_order)
     {
         SortDescription input_order;
-        deserializeSortDescription(input_order, ctx.in, ctx.version, ctx.max_type_complexity);
+        deserializeSortDescription(input_order, ctx.in, ctx.max_type_complexity);
         step->preserveInputOrder(std::move(input_order));
     }
     return step;

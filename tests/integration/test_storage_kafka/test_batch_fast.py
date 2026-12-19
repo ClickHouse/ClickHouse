@@ -7,7 +7,7 @@ import random
 import threading
 import time
 
-from kafka import KafkaProducer
+import confluent_kafka
 import kafka.errors
 import pytest
 
@@ -311,9 +311,9 @@ def test_kafka_json_as_string(kafka_cluster):
     )
 
     # 'tombstone' record (null value) = marker of deleted record
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(cluster.kafka_port),
-        value_serializer=k.producer_serializer,
+    producer = k.get_kafka_producer(
+        cluster.kafka_port,
+        k.producer_serializer,
         key_serializer=k.producer_serializer,
     )
     producer.send(topic="kafka_json_as_string", key="xxx")
@@ -469,7 +469,7 @@ def test_kafka_consumer_hang(kafka_cluster):
     # which will trigger REBALANCE_IN_PROGRESS,
     # and which can lead to consumer hang.
     with kafka_cluster.pause_container("kafka1"):
-        instance.wait_for_log_line(f"{kafka_table}.*heartbeat error")
+        instance.wait_for_log_line(f"{kafka_table}.*The heartbeat failed")
 
     # logging.debug("Attempt to drop")
     instance.query(f"DROP TABLE test.{kafka_table}")
@@ -479,9 +479,9 @@ def test_kafka_consumer_hang(kafka_cluster):
         DROP TABLE test.{kafka_table}_view;
     """)
 
-    # original problem appearance was a sequence of the following messages in librdkafka logs:
-    # BROKERFAIL -> |ASSIGN| -> REBALANCE_IN_PROGRESS -> "waiting for rebalance_cb" (repeated forever)
-    # so it was waiting forever while the application will execute queued rebalance callback
+    # The original problem (with the librdkafka library, which is not used anymore) was a sequence of
+    # BROKERFAIL -> |ASSIGN| -> REBALANCE_IN_PROGRESS -> "waiting for rebalance_cb" (repeated forever),
+    # so it was waiting forever for the application to execute the queued rebalance callback.
 
     # from a user perspective: we expect no hanging 'drop' queries
     assert int(instance.query("select count() from system.processes where query_kind = 'Drop'")) == 0
@@ -543,7 +543,7 @@ def test_kafka_consumer_hang2(kafka_cluster):
     instance.query(f"SELECT * FROM test.{kafka_table}_2")
 
     # first consumer has pending rebalance callback unprocessed (no poll after select)
-    # one of those queries was failing because of
+    # one of those queries was failing with librdkafka (which is not used anymore) because of
     # https://github.com/edenhill/librdkafka/issues/2077
     # https://github.com/edenhill/librdkafka/issues/2898
     instance.query(f"DROP TABLE test.{kafka_table}")
@@ -1019,6 +1019,112 @@ def test_kafka_materialized_view(kafka_cluster, create_query_generator):
 
 
 @pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
+def test_kafka_transactional_producer(kafka_cluster, create_query_generator):
+    """
+    A producer writes to the topic in transactions and aborts some of them. The consumer reads
+    only what is committed (`isolation.level` is `read_committed` by default): it skips the
+    records of the aborted transactions and the transaction markers, keeps the records written
+    without a transaction, and continues after an aborted transaction at the end of the partition.
+    """
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+    topic_name = f"transactional_producer_{suffix}"
+    timeout = 60
+
+    with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        create_query = create_query_generator(
+            kafka_table,
+            "key UInt64, value String",
+            topic_list=topic_name,
+            consumer_group=topic_name,
+            settings={"kafka_flush_interval_ms": 1000},
+        )
+        instance.query(f"""
+            {create_query};
+            CREATE TABLE test.{kafka_table}_view (key UInt64, value String)
+                ENGINE = MergeTree()
+                ORDER BY key;
+            CREATE MATERIALIZED VIEW test.{kafka_table}_consumer TO test.{kafka_table}_view AS
+                SELECT * FROM test.{kafka_table};
+        """)
+
+        producer = confluent_kafka.Producer(
+            {
+                "bootstrap.servers": f"localhost:{kafka_cluster.kafka_port}",
+                "transactional.id": topic_name,
+            }
+        )
+        producer.init_transactions(timeout)
+
+        def messages(keys, value):
+            return [json.dumps({"key": key, "value": value}) for key in keys]
+
+        def on_delivery(error, _message):
+            assert error is None, f"Failed to deliver a message: {error}"
+
+        def begin_transaction(keys, value):
+            producer.begin_transaction()
+            for message in messages(keys, value):
+                producer.produce(topic_name, message, on_delivery=on_delivery)
+            # `abort_transaction` drops the records that are not sent yet, and the test needs
+            # the aborted records in the log: otherwise there is nothing to skip.
+            assert producer.flush(timeout) == 0
+
+        def check(expected):
+            assert_eq_with_retry(
+                instance,
+                f"SELECT key, value FROM test.{kafka_table}_view ORDER BY key",
+                "".join(f"{key}\t{value}\n" for key, value in expected),
+                retry_count=120,
+            )
+
+        # An aborted transaction at the beginning of the partition.
+        begin_transaction(range(0, 10), "aborted")
+        producer.abort_transaction(timeout)
+
+        begin_transaction(range(10, 20), "committed")
+        producer.commit_transaction(timeout)
+
+        expected = [(key, "committed") for key in range(10, 20)]
+        check(expected)
+
+        # From here on the consumer follows the end of the partition, so it can meet a transaction
+        # that is still open. Records written without a transaction while a transaction is open
+        # come after its records: they are not returned until it ends, and stay when it is aborted.
+        begin_transaction(range(20, 30), "aborted")
+        k.kafka_produce(kafka_cluster, topic_name, messages(range(30, 40), "no transaction"))
+        producer.abort_transaction(timeout)
+
+        begin_transaction(range(40, 50), "committed")
+        producer.commit_transaction(timeout)
+
+        # An aborted transaction at the end of the partition.
+        begin_transaction(range(50, 60), "aborted")
+        producer.abort_transaction(timeout)
+
+        expected += [(key, "no transaction") for key in range(30, 40)]
+        expected += [(key, "committed") for key in range(40, 50)]
+        check(expected)
+
+        # The consumer is at the end of the partition, after the records and the marker of the
+        # aborted transaction, and it has to continue from there.
+        begin_transaction(range(60, 70), "committed")
+        producer.commit_transaction(timeout)
+
+        expected += [(key, "committed") for key in range(60, 70)]
+        check(expected)
+
+        instance.query(f"""
+            DROP TABLE test.{kafka_table}_consumer;
+            DROP TABLE test.{kafka_table}_view;
+            DROP TABLE test.{kafka_table};
+        """)
+
+
+@pytest.mark.parametrize(
     "create_query_generator, log_line",
     [
         (
@@ -1107,7 +1213,7 @@ def test_kafka_recreate_kafka_table(kafka_cluster, create_query_generator, log_l
 )
 def test_librdkafka_compression(kafka_cluster, create_query_generator, log_line):
     """
-    Regression for UB in snappy-c (that is used in librdkafka),
+    Regression for UB in snappy-c (that was used in librdkafka, which is not used anymore),
     backport pr is [1].
 
       [1]: https://github.com/ClickHouse-Extras/librdkafka/pull/3
@@ -1730,9 +1836,9 @@ def test_kafka_virtual_columns2(kafka_cluster, create_query_generator, log_line)
                 """
             )
 
-            producer = KafkaProducer(
-                bootstrap_servers="localhost:{}".format(cluster.kafka_port),
-                value_serializer=k.producer_serializer,
+            producer = k.get_kafka_producer(
+                cluster.kafka_port,
+                k.producer_serializer,
                 key_serializer=k.producer_serializer,
             )
 
@@ -1861,7 +1967,7 @@ def test_kafka_producer_consumer_separate_settings(
         )
     )
 
-    # Let's create an mv to initialize the librdkafka consumers
+    # Let's create an mv to initialize the consumers
     instance.query(f"CREATE MATERIALIZED VIEW test.{kafka_table}_view ENGINE=MergeTree ORDER BY tuple() AS SELECT * FROM test.{kafka_table}")
     instance.wait_for_log_line(f"{kafka_table}.*Created #0 consumer")
     instance.query(f"DROP TABLE test.{kafka_table}_view")
@@ -1870,7 +1976,7 @@ def test_kafka_producer_consumer_separate_settings(
     assert instance.contains_in_log(f"{kafka_table}.*Kafka producer created")
     assert instance.contains_in_log(f"{kafka_table}.*Created #0 consumer")
 
-    kafka_conf_warnings = instance.grep_in_log(f"{kafka_table}.*rdk:CONFWARN")
+    kafka_conf_warnings = instance.grep_in_log(f"{kafka_table}.*skips property")
 
     assert kafka_conf_warnings.strip() != ''
 
@@ -1954,7 +2060,7 @@ def test_kafka_password_not_logged(kafka_cluster, create_query_generator):
         )
     )
 
-    # Create an mv to initialize the librdkafka consumers
+    # Create an mv to initialize the consumers
     instance.query(f"CREATE MATERIALIZED VIEW test.{kafka_table}_view ENGINE=MergeTree ORDER BY tuple() AS SELECT * FROM test.{kafka_table}")
     instance.wait_for_log_line(f"{kafka_table}.*Created #0 consumer")
     instance.query(f"DROP TABLE test.{kafka_table}_view")
@@ -1964,8 +2070,8 @@ def test_kafka_password_not_logged(kafka_cluster, create_query_generator):
 
     # The property-logging loops ran for both the consumer and the producer,
     # but they hid the values of the sensitive properties. `sasl.username` is
-    # hidden because librdkafka marks it with the _RK_SENSITIVE flag, not
-    # because of the name, so it validates the generated blacklist.
+    # hidden because it is in the list of the sensitive properties, not
+    # because of the name.
     for client_type in ["Consumer", "Producer"]:
         for property_name in ["sasl.username", "sasl.password"]:
             assert instance.contains_in_log(
@@ -2724,7 +2830,7 @@ def test_commits_of_unprocessed_messages_on_drop(kafka_cluster, create_query_gen
 # to do more job in a single pass, and give more rest for a thread.
 # But in cases of some peaky loads in kafka topic the current contract sounds more predictable and
 # easier to understand, so let's keep it as is for now.
-# also we can came to eof because we drained librdkafka internal queue too fast
+# also, with librdkafka, we could come to eof because we drained its internal queue too fast
 @pytest.mark.parametrize(
     "create_query_generator",
     [k.generate_old_create_table_query, k.generate_new_create_table_query],
@@ -3221,10 +3327,7 @@ def test_issue26643(kafka_cluster, create_query_generator):
     suffix = k.random_string(6)
     kafka_table = f"kafka_{suffix}"
 
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port),
-        value_serializer=k.producer_serializer,
-    )
+    producer = k.get_kafka_producer(kafka_cluster.kafka_port, k.producer_serializer)
     topic_name = "test_issue26643" + k.get_topic_postfix(create_query_generator)
     thread_per_consumer = k.must_use_thread_per_consumer(create_query_generator)
 
@@ -3630,9 +3733,9 @@ def test_system_kafka_consumers_rebalance(kafka_cluster, max_retries=15):
     # based on test_kafka_consumer_hang2
     admin_client = k.get_admin_client(kafka_cluster)
 
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(cluster.kafka_port),
-        value_serializer=k.producer_serializer,
+    producer = k.get_kafka_producer(
+        cluster.kafka_port,
+        k.producer_serializer,
         key_serializer=k.producer_serializer,
     )
 
@@ -3749,9 +3852,9 @@ def test_system_kafka_consumers_rebalance_mv(kafka_cluster, max_retries=15):
 
     admin_client = k.get_admin_client(kafka_cluster)
 
-    producer = KafkaProducer(
-        bootstrap_servers="localhost:{}".format(cluster.kafka_port),
-        value_serializer=k.producer_serializer,
+    producer = k.get_kafka_producer(
+        cluster.kafka_port,
+        k.producer_serializer,
         key_serializer=k.producer_serializer,
     )
 
