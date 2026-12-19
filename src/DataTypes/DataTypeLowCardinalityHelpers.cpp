@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeTuple.h>
 
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 
 
 namespace DB
@@ -29,6 +30,8 @@ extern const int LOGICAL_ERROR;
 
 DataTypePtr recursiveRemoveLowCardinality(const DataTypePtr & type)
 {
+    checkStackSize();
+
     if (!type)
         return type;
 
@@ -99,6 +102,8 @@ DataTypePtr recursiveRemoveLowCardinality(const DataTypePtr & type)
 /// leaving genuine LowCardinality(T) columns intact.
 static ColumnPtr recursiveRemoveLowCardinalityImpl(const ColumnPtr & column, bool remove_native)
 {
+    checkStackSize();
+
     ColumnPtr res = column;
 
     /// To support entering Nullable(Tuple)

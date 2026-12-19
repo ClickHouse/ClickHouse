@@ -42,6 +42,12 @@ public:
         return writer->getIndexGranularity();
     }
 
+    /// Fixes the last granule to the number of rows written. Call once, after the last block.
+    void finalizeIndexGranularity()
+    {
+        writer->finalizeIndexGranularity();
+    }
+
     [[nodiscard]] MergeTreeWriterSettings getWriterSettings() const
     {
         return writer->getWriterSettings();
@@ -72,9 +78,11 @@ protected:
     /// Remove all columns in @empty_columns, except that one column is always kept, because a
     /// part with no columns cannot be loaded. Also, clears checksums
     /// and columns array. Return set of removed files names.
+    /// The streams of a column are taken from `columns_substreams` when they are recorded there.
     NameSet removeEmptyColumnsFromPart(
         const MergeTreeDataPartPtr & data_part,
         NamesAndTypesList & columns,
+        const ColumnsSubstreams & columns_substreams,
         const NameSet & empty_columns,
         SerializationInfoByName & serialization_infos,
         MergeTreeData::DataPart::Checksums & checksums);
