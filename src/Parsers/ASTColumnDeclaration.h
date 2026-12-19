@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/IAST.h>
-#include <Storages/ColumnDefault.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -21,8 +20,6 @@ enum class ColumnDefaultSpecifier : UInt8
 
 const char * toString(ColumnDefaultSpecifier kind);
 ColumnDefaultSpecifier columnDefaultSpecifierFromString(std::string_view str);
-ColumnDefaultSpecifier toColumnDefaultSpecifier(ColumnDefaultKind kind);
-ColumnDefaultKind toColumnDefaultKind(ColumnDefaultSpecifier specifier);
 
 /** Name, type, default-specifier, default-expression, comment-expression.
  *  The type is optional if default-expression is specified.

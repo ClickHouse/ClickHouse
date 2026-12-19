@@ -122,7 +122,6 @@ EXCEPTIONS = {
 
     ("src/Parsers/ASTSystemQuery.h", "Server/ServerType.h"),
 
-    ("src/Parsers/ASTColumnDeclaration.h", "Storages/ColumnDefault.h"),
 
 
 
