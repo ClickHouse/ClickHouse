@@ -590,7 +590,7 @@ struct AggregatedDataVariants : private boost::noncopyable
         std::optional<size_t> keys_with_empty_string = std::nullopt;
     };
 
-    void init(Type type_, std::optional<SizeHint> size_hint = std::nullopt);
+    void init(Type type_, const std::optional<SizeHint> & size_hint = std::nullopt);
     /// Number of rows (different keys).
     size_t size() const;
     /// The number of keys with an empty string in a table of fixed-width keys and one `String` (see
