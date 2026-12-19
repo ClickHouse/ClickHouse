@@ -3,8 +3,9 @@
 # Tag no-fasttest: needs MinIO; S3 and HDFS are not in the fast test build
 # Tag no-replicated-database: a named collection exists only on the server that created it, so other replicas cannot create the tables
 
-# A new `CREATE TABLE ... AS f(...)` without a column list, where `f` is `url`, `s3` or `hdfs`, is stored as a table
-# of the engine of the function (`URL`, `S3`, `HDFS`), with the same arguments without `structure`.
+# A new `CREATE TABLE ... AS f(...)` without a column list, where `f` is `url`, `s3`, `gcs`, `cosn`, `oss` or `hdfs`,
+# is stored as a table of the engine of the function (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `HDFS`), with the same
+# arguments without `structure`.
 # A query with a column list, a call with `SETTINGS`, a relative URL and a `url` of another backend keep the function.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -55,6 +56,9 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_s3_partition AS s3('${s3_url}', 'test', 'testtest', 'token', 'CSV', 'x UInt32, s String', 'wildcard');
     CREATE TABLE t_s3_kv AS s3('${s3_url}', format = 'CSV', structure = 'x UInt32, s String');
     CREATE TABLE t_s3_collection AS s3(s3_conn, filename = '${CLICKHOUSE_DATABASE}/a.csv', format = 'CSV', structure = 'x UInt32, s String');
+    CREATE TABLE t_gcs AS gcs('${s3_url}', 'CSV', 'x UInt32, s String');
+    CREATE TABLE t_cosn AS cosn('${s3_url}', 'CSV', 'x UInt32, s String');
+    CREATE TABLE t_oss AS oss('${s3_url}', 'CSV', 'x UInt32, s String');
 
     CREATE TABLE t_hdfs AS hdfs('hdfs://localhost:12222/a.tsv', 'TSV', 'x UInt32');
 "
