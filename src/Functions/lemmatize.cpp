@@ -30,8 +30,8 @@ namespace
 struct LemmatizeImpl
 {
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         const Lemmatizer & lemmatizer)
@@ -128,8 +128,10 @@ Set `allow_experimental_nlp_functions = 1` to enable it.
 </Warning>
 
 Performs lemmatization on a given word.
-The English model (`en`) is built in. It is the LemmaGen model trained on the MULTEXT English lexicon,
-licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+The English model (`en`) is built in. It is the English LemmaGen model of [lemmagen3](https://github.com/vpodpecan/lemmagen3) by Vid Podpečan,
+induced from the English lexicon of [MULTEXT-East free lexicons 4.0](http://hdl.handle.net/11356/1041) by Tomaž Erjavec et al. (Jožef Stefan Institute).
+LemmaGen is described in: Matjaž Juršič, Igor Mozetič, Tomaž Erjavec, Nada Lavrač, "LemmaGen: Multilingual Lemmatisation with Induced Ripple-Down Rules", 2010.
+The model and the lexicons are licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 Models for other languages can be obtained from [github](https://github.com/vpodpecan/lemmagen3/tree/master/src/lemmagen3/models)
 and specified in the server configuration, which also overrides the built-in model:
 

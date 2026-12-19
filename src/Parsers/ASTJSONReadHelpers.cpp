@@ -10,6 +10,7 @@
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTTTLElement.h>
 #include <Common/checkStackSize.h>
 #include <IO/ReadHelpers.h>
 
@@ -92,11 +93,17 @@ void rejectArgumentlessFunctions(const IAST & ast, const char * key)
             "Function '{}' for key '{}' has no 'arguments' list during AST JSON deserialization, "
             "which the SQL parser produces only outside an expression", function->name, key);
 
+    /// The codec of `TTL ... RECOMPRESS` is a child of the element, but it is not an expression:
+    /// `ParserCodec` leaves a codec such as `LZ4` without a list of arguments, and
+    /// `ASTTTLElement::readJSON` checks the shape of this child itself.
+    const auto * ttl_element = ast.as<ASTTTLElement>();
+
     /// A nested query is walked too: `ParserSubquery` accepts only a SELECT, which has no such slot.
     for (const auto & child : ast.children)
     {
-        if (child)
-            rejectArgumentlessFunctions(*child, key);
+        if (!child || (ttl_element && child == ttl_element->recompression_codec))
+            continue;
+        rejectArgumentlessFunctions(*child, key);
     }
 }
 

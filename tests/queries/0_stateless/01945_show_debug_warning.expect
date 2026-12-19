@@ -15,7 +15,7 @@ set history_file $CLICKHOUSE_TMP/$basename.history
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 
 expect_after {
     # Do not ignore eof from expect
