@@ -1817,6 +1817,15 @@ Possible values:
 - 1 — Function `locate` accepts arguments `(needle, haystack, [, start_pos])` (MySQL-compatible behavior)
 )", 0, \
         {"24.3", false, true, "Increase compatibility with MySQL's locate function."}) \
+    DECLARE(Bool, function_concat_appends_elements_to_arrays_and_tuples, true, R"(
+Controls the function [concat](/reference/functions/regular-functions/string-functions#concat) and the `||` operator when the first argument is an array or a tuple and the other arguments are not all of that kind.
+
+Possible values:
+
+- 0 — All arguments are converted to strings and concatenated, as in versions before 27.1: `[1, 2] || 3` returns `'[1,2]3'`.
+- 1 — The other values are added as elements: `[1, 2] || 3` returns `[1, 2, 3]`, and `(1, 2) || 3` returns `(1, 2, 3)`.
+)", 0, \
+        {"27.1", false, true, "`concat` and `||` add a value to a leading array or tuple as an element, instead of converting all arguments to strings."}) \
     \
     DECLARE(Bool, group_by_use_nulls, false, R"(
 Changes the way the [GROUP BY clause](/reference/statements/select/group-by) treats the types of aggregation keys.
@@ -2668,6 +2677,8 @@ Logs index statistics per part
         {"25.8", false, false, "New setting."}) \
     DECLARE(Bool, materialize_statistics_on_insert, true, R"(
 If statistics are build and materialized for newly inserted parts. Even if disabled, statistics are still be build and stored during merges or by explicit MATERIALIZE STATISTICS. Only tables whose current size plus the size of the block being written, does not exceed `materialize_statistics_on_insert_max_table_size` are affected.
+
+See also [exclude_materialize_statistics_on_insert](#exclude_materialize_statistics_on_insert).
 )", 0, \
         {"26.8", false, true, "Materialize column statistics on INSERT by default for tables below `materialize_statistics_on_insert_max_table_size`, so cost-based join reordering has good estimates on freshly-loaded dimension tables."}, \
         {"26.4", true, false, "Disable building statistics on INSERT by default, rely on merges instead"}, \
@@ -2676,6 +2687,44 @@ If statistics are build and materialized for newly inserted parts. Even if disab
 Only build and store column statistics for newly inserted parts (see `materialize_statistics_on_insert`) for tables whose current size plus the block being written, does not exceed this value. `0` means no size limit.
 )", 0, \
         {"26.8", 0, 26843545600, "New setting."}) \
+    DECLARE(String, exclude_materialize_statistics_on_insert, "", R"(
+Excludes specified columns from having statistics built and stored during INSERTs. The excluded columns' statistics will still be built and stored [during merges](/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge) or by an explicit
+[MATERIALIZE STATISTICS](/reference/statements/alter/statistics) query.
+
+The setting applies to explicitly declared statistics (`STATISTICS` clause) and implicitly created statistics (via setting
+[auto_statistics_types](/reference/settings/merge-tree-settings/other#auto_statistics_types)).
+
+The value is a comma-separated list of column names. Spaces around the commas are optional: `'a,b'` and `'a, b'` are the same list.
+Write a column name containing a dot, comma, space, or other special character in backquotes or as a string literal.
+Unknown column names are ignored. The list is parsed only when the INSERT builds statistics.
+
+Example:
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic';
+
+SET exclude_materialize_statistics_on_insert = 'b'; -- inserted parts get no statistics for `b`
+--SET exclude_materialize_statistics_on_insert = 'b, c'; -- neither column would get statistics on insert
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- only `a` and `c` get statistics
+
+-- since it is a session setting it can be set on a per-query level
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100, 100)
+SETTINGS exclude_materialize_statistics_on_insert = 'c';
+
+ALTER TABLE tab MATERIALIZE STATISTICS b; -- this query can be used to explicitly materialize statistics
+
+SET exclude_materialize_statistics_on_insert = DEFAULT; -- reset setting to default
+```
+)", 0, \
+        {"27.1", "", "", "New setting. Excludes provided columns from statistics materialization during INSERTs"}) \
     DECLARE_WITH_ALIAS(String, ignore_data_skipping_indexes, "", R"(
 Ignores the skipping indexes specified if used by the query.
 
@@ -3913,7 +3962,7 @@ Possible values:
     DECLARE(Float, reattach_tables_before_query_execution_probability, 0., R"(
 For testing purposes. Before every query, `DETACH` and `ATTACH` back each table of the current database with this probability, regardless of which tables the query uses and of its kind.
 
-Only tables of `Atomic` and `Ordinary` databases are reattached, except the `system` database. Tables that keep their data only in memory (`Memory`, `Buffer`, `Set` and `Join` with `persistent = 0`), dictionaries, tables with action locks (e.g. after `SYSTEM STOP MERGES`), tables currently in use by another query or DDL, and tables which the user cannot `DETACH` and `ATTACH` itself are skipped. The tables of a materialized view or an alias with action locks are skipped too. Nothing is reattached inside a transaction. Only the initial queries are affected, not the internal and the secondary ones.
+Only tables of `Atomic` and `Ordinary` databases are reattached, except the `system` database. Tables that keep their data only in memory (`Memory`, `Buffer`, `Set` and `Join` with `persistent = 0`), dictionaries, tables with action locks (e.g. after `SYSTEM STOP MERGES`), tables currently in use by another query or DDL, the temporary tables of a running `CREATE ... AS SELECT` or `CREATE OR REPLACE`, and tables which the user cannot `DETACH` and `ATTACH` itself are skipped. The tables of a materialized view or an alias with action locks are skipped too. Nothing is reattached inside a transaction. Only the initial queries are affected, not the internal and the secondary ones.
 
 Possible values:
 
@@ -4256,10 +4305,23 @@ The ratio of available memory that is allowed for `ORDER BY`. Once reached, exte
 
 For example, if set to `0.6`, `ORDER BY` will allow using `60%` of available memory (under the query's `max_memory_usage` and the server/user/merges limits) at the beginning of the execution, after that, it will start using external sort. The userspace page cache above `page_cache_min_size` counts as available memory.
 
-Note, that `max_bytes_before_external_sort` is still respected, spilling to disk will be done only if the sorting block is bigger then `max_bytes_before_external_sort`.
+Note, that `max_bytes_before_external_sort` is still respected, spilling to disk will be done only if the sorting block is bigger then `max_bytes_before_external_sort`, unless `min_bytes_before_external_sort` is set.
 )", 0, \
         {"25.1", 0.0, 0.5, "Enable automatic spilling to disk by default."}, \
         {"24.12", 0., 0., "New setting."}) \
+    DECLARE(UInt64, min_bytes_before_external_sort, 0, R"(
+The minimum size in bytes of the data of one sorting stream before external `ORDER BY` writes it to disk.
+
+If set, a stream writes its data to disk once it is bigger than this value and either it is bigger than `max_bytes_before_external_sort`, or the memory of the query is over `max_bytes_ratio_before_external_sort`. So `max_bytes_ratio_before_external_sort` takes effect even with a large `max_bytes_before_external_sort`, and the query that is over it because of other operators, for example a hash join that holds a large table, does not write every block as a separate small file.
+
+The value is capped by `max_bytes_before_external_sort` and by the threshold of `max_bytes_ratio_before_external_sort`, both divided by the number of streams, so the memory that the streams hold below it is bounded by these thresholds.
+
+Possible values:
+
+- A positive integer, the size in bytes.
+- `0` — a stream writes to disk only once it is bigger than `max_bytes_before_external_sort` and the memory of the query is over `max_bytes_ratio_before_external_sort`.
+)", 0, \
+        {"27.1", 0, 0, "New setting: the minimum size of the data of one sorting stream before external `ORDER BY` writes it to disk, so that `max_bytes_ratio_before_external_sort` takes effect even with a large `max_bytes_before_external_sort`."}) \
     DECLARE(UInt64, max_bytes_before_remerge_sort, 1000000000, R"(
 In case of `ORDER BY` with `LIMIT`, when the memory used by the blocks accumulated since the previous such step is higher than specified threshold, perform additional steps of merging blocks before final merge to keep just top `LIMIT` rows. Before spilling to disk because of `max_bytes_before_external_sort`, all accumulated blocks are counted.
 )", 0) \
@@ -5632,16 +5694,17 @@ Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adapt
 With this setting, repeated staged keys do not thaw a table, and a remembered verdict is ignored. The external aggregation settings still allow a growing frozen table to be written to disk and replaced with a new learning table.
 )", 0, \
         {"26.11", false, false, "New setting to keep the adaptive aggregator's local tables frozen whatever the repeats of the staged keys, ignoring a thaw verdict remembered in the hash-table statistics."}) \
-    DECLARE(Bool, adaptive_aggregator_combine_arg_min_max, true, R"(
-Lets the adaptive aggregator (see `enable_adaptive_aggregator`) combine rows of the same key that arrive close together into one, when every aggregate function is `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` or `min` by the same integer, `Decimal32`, `Decimal64`, date, time, `Enum` or `IPv4` column, optionally with `any` and `count`. Deduplication queries such as `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` then use less memory and often run faster, most when the table is sorted by the key or by time. The results are the same, except which of several rows with an equal ordering value `argMax` or `argMin` returns, and which row `any` takes its value from: it may be the row that `argMax` or `argMin` selects. Parallel aggregation does not define either anyway.
-)", 0, \
-        {"26.12", false, true, "New setting to combine rows of the same key in the adaptive aggregator when every aggregate function is argMax, argMin, max or min by the same column."}) \
+    DECLARE_WITH_ALIAS(Bool, adaptive_aggregator_combine_rows, true, R"(
+Lets the adaptive aggregator (see `enable_adaptive_aggregator`) combine rows of the same key that arrive close together into one, when the aggregate functions allow it, as `argMax`, `argMin`, `max`, `min`, `any`, `count` and `uniq` do. Deduplication queries such as `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` then use less memory and often run faster, most when the table is sorted by the key or by time. The results are the same, except which of several rows with an equal ordering value `argMax` or `argMin` returns, and which row `any` takes its value from: it may be the row that `argMax` or `argMin` selects. Parallel aggregation does not define either anyway. A `GROUP BY` without aggregate functions, or with `count` as its only one, keeps no values of the rows, so the adaptive aggregator combines its rows of the same key whatever this setting says.
+)", 0, adaptive_aggregator_combine_arg_min_max, \
+        {"27.1", true, true, "Renamed from `adaptive_aggregator_combine_arg_min_max`, which is now an alias of it, because the setting also combines the rows of other aggregate functions that do not need them on their own, as with any, count, or uniq of repeated values."}, \
+        {"26.12", false, true, "New setting to combine rows of the same key in the adaptive aggregator when every aggregate function is argMax, argMin, max or min by the same column. At the time the setting was named `adaptive_aggregator_combine_arg_min_max`, which is now an alias of it."}) \
     DECLARE(Bool, read_in_order_use_buffering, true, R"(
 Use buffering before merging while reading in order of primary key. It increases the parallelism of query execution
 )", 0, \
         {"24.7", false, true, "Use buffering before merging while reading in order of primary key"}) \
     DECLARE(UInt64, read_in_order_max_bytes_to_prefetch, 128_MiB, R"(
-Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, the streams are not concatenated: they are merged, as in the versions before 26.12.
+Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The limit is not smaller than `prefer_external_sort_block_bytes` for each stream, which is the amount that the merge buffers. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, the streams are not concatenated: they are merged, as in the versions before 26.12.
 )", 0, \
         {"26.12", 0, 134217728, "New setting to limit the memory for reading ahead the streams concatenated in order when reading a single part in order of the primary key."}) \
     DECLARE(UInt64, aggregation_in_order_max_block_bytes, 50000000, R"(
@@ -9665,6 +9728,8 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 └───┴──────┘
 ```
 
+Since version 27.1, filters are not applied inside a view whose query contains a table function with credentials, which `SHOW CREATE` shows as `[HIDDEN]`.
+
 Filters keyed on a table read through a view with `SQL SECURITY DEFINER` or `NONE` are not applied inside the view.
 
 <Warning>
@@ -9890,6 +9955,10 @@ Only has an effect in ClickHouse Cloud. Allow to read only from current availabi
 Only has an effect in ClickHouse Cloud. The maximum size of the buffer which is written to distributed cache servers, per write buffer. It is independent of the buffer which is written to the object storage: that one keeps growing towards the upload part size. If 0, `DBMS_DEFAULT_BUFFER_SIZE` (1 MiB) is used. The buffer starts at `adaptive_write_buffer_initial_size` and grows up to this size only as the stream is written, so that a part does not allocate it for every stream it writes.
 )", 0, \
         {"25.7", 0, 0, "New cloud setting"}) \
+    DECLARE(Bool, write_through_distributed_cache_skip_object_storage_write, false, R"(
+Only has an effect in ClickHouse Cloud. A setting used only for CI tests - a file which is written through the distributed cache is written to the cache only and not to the object storage, so the data is lost once the cache evicts it. Has no effect on a write which does not go through the distributed cache. It requires `ci_mode` to be enabled in the distributed cache client config: when it is not (the default, as in production), a query that routes a write through the distributed cache fails with `SUPPORT_IS_DISABLED`. A write which cannot be cached fails the query, whatever `distributed_cache_throw_on_error` is: the file would otherwise be stored nowhere.
+)", 0, \
+        {"27.1", false, false, "New setting (CI tests only) to write a file to the distributed cache without writing it to the object storage."}) \
     DECLARE(BoolAuto, table_engine_read_through_distributed_cache, Field("auto"), R"(
 Only has an effect in ClickHouse Cloud. Allow reading from distributed cache via table engines / table functions (s3, azure, Iceberg, Delta Lake, etc). `auto` (the default) means to read through the distributed cache when it is used for other reads, as decided by the server setting `enable_read_through_distributed_cache` and the setting `force_read_through_distributed_cache`. The cache is keyed on the object's ETag, so that an object overwritten in place is not served stale, or on the immutable identity of a data file taken from the table records (Iceberg, Delta Lake), so that no `HEAD` request is needed. An object without a strong ETag or such an identity is read from the object storage directly, as are reads that the cache server cannot repeat: `url` tables, `s3` reads with `NOSIGN` or with `headers`, data files with a fully qualified path (a Delta Lake shallow clone), and, unless the setting is `1`, `azure` reads.
 )", 0, \
@@ -10698,7 +10767,7 @@ Simple expressions using primary keys are preferred.
 If the setting is used on a cluster that consists of a single shard with multiple replicas, those replicas will be converted into virtual shards.
 Otherwise, it will behave same as for `SAMPLE` key, it will use multiple replicas of each shard.
 
-The expression is checked against the column-level `SELECT` grants of the user. For a view with `SQL SECURITY DEFINER` or `NONE` it is applied to the columns of the view; the body of the view is read without it.
+The expression is checked against the column-level `SELECT` grants of the user. For a view with `SQL SECURITY DEFINER` or `NONE` it is applied to the columns of the view; the body of the view is read without it. Since version 27.1, the same holds for a view whose query contains a table function with credentials, which `SHOW CREATE` shows as `[HIDDEN]`.
 )", BETA) \
     DECLARE(UInt64, parallel_replicas_custom_key_range_lower, 0, R"(
 Allows the filter type `range` to split the work evenly between replicas based on the custom range `[parallel_replicas_custom_key_range_lower, INT_MAX]`.
@@ -12281,9 +12350,12 @@ is translated to ClickHouse SQL, and Trino function names are mapped to their
 ClickHouse equivalents. The `SET` query is still parsed as plain SQL so that the
 dialect can be switched back.
 
-The dialect also aligns the query semantics with Trino: `join_use_nulls` is turned
-on, `use_variant_as_common_type` is turned off, and the query analyzer is turned on.
+The dialect also aligns the query semantics with Trino: `join_use_nulls` and (since
+version 26.12) `group_by_use_nulls` are turned on, `use_variant_as_common_type` is
+turned off, and the query analyzer is turned on.
 An explicit `SETTINGS` clause in the query still takes precedence.
+Since version 27.1, `sql_compatible_division_for_integers` is turned on as well: dividing
+two integers with `/` returns the quotient truncated toward zero, as in Trino.
 )", BETA, \
         {"26.10", false, false, "The `trino` dialect was moved to Beta."}, \
         {"26.9", false, false, "New setting to enable the `trino` value of the `dialect` setting, which translates Trino SQL syntax and maps Trino function names to ClickHouse equivalents."}) \
