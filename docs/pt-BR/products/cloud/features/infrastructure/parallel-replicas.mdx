@@ -369,6 +369,10 @@ nesta seção.
 | `max_parallel_replicas`                            | Número máximo de réplicas a serem usadas na execução da consulta em várias réplicas; se for especificado um número menor que o número de réplicas no cluster, os nós serão selecionados aleatoriamente. Esse valor também pode sofrer overcommit para acomodar o escalonamento horizontal. |
 | `parallel_replicas_min_number_of_rows_per_replica` | Ajuda a limitar o número de réplicas usadas com base no número de linhas que precisam ser processadas; o número de réplicas usadas é definido por: <br /> `estimated rows to read` / `min_number_of_rows_per_replica`.                                                                     |
 
+<Note>
+  Para que o ClickHouse decida, em cada consulta, se deve usar réplicas paralelas, consulte [Réplicas paralelas automáticas](/pt-BR/cloud/features/automatic-parallel-replicas).
+</Note>
+
 ## Investigando problemas com réplicas paralelas {#investigating-issues-with-parallel-replicas}
 
 Você pode verificar quais configurações estão sendo usadas para cada consulta na
