@@ -35,7 +35,8 @@ CreateQuery t (children 3)
  Identifier t
  Columns definition (children 1)
   ExpressionList (children 1)
-   ColumnDeclaration x (children 1)
+   ColumnDeclaration x (children 2)
+    Identifier x
     DataType UInt8
  Storage definition (children 1)
   Function Memory
