@@ -12,6 +12,7 @@ struct ObjectStorageQueueSettingsImpl;
 struct MutableColumnsAndConstraints;
 class StorageObjectStorageQueue;
 class SettingsChanges;
+struct Settings;
 struct StorageID;
 
 /// List of available types supported in ObjectStorageQueueSettings object
@@ -79,6 +80,9 @@ struct ObjectStorageQueueSettings
     Field get(const std::string & name);
 
     static bool hasBuiltin(std::string_view name);
+
+    /// The format settings whose values in `settings` differ from the defaults.
+    static SettingsChanges getFormatSettingsChanges(const Settings & settings);
 
 private:
     std::unique_ptr<ObjectStorageQueueSettingsImpl> impl;

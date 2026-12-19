@@ -9,6 +9,7 @@ namespace DB
 static const uint8_t BSON_DOCUMENT_END = 0x00;
 static const size_t BSON_OBJECT_ID_SIZE = 12;
 static const size_t BSON_DB_POINTER_SIZE = 12;
+static const uint32_t BSON_DATETIME_SCALE = 3; /// BSON datetime is milliseconds since the Unix epoch.
 using BSONSizeT = uint32_t;
 static const BSONSizeT MAX_BSON_SIZE = std::numeric_limits<BSONSizeT>::max();
 
