@@ -12067,6 +12067,11 @@ Enables the `ZXC` compression codec.
 )", BETA, \
         {"26.11", false, false, "The `ZXC` compression codec was moved to Beta."}, \
         {"26.8", false, false, "New setting to enable the experimental `ZXC` compression codec individually, without the `allow_experimental_codecs`."}) \
+    DECLARE(Bool, allow_recompress_column, false, R"(
+Allows `ALTER TABLE ... RECOMPRESS COLUMN`, which rewrites the stored data of a column with its current codec.
+The setting is checked when the `ALTER` is submitted; mutations that were already accepted are executed regardless of it.
+)", EXPERIMENTAL | FEATURE_GATE, \
+        {"27.1", false, false, "New setting to enable the experimental `ALTER TABLE ... RECOMPRESS COLUMN`."}) \
     DECLARE(Bool, allow_experimental_codecs_in_received_data, false, R"(
 Accept compressed blocks of the experimental and beta compression codecs (the ones enabled by an `enable_<codec>_codec` setting, and the `byte_mask` and `bit_mask` variants of `T64`) in compressed data received from a client or another server: `Data` packets of the native protocol, an HTTP request body with `decompress=1`, and the results of queries to other servers. The decoders of such codecs are not ready for data from untrusted sources. A block of such a codec, also nested in `Multiple`, is refused with an exception when the setting is disabled. ClickHouse itself sends only the `NONE`, `LZ4`, `LZ4HC` and `ZSTD` codecs over the network (see `network_compression_method`). Data parts, replication, backups and the `CODEC` clause of table definitions are not affected.
 )", EXPERIMENTAL, \
