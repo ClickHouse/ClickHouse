@@ -122,7 +122,8 @@ public:
         else if (c == '`')
         {
             /// A text that ends at the end of the line. The line break is a part of the text.
-            const char * begin = ++pos;
+            ++pos;
+            const char * begin = pos;
             while (pos < end && *pos != '\r' && *pos != '\n')
                 ++pos;
             token.kind = Token::Kind::Text;
@@ -489,7 +490,8 @@ private:
             throwError("expected '{'");
 
         checkSchemaStackSize();
-        if (++nesting > max_schema_nesting_depth)
+        ++nesting;
+        if (nesting > max_schema_nesting_depth)
             throwSchemaIsNestedTooDeeply();
         SCOPE_EXIT({ --nesting; });
 
@@ -520,7 +522,8 @@ private:
     void parseList(Token::Kind close, ParseItem && parse_item)
     {
         checkSchemaStackSize();
-        if (++nesting > max_schema_nesting_depth)
+        ++nesting;
+        if (nesting > max_schema_nesting_depth)
             throwSchemaIsNestedTooDeeply();
         SCOPE_EXIT({ --nesting; });
 

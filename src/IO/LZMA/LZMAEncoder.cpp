@@ -173,7 +173,8 @@ void LZMAEncoder::encodeBitTree(Probability * tree, UInt32 bit_count, UInt32 sym
     UInt32 model_index = 1;
     do
     {
-        const UInt32 bit = (symbol >> --bit_count) & 1;
+        --bit_count;
+        const UInt32 bit = (symbol >> bit_count) & 1;
         encodeBit(tree[model_index], bit);
         model_index = (model_index << 1) + bit;
     } while (bit_count != 0);
@@ -202,7 +203,8 @@ void LZMAEncoder::encodeDirectBits(UInt32 value, UInt32 bit_count)
         }
 
         range >>= 1;
-        if ((value >> --bit_count) & 1)
+        --bit_count;
+        if ((value >> bit_count) & 1)
             low += range;
     } while (bit_count != 0);
 }
@@ -1248,7 +1250,10 @@ UInt32 LZMAEncoder::optimumNormalStep(
             const UInt32 offset = cur + 1 + len_test;
 
             while (len_end < offset)
-                opts[++len_end].price = INFINITY_PRICE;
+            {
+                ++len_end;
+                opts[len_end].price = INFINITY_PRICE;
+            }
 
             const UInt32 cur_and_len_price = next_rep_match_price + getRepPrice(0, len_test, state_2, pos_state_next);
 
@@ -1274,7 +1279,10 @@ UInt32 LZMAEncoder::optimumNormalStep(
         UInt32 len_test = commonPrefixLength(buf, buf_back, 2, buf_avail);
 
         while (len_end < cur + len_test)
-            opts[++len_end].price = INFINITY_PRICE;
+        {
+            ++len_end;
+            opts[len_end].price = INFINITY_PRICE;
+        }
 
         const UInt32 len_test_temp = len_test;
         const UInt32 price = rep_match_price + getPureRepPrice(rep_index, state_, pos_state);
@@ -1325,7 +1333,10 @@ UInt32 LZMAEncoder::optimumNormalStep(
             const UInt32 offset = cur + len_test + 1 + len_test_2;
 
             while (len_end < offset)
-                opts[++len_end].price = INFINITY_PRICE;
+            {
+                ++len_end;
+                opts[len_end].price = INFINITY_PRICE;
+            }
 
             const UInt32 cur_and_len_price = next_rep_match_price + getRepPrice(0, len_test_2, state_2, pos_state_next);
 
@@ -1350,7 +1361,8 @@ UInt32 LZMAEncoder::optimumNormalStep(
         while (new_len > matches[count].len)
             ++count;
 
-        matches[count++].len = new_len;
+        matches[count].len = new_len;
+        ++count;
     }
 
     if (new_len >= start_len)
@@ -1358,7 +1370,10 @@ UInt32 LZMAEncoder::optimumNormalStep(
         const UInt32 normal_match_price = match_price + bit0Price(probs.is_rep[state_]);
 
         while (len_end < cur + new_len)
-            opts[++len_end].price = INFINITY_PRICE;
+        {
+            ++len_end;
+            opts[len_end].price = INFINITY_PRICE;
+        }
 
         UInt32 i = 0;
         while (start_len > matches[i].len)
@@ -1406,7 +1421,10 @@ UInt32 LZMAEncoder::optimumNormalStep(
                     const UInt32 offset = cur + len_test + 1 + len_test_2;
 
                     while (len_end < offset)
-                        opts[++len_end].price = INFINITY_PRICE;
+                    {
+                        ++len_end;
+                        opts[len_end].price = INFINITY_PRICE;
+                    }
 
                     cur_and_len_price = next_rep_match_price + getRepPrice(0, len_test_2, state_2, pos_state_next);
 
@@ -1422,7 +1440,8 @@ UInt32 LZMAEncoder::optimumNormalStep(
                     }
                 }
 
-                if (++i == count)
+                ++i;
+                if (i == count)
                     break;
             }
         }

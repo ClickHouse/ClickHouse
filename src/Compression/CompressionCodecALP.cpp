@@ -456,20 +456,24 @@ private:
         const size_t total_unencoded_size = ALP_UNENCODED_BLOCK_HEADER_SIZE + float_count * sizeof(T);
         if (total_encoded_size >= total_unencoded_size) // No compression gain
         {
-            *dest++ = ALP_UNENCODED_BLOCK_EXPONENT; // Unencoded block marker
+            *dest = ALP_UNENCODED_BLOCK_EXPONENT; // Unencoded block marker
+            ++dest;
             return ALPUtils<T>::writeUnencoded(source, float_count, dest);
         }
 
         // Exponent and Fraction Indices
-        *dest++ = block.params.exponent;
-        *dest++ = block.params.fraction;
+        *dest = block.params.exponent;
+        ++dest;
+        *dest = block.params.fraction;
+        ++dest;
 
         // Exception Count
         unalignedStoreLittleEndian<UInt16>(dest, static_cast<UInt16>(block.exceptions_count));
         dest += sizeof(UInt16);
 
         // Encoding Bit-Width
-        *dest++ = block.bits;
+        *dest = block.bits;
+        ++dest;
 
         // Frame of Reference Value
         unalignedStoreLittleEndian<Int64>(dest, block.frame_of_reference);
@@ -651,7 +655,10 @@ private:
         std::array<Estimation, ALP_PARAMS_ESTIMATION_SAMPLES> estimations{};
         UInt32 estimation_count = 0;
         for (const auto & [_, estimation] : estimations_map)
-            estimations[estimation_count++] = estimation;
+        {
+            estimations[estimation_count] = estimation;
+            ++estimation_count;
+        }
         std::sort(
             estimations.begin(),
             estimations.begin() + estimation_count,
@@ -761,7 +768,8 @@ private:
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP-encoded data, incomplete block header");
 
         // Read exponent byte and check for unencoded block marker
-        const UInt8 exponent = static_cast<UInt8>(*source++);
+        const UInt8 exponent = static_cast<UInt8>(*source);
+        ++source;
         if (exponent == ALP_UNENCODED_BLOCK_EXPONENT)
         {
             ALPUtils<T>::decompressUnencodedBlock(source, source_end, dest, dest_end, float_count);
@@ -778,7 +786,8 @@ private:
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP-encoded data, incomplete block header (encoded)");
 
         // Read fraction
-        const UInt8 fraction = static_cast<UInt8>(*source++);
+        const UInt8 fraction = static_cast<UInt8>(*source);
+        ++source;
         if (unlikely(fraction >= ALPFloatTraits<T>::EXPONENT_COUNT))
             throw Exception(
                 ErrorCodes::CANNOT_DECOMPRESS,
@@ -791,7 +800,8 @@ private:
         source += sizeof(UInt16);
 
         // Read bits
-        const UInt8 bits = static_cast<UInt8>(*source++);
+        const UInt8 bits = static_cast<UInt8>(*source);
+        ++source;
         if (unlikely(bits > sizeof(UInt64) * 8))
             throw Exception(
                 ErrorCodes::CANNOT_DECOMPRESS,
@@ -939,10 +949,12 @@ private:
     char * encodeDictParams(char * dest)
     {
         // Left Bit-Width
-        *dest++ = dict_params.left_bits;
+        *dest = dict_params.left_bits;
+        ++dest;
 
         // Dictionary Size
-        *dest++ = static_cast<UInt8>(dict_params.values.size());
+        *dest = static_cast<UInt8>(dict_params.values.size());
+        ++dest;
 
         // Write Dictionary Values
         for (const UInt16 left_part : dict_params.values)
@@ -1187,7 +1199,8 @@ private:
                 static_cast<UInt32>(ALP_RD_CUTTING_LIMIT));
 
         // Read dictionary size
-        const UInt8 dict_size = static_cast<UInt8>(*source++);
+        const UInt8 dict_size = static_cast<UInt8>(*source);
+        ++source;
         if (unlikely(dict_size == 0))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP(RD)-encoded data, invalid dictionary size: 0");
         if (unlikely(dict_size > ALP_RD_MAX_DICT_SIZE))
@@ -1370,8 +1383,10 @@ UInt32 CompressionCodecALP::doCompressData(const char * source, UInt32 source_si
 
     // Write ALP header
     char * meta_byte = dest;
-    *dest++ = ALP_CODEC_VERSION;
-    *dest++ = float_width;
+    *dest = ALP_CODEC_VERSION;
+    ++dest;
+    *dest = float_width;
+    ++dest;
     unalignedStoreLittleEndian<UInt16>(dest, ALP_BLOCK_MAX_FLOAT_COUNT);
     dest += sizeof(UInt16);
 
@@ -1427,7 +1442,8 @@ UInt32 CompressionCodecALP::doDecompressData(const char * source, UInt32 source_
     if (source_size < ALP_CODEC_HEADER_SIZE)
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP-encoded data, data has wrong header");
 
-    const UInt8 meta_byte = static_cast<UInt8>(*source++);
+    const UInt8 meta_byte = static_cast<UInt8>(*source);
+    ++source;
     const UInt8 codec_version = meta_byte & 0x0F;
     const UInt8 codec_variant = meta_byte >> 4 & 0x01;
     const bool codec_std_variant = codec_variant == 0;
@@ -1444,7 +1460,8 @@ UInt32 CompressionCodecALP::doDecompressData(const char * source, UInt32 source_
             "Cannot decompress ALP-encoded data, invalid meta byte with reserved bits set: {}",
             static_cast<UInt32>(meta_byte));
 
-    const UInt8 data_float_width = static_cast<UInt8>(*source++);
+    const UInt8 data_float_width = static_cast<UInt8>(*source);
+    ++source;
 
     const UInt16 block_float_count = unalignedLoadLittleEndian<UInt16>(source);
     source += sizeof(UInt16);

@@ -83,40 +83,59 @@ static void dumpProfileEvents(ProfileEventsSnapshot const & snapshot, DB::Mutabl
     for (size_t row = 0; row < rows; ++row)
     {
         size_t i = 0;
-        columns[i++]->insertData(host_name.data(), host_name.size());
-        columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
-        columns[i++]->insert(UInt64{snapshot.thread_id});
-        columns[i++]->insert(Type::INCREMENT);
+        columns[i]->insertData(host_name.data(), host_name.size());
+        ++i;
+        columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
+        ++i;
+        columns[i]->insert(UInt64{snapshot.thread_id});
+        ++i;
+        columns[i]->insert(Type::INCREMENT);
+        ++i;
     }
 }
 
 static void dumpMemoryTracker(ProfileEventsSnapshot const & snapshot, DB::MutableColumns & columns, String const & host_name)
 {
     size_t i = 0;
-    columns[i++]->insertData(host_name.data(), host_name.size());
-    columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
-    columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
-    columns[i++]->insert(Type::GAUGE);
-    columns[i++]->insertData(MemoryTracker::USAGE_EVENT_NAME, strlen(MemoryTracker::USAGE_EVENT_NAME));
+    columns[i]->insertData(host_name.data(), host_name.size());
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.thread_id));
+    ++i;
+    columns[i]->insert(Type::GAUGE);
+    ++i;
+    columns[i]->insertData(MemoryTracker::USAGE_EVENT_NAME, strlen(MemoryTracker::USAGE_EVENT_NAME));
+    ++i;
     columns[i]->insert(snapshot.memory_usage);
 
     i = 0;
-    columns[i++]->insertData(host_name.data(), host_name.size());
-    columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
-    columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
-    columns[i++]->insert(Type::GAUGE);
-    columns[i++]->insertData(MemoryTracker::PEAK_USAGE_EVENT_NAME, strlen(MemoryTracker::PEAK_USAGE_EVENT_NAME));
+    columns[i]->insertData(host_name.data(), host_name.size());
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.thread_id));
+    ++i;
+    columns[i]->insert(Type::GAUGE);
+    ++i;
+    columns[i]->insertData(MemoryTracker::PEAK_USAGE_EVENT_NAME, strlen(MemoryTracker::PEAK_USAGE_EVENT_NAME));
+    ++i;
     columns[i]->insert(snapshot.peak_memory_usage);
 }
 
 static void dumpTempDataOnDiskUsage(ProfileEventsSnapshot const & snapshot, DB::MutableColumns & columns, String const & host_name)
 {
     size_t i = 0;
-    columns[i++]->insertData(host_name.data(), host_name.size());
-    columns[i++]->insert(static_cast<UInt64>(snapshot.current_time));
-    columns[i++]->insert(static_cast<UInt64>(snapshot.thread_id));
-    columns[i++]->insert(Type::GAUGE);
-    columns[i++]->insertData(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME, strlen(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME));
+    columns[i]->insertData(host_name.data(), host_name.size());
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.current_time));
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(snapshot.thread_id));
+    ++i;
+    columns[i]->insert(Type::GAUGE);
+    ++i;
+    columns[i]->insertData(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME, strlen(DB::TemporaryDataOnDiskScope::USAGE_EVENT_NAME));
+    ++i;
     columns[i]->insert(snapshot.temp_data_on_disk_usage);
 }
 

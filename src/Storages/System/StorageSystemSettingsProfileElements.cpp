@@ -72,30 +72,41 @@ void StorageSystemSettingsProfileElements::fillData(MutableColumns & res_columns
 
     size_t i = 0;
     auto & column_profile_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[i]).getNestedColumn());
-    auto & column_profile_name_null_map = assert_cast<ColumnNullable &>(*res_columns[i++]).getNullMapData();
+    auto & column_profile_name_null_map = assert_cast<ColumnNullable &>(*res_columns[i]).getNullMapData();
+    ++i;
     auto & column_user_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[i]).getNestedColumn());
-    auto & column_user_name_null_map = assert_cast<ColumnNullable &>(*res_columns[i++]).getNullMapData();
+    auto & column_user_name_null_map = assert_cast<ColumnNullable &>(*res_columns[i]).getNullMapData();
+    ++i;
     auto & column_role_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[i]).getNestedColumn());
-    auto & column_role_name_null_map = assert_cast<ColumnNullable &>(*res_columns[i++]).getNullMapData();
-    auto & column_index = assert_cast<ColumnUInt64 &>(*res_columns[i++]).getData();
+    auto & column_role_name_null_map = assert_cast<ColumnNullable &>(*res_columns[i]).getNullMapData();
+    ++i;
+    auto & column_index = assert_cast<ColumnUInt64 &>(*res_columns[i]).getData();
+    ++i;
     auto & column_setting_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[i]).getNestedColumn());
-    auto & column_setting_name_null_map = assert_cast<ColumnNullable &>(*res_columns[i++]).getNullMapData();
+    auto & column_setting_name_null_map = assert_cast<ColumnNullable &>(*res_columns[i]).getNullMapData();
+    ++i;
     auto & column_value = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[i]).getNestedColumn());
-    auto & column_value_null_map = assert_cast<ColumnNullable &>(*res_columns[i++]).getNullMapData();
+    auto & column_value_null_map = assert_cast<ColumnNullable &>(*res_columns[i]).getNullMapData();
+    ++i;
     auto & column_min = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[i]).getNestedColumn());
-    auto & column_min_null_map = assert_cast<ColumnNullable &>(*res_columns[i++]).getNullMapData();
+    auto & column_min_null_map = assert_cast<ColumnNullable &>(*res_columns[i]).getNullMapData();
+    ++i;
     auto & column_max = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[i]).getNestedColumn());
-    auto & column_max_null_map = assert_cast<ColumnNullable &>(*res_columns[i++]).getNullMapData();
+    auto & column_max_null_map = assert_cast<ColumnNullable &>(*res_columns[i]).getNullMapData();
+    ++i;
     auto & column_writability = assert_cast<ColumnInt8 &>(assert_cast<ColumnNullable &>(*res_columns[i]).getNestedColumn());
-    auto & column_writability_null_map = assert_cast<ColumnNullable &>(*res_columns[i++]).getNullMapData();
+    auto & column_writability_null_map = assert_cast<ColumnNullable &>(*res_columns[i]).getNullMapData();
+    ++i;
     auto & column_inherit_profile = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[i]).getNestedColumn());
-    auto & column_inherit_profile_null_map = assert_cast<ColumnNullable &>(*res_columns[i++]).getNullMapData();
+    auto & column_inherit_profile_null_map = assert_cast<ColumnNullable &>(*res_columns[i]).getNullMapData();
+    ++i;
 
     auto add_rows_for_single_element = [&](const String & owner_name, AccessEntityType owner_type, const SettingsProfileElement & element, size_t & index)
     {
         size_t old_num_rows = column_profile_name.size();
         size_t new_num_rows = old_num_rows + 1;
-        size_t current_index = index++;
+        size_t current_index = index;
+        ++index;
 
         bool inserted_value = false;
         if (element.value && !element.setting_name.empty())

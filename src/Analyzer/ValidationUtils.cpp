@@ -547,7 +547,8 @@ void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size)
         const auto * node_to_process = nodes_to_process.back();
         nodes_to_process.pop_back();
 
-        if (++traversal_size > max_size)
+        ++traversal_size;
+        if (traversal_size > max_size)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Query tree is too big. Maximum: {}",
                 max_size);

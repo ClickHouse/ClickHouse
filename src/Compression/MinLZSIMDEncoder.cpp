@@ -134,7 +134,8 @@ void limitedLengths(const UInt64 * weights, const UInt8 * limits, UInt8 * length
     {
         if (weights[i] > 0)
         {
-            symbols[n++] = static_cast<UInt8>(i);
+            symbols[n] = static_cast<UInt8>(i);
+            ++n;
             max_limit = std::max(max_limit, limits[i]);
         }
     }
@@ -194,7 +195,10 @@ void limitedLengths(const UInt64 * weights, const UInt8 * limits, UInt8 * length
         }
         num_previous = 0;
         for (size_t pair = 0; pair + 1 < num_current; pair += 2)
-            previous[num_previous++] = current[pair] + current[pair + 1];
+        {
+            previous[num_previous] = current[pair] + current[pair + 1];
+            ++num_previous;
+        }
     }
 
     size_t level = 1;
@@ -496,11 +500,14 @@ Encoder::Encoder(const UInt8 * src_, size_t size_, UInt8 * dst, int level_, Scra
     UInt64 header = (BLOCK_TYPE << 24) | size;
     while (header >= 0x80)
     {
-        out[out_size++] = static_cast<UInt8>(header | 0x80);
+        out[out_size] = static_cast<UInt8>(header | 0x80);
+        ++out_size;
         header >>= 7;
     }
-    out[out_size++] = static_cast<UInt8>(header);
-    out[out_size++] = CHUNK_LIMIT;
+    out[out_size] = static_cast<UInt8>(header);
+    ++out_size;
+    out[out_size] = CHUNK_LIMIT;
+    ++out_size;
 }
 
 void Encoder::parse()
@@ -542,10 +549,12 @@ void Encoder::appendReverseVarint(UInt64 value)
     size_t count = 0;
     while (value >= 0x80)
     {
-        bytes[count++] = static_cast<UInt8>(value | 0x80);
+        bytes[count] = static_cast<UInt8>(value | 0x80);
+        ++count;
         value >>= 7;
     }
-    bytes[count++] = static_cast<UInt8>(value);
+    bytes[count] = static_cast<UInt8>(value);
+    ++count;
     std::reverse(bytes, bytes + count);
     append(bytes, count);
 }
@@ -599,12 +608,14 @@ void Encoder::emitCopyWithLiterals(const UInt8 * literals, size_t count, size_t 
     if (count != 0)
     {
         token = 2;
-        buffers.literal_lengths[state.num_literal_lengths++] = static_cast<UInt8>(count);
+        buffers.literal_lengths[state.num_literal_lengths] = static_cast<UInt8>(count);
+        ++state.num_literal_lengths;
         addLiterals(literals, count, previous);
         state.position += count;
     }
     state.overlap |= offset < length;
-    buffers.tokens[state.num_tokens++] = static_cast<UInt8>(token | (length << 2));
+    buffers.tokens[state.num_tokens] = static_cast<UInt8>(token | (length << 2));
+    ++state.num_tokens;
     state.position += length;
     if (state.num_tokens == CHUNK_OPERATIONS)
         endChunk();
@@ -629,12 +640,14 @@ void Encoder::emitRepeatWithLiterals(const UInt8 * literals, size_t count, size_
     if (count != 0)
     {
         token |= 2;
-        buffers.literal_lengths[state.num_literal_lengths++] = static_cast<UInt8>(count);
+        buffers.literal_lengths[state.num_literal_lengths] = static_cast<UInt8>(count);
+        ++state.num_literal_lengths;
         addLiterals(literals, count, state.repeat);
         state.position += count;
     }
     state.overlap |= state.repeat < length;
-    buffers.tokens[state.num_tokens++] = static_cast<UInt8>(token | (length << 2));
+    buffers.tokens[state.num_tokens] = static_cast<UInt8>(token | (length << 2));
+    ++state.num_tokens;
     state.position += length;
     if (state.num_tokens == CHUNK_OPERATIONS)
         endChunk();
@@ -659,10 +672,12 @@ void Encoder::emitLong(const UInt8 * literals, size_t count, size_t previous_rep
         token |= 2;
         if (code > MAX_LENGTH)
         {
-            buffers.escapes[state.num_escapes++] = static_cast<UInt8>(code - MAX_LENGTH - 1);
+            buffers.escapes[state.num_escapes] = static_cast<UInt8>(code - MAX_LENGTH - 1);
+            ++state.num_escapes;
             code = MAX_LENGTH + 1;
         }
-        buffers.literal_lengths[state.num_literal_lengths++] = static_cast<UInt8>(code);
+        buffers.literal_lengths[state.num_literal_lengths] = static_cast<UInt8>(code);
+        ++state.num_literal_lengths;
         addLiterals(literals, count, previous_repeat);
         state.position += count;
     }
@@ -693,7 +708,8 @@ void Encoder::emitLong(const UInt8 * literals, size_t count, size_t previous_rep
         size_t piece = std::min(length, step);
         if (piece > MAX_LENGTH)
         {
-            buffers.escapes[state.num_escapes++] = static_cast<UInt8>(piece - MAX_LENGTH - 1);
+            buffers.escapes[state.num_escapes] = static_cast<UInt8>(piece - MAX_LENGTH - 1);
+            ++state.num_escapes;
             token |= static_cast<UInt8>((MAX_LENGTH + 1) << 2);
         }
         else
@@ -701,7 +717,8 @@ void Encoder::emitLong(const UInt8 * literals, size_t count, size_t previous_rep
             token |= static_cast<UInt8>(piece << 2);
             state.overlap |= state.repeat < piece;
         }
-        buffers.tokens[state.num_tokens++] = token;
+        buffers.tokens[state.num_tokens] = token;
+        ++state.num_tokens;
         state.position += piece;
         length -= piece;
         ++cost;
@@ -720,7 +737,8 @@ void Encoder::emitLong(const UInt8 * literals, size_t count, size_t previous_rep
                 {
                     putOffsetWithBits(offset);
                     state.repeat = offset;
-                    buffers.tokens[state.num_tokens++] = 0;
+                    buffers.tokens[state.num_tokens] = 0;
+                    ++state.num_tokens;
                     cost += 2;
                     if (state.num_tokens == CHUNK_OPERATIONS)
                         endChunk();
@@ -798,7 +816,8 @@ void Encoder::endChunk()
 {
     while (state.num_bits > 0)
     {
-        buffers.raw[state.num_raw++] = static_cast<UInt8>(state.bits);
+        buffers.raw[state.num_raw] = static_cast<UInt8>(state.bits);
+        ++state.num_raw;
         state.bits >>= 8;
         state.num_bits = state.num_bits > 8 ? state.num_bits - 8 : 0;
     }
@@ -821,7 +840,8 @@ void Encoder::endChunk()
 
         const size_t record = chunk_records.size;
         const size_t size_before = out_size + chunk_records.size;
-        chunk_records.data[chunk_records.size++] = flags;
+        chunk_records.data[chunk_records.size] = flags;
+        ++chunk_records.size;
         put(chunk_records, STREAM_TOKENS, buffers.tokens, state.num_tokens);
         put(chunk_records, STREAM_LITERAL_LENGTHS, buffers.literal_lengths, state.num_literal_lengths);
         put(chunk_records, STREAM_OFFSET_SYMBOLS, buffers.offset_symbols, state.num_offsets);
@@ -881,8 +901,12 @@ size_t Encoder::finish()
 
     /// Plain literals and differences are in separate blocks. The literals after the operations are plain.
     if (num_switches & 1)
-        switches[num_switches++] = operation_literals;
-    switches[num_switches++] = state.num_literals;
+    {
+        switches[num_switches] = operation_literals;
+        ++num_switches;
+    }
+    switches[num_switches] = state.num_literals;
+    ++num_switches;
 
     size_t * const cuts = reinterpret_cast<size_t *>(memory_start + memory_layout.cuts);
     const size_t num_cuts = literalBlocks(cuts);
@@ -976,7 +1000,10 @@ bool Encoder::deltaChunk(size_t operations_size)
     const Int64 differences = static_cast<Int64>(literalBits(buffers.literals + delta_literals + start, operation_literals - start));
     const bool take_differences = plain - differences > (plain + 8 * static_cast<Int64>(operations_size)) / delta_divisor;
     if (take_differences != ((num_switches & 1) == 1))
-        switches[num_switches++] = start;
+    {
+        switches[num_switches] = start;
+        ++num_switches;
+    }
     return take_differences;
 }
 
@@ -1106,7 +1133,8 @@ void Encoder::put(Records & records, size_t layout, const UInt8 * values, size_t
 size_t Encoder::literalBlocks(size_t * cuts)
 {
     size_t num_cuts = 0;
-    cuts[num_cuts++] = 0;
+    cuts[num_cuts] = 0;
+    ++num_cuts;
     if (split_literals)
     {
         size_t start = 0;
@@ -1134,8 +1162,12 @@ size_t Encoder::literalBlocks(size_t * cuts)
             const size_t parts = (end - start + Pivco::MAX_BLOCK_SIZE - 1) / Pivco::MAX_BLOCK_SIZE;
             const size_t block = (end - start + parts - 1) / parts;
             for (size_t cut = start + block; cut < end; cut += block)
-                cuts[num_cuts++] = cut;
-            cuts[num_cuts++] = end;
+            {
+                cuts[num_cuts] = cut;
+                ++num_cuts;
+            }
+            cuts[num_cuts] = end;
+            ++num_cuts;
         }
         start = end;
     }

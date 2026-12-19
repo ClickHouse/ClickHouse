@@ -290,7 +290,8 @@ BinaryOperatorOrChain getBinaryOperatorOrChain(const BinaryOperatorNode * operat
         }
         else
         {
-            chain.argument_nodes.push_back(current_operator->children[next_argument++]);
+            chain.argument_nodes.push_back(current_operator->children[next_argument]);
+            ++next_argument;
         }
     }
 }

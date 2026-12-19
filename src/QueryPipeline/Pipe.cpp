@@ -63,7 +63,10 @@ static OutputPort * uniteExtremes(const OutputPortRawPtrs & ports, SharedHeader 
 
     auto in = resize->getInputs().begin();
     for (const auto & port : ports)
-        connect(*port, *(in++));
+    {
+        connect(*port, *(in));
+        ++in;
+    }
 
     connect(resize->getOutputs().front(), extremes->getInputPort());
 
@@ -93,7 +96,10 @@ static OutputPort * uniteTotals(const OutputPortRawPtrs & ports, SharedHeader & 
 
     auto in = concat->getInputs().begin();
     for (const auto & port : ports)
-        connect(*port, *(in++));
+    {
+        connect(*port, *(in));
+        ++in;
+    }
 
     connect(concat->getOutputs().front(), limit->getInputPort());
 

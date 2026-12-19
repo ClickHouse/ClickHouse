@@ -104,7 +104,10 @@ public:
             size_t kept_size = 0;
             for (const auto & x : small)
                 if (x.getValue() != value)
-                    kept[kept_size++] = x.getValue();
+                {
+                    kept[kept_size] = x.getValue();
+                    ++kept_size;
+                }
 
             small.clear();
             for (size_t i = 0; i < kept_size; ++i)
@@ -686,7 +689,10 @@ public:
             std::array<T, small_set_size> values{};
             size_t num_values = 0;
             for (const auto & x : small)
-                values[num_values++] = x.getValue();
+            {
+                values[num_values] = x.getValue();
+                ++num_values;
+            }
 
             /// `offset` is below the size, checked above.
             const UInt64 count = std::min(limit, static_cast<UInt64>(num_values) - offset);
@@ -820,7 +826,10 @@ public:
                     values.insert((static_cast<UInt32>(x.getValue()) & 0xFFFFu) + base);
             UInt16 num_added = 0;
             for (const auto & value : values)
-                res[num_added++] = value;
+            {
+                res[num_added] = value;
+                ++num_added;
+            }
             return num_added;
         }
         else
@@ -970,7 +979,10 @@ public:
             for (const auto & rhs_value : rhs->small)
             {
                 if (static_cast<UInt32>(rhs_value.getValue()) >> 16 == container_id and lhs_values.count(rhs_value.getValue()) > 0)
-                    (*output)[num_added++] = (static_cast<UInt32>(rhs_value.getValue()) & 0xFFFFu) + base;
+                {
+                    (*output)[num_added] = (static_cast<UInt32>(rhs_value.getValue()) & 0xFFFFu) + base;
+                    ++num_added;
+                }
             }
             return static_cast<UInt16>(num_added);
         }
@@ -992,7 +1004,10 @@ public:
                     continue;
                 UInt32 low_16bits = value & 0xFFFFu;
                 if (roaring::internal::container_contains(large_bm_c, static_cast<uint16_t>(low_16bits), large_bm_c_typecode))
-                    (*output)[num_added++] = low_16bits + base;
+                {
+                    (*output)[num_added] = low_16bits + base;
+                    ++num_added;
+                }
             }
             return static_cast<UInt16>(num_added);
         }

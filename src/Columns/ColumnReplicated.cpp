@@ -727,7 +727,10 @@ bool ColumnReplicated::getPermutationByNestedRows(
             size_t size = nested_limit;
             for (size_t nested_row = 0; nested_row < nested_rows; ++nested_row)
                 if (!is_sorted[nested_row])
-                    nested_permutation[size++] = nested_row;
+                {
+                    nested_permutation[size] = nested_row;
+                    ++size;
+                }
             chassert(size == nested_rows);
         }
     }

@@ -115,126 +115,298 @@ void StorageSystemProjectionParts::processPart(
 
     size_t src_index = 0;
     size_t res_index = 0;
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_part->partition.serializeToString(storage_state.partition_key_samples.get(*parent_part)));
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->name);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->getTypeName());
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_part->name);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_part->uuid);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_part->getTypeName());
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part_state == State::Active);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->getMarksCount());
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->rows_count);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->checksums.files.size());
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->getBytesOnDisk());
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(columns_size.data_compressed);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(columns_size.data_uncompressed);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(columns_size.marks);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_part->getMarksCount());
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_part->rows_count);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_part->getBytesOnDisk());
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_columns_size.data_compressed);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_columns_size.data_uncompressed);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_columns_size.marks);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(static_cast<UInt64>(part->modification_time));
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_part->partition.serializeToString(storage_state.partition_key_samples.get(*parent_part)));
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part->name);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part->getTypeName());
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_part->name);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_part->uuid);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_part->getTypeName());
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part_state == State::Active);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part->getMarksCount());
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part->rows_count);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part->checksums.files.size());
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part->getBytesOnDisk());
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(columns_size.data_compressed);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(columns_size.data_uncompressed);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(columns_size.marks);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_part->getMarksCount());
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_part->rows_count);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_part->getBytesOnDisk());
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_columns_size.data_compressed);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_columns_size.data_uncompressed);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_columns_size.marks);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(static_cast<UInt64>(part->modification_time));
+        ++res_index;
+    }
+    ++src_index;
 
-    if (columns_mask[src_index++])
+    if (columns_mask[src_index])
     {
         time_t remove_time = part->remove_time.load(std::memory_order_relaxed);
-        columns[res_index++]->insert(static_cast<UInt64>(remove_time == std::numeric_limits<time_t>::max() ? 0 : remove_time));
+        columns[res_index]->insert(static_cast<UInt64>(remove_time == std::numeric_limits<time_t>::max() ? 0 : remove_time));
+        ++res_index;
     }
+    ++src_index;
 
     /// Don't count the reference held by the enumeration in the returned refcount.
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(static_cast<UInt64>(part.use_count() - 1));
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(static_cast<UInt64>(part.use_count() - 1));
+        ++res_index;
+    }
+    ++src_index;
 
     auto min_max_date = parent_part->getMinMaxDate();
     auto min_max_time = parent_part->getMinMaxTime();
 
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(min_max_date.first);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(min_max_date.second);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(static_cast<UInt32>(min_max_time.first));
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(static_cast<UInt32>(min_max_time.second));
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_part->info.getPartitionId());
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_part->info.min_block);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_part->info.max_block);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(parent_part->info.level);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(static_cast<UInt64>(parent_part->info.getDataVersion()));
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->getIndexSizeInBytes());
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->getIndexSizeInAllocatedBytes());
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->is_frozen.load(std::memory_order_relaxed));
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(min_max_date.first);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(min_max_date.second);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(static_cast<UInt32>(min_max_time.first));
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(static_cast<UInt32>(min_max_time.second));
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_part->info.getPartitionId());
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_part->info.min_block);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_part->info.max_block);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(parent_part->info.level);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(static_cast<UInt64>(parent_part->info.getDataVersion()));
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part->getIndexSizeInBytes());
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part->getIndexSizeInAllocatedBytes());
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part->is_frozen.load(std::memory_order_relaxed));
+        ++res_index;
+    }
+    ++src_index;
 
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(info.database);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(info.table);
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(info.engine);
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(info.database);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(info.table);
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(info.engine);
+        ++res_index;
+    }
+    ++src_index;
 
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->getDataPartStorage().getDiskName());
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(part->getDataPartStorage().getFullPath());
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part->getDataPartStorage().getDiskName());
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(part->getDataPartStorage().getFullPath());
+        ++res_index;
+    }
+    ++src_index;
 
     {
         MinimalisticDataPartChecksums helper;
         if (columns_mask[src_index] || columns_mask[src_index + 1] || columns_mask[src_index + 2])
             helper.computeTotalChecksums(part->checksums);
 
-        if (columns_mask[src_index++])
+        if (columns_mask[src_index])
         {
             auto checksum = helper.hash_of_all_files;
-            columns[res_index++]->insert(getHexUIntLowercase(checksum));
+            columns[res_index]->insert(getHexUIntLowercase(checksum));
+            ++res_index;
         }
-        if (columns_mask[src_index++])
+        ++src_index;
+        if (columns_mask[src_index])
         {
             auto checksum = helper.hash_of_uncompressed_files;
-            columns[res_index++]->insert(getHexUIntLowercase(checksum));
+            columns[res_index]->insert(getHexUIntLowercase(checksum));
+            ++res_index;
         }
-        if (columns_mask[src_index++])
+        ++src_index;
+        if (columns_mask[src_index])
         {
             auto checksum = helper.uncompressed_hash_of_compressed_files;
-            columns[res_index++]->insert(getHexUIntLowercase(checksum));
+            columns[res_index]->insert(getHexUIntLowercase(checksum));
+            ++res_index;
         }
+        ++src_index;
     }
 
     /// delete_ttl_info
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(static_cast<UInt32>(part->ttl_infos.table_ttl.min));
-    if (columns_mask[src_index++])
-        columns[res_index++]->insert(static_cast<UInt32>(part->ttl_infos.table_ttl.max));
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(static_cast<UInt32>(part->ttl_infos.table_ttl.min));
+        ++res_index;
+    }
+    ++src_index;
+    if (columns_mask[src_index])
+    {
+        columns[res_index]->insert(static_cast<UInt32>(part->ttl_infos.table_ttl.max));
+        ++res_index;
+    }
+    ++src_index;
 
     auto add_ttl_info_map = [&](const TTLInfoMap & ttl_info_map)
     {
@@ -256,55 +428,100 @@ void StorageSystemProjectionParts::processPart(
             if (columns_mask[src_index + 2])
                 max_array.push_back(static_cast<UInt32>(ttl_info.max));
         }
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(expression_array);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(min_array);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(max_array);
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(expression_array);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(min_array);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(max_array);
+            ++res_index;
+        }
+        ++src_index;
     };
 
     add_ttl_info_map(part->ttl_infos.moves_ttl);
 
-    if (columns_mask[src_index++])
+    if (columns_mask[src_index])
     {
         if (part->default_codec_is_approximate)
-            columns[res_index++]->insert("UNKNOWN");
+        {
+            columns[res_index]->insert("UNKNOWN");
+            ++res_index;
+        }
         else if (part->default_codec)
-            columns[res_index++]->insert(part->default_codec->getCodecDescription()->formatForLogging());
+        {
+            columns[res_index]->insert(part->default_codec->getCodecDescription()->formatForLogging());
+            ++res_index;
+        }
         else
-            columns[res_index++]->insertDefault();
+        {
+            columns[res_index]->insertDefault();
+            ++res_index;
+        }
     }
+    ++src_index;
 
     add_ttl_info_map(part->ttl_infos.recompression_ttl);
     add_ttl_info_map(part->ttl_infos.group_by_ttl);
     add_ttl_info_map(part->ttl_infos.rows_where_ttl);
 
     {
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->is_broken.load(std::memory_order_relaxed));
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->is_broken.load(std::memory_order_relaxed));
+            ++res_index;
+        }
+        ++src_index;
 
         if (part->is_broken)
         {
             std::lock_guard lock(part->broken_reason_mutex);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(part->exception_code);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(part->exception);
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insert(part->exception_code);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insert(part->exception);
+                ++res_index;
+            }
+            ++src_index;
         }
         else
         {
-            if (columns_mask[src_index++])
-                columns[res_index++]->insertDefault();
-            if (columns_mask[src_index++])
-                columns[res_index++]->insertDefault();
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
+            ++src_index;
         }
     }
 
     /// _state column should be the latest.
     /// Do not use part->getState*, it can be changed from different thread
     if (has_state_column)
-        columns[res_index++]->insert(IMergeTreeDataPart::stateString(part_state));
+    {
+        columns[res_index]->insert(IMergeTreeDataPart::stateString(part_state));
+        ++res_index;
+    }
 }
 
 }

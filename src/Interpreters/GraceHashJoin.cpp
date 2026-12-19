@@ -897,7 +897,8 @@ public:
         join.addBlockToJoinImpl(
             std::move(block), JoinBuildContext::forStream(*stream.build_stream, num_build_streams), /*parallel_load=*/ true);
 
-        if (--stream.blocks_left == 0)
+        --stream.blocks_left;
+        if (stream.blocks_left == 0)
         {
             stream.reader.reset();
             num_loaded_parts.fetch_add(1, std::memory_order_relaxed);

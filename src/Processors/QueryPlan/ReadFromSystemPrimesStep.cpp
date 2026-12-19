@@ -89,7 +89,8 @@ void mergeIntervals(VectorWithMemoryTracking<Interval> & intervals)
     {
         if (merged_intervals_size == 0)
         {
-            intervals[merged_intervals_size++] = intervals[i];
+            intervals[merged_intervals_size] = intervals[i];
+            ++merged_intervals_size;
             continue;
         }
 
@@ -103,7 +104,10 @@ void mergeIntervals(VectorWithMemoryTracking<Interval> & intervals)
         const bool disjoint = (prev_r != std::numeric_limits<UInt64>::max()) && (cur.first > prev_r + 1);
 
         if (disjoint)
-            intervals[merged_intervals_size++] = cur;
+        {
+            intervals[merged_intervals_size] = cur;
+            ++merged_intervals_size;
+        }
         else
             prev.second = std::max(prev.second, cur.second);
     }

@@ -246,7 +246,10 @@ size_t dotDotClimb(const std::string & pattern)
     for (const auto & segment : pathFromString(pattern))
     {
         if (segment == "..")
-            lowest = std::min(lowest, --depth);
+        {
+            --depth;
+            lowest = std::min(lowest, depth);
+        }
         else if (!segment.empty() && segment != "/" && segment != "." && segment != "**")
             ++depth;
     }

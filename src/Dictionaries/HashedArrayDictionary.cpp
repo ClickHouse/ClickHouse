@@ -1068,7 +1068,10 @@ Pipe HashedArrayDictionary<dictionary_key_type, sharded>::read(const Names & col
             {
                 size_t container_index = 0;
                 while (block >= container_blocks[container_index])
-                    block -= container_blocks[container_index++];
+                {
+                    block -= container_blocks[container_index];
+                    ++container_index;
+                }
 
                 const auto & container = key_attribute.containers[container_index];
                 const size_t blocks = container_blocks[container_index];

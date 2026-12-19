@@ -257,7 +257,8 @@ void PacketChannel::writePacket(std::string_view head, std::string_view tail)
 
         char header[PACKET_HEADER_SIZE];
         writeUInt24(header, size);
-        header[3] = static_cast<char>(sequence++);
+        header[3] = static_cast<char>(sequence);
+        ++sequence;
         append(header, PACKET_HEADER_SIZE);
 
         size_t rest = size;

@@ -174,23 +174,38 @@ void PredicateStatisticsLogElement::appendToBlock(MutableColumns & columns) cons
 {
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(event_date);
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(database);
-    columns[i++]->insert(table);
-    columns[i++]->insert(query_id);
-    columns[i++]->insert(predicate_expression);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(event_date);
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(database);
+    ++i;
+    columns[i]->insert(table);
+    ++i;
+    columns[i]->insert(query_id);
+    ++i;
+    columns[i]->insert(predicate_expression);
+    ++i;
 
-    columns[i++]->insert(input_rows);
-    columns[i++]->insert(passed_rows);
-    columns[i++]->insert(filter_selectivity);
+    columns[i]->insert(input_rows);
+    ++i;
+    columns[i]->insert(passed_rows);
+    ++i;
+    columns[i]->insert(filter_selectivity);
+    ++i;
 
-    columns[i++]->insert(total_input_rows);
-    columns[i++]->insert(total_passed_rows);
-    columns[i++]->insert(total_selectivity);
+    columns[i]->insert(total_input_rows);
+    ++i;
+    columns[i]->insert(total_passed_rows);
+    ++i;
+    columns[i]->insert(total_selectivity);
+    ++i;
 
     /// index-level arrays
     auto fill_string_array = [](const std::vector<String> & data, IColumn & column)
@@ -220,11 +235,16 @@ void PredicateStatisticsLogElement::appendToBlock(MutableColumns & columns) cons
         arr_col.getOffsets().push_back(arr_col.getOffsets().back() + data.size());
     };
 
-    fill_string_array(index_names, *columns[i++]);
-    fill_string_array(index_types, *columns[i++]);
-    fill_uint64_array(total_granules, *columns[i++]);
-    fill_uint64_array(granules_after, *columns[i++]);
-    fill_float64_array(index_selectivities, *columns[i++]);
+    fill_string_array(index_names, *columns[i]);
+    ++i;
+    fill_string_array(index_types, *columns[i]);
+    ++i;
+    fill_uint64_array(total_granules, *columns[i]);
+    ++i;
+    fill_uint64_array(granules_after, *columns[i]);
+    ++i;
+    fill_float64_array(index_selectivities, *columns[i]);
+    ++i;
 }
 
 }

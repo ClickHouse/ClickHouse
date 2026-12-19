@@ -1958,7 +1958,8 @@ DatabaseCatalog::TablesMarkedAsDropped DatabaseCatalog::getTablesToDrop()
         {
             if (first_async_drop_in_queue == it)
                 ++first_async_drop_in_queue;
-            result.splice(result.end(), tables_marked_dropped, it++);
+            result.splice(result.end(), tables_marked_dropped, it);
+            ++it;
         }
         else
             ++it;

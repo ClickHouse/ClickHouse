@@ -281,7 +281,8 @@ inline char* writeNonce(const String& nonce, char* dest)
     }
 
     *dest = 0;
-    return ++dest;
+    ++dest;
+    return dest;
 }
 
 /// Firstly, read a byte, which shows if the nonce will be put in text (if it was defined in config)
@@ -293,7 +294,8 @@ inline const char * readNonce(String & nonce, const char * source)
     if (!*source)
     {
         nonce = empty_nonce;
-        return ++source;
+        ++source;
+        return source;
     }
     /// Move to next byte. Nonce will begin from there
     ++source;

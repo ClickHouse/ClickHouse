@@ -834,7 +834,8 @@ void StorageLog::addDataFiles(const NameAndTypePair & column)
             DataFile & data_file = data_files.emplace_back();
             data_file.name = data_file_name;
             data_file.path = table_path + data_file_name + DBMS_STORAGE_LOG_DATA_FILE_EXTENSION;
-            data_file.index = num_data_files++;
+            data_file.index = num_data_files;
+            ++num_data_files;
             data_files_by_names.emplace(data_file_name, nullptr);
         }
     };

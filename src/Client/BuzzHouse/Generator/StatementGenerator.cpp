@@ -25,7 +25,8 @@ bool StatementGenerator::rowPolicyForOracle(const SQLPolicy & p) const
     {
         if (other.is_row && other.targets_oracle_role && other.table_key == p.table_key)
         {
-            if (++siblings_targeting_oracle > 1)
+            ++siblings_targeting_oracle;
+            if (siblings_targeting_oracle > 1)
                 return false;
         }
     }
@@ -642,7 +643,8 @@ void StatementGenerator::generateNextCreateView(RandomGenerator & rg, CreateView
         {
             next.db = rg.pickRandomly(filterCollection<std::shared_ptr<SQLDatabase>>(attached_databases));
         }
-        next.counter = this->table_counter++;
+        next.counter = this->table_counter;
+        ++this->table_counter;
         next.name = rg.nextIdentifier("v", next.counter, fc.allow_nasty_identifiers);
     }
     cv->set_create_opt(
@@ -2031,7 +2033,8 @@ std::optional<String> StatementGenerator::alterSingleTable(
             {2 * static_cast<uint32_t>(no_oracle && no_peer && t.cols.size() < fc.max_columns),
              [&]
              {
-                 const uint32_t ncname = t.col_counter++;
+                 const uint32_t ncname = t.col_counter;
+                 ++t.col_counter;
                  AddColumn * add_col = ati->mutable_add_column();
                  ColumnDef * def = add_col->mutable_new_col();
                  const uint64_t type_mask_backup = this->next_type_mask;

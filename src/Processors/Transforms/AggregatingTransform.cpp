@@ -769,7 +769,8 @@ protected:
             if (current_bucket_num < NUM_BUCKETS)
             {
                 Arena * arena = variant->aggregates_pool;
-                const Int32 bucket = current_bucket_num++;
+                const Int32 bucket = current_bucket_num;
+                ++current_bucket_num;
                 if (updater)
                     updater->recordAggregationStateSizes(*variant, bucket);
 

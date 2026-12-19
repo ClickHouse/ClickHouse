@@ -401,7 +401,10 @@ ColumnPtr aggregateStates(const String & type_name, const ColumnPtr & arguments,
     {
         states.insertDefault();
         for (size_t k = 0; k < row % (max_values_per_row + 1); ++k)
-            function->add(states.getData()[row], argument_columns, next++ % arguments->size(), &arena);
+        {
+            function->add(states.getData()[row], argument_columns, next % arguments->size(), &arena);
+            ++next;
+        }
     }
     return column;
 }

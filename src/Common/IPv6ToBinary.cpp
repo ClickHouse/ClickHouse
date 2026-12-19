@@ -52,9 +52,15 @@ static constexpr RawMaskArrayT generateBitMask(size_t prefix)
     for (; prefix >= 8; ++i, prefix -= 8)
         arr[i] = 0xff;
     if (prefix > 0)
-        arr[i++] = static_cast<uint8_t>(~(0xff >> prefix));
+    {
+        arr[i] = static_cast<uint8_t>(~(0xff >> prefix));
+        ++i;
+    }
     while (i < arr.size())
-        arr[i++] = 0x00;
+    {
+        arr[i] = 0x00;
+        ++i;
+    }
     return arr;
 }
 

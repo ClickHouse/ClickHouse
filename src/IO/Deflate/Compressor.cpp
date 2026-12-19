@@ -403,7 +403,10 @@ void genCodewords(UInt32 * codewords, UInt8 * lens, const UInt32 * len_counts, U
     {
         UInt32 count = len_counts[len];
         while (count--)
-            lens[codewords[i++] & SYMBOL_MASK] = static_cast<UInt8>(len);
+        {
+            lens[codewords[i] & SYMBOL_MASK] = static_cast<UInt8>(len);
+            ++i;
+        }
     }
 
     /// The first codeword of every length, then the codewords in the order of the symbols.
@@ -854,7 +857,8 @@ UInt32 computePrecodeItems(const UInt8 * lens, UInt32 num_lens, UInt32 * precode
             {
                 const UInt32 extra_bits = std::min<UInt32>(run_end - run_start - 11, 0x7F);
                 ++precode_freqs[18];
-                *item++ = 18 | (extra_bits << 5);
+                *item = 18 | (extra_bits << 5);
+                ++item;
                 run_start += 11 + extra_bits;
             }
 
@@ -863,7 +867,8 @@ UInt32 computePrecodeItems(const UInt8 * lens, UInt32 num_lens, UInt32 * precode
             {
                 const UInt32 extra_bits = std::min<UInt32>(run_end - run_start - 3, 0x7);
                 ++precode_freqs[17];
-                *item++ = 17 | (extra_bits << 5);
+                *item = 17 | (extra_bits << 5);
+                ++item;
                 run_start += 3 + extra_bits;
             }
         }
@@ -873,13 +878,15 @@ UInt32 computePrecodeItems(const UInt8 * lens, UInt32 num_lens, UInt32 * precode
             if (run_end - run_start >= 4)
             {
                 ++precode_freqs[len];
-                *item++ = len;
+                *item = len;
+                ++item;
                 ++run_start;
                 do
                 {
                     const UInt32 extra_bits = std::min<UInt32>(run_end - run_start - 3, 0x3);
                     ++precode_freqs[16];
-                    *item++ = 16 | (extra_bits << 5);
+                    *item = 16 | (extra_bits << 5);
+                    ++item;
                     run_start += 3 + extra_bits;
                 } while (run_end - run_start >= 3);
             }
@@ -889,7 +896,8 @@ UInt32 computePrecodeItems(const UInt8 * lens, UInt32 num_lens, UInt32 * precode
         while (run_start != run_end)
         {
             ++precode_freqs[len];
-            *item++ = len;
+            *item = len;
+            ++item;
             ++run_start;
         }
     } while (run_start != num_lens);
@@ -1079,9 +1087,13 @@ void flushBlock(
             }
 
             /// The header of the block, then the padding to the byte.
-            *out_next++ = static_cast<UInt8>((bfinal << bitcount) | bitbuf);
+            *out_next = static_cast<UInt8>((bfinal << bitcount) | bitbuf);
+            ++out_next;
             if (bitcount > 5)
-                *out_next++ = 0;
+            {
+                *out_next = 0;
+                ++out_next;
+            }
             bitbuf = 0;
             bitcount = 0;
 
@@ -1188,8 +1200,9 @@ void flushBlock(
                 if (litrunlen-- != 0)
                 {
                     ADD_LITERAL(*in_next++);
-                    if (litrunlen-- != 0)
+                    if (litrunlen != 0)
                         ADD_LITERAL(*in_next++);
+                    --litrunlen;
                 }
                 FLUSH_BITS();
             }
@@ -1353,7 +1366,8 @@ size_t compressNone(const UInt8 * in, size_t in_size, UInt8 * out, size_t out_ca
     {
         if (out_capacity < 5)
             return 0;
-        *out_next++ = static_cast<UInt8>(is_final | (BLOCKTYPE_UNCOMPRESSED << 1));
+        *out_next = static_cast<UInt8>(is_final | (BLOCKTYPE_UNCOMPRESSED << 1));
+        ++out_next;
         storeLE32(out_next, 0xFFFF0000);
         return 5;
     }
@@ -1371,7 +1385,8 @@ size_t compressNone(const UInt8 * in, size_t in_size, UInt8 * out, size_t out_ca
         if (static_cast<size_t>(out_end - out_next) < 5 + len)
             return 0;
 
-        *out_next++ = static_cast<UInt8>(bfinal | (BLOCKTYPE_UNCOMPRESSED << 1));
+        *out_next = static_cast<UInt8>(bfinal | (BLOCKTYPE_UNCOMPRESSED << 1));
+        ++out_next;
         storeLE16(out_next, static_cast<UInt16>(len));
         out_next += 2;
         storeLE16(out_next, static_cast<UInt16>(~len));
@@ -1430,7 +1445,8 @@ void compressFastest(State & c, const UInt8 * in, size_t in_size, bool is_final,
                 {
                     do
                     {
-                        chooseLiteral(c, *in_next++, false, litrunlen);
+                        chooseLiteral(c, *in_next, false, litrunlen);
+                        ++in_next;
                     } while (--max_len);
                     break;
                 }
@@ -1450,7 +1466,8 @@ void compressFastest(State & c, const UInt8 * in, size_t in_size, bool is_final,
             }
             else
             {
-                chooseLiteral(c, *in_next++, false, litrunlen);
+                chooseLiteral(c, *in_next, false, litrunlen);
+                ++in_next;
             }
         } while (in_next < in_max_block_end && seq < sequences_end);
 
@@ -1517,7 +1534,8 @@ void compressGreedy(State & c, MatchFinder & mf, const UInt8 * in, size_t in_siz
             }
             else
             {
-                chooseLiteral(c, *in_next++, true, litrunlen);
+                chooseLiteral(c, *in_next, true, litrunlen);
+                ++in_next;
             }
         } while (in_next < in_max_block_end
             && seq < sequences_end
@@ -1583,7 +1601,8 @@ ALWAYS_INLINE void compressLazyGeneric(State & c, MatchFinder & mf, const UInt8 
             /// The offset is zero if no match is found (see the greedy parser).
             if (cur_offset == 0 || (cur_len == MIN_MATCH_LEN && cur_offset > 8192))
             {
-                chooseLiteral(c, *in_next++, true, litrunlen);
+                chooseLiteral(c, *in_next, true, litrunlen);
+                ++in_next;
                 continue;
             }
             ++in_next;
@@ -1604,7 +1623,8 @@ ALWAYS_INLINE void compressLazyGeneric(State & c, MatchFinder & mf, const UInt8 
             /// Look for a better match at the next position, with a half of the search depth:
             /// it is more useful to search deeper for the first match.
             adjustMaxAndNiceLen(max_len, nice_len, in_end - in_next);
-            next_len = mf.longestMatch(in_cur_base, in_next++, window_size, cur_len - 1, max_len, nice_len, max_search_depth >> 1, next_hashes, next_offset);
+            next_len = mf.longestMatch(in_cur_base, in_next, window_size, cur_len - 1, max_len, nice_len, max_search_depth >> 1, next_hashes, next_offset);
+            ++in_next;
             if (next_len >= cur_len
                 && 4 * static_cast<Int32>(next_len - cur_len)
                     + (static_cast<Int32>(bitScanReverse(cur_offset)) - static_cast<Int32>(bitScanReverse(next_offset))) > 2)
@@ -1619,7 +1639,8 @@ ALWAYS_INLINE void compressLazyGeneric(State & c, MatchFinder & mf, const UInt8 
             if (lazy2)
             {
                 adjustMaxAndNiceLen(max_len, nice_len, in_end - in_next);
-                next_len = mf.longestMatch(in_cur_base, in_next++, window_size, cur_len - 1, max_len, nice_len, max_search_depth >> 2, next_hashes, next_offset);
+                next_len = mf.longestMatch(in_cur_base, in_next, window_size, cur_len - 1, max_len, nice_len, max_search_depth >> 2, next_hashes, next_offset);
+                ++in_next;
                 if (next_len >= cur_len
                     && 4 * static_cast<Int32>(next_len - cur_len)
                         + (static_cast<Int32>(bitScanReverse(cur_offset)) - static_cast<Int32>(bitScanReverse(next_offset))) > 6)
@@ -2363,7 +2384,8 @@ void compressRunLength(State & c, const UInt8 * in, size_t in_size, bool is_fina
             }
             else
             {
-                chooseLiteral(c, *in_next++, false, litrunlen);
+                chooseLiteral(c, *in_next, false, litrunlen);
+                ++in_next;
             }
         } while (in_next < in_max_block_end && seq < &c.sequences[c.seq_store_length]);
 
@@ -2519,7 +2541,8 @@ bool writeBitsChecked(OutputBitstream & os, UInt64 bits, UInt32 count)
             os.overflow = true;
             return false;
         }
-        *os.next++ = static_cast<UInt8>(os.bitbuf);
+        *os.next = static_cast<UInt8>(os.bitbuf);
+        ++os.next;
         os.bitbuf >>= 8;
         os.bitcount -= 8;
     }
@@ -2827,7 +2850,10 @@ size_t Compressor::compress(const void * in, size_t in_size, void * out, size_t 
 
     /// The last bits. There is room for them: the last block would not be written otherwise.
     if (os.bitcount)
-        *os.next++ = static_cast<UInt8>(os.bitbuf);
+    {
+        *os.next = static_cast<UInt8>(os.bitbuf);
+        ++os.next;
+    }
 
     return os.next - out_bytes;
 }
@@ -2865,7 +2891,8 @@ size_t Compressor::compressChunk(const void * in, size_t in_size, void * out, si
             const size_t len = std::min<size_t>(in_end - in_next, MAX_STORED_BLOCK_SIZE);
             if (static_cast<size_t>(os.end - os.next) < 5 + len)
                 return 0;
-            *os.next++ = 0;
+            *os.next = 0;
+            ++os.next;
             storeLE16(os.next, static_cast<UInt16>(len));
             storeLE16(os.next + 2, static_cast<UInt16>(~len));
             os.next += 4;

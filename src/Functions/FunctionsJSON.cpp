@@ -1771,7 +1771,8 @@ private:
                     if (build_paths)
                     {
                         path += '[';
-                        path += std::to_string(index++);
+                        path += std::to_string(index);
+                        ++index;
                         path += ']';
                     }
                     walkValue(array_element, path, dest, format_settings);

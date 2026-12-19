@@ -966,8 +966,11 @@ private:
         /// The banner of the server, terminated with zero.
         size_t banner_size = 0;
         while (readUInt8(in) != 0)
-            if (++banner_size > MAX_NAME_SIZE)
+        {
+            ++banner_size;
+            if (banner_size > MAX_NAME_SIZE)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Too long banner of the Oracle server");
+        }
 
         connection.server_charset = readUInt16LE(in);
         readUInt8(in); /// The flags of the server.
@@ -1685,7 +1688,8 @@ void Connection::connect()
 
         if (packet.type == PacketType::REDIRECT)
         {
-            if (++num_redirects > MAX_REDIRECTS)
+            ++num_redirects;
+            if (num_redirects > MAX_REDIRECTS)
                 throw Exception(ErrorCodes::NETWORK_ERROR, "Too many redirects from the Oracle server {}", transport.getPeerDescription());
             if (packet.payload.size() < 2)
                 throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER, "Too short redirect packet from the Oracle server");
@@ -1738,7 +1742,8 @@ void Connection::connect()
 
         if (packet.type == PacketType::RESEND)
         {
-            if (++num_resends > MAX_RESENDS)
+            ++num_resends;
+            if (num_resends > MAX_RESENDS)
                 throw Exception(ErrorCodes::NETWORK_ERROR,
                     "Too many requests to repeat the connect packet from the Oracle server {}", transport.getPeerDescription());
             if (packet.flags & PacketFlags::TLS_RENEGOTIATE)
@@ -1799,7 +1804,8 @@ void Connection::writeFunctionHeader(UInt8 function_code)
     {
         writeUInt8(out, message_type);
         writeUInt8(out, code);
-        if (++sequence_number == 0)
+        ++sequence_number;
+        if (sequence_number == 0)
             sequence_number = 1;
         writeUInt8(out, sequence_number);
         if (field_version >= FieldVersion::V23_1_EXT_1)

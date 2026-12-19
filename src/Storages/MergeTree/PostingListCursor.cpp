@@ -511,7 +511,8 @@ void PostingListCursor::next()
     if (!is_valid)
         return;
 
-    if (++index < decoded_count)
+    ++index;
+    if (index < decoded_count)
         return;
 
     if (is_embedded)

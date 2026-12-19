@@ -2123,7 +2123,8 @@ try
     const auto & user = FileCache::getCommonOrigin();
 
     {
-        auto cache = DB::FileCache(std::to_string(++file_cache_name), settings);
+        ++file_cache_name;
+        auto cache = DB::FileCache(std::to_string(file_cache_name), settings);
         cache.initialize();
         auto key = FileCacheKey::fromPath("key1");
 
@@ -3703,7 +3704,8 @@ TEST_F(FileCacheTest, EvictionMetricsRuntimeToggle)
     size_t round = 0;
     auto force_evictions = [&]
     {
-        auto key = FileCacheKey::fromPath("toggle_key_" + std::to_string(round++));
+        auto key = FileCacheKey::fromPath("toggle_key_" + std::to_string(round));
+        ++round;
         for (size_t i = 0; i < 8; ++i)
         {
             auto holder = cache.getOrSet(key, i * 10, 5, static_cast<size_t>(-1), {}, 0, FileCache::getCommonOrigin());

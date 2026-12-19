@@ -615,7 +615,10 @@ void ColumnVariant::insertRangeFromImpl(const DB::IColumn & src_, size_t start, 
         auto & offsets_data = getOffsets();
         offsets_data.reserve(offsets_data.size() + length);
         for (size_t i = 0; i != length; ++i)
-            offsets_data.push_back(offset++);
+        {
+            offsets_data.push_back(offset);
+            ++offset;
+        }
         return;
     }
 
@@ -1905,7 +1908,10 @@ void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map
             for (size_t i = 0; i != local_discriminators_data.size(); ++i)
             {
                 if (null_map[i])
-                    offsets_data[i] = size_hint++;
+                {
+                    offsets_data[i] = size_hint;
+                    ++size_hint;
+                }
                 else
                     local_discriminators_data[i] = NULL_DISCRIMINATOR;
             }
@@ -1925,7 +1931,8 @@ void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map
                 else
                 {
                    filter.push_back(static_cast<UInt8>(1));
-                   offsets_data[i] = size_hint++;
+                   offsets_data[i] = size_hint;
+                   ++size_hint;
                 }
             }
             variants[*non_empty_local_discr] = variants[*non_empty_local_discr]->filter(filter, size_hint);

@@ -2246,7 +2246,8 @@ StatementGenerator::randomNextType(RandomGenerator & rg, const uint64_t allowed_
 
                   if (tcd)
                   {
-                      const uint32_t ncname = col_counter++;
+                      const uint32_t ncname = col_counter;
+                      ++col_counter;
 
                       tcd->mutable_col()->set_column("c" + std::to_string(ncname));
                       opt_cname = std::optional<uint32_t>(ncname);

@@ -442,7 +442,10 @@ private:
                 continue;
             cluster_of_turn[i] = find_cluster(id);
             if (cluster_of_turn[i] < 0)
-                missing_ids[missing_count++] = id;
+            {
+                missing_ids[missing_count] = id;
+                ++missing_count;
+            }
         }
 
         if (missing_count == 0)
@@ -605,7 +608,8 @@ private:
                     break;
 
                 is_on_cycle[current] = OnPath;
-                path[path_size++] = static_cast<UInt32>(current);
+                path[path_size] = static_cast<UInt32>(current);
+                ++path_size;
                 current = next_of(static_cast<size_t>(current));
             }
 
@@ -716,14 +720,20 @@ private:
                 if (i > 0 && edges[i - 1].source_node == edge.source_node && edges[i - 1].target_node == edge.target_node)
                     arcs[arc_count - 1].seg_id = edge.seg_id;
                 else
-                    arcs[arc_count++] = Arc{source, target, edge.seg_id};
+                {
+                    arcs[arc_count] = Arc{source, target, edge.seg_id};
+                    ++arc_count;
+                }
             }
             else
             {
-                const UInt32 extra = vertex_count++;
+                const UInt32 extra = vertex_count;
+                ++vertex_count;
                 node_of_vertex[extra] = edge.source_node;
-                arcs[arc_count++] = Arc{source, extra, edge.seg_id};
-                arcs[arc_count++] = Arc{extra, source, edge.seg_id};
+                arcs[arc_count] = Arc{source, extra, edge.seg_id};
+                ++arc_count;
+                arcs[arc_count] = Arc{extra, source, edge.seg_id};
+                ++arc_count;
             }
         }
 
@@ -804,7 +814,8 @@ private:
                 continue;
 
             colors[root] = Gray;
-            discover_times[root] = low_points[root] = ++time;
+            ++time;
+            discover_times[root] = low_points[root] = time;
             frames[0] = Frame{root, offsets[root]};
             size_t depth = 1;
 
@@ -821,18 +832,22 @@ private:
                     if (colors[neighbor] == White)
                     {
                         checkRoom(edge_stack_size, arc_count);
-                        edge_stack[edge_stack_size++] = StackedEdge{incidence.arc, vertex};
+                        edge_stack[edge_stack_size] = StackedEdge{incidence.arc, vertex};
+                        ++edge_stack_size;
                         predecessors[neighbor] = vertex;
                         colors[neighbor] = Gray;
-                        discover_times[neighbor] = low_points[neighbor] = ++time;
-                        frames[depth++] = Frame{neighbor, offsets[neighbor]};
+                        ++time;
+                        discover_times[neighbor] = low_points[neighbor] = time;
+                        frames[depth] = Frame{neighbor, offsets[neighbor]};
+                        ++depth;
                         descended = true;
                         break;
                     }
                     if (colors[neighbor] == Gray && neighbor != predecessors[vertex])
                     {
                         checkRoom(edge_stack_size, arc_count);
-                        edge_stack[edge_stack_size++] = StackedEdge{incidence.arc, vertex};
+                        edge_stack[edge_stack_size] = StackedEdge{incidence.arc, vertex};
+                        ++edge_stack_size;
                         low_points[vertex] = std::min(low_points[vertex], discover_times[neighbor]);
                     }
                 }
@@ -852,10 +867,14 @@ private:
                 {
                     /// The edge from the parent is on the stack, under the edges of the component.
                     while (edge_stack_size > 1 && discover_times[edge_stack[edge_stack_size - 1].source] >= discover_times[vertex])
-                        arc_components[edge_stack[--edge_stack_size].arc] = component_count;
+                    {
+                        --edge_stack_size;
+                        arc_components[edge_stack[edge_stack_size].arc] = component_count;
+                    }
                     if (edge_stack_size == 0)
                         throwInconsistentTurns("the search of the components of the graph has lost an edge");
-                    arc_components[edge_stack[--edge_stack_size].arc] = component_count;
+                    --edge_stack_size;
+                    arc_components[edge_stack[edge_stack_size].arc] = component_count;
                     ++component_count;
                 }
             }
@@ -921,7 +940,10 @@ private:
             {
                 const OperationInfo & info = operations[2 * turn_index + j];
                 if (info.usable && info.component == component)
-                    targets[count++] = info.target_node;
+                {
+                    targets[count] = info.target_node;
+                    ++count;
+                }
             }
         }
         return sortUnique(targets, count);
@@ -975,7 +997,8 @@ private:
                     if (!info.target_listed || isClusterWithoutTurns(info.target_node))
                         continue;
                 }
-                codes[count++] = static_cast<OperationCode>(2 * turn_index + j);
+                codes[count] = static_cast<OperationCode>(2 * turn_index + j);
+                ++count;
             }
         }
         return count;
@@ -1042,7 +1065,8 @@ private:
             if (end - ring == 1 && PointEquals<CS>::apply(ring[0], point))
                 continue;
 
-            *end++ = point;
+            *end = point;
+            ++end;
             while (end - ring >= 3 && isSpikeOrEqual(end[-3], end[-2], point))
             {
                 /// Without the point before the last one.

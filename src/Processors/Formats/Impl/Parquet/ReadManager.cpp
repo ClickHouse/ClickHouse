@@ -199,7 +199,8 @@ void ReadManager::admitTopKRowGroups(MemoryUsageDiff & diff)
             size_t allowance = std::max(top_k_admission.min_outstanding, top_k_admission.admitted / 2);
             if (top_k_admission.next_row_group == reader.row_groups.size() || top_k_admission.outstanding >= allowance)
                 return;
-            row_group_idx = top_k_admission.next_row_group++;
+            row_group_idx = top_k_admission.next_row_group;
+            ++top_k_admission.next_row_group;
             ++top_k_admission.outstanding;
         }
 

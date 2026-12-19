@@ -557,9 +557,15 @@ private:
             {
                 last_value = AggregateFunctionUniqTraits<T, ColumnType>::value(column, row);
                 if constexpr (is_batched_hash)
-                    key_rows[num_keys++] = 0;
+                {
+                    key_rows[num_keys] = 0;
+                    ++num_keys;
+                }
                 else
-                    keys[num_keys++] = getKey(last_value);
+                {
+                    keys[num_keys] = getKey(last_value);
+                    ++num_keys;
+                }
 
                 for (size_t i = 1; i < chunk_size; ++i)
                 {
@@ -569,9 +575,15 @@ private:
 
                     last_value = value;
                     if constexpr (is_batched_hash)
-                        key_rows[num_keys++] = static_cast<UInt32>(i);
+                    {
+                        key_rows[num_keys] = static_cast<UInt32>(i);
+                        ++num_keys;
+                    }
                     else
-                        keys[num_keys++] = getKey(value);
+                    {
+                        keys[num_keys] = getKey(value);
+                        ++num_keys;
+                    }
                 }
                 if constexpr (is_batched_hash)
                     AggregateFunctionUniqTraits<T, ColumnType>::hashExactChunk(column, row, chunk_size, key_rows.data(), num_keys, keys.data());
@@ -747,7 +759,8 @@ private:
                         last_value = value;
                     }
                     rows[count] = static_cast<UInt32>(row - chunk_begin);
-                    sets[count++] = &this->data(place).set;
+                    sets[count] = &this->data(place).set;
+                    ++count;
                 }
                 else
                 {
@@ -1053,7 +1066,10 @@ private:
             size_t num_keys = 0;
             for (size_t row = chunk_begin; row < chunk_end; ++row)
                 if ((!flags || flags[row]) && (!null_map || !null_map[row]))
-                    keys[num_keys++] = UniqVariadicHash<true, argument_is_tuple>::apply(num_args, columns, row);
+                {
+                    keys[num_keys] = UniqVariadicHash<true, argument_is_tuple>::apply(num_args, columns, row);
+                    ++num_keys;
+                }
             data.set.template insertMany<hint>(keys.data(), num_keys);
         }
     }
@@ -1106,7 +1122,8 @@ private:
                     continue;
 
                 keys[count] = UniqVariadicHash<true, argument_is_tuple>::apply(num_args, columns, row);
-                sets[count++] = &this->data(places[row] + place_offset).set;
+                sets[count] = &this->data(places[row] + place_offset).set;
+                ++count;
             }
 
             for (size_t i = 0; i < count; ++i)

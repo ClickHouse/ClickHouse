@@ -190,52 +190,83 @@ void TraceLogElement::appendToBlock(MutableColumns & columns) const
     size_t i = 0;
 
     const auto & hostname = getFQDNOrHostName();
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(hostname.data(), hostname.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(hostname.data(), hostname.size());
+    ++i;
     const std::string_view version = VERSION_STRING;
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(version.data(), version.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(version.data(), version.size());
+    ++i;
     const std::string_view system_processor = SYSTEM_PROCESSOR;
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(system_processor.data(), system_processor.size());
-    typeid_cast<ColumnUInt16 &>(*columns[i++]).getData().push_back(static_cast<UInt16>(DateLUT::instance().toDayNum(event_time).toUnderType()));
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(static_cast<UInt32>(event_time));
-    typeid_cast<ColumnDateTime64 &>(*columns[i++]).getData().push_back(event_time_microseconds);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(timestamp_ns);
-    typeid_cast<ColumnUInt32 &>(*columns[i++]).getData().push_back(ClickHouseRevision::getVersionRevision());
-    typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<UInt8>(trace_type));
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(cpu_id);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(thread_id);
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(system_processor.data(), system_processor.size());
+    ++i;
+    typeid_cast<ColumnUInt16 &>(*columns[i]).getData().push_back(static_cast<UInt16>(DateLUT::instance().toDayNum(event_time).toUnderType()));
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(static_cast<UInt32>(event_time));
+    ++i;
+    typeid_cast<ColumnDateTime64 &>(*columns[i]).getData().push_back(event_time_microseconds);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(timestamp_ns);
+    ++i;
+    typeid_cast<ColumnUInt32 &>(*columns[i]).getData().push_back(ClickHouseRevision::getVersionRevision());
+    ++i;
+    typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(static_cast<UInt8>(trace_type));
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(cpu_id);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(thread_id);
+    ++i;
     auto thread_name_str = toString(thread_name);
-    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(thread_name_str.data(), thread_name_str.size());
-    typeid_cast<ColumnString &>(*columns[i++]).insertData(query_id.data(), query_id.size());
+    typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(thread_name_str.data(), thread_name_str.size());
+    ++i;
+    typeid_cast<ColumnString &>(*columns[i]).insertData(query_id.data(), query_id.size());
+    ++i;
 
-    auto & column_trace = typeid_cast<ColumnArray &>(*columns[i++]);
+    auto & column_trace = typeid_cast<ColumnArray &>(*columns[i]);
+    ++i;
     auto & column_trace_inner = typeid_cast<ColumnUInt64 &>(column_trace.getData()).getData();
     for (const UInt64 address : trace)
         column_trace_inner.push_back(StackTrace::resolveAddressForStorage(reinterpret_cast<const void *>(address)));
     auto & offsets = column_trace.getOffsets();
     offsets.push_back(offsets.back() + trace.size());
 
-    typeid_cast<ColumnInt64 &>(*columns[i++]).getData().push_back(size);
-    typeid_cast<ColumnUInt64 &>(*columns[i++]).getData().push_back(hideAllocationAddress(ptr));
+    typeid_cast<ColumnInt64 &>(*columns[i]).getData().push_back(size);
+    ++i;
+    typeid_cast<ColumnUInt64 &>(*columns[i]).getData().push_back(hideAllocationAddress(ptr));
+    ++i;
     if (memory_context.has_value())
-        typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<Int8>(memory_context.value()));
+    {
+        typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(static_cast<Int8>(memory_context.value()));
+        ++i;
+    }
     else
-        typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(TRACE_MEMORY_CONTEXT_UNKNOWN);
+    {
+        typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(TRACE_MEMORY_CONTEXT_UNKNOWN);
+        ++i;
+    }
     if (memory_blocked_context.has_value())
-        typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(static_cast<Int8>(memory_blocked_context.value()));
+    {
+        typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(static_cast<Int8>(memory_blocked_context.value()));
+        ++i;
+    }
     else
-        typeid_cast<ColumnInt8 &>(*columns[i++]).getData().push_back(TRACE_MEMORY_CONTEXT_UNKNOWN);
+    {
+        typeid_cast<ColumnInt8 &>(*columns[i]).getData().push_back(TRACE_MEMORY_CONTEXT_UNKNOWN);
+        ++i;
+    }
 
     if (event != ProfileEvents::end())
     {
         auto event_name = ProfileEvents::getName(event);
-        typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(event_name.data(), event_name.size());
+        typeid_cast<ColumnLowCardinality &>(*columns[i]).insertData(event_name.data(), event_name.size());
+        ++i;
     }
     else
     {
-        typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertDefault();
+        typeid_cast<ColumnLowCardinality &>(*columns[i]).insertDefault();
+        ++i;
     }
 
-    typeid_cast<ColumnInt64 &>(*columns[i++]).getData().push_back(increment);
+    typeid_cast<ColumnInt64 &>(*columns[i]).getData().push_back(increment);
+    ++i;
 
 #if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
     if (symbolize)
@@ -245,10 +276,12 @@ void TraceLogElement::appendToBlock(MutableColumns & columns) const
         /// addresses, so we cast each element to a pointer individually rather than
         /// reinterpreting the whole buffer (which would violate strict aliasing).
         /// The runtime addresses are used, so frames outside the main executable keep their names.
-        auto & column_symbols = typeid_cast<ColumnArray &>(*columns[i++]);
+        auto & column_symbols = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
         auto & column_symbols_inner = typeid_cast<ColumnLowCardinality &>(column_symbols.getData());
 
-        auto & column_lines = typeid_cast<ColumnArray &>(*columns[i++]);
+        auto & column_lines = typeid_cast<ColumnArray &>(*columns[i]);
+        ++i;
         auto & column_lines_inner = typeid_cast<ColumnLowCardinality &>(column_lines.getData());
 
         const SymbolIndex & symbol_index = SymbolIndex::instance();
@@ -290,19 +323,26 @@ void TraceLogElement::appendToBlock(MutableColumns & columns) const
     else
 #endif
     {
-        typeid_cast<ColumnArray &>(*columns[i++]).insertDefault();
-        typeid_cast<ColumnArray &>(*columns[i++]).insertDefault();
+        typeid_cast<ColumnArray &>(*columns[i]).insertDefault();
+        ++i;
+        typeid_cast<ColumnArray &>(*columns[i]).insertDefault();
+        ++i;
     }
 
-    typeid_cast<ColumnNullable &>(*columns[i++])
+    typeid_cast<ColumnNullable &>(*columns[i])
         .insertData(function_id > 0 ? reinterpret_cast<const char *>(&function_id) : nullptr, sizeof(function_id));
-    typeid_cast<ColumnNullable &>(*columns[i++])
+    ++i;
+    typeid_cast<ColumnNullable &>(*columns[i])
         .insertData(!function_name.empty() > 0 ? function_name.data() : nullptr, function_name.size());
-    typeid_cast<ColumnNullable &>(*columns[i++]).insertData(!handler.empty() > 0 ? handler.data() : nullptr, handler.size());
-    typeid_cast<ColumnNullable &>(*columns[i++])
+    ++i;
+    typeid_cast<ColumnNullable &>(*columns[i]).insertData(!handler.empty() > 0 ? handler.data() : nullptr, handler.size());
+    ++i;
+    typeid_cast<ColumnNullable &>(*columns[i])
         .insertData(entry_type.has_value() ? reinterpret_cast<const char *>(&entry_type.value()) : nullptr, sizeof(Instrumentation::EntryType));
-    typeid_cast<ColumnNullable &>(*columns[i++])
+    ++i;
+    typeid_cast<ColumnNullable &>(*columns[i])
         .insertData(duration_nanoseconds.has_value() ? reinterpret_cast<const char *>(&duration_nanoseconds.value()) : nullptr, sizeof(UInt64));
+    ++i;
 }
 
 }

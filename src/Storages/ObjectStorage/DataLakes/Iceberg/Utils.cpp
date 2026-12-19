@@ -1350,7 +1350,8 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             for (const auto & element : type_tuple->getElements())
             {
                 Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
-                field->set(Iceberg::f_id, ++iter_fields);
+                ++iter_fields;
+                field->set(Iceberg::f_id, iter_fields);
                 field->set(Iceberg::f_name, type_tuple->getNameByPosition(iter_names));
                 /// Recurse on the element itself: `getNormalizedType` would rename a nested
                 /// tuple's elements to "1", "2", ... (`DataTypeTuple::getNormalizedType`).
@@ -1891,7 +1892,8 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     for (const auto & column : columns)
     {
         Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
-        field->set(Iceberg::f_id, ++iter_for_initial_columns);
+        ++iter_for_initial_columns;
+        field->set(Iceberg::f_id, iter_for_initial_columns);
         field->set(Iceberg::f_name, column.name);
         auto type = getIcebergType(column.type, iter);
         checkIcebergTypeSupportedByFormatVersion(type.first, format_version, column.name);

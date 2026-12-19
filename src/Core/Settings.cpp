@@ -13956,7 +13956,8 @@ NameToNameMap readQueryParameters(ReadBuffer & in)
         if (name.empty())
             break;
 
-        if (++num_parameters > MAX_SETTINGS_IN_A_SEQUENCE)
+        ++num_parameters;
+        if (num_parameters > MAX_SETTINGS_IN_A_SEQUENCE)
             BaseSettingsHelpers::throwTooManySettings("query parameters");
 
         std::ignore = BaseSettingsHelpers::readFlags(in);

@@ -216,7 +216,8 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashTableMatchFinder
         {
             hash_tab[hash][1] = hash_tab[hash][0];
             hash_tab[hash][0] = static_cast<MatchPos>(cur_pos);
-            hash = hashBytes(loadLE32(++in_next), HASH_ORDER);
+            ++in_next;
+            hash = hashBytes(loadLE32(in_next), HASH_ORDER);
             ++cur_pos;
         } while (--remaining);
 
@@ -473,7 +474,8 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashChainsMatchFinder
             link(cur_pos, hash4_tab[hash4]);
             hash4_tab[hash4] = static_cast<MatchPos>(cur_pos);
 
-            const UInt32 next_seq = loadLE32(++in_next);
+            ++in_next;
+            const UInt32 next_seq = loadLE32(in_next);
             hash3 = hashBytes(next_seq & 0xFFFFFF, HASH3_ORDER);
             hash4 = hashBytes(next_seq, HASH4_ORDER);
             ++cur_pos;
@@ -508,7 +510,8 @@ struct alignas(MATCHFINDER_ALIGNMENT) HashChainsMatchFinder
             link(cur_pos, hash4_tab[hash4]);
             hash4_tab[hash4] = static_cast<MatchPos>(cur_pos);
 
-            const UInt32 next_seq = loadLE32(++in_next);
+            ++in_next;
+            const UInt32 next_seq = loadLE32(in_next);
             hash3 = hashBytes(next_seq & 0xFFFFFF, HASH3_ORDER);
             hash4 = hashBytes(next_seq, HASH4_ORDER);
             ++cur_pos;

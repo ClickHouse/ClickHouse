@@ -61,7 +61,8 @@ std::string toDisplay(std::string_view text)
         {
             /// U+0080..U+009F, the C1 controls: some terminals execute them like the `ESC` sequences.
             res[i] = '?';
-            res[++i] = '?';
+            ++i;
+            res[i] = '?';
         }
     }
     return res;

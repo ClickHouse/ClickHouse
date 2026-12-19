@@ -276,7 +276,8 @@ void collectMapKeysOrValuesFromBucketsWithOrderImpl(
 
         for (size_t j = 0; j < total_size; ++j)
         {
-            size_t bucket_idx = bucket_index_data[bucket_index_offset++];
+            size_t bucket_idx = bucket_index_data[bucket_index_offset];
+            ++bucket_index_offset;
             if (bucket_idx >= keys_or_values_buckets.size())
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Bucket index {} is out of range, total buckets: {}", bucket_idx, keys_or_values_buckets.size());
             if (bucket_positions[bucket_idx] >= bucket_ends[bucket_idx])

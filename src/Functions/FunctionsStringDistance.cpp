@@ -412,7 +412,8 @@ struct BlockMyersEditDistance
                 offset_map.emplace(needle[i], it, inserted);
                 if (inserted)
                 {
-                    it->getMapped() = num_unique++ * num_blocks;
+                    it->getMapped() = num_unique * num_blocks;
+                    ++num_unique;
                 }
             }
 

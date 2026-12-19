@@ -633,7 +633,8 @@ void lookupAllOfConst(
             if (num_searched < num_searched_values)
             {
                 searched_keys[num_searched] = key;
-                searched_values[num_searched++] = array.data[i];
+                searched_values[num_searched] = array.data[i];
+                ++num_searched;
             }
             else
                 last_rows.insert(key);

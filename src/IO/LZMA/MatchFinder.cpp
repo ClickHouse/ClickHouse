@@ -492,7 +492,8 @@ void MatchFinder::normalize()
 
 void MatchFinder::movePos()
 {
-    if (++cyclic_pos == cyclic_size)
+    ++cyclic_pos;
+    if (cyclic_pos == cyclic_size)
         cyclic_pos = 0;
 
     ++read_pos;
@@ -883,7 +884,8 @@ UInt32 MatchFinder::findHC4(Match * matches)
     if (delta2 != delta3 && delta3 < cyclic_size && *(cur - delta3) == *cur)
     {
         len_best = 3;
-        matches[matches_count++].dist = delta3 - 1;
+        matches[matches_count].dist = delta3 - 1;
+        ++matches_count;
         delta2 = delta3;
     }
 
@@ -1064,7 +1066,8 @@ UInt32 MatchFinder::findBT4(Match * matches)
     if (delta2 != delta3 && delta3 < cyclic_size && *(cur - delta3) == *cur)
     {
         len_best = 3;
-        matches[matches_count++].dist = delta3 - 1;
+        matches[matches_count].dist = delta3 - 1;
+        ++matches_count;
         delta2 = delta3;
     }
 

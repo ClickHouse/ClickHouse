@@ -380,7 +380,10 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                     size_t kept = 0;
                     for (size_t j = 0; j < list.heap_size; ++j)
                         if (compare_results[j] >= 0)
-                            list.entries[kept++] = list.entries[j];
+                        {
+                            list.entries[kept] = list.entries[j];
+                            ++kept;
+                        }
                     list.entries.resize(kept);
                     list.heap_size = kept;
                 }

@@ -120,14 +120,21 @@ void BucketedMetricLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t column_idx = 0;
 
-    columns[column_idx++]->insert(getFQDNOrHostName());
-    columns[column_idx++]->insert(VERSION_STRING);
-    columns[column_idx++]->insert(SYSTEM_PROCESSOR);
-    columns[column_idx++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[column_idx++]->insert(event_time);
-    columns[column_idx++]->insert(event_time_microseconds);
+    columns[column_idx]->insert(getFQDNOrHostName());
+    ++column_idx;
+    columns[column_idx]->insert(VERSION_STRING);
+    ++column_idx;
+    columns[column_idx]->insert(SYSTEM_PROCESSOR);
+    ++column_idx;
+    columns[column_idx]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++column_idx;
+    columns[column_idx]->insert(event_time);
+    ++column_idx;
+    columns[column_idx]->insert(event_time_microseconds);
+    ++column_idx;
 
-    auto & map_column = assert_cast<ColumnMap &>(*columns[column_idx++]);
+    auto & map_column = assert_cast<ColumnMap &>(*columns[column_idx]);
+    ++column_idx;
     auto & keys = assert_cast<ColumnInt16 &>(map_column.getNestedData().getColumn(0));
     auto & values = assert_cast<ColumnInt64 &>(map_column.getNestedData().getColumn(1));
 
@@ -149,11 +156,16 @@ void BucketedMetricLogElement::appendToBlock(MutableColumns & columns) const
 
     map_column.getNestedColumn().getOffsets().push_back(keys.size());
 
-    columns[column_idx++]->insert(histogram_metric);
-    columns[column_idx++]->insert(histogram_labels);
-    columns[column_idx++]->insert(histogram_histogram);
-    columns[column_idx++]->insert(histogram_count);
-    columns[column_idx++]->insert(histogram_sum);
+    columns[column_idx]->insert(histogram_metric);
+    ++column_idx;
+    columns[column_idx]->insert(histogram_labels);
+    ++column_idx;
+    columns[column_idx]->insert(histogram_histogram);
+    ++column_idx;
+    columns[column_idx]->insert(histogram_count);
+    ++column_idx;
+    columns[column_idx]->insert(histogram_sum);
+    ++column_idx;
 }
 
 void BucketedMetricLog::stepFunction(const std::chrono::system_clock::time_point current_time)

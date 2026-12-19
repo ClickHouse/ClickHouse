@@ -785,7 +785,8 @@ void Session::completeLookup(const RequestPtr & request_ptr, const PulsarProto::
         return;
     }
 
-    if (++request.redirects > MAX_LOOKUP_REDIRECTS)
+    ++request.redirects;
+    if (request.redirects > MAX_LOOKUP_REDIRECTS)
         throwUnexpected("too many lookup redirects");
     request.target = std::move(broker);
     request.authoritative = response.authoritative();

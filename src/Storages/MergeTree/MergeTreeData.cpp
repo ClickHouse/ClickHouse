@@ -13269,11 +13269,20 @@ MergeTreeData::DataPartsVector MergeTreeData::getDataPartsVectorForInternalUsage
                     }
 
                     if (it == range.end())
-                        res.push_back(*buf_it++);
+                    {
+                        res.push_back(*buf_it);
+                        ++buf_it;
+                    }
                     else if (buf_it == buf.end() || !LessDataPart()(*buf_it, *it))
-                        res.push_back(*it++);
+                    {
+                        res.push_back(*it);
+                        ++it;
+                    }
                     else
-                        res.push_back(*buf_it++);
+                    {
+                        res.push_back(*buf_it);
+                        ++buf_it;
+                    }
                 }
             }
             else

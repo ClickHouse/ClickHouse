@@ -57,7 +57,8 @@ public:
             return false;
 
         /// The writer emits strictly increasing positions, so a zero gap or a wrap means corruption.
-        const UInt32 gap = *next_gap++;
+        const UInt32 gap = *next_gap;
+        ++next_gap;
         if ((gap == 0) || (position > std::numeric_limits<UInt32>::max() - gap))
             throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupt text index positions: positions do not increase within a document");
 

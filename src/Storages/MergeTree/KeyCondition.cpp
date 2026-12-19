@@ -2158,9 +2158,11 @@ static std::optional<FieldRef> applyFunction(const FunctionBasePtr & func, size_
     /// (and its copies), and the columns the caller put into the block are unnamed.
     char key_buf[2 * (1 + std::numeric_limits<size_t>::digits10 + 1)];
     char * key_end = key_buf;
-    *key_end++ = '_';
+    *key_end = '_';
+    ++key_end;
     key_end = itoa(function_number, key_end);
-    *key_end++ = '_';
+    *key_end = '_';
+    ++key_end;
     key_end = itoa(field.column_idx, key_end);
     const std::string_view result_name(key_buf, key_end - key_buf);
     const auto & columns = field.columns;

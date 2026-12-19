@@ -42,7 +42,10 @@ SharedPartColumns::NameToNumber buildColumnPositions(const NamesAndTypesList & c
     positions.reserve(columns.size());
     size_t pos = 0;
     for (const auto & column : columns)
-        positions.emplace(std::string_view(column.name), pos++);
+    {
+        positions.emplace(std::string_view(column.name), pos);
+        ++pos;
+    }
     return positions;
 }
 

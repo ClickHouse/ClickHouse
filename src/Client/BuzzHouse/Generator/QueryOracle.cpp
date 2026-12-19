@@ -58,7 +58,8 @@ static void addOrderedDumpColumns(RandomGenerator & rg, SelectStatementCore * ss
     for (const auto & col : cols)
     {
         ExprOrderingTerm * eot = col_idx == 0 ? obs->mutable_ord_term() : obs->add_extra_ord_terms();
-        const String alias = "a" + std::to_string(col_idx++);
+        const String alias = "a" + std::to_string(col_idx);
+        ++col_idx;
         ExprColAlias * eca = ssc->add_result_columns()->mutable_eca();
 
         set_column(col, eca->mutable_expr());

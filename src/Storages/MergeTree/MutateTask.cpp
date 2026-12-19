@@ -361,7 +361,8 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
             || (commands[i].max_parser_depth && commands[i].max_parser_depth < DBMS_DEFAULT_MAX_PARSER_DEPTH)
             || (commands[i].max_parser_backtracks && commands[i].max_parser_backtracks < DBMS_DEFAULT_MAX_PARSER_BACKTRACKS))
         {
-            result.push_back(commands[i++]);
+            result.push_back(commands[i]);
+            ++i;
             continue;
         }
 

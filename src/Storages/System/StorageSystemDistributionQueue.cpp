@@ -125,21 +125,37 @@ void StorageSystemDistributionQueue::fillData(MutableColumns & res_columns, Cont
         for (const auto & status : distributed_table.getDirectoryQueueStatuses())
         {
             size_t col_num = 0;
-            res_columns[col_num++]->insert(database);
-            res_columns[col_num++]->insert(table);
-            res_columns[col_num++]->insert(status.path);
-            res_columns[col_num++]->insert(status.is_blocked);
-            res_columns[col_num++]->insert(status.error_count);
-            res_columns[col_num++]->insert(status.files_count);
-            res_columns[col_num++]->insert(status.bytes_count);
-            res_columns[col_num++]->insert(status.broken_files_count);
-            res_columns[col_num++]->insert(status.broken_bytes_count);
+            res_columns[col_num]->insert(database);
+            ++col_num;
+            res_columns[col_num]->insert(table);
+            ++col_num;
+            res_columns[col_num]->insert(status.path);
+            ++col_num;
+            res_columns[col_num]->insert(status.is_blocked);
+            ++col_num;
+            res_columns[col_num]->insert(status.error_count);
+            ++col_num;
+            res_columns[col_num]->insert(status.files_count);
+            ++col_num;
+            res_columns[col_num]->insert(status.bytes_count);
+            ++col_num;
+            res_columns[col_num]->insert(status.broken_files_count);
+            ++col_num;
+            res_columns[col_num]->insert(status.broken_bytes_count);
+            ++col_num;
 
             if (status.last_exception)
-                res_columns[col_num++]->insert(getExceptionMessage(status.last_exception, false));
+            {
+                res_columns[col_num]->insert(getExceptionMessage(status.last_exception, false));
+                ++col_num;
+            }
             else
-                res_columns[col_num++]->insertDefault();
-            res_columns[col_num++]->insert(static_cast<UInt32>(std::chrono::system_clock::to_time_t(status.last_exception_time)));
+            {
+                res_columns[col_num]->insertDefault();
+                ++col_num;
+            }
+            res_columns[col_num]->insert(static_cast<UInt32>(std::chrono::system_clock::to_time_t(status.last_exception_time)));
+            ++col_num;
         }
     }
 }

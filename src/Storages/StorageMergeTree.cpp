@@ -1768,7 +1768,8 @@ std::optional<MergeTreeMutationStatus> StorageMergeTree::getIncompleteMutationsS
             const auto & earlier_mutation = it->second;
             if (earlier_mutation.tid == mutation_entry.tid)
             {
-                if (++it != current_mutation_it)
+                ++it;
+                if (it != current_mutation_it)
                 {
                     result.latest_failed_part = "";
                     result.latest_fail_reason = fmt::format(

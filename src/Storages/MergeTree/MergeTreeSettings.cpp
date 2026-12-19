@@ -3897,11 +3897,16 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
     {
         const auto & setting_name = setting.getName();
         size_t col = 0;
-        res_columns[col++]->insert(setting_name);
-        res_columns[col++]->insert(setting.getValueString(/* show_secrets */ true));
-        res_columns[col++]->insert(setting.getDefaultValueString(/* show_secrets */ true));
-        res_columns[col++]->insert(setting.isValueChanged());
-        res_columns[col++]->insert(setting.getDescription());
+        res_columns[col]->insert(setting_name);
+        ++col;
+        res_columns[col]->insert(setting.getValueString(/* show_secrets */ true));
+        ++col;
+        res_columns[col]->insert(setting.getDefaultValueString(/* show_secrets */ true));
+        ++col;
+        res_columns[col]->insert(setting.isValueChanged());
+        ++col;
+        res_columns[col]->insert(setting.getDescription());
+        ++col;
         Field min;
         Field max;
         VectorWithMemoryTracking<Field> disallowed_values;
@@ -3922,13 +3927,20 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
         for (const auto & value : disallowed_values)
                 disallowed_array.emplace_back(MergeTreeSettings::valueToStringUtil(setting_name, value));
 
-        res_columns[col++]->insert(min);
-        res_columns[col++]->insert(max);
-        res_columns[col++]->insert(disallowed_array);
-        res_columns[col++]->insert(writability == SettingConstraintWritability::CONST);
-        res_columns[col++]->insert(setting.getTypeName());
-        res_columns[col++]->insert(setting.getTier() == SettingsTierType::OBSOLETE);
-        res_columns[col++]->insert(setting.getTier());
+        res_columns[col]->insert(min);
+        ++col;
+        res_columns[col]->insert(max);
+        ++col;
+        res_columns[col]->insert(disallowed_array);
+        ++col;
+        res_columns[col]->insert(writability == SettingConstraintWritability::CONST);
+        ++col;
+        res_columns[col]->insert(setting.getTypeName());
+        ++col;
+        res_columns[col]->insert(setting.getTier() == SettingsTierType::OBSOLETE);
+        ++col;
+        res_columns[col]->insert(setting.getTier());
+        ++col;
     }
 }
 

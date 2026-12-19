@@ -51,7 +51,8 @@ namespace
         size_t counter = 0;
         while (config.getString(key) != disk_name)
         {
-            key = "backups.allowed_disk[" + std::to_string(++counter) + "]";
+            ++counter;
+            key = "backups.allowed_disk[" + std::to_string(counter) + "]";
             if (!config.has(key))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                 "Disk '{}' is not allowed for backups, see the 'backups.allowed_disk' configuration parameter", quoteString(disk_name));

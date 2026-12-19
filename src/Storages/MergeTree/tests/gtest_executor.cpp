@@ -95,7 +95,8 @@ public:
     {
         if (step_func)
             step_func(name, step_count);
-        return --step_count;
+        --step_count;
+        return step_count;
     }
 
     void cancel() noexcept override { chassert(false, "Not implemented"); }

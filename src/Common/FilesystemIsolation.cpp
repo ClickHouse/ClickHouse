@@ -319,7 +319,8 @@ std::optional<std::string> resolvePath(const std::string & path, Traversal & tra
             continue;
         }
 
-        if (++links_followed > 40)
+        ++links_followed;
+        if (links_followed > 40)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many levels of symbolic links in {}", path);
 
         std::string target(PATH_MAX, '\0');

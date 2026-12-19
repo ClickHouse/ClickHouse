@@ -488,9 +488,12 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
                     size_t i = 0;
                     /// `file_segment.path` already reflects the real on-disk name (including the
                     /// size suffix for downloaded segments); do not recompute it from the offset.
-                    res_columns[i++]->insert(cache_name);
-                    res_columns[i++]->insert(file_segment.path);
-                    res_columns[i++]->insert(file_segment.downloaded_size);
+                    res_columns[i]->insert(cache_name);
+                    ++i;
+                    res_columns[i]->insert(file_segment.path);
+                    ++i;
+                    res_columns[i]->insert(file_segment.downloaded_size);
+                    ++i;
                 }
             };
 

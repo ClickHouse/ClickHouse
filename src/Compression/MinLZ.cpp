@@ -1857,10 +1857,12 @@ size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level, Scratch 
         size_t value = size;
         while (value >= 0x80)
         {
-            dst[header++] = static_cast<UInt8>(value | 0x80);
+            dst[header] = static_cast<UInt8>(value | 0x80);
+            ++header;
             value >>= 7;
         }
-        dst[header++] = static_cast<UInt8>(value);
+        dst[header] = static_cast<UInt8>(value);
+        ++header;
 
         const size_t operations = encodeOperations(dst + header, src, size, level, scratch);
         if (operations != 0 && header + operations <= size + 2)
@@ -1887,7 +1889,8 @@ ALWAYS_INLINE bool readBlockHeader(const UInt8 *& ip, const UInt8 * src_end, UIn
     {
         if (ip == src_end)
             return false;
-        const UInt8 byte = *ip++;
+        const UInt8 byte = *ip;
+        ++ip;
         /// The tenth byte has one bit.
         if (shift == 63 && byte > 1)
             return false;

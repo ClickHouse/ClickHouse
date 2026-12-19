@@ -156,7 +156,10 @@ void sortLeaves(Leaf * leaves, size_t size, UInt64 all_bits)
             {
                 const size_t bin = static_cast<UInt8>(from[i].count >> shift);
                 if (bin == largest)
-                    to[position++] = from[i];
+                {
+                    to[position] = from[i];
+                    ++position;
+                }
                 else
                     to[positions[bin]++] = from[i];
             }
@@ -254,7 +257,10 @@ void limitLengths(UInt8 * lengths, const UInt8 * used, size_t num_used)
     size_t next = 0;
     for (size_t length = 1; length <= LIMIT; ++length)
         for (size_t j = 0; j < count[length]; ++j)
-            lengths[order[next++]] = static_cast<UInt8>(length);
+        {
+            lengths[order[next]] = static_cast<UInt8>(length);
+            ++next;
+        }
 }
 
 
@@ -518,16 +524,20 @@ struct PartitionTables
             {
                 if ((mask >> k) & 1)
                 {
-                    split_low[mask][right_low--] = static_cast<UInt8>(k);
-                    split_high[mask][right_high--] = static_cast<UInt8>(8 + k);
+                    split_low[mask][right_low] = static_cast<UInt8>(k);
+                    --right_low;
+                    split_high[mask][right_high] = static_cast<UInt8>(8 + k);
+                    --right_high;
                     compact[0][mask][num_right] = static_cast<UInt8>(k);
                     compact[1][mask][num_right] = static_cast<UInt8>(8 + k);
                     ++num_right;
                 }
                 else
                 {
-                    split_low[mask][left_low++] = static_cast<UInt8>(k);
-                    split_high[mask][left_high++] = static_cast<UInt8>(8 + k);
+                    split_low[mask][left_low] = static_cast<UInt8>(k);
+                    ++left_low;
+                    split_high[mask][left_high] = static_cast<UInt8>(8 + k);
+                    ++left_high;
                 }
             }
             for (; num_right < 8; ++num_right)

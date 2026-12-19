@@ -624,7 +624,10 @@ void BlockNestedLoopProbeTransform::dropMatchedProbeRows()
     size_t kept = 0;
     for (auto probe_row : walk.active_probe_rows)
         if (!walk.probe_row_matched[probe_row])
-            walk.active_probe_rows[kept++] = probe_row;
+        {
+            walk.active_probe_rows[kept] = probe_row;
+            ++kept;
+        }
     walk.active_probe_rows.resize(kept);
 }
 

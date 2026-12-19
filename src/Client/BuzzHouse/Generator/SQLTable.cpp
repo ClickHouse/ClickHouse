@@ -73,7 +73,8 @@ void collectColumnPaths(
             /// The sizes of the inner arrays, then the null values of the innermost one
             while (ArrayType * inner = dynamic_cast<ArrayType *>(at->subtype.get()))
             {
-                next.path.emplace_back(ColumnPathChainEntry("size" + std::to_string(i++), &(*size_tp)));
+                next.path.emplace_back(ColumnPathChainEntry("size" + std::to_string(i), &(*size_tp)));
+                ++i;
                 paths.push_back(next);
                 next.path.pop_back();
                 at = inner;
@@ -3013,7 +3014,8 @@ void StatementGenerator::generateNextCreateTable(RandomGenerator & rg, const boo
         {
             next.db = rg.pickRandomly(filterCollection<std::shared_ptr<SQLDatabase>>(attached_databases));
         }
-        next.counter = this->table_counter++;
+        next.counter = this->table_counter;
+        ++this->table_counter;
         next.name = rg.nextIdentifier("t", next.counter, fc.allow_nasty_identifiers);
     }
     ct->set_create_opt(
@@ -3071,7 +3073,8 @@ void StatementGenerator::generateNextCreateTable(RandomGenerator & rg, const boo
         /// Adds a column, sometimes with an inline PRIMARY KEY, and sometimes as an engine parameter
         const auto add_column = [&](TableDefItem * ndef, const ColumnSpecial special, uint32_t & counter, const bool engine_param)
         {
-            const uint32_t cname = next.col_counter++;
+            const uint32_t cname = next.col_counter;
+            ++next.col_counter;
             const bool add_pkey = !added_pkey && rg.nextMediumNumber() < 4;
             const String ncol = addTableColumn(rg, next, cname, false, false, add_pkey, special, ndef->mutable_col_def());
 
@@ -3343,7 +3346,8 @@ void StatementGenerator::generateNextCreateDictionary(RandomGenerator & rg, Crea
         {
             next.db = rg.pickRandomly(filterCollection<std::shared_ptr<SQLDatabase>>(attached_databases));
         }
-        next.counter = this->table_counter++;
+        next.counter = this->table_counter;
+        ++this->table_counter;
         next.name = rg.nextIdentifier("d", next.counter, fc.allow_nasty_identifiers);
     }
     cd->set_create_opt(
@@ -3498,7 +3502,8 @@ void StatementGenerator::generateNextCreateDictionary(RandomGenerator & rg, Crea
     {
         SQLColumn col;
         DictionaryColumn * dc = i == 0 ? cd->mutable_col() : cd->add_other_cols();
-        const uint32_t ncname = col_counter++;
+        const uint32_t ncname = col_counter;
+        ++col_counter;
         const bool prev_allow_in_expression_alias = this->allow_in_expression_alias;
         const bool prev_allow_subqueries = this->allow_subqueries;
 

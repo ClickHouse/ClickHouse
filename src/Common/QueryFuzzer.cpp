@@ -6165,7 +6165,8 @@ struct ScopedIncrement
 
 void QueryFuzzer::checkIterationLimit()
 {
-    if (++iteration_count > iteration_limit)
+    ++iteration_count;
+    if (iteration_count > iteration_limit)
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "AST complexity limit exceeded while fuzzing ({})", iteration_count);
 }
 

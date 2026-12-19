@@ -365,7 +365,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
             if (filter[i] && (!null_map_ptr || !(*null_map_ptr)[offsets[i]]))
             {
                 result_local_discriminators.push_back(result_local_discr);
-                result_offsets.push_back(offset++);
+                result_offsets.push_back(offset);
+                ++offset;
             }
             else
             {

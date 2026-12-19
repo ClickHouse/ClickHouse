@@ -231,7 +231,8 @@ private:
         {
             if (num_unique == 0 || candidate.timestamp != samples[num_unique - 1].timestamp)
             {
-                samples[num_unique++] = candidate;
+                samples[num_unique] = candidate;
+                ++num_unique;
                 continue;
             }
 

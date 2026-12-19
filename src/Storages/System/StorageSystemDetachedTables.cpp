@@ -148,21 +148,41 @@ private:
         size_t src_index = 0;
         size_t res_index = 0;
 
-        if (columns_mask[src_index++])
-            result_columns[res_index++]->insert(detached_tables_it->database());
+        if (columns_mask[src_index])
+        {
+            result_columns[res_index]->insert(detached_tables_it->database());
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            result_columns[res_index++]->insert(detached_tables_it->table());
+        if (columns_mask[src_index])
+        {
+            result_columns[res_index]->insert(detached_tables_it->table());
+            ++res_index;
+        }
+        ++src_index;
 
 
-        if (columns_mask[src_index++])
-            result_columns[res_index++]->insert(detached_tables_it->uuid());
+        if (columns_mask[src_index])
+        {
+            result_columns[res_index]->insert(detached_tables_it->uuid());
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            result_columns[res_index++]->insert(detached_tables_it->metadataPath());
+        if (columns_mask[src_index])
+        {
+            result_columns[res_index]->insert(detached_tables_it->metadataPath());
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            result_columns[res_index++]->insert(detached_tables_it->isPermanently());
+        if (columns_mask[src_index])
+        {
+            result_columns[res_index]->insert(detached_tables_it->isPermanently());
+            ++res_index;
+        }
+        ++src_index;
     }
 };
 

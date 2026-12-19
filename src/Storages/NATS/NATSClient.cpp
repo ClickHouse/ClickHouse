@@ -1041,7 +1041,8 @@ UInt64 Connection::subscribe(const String & subject, const String & queue_group)
     checkToken(queue_group, "queue group", /* allow_empty */ true);
     return guarded([&]
     {
-        const UInt64 sid = next_sid++;
+        const UInt64 sid = next_sid;
+        ++next_sid;
         if (queue_group.empty())
             writeLine(fmt::format("SUB {} {}", subject, sid));
         else
@@ -1086,7 +1087,8 @@ void Connection::flush()
         writeLine("PING");
         flushOutput();
         /// The server answers every `PING` in order, so this one is answered by the `PONG` with this number.
-        const UInt64 expected_pongs = ++pings_sent;
+        ++pings_sent;
+        const UInt64 expected_pongs = pings_sent;
         last_ping = Clock::now();
 
         const auto deadline = Clock::now() + std::chrono::microseconds(settings.request_timeout.totalMicroseconds());

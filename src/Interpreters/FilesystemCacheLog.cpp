@@ -54,24 +54,40 @@ void FilesystemCacheLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
 
-    columns[i++]->insert(query_id);
+    columns[i]->insert(query_id);
+    ++i;
 
-    columns[i++]->insert(source_file_path);
-    columns[i++]->insert(Tuple{file_segment_range.first, file_segment_range.second});
-    columns[i++]->insert(Tuple{requested_range.first, requested_range.second});
-    columns[i++]->insert(file_segment_key);
-    columns[i++]->insert(file_segment_offset);
-    columns[i++]->insert(file_segment_size);
-    columns[i++]->insert(typeToString(cache_type));
-    columns[i++]->insert(read_from_cache_attempted);
-    columns[i++]->insert(read_buffer_id);
-    columns[i++]->insert(user_id);
+    columns[i]->insert(source_file_path);
+    ++i;
+    columns[i]->insert(Tuple{file_segment_range.first, file_segment_range.second});
+    ++i;
+    columns[i]->insert(Tuple{requested_range.first, requested_range.second});
+    ++i;
+    columns[i]->insert(file_segment_key);
+    ++i;
+    columns[i]->insert(file_segment_offset);
+    ++i;
+    columns[i]->insert(file_segment_size);
+    ++i;
+    columns[i]->insert(typeToString(cache_type));
+    ++i;
+    columns[i]->insert(read_from_cache_attempted);
+    ++i;
+    columns[i]->insert(read_buffer_id);
+    ++i;
+    columns[i]->insert(user_id);
+    ++i;
 }
 
 }

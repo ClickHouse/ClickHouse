@@ -386,7 +386,8 @@ void FunctionArrayEnumerateRankedExtended<Derived>::executeMethodImpl(
                 auto idx = indices[hash];
                 if (!idx)
                 {
-                    idx = ++rank;
+                    ++rank;
+                    idx = rank;
                     indices[hash] = idx;
                 }
                 res_values[j] = idx;

@@ -861,7 +861,8 @@ void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
         if (read_name.empty() /* empty string is a marker of the end of settings */)
             break;
 
-        if (++num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
+        ++num_settings;
+        if (num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
             BaseSettingsHelpers::throwTooManySettings("settings");
 
         std::string_view name = TTraits::resolveName(read_name);

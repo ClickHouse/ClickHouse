@@ -612,7 +612,10 @@ private:
                         size_t pos = 0;
                         for (auto & passed : combined_mask)
                             if (passed)
-                                passed = (*filter_description.data)[pos++];
+                            {
+                                passed = (*filter_description.data)[pos];
+                                ++pos;
+                            }
                         chassert(pos == filter_description.data->size());
                     }
                 }

@@ -227,7 +227,10 @@ static void removeDanglingNodes(ActionsDAG & dag)
     {
         bool is_dangling = inputs.contains(outputs[i]) && !used_nodes.contains(outputs[i]);
         if (!is_dangling)
-            outputs[next_pos++] = outputs[i];
+        {
+            outputs[next_pos] = outputs[i];
+            ++next_pos;
+        }
     }
     outputs.resize(next_pos);
     dag.removeUnusedActions();
@@ -813,7 +816,8 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             new_filter_step->setOptimizeConstantColumnsAfterFilter(main_filter_step.optimize_constant_columns_after_filter);
             new_step = std::move(new_filter_step);
         }
-        new_step->setStepDescription(*(main_split_step++)->step);
+        new_step->setStepDescription(*(main_split_step)->step);
+        ++main_split_step;
         main_plan.addStep(std::move(new_step));
     }
 
@@ -885,7 +889,8 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         if (!lazy_steps.empty())
             removeDanglingNodes(dag);
         auto lazy_step = std::make_unique<ExpressionStep>(result_plan.getCurrentHeader(), std::move(dag));
-        lazy_step->setStepDescription(*(lazy_split_step++)->step);
+        lazy_step->setStepDescription(*(lazy_split_step)->step);
+        ++lazy_split_step;
         result_plan.addStep(std::move(lazy_step));
     }
 

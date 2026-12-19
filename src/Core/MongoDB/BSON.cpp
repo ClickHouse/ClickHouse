@@ -330,13 +330,15 @@ String Decimal128::toString() const
     size_t num_digits = 0;
     if (significand == 0)
     {
-        digits[num_digits++] = '0';
+        digits[num_digits] = '0';
+        ++num_digits;
     }
     else
     {
         while (significand != 0)
         {
-            digits[num_digits++] = static_cast<char>('0' + static_cast<UInt8>(significand % 10));
+            digits[num_digits] = static_cast<char>('0' + static_cast<UInt8>(significand % 10));
+            ++num_digits;
             significand /= 10;
         }
         std::reverse(digits, digits + num_digits);

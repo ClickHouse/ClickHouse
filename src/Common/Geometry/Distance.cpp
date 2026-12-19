@@ -275,11 +275,16 @@ struct Bounds<Spherical>
             if (Math::larger(right, 180.0))
             {
                 /// The box crosses the antimeridian: it is cut in two.
-                intervals[num_intervals++] = {left, 180.0};
-                intervals[num_intervals++] = {-180.0, right - 360.0};
+                intervals[num_intervals] = {left, 180.0};
+                ++num_intervals;
+                intervals[num_intervals] = {-180.0, right - 360.0};
+                ++num_intervals;
             }
             else
-                intervals[num_intervals++] = {left, right};
+            {
+                intervals[num_intervals] = {left, right};
+                ++num_intervals;
+            }
         }
 
         /// The first of the least and the first of the greatest latitudes; "less" is with the tolerance,
@@ -3450,7 +3455,8 @@ private:
             for (UInt32 i = node.begin; i < node.end; ++i)
             {
                 const Float64 bound = boxesBound(children[i].box, range.box, state.margin);
-                size_t position = candidate_count++;
+                size_t position = candidate_count;
+                ++candidate_count;
                 while (position > 0 && candidates[position - 1].bound > bound)
                 {
                     candidates[position] = candidates[position - 1];

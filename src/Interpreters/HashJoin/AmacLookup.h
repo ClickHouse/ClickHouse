@@ -110,7 +110,8 @@ void amacRun(Policy & policy_arg, size_t rows)
     {
         while (next_row < rows)
         {
-            const size_t row = next_row++;
+            const size_t row = next_row;
+            ++next_row;
             if (policy.start(ring, s, row))
                 return true;
         }
@@ -377,7 +378,8 @@ struct AmacFindPolicy
                 return miss(ring, s);
             ring.distance[s] = distance + 1;
         }
-        if (++cell == bucket.cells_end) [[unlikely]]
+        ++cell;
+        if (cell == bucket.cells_end) [[unlikely]]
             cell = bucket.cells;
         ring.cell[s] = cell;
         prefetchCell(cell);

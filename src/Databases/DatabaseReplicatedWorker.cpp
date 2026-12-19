@@ -788,7 +788,8 @@ DDLTaskPtr DatabaseReplicatedDDLWorker::initAndCheckTask(const String & entry_na
                 throw Exception(ErrorCodes::UNFINISHED, "Replication was stopped");
             }
 
-            if (max_iterations <= ++iteration)
+            ++iteration;
+            if (max_iterations <= iteration)
             {
                 /// What can we do if initiator hangs for some reason? Seems like we can remove /try node.
                 /// Initiator will fail to commit ZooKeeperMetadataTransaction (including ops for replicated table) if /try does not exist.

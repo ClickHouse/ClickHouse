@@ -99,8 +99,12 @@ protected:
             size_t src_index = 0;
             size_t res_index = 0;
 
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insertData(symbol_name.empty() ? "" : symbol_name.data(), symbol_name.size());
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insertData(symbol_name.empty() ? "" : symbol_name.data(), symbol_name.size());
+                ++res_index;
+            }
+            ++src_index;
 #if USE_XRAY
             /// Demangling every symbol dominates the scan, so skip it unless an XRay column is read.
             if (read_xray_columns)
@@ -128,10 +132,18 @@ protected:
             else
                 src_index += 2;
 #endif
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(reinterpret_cast<uintptr_t>(symbol->offset_begin));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(reinterpret_cast<uintptr_t>(symbol->offset_end));
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(reinterpret_cast<uintptr_t>(symbol->offset_begin));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(reinterpret_cast<uintptr_t>(symbol->offset_end));
+                ++res_index;
+            }
+            ++src_index;
 
             ++rows_count;
         }

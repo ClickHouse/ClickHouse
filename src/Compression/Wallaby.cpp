@@ -264,7 +264,8 @@ struct BitWriter
     {
         if (cnt)
         {
-            *p++ = UInt8(acc);
+            *p = UInt8(acc);
+            ++p;
             acc = 0;
             cnt = 0;
         }
@@ -318,7 +319,8 @@ struct BitReader
         UInt32 zeros = 0;
         while (get(1) == 0)
         {
-            if (++zeros >= 64)
+            ++zeros;
+            if (zeros >= 64)
                 corrupt("bad Exp-Golomb code");
         }
         UInt64 x = (UInt64(1) << zeros) | get64(zeros);
@@ -1504,7 +1506,8 @@ struct StreamDecoder
             {
                 if (j >= n)
                     corrupt("too many values");
-                out[j++] = Int64(UInt64(lo[s]) + bits);
+                out[j] = Int64(UInt64(lo[s]) + bits);
+                ++j;
             }
             else
             {
@@ -1736,7 +1739,8 @@ struct StreamEncoder
                 if (slot_table[h].count++ == 0)
                 {
                     slot_table[h].key = UV(v);
-                    used[num_slots++] = h;
+                    used[num_slots] = h;
+                    ++num_slots;
                 }
                 slot_of[i] = UInt16(h);
             }
@@ -1768,7 +1772,8 @@ struct StreamEncoder
                     if (slot_table[h].count++ == 0)
                     {
                         slot_table[h].key = UV(v);
-                        used[num_slots++] = h;
+                        used[num_slots] = h;
+                        ++num_slots;
                         if (num_slots > limit)
                         {
                             overflow = true;
@@ -2197,13 +2202,15 @@ struct StreamEncoder
                         ++j;
                     UInt32 e = 31 - std::countl_zero(j - i);
                     ++run_counts[e];
-                    prov[items++] = PROV_RUN | i;   /// the position; the length is recomputed in pass B
+                    prov[items] = PROV_RUN | i;   /// the position; the length is recomputed in pass B
+                    ++items;
                     i = j;
                     continue;
                 }
                 UInt32 id = binIdOf(v);
                 ++bin_counts[id];
-                prov[items++] = id;
+                prov[items] = id;
+                ++items;
                 ++i;
             }
         }
@@ -2287,7 +2294,8 @@ struct StreamEncoder
                 if (run_counts[e])
                 {
                     model.run_mask |= UInt16(1u << e);
-                    run_tok[e] = t++;
+                    run_tok[e] = t;
+                    ++t;
                 }
             }
         }
@@ -2446,7 +2454,8 @@ struct StreamEncoder
                 else
                 {
                     t = id2tok[p];
-                    Int64 v = r[pos++];
+                    Int64 v = r[pos];
+                    ++pos;
                     raw[k] = UV(UInt64(v) - UInt64(lo[t]));
                     rawbits[k] = nbv[t];
                 }
@@ -3593,7 +3602,10 @@ struct Encoder
                 ns += length - order;
                 /// Candidate center: the median of the differences; every fourth of them is enough for it.
                 for (UInt32 i = order; i < length; i += 4)
-                    sorted[nm++] = x[i];
+                {
+                    sorted[nm] = x[i];
+                    ++nm;
+                }
             }
             std::nth_element(sorted, sorted + nm / 2, sorted + nm);
             Int64 med = sorted[nm / 2];
@@ -3707,7 +3719,10 @@ struct Encoder
             {
                 double q = minimalDenominator(sample[i], FloatTraits<F>::MAX_DENOMINATOR);
                 if (q >= 1)
-                    dens[nd++] = q;
+                {
+                    dens[nd] = q;
+                    ++nd;
+                }
             }
             std::sort(dens, dens + nd);
             double l = 1;
@@ -3772,15 +3787,26 @@ struct Encoder
         Variant variants[5];
         UInt32 nvar = 0;
         if (sizeof(F) == 4)
-            variants[nvar++] = {false, true, den};
-        variants[nvar++] = {false, false, den};
+        {
+            variants[nvar] = {false, true, den};
+            ++nvar;
+        }
+        variants[nvar] = {false, false, den};
+        ++nvar;
         if (den != 1)
         {
             if (sizeof(F) == 4)
-                variants[nvar++] = {true, true, double(Float32(1.0 / den))};
-            variants[nvar++] = {true, false, 1.0 / den};
+            {
+                variants[nvar] = {true, true, double(Float32(1.0 / den))};
+                ++nvar;
+            }
+            variants[nvar] = {true, false, 1.0 / den};
+            ++nvar;
             if (sizeof(F) == 4)
-                variants[nvar++] = {true, false, double(Float32(1.0 / den))};
+            {
+                variants[nvar] = {true, false, double(Float32(1.0 / den))};
+                ++nvar;
+            }
         }
         UInt32 best_exact = 0;
         mul = variants[0].mul;
@@ -3830,7 +3856,8 @@ struct Encoder
                 ++ri;
                 continue;
             }
-            lat.push_back(c.lat[ri++]);
+            lat.push_back(c.lat[ri]);
+            ++ri;
         }
         c.lat.swap(lat);
         c.exc_pos.swap(exc);
@@ -3960,7 +3987,10 @@ struct Encoder
         UInt32 ns = 0;
         UInt32 step = std::max<UInt32>(1, n / 255);
         for (UInt32 i = 0; i < n && ns < 255; i += step)
-            sample[ns++] = values[i];
+        {
+            sample[ns] = values[i];
+            ++ns;
+        }
         if (bit_patterns && sizeof(L) < sizeof(Int64))
         {
             std::nth_element(sample, sample + ns / 2, sample + ns, [](L a, L b) { return UL(a) < UL(b); });
@@ -4019,7 +4049,8 @@ struct Encoder
                 F v = loadFloat<F>(src + size_t(positions ? positions[k] : k) * sizeof(F));
                 if (v == 0 || !std::isfinite(v))
                     continue;
-                sample[ns++] = v;
+                sample[ns] = v;
+                ++ns;
                 break;
             }
         }
@@ -4239,7 +4270,8 @@ struct Encoder
                 }
                 bits += div_side_bits;
             }
-            evals[evaluated++] = {bits, p, c.div, &s};
+            evals[evaluated] = {bits, p, c.div, &s};
+            ++evaluated;
         }
         std::sort(evals, evals + evaluated, [](const Evaluated & a, const Evaluated & b) { return a.bits < b.bits; });
         bool adj_completed = false;
@@ -4360,7 +4392,8 @@ struct Encoder
         /// Every chunk falls back to its raw form (one byte more than the values) when it does not compress.
         auto out = std::make_unique_for_overwrite<UInt8[]>(size + (n / CHUNK_MAX + 2) * 80 + 64);
         UInt8 * p = out.get();
-        *p++ = FORMAT_VERSION | (sizeof(F) == 8 ? BLOCK_FLAG_WIDE : 0);
+        *p = FORMAT_VERSION | (sizeof(F) == 8 ? BLOCK_FLAG_WIDE : 0);
+        ++p;
         for (size_t off = 0; off < n; off += CHUNK_MAX)
         {
             UInt32 cn = UInt32(std::min<size_t>(CHUNK_MAX, n - off));

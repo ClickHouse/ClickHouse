@@ -102,7 +102,8 @@ UInt32 StructLayout::Top::addData(UInt32 lg_size)
     if (auto hole = holes.tryAllocate(lg_size))
         return *hole;
 
-    UInt32 offset = data_word_count++ << (6 - lg_size);
+    UInt32 offset = data_word_count << (6 - lg_size);
+    ++data_word_count;
     holes.addHolesAtEnd(lg_size, offset + 1);
     return offset;
 }
@@ -141,7 +142,8 @@ UInt32 StructLayout::Union::addNewPointerLocation()
 
 void StructLayout::Union::newGroupAddingFirstMember()
 {
-    if (++group_count == 2)
+    ++group_count;
+    if (group_count == 2)
         addDiscriminant();
 }
 

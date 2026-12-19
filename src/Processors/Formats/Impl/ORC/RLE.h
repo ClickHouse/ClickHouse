@@ -123,7 +123,8 @@ public:
 
     void write(Int64 value)
     {
-        literals[num_literals++] = value;
+        literals[num_literals] = value;
+        ++num_literals;
         if (num_literals == MAX_LITERAL_SIZE)
             flush();
     }

@@ -183,74 +183,109 @@ void PartLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(query_id);
-    columns[i++]->insert(event_type);
-    columns[i++]->insert(merge_reason);
-    columns[i++]->insert(merge_algorithm);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(event_time_microseconds);
-    columns[i++]->insert(duration_ms);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(query_id);
+    ++i;
+    columns[i]->insert(event_type);
+    ++i;
+    columns[i]->insert(merge_reason);
+    ++i;
+    columns[i]->insert(merge_algorithm);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(event_time_microseconds);
+    ++i;
+    columns[i]->insert(duration_ms);
+    ++i;
 
-    columns[i++]->insert(database_name);
-    columns[i++]->insert(table_name);
-    columns[i++]->insert(table_uuid);
-    columns[i++]->insert(part_name);
-    columns[i++]->insert(partition_id);
-    columns[i++]->insert(partition);
-    columns[i++]->insert(part_format.part_type.toString());
-    columns[i++]->insert(part_format.storage_type.toString());
-    columns[i++]->insert(disk_name);
-    columns[i++]->insert(path_on_disk);
+    columns[i]->insert(database_name);
+    ++i;
+    columns[i]->insert(table_name);
+    ++i;
+    columns[i]->insert(table_uuid);
+    ++i;
+    columns[i]->insert(part_name);
+    ++i;
+    columns[i]->insert(partition_id);
+    ++i;
+    columns[i]->insert(partition);
+    ++i;
+    columns[i]->insert(part_format.part_type.toString());
+    ++i;
+    columns[i]->insert(part_format.storage_type.toString());
+    ++i;
+    columns[i]->insert(disk_name);
+    ++i;
+    columns[i]->insert(path_on_disk);
+    ++i;
 
-    columns[i++]->insert(rows);
-    columns[i++]->insert(bytes_compressed_on_disk);
+    columns[i]->insert(rows);
+    ++i;
+    columns[i]->insert(bytes_compressed_on_disk);
+    ++i;
 
     Array source_part_names_array;
     source_part_names_array.reserve(source_part_names.size());
     for (const auto & name : source_part_names)
         source_part_names_array.push_back(name);
 
-    columns[i++]->insert(source_part_names_array);
+    columns[i]->insert(source_part_names_array);
+    ++i;
 
-    columns[i++]->insert(bytes_uncompressed);
-    columns[i++]->insert(rows_read);
-    columns[i++]->insert(bytes_read_uncompressed);
-    columns[i++]->insert(peak_memory_usage);
+    columns[i]->insert(bytes_uncompressed);
+    ++i;
+    columns[i]->insert(rows_read);
+    ++i;
+    columns[i]->insert(bytes_read_uncompressed);
+    ++i;
+    columns[i]->insert(peak_memory_usage);
+    ++i;
 
     Array deduplication_block_ids_array;
     deduplication_block_ids_array.reserve(deduplication_block_ids.size());
     for (const auto & id : deduplication_block_ids)
         deduplication_block_ids_array.push_back(id);
-    columns[i++]->insert(deduplication_block_ids_array);
+    columns[i]->insert(deduplication_block_ids_array);
+    ++i;
 
-    columns[i++]->insert(error);
-    columns[i++]->insert(exception);
+    columns[i]->insert(error);
+    ++i;
+    columns[i]->insert(exception);
+    ++i;
 
     Array mutation_ids_array;
     mutation_ids_array.reserve(mutation_ids.size());
     for (const auto & id : mutation_ids)
         mutation_ids_array.push_back(id);
-    columns[i++]->insert(mutation_ids_array);
+    columns[i]->insert(mutation_ids_array);
+    ++i;
 
     if (profile_counters)
     {
-        auto * column = columns[i++].get();
+        auto * column = columns[i].get();
+        ++i;
         ProfileEvents::dumpToMapColumn(*profile_counters, column, true);
     }
     else
     {
-        columns[i++]->insertDefault();
+        columns[i]->insertDefault();
+        ++i;
     }
 
     {
         Map map;
         for (const auto & [name, duration] : projections_duration_ms)
             map.push_back(Tuple{name, duration});
-        columns[i++]->insert(map);
+        columns[i]->insert(map);
+        ++i;
     }
 }
 

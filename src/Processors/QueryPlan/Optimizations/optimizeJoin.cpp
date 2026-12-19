@@ -1305,7 +1305,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Global expression actions DAG is not set");
 
     const auto & optimization_settings = query_graph_builder.context->optimization_settings;
-    const UInt64 cluster_id = ++optimization_settings.join_reorder_next_cluster_id;
+    ++optimization_settings.join_reorder_next_cluster_id;
+    const UInt64 cluster_id = optimization_settings.join_reorder_next_cluster_id;
 
     std::optional<bool> join_swap_table = optimization_settings.join_swap_table;
     if (!join_swap_table && query_graph.relation_stats.size() == 2

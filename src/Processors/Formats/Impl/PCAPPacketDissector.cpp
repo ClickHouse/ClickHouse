@@ -1132,9 +1132,15 @@ private:
         size_t carrier = 0;
         size_t inner = 1;
         while (inner < result.num_protocols && layers[inner].layer == Layer::Dot1Q)
-            carrier = inner++;
+        {
+            carrier = inner;
+            ++inner;
+        }
         if (inner < result.num_protocols && layers[inner].layer == Layer::SNAP)
-            carrier = inner++;
+        {
+            carrier = inner;
+            ++inner;
+        }
 
         if (inner < result.num_protocols)
             result.eth_type = result.protocols[inner];

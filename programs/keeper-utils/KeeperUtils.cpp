@@ -230,14 +230,17 @@ void dumpSessions(const DB::KeeperStorage & storage, const std::string & output_
         for (const auto & [session_id, timeout] : sessions)
         {
             size_t i = 0;
-            res_columns[i++]->insert(session_id);
-            res_columns[i++]->insert(timeout);
+            res_columns[i]->insert(session_id);
+            ++i;
+            res_columns[i]->insert(timeout);
+            ++i;
 
             // Count ephemeral nodes for this session
             size_t ephemeral_count = 0;
             if (auto it = ephemerals.find(session_id); it != ephemerals.end())
                 ephemeral_count = it->second.size();
-            res_columns[i++]->insert(ephemeral_count);
+            res_columns[i]->insert(ephemeral_count);
+            ++i;
 
             if (auto it = session_auth.find(session_id); it != session_auth.end())
             {
@@ -248,11 +251,13 @@ void dumpSessions(const DB::KeeperStorage & storage, const std::string & output_
                         auths += ",";
                     auths += fmt::format("{}:{}", auth.scheme, auth.id);
                 }
-                res_columns[i++]->insert(auths);
+                res_columns[i]->insert(auths);
+                ++i;
             }
             else
             {
-                res_columns[i++]->insert("");
+                res_columns[i]->insert("");
+                ++i;
             }
         }
 
@@ -370,19 +375,32 @@ void dumpNodes(DB::KeeperStorage & storage, const std::string & output_file, con
         print_function = [&](const auto & key, const auto & stats, const auto & node_data)
         {
             size_t i = 0;
-            res_columns[i++]->insert(key);
-            res_columns[i++]->insert(stats.czxid);
-            res_columns[i++]->insert(stats.mzxid);
-            res_columns[i++]->insert(stats.getCTime() / 1000);
-            res_columns[i++]->insert(stats.mtime / 1000);
-            res_columns[i++]->insert(stats.version);
-            res_columns[i++]->insert(stats.cversion);
-            res_columns[i++]->insert(stats.aversion);
-            res_columns[i++]->insert(stats.getEphemeralOwner());
-            res_columns[i++]->insert(stats.data_size);
-            res_columns[i++]->insert(stats.getNumChildren());
-            res_columns[i++]->insert(stats.pzxid);
-            res_columns[i++]->insert(node_data);
+            res_columns[i]->insert(key);
+            ++i;
+            res_columns[i]->insert(stats.czxid);
+            ++i;
+            res_columns[i]->insert(stats.mzxid);
+            ++i;
+            res_columns[i]->insert(stats.getCTime() / 1000);
+            ++i;
+            res_columns[i]->insert(stats.mtime / 1000);
+            ++i;
+            res_columns[i]->insert(stats.version);
+            ++i;
+            res_columns[i]->insert(stats.cversion);
+            ++i;
+            res_columns[i]->insert(stats.aversion);
+            ++i;
+            res_columns[i]->insert(stats.getEphemeralOwner());
+            ++i;
+            res_columns[i]->insert(stats.data_size);
+            ++i;
+            res_columns[i]->insert(stats.getNumChildren());
+            ++i;
+            res_columns[i]->insert(stats.pzxid);
+            ++i;
+            res_columns[i]->insert(node_data);
+            ++i;
 
             if (with_acl)
             {
@@ -394,7 +412,8 @@ void dumpNodes(DB::KeeperStorage & storage, const std::string & output_file, con
                         acl_str += "; ";
                     acl_str += std::to_string(static_cast<int>(acl.permissions)) + ":" + acl.scheme + ":" + acl.id;
                 }
-                res_columns[i++]->insert(acl_str);
+                res_columns[i]->insert(acl_str);
+                ++i;
             }
         };
 
@@ -671,11 +690,16 @@ int deserializeChangelog(
 
                 const auto add_log_entry_info = [&]()
                 {
-                    res_columns[col_idx++]->insert(i);
-                    res_columns[col_idx++]->insert(entry->get_term());
-                    res_columns[col_idx++]->insert(DB::toString(entry->get_val_type()));
-                    res_columns[col_idx++]->insert(entry->get_buf().size());
-                    res_columns[col_idx++]->insert(entry->get_crc32());
+                    res_columns[col_idx]->insert(i);
+                    ++col_idx;
+                    res_columns[col_idx]->insert(entry->get_term());
+                    ++col_idx;
+                    res_columns[col_idx]->insert(DB::toString(entry->get_val_type()));
+                    ++col_idx;
+                    res_columns[col_idx]->insert(entry->get_buf().size());
+                    ++col_idx;
+                    res_columns[col_idx]->insert(entry->get_crc32());
+                    ++col_idx;
                 };
 
                 add_log_entry_info();
@@ -699,11 +723,16 @@ int deserializeChangelog(
 
                         const auto add_request_general_info = [&]()
                         {
-                            res_columns[col_idx++]->insert(req.session_id);
-                            res_columns[col_idx++]->insert(batch->getZxid(batch_request_idx));
-                            res_columns[col_idx++]->insert(static_cast<Decimal64>(req.time));
-                            res_columns[col_idx++]->insert(digest.value);
-                            res_columns[col_idx++]->insert(digest.version);
+                            res_columns[col_idx]->insert(req.session_id);
+                            ++col_idx;
+                            res_columns[col_idx]->insert(batch->getZxid(batch_request_idx));
+                            ++col_idx;
+                            res_columns[col_idx]->insert(static_cast<Decimal64>(req.time));
+                            ++col_idx;
+                            res_columns[col_idx]->insert(digest.value);
+                            ++col_idx;
+                            res_columns[col_idx]->insert(digest.version);
+                            ++col_idx;
                         };
 
                         if (batch_request_idx != 0)
@@ -716,41 +745,71 @@ int deserializeChangelog(
                         const auto xid = req.request->xid;
                         const auto add_request_info = [&](const ZooKeeperRequestPtr & request, size_t request_idx)
                         {
-                            res_columns[col_idx++]->insert(request->getOpNum());
-                            res_columns[col_idx++]->insert(xid);
-                            res_columns[col_idx++]->insert(request_idx);
-                            res_columns[col_idx++]->insert(request->getPath());
-                            res_columns[col_idx++]->insert(request->has_watch);
+                            res_columns[col_idx]->insert(request->getOpNum());
+                            ++col_idx;
+                            res_columns[col_idx]->insert(xid);
+                            ++col_idx;
+                            res_columns[col_idx]->insert(request_idx);
+                            ++col_idx;
+                            res_columns[col_idx]->insert(request->getPath());
+                            ++col_idx;
+                            res_columns[col_idx]->insert(request->has_watch);
+                            ++col_idx;
 
                             /// add version
                             if (const auto * remove_request = dynamic_cast<ZooKeeperRemoveRequest *>(request.get()))
-                                res_columns[col_idx++]->insert(remove_request->version);
+                            {
+                                res_columns[col_idx]->insert(remove_request->version);
+                                ++col_idx;
+                            }
                             else if (const auto * set_request = dynamic_cast<ZooKeeperSetRequest *>(request.get()))
-                                res_columns[col_idx++]->insert(set_request->version);
+                            {
+                                res_columns[col_idx]->insert(set_request->version);
+                                ++col_idx;
+                            }
                             else if (const auto * check_request = dynamic_cast<ZooKeeperCheckRequest *>(request.get()))
-                                res_columns[col_idx++]->insert(check_request->version);
+                            {
+                                res_columns[col_idx]->insert(check_request->version);
+                                ++col_idx;
+                            }
                             else
-                                res_columns[col_idx++]->insert(0);
+                            {
+                                res_columns[col_idx]->insert(0);
+                                ++col_idx;
+                            }
 
                             /// add create info
                             if (const auto * create_request = dynamic_cast<ZooKeeperCreateRequest *>(request.get()))
                             {
-                                res_columns[col_idx++]->insert(create_request->is_ephemeral);
-                                res_columns[col_idx++]->insert(create_request->is_sequential);
+                                res_columns[col_idx]->insert(create_request->is_ephemeral);
+                                ++col_idx;
+                                res_columns[col_idx]->insert(create_request->is_sequential);
+                                ++col_idx;
                             }
                             else
                             {
-                                res_columns[col_idx++]->insert(0);
-                                res_columns[col_idx++]->insert(0);
+                                res_columns[col_idx]->insert(0);
+                                ++col_idx;
+                                res_columns[col_idx]->insert(0);
+                                ++col_idx;
                             }
 
                             /// add data
                             if (const auto * create_request = dynamic_cast<ZooKeeperCreateRequest *>(request.get()))
-                                res_columns[col_idx++]->insert(create_request->data);
+                            {
+                                res_columns[col_idx]->insert(create_request->data);
+                                ++col_idx;
+                            }
                             else if (const auto * set_request = dynamic_cast<ZooKeeperSetRequest *>(request.get()))
-                                res_columns[col_idx++]->insert(set_request->data);
+                            {
+                                res_columns[col_idx]->insert(set_request->data);
+                                ++col_idx;
+                            }
                             else
-                                res_columns[col_idx++]->insert("");
+                            {
+                                res_columns[col_idx]->insert("");
+                                ++col_idx;
+                            }
                         };
 
                         add_request_info(req.request, 0);

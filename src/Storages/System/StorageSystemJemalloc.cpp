@@ -104,20 +104,32 @@ void fillJemallocBinsRows(MutableColumns & res_columns, const JemallocBinsGeomet
         size_t col_num = 0;
         if (arena)
         {
-            res_columns.at(col_num++)->insert(*arena);
-            res_columns.at(col_num++)->insert(purpose);
+            res_columns.at(col_num)->insert(*arena);
+            ++col_num;
+            res_columns.at(col_num)->insert(purpose);
+            ++col_num;
         }
-        res_columns.at(col_num++)->insert(bin_index);
-        res_columns.at(col_num++)->insert(0);
-        res_columns.at(col_num++)->insert(geometry.small_bins[bin].size);
-        res_columns.at(col_num++)->insert(nmalloc);
-        res_columns.at(col_num++)->insert(ndalloc);
+        res_columns.at(col_num)->insert(bin_index);
+        ++col_num;
+        res_columns.at(col_num)->insert(0);
+        ++col_num;
+        res_columns.at(col_num)->insert(geometry.small_bins[bin].size);
+        ++col_num;
+        res_columns.at(col_num)->insert(nmalloc);
+        ++col_num;
+        res_columns.at(col_num)->insert(ndalloc);
+        ++col_num;
 
-        res_columns.at(col_num++)->insert(geometry.small_bins[bin].nregs);
-        res_columns.at(col_num++)->insert(curslabs);
-        res_columns.at(col_num++)->insert(curregs);
-        res_columns.at(col_num++)->insert(geometry.small_bins[bin].slab_size);
-        res_columns.at(col_num++)->insert(nonfull_slabs);
+        res_columns.at(col_num)->insert(geometry.small_bins[bin].nregs);
+        ++col_num;
+        res_columns.at(col_num)->insert(curslabs);
+        ++col_num;
+        res_columns.at(col_num)->insert(curregs);
+        ++col_num;
+        res_columns.at(col_num)->insert(geometry.small_bins[bin].slab_size);
+        ++col_num;
+        res_columns.at(col_num)->insert(nonfull_slabs);
+        ++col_num;
     }
 
     for (UInt64 bin = 0; bin < geometry.lextent_sizes.size(); ++bin, ++bin_index)
@@ -128,20 +140,32 @@ void fillJemallocBinsRows(MutableColumns & res_columns, const JemallocBinsGeomet
         size_t col_num = 0;
         if (arena)
         {
-            res_columns.at(col_num++)->insert(*arena);
-            res_columns.at(col_num++)->insert(purpose);
+            res_columns.at(col_num)->insert(*arena);
+            ++col_num;
+            res_columns.at(col_num)->insert(purpose);
+            ++col_num;
         }
-        res_columns.at(col_num++)->insert(bin_index);
-        res_columns.at(col_num++)->insert(1);
-        res_columns.at(col_num++)->insert(geometry.lextent_sizes[bin]);
-        res_columns.at(col_num++)->insert(nmalloc);
-        res_columns.at(col_num++)->insert(ndalloc);
+        res_columns.at(col_num)->insert(bin_index);
+        ++col_num;
+        res_columns.at(col_num)->insert(1);
+        ++col_num;
+        res_columns.at(col_num)->insert(geometry.lextent_sizes[bin]);
+        ++col_num;
+        res_columns.at(col_num)->insert(nmalloc);
+        ++col_num;
+        res_columns.at(col_num)->insert(ndalloc);
+        ++col_num;
 
-        res_columns.at(col_num++)->insertDefault();
-        res_columns.at(col_num++)->insertDefault();
-        res_columns.at(col_num++)->insertDefault();
-        res_columns.at(col_num++)->insertDefault();
-        res_columns.at(col_num++)->insertDefault();
+        res_columns.at(col_num)->insertDefault();
+        ++col_num;
+        res_columns.at(col_num)->insertDefault();
+        ++col_num;
+        res_columns.at(col_num)->insertDefault();
+        ++col_num;
+        res_columns.at(col_num)->insertDefault();
+        ++col_num;
+        res_columns.at(col_num)->insertDefault();
+        ++col_num;
     }
 }
 

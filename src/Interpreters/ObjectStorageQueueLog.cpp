@@ -51,34 +51,62 @@ ColumnsDescription ObjectStorageQueueLogElement::getColumnsDescription()
 void ObjectStorageQueueLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(database);
-    columns[i++]->insert(table);
-    columns[i++]->insert(uuid);
-    columns[i++]->insert(file_name);
-    columns[i++]->insert(rows_processed);
-    columns[i++]->insert(status);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(database);
+    ++i;
+    columns[i]->insert(table);
+    ++i;
+    columns[i]->insert(uuid);
+    ++i;
+    columns[i]->insert(file_name);
+    ++i;
+    columns[i]->insert(rows_processed);
+    ++i;
+    columns[i]->insert(status);
+    ++i;
 
     if (processing_start_time)
-        columns[i++]->insert(processing_start_time);
+    {
+        columns[i]->insert(processing_start_time);
+        ++i;
+    }
     else
-        columns[i++]->insertDefault();
+    {
+        columns[i]->insertDefault();
+        ++i;
+    }
 
     if (processing_end_time)
-        columns[i++]->insert(processing_end_time);
+    {
+        columns[i]->insert(processing_end_time);
+        ++i;
+    }
     else
-        columns[i++]->insertDefault();
+    {
+        columns[i]->insertDefault();
+        ++i;
+    }
 
-    columns[i++]->insert(exception);
+    columns[i]->insert(exception);
+    ++i;
 
-    columns[i++]->insert(commit_id);
-    columns[i++]->insert(commit_time);
-    columns[i++]->insert(transaction_start_time);
-    columns[i++]->insert(get_object_time_ms);
+    columns[i]->insert(commit_id);
+    ++i;
+    columns[i]->insert(commit_time);
+    ++i;
+    columns[i]->insert(transaction_start_time);
+    ++i;
+    columns[i]->insert(get_object_time_ms);
+    ++i;
 }
 
 }

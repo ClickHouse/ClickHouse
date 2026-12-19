@@ -594,7 +594,10 @@ void AggregatingStep::buildRadixUniqExact(
 
         auto input = barrier->getInputs().begin();
         for (auto * port : ports)
-            connect(*port, *input++);
+        {
+            connect(*port, *input);
+            ++input;
+        }
 
         for (auto & output : barrier->getOutputs())
         {

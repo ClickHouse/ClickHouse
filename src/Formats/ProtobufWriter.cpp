@@ -30,10 +30,12 @@ namespace
     {
         while (value >= 0x80)
         {
-            *ptr++ = static_cast<UInt8>(value | 0x80);
+            *ptr = static_cast<UInt8>(value | 0x80);
+            ++ptr;
             value >>= 7;
         }
-        *ptr++ = static_cast<UInt8>(value);
+        *ptr = static_cast<UInt8>(value);
+        ++ptr;
         return ptr;
     }
 

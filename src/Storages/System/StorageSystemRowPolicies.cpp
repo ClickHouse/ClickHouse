@@ -83,12 +83,18 @@ void StorageSystemRowPolicies::fillData(MutableColumns & res_columns, ContextPtr
         all_columns.push_back(column.type->createColumn());
 
     size_t column_index = 0;
-    auto & column_name = assert_cast<ColumnString &>(*all_columns[column_index++]);
-    auto & column_short_name = assert_cast<ColumnString &>(*all_columns[column_index++]);
-    auto & column_database = assert_cast<ColumnString &>(*all_columns[column_index++]);
-    auto & column_table = assert_cast<ColumnString &>(*all_columns[column_index++]);
-    auto & column_id = assert_cast<ColumnUUID &>(*all_columns[column_index++]).getData();
-    auto & column_storage = assert_cast<ColumnString &>(*all_columns[column_index++]);
+    auto & column_name = assert_cast<ColumnString &>(*all_columns[column_index]);
+    ++column_index;
+    auto & column_short_name = assert_cast<ColumnString &>(*all_columns[column_index]);
+    ++column_index;
+    auto & column_database = assert_cast<ColumnString &>(*all_columns[column_index]);
+    ++column_index;
+    auto & column_table = assert_cast<ColumnString &>(*all_columns[column_index]);
+    ++column_index;
+    auto & column_id = assert_cast<ColumnUUID &>(*all_columns[column_index]).getData();
+    ++column_index;
+    auto & column_storage = assert_cast<ColumnString &>(*all_columns[column_index]);
+    ++column_index;
 
     ColumnString * column_filter[static_cast<size_t>(RowPolicyFilterType::MAX)];
     NullMap * column_filter_null_map[static_cast<size_t>(RowPolicyFilterType::MAX)];
@@ -98,15 +104,20 @@ void StorageSystemRowPolicies::fillData(MutableColumns & res_columns, ContextPtr
         auto filter_type_i = static_cast<size_t>(filter_type);
         is_filter_queried[filter_type_i] = columns_mask[column_index];
         column_filter[filter_type_i] = &assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*all_columns[column_index]).getNestedColumn());
-        column_filter_null_map[filter_type_i] = &assert_cast<ColumnNullable &>(*all_columns[column_index++]).getNullMapData();
+        column_filter_null_map[filter_type_i] = &assert_cast<ColumnNullable &>(*all_columns[column_index]).getNullMapData();
+        ++column_index;
     }
 
-    auto & column_is_restrictive = assert_cast<ColumnUInt8 &>(*all_columns[column_index++]).getData();
-    auto & column_apply_to_all = assert_cast<ColumnUInt8 &>(*all_columns[column_index++]).getData();
+    auto & column_is_restrictive = assert_cast<ColumnUInt8 &>(*all_columns[column_index]).getData();
+    ++column_index;
+    auto & column_apply_to_all = assert_cast<ColumnUInt8 &>(*all_columns[column_index]).getData();
+    ++column_index;
     auto & column_apply_to_list = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*all_columns[column_index]).getData());
-    auto & column_apply_to_list_offsets = assert_cast<ColumnArray &>(*all_columns[column_index++]).getOffsets();
+    auto & column_apply_to_list_offsets = assert_cast<ColumnArray &>(*all_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_apply_to_except = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*all_columns[column_index]).getData());
-    auto & column_apply_to_except_offsets = assert_cast<ColumnArray &>(*all_columns[column_index++]).getOffsets();
+    auto & column_apply_to_except_offsets = assert_cast<ColumnArray &>(*all_columns[column_index]).getOffsets();
+    ++column_index;
 
     auto add_row = [&](const String & name,
                        const RowPolicyName & full_name,
@@ -177,7 +188,10 @@ void StorageSystemRowPolicies::fillData(MutableColumns & res_columns, ContextPtr
     size_t res_index = 0;
     for (size_t i = 0; i < all_columns.size(); ++i)
         if (columns_mask[i])
-            res_columns[res_index++] = std::move(all_columns[i]);
+        {
+            res_columns[res_index] = std::move(all_columns[i]);
+            ++res_index;
+        }
 }
 
 void StorageSystemRowPolicies::backupData(

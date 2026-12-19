@@ -1766,7 +1766,8 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
     {
         if (*first_begin)
         {
-            *first_begin = *second_begin++;
+            *first_begin = *second_begin;
+            ++second_begin;
         }
     }
 }

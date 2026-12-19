@@ -164,7 +164,10 @@ void uniqueCancellable(Vector<T> & values, CancellationBudget * cancellation)
     {
         charge(cancellation, 1);
         if (kept == 0 || values[i] != values[kept - 1])
-            values[kept++] = values[i];
+        {
+            values[kept] = values[i];
+            ++kept;
+        }
     }
     values.resize(kept);
 }
@@ -359,7 +362,10 @@ void reduceCollinearSegments(Vector<Segment> & segments, CancellationBudget * ca
     for (size_t i = 0; i < segments.size(); ++i)
     {
         if (!replaced[i])
-            segments[kept++] = segments[i];
+        {
+            segments[kept] = segments[i];
+            ++kept;
+        }
     }
     segments.resize(kept);
     segments.insert(segments.end(), parts.begin(), parts.end());

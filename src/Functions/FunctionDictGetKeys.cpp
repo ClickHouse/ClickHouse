@@ -609,7 +609,8 @@ private:
             }
             else
             {
-                const size_t new_bucket_id = num_buckets++;
+                const size_t new_bucket_id = num_buckets;
+                ++num_buckets;
                 value_hash_to_bucket_id[value_hash] = new_bucket_id;
                 row_id_to_bucket_id[cur_row_id] = new_bucket_id;
                 bucket_value_hashes.push_back(value_hash);

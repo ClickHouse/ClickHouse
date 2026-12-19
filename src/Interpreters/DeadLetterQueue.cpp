@@ -105,19 +105,30 @@ void DeadLetterQueueElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(static_cast<Int8>(table_engine));
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(event_time_microseconds);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(static_cast<Int8>(table_engine));
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(event_time_microseconds);
+    ++i;
 
-    columns[i++]->insertData(database.data(), database.size());
-    columns[i++]->insertData(table.data(), table.size());
-    columns[i++]->insertData(error.data(), error.size());
+    columns[i]->insertData(database.data(), database.size());
+    ++i;
+    columns[i]->insertData(table.data(), table.size());
+    ++i;
+    columns[i]->insertData(error.data(), error.size());
+    ++i;
 
-    columns[i++]->insertData(raw_message.data(), raw_message.size());
+    columns[i]->insertData(raw_message.data(), raw_message.size());
+    ++i;
 
     auto columns_description = getColumnsDescription();
     size_t num_columns = columns_description.size();

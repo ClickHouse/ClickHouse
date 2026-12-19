@@ -122,18 +122,29 @@ Chunk SystemDatabaseReplicasSource::generate()
 
         size_t col_num = 0;
 
-        res_columns[col_num++]->insert((*col_database)[index]);
+        res_columns[col_num]->insert((*col_database)[index]);
+        ++col_num;
 
-        res_columns[col_num++]->insert(status->is_readonly);
-        res_columns[col_num++]->insert(status->max_log_ptr);
-        res_columns[col_num++]->insert(status->replica_name);
-        res_columns[col_num++]->insert(status->replica_path);
-        res_columns[col_num++]->insert(status->zookeeper_path);
-        res_columns[col_num++]->insert(status->shard_name);
-        res_columns[col_num++]->insert(status->log_ptr);
-        res_columns[col_num++]->insert(status->total_replicas);
-        res_columns[col_num++]->insert(status->zookeeper_exception);
-        res_columns[col_num++]->insert(status->is_session_expired);
+        res_columns[col_num]->insert(status->is_readonly);
+        ++col_num;
+        res_columns[col_num]->insert(status->max_log_ptr);
+        ++col_num;
+        res_columns[col_num]->insert(status->replica_name);
+        ++col_num;
+        res_columns[col_num]->insert(status->replica_path);
+        ++col_num;
+        res_columns[col_num]->insert(status->zookeeper_path);
+        ++col_num;
+        res_columns[col_num]->insert(status->shard_name);
+        ++col_num;
+        res_columns[col_num]->insert(status->log_ptr);
+        ++col_num;
+        res_columns[col_num]->insert(status->total_replicas);
+        ++col_num;
+        res_columns[col_num]->insert(status->zookeeper_exception);
+        ++col_num;
+        res_columns[col_num]->insert(status->is_session_expired);
+        ++col_num;
 
         rows_added = true;
     }

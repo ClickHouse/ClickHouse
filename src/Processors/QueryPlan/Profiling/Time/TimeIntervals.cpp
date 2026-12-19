@@ -15,7 +15,10 @@ TimeIntervals collapseSortedIntervals(TimeIntervals sorted)
         if (write > 0 && sorted[read].start <= sorted[write - 1].end)
             sorted[write - 1].end = std::max(sorted[write - 1].end, sorted[read].end);
         else
-            sorted[write++] = sorted[read];
+        {
+            sorted[write] = sorted[read];
+            ++write;
+        }
     }
     sorted.resize(write);
     return sorted;

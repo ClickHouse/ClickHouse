@@ -522,7 +522,8 @@ void StatementGenerator::addRandomRelation(RandomGenerator & rg, const std::opti
         this->next_type_mask = fc.type_mask;
         for (uint32_t i = 0; i < ncols; i++)
         {
-            const uint32_t ncame = col_counter++;
+            const uint32_t ncame = col_counter;
+            ++col_counter;
             auto tp = std::unique_ptr<SQLType>(randomNextType(rg, this->next_type_mask, col_counter, nullptr));
 
             buf += fmt::format(

@@ -187,7 +187,10 @@ void prepareInitialPartitionSpec(Poco::JSON::Object::Ptr & spec, const std::set<
     spec->set(f_spec_id, 0);
     Int64 field_id = PARTITION_FIELD_ID_START;
     for (auto & field : getAndValidateSpecFields(*spec, SpecKind::Partition, schema_ids))
-        field->set(f_field_id, field_id++);
+    {
+        field->set(f_field_id, field_id);
+        ++field_id;
+    }
 }
 
 /// Validates the first sort order of a new table and sets its `order-id`.

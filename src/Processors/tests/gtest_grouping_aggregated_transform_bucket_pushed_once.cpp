@@ -299,12 +299,14 @@ std::vector<std::pair<Int32, VectorWithMemoryTracking<Int32>>> generateStream(pc
         }
         else if (rng() % 4 == 0)
         {
-            postponed.push_back(next++);
+            postponed.push_back(next);
+            ++next;
             std::ranges::sort(postponed);
         }
         else
         {
-            emit(next++);
+            emit(next);
+            ++next;
         }
     }
     return stream;

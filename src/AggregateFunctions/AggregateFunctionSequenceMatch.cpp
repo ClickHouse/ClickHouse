@@ -620,7 +620,8 @@ protected:
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown PatternActionType");
 
-            if (++i > sequence_match_max_iterations)
+            ++i;
+            if (i > sequence_match_max_iterations)
                 throw Exception(ErrorCodes::TOO_SLOW, "Pattern application proves too difficult, exceeding max iterations ({})",
                     sequence_match_max_iterations);
         }

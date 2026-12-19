@@ -912,7 +912,8 @@ ASTs ActionsMatcher::doUntuple(const ASTFunction * function, ActionsMatcher::Dat
         if (tid != 0)
             tuple_ast = tuple_ast->clone();
 
-        auto literal = make_intrusive<ASTLiteral>(UInt64{++tid});
+        ++tid;
+        auto literal = make_intrusive<ASTLiteral>(UInt64{tid});
         visit(*literal, literal, data);
 
         auto func = makeASTOperator("tupleElement", tuple_ast, literal);

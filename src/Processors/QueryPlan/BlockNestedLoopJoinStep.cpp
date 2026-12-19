@@ -142,11 +142,13 @@ void BlockNestedLoopJoinStep::addUnmatchedBuildRowsStage(
         Processors new_processors;
         for (size_t i = 0; i < num_streams; ++i)
         {
-            connect(*probe_ports[i], *next_input++);
+            connect(*probe_ports[i], *next_input);
+            ++next_input;
 
             auto unmatched = std::make_shared<BlockNestedLoopUnmatchedBuildRowsTransform>(
                 output_header, data, max_block_size, max_block_bytes, i, num_streams);
-            connect(unmatched->getPort(), *next_input++);
+            connect(unmatched->getPort(), *next_input);
+            ++next_input;
             new_processors.push_back(std::move(unmatched));
         }
         new_processors.push_back(std::move(delayed));

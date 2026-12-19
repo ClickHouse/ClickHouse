@@ -596,7 +596,10 @@ private:
         size_t num_taken = 0;
         for (size_t i = 0; i < instructions.size(); ++i)
             if (branch_is_taken[i])
-                dictionary_index_of_branch[i] = static_cast<UInt8>(known_values.positions[num_taken++]);
+            {
+                dictionary_index_of_branch[i] = static_cast<UInt8>(known_values.positions[num_taken]);
+                ++num_taken;
+            }
 
         for (auto & index : indexes_data)
             index = dictionary_index_of_branch[index];

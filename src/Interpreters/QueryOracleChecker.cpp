@@ -396,7 +396,8 @@ std::optional<Strings> substitutedNameParts(const ASTPtr & ast, const NameToName
             continue;
         if (param == ast->children.end())
             return std::nullopt;
-        const auto it = query_parameters.find((*param++)->as<ASTQueryParameter &>().name);
+        const auto it = query_parameters.find((*param)->as<ASTQueryParameter &>().name);
+        ++param;
         if (it == query_parameters.end() || it->second.empty())
             return std::nullopt;
         part = it->second;
@@ -2478,7 +2479,8 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
             /// grouped queries (caught by 04658_ast_fuzzer_oracle_tlp_aggregate_counter).
             if (!dynamic_cast<const ASTWithAlias *>(group_expr.get()))
                 return false;
-            String g_alias = fmt::format("_g_{}", g_idx++);
+            String g_alias = fmt::format("_g_{}", g_idx);
+            ++g_idx;
             group_key_alias[group_expr->getTreeHash(/*ignore_aliases=*/true).low64] = g_alias;
             auto g_clone = group_expr->clone();
             g_clone->setAlias(g_alias);

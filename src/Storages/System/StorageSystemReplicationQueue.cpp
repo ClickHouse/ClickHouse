@@ -163,31 +163,57 @@ void StorageSystemReplicationQueue::fillData(MutableColumns & res_columns, Conte
                 parts_to_merge.push_back(part_name);
 
             size_t col_num = 0;
-            res_columns[col_num++]->insert(database);
-            res_columns[col_num++]->insert(table);
-            res_columns[col_num++]->insert(replica_name);
-            res_columns[col_num++]->insert(j);
-            res_columns[col_num++]->insert(entry.znode_name);
-            res_columns[col_num++]->insert(entry.typeToString());
-            res_columns[col_num++]->insert(entry.create_time);
-            res_columns[col_num++]->insert(entry.quorum);
-            res_columns[col_num++]->insert(entry.source_replica);
-            res_columns[col_num++]->insert(entry.new_part_name);
-            res_columns[col_num++]->insert(parts_to_merge);
-            res_columns[col_num++]->insert(entry.detach);
-            res_columns[col_num++]->insert(entry.currently_executing);
-            res_columns[col_num++]->insert(entry.num_tries);
-            res_columns[col_num++]->insert(entry.exception ? getExceptionMessage(entry.exception, true) : "");
-            res_columns[col_num++]->insert(entry.last_exception_time_ms / 1000ull);
-            res_columns[col_num++]->insert(UInt64(entry.last_attempt_time));
-            res_columns[col_num++]->insert(entry.num_postponed);
-            res_columns[col_num++]->insert(entry.postpone_reason);
-            res_columns[col_num++]->insert(UInt64(entry.last_postpone_time));
+            res_columns[col_num]->insert(database);
+            ++col_num;
+            res_columns[col_num]->insert(table);
+            ++col_num;
+            res_columns[col_num]->insert(replica_name);
+            ++col_num;
+            res_columns[col_num]->insert(j);
+            ++col_num;
+            res_columns[col_num]->insert(entry.znode_name);
+            ++col_num;
+            res_columns[col_num]->insert(entry.typeToString());
+            ++col_num;
+            res_columns[col_num]->insert(entry.create_time);
+            ++col_num;
+            res_columns[col_num]->insert(entry.quorum);
+            ++col_num;
+            res_columns[col_num]->insert(entry.source_replica);
+            ++col_num;
+            res_columns[col_num]->insert(entry.new_part_name);
+            ++col_num;
+            res_columns[col_num]->insert(parts_to_merge);
+            ++col_num;
+            res_columns[col_num]->insert(entry.detach);
+            ++col_num;
+            res_columns[col_num]->insert(entry.currently_executing);
+            ++col_num;
+            res_columns[col_num]->insert(entry.num_tries);
+            ++col_num;
+            res_columns[col_num]->insert(entry.exception ? getExceptionMessage(entry.exception, true) : "");
+            ++col_num;
+            res_columns[col_num]->insert(entry.last_exception_time_ms / 1000ull);
+            ++col_num;
+            res_columns[col_num]->insert(UInt64(entry.last_attempt_time));
+            ++col_num;
+            res_columns[col_num]->insert(entry.num_postponed);
+            ++col_num;
+            res_columns[col_num]->insert(entry.postpone_reason);
+            ++col_num;
+            res_columns[col_num]->insert(UInt64(entry.last_postpone_time));
+            ++col_num;
 
             if (entry.type == ReplicatedMergeTreeLogEntryData::Type::MERGE_PARTS)
-                res_columns[col_num++]->insert(toString(entry.merge_type));
+            {
+                res_columns[col_num]->insert(toString(entry.merge_type));
+                ++col_num;
+            }
             else
-                res_columns[col_num++]->insertDefault();
+            {
+                res_columns[col_num]->insertDefault();
+                ++col_num;
+            }
         }
     }
 }

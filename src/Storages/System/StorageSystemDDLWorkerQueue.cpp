@@ -429,9 +429,11 @@ void StorageSystemDDLWorkerQueue::fillData(MutableColumns & res_columns, Context
         {
             /// We don't know any hosts, just fill the rest columns with nulls.
             /// host
-            res_columns[col++]->insert(Field{});
+            res_columns[col]->insert(Field{});
+            ++col;
             /// port
-            res_columns[col++]->insert(Field{});
+            res_columns[col]->insert(Field{});
+            ++col;
             if (parse_error)
                 fillStatusColumnsWithError(res_columns, col, *parse_error);
             else

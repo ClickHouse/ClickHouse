@@ -477,7 +477,10 @@ String ConstantExpressionTemplate::TemplateStructure::dumpTemplate() const
     {
         size_t skip_tokens_until = token_after_literal_idx[cur_column];
         while (cur_token < skip_tokens_until)
-            res << quote << tokens[cur_token++] << ", ";
+        {
+            res << quote << tokens[cur_token] << ", ";
+            ++cur_token;
+        }
 
         const DataTypePtr & type = literals.getByPosition(cur_column).type;
         res << type->getName() << ", ";
@@ -485,7 +488,10 @@ String ConstantExpressionTemplate::TemplateStructure::dumpTemplate() const
     }
 
     while (cur_token < tokens.size())
-        res << quote << tokens[cur_token++] << ", ";
+    {
+        res << quote << tokens[cur_token] << ", ";
+        ++cur_token;
+    }
 
     res << "eof";
     return res.str();

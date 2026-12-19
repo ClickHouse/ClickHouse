@@ -1122,7 +1122,8 @@ std::vector<SnapshotFileInfoPtr> KeeperSnapshotManager::detachOutdatedSnapshotsI
             ++candidate;
             continue;
         }
-        auto to_remove = candidate++;
+        auto to_remove = candidate;
+        ++candidate;
         auto detached = detachSnapshotForRemoval(to_remove);
         retired_snapshots.insert(
             retired_snapshots.end(), std::make_move_iterator(detached.begin()), std::make_move_iterator(detached.end()));

@@ -267,7 +267,8 @@ bool UserDefinedSQLObjectsZooKeeperStorage::storeObjectImpl(
         if (code == Coordination::Error::ZOK)
             break;
 
-        if (!--num_attempts)
+        --num_attempts;
+        if (!num_attempts)
             throw zkutil::KeeperException::fromPath(code, path);
     }
     LOG_DEBUG(log, "Object {} stored", backQuote(object_name));

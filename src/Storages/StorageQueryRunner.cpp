@@ -144,7 +144,8 @@ public:
     UInt64 issue()
     {
         std::lock_guard l(mutex);
-        UInt64 result = next_seq++;
+        UInt64 result = next_seq;
+        ++next_seq;
         in_progress.insert(result);
         return result;
     }
@@ -176,7 +177,8 @@ public:
         {
             std::lock_guard lock(mutex);
             chassert(remaining > 0);
-            if (--remaining > 0)
+            --remaining;
+            if (remaining > 0)
                 return;
         }
         cv.notify_all();

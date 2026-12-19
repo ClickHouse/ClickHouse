@@ -251,12 +251,19 @@ struct InnerRegion
     void makeChain(Point * chain, const Point & a, const Point & b, const Point & c) const
     {
         size_t size = 0;
-        chain[size++] = left;
+        chain[size] = left;
+        ++size;
         for (const Point * p : {&a, &b, &c})
             if (p->x >= chain[size - 1].x)
-                chain[size++] = *p;
+            {
+                chain[size] = *p;
+                ++size;
+            }
         while (size < 5)
-            chain[size++] = right;
+        {
+            chain[size] = right;
+            ++size;
+        }
     }
 
     /// `side` is the side of `p` relative to the line from the leftmost point to the rightmost one. Returns true if `p` is
@@ -528,7 +535,8 @@ Point * scanHalfHull(Point * begin, Point * end)
         const Point p = *it;
         while (top != begin && factor * sideExact(top[-1], p, *top) <= 0)
             --top;
-        *++top = p;
+        ++top;
+        *top = p;
     }
     return top + 1;
 }
@@ -552,11 +560,17 @@ Point * makeRing(const Candidates & candidates, Point * buffer)
     /// It is moved towards the beginning of the memory, so it is reversed in place first.
     std::reverse(lower_hull_begin, lower_hull_end - 1);
     for (const Point * it = lower_hull_begin; it != lower_hull_end - 1; ++it)
-        *out++ = *it;
+    {
+        *out = *it;
+        ++out;
+    }
 
     /// A ring has at least four points.
     if (out - buffer < 4)
-        *out++ = candidates.left;
+    {
+        *out = candidates.left;
+        ++out;
+    }
 
     return out;
 }

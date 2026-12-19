@@ -60,7 +60,8 @@ QueryExecutionCounters::RepeatedPipelineBuildScope::~RepeatedPipelineBuildScope(
 
 String QueryExecutionCounters::makeScopeForPipelineBuiltLater(std::string_view kind)
 {
-    const size_t ordinal = pipelines_named_by_current_build++;
+    const size_t ordinal = pipelines_named_by_current_build;
+    ++pipelines_named_by_current_build;
 
     /// Inside a scope the name is qualified by it, so that a `loop` of one materialized view is not the
     /// `loop` of another one that happens to sit in the same position of its own pipeline.
@@ -104,7 +105,8 @@ bool QueryExecutionCounters::isCountedByAnEarlierBuild()
     if (repeated_pipeline_build_scope.empty())
         return false;
 
-    const size_t ordinal = joins_registered_by_current_build++;
+    const size_t ordinal = joins_registered_by_current_build;
+    ++joins_registered_by_current_build;
     return !joins_of_repeated_builds.emplace(repeated_pipeline_build_scope, ordinal).second;
 }
 

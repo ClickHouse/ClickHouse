@@ -352,7 +352,10 @@ bool tryEstimateEmpirical(
                 {
                     ++baseline_marks_in_window;
                     if (surviving_marks)
-                        window_baseline_marks.push_back(baseline_mark_pos++);
+                    {
+                        window_baseline_marks.push_back(baseline_mark_pos);
+                        ++baseline_mark_pos;
+                    }
                 }
 
                 if (data_granules_in_window >= skip_index_granularity)

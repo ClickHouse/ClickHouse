@@ -328,7 +328,8 @@ Cluster::ControlCandidates Cluster::controlCandidates()
     /// The known brokers that answer in a circle, and the addresses of the configuration after them, in a circle
     /// too: a call gets to them when no known broker gives a connection. The circle is of the ones that answer:
     /// with the others in it, the broker after one that does not answer would be the first twice as often.
-    const size_t start = control_round_robin++;
+    const size_t start = control_round_robin;
+    ++control_round_robin;
     const auto rotate = [&](ControlCandidates & list)
     {
         if (!list.empty())

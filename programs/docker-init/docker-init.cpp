@@ -1279,7 +1279,10 @@ bool initClickHouseDB(
             keys.emplace_back(name);
         size_t address = 0;
         for (const auto & key : keys)
-            server_args.push_back("--" + key + "=127.0.0." + std::to_string(++address));
+        {
+            ++address;
+            server_args.push_back("--" + key + "=127.0.0." + std::to_string(address));
+        }
     }
     /// The streaming exchange of distributed queries has its own `streaming_exchange_listen_host`, not `listen_host`:
     /// no listener for it during the initialization (port 0 disables it), whatever the configuration or the arguments

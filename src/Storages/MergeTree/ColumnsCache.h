@@ -445,7 +445,7 @@ private:
     /// different events never produce the same stamp. Guarded by index_mutex.
     UInt64 last_generation = 0;
 
-    UInt64 nextGeneration() { return ++last_generation; }
+    UInt64 nextGeneration() { ++last_generation; return last_generation; }
 
     /// The invalidation token a reader captures for a table: the later of the cache-wide and
     /// the per-table stamp. Stamps come from a single monotonic source, so the token changes

@@ -859,7 +859,10 @@ private:
             const Float64 high = point.x + reach;
 
             while (next_chain < chains_order.size() && chains[chains_order[next_chain]].min_x <= high)
-                active.push_back(chains_order[next_chain++]);
+            {
+                active.push_back(chains_order[next_chain]);
+                ++next_chain;
+            }
 
             reaching.clear();
             for (size_t i = 0; i < active.size();)

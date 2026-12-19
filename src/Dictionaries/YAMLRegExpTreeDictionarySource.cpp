@@ -298,7 +298,8 @@ static void parseMatchNode(UInt64 parent_id, UInt64 & id, const YAML::Node & nod
 
     MatchNode attributes_to_insert;
 
-    attributes_to_insert.id = ++id;
+    ++id;
+    attributes_to_insert.id = id;
     attributes_to_insert.parent_id = parent_id;
 
     if (!match.contains(key_name))

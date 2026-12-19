@@ -334,9 +334,10 @@ MergeTreeReadersChain MergeTreeReadTask::createReadersChain(
             task_readers.prewhere[i].get(),
             range_readers.empty() ? Block{} : range_readers.back().getSampleBlock(),
             prewhere_actions.steps[i].get(),
-            step_counter(counter_idx++),
+            step_counter(counter_idx),
             /*main_reader_=*/ false,
             can_read_incomplete_granules);
+        ++counter_idx;
     }
 
     if (!task_readers.main->getColumns().empty())

@@ -348,7 +348,8 @@ void BuildRuntimeFilterStep::transformPipelineForTransport(QueryPipelineBuilder 
                     filter_name,
                     CurrentThread::get().tryGetQueryContext());
                 connect(*port, builder->getInputs().front());
-                connect(builder->getOutputs().back(), *resize_input++);
+                connect(builder->getOutputs().back(), *resize_input);
+                ++resize_input;
                 result.emplace_back(std::move(builder));
             }
 

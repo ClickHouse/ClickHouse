@@ -156,7 +156,8 @@ public:
     void unlock() override
     {
         chassert(owner.load(std::memory_order_relaxed) == silk::FiberScheduler::getCurrentFiber());
-        if (--count == 0)
+        --count;
+        if (count == 0)
         {
             owner.store(nullptr, std::memory_order_relaxed);
             mutex.unlock();
