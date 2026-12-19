@@ -175,7 +175,7 @@ bool injectRequiredColumnsRecursively(
         {
             result |= injectRequiredColumnsRecursively(
                 member, storage_snapshot, alter_conversions, data_part_info_for_reader,
-                options, columns, required_columns, injected_columns);
+                index_read_tasks, options, columns, required_columns, injected_columns);
             /// A member the part lacks is filled with the sizes of its siblings, unless its own default calculates it.
             if (!storage_snapshot->getDefault(member))
                 add_column(member);
