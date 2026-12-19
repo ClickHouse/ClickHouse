@@ -1,12 +1,19 @@
 #include <Processors/QueryPlan/Streaming/hasUnboundedStream.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/typeid_cast.h>
 
 namespace DB
 {
+
+static bool isUnboundedStream(const std::optional<TableExpressionModifiers> & modifiers)
+{
+    return modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->subscribe_for_updates;
+}
 
 bool hasUnboundedStream(const QueryPlan & query_plan)
 {
@@ -21,8 +28,12 @@ bool hasUnboundedStream(const QueryPlan & query_plan)
 
         if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(node->step.get()))
         {
-            const auto & modifiers = source->getQueryInfo().table_expression_modifiers;
-            if (modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->subscribe_for_updates)
+            if (isUnboundedStream(source->getQueryInfo().table_expression_modifiers))
+                return true;
+        }
+        else if (const auto * read_nothing = typeid_cast<const ReadNothingStep *>(node->step.get()))
+        {
+            if (isUnboundedStream(read_nothing->getTableExpressionModifiers()))
                 return true;
         }
 

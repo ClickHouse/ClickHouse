@@ -54,7 +54,7 @@ QueryPlan makeSourcePlan()
     auto type = make_intrusive<DataTypeUInt64>();
     auto header = std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "k")}));
     QueryPlan plan;
-    plan.addStep(std::make_unique<ReadNothingStep>(header));
+    plan.addStep(ReadNothingStep::create(header));
     return plan;
 }
 

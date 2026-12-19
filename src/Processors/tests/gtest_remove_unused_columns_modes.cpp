@@ -35,7 +35,7 @@ struct Chain
 
     void addSource(const Names & names)
     {
-        nodes.emplace_back().step = std::make_unique<ReadNothingStep>(makeHeader(names));
+        nodes.emplace_back().step = ReadNothingStep::create(makeHeader(names));
     }
 
     /// An expression that outputs the columns `outputs` of the step below. Every column below is an input of its DAG,

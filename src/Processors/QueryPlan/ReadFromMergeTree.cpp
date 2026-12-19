@@ -8846,7 +8846,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     /// carries the serialized header (satisfies the header check) instead of doing a table lookup,
     /// index analysis and parallel-replicas callback wiring for a step that is never executed.
     if (ctx.skipping)
-        return std::make_unique<ReadNothingStep>(ctx.output_header);
+        return ReadNothingStep::create(ctx.output_header);
 
     /// The table could be dropped concurrently after the plan was serialized,
     /// so a failed lookup is a regular error, not a logical one.
@@ -8911,7 +8911,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     /// and the `allow_query_condition_cache` bit only matters for a read that exists. A bucketed read keeps
     /// failing below, because its exchange contract has not been checked against an empty replica.
     if (!step && !distributed_read_bucket_count)
-        return std::make_unique<ReadNothingStep>(ctx.output_header);
+        return ReadNothingStep::create(ctx.output_header);
 
     if (distributed_read_bucket_count || query_condition_cache_disabled)
     {

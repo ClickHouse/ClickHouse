@@ -180,7 +180,7 @@ void StorageFromMergeTreeProjection::read(
     }
     else
     {
-        auto read_nothing = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(projection->sample_block));
+        auto read_nothing = ReadNothingStep::create(std::make_shared<const Block>(projection->sample_block));
         read_nothing->setStepDescription("Read from NullSource (Projection)");
         query_plan.addStep(std::move(read_nothing));
     }

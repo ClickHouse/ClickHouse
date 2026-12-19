@@ -1,25 +1,63 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
-#include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/Sources/NullSource.h>
+
+#include <QueryPipeline/QueryPipelineBuilder.h>
+
+#include <Storages/StorageSnapshot.h>
+
+#include <Core/Streaming/Settings.h>
+#include <Core/Streaming/StreamColumns.h>
 
 namespace DB
 {
 
-ReadNothingStep::ReadNothingStep(SharedHeader output_header_)
-    : ISourceStep(std::move(output_header_))
+static Block makeTableExpressionHeader(const StorageSnapshotPtr & storage_snapshot, const Names & column_names, const std::optional<TableExpressionModifiers> & modifiers)
 {
+    auto header = storage_snapshot->getSampleBlockForColumns(column_names);
+
+    const bool has_time_attribute = modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->watermark;
+    if (has_time_attribute)
+    {
+        const auto type = storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, modifiers->getStreamSettings()->watermark->time_attribute_column).type;
+        header.insert({type->createColumn(), type, getStreamColumnName(StreamColumn::TimeAttribute)});
+    }
+
+    return header;
+}
+
+ReadNothingStep::ReadNothingStep(SharedHeader output_header_, std::optional<TableExpressionModifiers> table_expression_modifiers_)
+    : ISourceStep(std::move(output_header_))
+    , table_expression_modifiers(std::move(table_expression_modifiers_))
+{
+}
+
+std::unique_ptr<ReadNothingStep> ReadNothingStep::create(SharedHeader header)
+{
+    return std::unique_ptr<ReadNothingStep>(new ReadNothingStep(std::move(header), {}));
+}
+
+std::unique_ptr<ReadNothingStep> ReadNothingStep::create(
+    const StorageSnapshotPtr & storage_snapshot, const Names & column_names, std::optional<TableExpressionModifiers> table_expression_modifiers)
+{
+    auto header = std::make_shared<const Block>(makeTableExpressionHeader(storage_snapshot, column_names, table_expression_modifiers));
+    return std::unique_ptr<ReadNothingStep>(new ReadNothingStep(std::move(header), std::move(table_expression_modifiers)));
 }
 
 QueryPlanStepPtr ReadNothingStep::clone() const
 {
-    return std::make_unique<ReadNothingStep>(getOutputHeader());
+    return std::unique_ptr<ReadNothingStep>(new ReadNothingStep(getOutputHeader(), table_expression_modifiers));
 }
 
 void ReadNothingStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     pipeline.init(Pipe(std::make_shared<NullSource>(getOutputHeader())));
+}
+
+bool ReadNothingStep::isSerializable() const
+{
+    return !table_expression_modifiers || !table_expression_modifiers->hasStream();
 }
 
 void ReadNothingStep::serialize(Serialization & ctx) const
@@ -30,7 +68,7 @@ void ReadNothingStep::serialize(Serialization & ctx) const
 
 QueryPlanStepPtr ReadNothingStep::deserialize(Deserialization & ctx)
 {
-    return std::make_unique<ReadNothingStep>(ctx.output_header);
+    return create(ctx.output_header);
 }
 
 void registerReadNothingStep(QueryPlanStepRegistry & registry);
