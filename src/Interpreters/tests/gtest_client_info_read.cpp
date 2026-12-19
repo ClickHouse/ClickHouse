@@ -428,7 +428,7 @@ TEST(ClientInfoRead, HTTPHostAndTLSSNIAreGatedByRevision)
     }
 }
 
-/// `count_participating_replicas` says from revision 54512 that the initiator coordinates a parallel replicas read: an older peer
+/// `count_participating_replicas` says from revision 54513 that the initiator coordinates a parallel replicas read: an older peer
 /// is not sent it, and what it sends is not taken.
 TEST(ClientInfoRead, CountParticipatingReplicasIsGatedByRevision)
 {

@@ -450,7 +450,7 @@ static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE = 54
 static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54503;
 
 /// `count_participating_replicas` in `ClientInfo` says that the initiator coordinates a parallel replicas read.
-static constexpr auto DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS_COORDINATOR_IN_CLIENT_INFO = 54512;
+static constexpr auto DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS_COORDINATOR_IN_CLIENT_INFO = 54513;
 
 /// Version of ClickHouse TCP protocol.
 ///
@@ -459,7 +459,7 @@ static constexpr auto DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS_COORDINATOR_IN_CL
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54512;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54513;
 
 /// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
 /// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules above
