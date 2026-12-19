@@ -1,0 +1,47 @@
+{-16, -216}
+{-6, 0}
+{-6, 0}
+{0, -16}
+{20, 200}
+i32 = -1	1	1	1
+i32 = -3	1	1	1
+i32 = -12	1	1	1
+i32 BETWEEN -5 AND -1	2	2	2
+i32 IN (-1, -12)	2	2	2
+i64 = -1	1	1	1
+i64 = -150	1	1	1
+i32 = 23	1	1	1
+-icebergTruncate(10, i32) > 5	3	3	3
+-icebergTruncate(10, i32) IN (10, 20)	3	3	3
+1
+1
+1
+0
+3
+4
+2
+4
+5
+2
+-2	x
+v3 k = -2	1	1	1
+DATA	{-10}
+DATA	{-6}
+POSITION_DELETE	{-6}
+compacted i64 = -9223372036854775806	1	1	1
+compacted icebergTruncate(10, i64) = 9223372036854775806	1	1	1
+many a = -1	2	2	2
+1
+1
+1
+1
+null -icebergTruncate(10, a) > 5	1	1	1
+0
+1
+0
+DATA	{-6, NULL}
+POSITION_DELETE	{-6, NULL}
+{-10}
+{0}
+{9223372036854775806}
+i64 = INT64_MIN	1	1	1
