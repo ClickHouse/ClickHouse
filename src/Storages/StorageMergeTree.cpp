@@ -1873,6 +1873,17 @@ std::map<std::string, MutationCommands> StorageMergeTree::getUnfinishedMutationC
     return result;
 }
 
+Strings StorageMergeTree::getMutationsBeingRegistered() const
+{
+    Strings result;
+    for (const auto & block : getCommittingBlocks())
+    {
+        if (block.op == CommittingBlock::Op::Mutation)
+            result.push_back(MergeTreeMutationEntry::versionToFileName(block.number));
+    }
+    return result;
+}
+
 std::vector<MergeTreeMutationStatus> StorageMergeTree::getMutationsStatus() const
 {
     std::lock_guard lock(currently_processing_in_background_mutex);

@@ -7762,7 +7762,12 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     NamesAndTypesList columns_to_check_conversion;
 
     const auto index_mode = (*settings_from_storage)[MergeTreeSetting::alter_column_secondary_index_mode];
+    /// Read first: a mutation is added to the unfinished ones before its version stops being allocated.
+    /// Their commands are not known here, so they are added without commands.
+    const auto mutations_being_registered = getMutationsBeingRegistered();
     auto unfinished_mutations = getUnfinishedMutationCommands();
+    for (const auto & mutation_name : mutations_being_registered)
+        unfinished_mutations.try_emplace(mutation_name);
     std::optional<NameDependencies> name_deps{};
     for (const AlterCommand & command : commands)
     {
@@ -16555,6 +16560,10 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
 
     for (const auto & [mutation_name, commands] : unfinished_mutations)
     {
+        /// A mutation without commands is being registered and may read the column.
+        if (modify_to_alias && commands.empty())
+            throw_exception(mutation_name, "modify", "column", command.column_name);
+
         for (const MutationCommand & mutation_command : commands)
         {
             if (command.type == AlterCommand::DROP_INDEX && mutation_command.index_name == command.index_name)

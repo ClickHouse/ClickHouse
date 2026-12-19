@@ -1290,6 +1290,9 @@ public:
     /// Return mapping unfinished mutation name -> Mutation command
     virtual std::map<std::string, MutationCommands> getUnfinishedMutationCommands() const = 0;
 
+    /// Names of the mutations that have a version but are not returned by `getUnfinishedMutationCommands` yet.
+    virtual Strings getMutationsBeingRegistered() const { return {}; }
+
     /// Checks if the Mutation can be performed.
     /// (currently no additional checks: always ok)
     void checkMutationIsPossible(const MutationCommands & commands, const Settings & settings) const override;
