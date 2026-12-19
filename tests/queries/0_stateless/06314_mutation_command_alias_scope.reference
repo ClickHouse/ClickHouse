@@ -11,6 +11,9 @@ same alias, delete	[0,1]
 same alias used, delete	[0]
 other alias	[0,4]
 own alias	[(1,10,10),(6,60,60)]
+untouched rows	[1,2,3]
+untouched	1	0
+untouched	2	1
 memory	[1]
 on fly	[1]
 lightweight	[(0,2),(1,0)]

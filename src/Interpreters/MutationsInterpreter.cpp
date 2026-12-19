@@ -444,6 +444,7 @@ IsStorageTouched isStorageTouchedByMutations(
 
     auto storage_from_part = std::make_shared<StorageFromMergeTreeDataPart>(source_part, mutations_snapshot);
     bool all_commands_can_be_skipped = true;
+    bool has_aliased_predicate = false;
 
     for (const auto & command : commands)
     {
@@ -464,6 +465,8 @@ IsStorageTouched isStorageTouchedByMutations(
                 ProfileEvents::increment(ProfileEvents::MutationAffectedRowsUpperBound, source_part->rows_count);
                 return all_rows;
             }
+
+            has_aliased_predicate |= containsAliasedExpression(alter->predicate);
 
             /// The partitions of a scoped command were resolved when the mutation entry was created or
             /// loaded; reading them here keeps this answer consistent with the filter the command is
@@ -501,7 +504,7 @@ IsStorageTouched isStorageTouchedByMutations(
     if (all_commands_can_be_skipped)
         return no_rows;
 
-    if (!canCombineConditions(commands))
+    if (commands.size() > 1 && has_aliased_predicate)
     {
         for (const auto & command : commands)
         {

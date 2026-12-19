@@ -38,7 +38,7 @@ ALTER TABLE t_update_alias UPDATE v = v WHERE 1, DELETE WHERE p = 1, UPDATE v = 
 SELECT 'update alias', arraySort(groupArray((n, v))) FROM t_update_alias;
 DROP TABLE t_update_alias;
 
--- Row-mask update coalescing puts more commands into one stage.
+-- Row-mask update coalescing is declined when the background max_bytes_in_set is set (as in CI): test_mutation_row_mask_set_limit covers it.
 DROP TABLE IF EXISTS t_coalescing_on;
 DROP TABLE IF EXISTS t_coalescing_off;
 CREATE TABLE t_coalescing_on (n UInt64, v UInt64, p UInt32, k String) ENGINE = MergeTree ORDER BY n
@@ -89,6 +89,18 @@ ALTER TABLE t_own_alias DELETE WHERE (n AS q) = 0 OR q = 5;
 ALTER TABLE t_own_alias UPDATE v = (n * 10 AS z), w = z WHERE 1;
 SELECT 'own alias', arraySort(groupArray((n, v, w))) FROM t_own_alias;
 DROP TABLE t_own_alias;
+
+-- A part that no command touches is not rewritten.
+DROP TABLE IF EXISTS t_untouched;
+CREATE TABLE t_untouched (k UInt8, n UInt64, p UInt32) ENGINE = MergeTree PARTITION BY k ORDER BY n;
+INSERT INTO t_untouched VALUES (1, 0, 1), (1, 1, 7);
+INSERT INTO t_untouched VALUES (2, 2, 7), (2, 3, 7);
+ALTER TABLE t_untouched DELETE WHERE (toUInt32(7) AS p) = 99, DELETE WHERE p = 1;
+SELECT 'untouched rows', arraySort(groupArray(n)) FROM t_untouched;
+SYSTEM FLUSH LOGS part_log;
+SELECT 'untouched', partition_id, ProfileEvents['MutationUntouchedParts'] FROM system.part_log
+WHERE database = currentDatabase() AND table = 't_untouched' AND event_type = 'MutatePart' ORDER BY partition_id;
+DROP TABLE t_untouched;
 
 -- A storage that is not MergeTree.
 DROP TABLE IF EXISTS t_memory;
