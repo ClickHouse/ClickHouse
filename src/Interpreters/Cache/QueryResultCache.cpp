@@ -145,9 +145,9 @@ struct HasNonDeterministicFunctionsMatcher
                 return;
             }
         }
-        if (const auto udf_executable = UserDefinedExecutableFunctionFactory::tryGet(name, data.context))
+        if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(name, data.context))
         {
-            if (!udf_executable->isDeterministic())
+            if (!*is_deterministic)
                 data.has_non_deterministic_functions = true;
             return;
         }

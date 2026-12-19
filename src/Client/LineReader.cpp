@@ -706,10 +706,14 @@ String LineReader::readLine(const String & first_prompt, const String & second_p
     bool is_ai_chat = false;
     first_line_prompt = first_prompt;
 
-    SCOPE_EXIT({ reading_continuation_line = false; });
+    SCOPE_EXIT({
+        reading_continuation_line = false;
+        previous_lines->clear();
+    });
     while (true)
     {
         reading_continuation_line = !line.empty();
+        *previous_lines = line.empty() ? String{} : line + '\n';
         const auto status = readOneLine(need_next_line ? second_prompt : first_prompt);
         if (!status)
             break;
@@ -911,15 +915,18 @@ LineReader::LineReader(Options && options)
     /// length 2 -> predict the tokens that begin with `co` after `SELECT `). The returned words are
     /// unique and ordered most likely first; `Suggest` relies on that order for its ranking.
     ///
+    /// The model predicts the next token of the query, so it is given the lines of the query that
+    /// were entered before this one as well (see `previous_lines`).
+    ///
     /// The callback is kept by `suggest`, which outlives this reader, so it captures the model and
     /// not the reader.
     if (autocomplete)
     {
         suggest.setCompletionsCallback(
-            [model = autocomplete](const String & prefix, size_t prefix_length) -> Suggest::Words
+            [model = autocomplete, lines = previous_lines](const String & prefix, size_t prefix_length) -> Suggest::Words
             {
                 const size_t context_length = prefix.size() - std::min(prefix_length, prefix.size());
-                return model->predictNextTokens(prefix.substr(0, context_length), std::string_view(prefix).substr(context_length));
+                return model->predictNextTokens(*lines + prefix.substr(0, context_length), std::string_view(prefix).substr(context_length));
             });
     }
 
@@ -1045,9 +1052,11 @@ LineReader::LineReader(Options && options)
                 /// a word that is being typed. `context_size` becomes 0: there is nothing to
                 /// overwrite, so accepting inserts the whole predicted token. The completion snapshot
                 /// is filled exactly as below, so acceptance reuses it.
-                if (autocomplete)
+                /// Nothing is predicted in a line that is empty, also when it continues a query:
+                /// the hints would be there at every prompt.
+                if (autocomplete && !context.empty())
                 {
-                    auto predictions = autocomplete->predictNextTokens(context);
+                    auto predictions = autocomplete->predictNextTokens(*previous_lines + context);
                     if (!predictions.empty())
                     {
                         context_size = 0;
