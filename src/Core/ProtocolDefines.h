@@ -188,6 +188,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 24 is the version of release 27.1. It renames the `adaptive_aggregator_combine_arg_min_max` plan setting to
 /// `adaptive_aggregator_combine_rows`, written only towards a peer at this version or above. The old name is an alias
 /// of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
+/// Version 24 also adds version 1 of the `ReadFromTable` step, which carries the row-level filter of a plan built for
+/// the query plan cache. A peer below it receives version 0, and a step with such a filter is not sent to it.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
@@ -270,6 +272,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_ME
 /// `max_bytes_before_external_limit_by` and `max_bytes_ratio_before_external_limit_by` plan settings
 /// and the input-order flag. Gates writing the settings in `LimitByStep::serializeSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_LIMIT_BY = 22;
+/// First global query-plan version that writes version 1 of `ReadFromTable`, which carries the row-level filter
+/// of a plan built for the query plan cache. Below it, a `ReadFromTable` step with a row-level filter is refused
+/// rather than sent without the filter.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_TABLE_ROW_LEVEL_FILTER = 24;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY = 21;
 /// First query-plan serialization version that carries the `hash_join_layout` plan setting. Gates writing it in
 /// `JoinSettings::updatePlanSettings`.

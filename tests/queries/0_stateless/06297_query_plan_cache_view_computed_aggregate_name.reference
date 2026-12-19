@@ -1,0 +1,10 @@
+-- ALIAS column of a table read through a view
+1
+1
+-- hits (must be 0): 0
+ACCESS_DENIED
+-- body of a view
+1
+1
+-- hits (must be 0): 0
+ACCESS_DENIED

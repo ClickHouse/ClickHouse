@@ -43,6 +43,10 @@ public:
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
 
     std::string getName() const override;
+
+    /// `read` builds the query for the external database from the query tree in `SelectQueryInfo`
+    /// (see `transformQueryForExternalDatabase`).
+    bool readRequiresAnalyzedQuery() const override { return true; }
 private:
     BridgeHelperPtr bridge_helper;
     std::string remote_database_name;
