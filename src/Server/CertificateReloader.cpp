@@ -153,6 +153,13 @@ loadCAStore(const std::string & ca_path, const std::string & crl_path, bool load
     return std::make_unique<const CertificateReloader::CAStore>(store, context.getCAPaths());
 }
 
+/// Whether a session established with `ctx` can be resumed later: the peer's certificate is not verified again then.
+bool canResumeSessions(SSL_CTX * ctx)
+{
+    return SSL_CTX_get_session_cache_mode(ctx) != SSL_SESS_CACHE_OFF || (SSL_CTX_get_options(ctx) & SSL_OP_NO_TICKET) == 0
+        || SSL_CTX_get_num_tickets(ctx) != 0;
+}
+
 }
 
 /// This is callback for OpenSSL. It will be called on every connection to obtain a certificate and private key.
@@ -351,6 +358,19 @@ void CertificateReloader::tryLoadCAImpl(const Poco::Util::AbstractConfiguration 
     try
     {
         auto it = findOrInsert(ctx, prefix);
+
+        /// Only a context created with a CRL file cannot resume sessions (see `Poco::Net::Context::init`).
+        if (!new_crl_path.empty() && canResumeSessions(it->ctx))
+        {
+            LOG_ERROR(
+                log,
+                "The CRLs ({}) for '{}' are applied after a restart: the TLS context was created without `crlFile`, "
+                "and it resumes TLS sessions without checking them",
+                new_crl_path,
+                prefix);
+            new_crl_path.clear();
+        }
+
         bool ca_file_changed = it->ca_file.changeIfModified(std::move(new_ca_path), log);
         bool crl_file_changed = it->crl_file.changeIfModified(std::move(new_crl_path), log);
 

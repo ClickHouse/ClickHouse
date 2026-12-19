@@ -11,7 +11,8 @@
             <loadDefaultCAFile>false</loadDefaultCAFile>
             <!-- A client certificate is not required, but if the client presents one it must be issued by a trusted CA. -->
             <verificationMode>relaxed</verificationMode>
-            <cacheSessions>false</cacheSessions>
+            <!-- As in the default config.xml. The session cache stays off with `crlFile`, see test_crl_session_resumption. -->
+            <cacheSessions>true</cacheSessions>
             <disableProtocols>sslv2,sslv3</disableProtocols>
             <preferServerCiphers>true</preferServerCiphers>
         </server>

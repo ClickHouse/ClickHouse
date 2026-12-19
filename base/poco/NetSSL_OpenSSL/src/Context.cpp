@@ -478,6 +478,10 @@ void Context::init(const Params& params)
 			}
 			X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL);
 			_caPaths.crlFile = params.crlFile;
+			/// A resumed session is not verified again, so it would skip the CRL check.
+			/// The session cache stays off as well, see enableSessionCache.
+			SSL_CTX_set_options(_pSSLContext, SSL_OP_NO_TICKET);
+			SSL_CTX_set_num_tickets(_pSSLContext, 0);
 		}
 
 		if (!params.privateKeyFile.empty())
@@ -561,7 +565,7 @@ void Context::init(const Params& params)
 
 void Context::enableSessionCache(bool flag)
 {
-	if (flag)
+	if (flag && _caPaths.crlFile.empty())
 	{
 		SSL_CTX_set_session_cache_mode(_pSSLContext, isForServerUse() ? SSL_SESS_CACHE_SERVER : SSL_SESS_CACHE_CLIENT);
 	}
@@ -576,7 +580,7 @@ void Context::enableSessionCache(bool flag, const std::string& sessionIdContext)
 {
 	poco_assert (isForServerUse());
 
-	if (flag)
+	if (flag && _caPaths.crlFile.empty())
 	{
 		SSL_CTX_set_session_cache_mode(_pSSLContext, SSL_SESS_CACHE_SERVER);
 	}

@@ -257,6 +257,7 @@ namespace Net
         /// on the server, as well as on the client side.
         ///
         /// The default is disabled session caching.
+        /// A context with a CRL file never caches sessions.
         ///
         /// To enable session caching on the server side, use the
         /// two-argument version of this method to specify

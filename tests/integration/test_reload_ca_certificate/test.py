@@ -32,7 +32,7 @@ CERT_FILES = [
 ]
 
 # Serves HTTPS and acts as a TLS client towards itself.
-node = cluster.add_instance("node", main_configs=["configs/ssl.xml"] + CERT_FILES)
+node = cluster.add_instance("node", main_configs=["configs/ssl.xml"] + CERT_FILES + ["certs/crl_initial.pem"])
 
 # Does not set `loadDefaultCAFile`, and OpenSSL's default CA file is ca2 for this instance.
 node_with_default_cas = cluster.add_instance(
@@ -278,6 +278,53 @@ def test_crl_client(started_cluster):
     node_with_crl.query("SYSTEM RELOAD CONFIG")
     error = node_with_crl.query_and_get_error(query)
     assert "certificate verify failed" in error, error
+
+
+def crl_session_request(cert, port, tls, session_file, save):
+    """Query `node_with_crl` with `openssl s_client` presenting the given client certificate. With `save` the TLS session is
+    written to `session_file`, otherwise the session from there (if any) is offered for resumption. Returns the output of s_client."""
+    session_args = f"-sess_out {session_file}" if save else f"$([ -f {session_file} ] && echo -sess_in {session_file})"
+    return node_with_crl.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"printf 'GET /?query=SELECT%%201 HTTP/1.0\\r\\n\\r\\n' | openssl s_client -{tls} -ign_eof -connect localhost:{port} "
+            f"-CAfile {CONFIG_DIR}/crl_root.crt -cert {CONFIG_DIR}/{cert}.crt -cert_chain {CONFIG_DIR}/{cert}.crt -key {CONFIG_DIR}/{cert}.key {session_args} 2>&1 || true",
+        ]
+    )
+
+
+@pytest.mark.parametrize("tls", ["tls1_2", "tls1_3"])
+def test_crl_session_resumption(started_cluster, tls):
+    """A TLS session saved before a certificate was revoked does not let the certificate in after the revocation."""
+    sessions = {port: f"/tmp/crl_session_{tls}_{port}.pem" for port in (8443, 8444)}
+    for port, session_file in sessions.items():
+        node_with_crl.exec_in_container(["rm", "-f", session_file])
+        result = crl_session_request("crl_good", port, tls, session_file, save=True)
+        assert "200 OK" in result, result
+
+    set_crl("crl_more")
+    node_with_crl.query("SYSTEM RELOAD CONFIG")
+    for port, session_file in sessions.items():
+        result = crl_session_request("crl_good", port, tls, session_file, save=False)
+        assert "Reused," not in result and "200 OK" not in result, result
+        assert "certificate revoked" in result, result
+
+
+def test_crl_added_at_runtime(started_cluster):
+    """A `crlFile` added to a section that started without one is not applied before a restart: that context resumes TLS sessions."""
+    config = f"{CONFIG_DIR}/ssl.xml"
+    ca_config = f"<caConfig>{CONFIG_DIR}/ca.crt</caConfig>"
+    with_crl = f"{ca_config}<crlFile>{CONFIG_DIR}/crl_initial.pem</crlFile>"
+    node.replace_in_config(config, ca_config, with_crl)
+    try:
+        node.query("SYSTEM RELOAD CONFIG")
+        # crl_initial.pem has no CRL of ca1, so cert1 would be refused if the file were applied.
+        assert https_request_with_client_certificate("cert1") == "1\n"
+        assert node.contains_in_log("are applied after a restart")
+    finally:
+        node.replace_in_config(config, with_crl, ca_config)
+        node.query("SYSTEM RELOAD CONFIG")
 
 
 def kill_raft_connections(instance):
