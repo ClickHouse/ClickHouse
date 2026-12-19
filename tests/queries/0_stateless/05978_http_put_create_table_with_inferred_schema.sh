@@ -16,11 +16,15 @@ CREATE_ONLY_USER="put_create_create_only_${DB}"
 BOTH_USER="put_create_both_${DB}"
 QUOTA_USER="put_create_quota_${DB}"
 QUOTA="put_create_quota_${DB}"
+WRITTEN_QUOTA_USER="put_create_quota_written_${DB}"
+WRITTEN_QUOTA="put_create_quota_written_${DB}"
+HEADERS="${CLICKHOUSE_TMP}/headers_${DB}"
 
 function cleanup()
 {
-    ${CLICKHOUSE_CLIENT} -q "DROP QUOTA IF EXISTS \`${QUOTA}\`"
-    ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS \`${INSERT_ONLY_USER}\`, \`${CREATE_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`"
+    ${CLICKHOUSE_CLIENT} -q "DROP QUOTA IF EXISTS \`${QUOTA}\`, \`${WRITTEN_QUOTA}\`"
+    ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS \`${INSERT_ONLY_USER}\`, \`${CREATE_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`, \`${WRITTEN_QUOTA_USER}\`"
+    rm -f "${HEADERS}"
 }
 trap cleanup EXIT
 
@@ -38,6 +42,15 @@ function put()
     else
         echo "${response}" | grep -oE '\([A-Z_]+\)' | tail -n1
     fi
+}
+
+# Uploads the standard input to the path $1 of the test database, prints the HTTP status and X-ClickHouse-Exception-Code.
+function put_status()
+{
+    local code exception_code
+    code=$(${CLICKHOUSE_CURL} -sS -o /dev/null -D "${HEADERS}" -w '%{http_code}' -X PUT --data-binary @- "${BASE_URL}/${DB}/$1")
+    exception_code=$(grep -i '^X-ClickHouse-Exception-Code:' "${HEADERS}" | sed 's/\r$//' | awk '{print $2}')
+    echo "${code}${exception_code:+ $exception_code}"
 }
 
 function show_table()
@@ -114,14 +127,15 @@ printf '1\n' | put "t_readonly.CSV?${CREATE}&readonly=1"
 table_exists t_readonly
 
 cleanup
-${CLICKHOUSE_CLIENT} -q "CREATE USER \`${INSERT_ONLY_USER}\`, \`${CREATE_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\` IDENTIFIED WITH no_password"
-${CLICKHOUSE_CLIENT} -q "GRANT INSERT ON ${DB}.* TO \`${INSERT_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`"
-${CLICKHOUSE_CLIENT} -q "GRANT CREATE TABLE ON ${DB}.* TO \`${CREATE_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`"
+${CLICKHOUSE_CLIENT} -q "CREATE USER \`${INSERT_ONLY_USER}\`, \`${CREATE_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`, \`${WRITTEN_QUOTA_USER}\` IDENTIFIED WITH no_password"
+${CLICKHOUSE_CLIENT} -q "GRANT INSERT ON ${DB}.* TO \`${INSERT_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`, \`${WRITTEN_QUOTA_USER}\`"
+${CLICKHOUSE_CLIENT} -q "GRANT CREATE TABLE ON ${DB}.* TO \`${CREATE_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`, \`${WRITTEN_QUOTA_USER}\`"
 # The server can be configured to require a grant for the table engine as well (`table_engines_require_grant`).
-${CLICKHOUSE_CLIENT} -q "GRANT TABLE ENGINE ON * TO \`${CREATE_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`"
+${CLICKHOUSE_CLIENT} -q "GRANT TABLE ENGINE ON * TO \`${CREATE_ONLY_USER}\`, \`${BOTH_USER}\`, \`${QUOTA_USER}\`, \`${WRITTEN_QUOTA_USER}\`"
 # The intervals of a quota are aligned to the clock. An interval of an hour ends at every round hour, and a test that
 # runs across that moment has the second upload in a new interval, where it is allowed. This one ends in 2070.
 ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA \`${QUOTA}\` FOR INTERVAL 100 year MAX queries = 1 TO \`${QUOTA_USER}\`"
+${CLICKHOUSE_CLIENT} -q "CREATE QUOTA \`${WRITTEN_QUOTA}\` FOR INTERVAL 100 year MAX written_bytes = 10 TO \`${WRITTEN_QUOTA_USER}\`"
 
 echo "-- the CREATE TABLE privilege is required"
 printf '1\n' | put "t_insert_only.CSV?${CREATE}&user=${INSERT_ONLY_USER}"
@@ -144,3 +158,15 @@ printf '1\n' | put "t_quota_first.CSV?${CREATE}&user=${QUOTA_USER}"
 printf '1\n' | put "t_quota_second.CSV?${CREATE}&user=${QUOTA_USER}"
 table_exists t_quota_first
 table_exists t_quota_second
+
+echo "-- an asynchronous upload over the quota does not create a table"
+printf '1\n' | put_status "t_quota_async.CSV?${CREATE}&user=${QUOTA_USER}&async_insert=1&wait_for_async_insert=1"
+table_exists t_quota_async
+
+echo "-- an upload over the written quota does not create a table, also with async_insert"
+# 3 Nullable(Int64) rows are 27 bytes: this upload to an existing table uses up the quota.
+printf '1\n2\n3\n' | put "t_both.CSV?user=${WRITTEN_QUOTA_USER}&async_insert=0" > /dev/null
+printf '1\n' | put_status "t_written_sync.CSV?${CREATE}&user=${WRITTEN_QUOTA_USER}&async_insert=0"
+printf '1\n' | put_status "t_written_async.CSV?${CREATE}&user=${WRITTEN_QUOTA_USER}&async_insert=1&wait_for_async_insert=1"
+table_exists t_written_sync
+table_exists t_written_async
