@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
+# Tags: no-parallel, no-distributed-plan
 # no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time
+# no-distributed-plan: the distributed query of the dictionary hangs, https://github.com/ClickHouse/ClickHouse/issues/138771
 
 # A processor can run a nested pipeline on a thread of the outer executor, which already runs on a CPU lease:
 # the writer of a materialized CTE, or `dictGet` on a `direct` dictionary. The nested executor must not take a CPU slot

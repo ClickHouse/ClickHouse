@@ -1,0 +1,208 @@
+    Tests that fail at random with `make_distributed_plan` enabled (tests/config/users.d/make_distributed_plan.xml), one name per line.
+    A failure is tolerated, a pass is not reported. Remove a test from here when its issue is fixed.
+
+    A merge between the coordinator's choice of parts and the worker's read fails the query with `NO_SUCH_DATA_PART`, https://github.com/ClickHouse/ClickHouse/issues/138313
+00906_low_cardinality_cache
+01119_session_log
+01455_opentelemetry_distributed
+01702_system_query_log
+01763_long_ttl_group_by
+02345_implicit_transaction
+02421_simple_queries_for_opentelemetry
+02423_ddl_for_opentelemetry
+02423_insert_stats_behaviour
+02439_merge_selecting_partitions
+02494_query_cache_query_log
+02703_row_policy_for_database
+02796_calculate_text_stack_trace
+02941_variant_type_2
+02941_variant_type_3
+02981_vertical_merges_memory_usage
+03036_dynamic_read_shared_subcolumns_wide_merge_tree
+03036_dynamic_read_subcolumns_compact_merge_tree
+03236_squashing_high_memory
+03251_insert_sparse_all_formats
+04168_unique_key_conflict_action
+04633_async_insert_select_fallback_keeps_sparse
+04869_opentelemetry_async_remote_query_spans
+05183_prewhere_statistics_pruned_parts
+05210_ttl_delete_vertical_merge_replacing
+05241_vector_search_quantize_codec_read_task_subcolumn
+05453_text_index_merge_delete_only_replacing
+05458_text_index_merge_delete_only_equals_rebuild
+05480_iceberg_filter_on_name_of_another_column_in_old_file
+05832_object_storage_join_runtime_filter_row_group_pruning
+05836_parquet_filesystem_cache_local_seek
+06067_distributed_plan_task_status_polls
+06069_sealed_view_trivial_limit_threads
+06071_text_index_merge_delete_only_dropped_ranges
+
+    The progress of a query misses whole worker tasks, so the client never shows the waited time, https://github.com/ClickHouse/ClickHouse/issues/138312
+05213_client_progress_scheduler_io_waited
+05219_client_progress_scheduler_io_write_waited
+
+    Fails depending on the timing of the cancellation or of the tasks
+00314_sample_factor_virtual_column
+01019_Buffer_and_max_memory_usage
+01572_kill_window_function
+02354_vector_search_drop_cache_for_table_lazy_proxy_rename
+02357_query_cancellation_race
+02697_stop_reading_on_first_cancel
+02845_threads_count_in_distributed_queries
+03298_memory_limit_thresholds_combination
+03549_system_query_metric_log_with_queries_with_same_query_id
+04633_async_insert_select_break_writes_nothing
+04726_kill_undrop_table_busy_wait
+05223_marks_loader_canceled_task_not_in_system_errors
+05367_merge_read_in_order_iceberg
+05397_query_result_cache_subquery_partial_result_on_cancel
+05838_arrowflight_catalog_query_cache
+05839_first_query_of_user_memory_usage
+05876_accurate_cast_or_null_variant_probe_not_in_system_errors
+05985_iceberg_insert_snapshot_interval_error
+
+    The state of `groupUniqArray` and `uniqExact` depends on the order in which the tasks' partial states are merged
+02751_ip_types_aggregate_functions_states
+05508_uniq_exact_batched_sip_hash
+05565_uniq_exact_variadic_chunked_keys
+
+    A read in a distributed plan does not use a normal projection, by design (`canUseProjectionForReadingStep`, https://github.com/ClickHouse/ClickHouse/issues/138922), so the test passes only when the default `basic` statistics prune the part: it fails when `auto_statistics_types` is randomized without the minimum and maximum
+01710_projection_vertical_merges
+
+    An order-dependent aggregate (`groupArray`, `any`, `anyLast`, `deltaSum`) over an `ORDER BY` subquery gets the rows in an order that changes from run to run, https://github.com/ClickHouse/ClickHouse/issues/139465
+00953_moving_functions
+01088_array_slice_of_aggregate_functions
+01592_long_window_functions1
+01700_deltasum
+02006_use_constants_in_with_and_select
+02119_sumcount
+02406_minmax_behaviour
+03043_group_array_result_is_expected
+03662_async_insert_dedup_token_partition_bleed
+04324_union_all_narrow_read_in_order
+04339_aggregation_in_order_limit_filter
+04416_groups_window_frame
+04506_tuple_combinator_parallel_merge
+04657_with_fill_bounds_out_of_column_type_range
+05219_external_distinct_fingerprints
+05223_limit_until_after_start
+05223_text_index_fixed_string_padded_needle
+05224_limit_until_deferred_evaluation
+05225_limit_until_stateful_evaluation
+05226_limit_after_evaluation_stops
+05258_drop_partition_invalid_date_literal
+05264_window_functions_holistic_aggregates_sliding_frames
+05292_incremental_refreshable_mv_source_rename
+05293_window_functions_block_boundaries_functions
+05293_window_functions_block_boundaries_groups
+05293_window_functions_block_boundaries_partitions
+05293_window_functions_block_boundaries_range
+05293_window_functions_block_boundaries_rows
+05294_incremental_refreshable_mv_source_rename_database
+05298_sql_compatible_division_for_integers_optimizer
+05331_async_insert_quota_keyed_by_address
+05366_adaptive_aggregator_sequence_next_node
+05371_iceberg_maintenance_fuzzer
+05427_lwu_partition_pruning_sequential_consistency
+05441_window_functions_general_block_sizes
+05445_window_functions_stateful_parallel_partitions
+05472_grouped_uniq_exact_repeated_rows
+05484_grpc_client_gone_before_final_result
+05498_window_functions_aggregate_block_sizes
+05509_window_functions_partition_readers_block_sizes
+05564_window_functions_peer_groups_block_sizes
+05621_nested_buffer_insert_access
+05630_buffer_flush_keeps_other_shards_available
+05830_order_dependent_aggregate_functions_uint8_key
+05839_nullable_argument_grouped_batch
+05983_with_fill_staleness_256_bit_max
+05998_aggregation_by_8bit_key_matches_wider_key
+05999_aggregation_by_8bit_key_mixed_functions
+06057_int512_decimal512_sort_by_single_key
+06178_merge_sorted_deferred_rows
+
+    A read inside a transaction ignores the snapshot of the transaction, https://github.com/ClickHouse/ClickHouse/issues/139470
+01167_isolation_hermitage
+01168_mutations_isolation
+01169_old_alter_partition_isolation_stress
+01170_alter_partition_isolation
+01171_mv_select_insert_isolation_long
+01174_select_insert_isolation
+02421_truncate_isolation_with_mutations
+05317_sync_merges_waits_for_commit
+
+    `EXPLAIN` differs only when the plan is distributed: when the randomized settings make the query run locally, the test passes
+04034_top_k_skip_index_nullable_guard
+04337_top_k_skip_index_lightweight_delete
+
+    `formatRow` writes the internal names of its arguments as field names, https://github.com/ClickHouse/ClickHouse/issues/139472, but only when the query is distributed
+02113_format_row_bug
+
+    Fails in the `make distributed plan` job with some of the randomized settings, passes without them
+00579_virtual_column_and_lazy
+00871_t64_codec_signed
+01158_zookeeper_log_long
+01756_optimize_skip_unused_shards_rewrite_in
+02020_exponential_smoothing
+03166_optimize_row_order_during_insert
+03792_udf_masking_sensitive_data
+03985_prewarm_index_mark_cache
+04412_merge_sorting_queue_strategy_vertical_granularity
+04835_refreshable_mv_cancelled_temp_table_drop
+05241_opentelemetry_trace_view_outer_settings
+05565_reattach_random_tables_before_query
+05616_incremental_refreshable_mv_detached_source_database
+05618_timeseries_to_grid_unsorted_tail
+05830_aggregate_state_create_throws_after_destroy
+05872_if_transform_lowcardinality_unreferenced_values
+05979_fixedstring_padding_date_with_time_suffix
+06071_buffer_flush_keeps_buffer_profile_settings
+
+    A query without `ORDER BY`, or with ties in its `ORDER BY` key, gets its rows in the order in which the tasks finish, and `LIMIT`, `any` and `result_overflow_mode = 'break'` keep other rows
+00057_join_aliases
+00105_shard_collations
+01268_mergine_sorted_limit
+01881_join_on_conditions_hash
+02481_analyzer_optimize_aggregation_arithmetics
+02865_array_join_with_max_block_size
+03358_block_structure_match
+04413_merge_sorting_queue_strategy_equal_keys
+04490_any_join_constant_condition_reorder
+05315_if_tuple_null_element_in_both_branches
+05507_max_result_rows_without_from
+
+    An approximate or floating-point aggregate (`quantile`, `median`, `quantileGK`, `uniqTheta`, `sum` of `Float64`) depends on how the rows are split among the tasks' partial states and on the order of their merge
+01799_long_uniq_theta_sketch
+02475_analysis_of_variance
+03406_reservoir_sample_self_merging
+04603_reservoir_sampler_multiply_total_values_overflow
+05441_rawblob_aggregate_function
+05768_ubsan_unsigned_overflow_review_cases_11
+
+    An asynchronous `ALTER` between the coordinator's plan and the worker's read fails the query with `INCOMPATIBLE_COLUMNS`
+04144_skip_index_after_alter_modify_column_replicated
+
+    `runningAccumulate` restarts at every block, and the blocks of an `ORDER BY` subquery that crosses an exchange change from run to run
+00166_functions_of_aggregation_states
+
+    The `rows_read` of the query statistics also counts what the exchanges carry between the tasks, https://github.com/ClickHouse/ClickHouse/issues/141491, but only when the progress of the tasks arrives before the response headers are written
+03228_url_engine_response_headers
+
+    A read of the day's `system.processors_profile_log` can exceed the `max_rows_to_read` of the CI limits: the tasks log their processors too
+05507_lazy_materialization_object_storage_parallel_readers
+05507_lazy_materialization_object_storage_parallel_readers_vortex
+
+    Each task has its own memory limit, so the query does not always throw the expected `MEMORY_LIMIT_EXCEEDED`
+01600_remerge_sort_lowered_memory_bytes_ratio
+
+    The tasks run without the user of the query, so the memory of the user drifts while the tasks run, https://github.com/ClickHouse/ClickHouse/issues/141894
+05332_columns_cache_memory_owned_by_server
+
+    A task that fails before the coordinator polls its status reports `EXCHANGE_PEER_DISCONNECTED` instead of its own error, https://github.com/ClickHouse/ClickHouse/issues/142601
+01332_join_type_syntax_position
+
+    The `memory_usage` of the initial query in `system.query_log` misses the memory of the tasks, so a comparison of the memory of two queries depends on how much of their work ran in tasks
+05345_robin_hood_large_hash_tables
+
+    A task needs more memory than the local query (exchange buffers, https://github.com/ClickHouse/ClickHouse/issues/127169), so the query sometimes exceeds the `max_memory_usage` that the test sets
+03030_system_flush_distributed_settings

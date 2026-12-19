@@ -40,6 +40,8 @@ node1 = cluster.add_instance(
     with_zookeeper=True,
     stay_alive=True,  # Necessary for "test_shutdown_cancel_backup"
     with_ci_logs_export=False,
+    # A distributed query adds `QUERY_WAS_CANCELLED` to `system.errors`: https://github.com/ClickHouse/ClickHouse/issues/138310
+    use_make_distributed_plan=False,
 )
 
 node2 = cluster.add_instance(
@@ -51,6 +53,8 @@ node2 = cluster.add_instance(
     with_zookeeper=True,
     stay_alive=True,  # Necessary for "test_shutdown_cancel_backup"
     with_ci_logs_export=False,
+    # A distributed query adds `QUERY_WAS_CANCELLED` to `system.errors`: https://github.com/ClickHouse/ClickHouse/issues/138310
+    use_make_distributed_plan=False,
 )
 
 nodes = [node1, node2]

@@ -1,3 +1,6 @@
+-- Tags: no-distributed-plan
+-- Tag no-distributed-plan: the query does not finish after it returns its result, https://github.com/ClickHouse/ClickHouse/issues/139480
+
 -- Regression test for https://github.com/ClickHouse/ClickHouse/issues/105827
 -- Fixed by https://github.com/ClickHouse/ClickHouse/pull/101504
 --

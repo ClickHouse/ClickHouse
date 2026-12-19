@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-distributed-plan
+# Tag no-distributed-plan: the task of the killed `sleep(300)` keeps sleeping and fails the hung check, https://github.com/ClickHouse/ClickHouse/issues/141488
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

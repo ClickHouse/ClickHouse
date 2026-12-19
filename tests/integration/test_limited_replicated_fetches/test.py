@@ -13,10 +13,18 @@ from helpers.network import PartitionManager
 cluster = ClickHouseCluster(__file__)
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 node1 = cluster.add_instance(
-    "node1", main_configs=["configs/custom_settings.xml"], with_zookeeper=True
+    "node1",
+    main_configs=["configs/custom_settings.xml"],
+    with_zookeeper=True,
+    # An exchange packet over 256 MiB: https://github.com/ClickHouse/ClickHouse/issues/133834
+    use_make_distributed_plan=False,
 )
 node2 = cluster.add_instance(
-    "node2", main_configs=["configs/custom_settings.xml"], with_zookeeper=True
+    "node2",
+    main_configs=["configs/custom_settings.xml"],
+    with_zookeeper=True,
+    # An exchange packet over 256 MiB: https://github.com/ClickHouse/ClickHouse/issues/133834
+    use_make_distributed_plan=False,
 )
 
 MAX_THREADS_FOR_FETCH = 3

@@ -30,6 +30,8 @@ CREATE TABLE m107946 ENGINE = Merge(currentDatabase(), '^d107946_(1|4)$');
 -- distributed_aggregation_memory_efficient must be 1: the plan below depends on the bucket-order
 -- promise, which holds when either it or enable_memory_bound_merging_of_aggregation_results is on, and
 -- the runner randomizes both.
+-- The distributed plan CI jobs turn off the local fallback, which this test needs.
+SET distributed_plan_fallback_to_local_execution = 1;
 SET make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_execute_locally = 1,
     use_statistics = 1, distributed_plan_optimize_exchanges = 1, enable_join_runtime_filters = 0,
     max_rows_to_group_by = 0, prefer_localhost_replica = 1, distributed_plan_max_rows_to_broadcast = 0,

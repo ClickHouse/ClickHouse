@@ -39,6 +39,8 @@ node = cluster.add_instance(
     },
     ipv6_address=IPV6_ADDRESS,
     stay_alive=True,
+    # The progress also counts what the exchanges carry between the tasks: https://github.com/ClickHouse/ClickHouse/issues/141491
+    use_make_distributed_plan=False,
 )
 node_limits = cluster.add_instance(
     "node_limits",

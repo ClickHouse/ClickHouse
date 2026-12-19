@@ -14,12 +14,16 @@ cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
     "node",
     stay_alive=True,
+    # The query's `ProfileEvents` miss worker tasks: https://github.com/ClickHouse/ClickHouse/issues/138312
+    use_make_distributed_plan=False,
 )
 
 node_distinct = cluster.add_instance(
     "node_distinct",
     main_configs=["configs/processors_profile_log.xml"],
     stay_alive=True,
+    # The query's `ProfileEvents` miss worker tasks: https://github.com/ClickHouse/ClickHouse/issues/138312
+    use_make_distributed_plan=False,
 )
 
 
