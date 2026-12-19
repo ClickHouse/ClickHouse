@@ -1,8 +1,6 @@
-#include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/ContextAccess.h>
 #include <Common/OpenTelemetryTraceContext.h>
-#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseReplicated.h>
@@ -43,11 +41,6 @@ namespace Setting
     extern const SettingsInt64 distributed_ddl_task_timeout;
     extern const SettingsBool throw_on_unsupported_query_inside_transaction;
     extern const SettingsBool ignore_on_cluster_for_replicated_database;
-}
-
-namespace ServerSetting
-{
-    extern const ServerSettingsBool distributed_ddl_use_initial_user_and_roles;
 }
 
 namespace ErrorCodes
@@ -314,11 +307,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     entry.setSettingsIfRequired(context);
     entry.tracing_context = OpenTelemetry::CurrentContext();
     entry.initial_query_id = context->getClientInfo().initial_query_id;
-    if (context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles])
-    {
-        entry.initiator_user = context->getUserName();
-        entry.initiator_user_roles = context->getAccessControl().tryReadNames(context->getCurrentRoles());
-    }
+    entry.setInitiatorUserIfRequired(context, /* raise_version = */ false);
 
     /// The workers run the query as the initiator's user and roles only if the entry carries them.
     const bool workers_use_initiator_user = !entry.initiator_user.empty() && entry.version >= DDLLogEntry::INITIATOR_USER_VERSION;
