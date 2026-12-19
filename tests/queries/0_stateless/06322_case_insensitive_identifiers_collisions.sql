@@ -110,6 +110,30 @@ SELECT * FROM (SELECT Id AS K, name FROM t) AS S1 FULL JOIN (SELECT iD AS k, NAM
 SELECT * FROM o JOIN i ON o.k = i.k ORDER BY 1 LIMIT 1 FORMAT TSVWithNames;
 SELECT 7 AS id, * FROM i ORDER BY k LIMIT 1 FORMAT TSVWithNames;
 
+SELECT '-- a name list that matches columns differing only in case is ambiguous in every spelling';
+SELECT * EXCEPT (id) FROM t_both; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT * REPLACE (0 AS Id) FROM t_both; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT COLUMNS(id) FROM t_both; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT t_both.COLUMNS(id) FROM t_both; -- { serverError AMBIGUOUS_IDENTIFIER }
+
+SELECT '-- a name list that matches a single mixed-case column keeps working';
+SELECT * EXCEPT (ID) FROM i ORDER BY k;
+SELECT i.COLUMNS(ID) FROM i ORDER BY ALL;
+SELECT * REPLACE (0 AS ID) FROM i ORDER BY k;
+
+SELECT '-- an INTERPOLATE target is one name too';
+SELECT * FROM (SELECT 1 AS a, 2 AS `A`, number AS k FROM numbers(2) SETTINGS enable_case_insensitive_identifiers = 0) ORDER BY k WITH FILL FROM 0 TO 4 INTERPOLATE (a AS 99); -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT * FROM (SELECT number % 3 AS `A`, number AS k FROM numbers(3) SETTINGS enable_case_insensitive_identifiers = 0) ORDER BY k WITH FILL FROM 0 TO 5 INTERPOLATE (a AS 99);
+
+SELECT '-- a recursive CTE USING KEY key is one name too';
+SET enable_keyed_recursive_cte = 1;
+CREATE TABLE rc_one (K UInt64, v UInt64) ENGINE = Memory;
+CREATE TABLE rc_both (k UInt64, K UInt64, v UInt64) ENGINE = Memory;
+INSERT INTO rc_one VALUES (5, 0);
+INSERT INTO rc_both VALUES (5, 6, 0);
+WITH RECURSIVE t USING KEY (k) AS (SELECT * FROM rc_both UNION ALL SELECT 1, 2, v + 1 FROM t WHERE v < 1) SELECT v FROM t ORDER BY v; -- { serverError AMBIGUOUS_IDENTIFIER }
+WITH RECURSIVE t USING KEY (k) AS (SELECT * FROM rc_one UNION ALL SELECT K, v + 1 FROM t WHERE v < 2) SELECT * FROM t ORDER BY v;
+
 SET enable_case_insensitive_identifiers = 0;
 
 SELECT '-- its lower-case twin, with the setting off';
@@ -130,6 +154,8 @@ SELECT il.id FROM il ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
 SELECT ol.id, il.id FROM ol JOIN il ON ol.k = il.k ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
 SELECT u1.k, u2.k, k FROM ol AS u1 JOIN ol AS u2 USING (k) ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
 
+DROP TABLE rc_one;
+DROP TABLE rc_both;
 DROP TABLE t_both;
 DROP TABLE t_both_tuple;
 DROP TABLE t_both_other;

@@ -2418,9 +2418,6 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
         for (const auto & identifier : matcher_node_typed.getColumnsIdentifiers())
         {
             auto listed_name = identifier.getFullName();
-            if (std::ranges::contains(matched_columns, listed_name, &NameAndTypePair::name))
-                continue;
-
             if (auto column_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(listed_name, matched_columns, scope, &NameAndTypePair::name))
                 columns_matched_ignoring_case.insert(std::move(*column_name));
         }
@@ -3668,9 +3665,6 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
             for (const auto & listed_name : *listed_names)
             {
-                if (std::ranges::contains(matched_expression_nodes_with_names, listed_name, get_name))
-                    continue;
-
                 auto matched_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(listed_name, matched_expression_nodes_with_names, scope, get_name);
 
                 /// A column listed as written keeps its own entry.
@@ -6105,8 +6099,7 @@ void QueryAnalyzer::resolveInterpolateColumnsNodeList(
         auto argument_name = interpolate_node_typed.getExpressionName();
 
         /// The target is a projection column, which from `*` has its real name, and the identifier is lower-cased.
-        if (isCaseInsensitiveFallbackEnabled(scope)
-            && !std::ranges::contains(projection_columns, argument_name, &NameAndTypePair::name))
+        if (isCaseInsensitiveFallbackEnabled(scope))
         {
             if (auto projection_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(argument_name, projection_columns, scope, &NameAndTypePair::name))
                 interpolate_node_typed.setExpressionName(*projection_name);
@@ -9423,9 +9416,6 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
             bool key_columns_corrected = false;
             for (auto & key_column_name : corrected_key_columns)
             {
-                if (std::ranges::contains(temporary_table_columns, key_column_name, &NameAndTypePair::name))
-                    continue;
-
                 auto real_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(
                     key_column_name, temporary_table_columns, scope, &NameAndTypePair::name);
                 if (!real_name)

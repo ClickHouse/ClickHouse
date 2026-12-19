@@ -62,6 +62,25 @@ id	k	i.Id	i.k
 1	1	100	1
 id	i.Id	k
 7	100	1
+-- a name list that matches columns differing only in case is ambiguous in every spelling
+-- a name list that matches a single mixed-case column keeps working
+1
+2
+3
+100
+200
+300
+0	1
+0	2
+0	3
+-- an INTERPOLATE target is one name too
+0	0
+1	1
+2	2
+99	3
+99	4
+-- a recursive CTE USING KEY key is one name too
+5	2
 -- its lower-case twin, with the setting off
 1
 2
