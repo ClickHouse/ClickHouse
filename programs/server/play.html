@@ -3729,18 +3729,33 @@ class QueryResultElement extends HTMLElement
                     background-color: var(--element-background-color);
                 }
 
-                /* A vector image (the SVG of the Chart format) takes the whole width of the result
-                   and keeps its proportions, so it is resized along with the window.
+                /* A vector image (the SVG of the Chart format) is drawn by the server for the width
+                   of the result, with texts of a fixed size, and drawn again when that width changes
+                   (see redrawPicture). It is never made larger, as its texts would grow along with it.
+                   It is made smaller with the window, keeping its proportions, so that it is seen
+                   whole until it is drawn again, or if it cannot be drawn again.
                    (No backticks here: this style sheet is inside a template literal.) */
                 #image.vector
                 {
-                    width: 100%;
                     height: auto;
                 }
 
                 /* The picture of the Chart format that is built out of elements of the page
                    instead of being shown as an image (see renderImage). Its elements and its
                    style rules are in a shadow tree of this element. */
+                /* Why the picture is not drawn again for the new width of the result, if it is not. */
+                #picture-error
+                {
+                    margin-top: 1rem;
+                    padding: 0.5rem 1rem;
+                    white-space: pre-wrap;
+                    background: var(--error-color);
+                }
+                #picture-error:empty
+                {
+                    display: none;
+                }
+
                 #vector-image
                 {
                     display: none;
@@ -3837,6 +3852,13 @@ class QueryResultElement extends HTMLElement
                     background-color: var(--background-color);
                 }
 
+                #picture-dialog #picture-error
+                {
+                    position: absolute;
+                    left: 0;
+                    right: 0;
+                    bottom: 0;
+                }
                 #picture-dialog #picture-frame
                 {
                     width: 100%;
@@ -5094,6 +5116,7 @@ class QueryResultElement extends HTMLElement
                 <div id="picture"><div id="picture-frame">
                     <img id="image" class="shadow" alt="Query result image">
                     <div id="vector-image" class="shadow"></div>
+                    <div id="picture-error"></div>
                     <div id="picture-controls">
                         <button type="button" class="picture-button" id="picture-full-page" title="Show the picture over the whole page" aria-label="Show the picture over the whole page">
                             <svg class="icon-full-page" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
@@ -5226,6 +5249,7 @@ class QueryResultElement extends HTMLElement
         this._pictureDialog.addEventListener('keydown', e => e.stopPropagation());
         this._pictureSave.addEventListener('click', () => this._saveImage());
         this._pictureSavePNG.addEventListener('click', () => this._saveImageAsPNG());
+        this._pictureError = this.shadowRoot.getElementById('picture-error');
         this._chart = this.shadowRoot.getElementById('chart');
         this._graph = this.shadowRoot.getElementById('graph');
         this._error = this.shadowRoot.getElementById('error');
@@ -5323,6 +5347,11 @@ class QueryResultElement extends HTMLElement
         /// The response of the displayed image and its type, for the Save buttons of the picture.
         this._imageBytes = null;
         this._imageMime = '';
+        /// The request that draws the picture of the `Chart` format again for another size, and the
+        /// size it was drawn for, set by `postImpl` (see `redrawPicture`), or null.
+        this._pictureRequest = null;
+        this._pictureRequestNum = 0;
+        this._pictureResizeTimer = null;
 
         this._max_rows = 1_000;
         this._max_cells = 100_000;
@@ -5343,6 +5372,19 @@ class QueryResultElement extends HTMLElement
         this.shadowRoot.addEventListener('scroll', () => hideImagePreview(), true);
 
         new ResizeObserver(() => this._resizeChart()).observe(this._chart);
+
+        /// The picture of the `Chart` format is drawn again when the result changes its width, after
+        /// the resizing stops. So the area of the chart follows the window, and the texts, the lines
+        /// and the legend keep their size.
+        /// In the full page mode, the picture is drawn again when the dialog (the window) is resized.
+        const picture_resize_observer = new ResizeObserver(() =>
+        {
+            if (!this._pictureRequest) return;
+            clearTimeout(this._pictureResizeTimer);
+            this._pictureResizeTimer = setTimeout(() => this.redrawPicture(), 200);
+        });
+        picture_resize_observer.observe(this);
+        picture_resize_observer.observe(this._pictureDialog);
     }
 
     connectedCallback()
@@ -8258,6 +8300,8 @@ class QueryResultElement extends HTMLElement
         this._pictureDialog.showModal();
         this._pictureFullPage.title = 'Exit the full page mode (Escape)';
         this._pictureFullPage.setAttribute('aria-label', this._pictureFullPage.title);
+        /// The picture is scaled to fit at once, and then drawn again for the size of the dialog.
+        this.redrawPicture();
     }
 
     _exitPictureFullPage()
@@ -8270,6 +8314,7 @@ class QueryResultElement extends HTMLElement
         if (svg) svg.style.height = 'auto';
         this._pictureFullPage.title = 'Show the picture over the whole page';
         this._pictureFullPage.setAttribute('aria-label', this._pictureFullPage.title);
+        this.redrawPicture();
     }
 
     _saveImage()
@@ -8322,6 +8367,69 @@ class QueryResultElement extends HTMLElement
         {
             URL.revokeObjectURL(url);
         }
+    }
+
+    /// See `postImpl`. The request is kept until the next query of this result.
+    setPictureRequest(request)
+    {
+        this._pictureRequest = request;
+        ++this._pictureRequestNum;
+        clearTimeout(this._pictureResizeTimer);
+        this._pictureError.textContent = '';
+    }
+
+    /// Draws the picture of the `Chart` format again for its place: for the width of the result, or,
+    /// in the full page mode, for the width and the height of the dialog. Nothing is done if it is
+    /// drawn for it already. The result of the query is read from the query cache, where the query
+    /// has put it, so the query is not run again while the result is there (`query_cache_ttl`).
+    /// Until the new picture comes, the old one is shown, scaled to fit, but never made larger than
+    /// it is drawn outside of the full page mode. If it cannot be drawn, the reason is shown over
+    /// the picture. A result restored from a saved tab has no request, and its picture is not drawn
+    /// again.
+    async redrawPicture()
+    {
+        const request = this._pictureRequest;
+        if (!request || !this._vectorImageStyleSheets) return;
+        const full_page = this._pictureDialog.open;
+        let width;
+        let height = 0;
+        if (full_page)
+        {
+            width = Math.min(8192, Math.max(300, Math.floor(this._pictureFrame.clientWidth)));
+            height = Math.min(8192, Math.max(200, Math.floor(this._pictureFrame.clientHeight)));
+        }
+        else
+        {
+            /// A hidden result (another tab) has no width; it is drawn when it is shown.
+            if (!(this.getBoundingClientRect().width > 0)) return;
+            width = chartImageWidth(this);
+        }
+        if (width === request.width && height === (request.height || 0)) return;
+        request.width = width;
+        request.height = height;
+        const request_num = ++this._pictureRequestNum;
+
+        let url = request.url + '&chart_image_width=' + width;
+        if (height) url += '&chart_image_height=' + height;
+        const response = await fetch(url, { method: 'POST', body: request.query, headers: { 'Authorization': 'never' } });
+        const text = await response.text();
+        /// A newer request, or another query.
+        if (request_num !== this._pictureRequestNum) return;
+
+        const picture = response.ok ? buildSVGPicture(text) : null;
+        if (!picture)
+        {
+            this._pictureError.textContent = 'The chart cannot be drawn again for the new size: '
+                + (response.ok ? 'the response is not the picture of the Chart format' : text);
+            return;
+        }
+        this._pictureError.textContent = '';
+        /// The Save buttons save the picture that is shown.
+        this._imageBytes = new TextEncoder().encode(text);
+        if (full_page) picture.svg.style.height = '100%';
+        this._vectorImageStyleSheets = [picture.style_sheet, picture.dark_style_sheet];
+        this.applyThemeToImage();
+        this._vectorImageRoot.replaceChildren(picture.svg);
     }
 
     /// The picture built by `buildSVGPicture` has the colors of the dark theme in a style sheet of
@@ -11430,10 +11538,12 @@ function buildSVGPicture(text)
     const style_sheets = svg ? buildSVGPictureStyleSheets(css) : null;
     if (!style_sheets) return null;
 
-    /// The picture takes the whole width of the result and keeps its proportions, so it is resized
-    /// along with the window, as the image is (see `#image.vector`).
+    /// The picture has the size that the format has drawn it for (the width of the result, see
+    /// `chartImageWidth`), and it is only made smaller, keeping its proportions, if the window becomes
+    /// narrower, as the image is (see `#image.vector`). It is not made larger: its texts would grow
+    /// along with it.
     svg.style.display = 'block';
-    svg.style.width = '100%';
+    svg.style.maxWidth = '100%';
     svg.style.height = 'auto';
     return { svg, ...style_sheets };
 }
@@ -12371,9 +12481,15 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
         return postIntoOutfile(cell, posted_request_num, query, targetResultEl, url, paramValuesSnapshot, query_database);
 
     url += '&enable_http_compression=1';
+    /// The request that draws the picture of the `Chart` format again, for another size (see
+    /// `redrawPicture`). It reads the result from the query cache, as the download does, and has no
+    /// framing, so the response is the picture itself. The parameters that follow are added to both
+    /// requests.
+    let picture_url = url + '&use_query_cache=1&enable_reads_from_query_cache=1&enable_writes_to_query_cache=0&query_cache_ttl=600&query_cache_nondeterministic_function_handling=save&query_cache_system_table_handling=ignore&framing_output_format=None';
     /// We will put the result in the query cache, so it can be used when download is initiated later.
     /// But we don't use cached results, so the results that we get here, are always fresh.
     url += '&use_query_cache=1&enable_reads_from_query_cache=0&enable_writes_to_query_cache=1&query_cache_ttl=600&query_cache_nondeterministic_function_handling=save&query_cache_system_table_handling=ignore';
+    const url_without_common_parameters = url;
 
     /// If the user selected a database in the panel, use it as the default database.
     if (query_database) url += '&database=' + encodeURIComponent(query_database);
@@ -12392,6 +12508,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     {
         url += '&param_' + encodeURIComponent(name) + '=' + encodeURIComponent(value);
     }
+    picture_url += url.slice(url_without_common_parameters.length);
 
     /// The default JSON-based format applies only when the query has no explicit `FORMAT` clause.
     /// This is the same condition under which we request extremes. The clause is detected with the
@@ -12405,12 +12522,21 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
 
     /// The `Chart` format draws a picture of a fixed size in pixels. Ask for the width of the result
     /// area, so the picture is drawn for this window, with the text and the lines of their natural
-    /// size; after that it is only scaled along with the window (see `#image.vector`). The
-    /// setting is sent only when the query names the format, so a server that does not have it
-    /// never gets a setting it does not know. A `SETTINGS` clause of the query has priority over
-    /// it, and the text output (`chart_output = 'unicode'`) does not use it.
-    if (explicit_format && explicit_format.toLowerCase() === 'chart')
-        url += '&chart_image_width=' + chartImageWidth(targetResultEl);
+    /// size; when the result area changes its width, the picture is drawn again for it (see
+    /// `redrawPicture`). The setting is sent only when the query names the format, so a server that
+    /// does not have it never gets a setting it does not know. A `SETTINGS` clause of the query has
+    /// priority over it, and the text output (`chart_output = 'unicode'`) does not use it.
+    const is_chart_format = explicit_format && explicit_format.toLowerCase() === 'chart';
+    if (is_chart_format)
+    {
+        const width = chartImageWidth(targetResultEl);
+        url += '&chart_image_width=' + width;
+        targetResultEl.setPictureRequest({ url: picture_url, query, width });
+    }
+    else
+    {
+        targetResultEl.setPictureRequest(null);
+    }
 
     /// Always stream progress, server logs, and profile events (metrics), regardless of the output
     /// format, by multiplexing them with the formatted data in a single response stream (the

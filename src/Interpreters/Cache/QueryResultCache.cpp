@@ -403,6 +403,17 @@ bool settingDoesNotAffectQueryResultCache(const String & setting_name)
         /// As of today, the output format settings only affect the final output.
         /// However, it should be taken with caution - we should not use these settings in deterministic SQL functions.
         || setting_name.starts_with("output_format_")
+        /// The settings of the `Chart` output format, such as the size of the picture. The cached
+        /// result is the data before the format, so the same result can be drawn again in another
+        /// size (the Web UI does it when the window is resized).
+        || setting_name.starts_with("chart_")
+        /// The format of the output if the query does not name one, the framing of the response, and
+        /// the logs sent to the client along with the result. The Web UI runs a query with them, and
+        /// reads the result from the cache with other values: to download it, or to draw the chart
+        /// again for another size.
+        || setting_name == "default_format"
+        || setting_name == "framing_output_format"
+        || setting_name == "send_logs_level"
         /// This setting is used to tune the server response, but does not affect the query behavior.
         /// An example why it should not affect query caching:
         /// - if you run a query as usual, and then run the same query with asking the server

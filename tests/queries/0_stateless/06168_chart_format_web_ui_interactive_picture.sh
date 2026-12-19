@@ -142,8 +142,8 @@ page="$(cat "$dir/play.html")"
 echo '--- the page builds the picture of an SVG response, and shows an image only if it is not built'
 echo "$page" | grep -o -F "const picture = is_vector ? buildSVGPicture(new TextDecoder().decode(bytes)) : null;" | head -n1
 
-echo '--- the built picture takes the whole width and keeps its proportions as well'
-echo "$page" | grep -o -E "svg\.style\.(width = '100%'|height = 'auto');" | sort -u
+echo '--- the built picture keeps the size it is drawn for and its proportions as well'
+echo "$page" | grep -o -E "svg\.style\.(width = [^;]*|maxWidth = '100%'|height = 'auto');" | sort -u
 
 echo '--- the colors of the dark theme of the picture follow the theme of the page'
 echo "$page" | grep -o -F "this._vectorImageRoot.adoptedStyleSheets = is_dark ? this._vectorImageStyleSheets : this._vectorImageStyleSheets.slice(0, 1);" | head -n1

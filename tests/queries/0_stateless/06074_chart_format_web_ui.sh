@@ -70,14 +70,18 @@ echo "$page" | grep -q -F 'image_mime: r ? (r.image_mime ?? null) : null,' && ec
 echo "$page" | grep -q -F 'image_mime: stateData.image_mime ?? null,' && echo 'the tab snapshot round-trips it: OK'
 [ "$(echo "$page" | grep -c -E 'renderEventStreamText\(.*\.truncated, (snap|result)\.image_mime\);')" -eq 2 ] && echo 'both restore sites replay it: OK'
 
-echo '--- a vector picture takes the whole width and keeps its proportions'
+echo '--- a vector picture keeps the size it is drawn for and its proportions: it is only made smaller, with the window'
 echo "$page" | grep -o -F "const is_vector = mime.startsWith('image/svg+xml');" | head -n1
 echo "$page" | grep -o -F "this._image.classList.toggle('vector', is_vector);" | head -n1
-echo "$page" | grep -A4 -E '^ *#image\.vector$' | grep -oE '(width: 100%|height: auto);$'
+echo "$page" | grep -A4 -E '^ *#image$' | grep -oE 'max-width: 100%;$'
+echo "$page" | grep -A4 -E '^ *#image\.vector$' | grep -oE '(width: [^;]*|height: auto);$'
 
 echo '--- the page asks for the width of the result when the query names the format'
-echo "$page" | grep -o -F "if (explicit_format && explicit_format.toLowerCase() === 'chart')" | head -n1
-echo "$page" | grep -o -F "url += '&chart_image_width=' + chartImageWidth(targetResultEl);" | head -n1
+echo "$page" | grep -o -F "const is_chart_format = explicit_format && explicit_format.toLowerCase() === 'chart';" | head -n1
+echo "$page" | grep -o -F "url += '&chart_image_width=' + width;" | head -n1
+echo "--- and draws the picture again for a new width of the result, reading the result from the query cache"
+echo "$page" | grep -o -F "let picture_url = url + '&use_query_cache=1&enable_reads_from_query_cache=1&enable_writes_to_query_cache=0" | head -n1
+echo "$page" | grep -o -F "this._pictureResizeTimer = setTimeout(() => this.redrawPicture(), 200);" | head -n1
 
 echo '--- and the server accepts the least and the greatest width that the page can ask for'
 limits="$(echo "$page" | sed -n 's/^ *return Math\.min(\([0-9]*\), Math\.max(\([0-9]*\), Math\.round(width)));$/\2 \1/p')"

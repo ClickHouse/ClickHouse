@@ -1,0 +1,5 @@
+500				miss
+700			hit	
+0	JSONEachRow		hit	
+0	JSONEachRow	EventStream	hit	
+0	JSONEachRow			miss
