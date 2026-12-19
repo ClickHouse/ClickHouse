@@ -2786,6 +2786,10 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     ContextPtr inner_context = query_context;
 
                     auto underlying_dist = view->tryGetUnderlyingDistributed(storage_snapshot, query_context);
+                    /// `StorageView::readImpl` refuses `SAMPLE` on a `NONE` view, so such a read is not pushed down.
+                    if (underlying_dist && view_sql_security && *view_sql_security == SQLSecurityType::NONE
+                        && table_expression_query_info.getSampleSizeRatio())
+                        underlying_dist = nullptr;
                     if (underlying_dist)
                     {
                         /// A `DEFINER` view never gets here, and a `NONE` view only when it is not sealed, that is
