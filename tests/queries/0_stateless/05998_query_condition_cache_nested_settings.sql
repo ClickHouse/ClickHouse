@@ -24,6 +24,8 @@ DROP TABLE IF EXISTS t_g;
 DROP TABLE IF EXISTS t_h;
 DROP TABLE IF EXISTS t_j;
 DROP TABLE IF EXISTS t_k;
+DROP TABLE IF EXISTS t_l;
+DROP TABLE IF EXISTS t_m;
 
 -- A: `<=>` pushed into a view that pins `decimal_check_overflow`.
 CREATE TABLE t_a (id UInt64, d Decimal(38, 30)) ENGINE = MergeTree ORDER BY id;
@@ -105,3 +107,18 @@ INSERT INTO t_k VALUES (1, 'b');
 SELECT 'K', count() FROM (SELECT * FROM (SELECT * FROM t_k SETTINGS function_locate_has_mysql_compatible_argument_order = 0) WHERE locate(s, 'abc') = 2 SETTINGS function_locate_has_mysql_compatible_argument_order = 1) SETTINGS function_locate_has_mysql_compatible_argument_order = 0, use_query_condition_cache = 0;
 SELECT 'K', count() FROM (SELECT * FROM (SELECT * FROM t_k SETTINGS function_locate_has_mysql_compatible_argument_order = 0) WHERE locate(s, 'abc') = 2 SETTINGS function_locate_has_mysql_compatible_argument_order = 0) SETTINGS function_locate_has_mysql_compatible_argument_order = 0, use_query_condition_cache = 1;
 SELECT 'K', count() FROM (SELECT * FROM (SELECT * FROM t_k SETTINGS function_locate_has_mysql_compatible_argument_order = 0) WHERE locate(s, 'abc') = 2 SETTINGS function_locate_has_mysql_compatible_argument_order = 1) SETTINGS function_locate_has_mysql_compatible_argument_order = 0, use_query_condition_cache = 1;
+
+-- L and M: a CTE of the query referenced in a subquery with other settings, then a direct read of the table.
+SET enable_parallel_replicas = 0;
+
+CREATE TABLE t_l (id UInt64, s String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_l VALUES (1, 'b');
+SELECT 'L', count() FROM t_l WHERE locate(s, 'abc') = 2 SETTINGS function_locate_has_mysql_compatible_argument_order = 1, use_query_condition_cache = 0;
+WITH c AS (SELECT * FROM t_l) SELECT 'L', count() FROM (SELECT * FROM c WHERE locate(s, 'abc') = 2 SETTINGS function_locate_has_mysql_compatible_argument_order = 0) SETTINGS function_locate_has_mysql_compatible_argument_order = 1, use_query_condition_cache = 1;
+SELECT 'L', count() FROM t_l WHERE locate(s, 'abc') = 2 SETTINGS function_locate_has_mysql_compatible_argument_order = 1, use_query_condition_cache = 1;
+
+CREATE TABLE t_m (id UInt64, s String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_m VALUES (1, 'b');
+SELECT 'M', count() FROM t_m WHERE locate(s, 'abc') = 2 SETTINGS function_locate_has_mysql_compatible_argument_order = 1, use_query_condition_cache = 0;
+WITH c AS (SELECT * FROM t_m UNION ALL SELECT * FROM t_m) SELECT 'M', count() FROM (SELECT * FROM c WHERE locate(s, 'abc') = 2 SETTINGS function_locate_has_mysql_compatible_argument_order = 0) SETTINGS function_locate_has_mysql_compatible_argument_order = 1, use_query_condition_cache = 1;
+SELECT 'M', count() FROM t_m WHERE locate(s, 'abc') = 2 SETTINGS function_locate_has_mysql_compatible_argument_order = 1, use_query_condition_cache = 1;
