@@ -93,7 +93,6 @@ MergingAggregatedTransform::MergingAggregatedTransform(
                 params.max_threads,
                 params.max_block_size,
                 params.min_hit_rate_to_use_consecutive_keys_optimization,
-                params.serialize_string_with_zero_byte,
                 params.enable_packed_string_keys,
                 params.enable_fixed_and_packed_string_keys);
 

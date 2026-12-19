@@ -487,14 +487,14 @@ public:
 
             // Wrap all the attribute types in Array()
             for (auto & attr_type : attribute_types)
-                attr_type = std::make_shared<DataTypeArray>(attr_type);
+                attr_type = make_intrusive<DataTypeArray>(attr_type);
         }
         if (attribute_types.size() > 1)
         {
             if (key_is_nullable)
                 throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Function {} support nullable key only for single dictionary attribute", getName());
 
-            return std::make_shared<DataTypeTuple>(attribute_types, attribute_names);
+            return make_intrusive<DataTypeTuple>(attribute_types, attribute_names);
         }
 
         if (key_is_nullable)
@@ -628,12 +628,8 @@ public:
             return result_type->createColumnConstWithDefaultValue(input_rows_count);
 
         bool key_is_nullable = key_col_with_type.type->isNullable();
-        ColumnPtr nullable_key_column;
         if (key_is_nullable)
-        {
-            nullable_key_column = key_col_with_type.column;
             key_col_with_type = columnGetNested(key_col_with_type);
-        }
 
         auto key_column = key_col_with_type.column;
 
@@ -697,14 +693,9 @@ public:
             attribute_type = attribute_types.front();
         }
 
-        auto result_column = executeDictionaryRequest(
+        return executeDictionaryRequest(
             dictionary, attribute_names, key_columns, key_types, attribute_type, default_cols,
-            collect_values_limit, arguments[current_arguments_index-1], result_type, nullable_key_column);
-
-        if (key_is_nullable)
-            result_column = wrapInNullable(result_column, {arguments[2]}, result_type, input_rows_count);
-
-        return result_column;
+            collect_values_limit, arguments[current_arguments_index-1], result_type, arguments[2], input_rows_count);
     }
 
 private:
@@ -750,6 +741,16 @@ private:
         }
     }
 
+    static bool hasNullValues(const IColumn & column)
+    {
+        const auto * nullable = checkAndGetColumn<ColumnNullable>(&column);
+        if (!nullable)
+            return false;
+
+        auto null_map = nullable->tryGetNullMapData();
+        return null_map && !memoryIsZero(null_map->data(), 0, null_map->size());
+    }
+
     std::pair<ColumnPtr, ColumnPtr> getDefaultsShortCircuit(
         IColumn::Filter && default_mask,
         const DataTypePtr & result_type,
@@ -759,11 +760,13 @@ private:
         /// A NULL key takes NULL from the key's null map after the lookup, so it never takes the default.
         if (const auto * nullable_key = checkAndGetColumn<ColumnNullable>(nullable_key_column.get()))
         {
-            const auto & null_map = nullable_key->getNullMapData();
-            chassert(null_map.size() == default_mask.size());
-            for (size_t i = 0; i < default_mask.size(); ++i)
-                if (null_map[i])
-                    default_mask[i] = 0;
+            if (auto null_map = nullable_key->tryGetNullMapData())
+            {
+                chassert(null_map->size() == default_mask.size());
+                for (size_t i = 0; i < default_mask.size(); ++i)
+                    if ((*null_map)[i])
+                        default_mask[i] = 0;
+            }
         }
         else if (nullable_key_column && nullable_key_column->isNullAt(0))
         {
@@ -829,7 +832,7 @@ private:
         auto if_func = FunctionFactory::instance().get("if", helper.context);
         ColumnsWithTypeAndName if_args =
         {
-            {mask_column, std::make_shared<DataTypeUInt8>(), {}},
+            {mask_column, make_intrusive<DataTypeUInt8>(), {}},
             {defaults_column, result_type, {}},
             {result_column, result_type, {}},
         };
@@ -849,8 +852,13 @@ private:
         size_t collect_values_limit,
         const ColumnWithTypeAndName & last_argument,
         const DataTypePtr & result_type,
-        const ColumnPtr & nullable_key_column) const
+        const ColumnWithTypeAndName & key_argument,
+        size_t input_rows_count) const
     {
+        const bool key_is_nullable = key_argument.type->isNullable();
+        chassert(!key_is_nullable || (attribute_names.size() == 1 && dictionary_get_function_type != DictionaryGetFunctionType::getAll));
+        const ColumnPtr nullable_key_column = key_is_nullable ? key_argument.column : nullptr;
+
         ColumnPtr result;
 
         if (attribute_names.size() > 1)
@@ -898,20 +906,32 @@ private:
                 result = dictionary->getColumnAllValues(
                     attribute_names[0], attribute_type, key_columns, key_types, default_cols.front(), collect_values_limit);
             }
-            else if (dictionary_get_function_type == DictionaryGetFunctionType::getOrDefault && default_cols.empty())
+            else if (dictionary_get_function_type == DictionaryGetFunctionType::getOrDefault
+                && (default_cols.empty() || (key_is_nullable && hasNullValues(*default_cols.front()))))
             {
                 IColumn::Filter default_mask;
                 result = dictionary->getColumn(attribute_names[0], attribute_type, key_columns, key_types, default_mask);
 
-                auto [defaults_column, mask_column] =
-                    getDefaultsShortCircuit(std::move(default_mask), attribute_type, last_argument, nullable_key_column);
+                /// The key's NULLs go in before the defaults, so a NULL default stays NULL.
+                if (key_is_nullable)
+                    result = wrapInNullable(result, {key_argument}, result_type, input_rows_count);
 
-                restoreShortCircuitColumn(result, defaults_column, mask_column, attribute_type);
+                const ColumnWithTypeAndName default_argument = default_cols.empty()
+                    ? last_argument
+                    : ColumnWithTypeAndName{default_cols.front(), result_type, last_argument.name};
+
+                auto [defaults_column, mask_column] =
+                    getDefaultsShortCircuit(std::move(default_mask), result_type, default_argument, nullable_key_column);
+
+                restoreShortCircuitColumn(result, defaults_column, mask_column, result_type);
             }
             else
             {
                 result = dictionary->getColumn(
                     attribute_names[0], attribute_type, key_columns, key_types, default_cols.front());
+
+                if (key_is_nullable)
+                    result = wrapInNullable(result, {key_argument}, result_type, input_rows_count);
             }
         }
 
@@ -1007,9 +1027,9 @@ private:
         /// (dict, attr, key); a default-value tuple may follow.
         DataTypePtr result;
         if constexpr (IsDataTypeDecimal<DataType>)
-            result = std::make_shared<DataType>(DataType::maxPrecision(), 0);
+            result = make_intrusive<DataType>(DataType::maxPrecision(), 0);
         else
-            result = std::make_shared<DataType>();
+            result = make_intrusive<DataType>();
         return "(const String, const String, Any, ...) -> " + result->getName();
     }
 
@@ -1166,7 +1186,7 @@ private:
             for (auto & element_type : elements_types_copy)
                 element_type = makeNullable(element_type);
 
-            result_type = std::make_shared<DataTypeTuple>(elements_types_copy, data_type_tuple.getElementNames());
+            result_type = make_intrusive<DataTypeTuple>(elements_types_copy, data_type_tuple.getElementNames());
         }
         else
             result_type = makeNullable(result_type);
@@ -1192,13 +1212,14 @@ private:
             2. If column is already nullable we merge column null map with null map that we get from dict has.
           */
 
-        if (arguments[2].type->onlyNull())
+        /// The column, not the type: a constant `NULL` key can have a concrete type such as `Nullable(UInt64)`.
+        if (arguments[2].column->onlyNull())
             return dictionary_get_func_impl.executeImpl(arguments, result_type, input_rows_count);
 
         auto dict_has_arguments = filterAttributeNameArgumentForDictHas(arguments);
         /// `dictHas` expects a key that is not `Nullable`. `NULL` keys are already `NULL` in the `dictGet` result below.
         dict_has_arguments[1] = columnGetNested(dict_has_arguments[1]);
-        auto is_key_in_dictionary_column = dictionary_has_func_impl.executeImpl(dict_has_arguments, std::make_shared<DataTypeUInt8>(), input_rows_count);
+        auto is_key_in_dictionary_column = dictionary_has_func_impl.executeImpl(dict_has_arguments, make_intrusive<DataTypeUInt8>(), input_rows_count);
         auto is_key_in_dictionary_column_mutable = IColumn::mutate(std::move(is_key_in_dictionary_column));
         ColumnVector<UInt8> & is_key_in_dictionary_column_typed = assert_cast<ColumnVector<UInt8> &>(*is_key_in_dictionary_column_mutable);
         PaddedPODArray<UInt8> & is_key_in_dictionary_data = is_key_in_dictionary_column_typed.getData();
@@ -1347,7 +1368,7 @@ private:
         auto dictionary = helper.getDictionary(arguments[0].column);
         const auto & hierarchical_attribute = FunctionDictHelper::getDictionaryHierarchicalAttribute(dictionary);
 
-        return std::make_shared<DataTypeArray>(removeNullable(hierarchical_attribute.type));
+        return make_intrusive<DataTypeArray>(removeNullable(hierarchical_attribute.type));
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -1700,7 +1721,7 @@ public:
         auto dictionary = dictionary_helper->getDictionary(arguments[0].column);
         const auto & hierarchical_attribute = FunctionDictHelper::getDictionaryHierarchicalAttribute(dictionary);
 
-        return std::make_shared<DataTypeArray>(removeNullable(hierarchical_attribute.type));
+        return make_intrusive<DataTypeArray>(removeNullable(hierarchical_attribute.type));
     }
 
     std::shared_ptr<FunctionDictHelper> dictionary_helper;

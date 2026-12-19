@@ -19,9 +19,19 @@ Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tab
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nouveau paramètre : à des fins de test, ignore le plafond de fils d’exécution de lecture du modèle de coût des réplicas parallèles automatiques, afin que les petites lectures soient départagées par la comparaison plutôt que court-circuitées par ce plafond."}]}]} />
 
-À des fins de test du modèle de coût des réplicas parallèles automatiques : ignore le plafond du nombre de fils d’exécution qu’une lecture peut utilement occuper (dérivé de `merge_tree_min_bytes_per_task_for_remote_reading`). Sans ce paramètre, ce plafond ramène les deux termes de la comparaison à la même valeur pour une lecture trop petite pour occuper `max_threads`. La comparaison se réduit alors à `0 > output_bytes / replicas` et la requête est tranchée avant même que le modèle de coût ne soit consulté.
+À des fins de test du modèle de coût des réplicas parallèles automatiques : ignore les deux seuils qui tranchent le cas d’une petite lecture avant même que les deux plans ne soient comparés. Le premier est le plafond du nombre de fils d’exécution qu’une lecture peut utilement occuper (dérivé de `merge_tree_min_bytes_per_task_for_remote_reading`), qui ramène les deux termes de la comparaison à la même valeur pour une lecture trop petite pour occuper `max_threads`. Le second est la valeur automatique de `automatic_parallel_replicas_min_bytes_per_replica` ; une valeur définie explicitement reste appliquée. Sans ce paramètre, une requête portant sur une petite table n’est jamais distribuée, quel que soit le résultat de la comparaison des deux plans.
 
-Ce paramètre ne modifie délibérément PAS `automatic_parallel_replicas_min_bytes_per_replica` : pour désactiver cette condition d’activation, définissez ce dernier à 0, c’est précisément son rôle. Il ne modifie pas non plus le dimensionnement des tâches de lecture et n’empêche pas la nouvelle collecte des statistiques ayant dérivé : une décision prise à partir de statistiques obsolètes n’est pas une décision prise par le modèle de coût.
+Il ne modifie pas le dimensionnement des tâches de lecture et n’empêche pas la nouvelle collecte des statistiques ayant dérivé.
+
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "Nouveau paramètre."}]}]} />
+
+Nombre de plages de blocs compressés que les réplicas parallèles automatiques conservent pour mesurer les octets lus par une requête pendant
+la collecte de ses statistiques. Lorsque cette limite est dépassée, les octets des plages conservées sont comptabilisés, les plages sont libérées et le
+comptage repart de zéro : un bloc lu à la fois avant et après est donc comptabilisé deux fois. 0 signifie aucune limite.
 
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
@@ -40,12 +50,20 @@ Définissez-le à 1 pour accepter n&#39;importe quelle quantité de lectures dup
 
 ## automatic_parallel_replicas_min_bytes_per_replica {#automatic_parallel_replicas_min_bytes_per_replica}
 
-<SettingsInfoBlock type="UInt64" default_value="1048576" />
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1048576"},{"label": "Meilleure valeur par défaut issue des résultats des tests"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "0"},{"label": "Nouveau paramètre"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "Le seuil est désormais choisi automatiquement par défaut, proportionnellement à `max_threads`"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "1048576"},{"label": "Valeur par défaut améliorée, déterminée à partir des résultats de tests"}]}, {"id": "row-3","items": [{"label": "25.12"},{"label": "0"},{"label": "Nouveau paramètre"}]}]} />
 
-Seuil d’octets à lire par réplique pour activer automatiquement les répliques parallèles (s’applique uniquement lorsque `automatic_parallel_replicas_mode`=1). 0 signifie qu’il n’y a pas de seuil.
+Seuil d’octets à lire par réplique à partir duquel l’optimisation des réplicas parallèles automatiques est appliquée (uniquement lorsque `automatic_parallel_replicas_mode`=1). Avec `auto`, le seuil vaut `automatic_parallel_replicas_min_bytes_per_replica_thread` (16 Mio par défaut) pour chacun des `max_threads` fils d’exécution, de sorte qu’il augmente avec la taille des répliques. La valeur 0 signifie qu’aucun seuil n’est appliqué.
 Le nombre total d’octets à lire est estimé à partir des statistiques collectées.
+
+## automatic_parallel_replicas_min_bytes_per_replica_thread {#automatic_parallel_replicas_min_bytes_per_replica_thread}
+
+<SettingsInfoBlock type="UInt64" default_value="16777216" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16777216"},{"label": "Nouveau paramètre"}]}]} />
+
+Le seuil automatique d’octets à lire par réplique (`automatic_parallel_replicas_min_bytes_per_replica` = `auto`) correspond à ce nombre d’octets multiplié par le nombre de fils d’exécution `max_threads` : en deçà d’environ cette quantité par fil d’exécution d’une réplique, répartir une lecture risque de coûter plus qu’elle ne fait gagner. 0 signifie qu’aucun seuil automatique n’est appliqué. Ce paramètre est sans effet lorsque `automatic_parallel_replicas_min_bytes_per_replica` est défini sur une valeur numérique.
 
 ## automatic_parallel_replicas_mode {#automatic_parallel_replicas_mode}
 
