@@ -30,3 +30,12 @@ WITH RECURSIVE t USING KEY (k) AS
     SELECT k + 1 FROM t WHERE k < 3
 )
 SELECT k FROM t;
+
+-- Negative and positive zero are one key, as in `GROUP BY`.
+WITH RECURSIVE t USING KEY (k) AS
+(
+    SELECT 0. AS k, 0 AS v
+    UNION ALL
+    SELECT -k, v + 1 FROM t WHERE v < 3
+)
+SELECT k, v FROM t ORDER BY v;
