@@ -2244,8 +2244,11 @@ private:
         auto & function_node = node->as<FunctionNode &>();
         chassert(function_node.getFunctionName() == "and");
 
-        if (function_node.getResultType()->isNullable())
+        /// A `group_by_use_nulls` copy of a `GROUP BY` key is the key made `Nullable`: rewrite it like the key and keep it `Nullable`.
+        const auto function_type = function_node.getFunctionOrThrow()->getResultType();
+        if (function_type->isNullable())
             return;
+        const bool is_nullable_key_copy = function_node.isConvertedToNullable();
 
         const bool enable_pruning = getSettings()[Setting::optimize_redundant_comparisons];
 
@@ -2349,7 +2352,7 @@ private:
                         return;
 
             /// A `Nothing` operand collapses the AND's own result type to `Nothing`, which holds no value.
-            if (isNothing(function_node.getResultType()))
+            if (isNothing(function_type))
                 return;
 
             /// The constant would also drop the kept operands, and with them the query's aggregation or `arrayJoin`.
@@ -2432,8 +2435,6 @@ private:
             /// bool is used if a bool constant is at least one operand.
 
             auto operand_type = and_operands[0]->getResultType();
-            auto function_type = function_node.getResultType();
-            chassert(!function_type->isNullable());
 
             /// The sole remaining operand may be a bare numeric constant (e.g. `256`).
             /// A plain cast to UInt8 would silently truncate (e.g. 256 → 0),
@@ -2444,17 +2445,17 @@ private:
                 auto ft = field.getType();
                 if (ft == Field::Types::Float64)
                 {
-                    node = std::make_shared<ConstantNode>(static_cast<UInt8>(field.safeGet<Float64>() != 0), function_type);
+                    node = std::make_shared<ConstantNode>(static_cast<UInt8>(field.safeGet<Float64>() != 0), function_node.getResultType());
                     return;
                 }
                 if (ft == Field::Types::Int64)
                 {
-                    node = std::make_shared<ConstantNode>(static_cast<UInt8>(field.safeGet<Int64>() != 0), function_type);
+                    node = std::make_shared<ConstantNode>(static_cast<UInt8>(field.safeGet<Int64>() != 0), function_node.getResultType());
                     return;
                 }
                 if (ft == Field::Types::UInt64)
                 {
-                    node = std::make_shared<ConstantNode>(static_cast<UInt8>(field.safeGet<UInt64>() != 0), function_type);
+                    node = std::make_shared<ConstantNode>(static_cast<UInt8>(field.safeGet<UInt64>() != 0), function_node.getResultType());
                     return;
                 }
             }
@@ -2466,6 +2467,8 @@ private:
                     /// Result of equality operator can be low cardinality, while AND always returns UInt8.
                     /// In that case we replace `(lc = 1) AND (lc = 1)` with `(lc = 1) AS UInt8`.
                     node = createCastFunction(std::move(and_operands[0]), function_type, getContext());
+                    if (is_nullable_key_copy)
+                        node->convertToNullable();
                 }
                 else
                 {
@@ -2483,11 +2486,20 @@ private:
                     if (!function_type->equals(*new_node->getResultType()))
                         new_node = createCastFunction(std::move(new_node), function_type, getContext());
                     node = std::move(new_node);
+                    if (is_nullable_key_copy)
+                        node->convertToNullable();
                 }
             }
-            else
+            else if (!is_nullable_key_copy)
             {
                 node = std::move(and_operands[0]);
+            }
+            else if (and_operands[0]->getNodeType() == QueryTreeNodeType::COLUMN
+                || (and_operands[0]->getNodeType() == QueryTreeNodeType::FUNCTION && and_operands[0]->as<FunctionNode &>().isOrdinaryCall()))
+            {
+                /// the operand can be shared with other expressions
+                node = and_operands[0]->clone();
+                node->convertToNullable();
             }
             return;
         }
@@ -2542,7 +2554,8 @@ private:
             return;
 
         auto & function_node = node->as<FunctionNode &>();
-        if (function_node.getFunctionName() != "and" || function_node.getResultType()->isNullable())
+        /// A group_by_use_nulls copy of a GROUP BY key is the key made Nullable: rewrite it like the key.
+        if (function_node.getFunctionName() != "and" || function_node.getFunctionOrThrow()->getResultType()->isNullable())
             return;
 
         /// This optimization derives transitive comparisons and clones an operand into each new
