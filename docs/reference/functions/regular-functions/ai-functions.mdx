@@ -102,7 +102,8 @@ CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restri
 | `endpoint` | String | — | API endpoint URL. |
 | `model` | String | — | Model name (e.g. `'gpt-4o-mini'`). Used by the text functions; the embedding functions (`aiEmbed`, `aiSimilarity`) require `model` as a positional argument and error if `model` is specified in the named collection. |
 | `api_key` | String | — | Authentication key for the provider. Optional: when omitted, the auth header is not sent, which allows targeting OpenAI-compatible servers that do not require authentication. |
-| `max_tokens` | UInt64 | `1024` | Maximum number of output tokens per API call. |
+| `max_tokens` | UInt64 | `4096` | Maximum number of output tokens per API call, including reasoning tokens. |
+| `use_max_completion_tokens` | Bool | `1` for `api.openai.com` and `*.openai.azure.com`, otherwise `0` | Sends `max_tokens` to the provider as `max_completion_tokens`. Newer OpenAI models reject `max_tokens`; some OpenAI-compatible servers ignore `max_completion_tokens`. Ignored by `provider = 'anthropic'`. |
 | `api_version` | String | — | API version string. Used by Anthropic (`'2023-06-01'`). |
 | `headers.<label>.name` | String | — | Custom HTTP header name. Use a distinct label for each header. |
 | `headers.<label>.value` | String | — | Value of the corresponding custom HTTP header. |

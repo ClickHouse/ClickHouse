@@ -342,6 +342,11 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
             "'allow_insecure_endpoint = 1' in the named collection to allow plaintext requests to remote hosts.",
             credentials);
 
+    /// Newer OpenAI models reject `max_tokens`. Other OpenAI-compatible servers may ignore `max_completion_tokens`.
+    const String & host = endpoint_uri.getHost();
+    const bool is_openai_host = host == "api.openai.com" || host.ends_with(".openai.azure.com");
+    params.collection.use_max_completion_tokens = collection->getOrDefault<bool>("use_max_completion_tokens", is_openai_host);
+
     /// A function that does not declare `model` (i.e. `aiEmbed`, which takes it as an argument) must
     /// not silently ignore a `model` defined in the named collection: reject it instead.
     const bool declares_model = std::any_of(spec.begin(), spec.end(), [](const AIParamSpec & p) { return p.name == "model"; });
@@ -470,6 +475,7 @@ void FunctionBaseAI::AINamedCollectionConfig::updateHash(SipHash & hash) const
         hashString(hash, header.name);
         hashString(hash, header.value);
     }
+    hash.update(use_max_completion_tokens);
 }
 
 namespace
@@ -920,6 +926,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             ai_request.model = model;
             ai_request.temperature = temperature;
             ai_request.max_tokens = max_tokens;
+            ai_request.use_max_completion_tokens = params.collection.use_max_completion_tokens;
             ai_request.function_name = getName();
             ai_request.query_id = query_id;
             ai_request.initial_query_id = initial_query_id;

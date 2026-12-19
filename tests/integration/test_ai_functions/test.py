@@ -875,6 +875,55 @@ def test_generate_with_api_key_sends_auth_header(started_cluster):
     assert last_request()["headers"].get("authorization") == "Bearer test-key"
 
 
+@pytest.mark.parametrize(
+    "setting,field,other_field",
+    [
+        (None, "max_tokens", "max_completion_tokens"),
+        ("0", "max_tokens", "max_completion_tokens"),
+        ("1", "max_completion_tokens", "max_tokens"),
+    ],
+)
+def test_output_token_limit_field(started_cluster, setting, field, other_field):
+    """`use_max_completion_tokens` selects the field that carries the output limit.
+    It defaults to `max_tokens` for an endpoint other than OpenAI or Azure."""
+    name = f"ai_token_field_{uuid.uuid4().hex}"
+    extra = "" if setting is None else f", use_max_completion_tokens = {setting}"
+    instance.query(
+        f"CREATE NAMED COLLECTION {name} AS provider = 'openai', "
+        f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/completions', "
+        f"model = 'test-model', api_key = 'test-key'{extra}"
+    )
+    try:
+        instance.query(f"SELECT aiGenerate('{name}', map('credentials', '{name}'))")
+        body = json.loads(last_request()["body"])
+        assert body[field] == 4096
+        assert other_field not in body
+
+        instance.query(
+            f"SELECT aiGenerate('{name} limit', map('credentials', '{name}', 'max_tokens', '77'))"
+        )
+        assert json.loads(last_request()["body"])[field] == 77
+    finally:
+        instance.query(f"DROP NAMED COLLECTION {name}")
+
+
+def test_anthropic_ignores_use_max_completion_tokens(started_cluster):
+    """Anthropic requires `max_tokens`, so `use_max_completion_tokens` has no effect there."""
+    name = f"ai_token_field_{uuid.uuid4().hex}"
+    instance.query(
+        f"CREATE NAMED COLLECTION {name} AS provider = 'anthropic', "
+        f"endpoint = 'http://localhost:{MOCK_PORT}/v1/anthropic/stop_sequence', "
+        f"model = 'test-model', api_key = 'test-key', use_max_completion_tokens = 1"
+    )
+    try:
+        instance.query(f"SELECT aiGenerate('{name}', map('credentials', '{name}'))")
+        body = json.loads(last_request()["body"])
+        assert body["max_tokens"] == 4096
+        assert "max_completion_tokens" not in body
+    finally:
+        instance.query(f"DROP NAMED COLLECTION {name}")
+
+
 @pytest.fixture
 def header_collection(started_cluster):
     names = []
