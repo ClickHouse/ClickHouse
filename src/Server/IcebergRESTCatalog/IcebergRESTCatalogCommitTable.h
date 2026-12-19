@@ -12,8 +12,8 @@ namespace DB::IcebergRESTCatalog
 
 bool isCreateCommit(const Poco::JSON::Array & requirements);
 
-/// Schema updates change table columns, so they need DDL access.
-bool hasSchemaUpdates(const Poco::JSON::Array & updates);
+/// Schema updates and format version upgrade need DDL access.
+bool hasDDLUpdates(const Poco::JSON::Array & updates);
 
 /// Sets fields that Iceberg spec makes optional to their empty values, in place.
 /// Metadata of a registered table comes from another writer, which may omit them or write null.

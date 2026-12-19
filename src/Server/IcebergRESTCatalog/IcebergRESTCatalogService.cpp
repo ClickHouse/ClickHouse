@@ -1168,7 +1168,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
     Poco::JSON::Array::Ptr requirements;
     Poco::JSON::Array::Ptr updates;
     bool create_commit = false;
-    bool schema_change = false;
+    bool ddl_change = false;
     try
     {
         const auto json = Poco::JSON::Parser().parse(request.body).extract<Poco::JSON::Object::Ptr>();
@@ -1177,7 +1177,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
         if (!pointer)
             create_commit = isCreateCommit(*requirements);
         else
-            schema_change = hasSchemaUpdates(*updates);
+            ddl_change = hasDDLUpdates(*updates);
     }
     catch (const Exception & e)
     {
@@ -1198,8 +1198,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
         return handleStagedCreateCommit(request, ns, table, *updates);
     }
 
-    if (schema_change)
-        checkDDLAllowed(request.user_context, "change table schema");
+    if (ddl_change)
+        checkDDLAllowed(request.user_context, "change table schema or format version");
 
     const auto prepared = prepareTableCommit(request.warehouse, ns, table, *pointer, *requirements, *updates);
     if (!prepared)
@@ -1297,14 +1297,14 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCommitTransaction(const Rou
     checkNotReadonly(request.user_context, "commit transaction");
 
     std::vector<TableChange> changes;
-    bool schema_change = false;
+    bool ddl_change = false;
     try
     {
         changes = parseTableChanges(request.body);
         for (const auto & change : changes)
         {
-            if (hasSchemaUpdates(*change.updates))
-                schema_change = true;
+            if (hasDDLUpdates(*change.updates))
+                ddl_change = true;
         }
     }
     catch (const Exception & e)
@@ -1318,8 +1318,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCommitTransaction(const Rou
         return makeCommitRequestError(ErrorCodes::BAD_ARGUMENTS, e.displayText());
     }
 
-    if (schema_change)
-        checkDDLAllowed(request.user_context, "change table schema");
+    if (ddl_change)
+        checkDDLAllowed(request.user_context, "change table schema or format version");
 
     /// Check every table before writing anything, so a rejected table needs no cleanup.
     std::vector<PreparedTableCommit> prepared;
@@ -1412,13 +1412,12 @@ IcebergRESTResponse IcebergRESTCatalogService::handleRegisterTable(const RoutedR
         return makeBadRequestError(fmt::format("Metadata file {} is not Iceberg table metadata: {}", metadata_location, e.message()));
     }
 
-    /// Commits maintain version 2 metadata only. A version 3 append would leave `next-row-id` stale.
-    /// TODO: support format versions 1 and 3. Both need changes in `addSnapshot`.
-    if (format_version != 2)
+    /// TODO: support format version 1. It needs changes in `addSnapshot`.
+    if (!isSupportedFormatVersion(format_version))
         return makeIcebergError(
             Poco::Net::HTTPResponse::HTTP_BAD_REQUEST,
             "UnsupportedOperationException",
-            fmt::format("Only format-version 2 is supported, got {}", format_version));
+            fmt::format("Only format-version 2 and 3 are supported, got {}", format_version));
 
     /// Step 4. Check that the table location is inside the warehouse. Commits write new metadata files under it.
     request.warehouse.validateTableLocation(location, uuid);
