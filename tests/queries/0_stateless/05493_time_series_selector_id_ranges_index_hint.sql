@@ -11,7 +11,7 @@ SET allow_experimental_time_series_table = 1;
 SET session_timezone = 'UTC';
 
 DROP TABLE IF EXISTS ts;
-CREATE TABLE ts ENGINE = TimeSeries;
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 12;
 
 -- Every metric has a series with samples inside the selected time range [100, 300] and a series with samples only after it.
 INSERT INTO ts (metric_name, tags, samples) VALUES
@@ -70,7 +70,7 @@ SELECT '-- the id ranges in indexHint still prune the time ranges table';
 -- `max_bytes_to_merge_at_max_space_in_pool = 1` keeps the time range of `qux` in a part of its own; every other inner table has one part.
 -- The filter by the first component of `id` alone does not prune that part, so without the index hint the list reads as many rows as the regex.
 DROP TABLE IF EXISTS ts_prune;
-CREATE TABLE ts_prune ENGINE = TimeSeries
+CREATE TABLE ts_prune ENGINE = TimeSeries SETTINGS version = 12
 TIME RANGES INNER ENGINE = AggregatingMergeTree ORDER BY id SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1;
 
 INSERT INTO ts_prune (metric_name, tags, samples) VALUES
