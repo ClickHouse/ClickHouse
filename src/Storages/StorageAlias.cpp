@@ -290,6 +290,7 @@ public:
             /* no_destination */ false,
             /* async_insert */ async_insert);
 
+        interpreter.setSkipWriteAccounting(true);
         block_io = interpreter.execute();
 
         /// The nested INSERT is written after the source table of the outer one, so its sinks check before any data flows.
