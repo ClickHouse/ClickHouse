@@ -539,6 +539,14 @@ bool isValidHash(std::string_view hash)
     return parseSetting(untilZeroByte(hash)).has_value();
 }
 
+std::optional<int> getWorkFactor(std::string_view hash)
+{
+    const auto parsed = parseSetting(untilZeroByte(hash));
+    if (!parsed)
+        return std::nullopt;
+    return parsed->work_factor;
+}
+
 std::optional<bool> checkPassword(std::string_view password, std::string_view hash)
 {
     hash = untilZeroByte(hash);

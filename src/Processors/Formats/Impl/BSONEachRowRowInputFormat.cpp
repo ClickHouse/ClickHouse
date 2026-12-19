@@ -368,13 +368,31 @@ static void readAndInsertString(ReadBuffer & in, IColumn & column, BSONType bson
     {
         auto size = readBSONSize(in);
         auto subtype = getBSONBinarySubtype(readBSONType(in));
-        if (subtype == BSONBinarySubtype::BINARY || subtype == BSONBinarySubtype::BINARY_OLD)
+        if (subtype == BSONBinarySubtype::BINARY)
+        {
             readAndInsertStringImpl<is_fixed_string>(in, column, size);
+        }
+        else if (subtype == BSONBinarySubtype::BINARY_OLD)
+        {
+            /// The data of the old binary subtype starts with its own size.
+            if (size < sizeof(BSONSizeT))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Incorrect size of BSON Binary data with the old binary subtype: {}", size);
+            auto inner_size = readBSONSize(in);
+            if (inner_size != size - sizeof(BSONSizeT))
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Incorrect inner size of BSON Binary data with the old binary subtype: {} != {}",
+                    inner_size,
+                    size - sizeof(BSONSizeT));
+            readAndInsertStringImpl<is_fixed_string>(in, column, inner_size);
+        }
         else
+        {
             throw Exception(
                 ErrorCodes::ILLEGAL_COLUMN,
                 "Cannot insert BSON Binary subtype {} into String column",
                 getBSONBinarySubtypeName(subtype));
+        }
     }
     else if (bson_type == BSONType::OBJECT_ID)
     {
@@ -1037,7 +1055,7 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
         case BSONType::DOUBLE:
         {
             in.ignore(sizeof(Float64));
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         }
         case BSONType::BOOL:
         {
@@ -1047,17 +1065,17 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
         case BSONType::INT64:
         {
             in.ignore(sizeof(Int64));
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         }
         case BSONType::DATETIME:
         {
             in.ignore(sizeof(Int64));
-            return std::make_shared<DataTypeDateTime64>(6, "UTC");
+            return make_intrusive<DataTypeDateTime64>(6, "UTC");
         }
         case BSONType::INT32:
         {
             in.ignore(sizeof(Int32));
-            return std::make_shared<DataTypeInt32>();
+            return make_intrusive<DataTypeInt32>();
         }
         case BSONType::SYMBOL: [[fallthrough]];
         case BSONType::JAVA_SCRIPT_CODE: [[fallthrough]];
@@ -1066,12 +1084,12 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             BSONSizeT size = 0;
             readBinaryLittleEndian(size, in);
             in.ignore(size);
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         case BSONType::OBJECT_ID:
         {
             in.ignore(BSON_OBJECT_ID_SIZE);
-            return makeNullable(std::make_shared<DataTypeFixedString>(BSON_OBJECT_ID_SIZE));
+            return makeNullable(make_intrusive<DataTypeFixedString>(BSON_OBJECT_ID_SIZE));
         }
         case BSONType::DOCUMENT:
         {
@@ -1090,9 +1108,9 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             }
 
             if (types_are_equal)
-                return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), nested_types[0]);
+                return make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), nested_types[0]);
 
-            return std::make_shared<DataTypeTuple>(std::move(nested_types), nested_names_and_types.getNames());
+            return make_intrusive<DataTypeTuple>(std::move(nested_types), nested_names_and_types.getNames());
 
         }
         case BSONType::ARRAY:
@@ -1111,9 +1129,9 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             }
 
             if (types_are_equal)
-                return std::make_shared<DataTypeArray>(nested_types[0]);
+                return make_intrusive<DataTypeArray>(nested_types[0]);
 
-            return std::make_shared<DataTypeTuple>(std::move(nested_types));
+            return make_intrusive<DataTypeTuple>(std::move(nested_types));
         }
         case BSONType::BINARY:
         {
@@ -1125,10 +1143,10 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
             {
                 case BSONBinarySubtype::BINARY_OLD: [[fallthrough]];
                 case BSONBinarySubtype::BINARY:
-                    return std::make_shared<DataTypeString>();
+                    return make_intrusive<DataTypeString>();
                 case BSONBinarySubtype::UUID_OLD: [[fallthrough]];
                 case BSONBinarySubtype::UUID:
-                    return std::make_shared<DataTypeUUID>();
+                    return make_intrusive<DataTypeUUID>();
                 default:
                     throw Exception(ErrorCodes::UNKNOWN_TYPE, "BSON binary subtype {} is not supported", getBSONBinarySubtypeName(subtype));
             }
