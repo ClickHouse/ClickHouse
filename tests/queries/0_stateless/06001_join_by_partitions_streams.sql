@@ -4,6 +4,8 @@
 
 SET enable_analyzer = 1;
 SET max_threads = 8;
+-- The free-memory limiter would lower `max_threads` under load.
+SET max_threads_min_free_memory_per_thread = 0;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 -- The other sharding pass takes the joins it can shard first.
 SET query_plan_join_shard_by_pk_ranges = 0;
