@@ -82,7 +82,12 @@ def started_cluster():
         instance.query(
             "CREATE TABLE test_table(x UInt32) ENGINE = MergeTree ORDER BY tuple()"
         )
-        instance.query("INSERT INTO test_table SELECT number FROM numbers(50)")
+        # Not as `default`: the queries run at the cluster start can already
+        # exceed its read quota, and the reads of INSERT SELECT are charged.
+        instance.query(
+            "INSERT INTO test_table SELECT number FROM numbers(50)",
+            user="user_with_no_quota",
+        )
 
         yield cluster
 
@@ -221,7 +226,7 @@ def test_quota_from_users_xml():
         ]
     )
 
-    instance.query("SELECT SUM(x) from test_table")
+    instance.query("SELECT SUM(x) from test_table SETTINGS use_statistics_for_sum_avg_aggregation = 0")
     system_quota_usage(
         [
             [
@@ -421,7 +426,7 @@ def test_tracking_quota():
         ]
     )
 
-    instance.query("SELECT SUM(x) from test_table")
+    instance.query("SELECT SUM(x) from test_table SETTINGS use_statistics_for_sum_avg_aggregation = 0")
     system_quota_usage(
         [
             [
