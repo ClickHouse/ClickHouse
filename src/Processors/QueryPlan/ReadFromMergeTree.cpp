@@ -425,6 +425,9 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_asynchronous_read_from_io_pool_for_merge_tree;
+    extern const SettingsBool parallel_replicas_plan_based;
+    extern const SettingsUInt64 max_rows_to_transfer;
+    extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
     extern const SettingsBool allow_prefetched_read_pool_for_local_filesystem;
     extern const SettingsBool allow_prefetched_read_pool_for_remote_filesystem;
@@ -3962,6 +3965,18 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     indexes.skip_indexes = std::move(skip_indexes);
 }
 
+/// The filters of the read build their `IN (subquery)` sets in place, which consumes the plan of the subquery, so a
+/// plan-based parallel replicas fragment can ship such a set only as its values (see `FutureSetFromSubquery::markShippedAsValues`),
+/// and only within the transfer limits: a bigger set does not keep them. A set without its values, bigger than the transfer
+/// limits or than `use_index_for_in_with_subqueries_max_values`, keeps the read local.
+static std::optional<SizeLimits> keepSetElementsForParallelReplicas(const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::parallel_replicas_plan_based] || !context->canUseParallelReplicasOnInitiator())
+        return {};
+    return SizeLimits(settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
+}
+
 void ReadFromMergeTree::buildIndexes(
     std::optional<ReadFromMergeTree::Indexes> & indexes,
     const ActionsDAG * filter_actions_dag_,
@@ -3984,7 +3999,8 @@ void ReadFromMergeTree::buildIndexes(
     buildPartitionPruningIndexes(*indexes, filter.dag, data, query_context, metadata_snapshot, skip_partition_pruning_);
 
     indexes->part_values
-        = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(metadata_snapshot, data, parts, filter.dag->predicate, query_context);
+        = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(
+            metadata_snapshot, data, parts, filter.dag->predicate, query_context, keepSetElementsForParallelReplicas(query_context));
 
     buildOffsetAndSkipIndexConditions(
         *indexes, filter, metadata_snapshot, *data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
@@ -4231,9 +4247,9 @@ void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
         /// the set-building pipeline before the set is ready.
         /// Building sets synchronously here eliminates this race condition entirely.
         if (query_info.prewhere_info)
-            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context);
+            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context, keepSetElementsForParallelReplicas(context));
         if (query_info.row_level_filter)
-            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context);
+            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context, keepSetElementsForParallelReplicas(context));
     }
 }
 
