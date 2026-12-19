@@ -27157,47 +27157,47 @@
     },
     {
       "fileId": "39ad6407b943ff6865bbc199ca4c63b09ea655b016d7aea651ea51a465a30047",
-      "versionId": "454ddd9c7cf76119035e286f0c83e57742699a6af17be474fb5bd116152f5262",
+      "versionId": "9bad9c4db35fd9e5d5f375b8b0c70344367fd8ed63da7bc3e615c3caecfc98eb",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.878Z",
-          "fileName": "ja/resources/about/adopters.mdx",
-          "postProcessHash": "1f48fb893abd666b8ec76ad51fca0d707b07296c41f0e56748dca069c1c39167"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.887Z",
-          "fileName": "ru/resources/about/adopters.mdx",
-          "postProcessHash": "622626508110fa78dd80a7ca97a859ab857f21d0ebf29b89c90a7b3830c69f09"
-        },
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:39.897Z",
-          "fileName": "ko/resources/about/adopters.mdx",
-          "postProcessHash": "e8b60386a06ec787eda35c79d344cf6ddeeb0b89e8edf0ddbcc816459cb4ac07"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.899Z",
-          "fileName": "ar/resources/about/adopters.mdx",
-          "postProcessHash": "b12559de5354d37caba4967f333872c46f23ce77371c7fffdcde1fcf87995321"
-        },
         "fr": {
-          "updatedAt": "2026-11-25T16:59:39.902Z",
+          "updatedAt": "2026-12-19T09:50:38.430Z",
           "fileName": "fr/resources/about/adopters.mdx",
-          "postProcessHash": "8779c0d6052e28a5e3c5c58c2e45a1dea526d1ef03046dd84ef4abc1063a372e"
+          "postProcessHash": "dfbb81e7d7f5ff89cc3513664dbd3b967cc8377487d9246f5dcbe8f413c191c8"
         },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.905Z",
-          "fileName": "es/resources/about/adopters.mdx",
-          "postProcessHash": "a4858769ba37c88a899b3ef8e4d6437ba0c64a0090f811aeae00dfbc24a3a1fb"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.915Z",
-          "fileName": "pt-BR/resources/about/adopters.mdx",
-          "postProcessHash": "6664c8ab788afe088cea7c0ff15202b84352f0e99fde94e498431a89dac400d3"
+        "ja": {
+          "updatedAt": "2026-12-19T09:50:38.432Z",
+          "fileName": "ja/resources/about/adopters.mdx",
+          "postProcessHash": "aa22207f28178c63ac6cb1d033fa443509d9b10849c42349a26062b389e79f61"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.916Z",
+          "updatedAt": "2026-12-19T09:50:38.434Z",
           "fileName": "zh/resources/about/adopters.mdx",
-          "postProcessHash": "862789bd8dc76f0d789c77743225de802822780078023c43b2c504d38f72c543"
+          "postProcessHash": "b4eb1a1081d450cbfb0d734a03c612b6fa526534f330c81b0ad4232469a8629d"
+        },
+        "ko": {
+          "updatedAt": "2026-12-19T09:50:38.435Z",
+          "fileName": "ko/resources/about/adopters.mdx",
+          "postProcessHash": "1c881540ef225c75126ebb969149624b7ce0c6517992a5da72a44327f936f3b7"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-19T09:50:38.437Z",
+          "fileName": "pt-BR/resources/about/adopters.mdx",
+          "postProcessHash": "907a38190f1db2eff88318c44a2868583cf28dcb3453c7dafccfaef0a94006ad"
+        },
+        "ru": {
+          "updatedAt": "2026-12-19T09:50:38.439Z",
+          "fileName": "ru/resources/about/adopters.mdx",
+          "postProcessHash": "3a5b4857fa94181b5d89ac387f00eccbac1d8d2ec730190df4caef1a2e6d53be"
+        },
+        "ar": {
+          "updatedAt": "2026-12-19T09:50:38.441Z",
+          "fileName": "ar/resources/about/adopters.mdx",
+          "postProcessHash": "b125e3cbd52237c6ca94006226efb6962ba7106b292499a80c5220eaf7c22e96"
+        },
+        "es": {
+          "updatedAt": "2026-12-19T09:50:38.443Z",
+          "fileName": "es/resources/about/adopters.mdx",
+          "postProcessHash": "d423036cd780a5cf4e084d5558b701b663c39d9893838b2826a771153478f701"
         }
       },
       "fileName": "resources/about/adopters.mdx"
