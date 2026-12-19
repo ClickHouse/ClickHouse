@@ -127,10 +127,20 @@ public:
 
     Token nextToken();
 
+    /// An experiment with an incremental parser: more text is written after the end, in the same buffer.
+    void extendEnd(const char * new_end) { end = new_end; }
+
+    /// An experiment with an incremental parser: the text is lexed again from a place after a token of this type.
+    void rewind(const char * pos_, TokenType prev_significant_token_type_)
+    {
+        pos = pos_;
+        prev_significant_token_type = prev_significant_token_type_;
+    }
+
 private:
     const char * const begin;
     const char * pos;
-    const char * const end;
+    const char * end;
 
     const size_t max_query_size;
 

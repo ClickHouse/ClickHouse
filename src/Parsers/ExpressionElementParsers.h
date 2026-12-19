@@ -527,6 +527,7 @@ class ParserOrderByElement : public IParserBase
 protected:
     [[nodiscard]] const char * getName() const override { return "element of ORDER BY expression"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
+    [[nodiscard]] UInt64 memoKey() const override { return 0x300; }
 };
 
 /** Element of INTERPOLATE expression

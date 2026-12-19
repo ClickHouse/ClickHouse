@@ -1,4 +1,5 @@
 #include <Parsers/IParserBase.h>
+#include <Parsers/parseWithMemo.h>
 
 
 namespace DB
@@ -8,6 +9,16 @@ bool IParserBase::parse(Pos & pos, ASTPtr & node, Expected & expected)
 {
     expected.add(pos, getName());
 
+    /// An experiment with an incremental parser: the result is taken from the memo, or put there.
+    if (pos.getTokens().memo)
+        if (const UInt64 key = memoKey())
+            return parseWithMemo(key, pos, node, [&] { return parseWithoutMemo(pos, node, expected); });
+
+    return parseWithoutMemo(pos, node, expected);
+}
+
+bool IParserBase::parseWithoutMemo(Pos & pos, ASTPtr & node, Expected & expected)
+{
     return wrapParseImpl(pos, IncreaseDepthTag{}, [&]
     {
         const char * begin = pos->begin;

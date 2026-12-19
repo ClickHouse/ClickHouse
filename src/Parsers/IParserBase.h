@@ -41,6 +41,12 @@ public:
 
     bool parse(Pos & pos, ASTPtr & node, Expected & expected) override;
 
+    /// An experiment with an incremental parser. A parser whose result is determined by the tokens it looks at
+    /// and by its parameters returns a key that is unique for the class with these parameters, and its results
+    /// are remembered (see `ParseMemo`). Zero: the results are not remembered. A parser that tells something
+    /// to its caller besides the result (a field that is read after `parse`) must not have a key.
+    [[nodiscard]] virtual UInt64 memoKey() const { return 0; }
+
     /// The embedded documentation of the SQL statements (or clauses) parsed by this parser.
     /// A parser can document more than one statement.
     /// Example: `ParserDropQuery` documents `DROP`, `DETACH` and `TRUNCATE`.
@@ -48,6 +54,9 @@ public:
 
 protected:
     virtual bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) = 0;
+
+private:
+    bool parseWithoutMemo(Pos & pos, ASTPtr & node, Expected & expected);
 };
 
 }

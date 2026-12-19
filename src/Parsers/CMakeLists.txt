@@ -30,6 +30,10 @@ if(ENABLE_EXAMPLES)
     add_subdirectory(examples)
 endif()
 
+# An experiment: ways to make the parser incremental (see the file).
+clickhouse_add_executable(incremental_parser_bench examples/incremental_parser_bench.cpp)
+target_link_libraries(incremental_parser_bench PRIVATE clickhouse_parsers dbms)
+
 if (ENABLE_FUZZING)
     add_subdirectory(fuzzers)
 endif()

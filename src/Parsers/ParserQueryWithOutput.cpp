@@ -12,6 +12,7 @@
 #include <Parsers/ParserKillQueryQuery.h>
 #include <Parsers/ParserOptimizeQuery.h>
 #include <Parsers/ParserQueryWithOutput.h>
+#include <Parsers/parseWithMemo.h>
 #include <Parsers/ParserRenameQuery.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ParserSetQuery.h>
@@ -106,32 +107,35 @@ bool ParserQueryWithOutput::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
 
     ASTPtr query;
 
+    /// An experiment with an incremental parser: what an alternative gives at a position is remembered.
+    const UInt64 alternatives_key = 0x31000 + (static_cast<UInt64>(allow_settings_after_format_in_insert) << 8);
+
     bool parsed =
-           explain_p.parse(pos, query, expected)
-        || select_p.parse(pos, query, expected)
-        || parseShowCreateAccessEntityQuery(pos, query, expected) /// should be before `show_tables_p`
-        || show_tables_p.parse(pos, query, expected)
-        || show_columns_p.parse(pos, query, expected)
-        || show_engine_p.parse(pos, query, expected)
-        || show_functions_p.parse(pos, query, expected)
-        || show_indexes_p.parse(pos, query, expected)
-        || show_setting_p.parse(pos, query, expected)
-        || table_p.parse(pos, query, expected)
-        || describe_cache_p.parse(pos, query, expected)
-        || describe_table_p.parse(pos, query, expected)
-        || show_processlist_p.parse(pos, query, expected)
-        || parseCreateTokenQuery(pos, query, expected) /// should be before `create_p`
-        || create_p.parse(pos, query, expected)
-        || alter_p.parse(pos, query, expected)
-        || rename_p.parse(pos, query, expected)
-        || drop_p.parse(pos, query, expected)
-        || undrop_p.parse(pos, query, expected)
-        || check_p.parse(pos, query, expected)
-        || kill_query_p.parse(pos, query, expected)
-        || optimize_p.parse(pos, query, expected)
-        || parseShowAccessQuery(pos, query, expected)
-        || backup_p.parse(pos, query, expected)
-        || snapshot_p.parse(pos, query, expected);
+           parseWithMemo(alternatives_key + 0, pos, query, [&] { return explain_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 1, pos, query, [&] { return select_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 2, pos, query, [&] { return parseShowCreateAccessEntityQuery(pos, query, expected); }, /*only_failures=*/ true) /// should be before `show_tables_p`
+        || parseWithMemo(alternatives_key + 3, pos, query, [&] { return show_tables_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 4, pos, query, [&] { return show_columns_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 5, pos, query, [&] { return show_engine_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 6, pos, query, [&] { return show_functions_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 7, pos, query, [&] { return show_indexes_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 8, pos, query, [&] { return show_setting_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 9, pos, query, [&] { return table_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 10, pos, query, [&] { return describe_cache_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 11, pos, query, [&] { return describe_table_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 12, pos, query, [&] { return show_processlist_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 13, pos, query, [&] { return parseCreateTokenQuery(pos, query, expected); }, /*only_failures=*/ true) /// should be before `create_p`
+        || parseWithMemo(alternatives_key + 14, pos, query, [&] { return create_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 15, pos, query, [&] { return alter_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 16, pos, query, [&] { return rename_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 17, pos, query, [&] { return drop_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 18, pos, query, [&] { return undrop_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 19, pos, query, [&] { return check_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 20, pos, query, [&] { return kill_query_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 21, pos, query, [&] { return optimize_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 22, pos, query, [&] { return parseShowAccessQuery(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 23, pos, query, [&] { return backup_p.parse(pos, query, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 24, pos, query, [&] { return snapshot_p.parse(pos, query, expected); }, /*only_failures=*/ true);
 
     if (!parsed)
         return false;

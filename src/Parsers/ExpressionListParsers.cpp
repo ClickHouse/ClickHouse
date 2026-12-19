@@ -10,6 +10,7 @@
 #include <base/scope_guard.h>
 
 #include <Parsers/ExpressionListParsers.h>
+#include <Parsers/ParseMemo.h>
 #include <Parsers/LiteralTokenInfo.h>
 #include <Parsers/ParserSetQuery.h>
 
@@ -371,6 +372,7 @@ ParserExpressionWithOptionalAlias::ParserExpressionWithOptionalAlias(bool allow_
     : impl(std::make_unique<ParserWithOptionalAlias>(
         is_table_function ? ParserPtr(std::make_unique<ParserTableFunctionExpression>()) : ParserPtr(std::make_unique<ParserExpression>(allow_trailing_commas)),
         allow_alias_without_as_keyword))
+    , memo_key(0x100 | (static_cast<UInt64>(allow_alias_without_as_keyword) << 2) | (static_cast<UInt64>(is_table_function) << 1) | static_cast<UInt64>(allow_trailing_commas))
 {
 }
 
@@ -634,6 +636,9 @@ public:
 
     virtual ~Layer() = default;
 
+    /// For `clone`.
+    Layer(const Layer &) = default;
+
     bool popOperator(Operator & op)
     {
         if (operators.empty())
@@ -680,6 +685,13 @@ public:
     }
 
     virtual bool parse(IParser::Pos & /*pos*/, Expected & /*expected*/, Action & /*action*/) = 0;
+
+    /// An experiment with an incremental parser: the state of the parser is copied to be saved and to go on from.
+    /// The nodes are shared between the copies.
+    [[nodiscard]] virtual std::unique_ptr<Layer> clone() const = 0;
+
+    /// Whether the depth of the parser was increased when the layer was pushed.
+    [[nodiscard]] virtual bool countsTowardsDepth() const { return false; }
 
     [[nodiscard]] bool isFinished() const
     {
@@ -1013,7 +1025,9 @@ struct ParserExpressionImpl
     ParserQualifiedColumnsMatcher qualified_columns_matcher_parser;
     ParserSubquery subquery_parser;
 
-    bool parse(std::unique_ptr<Layer> start, IParser::Pos & pos, ASTPtr & node, Expected & expected);
+    /// With `checkpoint_key`, the state of the parser is saved in the memo of the tokens and taken from there
+    /// (an experiment with an incremental parser, see `ParseMemo::expression_checkpoint_key`).
+    bool parse(std::unique_ptr<Layer> start, IParser::Pos & pos, ASTPtr & node, Expected & expected, UInt64 checkpoint_key = 0);
 
     using Layers = VectorWithMemoryTracking<std::unique_ptr<Layer>>;
 
@@ -1024,6 +1038,8 @@ struct ParserExpressionImpl
 class ExpressionLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<ExpressionLayer>(*this); }
+
 
     explicit ExpressionLayer(bool is_table_function_, bool allow_trailing_commas_ = false)
         : Layer(false, false)
@@ -1149,6 +1165,8 @@ public:
 class FunctionLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<FunctionLayer>(*this); }
+
     explicit FunctionLayer(String function_name_, bool allow_function_parameters_ = true, bool is_compound_name_ = false, bool is_operator_ = false)
         : function_name(function_name_), allow_function_parameters(allow_function_parameters_), is_compound_name(is_compound_name_), is_operator(is_operator_) {}
 
@@ -1394,6 +1412,9 @@ static bool allElementsAreCompatibleLiterals(const ASTs & elements, Field::Types
 class RoundBracketsLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<RoundBracketsLayer>(*this); }
+    [[nodiscard]] bool countsTowardsDepth() const override { return true; }
+
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
     {
         if (ParserToken(TokenType::Comma).ignore(pos, expected))
@@ -1510,6 +1531,9 @@ private:
 class ArrayLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingSquareBracket>
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<ArrayLayer>(*this); }
+    [[nodiscard]] bool countsTowardsDepth() const override { return true; }
+
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
     {
         return LayerWithSeparator::parse(pos, expected, action);
@@ -1542,6 +1566,8 @@ protected:
 class ArrayElementLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingSquareBracket>
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<ArrayElementLayer>(*this); }
+
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
     {
         return LayerWithSeparator::parse(pos, expected, action);
@@ -1551,6 +1577,8 @@ public:
 class CastLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<CastLayer>(*this); }
+
     /// `is_try` is for `TRY_CAST`, which returns NULL instead of throwing when the value cannot be converted.
     explicit CastLayer(bool is_try_ = false)
         : Layer(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true)
@@ -1901,6 +1929,8 @@ static bool tryParseExtractUnitFromString(const std::string & unit_lower, Interv
 class ExtractLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<ExtractLayer>(*this); }
+
     ExtractLayer() : LayerWithSeparator(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
@@ -2007,6 +2037,8 @@ private:
 class DatePartLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<DatePartLayer>(*this); }
+
     DatePartLayer() : LayerWithSeparator(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true) {}
 
 protected:
@@ -2036,6 +2068,8 @@ class SubstringLayer : public Layer
     bool comma_mode = false; /// true when the first separator was a comma
     bool second_separator_was_comma = false; /// true when the second separator was a comma
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<SubstringLayer>(*this); }
+
     SubstringLayer() : Layer(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
@@ -2167,6 +2201,8 @@ class OverlayLayer : public Layer
     bool keyword_mode = false; /// true after seeing PLACING, locks to SQL standard syntax
     bool comma_mode = false;   /// true after seeing a comma, locks to functional syntax
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<OverlayLayer>(*this); }
+
     explicit OverlayLayer(String function_name_)
         : Layer(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true)
         , function_name(std::move(function_name_))
@@ -2286,6 +2322,8 @@ protected:
 class PositionLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<PositionLayer>(*this); }
+
     PositionLayer() : Layer(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
@@ -2380,6 +2418,8 @@ protected:
 class ExistsLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<ExistsLayer>(*this); }
+
     ExistsLayer() : Layer(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & /*action*/) override
@@ -2405,6 +2445,8 @@ public:
 class TrimLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<TrimLayer>(*this); }
+
     TrimLayer(bool trim_left_, bool trim_right_)
         : Layer(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true)
         , trim_left(trim_left_)
@@ -2524,6 +2566,8 @@ private:
 class DateAddLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<DateAddLayer>(*this); }
+
     explicit DateAddLayer(const char * function_name_)
         : LayerWithSeparator(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true), function_name(function_name_) {}
 
@@ -2582,6 +2626,8 @@ private:
 class DateDiffLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<DateDiffLayer>(*this); }
+
     DateDiffLayer() : LayerWithSeparator(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
@@ -2637,6 +2683,8 @@ private:
 class TupleLayer : public LayerWithSeparator<TokenType::Comma, TokenType::ClosingRoundBracket>
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<TupleLayer>(*this); }
+
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
     {
         bool result = LayerWithSeparator::parse(pos, expected, action);
@@ -2793,6 +2841,8 @@ static std::optional<ParsedCompoundInterval> parseCompoundIntervalString(
 class IntervalLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<IntervalLayer>(*this); }
+
     IntervalLayer() : Layer(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
@@ -2958,6 +3008,8 @@ private:
 class CaseLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<CaseLayer>(*this); }
+
     CaseLayer() : Layer(/*allow_alias*/ true, /*allow_alias_without_as_keyword*/ true) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
@@ -3052,6 +3104,8 @@ private:
 class ObfuscateLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<ObfuscateLayer>(*this); }
+
     bool getResult(ASTPtr & node) override
     {
         node = makeASTFunction("obfuscate", std::move(elements));
@@ -3092,6 +3146,8 @@ public:
 class ViewLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<ViewLayer>(*this); }
+
     explicit ViewLayer(bool if_permitted_) : if_permitted(if_permitted_) {}
 
     bool parse(IParser::Pos & pos, Expected & expected, Action & /*action*/) override
@@ -3177,6 +3233,8 @@ private:
 class EvalLayer : public Layer
 {
 public:
+    [[nodiscard]] std::unique_ptr<Layer> clone() const override { return std::make_unique<EvalLayer>(*this); }
+
     bool parse(IParser::Pos & pos, Expected & expected, Action & action) override
     {
         if (state == 0)
@@ -3450,7 +3508,7 @@ bool ParserExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         expected.literal_token_map = &local_token_map;
 
     auto start = std::make_unique<ExpressionLayer>(false, allow_trailing_commas);
-    if (ParserExpressionImpl().parse(std::move(start), pos, node, expected))
+    if (ParserExpressionImpl().parse(std::move(start), pos, node, expected, ParseMemo::expression_checkpoint_key | static_cast<UInt64>(allow_trailing_commas)))
     {
         highlightRegexps(node, expected, 0);
         return true;
@@ -3656,17 +3714,86 @@ static bool hasFailedKeywordReading(const Expected & expected, bool is_table_fun
     return expected.failed_keyword_readings && expected.failed_keyword_readings->positions[is_table_function].contains(position);
 }
 
-bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & pos, ASTPtr & node, Expected & expected)
+namespace
+{
+
+/// An experiment with an incremental parser: the state of the expression parser between two of its steps.
+struct ExpressionCheckpoint
+{
+    ParserExpressionImpl::Layers layers;
+    Action next = Action::OPERAND;
+    uint32_t pos_index = 0;
+};
+
+ParserExpressionImpl::Layers cloneLayers(const ParserExpressionImpl::Layers & layers)
+{
+    ParserExpressionImpl::Layers res;
+    res.reserve(layers.size());
+    for (const auto & layer : layers)
+        res.push_back(layer->clone());
+    return res;
+}
+
+}
+
+bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & pos, ASTPtr & node, Expected & expected, UInt64 checkpoint_key)
 {
     Action next = Action::OPERAND;
 
     Layers layers;
-    layers.push_back(std::move(start));
+
+    /// An experiment with an incremental parser: the parser goes on from the state that was saved for this place.
+    Tokens & tokens = pos.getTokens();
+    ParseMemo * memo = checkpoint_key ? tokens.memo : nullptr;
+    const uint32_t start_index = static_cast<uint32_t>(pos.getIndex());
+    size_t outer_max_pos = 0;
+    if (memo)
+    {
+        /// The parsers look at this flag of the position, so the state depends on it.
+        checkpoint_key = checkpoint_key * 2 + pos.in_column_named_from_lookahead;
+
+        /// How far this parser has looked is counted from its first token: a state is saved only if it does not
+        /// depend on the end of the text.
+        outer_max_pos = tokens.getMaxPos();
+        tokens.setMaxPos(start_index);
+
+        if (const ParseMemo::Entry * entry = memo->find(checkpoint_key, start_index))
+        {
+            const auto & checkpoint = *static_cast<const ExpressionCheckpoint *>(entry->state.get());
+            layers = cloneLayers(checkpoint.layers);
+            next = checkpoint.next;
+            pos.setIndex(checkpoint.pos_index);
+            tokens.setMaxPos(entry->extent);
+            for (const auto & layer : layers)
+                if (layer->countsTowardsDepth())
+                    pos.increaseDepth();
+        }
+    }
+    SCOPE_EXIT({
+        if (memo)
+            tokens.setMaxPos(std::max(outer_max_pos, tokens.getMaxPos()));
+    });
+
+    if (layers.empty())
+        layers.push_back(std::move(start));
 
     while (true)
     {
         while (pos.isValid())
         {
+            if (memo && memo->save_checkpoints
+                && pos.getIndex() + ParseMemo::checkpoint_distance >= memo->end_index
+                && tokens.getMaxPos() < memo->end_index)
+            {
+                auto checkpoint = std::make_shared<ExpressionCheckpoint>();
+                checkpoint->layers = cloneLayers(layers);
+                checkpoint->next = next;
+                checkpoint->pos_index = static_cast<uint32_t>(pos.getIndex());
+                memo->insert(checkpoint_key, start_index, ParseMemo::Entry{
+                    .node = nullptr, .end = 0, .extent = static_cast<uint32_t>(tokens.getMaxPos()), .result = false, .payload = 0,
+                    .state = std::move(checkpoint)});
+            }
+
             if (!layers.back()->parse(pos, expected, next))
                 break;
 
@@ -4272,10 +4399,40 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
     /// Try to find operators from 'operators_table'
     auto saved_pos = pos;
     auto cur_op = operators_table.begin();
-    for (; cur_op != operators_table.end(); ++cur_op)
+
+    /// An experiment with an incremental parser: which operator is at a position is determined by the tokens
+    /// there, so it is remembered like the result of a parser.
+    Tokens & tokens = pos.getTokens();
+    ParseMemo * memo = tokens.memo;
+    const uint32_t scan_begin = static_cast<uint32_t>(pos.getIndex());
+    if (const ParseMemo::Entry * scan = memo ? memo->find(ParseMemo::operator_at_position_key, scan_begin) : nullptr)
     {
-        if (parseOperator(pos, cur_op->first, expected))
-            break;
+        tokens.setMaxPos(std::max<size_t>(tokens.getMaxPos(), scan->extent));
+        cur_op += scan->payload;
+        pos.setIndex(scan->end);
+    }
+    else
+    {
+        const size_t outer_max_pos = tokens.getMaxPos();
+        if (memo)
+            tokens.setMaxPos(scan_begin);
+        for (; cur_op != operators_table.end(); ++cur_op)
+        {
+            if (parseOperator(pos, cur_op->first, expected))
+                break;
+        }
+        if (memo)
+        {
+            const size_t extent = tokens.getMaxPos();
+            tokens.setMaxPos(std::max(outer_max_pos, extent));
+            memo->insert(ParseMemo::operator_at_position_key, scan_begin, ParseMemo::Entry{
+                .node = nullptr,
+                .end = static_cast<uint32_t>(pos.getIndex()),
+                .extent = static_cast<uint32_t>(extent),
+                .result = cur_op != operators_table.end(),
+                .payload = static_cast<uint32_t>(cur_op - operators_table.begin()),
+                .state = nullptr});
+        }
     }
 
     if (cur_op == operators_table.end())

@@ -22,12 +22,27 @@ const Token & Tokens::lexUntil(size_t index)
 
         Token token = lexer.nextToken();
 
+        /// An experiment with an incremental parser: the text is continued, there is no end of the stream yet.
+        if (token.isEnd() && on_end_of_text && on_end_of_text())
+            continue;
+
         if (on_token_lexed)
             on_token_lexed(token);
 
         if (!skip_insignificant || token.isSignificant())
             data.emplace_back(token);
     }
+}
+
+void Tokens::truncate(size_t count, const char * new_end)
+{
+    chassert(count <= data.size());
+    const char * from = count ? data[count - 1].end : text_begin;
+    const TokenType prev_significant_token_type = count ? data[count - 1].type : TokenType::Whitespace;
+    data.erase(data.begin() + count, data.end());
+    max_pos = 0;
+    lexer.extendEnd(new_end);
+    lexer.rewind(from, prev_significant_token_type);
 }
 
 UnmatchedParentheses checkUnmatchedParentheses(TokenIterator begin, const char * statement_end)

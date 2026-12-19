@@ -13,6 +13,8 @@
 namespace DB
 {
 
+struct ParseMemo;
+
 /** Parser operates on lazy stream of tokens.
   * It could do lookaheads of any depth.
   */
@@ -31,9 +33,30 @@ private:
 
 public:
     Tokens(const char * begin, const char * end, size_t max_query_size = 0, bool skip_insignificant_ = true)
-        : lexer(begin, end, max_query_size), skip_insignificant(skip_insignificant_)
+        : lexer(begin, end, max_query_size), skip_insignificant(skip_insignificant_), text_begin(begin)
     {
     }
+
+    /// --- An experiment: what an incremental parser needs from the tokens. ---
+
+    /// The results of the parsers that can be used again when the end of the text changes (see `ParseMemo`).
+    ParseMemo * memo = nullptr;
+
+    /// Called when the lexer gets to the end of the text. If it returns true, more text was written after the
+    /// end (see `extendEnd`), and the lexing goes on: the parser does not see the end of the stream.
+    std::function<bool()> on_end_of_text;
+
+    void extendEnd(const char * new_end) { lexer.extendEnd(new_end); }
+
+    /// The index of the rightmost token that was looked at: how far the parsers have looked.
+    [[nodiscard]] size_t getMaxPos() const { return max_pos; }
+    void setMaxPos(size_t value) { max_pos = value; }
+
+    /// The number of the tokens that are lexed.
+    [[nodiscard]] size_t size() const { return data.size(); }
+
+    /// Forgets the tokens from `count` on: the text after the last token that is kept is lexed again, up to `new_end`.
+    void truncate(size_t count, const char * new_end);
 
     ALWAYS_INLINE const Token & operator[] (size_t index)
     {
@@ -68,6 +91,8 @@ public:
 private:
     /// Lexes the tokens up to `index`, out of line: the parser looks at tokens already lexed far more often.
     NO_INLINE const Token & lexUntil(size_t index);
+
+    const char * text_begin;
 };
 
 
@@ -105,6 +130,11 @@ public:
 
     /// Rightmost token we had looked.
     ALWAYS_INLINE const Token & max() { return tokens->max(); }
+
+    /// An experiment with an incremental parser (see `Tokens`).
+    [[nodiscard]] size_t getIndex() const { return index; }
+    void setIndex(size_t value) { index = value; }
+    [[nodiscard]] Tokens & getTokens() { return *tokens; }
 };
 
 

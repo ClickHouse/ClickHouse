@@ -34,6 +34,11 @@ public:
     explicit ParserTablesInSelectQueryElement(bool is_first_, bool allow_alias_without_as_keyword_ = true)
         : is_first(is_first_), allow_alias_without_as_keyword(allow_alias_without_as_keyword_) {}
 
+    [[nodiscard]] UInt64 memoKey() const override
+    {
+        return 0x400 | (static_cast<UInt64>(is_first) << 1) | static_cast<UInt64>(allow_alias_without_as_keyword);
+    }
+
 protected:
     [[nodiscard]] const char * getName() const override { return "table, table function, subquery or list of joined tables"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;

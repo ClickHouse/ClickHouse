@@ -19,6 +19,7 @@
 #include <Parsers/ParserInsertQuery.h>
 #include <Parsers/ParserOptimizeQuery.h>
 #include <Parsers/ParserQuery.h>
+#include <Parsers/parseWithMemo.h>
 #include <Parsers/ParserQueryWithOutput.h>
 #include <Parsers/ParserRenameQuery.h>
 #include <Parsers/ParserSetQuery.h>
@@ -132,34 +133,39 @@ bool ParserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserUpdateQuery update_p;
     ParserCopyQuery copy_p;
 
-    bool res = query_with_output_p.parse(pos, node, expected)
-        || insert_p.parse(pos, node, expected)
-        || use_p.parse(pos, node, expected)
-        || parseSetRoleQuery(pos, node, expected)
-        || set_p.parse(pos, node, expected)
-        || system_p.parse(pos, node, expected)
-        || parseCreateAccessEntityQuery(pos, node, expected)
-        || create_function_p.parse(pos, node, expected)
-        || drop_function_p.parse(pos, node, expected)
-        || create_workload_p.parse(pos, node, expected)
-        || drop_workload_p.parse(pos, node, expected)
-        || create_resource_p.parse(pos, node, expected)
-        || drop_resource_p.parse(pos, node, expected)
-        || create_named_collection_p.parse(pos, node, expected)
-        || drop_named_collection_p.parse(pos, node, expected)
-        || alter_named_collection_p.parse(pos, node, expected)
-        || create_iceberg_warehouse_p.parse(pos, node, expected)
-        || drop_iceberg_warehouse_p.parse(pos, node, expected)
-        || create_handler_p.parse(pos, node, expected)
-        || drop_handler_p.parse(pos, node, expected)
-        || create_index_p.parse(pos, node, expected)
-        || drop_index_p.parse(pos, node, expected)
-        || hypothetical_object_p.parse(pos, node, expected)
-        || parseGrantOrDropAccessEntityQuery(pos, node, expected)
-        || transaction_control_p.parse(pos, node, expected)
-        || delete_p.parse(pos, node, expected)
-        || update_p.parse(pos, node, expected)
-        || copy_p.parse(pos, node, expected);
+    /// An experiment with an incremental parser: what an alternative gives at a position is remembered.
+    /// The key is the place in this code and the parameters of this parser.
+    const UInt64 alternatives_key = 0x30000 + (static_cast<UInt64>(allow_settings_after_format_in_insert) << 9) + (static_cast<UInt64>(implicit_select) << 8);
+
+    bool res =
+           parseWithMemo(alternatives_key + 0, pos, node, [&] { return query_with_output_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 1, pos, node, [&] { return insert_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 2, pos, node, [&] { return use_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 3, pos, node, [&] { return parseSetRoleQuery(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 4, pos, node, [&] { return set_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 5, pos, node, [&] { return system_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 6, pos, node, [&] { return parseCreateAccessEntityQuery(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 7, pos, node, [&] { return create_function_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 8, pos, node, [&] { return drop_function_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 9, pos, node, [&] { return create_workload_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 10, pos, node, [&] { return drop_workload_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 11, pos, node, [&] { return create_resource_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 12, pos, node, [&] { return drop_resource_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 13, pos, node, [&] { return create_named_collection_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 14, pos, node, [&] { return drop_named_collection_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 15, pos, node, [&] { return alter_named_collection_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 16, pos, node, [&] { return create_iceberg_warehouse_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 17, pos, node, [&] { return drop_iceberg_warehouse_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 18, pos, node, [&] { return create_handler_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 19, pos, node, [&] { return drop_handler_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 20, pos, node, [&] { return create_index_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 21, pos, node, [&] { return drop_index_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 22, pos, node, [&] { return hypothetical_object_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 23, pos, node, [&] { return parseGrantOrDropAccessEntityQuery(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 24, pos, node, [&] { return transaction_control_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 25, pos, node, [&] { return delete_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 26, pos, node, [&] { return update_p.parse(pos, node, expected); }, /*only_failures=*/ true)
+        || parseWithMemo(alternatives_key + 27, pos, node, [&] { return copy_p.parse(pos, node, expected); }, /*only_failures=*/ true);
 
 #if !defined(CLICKHOUSE_PARSER_NO_DCL)
     if (!res && allow_execute_as)
