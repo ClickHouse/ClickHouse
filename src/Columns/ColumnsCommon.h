@@ -62,46 +62,26 @@ void insertFromEitherFixedSize(
 /// Transform 64-byte mask to 64-bit mask
 inline UInt64 bytes64MaskToBits64Mask(const UInt8 * bytes64)
 {
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
     /// NEON has no instruction that extracts a bit per lane, so the mask is built by hand: each
     /// lane keeps its own bit of the result, and a pairwise-add tree folds the four groups into
     /// one register, leaving a single move out of the vector unit.
-    const SimdUInt8x16 bitmask = {0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80};
-    const SimdUInt8x16 t0 = simdEqualZero(simdLoad16(bytes64)) & bitmask;
-    const SimdUInt8x16 t1 = simdEqualZero(simdLoad16(bytes64 + 16)) & bitmask;
-    const SimdUInt8x16 t2 = simdEqualZero(simdLoad16(bytes64 + 32)) & bitmask;
-    const SimdUInt8x16 t3 = simdEqualZero(simdLoad16(bytes64 + 48)) & bitmask;
-    SimdUInt8x16 sum0 = simdPairwiseAdd(t0, t1);
-    SimdUInt8x16 sum1 = simdPairwiseAdd(t2, t3);
+    const UInt8x16 bitmask = {0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80};
+    const UInt8x16 t0 = simdEqualZero(simdLoad16(bytes64)) & bitmask;
+    const UInt8x16 t1 = simdEqualZero(simdLoad16(bytes64 + 16)) & bitmask;
+    const UInt8x16 t2 = simdEqualZero(simdLoad16(bytes64 + 32)) & bitmask;
+    const UInt8x16 t3 = simdEqualZero(simdLoad16(bytes64 + 48)) & bitmask;
+    UInt8x16 sum0 = simdPairwiseAdd(t0, t1);
+    const UInt8x16 sum1 = simdPairwiseAdd(t2, t3);
     sum0 = simdPairwiseAdd(sum0, sum1);
     sum0 = simdPairwiseAdd(sum0, sum0);
     return ~simdLow64(sum0);
 #else
-    if constexpr (std::endian::native == std::endian::little)
-    {
-        /// Compiles to `vpcmpeqb` plus `vpmovmskb` at `x86-64-v3`, and to a single `vptestmb`
-        /// plus `kmovq` at `x86-64-v4`.
-        using ByteVector = UInt8 __attribute__((ext_vector_type(64)));
-        using BitMask = bool __attribute__((ext_vector_type(64)));
-        static_assert(sizeof(BitMask) == sizeof(UInt64), "A lane of `BitMask` must be one bit");
-
-        ByteVector bytes;
-        __builtin_memcpy(&bytes, bytes64, sizeof(bytes));
-
-        /// Converting to `bool` lanes is `!= 0`; a comparison would depend on `-faltivec-src-compat` on PowerPC.
-        const BitMask mask = __builtin_convertvector(bytes, BitMask);
-
-        return std::bit_cast<UInt64>(mask);
-    }
-    else
-    {
-        /// A bitcast of a vector of bits to an integer follows the endianness of the target, so on
-        /// a big-endian machine the branch above puts the first byte in the most significant bit.
-        UInt64 res = 0;
-        for (size_t i = 0; i < 64; ++i)
-            res |= static_cast<UInt64>(0 == bytes64[i]) << i;
-        return ~res;
-    }
+    /// Compiles to `vpcmpeqb` plus `vpmovmskb` at `x86-64-v3`, and to a single `vptestmb`
+    /// plus `kmovq` at `x86-64-v4`.
+    UInt8x64 bytes;
+    SIMD::load(bytes, bytes64);
+    return SIMD::bitMask<64>(SIMD::nonZero(bytes));
 #endif
 }
 
