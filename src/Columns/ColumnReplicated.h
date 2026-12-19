@@ -295,7 +295,8 @@ ColumnPtr convertToFullColumnIfReplicationNotUseful(const ColumnPtr & column, bo
 /// 1. Materializes columns where replication provides no benefit.
 /// 2. Compacts remaining ColumnReplicated columns by removing unreferenced nested rows.
 /// For a chunk that is squashed with others: step 1 checks only the type, so all chunks keep one representation, and step 2
-/// compacts only when the referenced rows take at most half of the nested bytes, because the squash copies the compacted rows again.
+/// compacts only when the referenced rows are at most a quarter of the nested rows and about a third of the nested bytes,
+/// because the squash copies the compacted rows again.
 void compactReplicatedColumns(Columns & columns, bool for_squashing = false);
 /// For a column a merge has finished filling: drops the insertion cache and, when the indexes are
 /// 0, 1, ..., size - 1 (nothing was deduplicated), replaces it with its nested column at no copy cost.

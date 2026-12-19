@@ -3,11 +3,13 @@
     <create_query>CREATE TABLE join_lazy_squash_fanout (a UInt64) ENGINE = MergeTree ORDER BY a</create_query>
     <create_query>CREATE TABLE join_lazy_squash_all (a UInt64) ENGINE = MergeTree ORDER BY a</create_query>
     <create_query>CREATE TABLE join_lazy_squash_dense (a UInt64) ENGINE = MergeTree ORDER BY a</create_query>
+    <create_query>CREATE TABLE join_lazy_squash_arrays (a UInt64, s1 Array(Nullable(UInt8)), s2 Array(Nullable(UInt8)), s3 Array(Nullable(UInt8))) ENGINE = Memory</create_query>
 
     <fill_query>INSERT INTO join_lazy_squash_filter SELECT number * 4 FROM numbers(65536)</fill_query>
     <fill_query>INSERT INTO join_lazy_squash_fanout SELECT intDiv(number, 20) * 4 FROM numbers(1310720)</fill_query>
     <fill_query>INSERT INTO join_lazy_squash_all SELECT number FROM numbers(262144)</fill_query>
     <fill_query>INSERT INTO join_lazy_squash_dense SELECT number FROM numbers(262144) WHERE number % 8192 != 4095</fill_query>
+    <fill_query>INSERT INTO join_lazy_squash_arrays SELECT number, arrayMap(x -> if(x % 2 = 0, NULL, toUInt8(x + number)), range(341)) AS s, s, s FROM numbers(65536) SETTINGS max_block_size = 8192, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0</fill_query>
     <fill_query>OPTIMIZE TABLE join_lazy_squash_filter FINAL</fill_query>
     <fill_query>OPTIMIZE TABLE join_lazy_squash_fanout FINAL</fill_query>
     <fill_query>OPTIMIZE TABLE join_lazy_squash_all FINAL</fill_query>
@@ -29,8 +31,12 @@
     <!-- The first join keeps all rows but one of each 8192-row block: the squashed chunks reference almost all of their nested rows -->
     <query>SELECT count(), sum(length(l.s1) + length(l.s2) + length(l.s3)) FROM (SELECT number AS a, repeat('x', 2730) || toString(number) AS s1, repeat('y', 2730) || toString(number) AS s2, repeat('z', 2730) || toString(number) AS s3 FROM numbers(65536)) AS l JOIN join_lazy_squash_dense AS d ON l.a = d.a JOIN join_lazy_squash_all AS x ON l.a = x.a SETTINGS max_threads = 1, max_block_size = 8192, joined_block_split_single_row = 0, min_joined_block_size_rows = 8192, min_joined_block_size_bytes = 0, max_joined_block_size_rows = 0, max_joined_block_size_bytes = 0, enable_join_runtime_filters = 0, query_plan_optimize_join_order_limit = 1, query_plan_join_swap_table = false, join_algorithm = 'hash', enable_lazy_columns_replication = 1, query_plan_min_columns_for_join_lazy_indexing = {lazy_indexing}</query>
 
+    <!-- The same over Array(Nullable(UInt8)) in 8192-row blocks: the size of one row takes time proportional to its elements -->
+    <query>SELECT l.s1, l.s2, l.s3 FROM join_lazy_squash_arrays AS l JOIN join_lazy_squash_dense AS d ON l.a = d.a JOIN join_lazy_squash_all AS x ON l.a = x.a FORMAT Null SETTINGS max_threads = 1, max_block_size = 8192, joined_block_split_single_row = 0, min_joined_block_size_rows = 8192, min_joined_block_size_bytes = 0, max_joined_block_size_rows = 0, max_joined_block_size_bytes = 0, enable_join_runtime_filters = 0, query_plan_optimize_join_order_limit = 1, query_plan_join_swap_table = false, join_algorithm = 'hash', enable_lazy_columns_replication = 1, query_plan_min_columns_for_join_lazy_indexing = {lazy_indexing}</query>
+
     <drop_query>DROP TABLE IF EXISTS join_lazy_squash_filter</drop_query>
     <drop_query>DROP TABLE IF EXISTS join_lazy_squash_fanout</drop_query>
     <drop_query>DROP TABLE IF EXISTS join_lazy_squash_all</drop_query>
     <drop_query>DROP TABLE IF EXISTS join_lazy_squash_dense</drop_query>
+    <drop_query>DROP TABLE IF EXISTS join_lazy_squash_arrays</drop_query>
 </test>

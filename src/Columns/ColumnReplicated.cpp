@@ -10,6 +10,8 @@
 #include <Common/iota.h>
 #include <Common/typeid_cast.h>
 
+#include <cmath>
+
 namespace ProfileEvents
 {
     extern const Event ReplicatedColumnsRepeatedRowsSkipped;
@@ -1300,23 +1302,66 @@ size_t getReferencedRowsBound(const ColumnReplicated & column)
     return runs;
 }
 
-/// Whether the rows of `nested_columns` the indexes refer to, each row counted once, take at most `max_bytes`.
-bool referencedRowsFitIn(const ColumnIndex & indexes, const Columns & nested_columns, size_t max_bytes)
+/// Whether the rows of `nested_columns` the indexes refer to are at most a quarter of the rows and, by a sample of rows, at most
+/// a third of the bytes. A sample, because `byteSizeAt` can take time proportional to the elements of a row.
+bool referencedRowsAreFew(const IColumn & index_column, const Columns & nested_columns)
 {
-    IColumn::Filter referenced(nested_columns.front()->size(), 0);
-    size_t bytes = 0;
-    for (size_t row = 0; row != indexes.size(); ++row)
+    const size_t nested_rows = nested_columns.front()->size();
+    if (nested_rows == 0)
+        return false;
+
+    IColumn::Filter referenced(nested_rows, 0);
+    size_t referenced_rows = 0;
+    auto mark_referenced = [&](const auto & data)
     {
-        size_t index = indexes.getIndexAt(row);
-        if (referenced[index])
-            continue;
-        referenced[index] = 1;
+        for (auto index : data)
+        {
+            referenced_rows += !referenced[index];
+            referenced[index] = 1;
+            if (4 * referenced_rows > nested_rows)
+                return false;
+        }
+        return true;
+    };
+
+    bool few_rows = false;
+    if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(&index_column))
+        few_rows = mark_referenced(indexes_uint8->getData());
+    else if (const auto * indexes_uint16 = typeid_cast<const ColumnUInt16 *>(&index_column))
+        few_rows = mark_referenced(indexes_uint16->getData());
+    else if (const auto * indexes_uint32 = typeid_cast<const ColumnUInt32 *>(&index_column))
+        few_rows = mark_referenced(indexes_uint32->getData());
+    else if (const auto * indexes_uint64 = typeid_cast<const ColumnUInt64 *>(&index_column))
+        few_rows = mark_referenced(indexes_uint64->getData());
+    else
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected indexes column type {} in ColumnReplicated", index_column.getName());
+    if (!few_rows)
+        return false;
+
+    size_t nested_bytes = 0;
+    for (const auto & nested : nested_columns)
+        nested_bytes += nested->byteSize();
+
+    /// The golden ratio sequence spreads the sampled rows, so a period of the referenced rows does not align with them.
+    const size_t num_samples = std::min<size_t>(64, std::max<size_t>(1, nested_rows / 64));
+    size_t sampled_bytes = 0;
+    size_t sampled_referenced_bytes = 0;
+    for (size_t i = 1; i <= num_samples; ++i)
+    {
+        double position = static_cast<double>(i) * 0.6180339887498949;
+        size_t row = static_cast<size_t>((position - std::floor(position)) * static_cast<double>(nested_rows));
         for (const auto & nested : nested_columns)
-            bytes += nested->byteSizeAt(index);
-        if (bytes > max_bytes)
-            return false;
+        {
+            size_t bytes = nested->byteSizeAt(row);
+            sampled_bytes += bytes;
+            sampled_referenced_bytes += referenced[row] ? bytes : 0;
+        }
     }
-    return true;
+
+    /// Sampled rows much smaller or larger than the average row missed or caught a few large rows of unknown share.
+    size_t estimated_bytes = sampled_bytes * nested_rows / num_samples;
+    return nested_bytes <= 2 * estimated_bytes && estimated_bytes <= 2 * nested_bytes
+        && 3 * sampled_referenced_bytes <= sampled_bytes;
 }
 
 }
@@ -1373,16 +1418,10 @@ void compactReplicatedColumns(Columns & columns, bool for_squashing)
     {
         const auto & [shared_index, nested_columns, positions] = index_to_nested_cols;
 
-        ColumnIndex column_index(shared_index);
-        if (for_squashing)
-        {
-            size_t nested_bytes = 0;
-            for (const auto & nested : nested_columns)
-                nested_bytes += nested->byteSize();
-            if (!referencedRowsFitIn(column_index, nested_columns, nested_bytes / 2))
-                continue;
-        }
+        if (for_squashing && !referencedRowsAreFew(*shared_index, nested_columns))
+            continue;
 
+        ColumnIndex column_index(shared_index);
         auto result = column_index.buildCompactIndexedColumns(nested_columns);
         if (result.compact_indexes.get() != shared_index.get())
         {

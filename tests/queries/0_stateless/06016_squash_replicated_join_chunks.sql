@@ -91,19 +91,20 @@ ALL INNER JOIN (SELECT number AS a FROM numbers(8192)) AS t ON l.a = t.a
 SETTINGS max_block_size = 4096, min_joined_block_size_rows = 4096, query_plan_min_columns_for_join_lazy_indexing = 1,
     max_memory_usage = 100000000;
 
--- The first join drops one 16 MiB row of each 8192-row block and keeps the others.
+-- The first join keeps every fourth row of each 8192-row block, and those rows hold most of the bytes: the squash keeps the whole
+-- nested columns, because filtering out the referenced rows and copying them again would cost more.
 SELECT count(), sum(length(l.s)), sum(cityHash64(l.s))
-FROM (SELECT number AS a, repeat(repeat('x', 1024), if(number % 8192 = 4095, 16384, 0)) || toString(number) AS s FROM numbers(16384)) AS l
-ALL INNER JOIN (SELECT number AS a FROM numbers(20000) WHERE number % 8192 != 4095) AS d ON l.a = d.a
-ALL INNER JOIN (SELECT number AS a FROM numbers(16384)) AS t ON l.a = t.a
+FROM (SELECT number AS a, repeat('x', if(number % 4 = 0, 3000, 300)) || toString(number) AS s FROM numbers(32768)) AS l
+ALL INNER JOIN (SELECT number AS a FROM numbers(40000) WHERE number % 4 = 0) AS d ON l.a = d.a
+ALL INNER JOIN (SELECT number AS a FROM numbers(32768)) AS t ON l.a = t.a
 SETTINGS max_block_size = 8192, min_joined_block_size_rows = 8192, query_plan_min_columns_for_join_lazy_indexing = 1,
-    log_comment = 'squash_skew';
+    log_comment = 'squash_wide';
 
 SYSTEM FLUSH LOGS query_log, processors_profile_log;
 
--- The input squash of the second join, the only one with 16382 rows: its chunks bring both 16 MiB rows, its output leaves them out.
-SELECT count(), sum(input_bytes) >= 2 * 16777216, sum(output_bytes) < 4194304
+-- The input squash of the second join, the only one with 8192 rows: its chunks bring whole blocks, and its output keeps them.
+SELECT count(), sum(input_bytes) >= 28000000, sum(output_bytes) >= 0.9 * sum(input_bytes)
 FROM system.processors_profile_log
-WHERE event_date >= yesterday() AND name = 'SimpleSquashingTransform' AND input_rows = 16382
+WHERE event_date >= yesterday() AND name = 'SimpleSquashingTransform' AND input_rows = 8192
     AND query_id = (SELECT argMax(query_id, event_time_microseconds) FROM system.query_log WHERE current_database = currentDatabase()
-        AND log_comment = 'squash_skew' AND type = 'QueryFinish' AND event_date >= yesterday());
+        AND log_comment = 'squash_wide' AND type = 'QueryFinish' AND event_date >= yesterday());
