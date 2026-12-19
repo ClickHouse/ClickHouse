@@ -74,6 +74,13 @@ StoragePtr DatabaseHDFS::addTable(const std::string & table_name, StoragePtr tab
     return loaded_tables.emplace(table_name, table_storage).first->second;
 }
 
+bool DatabaseHDFS::isOnSourceHost(const std::string & table_name, ContextPtr context_) const
+{
+    /// A full URL is a table of this database only on its own namenode.
+    return source.empty() || context_->getApplicationType() == Context::ApplicationType::LOCAL
+        || !table_name.starts_with("hdfs://") || table_name.starts_with(source + "/");
+}
+
 std::string DatabaseHDFS::getTablePath(const std::string & table_name) const
 {
     if (table_name.starts_with("hdfs://"))
@@ -107,7 +114,7 @@ bool DatabaseHDFS::isTableExist(const String & name, ContextPtr context_) const
 {
     /// A name exists when it forms a URL this database may use, which needs no HDFS request. The cache
     /// must not answer it: that reports which names other callers resolved, past any filter tightening.
-    if (source.empty() && !name.starts_with("hdfs://"))
+    if ((source.empty() && !name.starts_with("hdfs://")) || !isOnSourceHost(name, context_))
         return false;
 
     return checkUrl(getTablePath(name), context_, false);
@@ -115,6 +122,10 @@ bool DatabaseHDFS::isTableExist(const String & name, ContextPtr context_) const
 
 StoragePtr DatabaseHDFS::getTableImpl(const String & name, ContextPtr context_) const
 {
+    if (!isOnSourceHost(name, context_))
+        throw Exception(ErrorCodes::UNACCEPTABLE_URL, "Table {}.{} is not on the HDFS host of the database",
+                        backQuoteIfNeed(getDatabaseName()), backQuoteIfNeed(name));
+
     auto url = getTablePath(name);
     auto args = makeASTFunction("hdfs", make_intrusive<ASTLiteral>(url));
 
@@ -292,7 +303,7 @@ CREATE DATABASE hdfs_data
 ENGINE = HDFS([hdfs_host]);
 ```
 
-`hdfs_host` optionally sets the HDFS host as `hdfs://<host_name>:<port>`, without a path. When it is present, table names are paths on that host. Without it, table names must be full `hdfs://` URLs.
+`hdfs_host` optionally sets the HDFS host as `hdfs://<host_name>:<port>`, without a path. When it is present, table names are paths on that host, and a full `hdfs://` URL must be on the same host. Without it, table names must be full `hdfs://` URLs.
 
 ## Usage {#usage}
 

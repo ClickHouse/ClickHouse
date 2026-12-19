@@ -25,9 +25,7 @@
 #include <TableFunctions/TableFunctionFactory.h>
 
 #include <boost/algorithm/string.hpp>
-#include <filesystem>
 
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -66,10 +64,13 @@ DatabaseS3::DatabaseS3(const String & name_, const Configuration& config_, Conte
 
 std::string DatabaseS3::getFullUrl(const std::string & name) const
 {
-    if (!config.url_prefix.empty())
-        return fs::path(config.url_prefix) / name;
+    if (config.url_prefix.empty())
+        return name;
 
-    return name;
+    /// Not `std::filesystem::path`: joining a name that starts with `/` would replace the prefix, host included.
+    if (config.url_prefix.ends_with('/'))
+        return config.url_prefix + name;
+    return config.url_prefix + "/" + name;
 }
 
 bool DatabaseS3::checkUrl(const std::string & url, ContextPtr context_, bool throw_on_error) const
@@ -356,7 +357,7 @@ The engine can also take a named collection. Supported configuration keys are `u
 
 ## Usage {#usage}
 
-With a base URL, table names are object paths relative to that URL:
+With a base URL, table names are object paths relative to that URL. A name is appended to the base URL, so it cannot address an object outside of it:
 
 ```sql
 CREATE DATABASE s3_data

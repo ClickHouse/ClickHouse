@@ -59,6 +59,9 @@ private:
     /// (it has no scheme, and there is no base URL to resolve it against).
     String getTableURL(const String & name) const;
 
+    /// Whether a table URL stays under the base URL. A database without a base URL, or in `clickhouse-local`, is not confined.
+    bool isInsideBaseURL(const String & url, ContextPtr context) const;
+
     /// For `file://` URLs the existence of the file can be checked cheaply, so a name is only
     /// claimed as a table of this database when the file exists (like in DatabaseFilesystem).
     /// For remote schemes the check would require a network request, so any name that resolves
