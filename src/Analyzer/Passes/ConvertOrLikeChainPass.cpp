@@ -18,6 +18,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/Regexps.h>
 #include <Functions/checkHyperscanRegexp.h>
 #include <Functions/indexHint.h>
 #include <Functions/logical.h>
@@ -211,8 +212,7 @@ struct PatternInfo
     /// original path, which uses the same engine as the original `match()` and preserves behavior.
     /// Regexps generated from LIKE/ILIKE patterns are produced by `likePatternToRegexp` from a
     /// restricted grammar (literals, `.`, `.*`, escaped metacharacters, optional `(?i)`) that
-    /// Vectorscan always accepts, so they stay eligible for `multiMatchAny` (subject only to the
-    /// `allRegexpsValidUTF8` byte check).
+    /// Vectorscan parses, so they stay eligible for `multiMatchAny`, subject to `allRegexpsValidUTF8` and `compilesWithVectorscan`.
     [[nodiscard]] bool hasRawRegexp() const
     {
         for (const auto & p : patterns)
@@ -246,6 +246,20 @@ struct PatternInfo
             if (p.may_have_end_anchor)
                 return false;
         return true;
+    }
+
+    /// Vectorscan rejects some regexps that RE2 accepts (over 16000 bytes, a long run of `.`), whatever `max_hyperscan_regexp_length` is.
+    [[nodiscard]] bool compilesWithVectorscan() const
+    {
+#if USE_VECTORSCAN
+        VectorWithMemoryTracking<std::string_view> regexps;
+        regexps.reserve(patterns.size());
+        for (const auto & p : patterns)
+            regexps.emplace_back(p.regexp);
+        return MultiRegexps::getOrSet</*save_indices*/ false, /*with_edit_distance*/ false>(regexps, std::nullopt)->tryGet() != nullptr;
+#else
+        return false;
+#endif
     }
 };
 
@@ -504,11 +518,14 @@ public:
                 auto resolver = FunctionFactory::instance().get(func_name, context);
                 match_function->resolveAsFunction(resolver);
             }
-            else if (eligible && !can_use_multi_search && allow_hyperscan && haystack_is_string
+            /// Vectorscan's caseless mode folds U+212A KELVIN SIGN to `k` and U+017F LONG S to `s`,
+            /// which `ilike` does only for some pattern shapes.
+            else if (eligible && !can_use_multi_search && !info.needsCaseInsensitive() && allow_hyperscan && haystack_is_string
                 && info.fitsHyperscanLimits(max_hyperscan_regexp_length, max_hyperscan_regexp_total_length)
                 && !info.hasRawRegexp() && info.allRegexpsValidUTF8() && info.allRegexpsHaveNoEmbeddedNul()
                 && info.allRegexpsHaveNoEndAnchor()
-                && !(reject_expensive_hyperscan_regexps && info.hasExpensiveRegexp()))
+                && !(reject_expensive_hyperscan_regexps && info.hasExpensiveRegexp())
+                && info.compilesWithVectorscan())
             {
                 /// Use `multiMatchAny` for non-substring patterns; it evaluates all regexps in a single
                 /// Vectorscan pass instead of a short-circuit chain of `match`/`LIKE` calls.
@@ -539,8 +556,8 @@ public:
             if (!match_function)
             {
                 /// We reach here when the group is below the per-target threshold, or no fast path
-                /// applies: a `FixedString`/`Enum` haystack, Hyperscan disabled/unavailable, a raw
-                /// `match()` regexp, a non-UTF-8 pattern, an embedded NUL, an end anchor, an over-limit or
+                /// applies: a `FixedString`/`Enum` haystack, an `ILIKE` pattern, Hyperscan disabled/unavailable,
+                /// a raw `match()` regexp, a non-UTF-8 pattern, an embedded NUL, an end anchor, an over-limit or
                 /// expensive regexp, or a pattern that failed to convert. We do not fall back to a combined
                 /// `match` alternation (it regresses — see the comment above), so we keep the original
                 /// `OR LIKE` branches: always executable and result-preserving.
