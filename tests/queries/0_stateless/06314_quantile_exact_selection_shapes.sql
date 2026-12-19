@@ -65,7 +65,8 @@ SELECT 'quantilesExactHigh', countIf(q != o) FROM
     FROM shapes_06314
 );
 
--- Exclusive: h = level * (N + 1); Inclusive: h = level * (N - 1) + 1; then interpolate between the ranks floor(h) and floor(h) + 1.
+-- Exclusive: h = level * (N + 1), interpolate between the ranks floor(h) and floor(h) + 1 with the weight h - floor(h).
+-- Inclusive: r = level * (N - 1), interpolate between the ranks floor(r) + 1 and floor(r) + 2 with the weight r - floor(r).
 SELECT 'quantilesExactExclusive', countIf(q != o) FROM
 (
     SELECT
@@ -85,9 +86,9 @@ SELECT 'quantilesExactInclusive', countIf(q != o) FROM
         [arrayReduce('quantilesExactInclusive(0.01, 0.25, 0.5, 0.99)', arr), [arrayReduce('quantileExactInclusive(0.25)', arr)]] AS q,
         arraySort(arr) AS s,
         length(s) AS N,
-        arrayMap(h -> if(toUInt64(h) >= N, toFloat64(s[N]), if(toUInt64(h) < 1, toFloat64(s[1]),
-            toFloat64(s[toUInt64(h)]) + (h - toUInt64(h)) * toFloat64(toInt128(s[toUInt64(h) + 1]) - toInt128(s[toUInt64(h)])))),
-            arrayMap(l -> l * (N - 1) + 1, [0.01, 0.25, 0.5, 0.99, 0.25])) AS e,
+        arrayMap(r -> if(toUInt64(r) + 1 >= N, toFloat64(s[N]),
+            toFloat64(s[toUInt64(r) + 1]) + (r - toUInt64(r)) * toFloat64(toInt128(s[toUInt64(r) + 2]) - toInt128(s[toUInt64(r) + 1]))),
+            arrayMap(l -> l * (N - 1), [0.01, 0.25, 0.5, 0.99, 0.25])) AS e,
         [arraySlice(e, 1, 4), [e[5]]] AS o
     FROM shapes_06314
 );
@@ -122,9 +123,9 @@ FROM
         arrayMap(l -> arraySort(a_dt64)[toUInt64(l * length(a_dt64)) + 1], [0.01, 0.25, 0.5, 0.75, 0.99]) AS o_dt64,
         arrayReduce('quantilesExactInclusive(0.01, 0.25, 0.5, 0.99)', a_f64) AS e_f64,
         arraySort(a_f64) AS s_f64,
-        arrayMap(h -> if(toUInt64(h) >= n, s_f64[n], if(toUInt64(h) < 1, s_f64[1],
-            s_f64[toUInt64(h)] + (h - toUInt64(h)) * (s_f64[toUInt64(h) + 1] - s_f64[toUInt64(h)]))),
-            arrayMap(l -> l * (n - 1) + 1, [0.01, 0.25, 0.5, 0.99])) AS oe_f64
+        arrayMap(r -> if(toUInt64(r) + 1 >= n, s_f64[n],
+            s_f64[toUInt64(r) + 1] + (r - toUInt64(r)) * (s_f64[toUInt64(r) + 2] - s_f64[toUInt64(r) + 1])),
+            arrayMap(l -> l * (n - 1), [0.01, 0.25, 0.5, 0.99])) AS oe_f64
     FROM shapes_06314
     WHERE shape IN ('random', 'distinct7', 'reversed')
 );
