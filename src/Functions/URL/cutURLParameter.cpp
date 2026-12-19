@@ -209,7 +209,7 @@ REGISTER_FUNCTION(CutURLParameter)
     /// cutURLParameter documentation
     FunctionDocumentation::Description description_cutURLParameter = R"(
 Removes the first `name=value` occurrence of each requested parameter from a URL.
-Only parameters spelled as `name=` are matched, so a value-less flag parameter is left intact, e.g. `cutURLParameter('http://bigmir.net/?a&c=d', 'a')` returns the URL unchanged.
+Only parameters spelled as `name=` are matched, so a value-less flag parameter is left intact, e.g. `cutURLParameter('https://example.com/?a&c=d', 'a')` returns the URL unchanged.
 This function does not encode or decode characters in parameter names, e.g. `Client ID` and `Client%20ID` are treated as different parameter names.
     )";
     FunctionDocumentation::Syntax syntax_cutURLParameter = "cutURLParameter(url, name)";
@@ -223,13 +223,13 @@ This function does not encode or decode characters in parameter names, e.g. `Cli
         "Usage example",
         R"(
 SELECT
-    cutURLParameter('http://bigmir.net/?a=b&c=d&e=f#g', 'a') AS url_without_a,
-    cutURLParameter('http://bigmir.net/?a=b&c=d&e=f#g', ['c', 'e']) AS url_without_c_and_e;
+    cutURLParameter('https://example.com/?a=b&c=d&e=f#g', 'a') AS url_without_a,
+    cutURLParameter('https://example.com/?a=b&c=d&e=f#g', ['c', 'e']) AS url_without_c_and_e;
         )",
         R"(
-┌─url_without_a────────────────┬─url_without_c_and_e──────┐
-│ http://bigmir.net/?c=d&e=f#g │ http://bigmir.net/?a=b#g │
-└──────────────────────────────┴──────────────────────────┘
+┌─url_without_a──────────────────┬─url_without_c_and_e────────┐
+│ https://example.com/?c=d&e=f#g │ https://example.com/?a=b#g │
+└────────────────────────────────┴────────────────────────────┘
         )"
     }
     };
