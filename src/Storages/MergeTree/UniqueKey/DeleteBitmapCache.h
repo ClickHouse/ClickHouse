@@ -7,6 +7,8 @@
 
 #include <base/types.h>
 
+#include <unordered_set>
+
 
 namespace DB
 {
@@ -78,11 +80,11 @@ public:
         return DeleteBitmapCacheKey{part_id, version, version_count};
     }
 
-    /// Every version cached for one part, dropped together with the part. Without this a retired
+    /// Every version cached for the given parts, dropped together with them. Without this a retired
     /// part's bitmaps stay resident until the size cap evicts them, competing with the live set.
-    void removeEntriesForPart(const String & part_id)
+    void removeEntriesForParts(const std::unordered_set<String> & part_ids)
     {
-        Base::remove([&part_id](const Key & key, const MappedPtr &) { return key.part_id == part_id; });
+        Base::remove([&part_ids](const Key & key, const MappedPtr &) { return part_ids.contains(key.part_id); });
     }
 };
 
