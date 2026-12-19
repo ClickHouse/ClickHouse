@@ -1939,6 +1939,7 @@ Pipe ReadFromMergeTree::readByLayers(
         std::move(split_parts),
         storage_snapshot->metadata->getPrimaryKey(),
         std::move(reading_step_getter),
+        reader_settings.read_in_order && input_order_info->direction < 0,
         context);
     return Pipe::unitePipes(std::move(pipes));
 }
@@ -2494,6 +2495,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
             num_streams,
             context,
             std::move(in_order_reading_step_getter),
+            /*read_in_reverse=*/false,
             true /*split_parts_ranges_into_intersecting_and_non_intersecting_final*/,
             true /*split_intersecting_parts_ranges_into_layers*/);
 
@@ -3290,6 +3292,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
                     max_layers,
                     context,
                     std::move(in_order_reading_step_getter),
+                    read_in_reverse,
                     split_parts_ranges_into_intersecting_and_non_intersecting_final,
                     split_intersecting_parts_ranges_into_layers);
 

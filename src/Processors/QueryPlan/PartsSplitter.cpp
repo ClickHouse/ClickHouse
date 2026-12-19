@@ -5,6 +5,7 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <base/sort.h>
 
+#include <Columns/ColumnConst.h>
 #include <Core/Field.h>
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -13,13 +14,10 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ExpressionAnalyzer.h>
-#include <Interpreters/TreeRewriter.h>
 #include <IO/Operators.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/FilterSortedStreamByRange.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
@@ -28,6 +26,7 @@
 
 #include <algorithm>
 #include <list>
+#include <optional>
 #include <ranges>
 
 #include <boost/functional/hash.hpp>
@@ -997,76 +996,66 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
 }
 
 
-/// Will return borders.size()+1 filters in total, i-th filter will accept rows with PK values within the range (borders[i-1], borders[i]].
-static ASTs buildFilters(const KeyDescription & primary_key, const VectorWithMemoryTracking<Values> & borders, bool in_reverse_order)
+/// Index fields are already in the key's storage representation. A SQL cast can change them:
+/// a `Date32` day outside the calendar may be interpreted as Unix seconds or clamped to the first day.
+static const ActionsDAG::Node & buildRangeFilter(
+    ActionsDAG & actions,
+    const KeyDescription & primary_key,
+    const Values * lower,
+    const Values * upper,
+    bool in_reverse_order,
+    const ContextPtr & context,
+    FilterSortedStreamByRange::KeyRange * key_range)
 {
-    auto add_and_condition = [&](ASTPtr & result, const ASTPtr & foo) { result = (!result) ? foo : makeASTFunction("and", result, foo); };
-
-    /// Produces ASTPtr to predicate (pk_col0, pk_col1, ... , pk_colN) > (value[0], value[1], ... , value[N]), possibly with conversions.
-    /// For example, if table PK is (a, toDate(d)), where `a` is UInt32 and `d` is DateTime, and PK columns values are (8192, 19160),
-    /// it will build the following predicate: greater(tuple(a, toDate(d)), tuple(8192, cast(19160, 'Date'))).
-    /// If @in_reverse_order == true, compare values in reverse order.
-    auto lexicographically_greater = [&](const Values & values) -> ASTPtr
+    auto function = [&](const String & name, ActionsDAG::NodeRawConstPtrs args)
     {
-        ASTs pks_ast;
-        ASTs values_ast;
-        for (size_t i = 0; i < values.size(); ++i)
-        {
-            const auto & type = primary_key.data_types.at(i);
-
-            // Refer to the key column by name instead of inlining the key AST. `applyRangeFilterFromAST`
-            // composes this predicate with the table's own key expression, so the name resolves to the value
-            // the table computed. Inlining the key AST here and re-resolving it in the query context would
-            // instead give different values for a key expression whose result type depends on a setting
-            // (`CAST(json.b, 'String')` under `cast_keep_nullable`), and rows the table sorted into a layer
-            // would fall out of that layer's filter.
-            ASTPtr pk_ast = make_intrusive<ASTIdentifier>(primary_key.column_names.at(i));
-
-            // If PK is nullable, prepend a null mask column for > comparison.
-            // Also transform the AST into assumeNotNull(pk) so that the result type is not-nullable.
-            if (type->isNullable())
-            {
-                pks_ast.push_back(makeASTFunction("isNull", pk_ast));
-                values_ast.push_back(make_intrusive<ASTLiteral>(values[i].isNull() ? 1 : 0));
-                pk_ast = makeASTFunction("assumeNotNull", pk_ast);
-            }
-
-            pks_ast.push_back(pk_ast);
-
-            // If value is null, the comparison is already complete by looking at the null mask column.
-            // Here we put the pk_ast as a placeholder: (pk_null_mask, pk_ast_not_null) > (value_is_null?, pk_ast_not_null).
-            if (values[i].isNull())
-            {
-                values_ast.push_back(pk_ast);
-            }
-            else
-            {
-                ASTPtr component_ast = make_intrusive<ASTLiteral>(values[i]);
-                auto decayed_type = removeNullable(removeLowCardinality(primary_key.data_types.at(i)));
-
-                // Values of some types (e.g. Date, DateTime) are stored in columns as numbers and we get them as just numbers from the index.
-                // So we need an explicit Cast for them.
-                component_ast = makeASTFunction("cast", std::move(component_ast), make_intrusive<ASTLiteral>(decayed_type->getName()));
-
-                values_ast.push_back(std::move(component_ast));
-            }
-        }
-
-        ASTPtr pk_columns_as_tuple = makeASTFunction("tuple", pks_ast);
-        ASTPtr values_as_tuple = makeASTFunction("tuple", values_ast);
-
-        return makeASTFunction(in_reverse_order ? "less" : "greater", pk_columns_as_tuple, values_as_tuple);
+        return &actions.addFunction(FunctionFactory::instance().get(name, context), std::move(args), {});
     };
 
-    ASTs filters(borders.size() + 1);
-    for (size_t layer = 0; layer <= borders.size(); ++layer)
+    auto beyond_border = [&](const Values & values, bool is_lower)
     {
-        if (layer > 0)
-            add_and_condition(filters[layer], lexicographically_greater(borders[layer - 1]));
-        if (layer < borders.size())
-            add_and_condition(filters[layer], makeASTFunction("not", lexicographically_greater(borders[layer])));
+        ActionsDAG::NodeRawConstPtrs keys;
+        ActionsDAG::NodeRawConstPtrs bounds;
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            const auto * key = &actions.findInOutputs(primary_key.column_names.at(i));
+            const auto name = fmt::format("__layer_{}_{}", is_lower ? "lower" : "upper", i);
+            if (key->result_type->isNullable())
+            {
+                /// Compare the null mask first, so NULL sorts after non-NULL values.
+                const auto * mask = function("isNull", {key});
+                keys.push_back(mask);
+                bounds.push_back(&actions.addColumn(
+                    mask->result_type->createColumnConst(0, UInt64(values[i].isNull())), mask->result_type, name + "_null"));
+                key = function("assumeNotNull", {key});
+            }
+
+            keys.push_back(key);
+            if (values[i].isNull())
+            {
+                /// The mask already decided this component. Compare equal placeholders.
+                bounds.push_back(key);
+                continue;
+            }
+
+            ColumnConstPtr bound = key->result_type->createColumnConst(0, values[i]);
+            /// The endpoint probe and the full predicate must use exactly the same boundary.
+            if (key_range)
+                (is_lower ? key_range->lower : key_range->upper) = bound->getDataColumnPtr();
+            bounds.push_back(&actions.addColumn(std::move(bound), key->result_type, name));
+        }
+        return function(in_reverse_order ? "less" : "greater", {function("tuple", std::move(keys)), function("tuple", std::move(bounds))});
+    };
+
+    const auto * filter = lower ? beyond_border(*lower, true) : nullptr;
+    if (!upper)
+    {
+        if (!filter)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A layer range filter requires at least one border");
+        return *filter;
     }
-    return filters;
+    const auto * within_upper = function("not", {beyond_border(*upper, false)});
+    return filter ? *function("and", {filter, within_upper}) : *within_upper;
 }
 
 /// Granule `m` of a part holds primary key values in the closed interval [value at mark `m`, value at mark `m + 1`].
@@ -1247,7 +1236,7 @@ static RangesInDataParts findPKRangesForFinalAfterSkipIndexImpl(RangesInDataPart
 /// A header may hold several columns with the same name, so each header position gets its own input
 /// node: `ActionsDAG::updateHeader` consumes one input per name occurrence, and a shared node would
 /// leave the extra occurrences unconsumed and appended to the result, changing the stream header.
-static void reorderColumns(ActionsDAG & dag, const Block & header, const std::string & filter_column)
+static void reorderColumns(ActionsDAG & dag, const Block & header, const ActionsDAG::Node & filter)
 {
     UnorderedMapWithMemoryTracking<std::string_view, ListWithMemoryTracking<const ActionsDAG::Node *>> inputs_map;
     for (const auto * input : dag.getInputs())
@@ -1256,7 +1245,7 @@ static void reorderColumns(ActionsDAG & dag, const Block & header, const std::st
     ActionsDAG::NodeRawConstPtrs new_outputs;
     new_outputs.reserve(header.columns() + 1);
 
-    new_outputs.push_back(&dag.findInOutputs(filter_column));
+    new_outputs.push_back(&filter);
     for (const auto & col : header)
     {
         auto & inputs_list = inputs_map[col.name];
@@ -1300,6 +1289,7 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     size_t max_layers,
     ContextPtr context,
     ReadingInOrderStepGetter && in_order_reading_step_getter,
+    bool read_in_reverse,
     bool split_parts_ranges_into_intersecting_and_non_intersecting_final,
     bool split_intersecting_parts_ranges_into_layers)
 {
@@ -1356,14 +1346,75 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     auto split_ranges = splitIntersectingPartsRangesIntoLayers(
         intersecting_parts_ranges, max_layers, primary_key.column_names.size(), in_reverse_order, logger);
     result.borders = split_ranges.borders;
-    result.merging_pipes = readByLayers(std::move(split_ranges), primary_key, create_merging_pipe, context);
+    result.merging_pipes = readByLayers(std::move(split_ranges), primary_key, create_merging_pipe, read_in_reverse, context);
     return result;
 }
 
-/// Applies a FilterSortedStreamByRange built from a per-layer border predicate AST. No-op when the AST
-/// is null (the open first/last interval) or when the pipe is empty. `pipe`'s streams must be sorted by
-/// the primary key.
-static void applyRangeFilterFromAST(Pipe & pipe, ASTPtr & filter_function, const String & description, const KeyDescription & primary_key, ContextPtr context)
+namespace
+{
+
+/// Only a single ascending physical leading key present directly in the header is eligible.
+std::optional<size_t> tryGetSingleKeyPosition(
+    const Block & header,
+    const KeyDescription & primary_key,
+    const Values * lower,
+    const Values * upper)
+{
+    if ((lower && (lower->size() != 1 || lower->front().isNull())) || (upper && (upper->size() != 1 || upper->front().isNull())))
+        return std::nullopt;
+
+    if (!primary_key.reverse_flags.empty() && primary_key.reverse_flags.front())
+        return std::nullopt;
+
+    if (primary_key.column_names.empty() || primary_key.data_types.empty() || !primary_key.expression)
+        return std::nullopt;
+
+    if (!primary_key.expression_list_ast || primary_key.expression_list_ast->children.empty())
+        return std::nullopt;
+
+    const auto & key_name = primary_key.column_names.front();
+    const auto & key_type = primary_key.data_types.front();
+    if (!key_type || !FilterSortedStreamByRange::isSupportedKeyType(*key_type))
+        return std::nullopt;
+
+    const auto * key_ident = typeid_cast<const ASTIdentifier *>(primary_key.expression_list_ast->children.front().get());
+    if (!key_ident || key_ident->name() != key_name || !key_ident->tryGetAlias().empty())
+        return std::nullopt;
+
+    const auto * output_node = primary_key.expression->getActionsDAG().tryFindInOutputs(key_name);
+    if (!output_node
+        || output_node->type != ActionsDAG::ActionType::INPUT
+        || output_node->result_name != key_name
+        || !output_node->result_type
+        || !output_node->result_type->equals(*key_type))
+        return std::nullopt;
+
+    std::optional<size_t> column_pos;
+    for (size_t i = 0; i < header.columns(); ++i)
+    {
+        const auto & col = header.getByPosition(i);
+        if (col.name != key_name)
+            continue;
+        if (column_pos.has_value() || !col.type || !col.type->equals(*key_type))
+            return std::nullopt;
+        column_pos = i;
+    }
+
+    return column_pos;
+}
+
+}
+
+/// `in_reverse_order` describes the physical key, `read_in_reverse` the direction of the scan.
+static void applyRangeFilter(
+    Pipe & pipe,
+    const String & description,
+    const KeyDescription & primary_key,
+    const VectorWithMemoryTracking<Values> & borders,
+    size_t layer,
+    bool in_reverse_order,
+    bool read_in_reverse,
+    const ContextPtr & context)
 {
     /// An empty pipe has no header at all, and there is nothing to filter in it anyway. Skipping it here
     /// is safe: the only step getters that can return an empty pipe are the merging-pipe getters (the
@@ -1376,44 +1427,40 @@ static void applyRangeFilterFromAST(Pipe & pipe, ASTPtr & filter_function, const
     /// positional shard pairing, never passes an empty pipe here: in `ReadFromMergeTree::readByLayers`
     /// the in-order getter substitutes a `NullSource` placeholder, and the default getter reads through
     /// `readFromPool`, which creates one source per thread regardless of the number of parts.
-    if (!filter_function || pipe.empty())
+    if (borders.empty() || pipe.empty())
         return;
 
-    /// The filter refers to the key columns by name, see `buildFilters`. It is resolved against the key
-    /// sample block and then composed with the table's own key expression, so the values it compares are
-    /// the ones the table computed - the ones the layer borders came from. Inlining the key AST into the
-    /// filter and resolving it with the query's `ExpressionAnalyzer` instead made a key expression whose
-    /// result type depends on a setting a different function: `CAST(json.b, 'String')` is `String` for a
-    /// table created under `cast_keep_nullable = 0` and `Nullable(String)` in a session with
-    /// `cast_keep_nullable = 1`, the row whose `json.b` is missing is `''` for the table and `NULL` for
-    /// the query, and `FilterSortedStreamByRange` dropped it from every layer.
-    ///
-    /// Composing with the key expression - rather than reading the key columns off the stream header -
-    /// is what keeps the two shapes of caller working: `readByLayers` and `MergeTreeFinalMerge` run the
-    /// sorting expression on the pipe first, but the join-by-shards layers of
-    /// `ReadFromMergeTree::readByLayers` are read without it and carry the plain table columns only.
-    /// Either way the key expression needs the same source columns the filter needed before.
-    ///
-    /// The filter is resolved against `column_names` rather than the names of `sample_block`: the latter
-    /// carry the aliases of the key (`PRIMARY KEY (k AS a)` gives `a`), while `column_names` and the
-    /// outputs of `primary_key.expression` are alias-free.
-    NamesAndTypesList key_columns;
-    for (size_t i = 0; i < primary_key.column_names.size(); ++i)
-        key_columns.emplace_back(primary_key.column_names[i], primary_key.data_types.at(i));
-    auto syntax_result = TreeRewriter(context).analyze(filter_function, key_columns);
-    auto filter_actions = ExpressionAnalyzer(filter_function, syntax_result, context).getActionsDAG(false);
-    auto actions = ActionsDAG::merge(primary_key.expression->getActionsDAG().clone(), std::move(filter_actions));
-    reorderColumns(actions, pipe.getHeader(), filter_function->getColumnName());
+    const Values * lower = layer > 0 ? &borders.at(layer - 1) : nullptr;
+    const Values * upper = layer < borders.size() ? &borders.at(layer) : nullptr;
+    std::optional<FilterSortedStreamByRange::KeyRange> key_range;
+    if (!in_reverse_order && !read_in_reverse)
+    {
+        if (auto pos = tryGetSingleKeyPosition(pipe.getHeader(), primary_key, lower, upper))
+            key_range.emplace().column_pos = *pos;
+    }
+
+    /// Use the table's expression, not a key AST re-analyzed with query settings such as
+    /// `cast_keep_nullable`. Join-by-shards pipes may carry only the original source columns.
+    auto actions = primary_key.expression->getActionsDAG().clone();
+    const auto & filter = buildRangeFilter(actions, primary_key, lower, upper, in_reverse_order, context, key_range ? &*key_range : nullptr);
+    /// The temporary predicate must not shadow a payload column in the stream.
+    auto filter_name = filter.result_name;
+    while (pipe.getHeader().has(filter_name))
+        filter_name += '_';
+    reorderColumns(actions, pipe.getHeader(), filter_name == filter.result_name ? filter : actions.addAlias(filter, filter_name));
     /// The key expression computes every key column, but the filter may use only a prefix of them
     /// (the join-by-shards layers split on the common prefix of the join keys and read only the
     /// columns of the query). Drop the computations of the rest, so that their source columns are not required.
     actions.removeUnusedActions();
     ExpressionActionsPtr expression_actions = std::make_shared<ExpressionActions>(std::move(actions));
     pipe.addSimpleTransform(
-        [&](const SharedHeader & header)
+        [&](const SharedHeader & header, Pipe::StreamType stream_type)
         {
-            auto step = std::make_shared<FilterSortedStreamByRange>(header, expression_actions, filter_function->getColumnName(), true);
-            step->setDescription(description);
+            const bool on_totals = stream_type == Pipe::StreamType::Totals;
+            auto stream_key_range = stream_type == Pipe::StreamType::Main ? key_range : std::nullopt;
+            auto step = std::make_shared<FilterSortedStreamByRange>(
+                header, expression_actions, filter_name, true, on_totals, std::move(stream_key_range));
+            step->setDescription(step->hasKeyRange() ? fmt::format("{} (key range)", description) : description);
             return step;
         });
 }
@@ -1433,6 +1480,7 @@ Pipes readByLayers(
     SplitPartsByRanges split_ranges,
     const KeyDescription & primary_key,
     ReadingInOrderStepGetter && step_getter,
+    bool read_in_reverse,
     ContextPtr context)
 {
     /// The layers which have several streams have no borders and are not read here.
@@ -1440,7 +1488,6 @@ Pipes readByLayers(
     auto & layers = split_ranges.layers;
     auto & borders = split_ranges.borders;
     const bool in_reverse_order = split_ranges.in_reverse_order;
-    auto filters = buildFilters(primary_key, borders, in_reverse_order);
     Pipes merging_pipes(layers.size());
 
     for (size_t i = 0; i < layers.size(); ++i)
@@ -1459,7 +1506,7 @@ Pipes readByLayers(
                                                   "filter values in ({}, {}]",
                                                   i ? ::toString(borders[i - 1]) : "-inf",
                                                   i < borders.size() ? ::toString(borders[i]) : "+inf");
-        applyRangeFilterFromAST(merging_pipes[i], filters[i], description, primary_key, context);
+        applyRangeFilter(merging_pipes[i], description, primary_key, borders, i, in_reverse_order, read_in_reverse, context);
     }
 
     return merging_pipes;
@@ -1471,10 +1518,29 @@ void addLayerRangeFilterToPipe(
     const VectorWithMemoryTracking<VectorWithMemoryTracking<Field>> & borders,
     size_t layer_index,
     bool in_reverse_order,
+    const SortDescription & merge_order,
     ContextPtr context)
 {
-    auto filters = buildFilters(primary_key, borders, in_reverse_order);
-    applyRangeFilterFromAST(pipe, filters.at(layer_index), "filter distributed FINAL layer", primary_key, context);
+    if (borders.empty() || pipe.empty())
+        return;
+
+    /// Both endpoint probes require a monotone primary key. A reverse scan flips
+    /// the merge order, but not which layer owns the rows equal to a border.
+    const auto & keys = primary_key.column_names;
+    if (keys.empty() || merge_order.size() < keys.size())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Missing primary key in the distributed FINAL merge order");
+    const int direction = merge_order.front().direction;
+    if (direction != 1 && direction != -1)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid distributed FINAL merge direction {}", direction);
+    for (size_t i = 0; i < keys.size(); ++i)
+    {
+        const auto & column = merge_order[i];
+        if (column.column_name != keys[i] || column.direction != direction || column.collator)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Incompatible distributed FINAL merge order for primary key column {}", keys[i]);
+    }
+
+    const bool read_in_reverse = (direction < 0) != in_reverse_order;
+    applyRangeFilter(pipe, "filter distributed FINAL layer", primary_key, borders, layer_index, in_reverse_order, read_in_reverse, context);
 }
 
 RangesInDataParts findPKRangesForFinalAfterSkipIndex(

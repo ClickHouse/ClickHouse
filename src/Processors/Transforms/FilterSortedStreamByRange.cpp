@@ -1,7 +1,17 @@
 #include <Processors/Transforms/FilterSortedStreamByRange.h>
 
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/IColumn.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/IDataType.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
+#include <Common/assert_cast.h>
 
 namespace DB
 {
@@ -23,10 +33,189 @@ void markRangesInfoDroppedRows(Chunk & chunk)
     chunk.getChunkInfos().add(std::move(updated_info));
 }
 
+bool isSupportedLeafColumnType(TypeIndex type_id)
+{
+    switch (type_id)
+    {
+        case TypeIndex::UInt8:
+        case TypeIndex::UInt16:
+        case TypeIndex::UInt32:
+        case TypeIndex::UInt64:
+        case TypeIndex::UInt128:
+        case TypeIndex::UInt256:
+        case TypeIndex::Int8:
+        case TypeIndex::Int16:
+        case TypeIndex::Int32:
+        case TypeIndex::Int64:
+        case TypeIndex::Int128:
+        case TypeIndex::Int256:
+        case TypeIndex::DateTime64:
+        case TypeIndex::Decimal32:
+        case TypeIndex::Decimal64:
+        case TypeIndex::Decimal128:
+        case TypeIndex::Decimal256:
+        case TypeIndex::UUID:
+        case TypeIndex::IPv4:
+        case TypeIndex::IPv6:
+        case TypeIndex::String:
+        case TypeIndex::FixedString:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool isCompatibleBoundColumn(const IDataType & key_type, const IColumn & bound)
+{
+    if (const auto * bound_const = typeid_cast<const ColumnConst *>(&bound))
+        return isCompatibleBoundColumn(key_type, bound_const->getDataColumn());
+    if (const auto * bound_sparse = typeid_cast<const ColumnSparse *>(&bound))
+        return isCompatibleBoundColumn(key_type, bound_sparse->getValuesColumn());
+    if (const auto * bound_replicated = typeid_cast<const ColumnReplicated *>(&bound))
+        return isCompatibleBoundColumn(key_type, *bound_replicated->getNestedColumn());
+
+    if (const auto * lc_type = typeid_cast<const DataTypeLowCardinality *>(&key_type))
+    {
+        const auto * bound_lc = typeid_cast<const ColumnLowCardinality *>(&bound);
+        return bound_lc && isCompatibleBoundColumn(*lc_type->getDictionaryType(), *bound_lc->getDictionary().getNestedColumn());
+    }
+
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&key_type))
+    {
+        const auto * bound_tuple = typeid_cast<const ColumnTuple *>(&bound);
+        const auto & elements = tuple_type->getElements();
+        if (!bound_tuple || bound_tuple->tupleSize() != elements.size())
+            return false;
+        for (size_t i = 0; i < elements.size(); ++i)
+        {
+            if (!isCompatibleBoundColumn(*elements[i], bound_tuple->getColumn(i)))
+                return false;
+        }
+        return true;
+    }
+
+    auto proto = key_type.createColumn();
+    const IColumn & proto_col = *proto;
+    return isSupportedLeafColumnType(bound.getDataType()) && typeid(proto_col) == typeid(bound) && proto_col.structureEquals(bound);
+}
+
+/// Compare `col[row]` against `bound[bound_row]` directly without allocating temporary columns.
+/// Unwraps runtime storage encodings (`Const`, `Sparse`, `Replicated`, `LowCardinality`, `Tuple`)
+/// so comparisons work safely across dictionary index widths and column wrappers, including under
+/// `DEBUG_OR_SANITIZER_BUILD`'s `assertTypeEquality`. Returns `std::nullopt` if the runtime column
+/// cannot be compared directly (caller falls back to `filter_transform`).
+std::optional<int> tryCompareKeyAt(const IColumn & col, size_t row, const IColumn & bound, size_t bound_row = 0)
+{
+    if (const auto * col_const = typeid_cast<const ColumnConst *>(&col))
+        return tryCompareKeyAt(col_const->getDataColumn(), 0, bound, bound_row);
+
+    if (const auto * bound_const = typeid_cast<const ColumnConst *>(&bound))
+        return tryCompareKeyAt(col, row, bound_const->getDataColumn(), 0);
+
+    if (const auto * col_sparse = typeid_cast<const ColumnSparse *>(&col))
+        return tryCompareKeyAt(col_sparse->getValuesColumn(), col_sparse->getValueIndex(row), bound, bound_row);
+
+    if (const auto * bound_sparse = typeid_cast<const ColumnSparse *>(&bound))
+        return tryCompareKeyAt(col, row, bound_sparse->getValuesColumn(), bound_sparse->getValueIndex(bound_row));
+
+    if (const auto * col_replicated = typeid_cast<const ColumnReplicated *>(&col))
+        return tryCompareKeyAt(*col_replicated->getNestedColumn(), col_replicated->getIndexes().getIndexAt(row), bound, bound_row);
+
+    if (const auto * bound_replicated = typeid_cast<const ColumnReplicated *>(&bound))
+        return tryCompareKeyAt(col, row, *bound_replicated->getNestedColumn(), bound_replicated->getIndexes().getIndexAt(bound_row));
+
+    if (const auto * col_lc = typeid_cast<const ColumnLowCardinality *>(&col))
+        return tryCompareKeyAt(*col_lc->getDictionary().getNestedColumn(), col_lc->getIndexes().getUInt(row), bound, bound_row);
+
+    if (const auto * bound_lc = typeid_cast<const ColumnLowCardinality *>(&bound))
+        return tryCompareKeyAt(col, row, *bound_lc->getDictionary().getNestedColumn(), bound_lc->getIndexes().getUInt(bound_row));
+
+    if (const auto * col_tuple = typeid_cast<const ColumnTuple *>(&col))
+    {
+        const auto * bound_tuple = typeid_cast<const ColumnTuple *>(&bound);
+        if (!bound_tuple || col_tuple->tupleSize() != bound_tuple->tupleSize())
+            return std::nullopt;
+
+        for (size_t i = 0; i < col_tuple->tupleSize(); ++i)
+        {
+            auto cmp = tryCompareKeyAt(col_tuple->getColumn(i), row, bound_tuple->getColumn(i), bound_row);
+            if (!cmp)
+                return std::nullopt;
+            if (*cmp != 0)
+                return *cmp;
+        }
+        return 0;
+    }
+
+    if (!isSupportedLeafColumnType(col.getDataType()))
+        return std::nullopt;
+
+    if (typeid(col) != typeid(bound) || !col.structureEquals(bound))
+        return std::nullopt;
+
+    return col.compareAt(row, bound_row, bound, 1);
+}
+
+}
+
+bool FilterSortedStreamByRange::isSupportedKeyType(const IDataType & data_type)
+{
+    switch (data_type.getTypeId())
+    {
+        case TypeIndex::UInt8:
+        case TypeIndex::UInt16:
+        case TypeIndex::UInt32:
+        case TypeIndex::UInt64:
+        case TypeIndex::UInt128:
+        case TypeIndex::UInt256:
+        case TypeIndex::Int8:
+        case TypeIndex::Int16:
+        case TypeIndex::Int32:
+        case TypeIndex::Int64:
+        case TypeIndex::Int128:
+        case TypeIndex::Int256:
+        case TypeIndex::Date:
+        case TypeIndex::Date32:
+        case TypeIndex::DateTime:
+        case TypeIndex::DateTime64:
+        case TypeIndex::Decimal32:
+        case TypeIndex::Decimal64:
+        case TypeIndex::Decimal128:
+        case TypeIndex::Decimal256:
+        case TypeIndex::UUID:
+        case TypeIndex::IPv4:
+        case TypeIndex::IPv6:
+        case TypeIndex::Enum8:
+        case TypeIndex::Enum16:
+        case TypeIndex::String:
+        case TypeIndex::FixedString:
+            return true;
+        case TypeIndex::LowCardinality:
+            return isSupportedKeyType(*assert_cast<const DataTypeLowCardinality &>(data_type).getDictionaryType());
+        case TypeIndex::Tuple:
+        {
+            const auto & elements = assert_cast<const DataTypeTuple &>(data_type).getElements();
+            if (elements.empty())
+                return false;
+            for (const auto & element : elements)
+            {
+                if (!isSupportedKeyType(*element))
+                    return false;
+            }
+            return true;
+        }
+        default:
+            return false;
+    }
 }
 
 FilterSortedStreamByRange::FilterSortedStreamByRange(
-    SharedHeader header_, ExpressionActionsPtr expression_, String filter_column_name_, bool remove_filter_column_, bool on_totals_)
+    SharedHeader header_,
+    ExpressionActionsPtr expression_,
+    String filter_column_name_,
+    bool remove_filter_column_,
+    bool on_totals_,
+    std::optional<KeyRange> key_range_)
     : ISimpleTransform(
           header_,
           std::make_shared<const Block>(
@@ -36,6 +225,17 @@ FilterSortedStreamByRange::FilterSortedStreamByRange(
 {
     assertBlocksHaveEqualStructure(
         *header_, getOutputPort().getHeader(), "Expression for FilterSortedStreamByRange should not change header");
+
+    if (key_range_ && !on_totals_ && key_range_->column_pos < header_->columns())
+    {
+        const auto & key_type = header_->getByPosition(key_range_->column_pos).type;
+        const bool has_bound = key_range_->lower != nullptr || key_range_->upper != nullptr;
+        const bool bounds_valid = key_type && isSupportedKeyType(*key_type)
+            && (!key_range_->lower || (key_range_->lower->size() == 1 && isCompatibleBoundColumn(*key_type, *key_range_->lower)))
+            && (!key_range_->upper || (key_range_->upper->size() == 1 && isCompatibleBoundColumn(*key_type, *key_range_->upper)));
+        if (has_bound && bounds_valid)
+            key_range = std::move(key_range_);
+    }
 }
 
 void FilterSortedStreamByRange::onCancel() noexcept
@@ -56,6 +256,79 @@ bool FilterSortedStreamByRange::stopIfCancelled(Chunk & chunk)
     return true;
 }
 
+FilterSortedStreamByRange::KeyRangeDecision FilterSortedStreamByRange::classifyByKeyRange(const Chunk & chunk) const
+{
+    const UInt64 rows = chunk.getNumRows();
+    if (!key_range || rows == 0 || isVirtualRow(chunk))
+        return KeyRangeDecision::NotApplicable;
+
+    const auto & columns = chunk.getColumns();
+    if (key_range->column_pos >= columns.size())
+        return KeyRangeDecision::NotApplicable;
+
+    const IColumn & key = *columns[key_range->column_pos];
+    /// `PartsSplitter` supplies a range only for forward reads of an ascending key.
+    constexpr size_t min_row = 0;
+    const size_t max_row = rows - 1;
+
+    if (key_range->lower)
+    {
+        auto cmp_min_lower = tryCompareKeyAt(key, min_row, *key_range->lower);
+        if (!cmp_min_lower)
+            return KeyRangeDecision::NotApplicable;
+
+        if (*cmp_min_lower <= 0)
+        {
+            if (min_row == max_row)
+                return KeyRangeDecision::AllDropped;
+
+            auto cmp_max_lower = tryCompareKeyAt(key, max_row, *key_range->lower);
+            if (!cmp_max_lower)
+                return KeyRangeDecision::NotApplicable;
+
+            if (*cmp_max_lower <= 0)
+                return KeyRangeDecision::AllDropped;
+
+            return KeyRangeDecision::Straddles;
+        }
+    }
+
+    if (key_range->upper)
+    {
+        auto cmp_max_upper = tryCompareKeyAt(key, max_row, *key_range->upper);
+        if (!cmp_max_upper)
+            return KeyRangeDecision::NotApplicable;
+
+        if (*cmp_max_upper <= 0)
+            return KeyRangeDecision::AllPass;
+
+        if (min_row == max_row)
+            return KeyRangeDecision::AllDropped;
+
+        auto cmp_min_upper = tryCompareKeyAt(key, min_row, *key_range->upper);
+        if (!cmp_min_upper)
+            return KeyRangeDecision::NotApplicable;
+
+        if (*cmp_min_upper > 0)
+            return KeyRangeDecision::AllDropped;
+
+        return KeyRangeDecision::Straddles;
+    }
+
+    return KeyRangeDecision::AllPass;
+}
+
+void FilterSortedStreamByRange::filterFullChunk(Chunk & chunk, UInt64 rows_before_filtration)
+{
+    filter_transform.transform(chunk);
+    /// The query was killed during the evaluation: the inner transform returned an empty chunk,
+    /// and this outer transform must stop pulling further input.
+    if (stopIfCancelled(chunk))
+        return;
+    if (chunk.getNumRows() != rows_before_filtration)
+        markRangesInfoDroppedRows(chunk);
+}
+
 void FilterSortedStreamByRange::transform(Chunk & chunk)
 {
     /// A task that was already dispatched by the executor when the cancellation landed still runs,
@@ -68,15 +341,26 @@ void FilterSortedStreamByRange::transform(Chunk & chunk)
         return;
 
     const UInt64 rows_before_filtration = chunk.getNumRows();
+
+    switch (classifyByKeyRange(chunk))
+    {
+        case KeyRangeDecision::AllPass:
+            return;
+        case KeyRangeDecision::AllDropped:
+            /// Detach columns while preserving `ChunkInfos`, then mark dropped rows on a CoW copy of `MarkRangesInfo`.
+            chunk.detachColumns();
+            markRangesInfoDroppedRows(chunk);
+            return;
+        case KeyRangeDecision::Straddles:
+            filterFullChunk(chunk, rows_before_filtration);
+            return;
+        case KeyRangeDecision::NotApplicable:
+            break;
+    }
+
     if (rows_before_filtration < 2)
     {
-        filter_transform.transform(chunk);
-        /// The query was killed during the evaluation: the inner transform returned an empty chunk,
-        /// and this outer transform must stop pulling further input.
-        if (stopIfCancelled(chunk))
-            return;
-        if (chunk.getNumRows() != rows_before_filtration)
-            markRangesInfoDroppedRows(chunk);
+        filterFullChunk(chunk, rows_before_filtration);
         return;
     }
 
@@ -111,13 +395,7 @@ void FilterSortedStreamByRange::transform(Chunk & chunk)
         if (stopIfCancelled(chunk))
             return;
 
-        filter_transform.transform(chunk);
-        /// Same as above: a kill during the full evaluation must not leave a partially processed
-        /// chunk in the output, and must stop this outer transform from pulling further input.
-        if (stopIfCancelled(chunk))
-            return;
-        if (chunk.getNumRows() != rows_before_filtration)
-            markRangesInfoDroppedRows(chunk);
+        filterFullChunk(chunk, rows_before_filtration);
     }
 }
 

@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <optional>
 
+#include <Core/SortDescription.h>
 #include <Interpreters/Context_fwd.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/KeyDescription.h>
@@ -60,6 +61,7 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     size_t max_layers,
     ContextPtr context,
     ReadingInOrderStepGetter && in_order_reading_step_getter,
+    bool read_in_reverse,
     bool split_parts_ranges_into_intersecting_and_non_intersecting,
     bool split_intersecting_parts_ranges_into_layers);
 
@@ -111,18 +113,19 @@ Pipes readByLayers(
     SplitPartsByRanges split_ranges,
     const KeyDescription & primary_key,
     ReadingInOrderStepGetter && step_getter,
+    bool read_in_reverse,
     ContextPtr context);
 
-/// Trims `pipe` to PK-range layer `layer_index` (the interval (borders[layer_index-1], borders[layer_index]])
-/// via a FilterSortedStreamByRange; no-op for the open first/last interval. Used by the distributed
-/// parallel-FINAL read to drop boundary-granule rows that belong to neighbouring buckets. The pipe's
-/// streams must be sorted by the primary key.
+/// Trim boundary granules to one distributed `FINAL` layer. The physical key order
+/// (`in_reverse_order`) determines layer ownership. The streams must be sorted by
+/// the primary key in `merge_order`, which can be the reverse of the physical order.
 void addLayerRangeFilterToPipe(
     Pipe & pipe,
     const KeyDescription & primary_key,
     const VectorWithMemoryTracking<SplitPartsByRanges::Values> & borders,
     size_t layer_index,
     bool in_reverse_order,
+    const SortDescription & merge_order,
     ContextPtr context);
 
 }
