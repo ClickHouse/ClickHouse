@@ -128,9 +128,8 @@ ColumnWithTypeAndName getLeastSuperColumn(
         }
     }
 
-    /// Each branch compares its constant with the header's as a `Field` before the cast, so the header stays Const only
-    /// if no constant changes when cast to the result type and all of them are the same value of it, `Variant`
-    /// alternative included, which a `Field` does not carry.
+    /// Branches compare their raw constant with the header's `Field` before the cast, and a `Field` drops the `Variant`
+    /// alternative, so the header stays Const only if no cast changes a constant and all are equal in the result type.
     ColumnPtr header_data;
     if (save_constness)
     {

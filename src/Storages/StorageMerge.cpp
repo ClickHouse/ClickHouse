@@ -737,8 +737,7 @@ bool isTupleElementMissing(const DataTypePtr & child_type, const DataTypePtr & m
         subcolumn_name.substr(merge_names[*element].size() + 1));
 }
 
-/// Whether the child reads nothing for `column_name`, an element that its `Tuple` column lacks: the value is the default
-/// in every row, so it is taken from the default of the `Merge` column, as for a column that the child does not have.
+/// Whether the child reads nothing for `column_name`, a `Tuple` element it lacks: it gets the default, like a missing column.
 bool childReadsNothingForMissingTupleElement(
     const IStorage & child, const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
