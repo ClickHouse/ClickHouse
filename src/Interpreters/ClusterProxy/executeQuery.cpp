@@ -1252,8 +1252,11 @@ void executeQueryWithParallelReplicas(
         if (new_context->getSettingsRef()[Setting::serialize_query_plan])
         {
             remote_query_plan = createRemotePlanForParallelReplicas(query_tree, *header, new_context, processed_stage);
-            /// A null plan means the coordinated read could not be marked in it; fall back to sending the
-            /// query text, which every replica plans for itself (see `createRemotePlanForParallelReplicas`).
+            /// A row policy that the read does not apply cannot be shipped in the plan (see `RowPolicyFilterStep`).
+            if (remote_query_plan && RowPolicyFilterStep::isInPlan(*remote_query_plan))
+                remote_query_plan.reset();
+            /// A null plan means the coordinated read could not be marked in it, or that it cannot be shipped; fall back
+            /// to sending the query text, which every replica plans for itself (see `createRemotePlanForParallelReplicas`).
             if (remote_query_plan)
                 remote_query_plan->ensureSerialized();
         }
