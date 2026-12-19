@@ -947,7 +947,8 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
     bool commit_once_processed,
     bool is_direct_select,
     bool is_deduplication_v2,
-    size_t max_processed_files_override)
+    size_t max_processed_files_override,
+    std::atomic_bool * iterator_consumed)
 {
     CommitSettings commit_settings_copy;
     AfterProcessingSettings after_processing_settings_copy;
@@ -981,7 +982,8 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         commit_once_processed,
         is_direct_select,
         is_deduplication_v2,
-        *this);
+        *this,
+        iterator_consumed);
 }
 
 size_t StorageObjectStorageQueue::getDependencies() const
@@ -1023,6 +1025,10 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
 
     UInt64 & reschedule_processing_interval_ms = task.reschedule_interval_ms;
 
+    /// Whether this cycle actually consumed from the file iterator; only then may the reschedule
+    /// interval be capped by a pending foreign-processing recheck (see below).
+    std::atomic_bool consumed_this_cycle = false;
+
     if (deps_ready && !stream_control.claimCycle(task.refresh_epoch))
     {
         /// SYSTEM STOP/PAUSE blocks polling: skip processing. SYSTEM START wakes the task promptly
@@ -1063,7 +1069,7 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
                 /// Set before the cycle, so that it advances also when the cycle finds no files or fails.
                 setLastPollTimestamp(storage_id);
 
-                if (streamToViews(streaming_tasks_index, cycle_epoch))
+                if (streamToViews(streaming_tasks_index, cycle_epoch, consumed_this_cycle))
                 {
                     /// Reset the reschedule interval.
                     std::lock_guard lock(mutex);
@@ -1093,7 +1099,36 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
 
     if (!shutdown_called)
     {
-        const UInt64 reschedule_interval_ms = reschedule_processing_interval_ms;
+        UInt64 reschedule_interval_ms = reschedule_processing_interval_ms;
+
+        /// `processing_state_cache_ttl_seconds` bounds the retry latency of a file
+        /// skipped because of a foreign `processing` node: on an otherwise idle queue the
+        /// polling backoff may exceed the TTL, so wake up no later than the earliest recheck.
+        /// Only cycles that consume may be capped: a paused or streaming-disabled cycle never
+        /// touches the iterator, so an overdue recheck would make it reschedule immediately forever.
+        /// Computing the recheck time allocates; an exception escaping here would skip
+        /// `scheduleAfter` below and leave the task unscheduled for good, so it is only logged
+        /// and the next cycle runs after the regular polling interval.
+        std::optional<time_t> recheck_time;
+        if (consumed_this_cycle)
+        {
+            try
+            {
+                std::lock_guard streaming_lock(streaming_mutex);
+                if (streaming_file_iterator)
+                    recheck_time = streaming_file_iterator->earliestForeignProcessingRecheckTime();
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, "Failed to compute the earliest foreign processing recheck time");
+            }
+        }
+        if (recheck_time.has_value())
+        {
+            const time_t current_time = std::time(nullptr);
+            const UInt64 recheck_delay_ms = *recheck_time > current_time ? (*recheck_time - current_time) * 1000 : 0;
+            reschedule_interval_ms = std::min(reschedule_interval_ms, recheck_delay_ms);
+        }
 
         LOG_TRACE(log, "Reschedule processing thread in {} ms", reschedule_interval_ms);
         task.holder->scheduleAfter(reschedule_interval_ms);
@@ -1112,7 +1147,7 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
     }
 }
 
-bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt64 cycle_epoch)
+bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt64 cycle_epoch, std::atomic_bool & iterator_consumed)
 {
     // Create a stream for each consumer and join them in a union stream
     // Only insert into dependent views and expect that input blocks contain virtual columns
@@ -1170,7 +1205,17 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         std::lock_guard streaming_lock(streaming_mutex);
         if (!streaming_file_iterator || streaming_file_iterator->isFinished())
         {
-            streaming_file_iterator = createFileIterator(queue_context, nullptr);
+            auto previous_file_iterator = std::move(streaming_file_iterator);
+            /// The replacement is initialized before it is published: if taking over the pending
+            /// rechecks throws in the middle (e.g. on a memory limit), a partially initialized
+            /// replacement could commit an inherited file of an ordering domain before its listing
+            /// pass reaches a smaller file whose inheritance was lost, and advance the `processed`
+            /// pointer past it. On an exception no iterator is retained, and the next cycle starts
+            /// a fresh listing pass, which lists every unprocessed file again in order.
+            auto new_file_iterator = createFileIterator(queue_context, nullptr);
+            if (previous_file_iterator)
+                new_file_iterator->inheritForeignProcessingRechecks(*previous_file_iterator);
+            streaming_file_iterator = std::move(new_file_iterator);
         }
         file_iterator = streaming_file_iterator;
     }
@@ -1259,7 +1304,8 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                 /*commit_once_processed=*/false,
                 /*is_direct_select=*/false,
                 is_deduplication_v2,
-                effective_max_files);
+                effective_max_files,
+                &iterator_consumed);
 
             pipes.emplace_back(source);
             sources.emplace_back(source);
