@@ -149,6 +149,11 @@ public:
         }
         else
         {
+            /// `avg` of no rows is NaN for a float result, while `-OrNull` has the default value under its NULL,
+            /// which the functions of a `Nullable` argument read (`CAST` of NaN to an integer throws).
+            if (plain_function_name == "avg" && isFloat(plain_function->getResultType()))
+                return;
+
             /// `-OrNull` returns NULL if there was no row, and every row counts for an argument that cannot be NULL.
             auto count_function = std::make_shared<FunctionNode>("count");
             resolveAggregateFunctionNodeByName(*count_function, "count");

@@ -10,7 +10,7 @@ SET optimize_use_projections = 1, optimize_use_implicit_projections = 1;
 SET optimize_syntax_fuse_functions = 0, optimize_arithmetic_operations_in_aggregate_functions = 1;
 SET optimize_aggregation_in_order = 0, force_aggregation_in_order = 0;
 SET aggregate_functions_null_for_empty = 0;
--- `sum` and `avg` are answered from the `basic` statistics of the data parts.
+-- `sum` is answered from the `basic` statistics of the data parts.
 SET materialize_statistics_on_insert = 1;
 
 DROP TABLE IF EXISTS t_or_null;
@@ -36,6 +36,9 @@ SELECT replaceAll(explain, currentDatabase() || '.', '') FROM (EXPLAIN SYNTAX ru
 -- For a `Nullable` argument the plain function already returns NULL if there was no value.
 SELECT replaceAll(explain, currentDatabase() || '.', '') FROM (EXPLAIN SYNTAX run_query_tree_passes = 1, oneline = 1
     SELECT sumOrNull(n), avgOrNull(n), minOrNull(n), maxOrNull(n) FROM t_or_null);
+-- `avg` of no rows gives the default value for a date and is rewritten, it gives `nan` for a float and is not.
+SELECT replaceAll(explain, currentDatabase() || '.', '') FROM (EXPLAIN SYNTAX run_query_tree_passes = 1, oneline = 1
+    SELECT avgOrNull(d), avgOrNull(x) FROM t_or_null);
 -- The rewrite is done after the passes that move arithmetic out of the plain functions: the argument stays as it is.
 SELECT replaceAll(explain, currentDatabase() || '.', '') FROM (EXPLAIN SYNTAX run_query_tree_passes = 1, oneline = 1
     SELECT sumOrNull(x + 1), minOrNull(x + 1), sum(x + 1) FROM t_or_null);
@@ -65,6 +68,7 @@ SELECT g, sumOrNull(x), minOrNull(d) FROM t_or_null_empty GROUP BY g WITH TOTALS
 SELECT '-- the table is not read';
 SELECT countIf(explain LIKE '%ReadFromMergeTree (' || currentDatabase() || '.t_or_null)%') FROM (EXPLAIN SELECT sumOrNull(x), avgOrNull(x) FROM t_or_null);
 SELECT countIf(explain LIKE '%ReadFromMergeTree (' || currentDatabase() || '.t_or_null)%') FROM (EXPLAIN SELECT sumOrNull(x), avgOrNull(x) FROM t_or_null SETTINGS optimize_rewrite_aggregate_function_or_null = 0);
+SELECT countIf(explain LIKE '%ReadFromMergeTree (' || currentDatabase() || '.t_or_null)%') FROM (EXPLAIN SELECT sumOrNull(x) FROM t_or_null);
 SELECT countIf(explain LIKE '%_minmax_count_projection%') FROM (EXPLAIN SELECT minOrNull(d), maxOrNull(d) FROM t_or_null);
 SELECT countIf(explain LIKE '%_minmax_count_projection%') FROM (EXPLAIN SELECT minOrNull(d), maxOrNull(d) FROM t_or_null SETTINGS optimize_rewrite_aggregate_function_or_null = 0);
 -- An aggregate projection has to calculate `count` to be used for the rewritten functions.
@@ -128,6 +132,13 @@ SELECT * FROM
         parallel_replicas_local_plan = 0, automatic_parallel_replicas_mode = 0, parallel_replicas_plan_based = 0
 )
 SETTINGS enable_parallel_replicas = 0;
+
+SELECT '-- a function of the NULL of no rows does not throw';
+SELECT CAST(avgOrNull(x) AS Nullable(Int32)), toInt64(avgOrNull(x)), toDate(avgOrNull(x)), CAST(sumOrNull(x) AS Nullable(UInt8)) FROM t_or_null_empty;
+SELECT CAST(avgOrNull(x) AS Nullable(Int32)), toInt64(avgOrNull(x)), toDate(avgOrNull(x)), CAST(sumOrNull(x) AS Nullable(UInt8)) FROM t_or_null_empty SETTINGS optimize_rewrite_aggregate_function_or_null = 0;
+-- The query of the SQLLogic test, with the settings of its runner.
+SELECT - CAST(avg(x) AS INTEGER) + 12 FROM t_or_null WHERE k > 1000000 SETTINGS cast_keep_nullable = 1;
+SELECT g, CAST(avg(x) AS INTEGER) FROM t_or_null_empty GROUP BY g WITH TOTALS SETTINGS cast_keep_nullable = 1;
 
 DROP TABLE t_or_null;
 DROP TABLE t_or_null_empty;
