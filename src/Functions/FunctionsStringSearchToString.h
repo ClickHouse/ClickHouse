@@ -54,6 +54,14 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] bool isCostlyPerValue(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if constexpr (requires { Impl::isCostlyPerValue(arguments); })
+            return Impl::isCostlyPerValue(arguments);
+        else
+            return false;
+    }
+
     [[nodiscard]] String getSignatureString() const override
     {
         return "(String, const String) -> String";

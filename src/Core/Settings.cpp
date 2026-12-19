@@ -1376,6 +1376,55 @@ Possible values:
 - 1 — Enabled.
 )", 0, \
         {"26.10", false, true, "New setting to push down substring search conditions on `String` columns from `PREWHERE` into the column scan, enabled by default. `compatibility` with versions before 26.10 disables it."}) \
+    DECLARE(Bool, deduplicate_strings_on_read, false, R"(
+Find repeated values of `String` columns while they are read from `MergeTree` tables, and keep every repeated value in memory once.
+
+When the data of a `String` column in a data part is compressed well (see `deduplicate_strings_on_read_min_compression_ratio`),
+the column is likely to contain many repeated values. With this setting, every value read from such a column is looked up
+in a small hash table of the recently read values, and a value that is found there is not copied: the column is returned
+in the representation where every row refers to a value by its number. Functions and filters are then calculated
+only once for every distinct value of a block, and filtering, sorting and other operations that move rows do not copy the strings.
+The result of the query does not change.
+
+Finding the repeated values takes about as much time as hashing and comparing every value, so it is done only
+for the columns that the query uses in a way that wins this time back:
+
+- a column that is an argument of a function which does much more work on a value than that, such as matching
+a regular expression or extracting from JSON (the other arguments have to be constants);
+- a column that is the only key of a `GROUP BY`, of a `DISTINCT` or of a `LIMIT BY`, if at least 60% of its values turn out to be repeated.
+
+Other columns are read as usual: for example, a column that is only returned to the client, or a key of a `GROUP BY`
+by several columns. See also `deduplicate_strings_on_read_unconditionally`.
+
+The lookup is given up adaptively at runtime for a column in which too few values turn out to be repeated.
+
+The values of the rows that an earlier step of `PREWHERE` has filtered out are not looked up and are not copied.
+
+It is not applied to queries with `FINAL`, to the data parts of projections, to subcolumns, to the columns that are read together
+with their subcolumns, to the columns that are filtered during the scan (see `apply_string_filters_during_scan`),
+and when the columns cache is used.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"27.1", false, false, "New setting to find repeated values of `String` columns while they are read from `MergeTree` tables."}) \
+    DECLARE(Float, deduplicate_strings_on_read_min_compression_ratio, 4., R"(
+The minimum compression ratio of the data of a `String` column in a data part for the values of the column to be deduplicated while they are read
+(see `deduplicate_strings_on_read`). The ratio is the size of the uncompressed values divided by the size of their compressed data,
+and it is known only for the parts in the `Wide` format.
+
+A value not greater than 1 makes every `String` column eligible, including the columns of the parts in the `Compact` format.
+)", 0, \
+        {"27.1", 4., 4., "New setting, the minimum compression ratio of a `String` column for `deduplicate_strings_on_read`."}) \
+    DECLARE(Bool, deduplicate_strings_on_read_unconditionally, false, R"(
+With `deduplicate_strings_on_read`, find the repeated values of every eligible `String` column, whatever the query does with the column.
+
+By default the repeated values are found only in the columns that the query uses in a way that makes it faster.
+This setting is for testing: a query that has no such use of a column becomes slower with it.
+)", 0, \
+        {"27.1", false, false, "New setting to apply `deduplicate_strings_on_read` to the columns that the query has no profitable use for."}) \
     \
     DECLARE_WITH_ALIAS(UInt64, alter_sync, 1, R"(
 Allows you to specify how [`ALTER`](/reference/statements/alter/index), [`OPTIMIZE`](/reference/statements/optimize), or [`TRUNCATE`](/reference/statements/truncate) queries wait for their operations to complete.

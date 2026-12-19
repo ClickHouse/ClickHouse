@@ -24,6 +24,8 @@
 #include <Compression/CachedCompressedReadBuffer.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnReplicated.h>
+#include <IO/VarInt.h>
 #include <Columns/ColumnSparse.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
@@ -161,14 +163,17 @@ IMergeTreeReader::IMergeTreeReader(
     const bool may_write_to_columns_cache = columns_cache && settings.enable_columns_cache_writes
         && canUseColumnsCacheForPart(data_part_info_for_read->getTableUUID());
 
-    if (settings.string_value_filters && !settings.string_value_filters->empty() && !has_mutations_on_fly && !may_write_to_columns_cache)
+    /// Count how many requested columns read from each storage column
+    /// (e.g. a column requested together with its subcolumn).
+    std::unordered_map<String, size_t> storage_column_use_count;
+    if (settings.string_value_filters || settings.string_deduplication)
     {
-        /// Count how many requested columns read from each storage column
-        /// (e.g. a column requested together with its subcolumn).
-        std::unordered_map<String, size_t> storage_column_use_count;
         for (const auto & column : getColumns())
             ++storage_column_use_count[column.getNameInStorage()];
+    }
 
+    if (settings.string_value_filters && !settings.string_value_filters->empty() && !has_mutations_on_fly && !may_write_to_columns_cache)
+    {
         size_t pos = 0;
         for (const auto & column : getColumns())
         {
@@ -202,6 +207,125 @@ IMergeTreeReader::IMergeTreeReader(
             string_value_filters_by_part_column_name.emplace(columns_to_read[current_pos].name, it->second);
         }
     }
+
+    /// The columns cache holds the columns as they were read and serves them to other queries, and it appends
+    /// the cached rows to a column of the kind that the part gives. Keep the columns that go there ordinary.
+    const bool may_use_columns_cache = columns_cache && (settings.enable_columns_cache_reads || settings.enable_columns_cache_writes)
+        && canUseColumnsCacheForPart(data_part_info_for_read->getTableUUID());
+
+    /// The blocks read from an aggregate projection go straight to the merging of aggregation states,
+    /// which takes the key columns as they are, so the columns of projection parts are kept ordinary too.
+    if (settings.string_deduplication && !may_use_columns_cache && !data_part_info_for_read->isProjectionPart())
+    {
+        const double min_compression_ratio = settings.string_deduplication->getMinCompressionRatio();
+
+        size_t pos = 0;
+        for (const auto & column : getColumns())
+        {
+            size_t current_pos = pos++;
+            const auto & column_in_part = columns_to_read[current_pos];
+
+            /// Only full String columns are supported.
+            if (column.isSubcolumn() || !isString(column.type) || !isString(column_in_part.type))
+                continue;
+
+            /// Only the columns that the query has a use for in this representation.
+            if (settings.string_deduplication->getUse(column.name) == StringDeduplicationUse::None)
+                continue;
+
+            /// If some other requested column reads from the same storage column (e.g. the `.size` subcolumn),
+            /// the deserialized data may be shared between them through caches, which expect a `ColumnString`.
+            if (storage_column_use_count[column.getNameInStorage()] > 1)
+                continue;
+
+            /// Only the plain serialization reads into a `ColumnString`.
+            if (serializations[current_pos]->getKindStack() != ISerialization::KindStack{ISerialization::Kind::DEFAULT})
+                continue;
+
+            /// A filter of the values replaces most of them with empty strings, there is nothing left to deduplicate.
+            if (string_value_filters_by_part_column_name.contains(column_in_part.name))
+                continue;
+
+            if (!isStringColumnCompressedEnough(column_in_part, min_compression_ratio))
+                continue;
+
+            /// The statistics are per requested column, so that all the parts of the table share them.
+            string_deduplicators_by_part_column_name.emplace(
+                column_in_part.name, std::make_unique<StringDeduplicator>(settings.string_deduplication->getStats(column.name)));
+        }
+    }
+}
+
+bool IMergeTreeReader::isStringColumnCompressedEnough(const NameAndTypePair & column_in_part, double min_ratio) const
+{
+    if (min_ratio <= 1)
+        return true;
+
+    /// The sizes of the files of a column are known only for wide parts.
+    if (!data_part_info_for_read->isWidePart())
+        return false;
+
+    /// Look at the stream with the bytes of the values, without the stream of their sizes if it is separate:
+    /// the sizes compress well whatever the values are.
+    const auto & checksums = data_part_info_for_read->getChecksums();
+    ISerialization::SubstreamPath path;
+    path.emplace_back(ISerialization::Substream::Regular);
+    auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(column_in_part, path, ".bin", checksums, storage_settings);
+    if (!stream_name)
+        return false;
+
+    auto it = checksums.files.find(*stream_name + ".bin");
+    if (it == checksums.files.end() || !it->second.is_compressed || it->second.file_size == 0)
+        return false;
+
+    return static_cast<double>(it->second.uncompressed_size) >= min_ratio * static_cast<double>(it->second.file_size);
+}
+
+StringDeduplicator * IMergeTreeReader::getStringDeduplicator(const NameAndTypePair & column_in_part) const
+{
+    if (string_deduplicators_by_part_column_name.empty())
+        return nullptr;
+
+    auto it = string_deduplicators_by_part_column_name.find(column_in_part.name);
+    if (it == string_deduplicators_by_part_column_name.end())
+        return nullptr;
+
+    return it->second.get();
+}
+
+void IMergeTreeReader::setRowsFilter(const StringDeduplicator::RowsFilter & rows_filter_)
+{
+    rows_filter = rows_filter_;
+    for (auto & [_, deduplicator] : string_deduplicators_by_part_column_name)
+        deduplicator->setRowsFilter(rows_filter_);
+}
+
+std::optional<size_t> IMergeTreeReader::tryGetBytesReadIntoDeduplicatedColumn(size_t pos, const IColumn & column) const
+{
+    if (string_deduplicators_by_part_column_name.empty() || pos >= columns_to_read.size() || !column.isReplicated())
+        return {};
+
+    const auto * deduplicator = getStringDeduplicator(columns_to_read[pos]);
+    if (!deduplicator)
+        return {};
+
+    const auto bytes_of_values = deduplicator->tryGetBytesOfValues(column);
+    if (!bytes_of_values)
+        return {};
+
+    /// The values and their sizes, as for a `ColumnString`.
+    return *bytes_of_values + column.size() * getLengthOfVarUInt(*bytes_of_values);
+}
+
+MutableColumnPtr IMergeTreeReader::createColumnForReading(size_t pos) const
+{
+    const auto & column_to_read = columns_to_read[pos];
+    auto column = column_to_read.type->createColumn(*serializations[pos]);
+
+    if (const auto * deduplicator = getStringDeduplicator(column_to_read); deduplicator && deduplicator->isEnabled())
+        return ColumnReplicated::create(std::move(column));
+
+    return column;
 }
 
 StringValueFilterPtr IMergeTreeReader::getStringValueFilter(const NameAndTypePair & column_in_part) const
@@ -401,6 +525,36 @@ ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions()
     return combined_columns;
 }
 
+namespace
+{
+
+ColumnPtr removeReplicatedRecursively(const ColumnPtr & column)
+{
+    ColumnPtr converted = column->convertToFullColumnIfReplicated();
+
+    Columns new_subcolumns;
+    bool any_changed = false;
+    converted->forEachSubcolumn([&](const IColumn::WrappedPtr & subcolumn)
+    {
+        auto new_subcolumn = removeReplicatedRecursively(subcolumn);
+        any_changed |= (new_subcolumn.get() != subcolumn.get());
+        new_subcolumns.push_back(std::move(new_subcolumn));
+    });
+
+    if (!any_changed)
+        return converted;
+
+    auto mutable_column = IColumn::mutate(std::move(converted));
+    size_t i = 0;
+    mutable_column->forEachMutableSubcolumn([&](IColumn::WrappedPtr & subcolumn)
+    {
+        subcolumn = std::move(new_subcolumns[i++]);
+    });
+    return mutable_column;
+}
+
+}
+
 void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const
 {
     try
@@ -469,6 +623,11 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
 
             if (it->isSubcolumn())
             {
+                /// A default expression over a deduplicated `String` column can give a `ColumnReplicated`
+                /// (possibly inside an `Array`, `Tuple` or `Nullable`), from which subcolumns cannot be extracted.
+                if (auto * parent = additional_columns.findByName(name_in_storage))
+                    parent->column = removeReplicatedRecursively(parent->column);
+
                 /// The parent may still be in its pre-`ALTER MODIFY` type here (an earlier on-fly step
                 /// is not converted by performRequiredConversions); tryGetSubcolumnFromBlock casts it
                 /// to the storage type before extracting.
