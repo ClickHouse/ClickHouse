@@ -36,6 +36,8 @@ ALLOWED = (
     "Core/MultiEnum.h",
     "Core/Names.h",
     "Core/SettingsFieldsConversionHelpers.h",
+    "Core/Streaming/CursorTree.h",
+    "Core/Streaming/Settings.h",
     "Core/Types.h",
     "Core/Types_fwd.h",
     "Core/UUID.h",
@@ -74,10 +76,6 @@ EXCEPTIONS = {
 
     ("src/Parsers/ASTSetQuery.cpp", "Core/SettingsSecrets.h"),
     ("src/Parsers/Access/ASTSettingsProfileElement.cpp", "Core/SettingsSecrets.h"),
-
-    ("src/Parsers/ASTStreamSettings.cpp", "Core/Streaming/CursorTree.h"),
-
-    ("src/Parsers/ASTStreamSettings.h", "Core/Streaming/Settings.h"),
 
     ("src/Parsers/ASTCreateWasmFunctionQuery.cpp", "DataTypes/DataTypeFactory.h"),
 
