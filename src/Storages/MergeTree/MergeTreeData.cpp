@@ -112,6 +112,7 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/TypeMismatchStrictness.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
@@ -6570,6 +6571,33 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     return {};
 }
 
+/// A table is loaded without a query context, so with the strict defaults of `variant_throw_on_type_mismatch` and
+/// `dynamic_throw_on_type_mismatch`. A stored definition is built the same way, or the table could not be loaded.
+void checkKeysIndicesAndProjectionsBuildAsLoaded(const StorageInMemoryMetadata & metadata, const ContextPtr & context)
+{
+    TypeMismatchStrictnessOverride strictness_of_loading(/*variant_throw_on_type_mismatch=*/ true, /*dynamic_throw_on_type_mismatch=*/ true);
+
+    const auto & columns = metadata.columns;
+    const auto & virtuals = metadata.virtuals;
+
+    for (const auto * key : {&metadata.partition_key, &metadata.sorting_key, &metadata.sampling_key, &metadata.unique_key})
+    {
+        if (key->definition_ast)
+            KeyDescription::getKeyFromAST(key->definition_ast, columns, virtuals, context);
+    }
+    if (metadata.primary_key.definition_ast)
+        KeyDescription::getPrimaryKeyFromAST(metadata.primary_key.definition_ast, metadata.sorting_key, columns, virtuals, context);
+
+    for (const auto & index : metadata.secondary_indices)
+    {
+        if (!index.isImplicitlyCreated())
+            IndexDescription::getIndexFromAST(index.definition_ast, columns, false, index.escape_filenames, context, /* validate_expressions = */ false);
+    }
+
+    for (const auto & projection : metadata.projections)
+        ProjectionDescription::getProjectionFromAST(projection.definition_ast, columns, &metadata.partition_key, context);
+}
+
 }
 
 void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
@@ -6969,6 +6997,10 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (local_context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(local_context))
         is_initial_alter = false;
 #endif
+
+    /// With the strict setting every build of this ALTER already ran in the mode of loading.
+    if (is_initial_alter && (!shouldThrowOnVariantTypeMismatch() || !shouldThrowOnDynamicTypeMismatch()))
+        checkKeysIndicesAndProjectionsBuildAsLoaded(new_metadata, local_context->getGlobalContext());
 
     /// `CLEAR COLUMN` of `_block_number` / `_block_offset` changes the values by which patch parts find their rows.
     /// The mutation applies the patches that precede it, but a patch written for a part whose values of these columns
