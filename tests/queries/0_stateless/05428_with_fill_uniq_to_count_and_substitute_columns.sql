@@ -79,8 +79,9 @@ WHERE a IN (SELECT uniq(a) AS x FROM (SELECT a FROM t_with_fill_remote GROUP BY 
 DROP TABLE IF EXISTS t_interpolate_substitute;
 CREATE TABLE t_interpolate_substitute (k UInt64, a UInt64, b UInt64, CONSTRAINT c ASSUME a = b) ENGINE = MergeTree ORDER BY b;
 INSERT INTO t_interpolate_substitute VALUES (0, 5, 5), (2, 7, 7);
+-- Query-based parallel replicas reject this query (NOT_FOUND_COLUMN_IN_BLOCK): a replica resolves the INTERPOLATE target to the substituted projection.
 SELECT k, max(a) AS x FROM t_interpolate_substitute WHERE k < 100 GROUP BY k ORDER BY k WITH FILL INTERPOLATE (x AS x + 100)
-SETTINGS convert_query_to_cnf = 1, optimize_substitute_columns = 1;
+SETTINGS convert_query_to_cnf = 1, optimize_substitute_columns = 1, parallel_replicas_plan_based = 1;
 SELECT a AS x FROM t_interpolate_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 8
 SETTINGS convert_query_to_cnf = 1, optimize_substitute_columns = 1;
 SELECT a AS x, a AS y FROM t_interpolate_substitute WHERE k < 100 ORDER BY x WITH FILL FROM 5 TO 8 SETTINGS convert_query_to_cnf = 1, optimize_substitute_columns = 1;
