@@ -41,18 +41,12 @@ namespace DeltaLake
 namespace
 {
 
-using KernelExternEngine = KernelPointerWrapper<::SharedExternEngine, ::free_engine>;
 using KernelTableChanges = KernelPointerWrapper<::ExclusiveTableChanges, ::free_table_changes>;
 using KernelTableChangesScan = KernelPointerWrapper<::SharedTableChangesScan, ::free_table_changes_scan>;
 using KernelTableChangesScanFilesIterator
     = KernelPointerWrapper<::SharedTableChangesScanFilesIterator, ::free_table_changes_scan_files_iter>;
 using KernelSharedSchema = KernelPointerWrapper<::SharedSchema, ::free_schema>;
 using KernelExpression = KernelPointerWrapper<::SharedExpression, ::free_kernel_expression>;
-
-KernelExternEngine createEngine(const IKernelHelper & helper)
-{
-    return KernelExternEngine(KernelUtils::unwrapResult(::builder_build(helper.createBuilder()), "builder_build"));
-}
 
 KernelTableChanges createTableChanges(
     const TableChangesVersionRange & version_range, const IKernelHelper & helper, ::SharedExternEngine * engine)
@@ -73,7 +67,7 @@ class TableChangesIterator final : public DB::IObjectIterator
 {
 public:
     TableChangesIterator(
-        KernelExternEngine engine_,
+        KernelEnginePtr engine_,
         KernelTableChangesScan scan_,
         DB::NamesAndTypesList read_schema_,
         DB::NamesAndTypesList expression_schema_,
@@ -221,7 +215,7 @@ private:
     }
 
     /// The order of the members is important: the kernel objects are freed in the reverse order.
-    KernelExternEngine engine;
+    KernelEnginePtr engine;
     KernelTableChangesScan scan;
     KernelTableChangesScanFilesIterator files;
 
@@ -283,7 +277,7 @@ DB::NamesAndTypesList TableChanges::getSchema() const
     if (schema.has_value())
         return schema.value();
 
-    auto engine = createEngine(*helper);
+    auto engine = helper->getEngine();
     auto table_changes = createTableChanges(version_range, *helper, engine.get());
     KernelSharedSchema kernel_schema(::table_changes_schema(table_changes.get()));
     schema = convertToClickHouseSchema(kernel_schema.get(), engine.get());
@@ -298,7 +292,7 @@ DB::ObjectIterator TableChanges::iterate(
     DB::IDataLakeMetadata::FileProgressCallback callback,
     DB::ContextPtr context) const
 {
-    auto engine = createEngine(*helper);
+    auto engine = helper->getEngine();
     auto table_changes = createTableChanges(version_range, *helper, engine.get());
 
     /// The logical schema of the change data feed, with physical names, is the result of the transform of every file.
