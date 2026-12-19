@@ -2,6 +2,8 @@
 
 #include <Columns/ColumnConst.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -18,6 +20,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
 #include <Planner/PlannerActionsVisitor.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Storages/VirtualColumnUtils.h>
 
 namespace DB
@@ -420,7 +423,7 @@ bool MergeTreeIndexConditionSet::alwaysUnknownOrTrue() const
 }
 
 /// The condition runs on every stored value, also on those the filter's own guard excludes (`a != 0 AND intDiv(1, a) = 1`),
-/// so an error other than an outer guard of the query only means that the index cannot rule the granules out.
+/// so an error other than an outer guard of the query only means that the index cannot use the part of the condition that failed.
 static bool tryExecuteCondition(const ExpressionActions & actions, Block & block)
 {
     try
@@ -434,6 +437,83 @@ static bool tryExecuteCondition(const ExpressionActions & actions, Block & block
             throw;
         return false;
     }
+}
+
+/// The operands of the mask operators that `operatorFromDAG` builds, except the constants that replace atoms.
+static VectorWithMemoryTracking<const ActionsDAG::Node *> collectAtoms(const ActionsDAG::Node & output)
+{
+    VectorWithMemoryTracking<const ActionsDAG::Node *> atoms;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    VectorWithMemoryTracking<const ActionsDAG::Node *> stack{&output};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        if (node->type == ActionsDAG::ActionType::FUNCTION)
+        {
+            const auto & name = node->function_base->getName();
+            if (name == "__bitBoolMaskAnd" || name == "__bitBoolMaskOr" || name == "__bitSwapLastTwo")
+            {
+                stack.insert(stack.end(), node->children.rbegin(), node->children.rend());
+                continue;
+            }
+        }
+        if (node->type != ActionsDAG::ActionType::COLUMN)
+            atoms.push_back(node);
+    }
+    return atoms;
+}
+
+/// Evaluates the atoms of `actions` one by one, reading a failing atom as unknown, as `traverseDAG` reads an atom it cannot build.
+/// Returns the condition column for the rows of `block`, or nullptr when it cannot be computed.
+ColumnPtr MergeTreeIndexConditionSet::tryExecuteConditionByAtoms(const Block & block) const
+{
+    std::call_once(atom_actions_once, [&]
+    {
+        const auto & dag = actions->getActionsDAG();
+        auto atom_nodes = collectAtoms(*dag.getOutputs().at(0));
+
+        auto result = std::make_unique<AtomActions>();
+        /// With a single atom, reading it as unknown leaves nothing to prune by.
+        if (atom_nodes.size() > 1)
+        {
+            /// The first part computes the atoms, the second combines their masks into the condition.
+            auto split = dag.split({atom_nodes.begin(), atom_nodes.end()}, /*create_split_nodes_mapping=*/ true, /*avoid_duplicate_inputs=*/ true);
+            for (const auto * atom : atom_nodes)
+            {
+                const auto * first_atom = split.split_nodes_mapping.at(atom);
+                auto atom_dag = ActionsDAG::cloneSubDAG({first_atom}, false);
+                /// The failed attempt may have run it already, and `sleep` must not run more often than written.
+                ExpressionActionsPtr atom_expression;
+                if (!QueryPlanOptimizations::isSensitiveToEvaluationCount(atom_dag))
+                    atom_expression = std::make_shared<ExpressionActions>(std::move(atom_dag));
+                result->atoms.push_back({std::move(atom_expression), first_atom->result_name, first_atom->result_type});
+            }
+            result->combine = std::make_shared<ExpressionActions>(std::move(split.second));
+        }
+        atom_actions = std::move(result);
+    });
+
+    if (!atom_actions->combine)
+        return nullptr;
+
+    Block masks;
+    for (const auto & atom : atom_actions->atoms)
+    {
+        Block atom_block = block;
+        if (atom.actions && tryExecuteCondition(*atom.actions, atom_block))
+            masks.insert(atom_block.getByName(atom.name));
+        else
+            masks.insert({atom.type->createColumnConst(block.rows(), UNKNOWN_FIELD), atom.type, atom.name});
+    }
+
+    if (!tryExecuteCondition(*atom_actions->combine, masks))
+        return nullptr;
+
+    return masks.getByName(actions_output_column_name).column;
 }
 
 bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
@@ -451,10 +531,15 @@ bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(const MergeTreeIndexGranuleP
         return false;
 
     Block result = granule.block;
-    if (!tryExecuteCondition(*actions, result))
+    ColumnPtr column;
+    if (tryExecuteCondition(*actions, result))
+        column = result.getByName(actions_output_column_name).column;
+    else
+        column = tryExecuteConditionByAtoms(granule.block);
+
+    if (!column)
         return true;
 
-    const auto & column = result.getByName(actions_output_column_name).column;
     const bool nullable = column->isNullable();
 
     for (size_t i = 0; i < size; ++i)
@@ -502,11 +587,20 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
         return whole_range();
 
     /// Calculate the condition expression on top of every element of every set.
-    if (!tryExecuteCondition(*actions, block))
-        return whole_range();
+    ColumnPtr condition_column;
+    if (tryExecuteCondition(*actions, block))
+        condition_column = block.getByName(actions_output_column_name).column;
+    else
+    {
+        condition_column = tryExecuteConditionByAtoms(granules.block);
+        if (!condition_column)
+            return whole_range();
+        /// `_granule_num` is read from `block` below.
+        block = granules.block;
+    }
 
     /// This is the UInt8 mask of elements that passed the condition.
-    const auto & column = block.getByName(actions_output_column_name).column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
+    const auto & column = condition_column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
     if (column->onlyNull())
         return whole_range();
 
