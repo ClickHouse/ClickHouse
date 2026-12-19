@@ -1391,6 +1391,10 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
 
     new_data_part->setColumns(columns, infos, metadata_snapshot->getMetadataVersion());
 
+    /// The block was calculated by `projection` from the columns of the table it was analyzed with,
+    /// so its states were computed from the types of the columns in this analysis.
+    new_data_part->setSourceColumnTypes(projection.source_column_types);
+
     projection_part_storage->createDirectories();
 
     /// If we need to calculate some columns to sort.

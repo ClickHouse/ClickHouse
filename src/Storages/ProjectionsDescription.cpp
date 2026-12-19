@@ -7,9 +7,12 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
 #include <Common/iota.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/Context.h>
@@ -129,6 +132,8 @@ ProjectionDescription ProjectionDescription::clone() const
     other.name = name;
     other.type = type;
     other.required_columns = required_columns;
+    other.column_read_only_to_count_rows = column_read_only_to_count_rows;
+    other.source_column_types = source_column_types;
     other.sample_block = sample_block;
     other.sample_block_for_keys = sample_block_for_keys;
     other.metadata = metadata;
@@ -279,8 +284,12 @@ std::pair<ProjectionPlanner, NamesAndTypes> planProjectionQuery(
         | std::views::filter([&](const auto & name) { return !ephemeral_columns.contains(name); })
         | std::ranges::to<Names>();
     /// one column is needed to count the rows
+    result.column_read_only_to_count_rows.clear();
     if (result.required_columns.empty())
-        result.required_columns.push_back(ExpressionActions::getSmallestColumn(columns.getAllPhysical()).name);
+    {
+        result.column_read_only_to_count_rows = ExpressionActions::getSmallestColumn(columns.getAllPhysical()).name;
+        result.required_columns.push_back(result.column_read_only_to_count_rows);
+    }
 
     return {std::move(planner), std::move(source_columns)};
 }
@@ -454,6 +463,63 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     return result;
 }
 
+static bool containsAliases(const ASTPtr & ast)
+{
+    if (!ast)
+        return false;
+    if (!ast->tryGetAlias().empty())
+        return true;
+    return std::ranges::any_of(ast->children, containsAliases);
+}
+
+ProjectionDescription::NullCheckArguments ProjectionDescription::getNullCheckArguments(const ASTPtr & query_ast, const ColumnsDescription & columns)
+{
+    NullCheckArguments result;
+
+    /// The nullability is taken from the stored expression and the columns of the table, not from the types of
+    /// the analyzed arguments: settings such as `cast_keep_nullable` can change the nullability of intermediate
+    /// expressions. An identifier is a column of the table only if the query has no aliases.
+    const auto * select = query_ast->as<ASTSelectQuery>();
+    if (!select || select->with() || containsAliases(query_ast))
+        return result;
+
+    ASTs pending = select->select()->children;
+    while (!pending.empty())
+    {
+        auto ast = std::move(pending.back());
+        pending.pop_back();
+        const auto * function = ast->as<ASTFunction>();
+        if (!function || function->name == "lambda" || function->isWindowFunction() || !function->arguments)
+            continue;
+
+        const auto & arguments = function->arguments->children;
+        Names argument_columns(arguments.size());
+        bool has_null_check = false;
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            const auto * argument = arguments[i]->as<ASTFunction>();
+            if (!argument || (argument->name != "isNull" && argument->name != "isNotNull")
+                || !argument->arguments || argument->arguments->children.size() != 1)
+                continue;
+            const auto * identifier = argument->arguments->children.front()->as<ASTIdentifier>();
+            if (!identifier)
+                continue;
+            const auto column = columns.tryGetPhysical(identifier->name());
+            if (column && !canContainNull(*column->type))
+            {
+                argument_columns[i] = identifier->name();
+                has_null_check = true;
+            }
+        }
+        if (has_null_check)
+            result.emplace(function->getColumnName(), std::move(argument_columns));
+
+        pending.insert(pending.end(), arguments.begin(), arguments.end());
+    }
+
+    return result;
+}
+
 void ProjectionDescription::fillProjectionDescriptionByQuery(
     ProjectionDescription & result,
     const ASTProjectionSelectQuery & query,
@@ -503,6 +569,78 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     const auto & query_node = query_tree->as<QueryNode &>();
 
     bool is_aggregate = query_node.hasGroupBy() || hasAggregateFunctionNodes(query_tree);
+
+    /// The analysis can fold an expression into a constant, e.g. `isNull(x)` for a non-nullable `x`, and then does not
+    /// read every physical column the declaration references. The states of existing projection parts can still depend
+    /// on such a column: keep it as a dependency, so that a change of the column (e.g. `MODIFY COLUMN x` from `Nullable`)
+    /// rebuilds the projection instead of keeping the states computed from the old values.
+    if (is_aggregate)
+    {
+        /// The table columns the resolved query references, also inside expressions folded into constants.
+        NameSet referenced_table_columns;
+        /// Column nodes are bound to their sources, so the parameters of lambdas, the aliases of `WITH` and
+        /// the columns of another table read by a subquery are not taken for columns of the table.
+        /// A constant keeps the expression it was folded from.
+        /// A shared node, such as an alias substituted in several places, is expanded once.
+        const auto & table_node = query_node.getJoinTreeNode();
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited{query_tree.get()};
+        VectorWithMemoryTracking<const IQueryTreeNode *> pending{query_tree.get()};
+        auto push = [&](const IQueryTreeNode * node)
+        {
+            if (visited.insert(node).second)
+                pending.push_back(node);
+        };
+        while (!pending.empty())
+        {
+            const auto * node = pending.back();
+            pending.pop_back();
+            if (const auto * column = node->as<ColumnNode>())
+            {
+                if (column->getColumnSourceOrNull() == table_node)
+                    referenced_table_columns.insert(column->getColumnName());
+            }
+            else if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression())
+            {
+                push(constant->getSourceExpression().get());
+            }
+            for (const auto & child : node->getChildren())
+                if (child)
+                    push(child.get());
+        }
+        NameSet required(result.required_columns.begin(), result.required_columns.end());
+        for (const auto & name : referenced_table_columns)
+            if (columns.hasPhysical(name) && required.insert(name).second)
+                result.required_columns.push_back(name);
+        /// The stored states depend on a column the query references, also when it was taken to count the rows.
+        if (referenced_table_columns.contains(result.column_read_only_to_count_rows))
+            result.column_read_only_to_count_rows.clear();
+
+        /// A query can read the states of such a function for its own null check, which is folded into a constant,
+        /// only from the projection parts whose states were computed while the column was not nullable.
+        /// Each projection part records these columns when it is written.
+        NameSet null_check_columns;
+        for (const auto & [_, argument_columns] : getNullCheckArguments(result.query_ast, columns))
+            for (const auto & name : argument_columns)
+                if (!name.empty())
+                    null_check_columns.insert(name);
+        /// The other expressions of such a projection are matched by their analysis with the current types of their
+        /// columns too (`ifNull(v, 10)` is folded into `v` for a non-nullable `v`, also for a nullable element of
+        /// a `Tuple`), so record the type of every source column, nullable or not.
+        result.source_column_types.clear();
+        if (!null_check_columns.empty())
+        {
+            for (const auto & name : result.required_columns)
+            {
+                if (name == result.column_read_only_to_count_rows)
+                    continue;
+                /// A source column can be a subcolumn (`v.a`), whose type can change without a change of the
+                /// nullability of the column (`Tuple(a Nullable(UInt64))` into `Tuple(a UInt64)`).
+                if (const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
+                    result.source_column_types.emplace_back(name, column->type->getName());
+            }
+        }
+        std::ranges::sort(result.source_column_types);
+    }
 
     {
         ConvertToASTOptions ast_options;

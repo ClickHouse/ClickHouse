@@ -7519,6 +7519,19 @@ Possible values:
 - 1 — A usable projection is chosen regardless of its estimated cost.
 )", 0, \
         {"26.10", false, false, "New setting: choose a usable projection regardless of its estimated cost, like `force_optimize_projection`, but without failing the query when no projection is used."}) \
+    DECLARE(Bool, optimize_use_projections_with_folded_null_checks, true, R"(
+Allows an aggregate [projection](/reference/engines/table-engines/mergetree-family/mergetree#projections) to serve a query whose aggregate function arguments contain `isNull(c)` or `isNotNull(c)` (`c IS NULL`, `c IS NOT NULL`) over a non-nullable column `c`, for example `SELECT countIf(c IS NULL) FROM t` with `PROJECTION p (SELECT countIf(c IS NULL))`. Such a null check is folded into a constant by the analyzer, so without this setting the projection cannot be matched. Only null checks written directly over a physical column in the projection are matched, not over an `ALIAS` column or an alias of `WITH`.
+
+The analyzer also removes the `-If` combinator from a function whose condition is always true, so `countIf(c IS NOT NULL)` and `sumIf(v, c IS NOT NULL)` of a query become `count()` and `sum(v)`. With this setting, they are calculated from the states of `countIf(c IS NOT NULL)` and `sumIf(v, c IS NOT NULL)` of the projection. This does not apply to a function with a `Nullable` argument, such as `sumIf(v, c IS NOT NULL)` for a `Nullable` `v`: its state with the combinator is not the state of the function without it, and the query is calculated from the table.
+
+A projection part is used only if it records that its states were computed from the current types of all source columns of the projection, so from a non-nullable `c` (the analyzer also folds other expressions by the types of their columns, for example `ifNull(v, 10)` into `v`); other parts are read from the table. Projection parts written by versions before 27.1 do not have this record, because such a part can hold states computed from a `c` that was `Nullable` at that time. They are rebuilt when their parts are merged, or by `ALTER TABLE ... CLEAR PROJECTION` followed by `ALTER TABLE ... MATERIALIZE PROJECTION`: `MATERIALIZE PROJECTION` alone does not rebuild projection parts that already exist.
+
+Possible values:
+
+- 0 — Such projections are not used for these queries.
+- 1 — Such projections can be used for these queries.
+)", 0, \
+        {"27.1", false, true, "New setting: allow aggregate projections to serve queries with `IS NULL` / `IS NOT NULL` over non-nullable columns, which the analyzer folds into constants."}) \
     DECLARE(String, force_optimize_projection_name, "", R"(
 If it is set to a non-empty string, check that this projection is used in the query at least once.
 

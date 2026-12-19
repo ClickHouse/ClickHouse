@@ -274,6 +274,11 @@ public:
     const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes() const { return secondary_index_column_types; }
     void setSecondaryIndexColumnTypes(SecondaryIndexColumnTypes value) { secondary_index_column_types = std::move(value); }
 
+    /// See `source_column_types`. Never null.
+    std::shared_ptr<const NameToNameVector> getSourceColumnTypes() const;
+    void setSourceColumnTypes(NameToNameVector value);
+    void writeSourceColumnTypes(WriteBuffer & out) const;
+
     const PartSerializations & getSerializations() const { return *serializations; }
 
     SerializationPtr getSerialization(const String & column_name) const;
@@ -757,6 +762,9 @@ public:
     /// type the part has not materialized itself (a JSON type hint applied lazily).
     static constexpr auto SECONDARY_INDEX_COLUMN_TYPES_FILE_NAME = "secondary_index_column_types.json";
 
+    /// See `source_column_types`. Present only in a projection part, and only when the list is not empty.
+    static constexpr auto SOURCE_COLUMN_TYPES_FILE_NAME = "source_column_types.txt";
+
     static constexpr auto METADATA_VERSION_FILE_NAME = "metadata_version.txt";
 
     /// File that lists persisted system columns whose stored values became stale.
@@ -1008,6 +1016,21 @@ private:
 
     /// See SecondaryIndexColumnTypes. Empty for almost every part.
     SecondaryIndexColumnTypes secondary_index_column_types;
+
+    /// For a projection part: the source columns of a projection which checks a column with `isNull` or `isNotNull`,
+    /// with the names of the types they had when the states of this part were computed
+    /// (`ProjectionDescription::source_column_types`). The analysis of a query folds `isNull(x)` into 0 for
+    /// a non-nullable `x` (and other expressions by the types of their columns, e.g. `ifNull(v, 10)` into `v`),
+    /// and such a query can read these states only if they were computed from the same types.
+    /// The type which the parent part stores now does not prove it: a type mutation does not rewrite a column which
+    /// the parent part does not store, and the part could be written by a version which did not rebuild the projection
+    /// when the nullability of `x` changed.
+    /// Sorted. Empty for almost every part, and for a projection part that does not record it.
+    /// The list is set when the part is written. For an existing part, it is read from the file on the first use, and
+    /// only if the checksums of the part have the file: the load of a part does not look for a file which almost no
+    /// part has, and the list is found for a part however its other data was loaded.
+    mutable std::mutex source_column_types_mutex;
+    mutable std::shared_ptr<const NameToNameVector> source_column_types TSA_GUARDED_BY(source_column_types_mutex);
 
     /// Serializations for every columns and subcolumns by their names.
     /// Shared across parts of the table with the same serialization kinds; the per-column pieces

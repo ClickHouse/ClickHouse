@@ -466,6 +466,19 @@ static bool partHasPendingMetadataMutationsOnColumns(
     return false;
 }
 
+/// The states of a projection part can be read for a null check folded into a constant only if they were computed
+/// with the same constant, that is, from non-nullable columns, and if the other expressions were computed from the
+/// same types (the analysis folds `ifNull(v, 10)` into `v` for a non-nullable `v`). The projection part records the
+/// types of its source columns when it is written (`IMergeTreeDataPart::getSourceColumnTypes`). The type which the
+/// parent part stores now does not prove it: a type mutation does not rewrite a column which the parent part does not
+/// store, and a version which did not record the types could keep the states computed from a nullable column after
+/// its type was changed, and keep them through merges. A projection part without the same record is not used.
+static bool projectionPartRecordsSourceColumnTypes(const IMergeTreeDataPart & projection_part, const NameToNameVector & column_types)
+{
+    const auto recorded_types = projection_part.getSourceColumnTypes();
+    return std::ranges::includes(*recorded_types, column_types);
+}
+
 /// Projection candidate analysis is an optional optimization: when the filter does not constrain
 /// a projection's primary key, the candidate is rejected, not the query. The `force_primary_key`
 /// and `force_index_by_date` guardrails apply to the main table read, which is analyzed with the
@@ -522,7 +535,8 @@ bool analyzeProjectionCandidate(
             && projectionPartHasRequiredColumns(
                 *projection_part, *part_with_ranges.data_part, *candidate.projection, parent_metadata, part_column_names)
             && !partHasPendingMetadataMutationsOnColumns(
-                parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, part_column_names))
+                parent_mutations_snapshot, part_with_ranges.data_part, *candidate.projection, part_column_names)
+            && projectionPartRecordsSourceColumnTypes(*projection_part, candidate.source_column_types))
         {
             projection_parts.push_back(RangesInDataPart(
                 projection_part,

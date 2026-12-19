@@ -3331,6 +3331,57 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
     setColumns(loaded_columns, infos, *loaded_metadata_version);
 }
 
+std::shared_ptr<const NameToNameVector> IMergeTreeDataPart::getSourceColumnTypes() const
+{
+    std::lock_guard lock(source_column_types_mutex);
+    if (source_column_types)
+        return source_column_types;
+
+    NameToNameVector column_types;
+    if (isProjectionPart() && checksums.files.contains(SOURCE_COLUMN_TYPES_FILE_NAME))
+    {
+        auto source_column_types_file = readFileIfExists(SOURCE_COLUMN_TYPES_FILE_NAME);
+        if (!source_column_types_file)
+            throw Exception(
+                ErrorCodes::NO_FILE_IN_DATA_PART,
+                "Part {} has no file {}, which its checksums list",
+                getDataPartStorage().getFullPath(), SOURCE_COLUMN_TYPES_FILE_NAME);
+
+        while (!source_column_types_file->eof())
+        {
+            auto & [column_name, type_name] = column_types.emplace_back();
+            readEscapedString(column_name, *source_column_types_file);
+            assertChar('\t', *source_column_types_file);
+            readEscapedString(type_name, *source_column_types_file);
+            assertChar('\n', *source_column_types_file);
+        }
+    }
+
+    source_column_types = std::make_shared<const NameToNameVector>(std::move(column_types));
+    return source_column_types;
+}
+
+void IMergeTreeDataPart::setSourceColumnTypes(NameToNameVector value)
+{
+    std::ranges::sort(value);
+    value.erase(std::unique(value.begin(), value.end()), value.end());
+
+    std::lock_guard lock(source_column_types_mutex);
+    source_column_types = std::make_shared<const NameToNameVector>(std::move(value));
+}
+
+void IMergeTreeDataPart::writeSourceColumnTypes(WriteBuffer & out) const
+{
+    /// A name and a type per line. The list is sorted, so the file is the same on every replica.
+    for (const auto & [column_name, type_name] : *getSourceColumnTypes())
+    {
+        writeEscapedString(column_name, out);
+        writeChar('\t', out);
+        writeEscapedString(type_name, out);
+        writeChar('\n', out);
+    }
+}
+
 void IMergeTreeDataPart::setColumnsSubstreams(const ColumnsSubstreams & columns_substreams_, bool validate_against_loaded_columns)
 {
     /// The interned list is shared between parts and outlives the query, so it is not charged to it;
