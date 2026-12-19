@@ -1,5 +1,7 @@
 #pragma once
 
+#include <unordered_set>
+
 #include <Analyzer/IQueryTreePass.h>
 
 namespace DB
@@ -13,6 +15,14 @@ namespace DB
 class AggregateFunctionOfGroupByKeysPass final : public IQueryTreePass
 {
 public:
+    /// The contexts of the queries where a function is replaced with a key that can have another value.
+    using Queries = std::shared_ptr<std::unordered_set<ContextPtr>>;
+
+    explicit AggregateFunctionOfGroupByKeysPass(Queries queries_with_changed_result_)
+        : queries_with_changed_result(std::move(queries_with_changed_result_))
+    {
+    }
+
     String getName() override { return "AggregateFunctionOfGroupByKeys"; }
 
     String getDescription() override
@@ -22,6 +32,8 @@ public:
 
     void run(QueryTreeNodePtr & query_tree_node, ContextPtr context) override;
 
+private:
+    Queries queries_with_changed_result;
 };
 
 }

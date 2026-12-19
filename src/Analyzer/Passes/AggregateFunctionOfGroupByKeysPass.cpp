@@ -1,11 +1,19 @@
 #include <Analyzer/Passes/AggregateFunctionOfGroupByKeysPass.h>
 
+#include <functional>
+
+#include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/LambdaNode.h>
+#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
+
+#include <Common/checkStackSize.h>
 
 #include <Core/Settings.h>
 
@@ -18,6 +26,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool optimize_aggregators_of_group_by_keys;
@@ -38,13 +47,33 @@ public:
     using Base = InDepthQueryTreeVisitorWithContext<EliminateFunctionVisitor>;
     using Base::Base;
 
-    using GroupByKeysStack = std::vector<QueryTreeNodePtrWithLocalHashSet>;
+    struct GroupByKeys
+    {
+        QueryTreeNodePtrWithLocalHashSet keys;
+        /// Keys that are not in every grouping set, and the subexpressions of all keys. Other keys have default values in the sets
+        /// without them, also if they are functions of `keys`: neither `max(negate(x))` nor `negate(max(x))` may become the key
+        /// `negate(x)`. And `max(x) + y` may not become the key `x + y` if `y` is such a key.
+        QueryTreeNodePtrWithLocalHashIgnoreAliasesSet parts_of_other_keys;
+        /// `WITH FILL` generates different values for a key and for an aggregate function of it. Filters are calculated before that.
+        bool only_in_filters = false;
+        /// The result of a remote server can depend on the aliases, so the functions are replaced regardless of the above.
+        bool depends_on_aliases = false;
+    };
+
+    using GroupByKeysStack = std::vector<GroupByKeys>;
 
     bool collecting_output_nodes = true;
+    std::unordered_set<ContextPtr> queries_with_changed_result;
 
     void enterImpl(QueryTreeNodePtr & node)
     {
         bool is_filter_root = std::exchange(entering_filter_section, false);
+
+        if (isArrayJoinFunction(node))
+            ++array_join_depth;
+        if (mustStayEqualToOutput(node))
+            ++equal_to_output_depth;
+
         if (!getSettings()[Setting::optimize_aggregators_of_group_by_keys])
             return;
 
@@ -65,6 +94,15 @@ public:
             {
                 if (!filter_root)
                     output_nodes.insert(node.get());
+            }
+            else if (
+                filter_root && group_by_keys_stack.back().only_in_filters && output_nodes.contains(node.get())
+                && hasAggregateFunctionNodes(node) && !containsCorrelatedSubquery(node))
+            {
+                /// An alias shared with an output position, which is not rewritten: rewrite a copy.
+                node = node->clone();
+                if (is_filter_root)
+                    filter_root = node.get();
             }
             else if (filter_root && output_nodes.contains(node.get()))
             {
@@ -102,12 +140,15 @@ public:
         else
         {
             QueryTreeNodePtrWithLocalHashSet group_by_keys;
+            QueryTreeNodePtrWithLocalHashSet keys_of_some_sets;
             bool first_grouping_set = true;
             for (auto & group_key : query_node->getGroupBy().getNodes())
             {
                 /// For grouping sets case collect only keys that are presented in every set.
                 if (auto * list = group_key->as<ListNode>())
                 {
+                    keys_of_some_sets.insert(list->getNodes().begin(), list->getNodes().end());
+
                     if (first_grouping_set)
                     {
                         for (auto & group_elem : list->getNodes())
@@ -130,13 +171,54 @@ public:
                     group_by_keys.insert(group_key);
                 }
             }
-            group_by_keys_stack.push_back(std::move(group_by_keys));
+
+            for (const auto & group_key : group_by_keys)
+                keys_of_some_sets.erase(group_key);
+
+            QueryTreeNodePtrWithLocalHashIgnoreAliasesSet parts_of_other_keys;
+            QueryTreeNodes nodes_to_visit;
+            for (const auto & group_key : keys_of_some_sets)
+                nodes_to_visit.push_back(group_key.node);
+
+            if (!keys_of_some_sets.empty())
+            {
+                for (const auto & group_key : group_by_keys)
+                    for (const auto & child : group_key.node->getChildren())
+                        if (child)
+                            nodes_to_visit.push_back(child);
+            }
+
+            while (!nodes_to_visit.empty())
+            {
+                auto part = std::move(nodes_to_visit.back());
+                nodes_to_visit.pop_back();
+
+                if (!parts_of_other_keys.insert(part).second)
+                    continue;
+
+                for (const auto & child : part->getChildren())
+                    if (child)
+                        nodes_to_visit.push_back(child);
+            }
+
+            const bool has_with_fill = std::ranges::any_of(
+                query_node->getOrderBy().getNodes(),
+                [](const QueryTreeNodePtr & sort_node) { return sort_node->as<SortNode &>().withFill(); });
+
+            const bool depends_on_aliases = !collecting_output_nodes && dependsOnAliases(node);
+            group_by_keys_stack.push_back(
+                {std::move(group_by_keys), std::move(parts_of_other_keys), has_with_fill && !depends_on_aliases, depends_on_aliases});
         }
     }
 
     /// Now we visit all nodes in QueryNode, we should remove group_by_keys from stack.
     void leaveImpl(QueryTreeNodePtr & node)
     {
+        if (isArrayJoinFunction(node))
+            --array_join_depth;
+        if (mustStayEqualToOutput(node))
+            --equal_to_output_depth;
+
         if (!getSettings()[Setting::optimize_aggregators_of_group_by_keys])
             return;
 
@@ -207,6 +289,69 @@ public:
 
 private:
 
+    static bool isArrayJoinFunction(const QueryTreeNodePtr & node)
+    {
+        const auto * function_node = node->as<FunctionNode>();
+        return function_node && function_node->getFunctionName() == "arrayJoin";
+    }
+
+    static bool hasAliases(const QueryTreeNodePtr & node, const std::function<bool(const QueryTreeNodePtr &)> & predicate)
+    {
+        if (!node || node->as<LambdaNode>() || isTableExpressionNodeType(node->getNodeType()))
+            return false;
+
+        checkStackSize();
+        return (node->hasAlias() && predicate(node))
+            || std::ranges::any_of(node->getChildren(), [&](const QueryTreeNodePtr & child) { return hasAliases(child, predicate); });
+    }
+
+    [[nodiscard]] bool dependsOnAliases(const QueryTreeNodePtr & node) const
+    {
+        if (hasFunctionThatWritesArgumentNames(node))
+            return true;
+
+        /// A positional argument keeps the aliases that the projection loses. A remote server can find them by name, or find
+        /// different definitions of them. Both keep the aliases in the body of a SQL UDF or of a lambda in `WITH`.
+        const auto & query_node = node->as<QueryNode &>();
+        const auto is_lost = [&](const QueryTreeNodePtr & expression)
+        {
+            return !hasAliases(
+                query_node.getProjectionNode(),
+                [&](const QueryTreeNodePtr & other) { return other->getAlias() == expression->getAlias(); });
+        };
+        for (const auto & clause : {query_node.getGroupByNode(), query_node.getOrderByNode(), query_node.getLimitByNode()})
+            if (hasAliases(clause, is_lost))
+                return true;
+
+        const auto & columns = query_node.getProjectionColumns();
+        const bool finds_by_name
+            = query_node.hasInterpolate() || getSettings()[Setting::analyzer_compatibility_join_using_top_level_identifier];
+        for (const auto & clause : query_node.getChildren())
+        {
+            /// A result column is sent with its name instead of the alias.
+            const auto is_used = [&](const QueryTreeNodePtr & expression)
+            {
+                return (clause != query_node.getProjectionNode() || !std::ranges::contains(clause->getChildren(), expression))
+                    && (finds_by_name || std::ranges::contains(columns, expression->getAlias(), &NameAndTypePair::name));
+            };
+            if (hasAliases(clause, is_used))
+                return true;
+        }
+        return false;
+    }
+
+    /// Whether the function cannot be rewritten only in a filter: `rand(max(x))` in a filter and in the output is the same value,
+    /// and an alias (it is kept in the body of a lambda function) cannot have different definitions.
+    static bool mustStayEqualToOutput(const QueryTreeNodePtr & node)
+    {
+        const auto * function_node = node->as<FunctionNode>();
+        if (!function_node || function_node->isAggregationCall())
+            return false;
+
+        const auto function = function_node->getFunction();
+        return node->hasAlias() || !function || !function->isDeterministicInScopeOfQuery() || function->isStateful();
+    }
+
     struct NodeWithInfo
     {
         QueryTreeNodePtr node;
@@ -255,10 +400,12 @@ private:
         return adaptor->getFunction()->useDefaultImplementationForLowCardinalityColumns();
     }
 
-    bool aggregationCanBeEliminated(QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & group_by_keys)
+    bool aggregationCanBeEliminated(QueryTreeNodePtr & node, const GroupByKeys & group_by_keys)
     {
-        if (group_by_keys.empty())
+        if (group_by_keys.keys.empty())
             return false;
+
+        bool changes_result = array_join_depth != 0 || (group_by_keys.only_in_filters && (!filter_root || equal_to_output_depth != 0));
 
         auto * function = node->as<FunctionNode>();
         if (!function || !function->isAggregationCall())
@@ -296,8 +443,13 @@ private:
         if (function_arguments.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a single argument of function '{}' but received {}", function->getFunctionName(), function_arguments.size());
 
-        if (!recursiveRemoveLowCardinality(function->getResultType())->equals(*recursiveRemoveLowCardinality(function_arguments[0]->getResultType())))
+        const auto result_type = recursiveRemoveLowCardinality(function->getResultType());
+        const auto argument_type = recursiveRemoveLowCardinality(function_arguments[0]->getResultType());
+        if (!result_type->equals(*argument_type))
             return false;
+
+        /// Types with a custom name, like `Bool`, are equal to the types without it.
+        changes_result |= result_type->getName() != argument_type->getName();
 
         candidates.push_back({ function_arguments[0], true });
 
@@ -307,7 +459,12 @@ private:
             auto [candidate, parents_are_only_deterministic] = candidates.back();
             candidates.pop_back();
 
-            bool found = group_by_keys.contains(candidate);
+            changes_result |= !group_by_keys.parts_of_other_keys.empty() && group_by_keys.parts_of_other_keys.contains(candidate);
+
+            bool found = group_by_keys.keys.contains(candidate);
+
+            /// For example, `arrayJoin` of a key has several values in a group.
+            changes_result |= found && !parents_are_only_deterministic;
 
             switch (candidate->getNodeType())
             {
@@ -340,10 +497,17 @@ private:
             }
         }
 
-        return true;
+        if (changes_result && group_by_keys.depends_on_aliases)
+            queries_with_changed_result.insert(getContext());
+
+        return !changes_result || group_by_keys.depends_on_aliases;
     }
 
     GroupByKeysStack group_by_keys_stack;
+
+    /// Equal `arrayJoin` functions are the same one, so `arrayJoin(max(x))` may not become `arrayJoin(x)`.
+    size_t array_join_depth = 0;
+    size_t equal_to_output_depth = 0;
 
     /// Root of the WHERE/PREWHERE/HAVING/QUALIFY section of the current query being visited, if any.
     const IQueryTreeNode * filter_root = nullptr;
@@ -365,6 +529,7 @@ void AggregateFunctionOfGroupByKeysPass::run(QueryTreeNodePtr & query_tree_node,
     eliminator.visit(query_tree_node);
     eliminator.collecting_output_nodes = false;
     eliminator.visit(query_tree_node);
+    *queries_with_changed_result = std::move(eliminator.queries_with_changed_result);
 }
 
 };

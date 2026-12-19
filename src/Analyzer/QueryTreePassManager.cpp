@@ -323,7 +323,8 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<DistanceTransposedPartialReadsPass>());
 
     /// should before AggregateFunctionsArithmeticOperationsPass
-    manager.addPass(std::make_unique<AggregateFunctionOfGroupByKeysPass>());
+    auto queries_with_changed_result = std::make_shared<std::unordered_set<ContextPtr>>();
+    manager.addPass(std::make_unique<AggregateFunctionOfGroupByKeysPass>(queries_with_changed_result));
 
     manager.addPass(std::make_unique<AggregateFunctionsArithmeticOperationsPass>());
     manager.addPass(std::make_unique<UniqInjectiveFunctionsEliminationPass>());
@@ -359,7 +360,7 @@ void addQueryTreePasses(
 
     manager.addPass(std::make_unique<OrderByTupleEliminationPass>());
 
-    manager.addPass(std::make_unique<OptimizeLimitByFunctionKeysPass>());
+    manager.addPass(std::make_unique<OptimizeLimitByFunctionKeysPass>(queries_with_changed_result));
     manager.addPass(std::make_unique<OptimizeLimitByInjectiveFunctionsPass>());
 
     manager.addPass(std::make_unique<OrderByLimitByDuplicateEliminationPass>());

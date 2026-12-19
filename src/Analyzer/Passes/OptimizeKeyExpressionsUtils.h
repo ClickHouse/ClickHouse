@@ -18,11 +18,23 @@ class QueryNode;
 
 /// Returns true if `node` is an ordinary deterministic function computed only from `keys` (every
 /// column it reads is one of the keys). Such a value is the same for all rows in a group, so this
-/// key can be dropped without changing the grouping.
-bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & keys);
+/// key can be dropped without changing the grouping. The values of `aggregation_keys` are not
+/// computed from the columns they read.
+bool isExpressionFunctionOfKeys(
+    const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & keys, const QueryTreeNodes & aggregation_keys = {});
 
 /// Removes, in place, every key that is a function of the other keys.
-void removeKeysThatAreFunctionsOfOtherKeys(QueryTreeNodes & keys);
+void removeKeysThatAreFunctionsOfOtherKeys(
+    QueryTreeNodes & keys,
+    const QueryTreeNodes & aggregation_keys = {},
+    const QueryTreeNodePtrWithLocalHashIgnoreAliasesSet & keys_to_keep = {});
+
+/// Whether `query` has `formatRow` or a named `tuple`. A remote server calculates them with other names of arguments
+/// (https://github.com/ClickHouse/ClickHouse/issues/130512), so such a query must not start to return other results.
+bool hasFunctionThatWritesArgumentNames(const QueryTreeNodePtr & query);
+
+/// The arguments of the functions `grouping` of `query`, which must be `GROUP BY` keys.
+QueryTreeNodePtrWithLocalHashIgnoreAliasesSet getGroupingFunctionArguments(const QueryTreeNodePtr & query);
 
 /// Returns a new key list with injective functions replaced by their non-constant arguments. An
 /// injective function gives the same grouping as its arguments, so the result does not change. When
