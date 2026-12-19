@@ -21,6 +21,8 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypesDecimal.h>
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferValidUTF8.h>
@@ -430,7 +432,11 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
         }
         case TypeIndex::DateTime64:
         {
-            writeBSONNumber<ColumnDecimal<DateTime64>, Decimal64>(BSONType::DATETIME, column, row_num, name, out);
+            const auto & datetime_column = assert_cast<const ColumnDecimal<DateTime64> &>(column);
+            auto milliseconds = convertDecimals<DataTypeDateTime64, DataTypeDateTime64>(
+                datetime_column.getElement(row_num), datetime_column.getScale(), BSON_DATETIME_SCALE);
+            writeBSONTypeAndKeyName(BSONType::DATETIME, name, out);
+            writeBinaryLittleEndian(milliseconds.value, out);
             break;
         }
         case TypeIndex::Decimal64:
