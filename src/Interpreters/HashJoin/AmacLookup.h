@@ -95,6 +95,7 @@ enum class AmacStepResult : UInt8
 };
 
 /// `start` fills a slot, or returns `false` if it handled the row synchronously.
+/// `finish` runs once after the last `step`.
 /// `amacRun` copies `policy_arg`, so `Policy` must write outputs through pointers or references.
 template <typename Policy>
 void amacRun(Policy & policy_arg, size_t rows)
@@ -141,6 +142,8 @@ void amacRun(Policy & policy_arg, size_t rows)
                 active &= ~(UInt64{1} << s);
         }
     }
+
+    policy.finish(ring);
 }
 
 template <typename KeyGetter, typename Map, bool robin_hood, bool fast_path, typename OnRow, bool prefetch_used_flags>
@@ -177,6 +180,15 @@ struct AmacFindPolicy
     template <size_t tag, bool present, typename T>
     using RingArray = std::conditional_t<present, std::array<T, amac_ring_size>, Empty<tag>>;
 
+    /// A match whose used flag is being prefetched (see `deferHit`).
+    static constexpr bool defers_hits = prefetch_used_flags && !prefetch_asof;
+    struct DeferredHit
+    {
+        const Cell * cell;
+        size_t offset;
+        size_t row;
+    };
+
     struct Ring
     {
         std::array<const Cell *, amac_ring_size> cell{};
@@ -186,9 +198,10 @@ struct AmacFindPolicy
         [[no_unique_address]] RingArray<1, !one_bucket, UInt8> bucket{};
         /// Starting at `INT32_MIN` keeps the distance negative and disables the Robin Hood miss rule for linear buckets.
         [[no_unique_address]] RingArray<2, robin_hood, Int32> distance{};
-        /// A nonzero offset identifies the cell whose used flag we prefetched.
-        [[no_unique_address]] RingArray<3, prefetch_used_flags && !prefetch_asof, size_t> pending_offset{};
+        [[no_unique_address]] RingArray<3, defers_hits, DeferredHit> deferred{};
         [[no_unique_address]] RingArray<4, prefetch_asof, AsofStage> stage{};
+        /// The number of matches ever deferred. The last `amac_ring_size` of them are waiting in `deferred`.
+        [[no_unique_address]] std::conditional_t<defers_hits, size_t, Empty<5>> deferred_count{};
     };
 
     using KeyGetterField = std::conditional_t<
@@ -263,6 +276,34 @@ struct AmacFindPolicy
         return AmacStepResult::Done;
     }
 
+    /// Prefetches the used flag of a match and frees the slot. The match waits in `ring.deferred` and is handled
+    /// `amac_ring_size` matches later, when the flag has arrived. Parking the slot for another step instead would make
+    /// the slot's next step unpredictable: whether it handles a match or searches.
+    ALWAYS_INLINE AmacStepResult deferHit(Ring & ring, size_t s, const Cell * cell, size_t offset)
+    {
+        __builtin_prefetch(used_flags + offset, 0, 3);
+        DeferredHit & entry = ring.deferred[ring.deferred_count % amac_ring_size];
+        if (ring.deferred_count >= amac_ring_size)
+            on_row(entry.row, first + entry.row, AmacFound<Cell>{entry.cell, entry.offset});
+        entry = {cell, offset, ring.row[s]};
+        ++ring.deferred_count;
+        return AmacStepResult::Done;
+    }
+
+    /// Handles the matches still waiting in `ring.deferred`, oldest first.
+    ALWAYS_INLINE void finish(Ring & ring)
+    {
+        if constexpr (defers_hits)
+        {
+            const size_t count = ring.deferred_count;
+            for (size_t k = count > amac_ring_size ? count - amac_ring_size : 0; k < count; ++k)
+            {
+                const DeferredHit & entry = ring.deferred[k % amac_ring_size];
+                on_row(entry.row, first + entry.row, AmacFound<Cell>{entry.cell, entry.offset});
+            }
+        }
+    }
+
     ALWAYS_INLINE bool start(Ring & ring, size_t s, size_t i)
     {
         const size_t ind = first + i;
@@ -333,14 +374,6 @@ struct AmacFindPolicy
                     break;
             }
         }
-        else if constexpr (prefetch_used_flags)
-        {
-            if (const size_t offset = ring.pending_offset[s])
-            {
-                ring.pending_offset[s] = 0;
-                return hit(ring, s, cell, offset);
-            }
-        }
         if (cell->isZero(no_state))
             return miss(ring, s);
         const StoredKey & key = ring.key[s];
@@ -360,9 +393,7 @@ struct AmacFindPolicy
                 const size_t offset = cellOffset(ring, s, cell);
                 if (!used_flags)
                     return hit(ring, s, cell, offset);
-                __builtin_prefetch(used_flags + offset, 0, 3);
-                ring.pending_offset[s] = offset;
-                return AmacStepResult::Advance;
+                return deferHit(ring, s, cell, offset);
             }
             else
                 return hit(ring, s, cell, cellOffset(ring, s, cell));

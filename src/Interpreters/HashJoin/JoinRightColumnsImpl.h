@@ -844,8 +844,7 @@ NO_INLINE size_t findKeysAndAddAmacMatches(JoinRightColumnsData & data)
     constexpr bool prefetch_used_flags = Handling::used_flag_action != UsedFlagAction::None;
     AmacMatchAdder<Handling, layout> adder(data);
     ProfileEvents::increment(ProfileEvents::JoinProbeAmacRows, data.batch_rows);
-    /// The used flags take one byte per cell. Prefetching one costs the ring one more step for each match, and pays only
-    /// when the flags do not fit in the L2 cache.
+    /// The used flags take one byte per cell. Prefetching them pays only when they do not fit in the L2 cache.
     const UInt8 * flags_to_prefetch = nullptr;
     if constexpr (prefetch_used_flags)
         if (data.tables[0]->bufferSizeInCells() > getMinBytesForPrefetchInJoin())
