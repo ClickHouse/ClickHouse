@@ -716,7 +716,7 @@ static bool writeConsolidatedManifestFile(
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
             "OPTIMIZE TABLE ... MANIFEST is not supported for Iceberg tables with partition values that cannot be written: "
-            "e.g. of a nested or `binary` source column");
+            "e.g. of a nested source column");
 
     // Create file name generator for new metadata files
     FileNamesGenerator generator(
