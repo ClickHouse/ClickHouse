@@ -20,6 +20,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+trap 'rm -f "${CLICKHOUSE_TMP}/05211_${CLICKHOUSE_DATABASE}_"*.log' EXIT
+
 ${CLICKHOUSE_CLIENT} --query "
 DROP TABLE IF EXISTS t_pr_ai;
 DROP TABLE IF EXISTS t_pr_ai_2;
@@ -41,19 +43,19 @@ pr_settings="SETTINGS automatic_parallel_replicas_mode = 0, enable_parallel_repl
 # distributes depends on the plan the randomized settings produce.
 # The row count of mergeTreeAnalyzeIndexes follows the number of active parts, which randomized
 # insert settings may change, so the analysis is asserted to be non-empty rather than exact.
+# The coordinators are counted in the server logs sent to the client over the query's own connection,
+# because system.text_log drops entries when the async logger's queue is full.
 report() {
     local label="$1" query="$2" expect="$4"
     local query_id="05211_${CLICKHOUSE_DATABASE}_$3"
+    local log_file="${CLICKHOUSE_TMP}/${query_id}.log"
     local res ok=0
-    res=$(${CLICKHOUSE_CLIENT} --query_id "$query_id" --query "$query $pr_settings" 2>&1)
+    : > "$log_file"
+    res=$(${CLICKHOUSE_CLIENT} --query_id "$query_id" --send_logs_level=debug --server_logs_file="$log_file" \
+        --query "$query $pr_settings" 2>&1)
     [[ $res =~ ^[0-9]+$ ]] && [ "$res" -ge 1 ] && ok=1
-    ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS text_log"
     local coordinators
-    coordinators=$(${CLICKHOUSE_CLIENT} --query "
-        SELECT count()
-        FROM system.text_log
-        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$query_id'
-          AND message LIKE '%Creating parallel replicas coordinator%'")
+    coordinators=$(grep -c -F " {${query_id}} <Debug> ParallelReplicasReadingCoordinator: Creating parallel replicas coordinator" "$log_file")
     if [ "$expect" = positive ]; then
         echo "$label: analysis ok $ok, any coordinator $(( coordinators > 0 ? 1 : 0 ))"
     else
@@ -88,14 +90,12 @@ report 'uncorrelated predicate' \
 # assertion above would also hold on a server that cannot use parallel replicas.
 # An aggregate over a column, not count(), so that the query is not answered from part metadata.
 plain_id="05211_${CLICKHOUSE_DATABASE}_plain"
-${CLICKHOUSE_CLIENT} --query_id "$plain_id" --query "SELECT sum(key) FROM t_pr_ai_2 $pr_settings" > /dev/null
-${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS text_log"
+plain_log="${CLICKHOUSE_TMP}/${plain_id}.log"
+: > "$plain_log"
+${CLICKHOUSE_CLIENT} --query_id "$plain_id" --send_logs_level=debug --server_logs_file="$plain_log" \
+    --query "SELECT sum(key) FROM t_pr_ai_2 $pr_settings" > /dev/null
 echo -n 'plain query uses parallel replicas: '
-${CLICKHOUSE_CLIENT} --query "
-    SELECT count() > 0
-    FROM system.text_log
-    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$plain_id'
-      AND message LIKE '%Creating parallel replicas coordinator%'"
+grep -q -F " {${plain_id}} <Debug> ParallelReplicasReadingCoordinator: Creating parallel replicas coordinator" "$plain_log" && echo 1 || echo 0
 
 # The analysis must return the same ranges with and without parallel replicas.
 echo -n 'correlated predicate result matches non-parallel: '
