@@ -1818,6 +1818,8 @@ The server successfully detected this situation and will download merged part fr
     M(KeeperLogsEntryReadFromCommitReadAhead, "Number of log entries served to the commit thread from the commit read-ahead reader's decoded window (fast-path pop or first-of-window drain pop)", ValueType::Number) \
     M(KeeperChangelogWrittenBytes, "Number of bytes written to the changelog in Keeper", ValueType::Bytes) \
     M(KeeperChangelogFileSyncMicroseconds, "Time spent in fsync for Keeper changelog (uncompressed logs only)", ValueType::Microseconds) \
+    M(KeeperChangelogCompactions, "Number of compactions of the Keeper changelog, done after a snapshot", ValueType::Number) \
+    M(KeeperChangelogCompactMicroseconds, "Time spent compacting the Keeper changelog, including the wait until the queued appends are durable. NuRaft holds its global lock during the compaction", ValueType::Microseconds) \
     M(KeeperChangelogStartupReadMicroseconds, "Wall time spent in the parallel changelog read during Keeper startup", ValueType::Microseconds) \
     M(KeeperChangelogStartupStitchMicroseconds, "Wall time spent stitching per-file parallel startup read results into LogEntryStorage state", ValueType::Microseconds) \
     M(KeeperChangelogStartupReadEntries, "Number of changelog records validated by the parallel Keeper startup reader", ValueType::Number) \
