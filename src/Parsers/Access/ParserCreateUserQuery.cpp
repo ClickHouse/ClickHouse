@@ -93,7 +93,7 @@ bool parseAuthenticationValidUntil(IParserBase::Pos & pos, Expected & expected, 
             }
 
             /// A top-level alias is formatted after the parentheses of the interval, where it cannot be parsed back.
-            if (!valid_until->tryGetAlias().empty())
+            if (valid_until->hasAlias())
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Top-level aliases are not allowed in VALID FOR.");
 
             return true;
