@@ -48,6 +48,8 @@ INVALID_SETTING_VALUE
 --- t_hypo_tok_null: s > 'a' OR s IS NULL ---
   status:       applicable
   source:           applicability_only
+--- t_hypo_tok_null_uniq: statistics of s ---
+['Uniq']	\N
 --- t_hypo_tok_null_uniq: s = 'error-1' ---
   status:       applicable
   source:           applicability_only

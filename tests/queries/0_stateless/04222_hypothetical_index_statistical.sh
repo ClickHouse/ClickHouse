@@ -112,6 +112,11 @@ explain_whatif t_hypo_tok_all "tokenbf_v1(512, 3, 0)" "s = 'error-1' AND hasToke
 explain_whatif t_hypo_tok_all "minmax" "s > 'a'"
 explain_whatif t_hypo_tok_null "minmax" "s = 'error-1'"
 explain_whatif t_hypo_tok_null "minmax" "s > 'a' OR s IS NULL"
+echo "--- t_hypo_tok_null_uniq: statistics of s ---"
+$CLICKHOUSE_CLIENT -q "
+    SELECT DISTINCT statistics, estimates.null_count
+    FROM system.parts_columns
+    WHERE database = currentDatabase() AND table = 't_hypo_tok_null_uniq' AND column = 's' AND active"
 explain_whatif t_hypo_tok_null_uniq "minmax" "s = 'error-1'"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_hypo_tok_all"
