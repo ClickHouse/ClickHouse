@@ -951,8 +951,8 @@ bool applyTrivialMinMaxIfPossible(
 }
 
 /** Check the SELECT privilege for the columns that the planner resolved "away": `indexHint` arguments and ALIAS
-  * columns inlined into PREWHERE. Checked separately from the selected columns on purpose: a trivial query such as
-  * `SELECT count() FROM t` passes with a grant on any one column, while these names are always required.
+  * columns inlined into PREWHERE, and the columns ALIAS expressions read. Checked separately from the selected columns on purpose:
+  * a trivial query such as `SELECT count() FROM t` passes with a grant on any one column, while these names are always required.
   */
 void checkAccessRightsForColumnsResolvedAway(
     const TableNode & table_node, const TableExpressionData & table_expression_data, const ContextPtr & query_context)
@@ -2867,6 +2867,19 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                     access_check_dist_table.getStorageSnapshot(),
                                     referenced_columns,
                                     query_context);
+
+                                /// On the shipped tree's table node: its ALIAS expressions are the ones that run.
+                                auto alias_source_columns = collectColumnsReadByAliasColumns(dist_table_node, referenced_columns, query_context);
+                                if (!alias_source_columns.empty())
+                                {
+                                    const auto & shipped_dist_table = dist_table_node->as<TableNode &>();
+                                    checkAccessRights(
+                                        shipped_dist_table.getStorage(),
+                                        shipped_dist_table.getStorageID(),
+                                        shipped_dist_table.getStorageSnapshot(),
+                                        alias_source_columns,
+                                        query_context);
+                                }
                             }
 
                             /// Merge table expression modifiers (FINAL, SAMPLE) from the outer view

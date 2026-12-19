@@ -1,10 +1,13 @@
 -- read alias column
-012
+ACCESS_DENIED
 -- read alias column with always-false WHERE
+ACCESS_DENIED
 -- read alias column with always-true WHERE
-012
+ACCESS_DENIED
 -- read alias column with WHERE on the alias itself
-012
+ACCESS_DENIED
+-- alias column in additional_table_filters
+ACCESS_DENIED
 -- count() with a grant on only the alias column
 1
 -- count() with always-false WHERE
@@ -13,3 +16,24 @@
 ACCESS_DENIED
 -- referencing the physical column in WHERE is still denied
 ACCESS_DENIED
+-- Merge table over a child that defines the column as ALIAS
+ACCESS_DENIED
+ACCESS_DENIED
+-- with the grant on the source column
+012
+012
+1
+012
+012
+-- alias over an alias, a subcolumn in an alias, a subcolumn of an alias, a DEFAULT column
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+dabc
+x1
+ABC!
+abc
+-- the inner alias of an alias over an alias needs its own grant
+ACCESS_DENIED
+-- a child row policy over an ALIAS column, read through a Merge table
+1

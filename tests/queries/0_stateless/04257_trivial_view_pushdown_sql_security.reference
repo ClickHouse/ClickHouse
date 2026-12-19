@@ -12,3 +12,9 @@ Not enough privileges
 3
 === NONE: the view is sealed instead of pushed down ===
 1	1
+=== INVOKER: ALIAS column without the grant on its source column ===
+Not enough privileges
+Not enough privileges
+=== INVOKER: ALIAS column with the grant on its source column ===
+012
+012

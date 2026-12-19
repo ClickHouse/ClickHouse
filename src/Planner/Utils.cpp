@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/NestedUtils.h>
 
 #include <Columns/getLeastSuperColumn.h>
 #include <Columns/ColumnConst.h>
@@ -38,6 +39,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/IdentifierNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableNode.h>
@@ -686,15 +688,7 @@ NameSet collectReferencedColumnNames(const QueryTreeNodePtr & node, const QueryT
     NameSet column_names;
     traverseQueryTree(
         node,
-        [](const QueryTreeNodePtr & parent, const QueryTreeNodePtr &)
-        {
-            /// Don't go inside an ALIAS column expression: a grant on the alias name is sufficient.
-            const auto * column_node = parent->as<ColumnNode>();
-            if (!column_node || !column_node->hasExpression())
-                return true;
-            const auto & column_source = column_node->getColumnSourceOrNull();
-            return !(column_source && column_source->getNodeType() == QueryTreeNodeType::TABLE);
-        },
+        Everything{},
         [&](const QueryTreeNodePtr & current)
         {
             const auto * column_node = current->as<ColumnNode>();
@@ -702,6 +696,37 @@ NameSet collectReferencedColumnNames(const QueryTreeNodePtr & node, const QueryT
                 column_names.insert(column_node->getColumnName());
         });
     return column_names;
+}
+
+Names collectColumnsReadByAliasColumns(const QueryTreeNodePtr & table_node, const Names & column_names, const ContextPtr & context)
+{
+    const auto & columns = table_node->as<const TableNode &>().getStorageSnapshot()->metadata->getColumns();
+    auto is_alias_or_its_subcolumn = [&](const String & name)
+    {
+        if (columns.hasAlias(name))
+            return true;
+        for (auto [parent_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+        {
+            const auto * parent = columns.tryGet(String(parent_name));
+            if (parent && parent->default_desc.kind == ColumnDefaultKind::Alias && parent->type->tryGetSubcolumnType(subcolumn_name))
+                return true;
+        }
+        return false;
+    };
+
+    Names result;
+    for (const auto & column_name : column_names)
+    {
+        if (!is_alias_or_its_subcolumn(column_name))
+            continue;
+
+        QueryTreeNodePtr node = std::make_shared<IdentifierNode>(Identifier{column_name});
+        QueryAnalysisPass query_analysis_pass(std::static_pointer_cast<ITableExpressionNode>(table_node));
+        query_analysis_pass.run(node, context);
+        for (const auto & name : collectReferencedColumnNames(node, table_node))
+            result.push_back(name);
+    }
+    return result;
 }
 
 static void checkAccessRightsForFilter(const QueryTreeNodePtr & filter_query_tree,

@@ -324,13 +324,11 @@ private:
     /// Set of columns that are SELECTed from table expression
     /// It may contain ALIAS columns.
     /// Mainly it's used to determine access to which columns to check
-    /// For example user may have an access to column `a ALIAS x + y` but not to `x` and `y`
-    /// In that case we can read `x` and `y` and calculate `a`, but not return `x` and `y` to user
     Names selected_column_names;
     /// To deduplicate columns in `selected_column_names`
     NameSet selected_column_names_set;
 
-    /// Columns that the user references explicitly, but that are resolved away before access check.
+    /// Columns that require a SELECT grant but are not selected: resolved away before the access check, or read by ALIAS expressions.
     Names access_checked_column_names;
     /// To deduplicate columns in above
     NameSet access_checked_column_names_set;

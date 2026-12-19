@@ -2359,6 +2359,8 @@ hex(hexed): 5A90B714
 
 Calculated columns (synonym). Column of this type are not stored in the table and it is not possible to INSERT values into them.
 
+Since version 27.1, reading an `ALIAS` column requires the `SELECT` grant on it and on the columns its expression reads.
+
 When SELECT queries explicitly reference columns of this type, the value is computed at query time from `expr`. By default, `SELECT *` excludes ALIAS columns. This behavior can be disabled with setting `asterisk_include_alias_columns`.
 
 When using the ALTER query to add new columns, old data for these columns is not written. Instead, when reading old data that does not have values for the new columns, expressions are computed on the fly by default. However, if running the expressions requires different columns that are not indicated in the query, these columns will additionally be read, but only for the blocks of data that need it.

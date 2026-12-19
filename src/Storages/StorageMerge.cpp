@@ -1541,6 +1541,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
     {
         SelectQueryInfo query_info;
         Names column_names_as_aliases;
+        Names alias_source_column_names;
         bool is_smallest_column_requested = false;
         Aliases aliases;
     };
@@ -1697,6 +1698,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             auto nested_storage_snapshot = storage->getStorageSnapshot(storage_metadata_snapshot, modified_context);
 
             Names column_names_as_aliases;
+            Names alias_source_column_names;
             Names real_column_names = all_column_names;
 
             /// If there are no real columns requested from this table, we will read the smallest column.
@@ -1757,6 +1759,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 auto & cached = cache_it->second;
                 modified_query_info = cached.query_info;
                 column_names_as_aliases = cached.column_names_as_aliases;
+                alias_source_column_names = cached.alias_source_column_names;
                 is_smallest_column_requested = cached.is_smallest_column_requested;
                 aliases = cached.aliases;
 
@@ -1794,6 +1797,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                         nested_storage_snapshot,
                         real_column_names,
                         column_names_as_aliases,
+                        alias_source_column_names,
                         is_smallest_column_requested,
                         aliases,
                         cast_drifted_columns,
@@ -1809,8 +1813,19 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     SelectQueryInfo cached_query_info = modified_query_info;
                     if (cached_query_info.query)
                         cached_query_info.query = cached_query_info.query->clone();
-                    query_info_cache[structure_key] = {std::move(cached_query_info), column_names_as_aliases, is_smallest_column_requested, aliases};
+                    query_info_cache[structure_key]
+                        = {std::move(cached_query_info), column_names_as_aliases, alias_source_column_names, is_smallest_column_requested, aliases};
                 }
+            }
+
+            if (!alias_source_column_names.empty())
+            {
+                const auto columns_to_check = VirtualColumnUtils::filterVirtualColumns(
+                    alias_source_column_names, nested_storage_snapshot->metadata, VirtualsKind::All, VirtualsMaterializationPlace::All);
+                modified_context->checkAccess(
+                    AccessType::SELECT,
+                    storage->getStorageID(),
+                    nested_storage_snapshot->getColumnNamesForSelectAccessCheck(columns_to_check, modified_context, storage->getStorageID()));
             }
 
             /// Filter DAGs can be modified by optimizations, so each child must own its own copy:
@@ -2128,6 +2143,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     const StorageSnapshotPtr & storage_snapshot_,
     Names required_column_names,
     Names & column_names_as_aliases,
+    Names & alias_source_column_names,
     bool & is_smallest_column_requested,
     Aliases & aliases,
     bool cast_drifted_columns,
@@ -2359,6 +2375,10 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "Alias column {} is not resolved", column);
 
                     auto column_type = fake_node->getResultType();
+
+                    if (std::ranges::find(all_column_names, required_column_name) != all_column_names.end())
+                        for (const auto & source_column_name : collectReferencedColumnNames(fake_node, modified_query_info.table_expression))
+                            alias_source_column_names.push_back(source_column_name);
 
                     column_node = fake_node;
                     ApplyAliasColumnExpressionsVisitor visitor(replacement_table_expression);
