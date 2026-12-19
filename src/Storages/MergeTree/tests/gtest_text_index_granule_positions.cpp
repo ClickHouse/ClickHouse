@@ -48,7 +48,16 @@ std::map<std::string, Occurrences> collectPositions(MergeTreeIndexTextGranuleBui
 
     builder.tokens_map.forEachValue([&](const auto & key, auto & mapped)
     {
-        auto * positions = mapped.getPositions();
+        if (mapped.isInlineWithPositions())
+        {
+            const auto & inline_occurrences = mapped.getInlineWithPositions();
+            auto & occurrences = result[std::string(static_cast<std::string_view>(key))];
+            for (size_t i = 0; i < inline_occurrences.size; ++i)
+                occurrences.emplace_back(inline_occurrences.rows[i], inline_occurrences.positions[i]);
+            return;
+        }
+
+        auto * positions = mapped.isLarge() ? mapped.getLarge().positions.get() : nullptr;
         if (!positions)
             return;
 

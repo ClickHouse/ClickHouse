@@ -1526,6 +1526,10 @@ void TextIndexSerialization::serializePostingsAndTokenInfo(
     TokenPostingsInfo info;
     std::span<const UInt32> raw_values;
     std::span<const UInt32> raw_weights;
+    std::array<UInt32, PostingListBuilder::inline_positions_capacity> inline_rows{};
+    std::array<UInt32, PostingListBuilder::inline_positions_capacity> inline_weights{};
+    std::optional<PositionListBuilder> inline_positions;
+    PositionListBuilder * positions = nullptr;
 
     if (postings.isInline())
     {
@@ -1533,9 +1537,41 @@ void TextIndexSerialization::serializePostingsAndTokenInfo(
         info.cardinality = inline_state.size;
         raw_values = {inline_state.values.data(), inline_state.size};
     }
+    else if (postings.isInlineWithPositions())
+    {
+        const auto & occurrences = postings.getInlineWithPositions();
+        auto & builder = inline_positions.emplace();
+
+        size_t num_rows = 0;
+        bool has_row_repeat = false;
+        for (size_t i = 0; i < occurrences.size; ++i)
+        {
+            if (num_rows == 0 || occurrences.rows[i] != inline_rows[num_rows - 1])
+            {
+                inline_rows[num_rows] = occurrences.rows[i];
+                inline_weights[num_rows] = 1;
+                ++num_rows;
+            }
+            else
+            {
+                ++inline_weights[num_rows - 1];
+                has_row_repeat = true;
+            }
+            builder.add(occurrences.rows[i], occurrences.positions[i]);
+        }
+
+        info.cardinality = static_cast<UInt32>(num_rows);
+        raw_values = {inline_rows.data(), num_rows};
+        positions = &builder;
+
+        /// The same weights as `Large` records: only with BM25 and only if the token repeated within a row.
+        if (has_row_repeat && context.scoring == TextIndexScoringKind::BM25)
+            raw_weights = {inline_weights.data(), num_rows};
+    }
     else
     {
         auto & large = postings.getLarge();
+        positions = large.positions.get();
 
         /// If the encoder already holds full segments, flush everything left into it.
         /// Otherwise flush only when the buffered values exceed the raw-postings threshold.
@@ -1568,7 +1604,6 @@ void TextIndexSerialization::serializePostingsAndTokenInfo(
 
     if (positions_stream)
     {
-        auto * positions = postings.getPositions();
         chassert(positions);
 
         TextIndexSerialization::serializePositions(info, positions_stream->plain_hashing, [&](WriteBuffer & out) { positions->finalize(out); });
@@ -2349,7 +2384,10 @@ PostingListBuilder::PostingListBuilder(UInt32 first_value, UInt32 first_position
 {
     if (context.enable_positions)
     {
-        state.emplace<Large>(first_value, first_position);
+        auto & occurrences = state.emplace<InlineWithPositions>();
+        occurrences.rows[0] = first_value;
+        occurrences.positions[0] = first_position;
+        occurrences.size = 1;
     }
     else
     {
@@ -2394,6 +2432,25 @@ void PostingListBuilder::add(UInt32 value, UInt32 position, const PostingListBui
         return;
     }
 
+    if (auto * occurrences = std::get_if<InlineWithPositions>(&state))
+    {
+        chassert(occurrences->size != 0);
+        chassert(value >= occurrences->rows[occurrences->size - 1]);
+        chassert(context.enable_positions);
+
+        if (occurrences->size < inline_positions_capacity)
+        {
+            occurrences->rows[occurrences->size] = value;
+            occurrences->positions[occurrences->size] = position;
+            ++occurrences->size;
+            return;
+        }
+
+        /// Copied first: `emplace` destroys the pairs `occurrences` points to.
+        const InlineWithPositions spilled = *occurrences;
+        state.emplace<Large>(spilled, context.scoring);
+    }
+
     auto & large = std::get<Large>(state);
     chassert(!large.values.empty() && value >= large.values.back());
 
@@ -2422,12 +2479,6 @@ void PostingListBuilder::add(UInt32 value, UInt32 position, const PostingListBui
         large.weights->addNewRow();
 }
 
-PositionListBuilder * PostingListBuilder::getPositions()
-{
-    auto * large = std::get_if<Large>(&state);
-    return large ? large->positions.get() : nullptr;
-}
-
 PostingListBuilder::Large::Large(std::array<UInt32, inline_capacity> values_, UInt8 inline_size_)
 {
     chassert(inline_size_ != 0);
@@ -2440,11 +2491,24 @@ PostingListBuilder::Large::Large(std::array<UInt32, inline_capacity> values_, UI
     values.push_back(added_value_);
 }
 
-PostingListBuilder::Large::Large(UInt32 first_value, UInt32 first_position)
+PostingListBuilder::Large::Large(const InlineWithPositions & occurrences, TextIndexScoringKind scoring)
     : positions(std::make_unique<PositionListBuilder>())
 {
-    values.push_back(first_value);
-    positions->add(first_value, first_position);
+    for (size_t i = 0; i < occurrences.size; ++i)
+    {
+        const UInt32 row_id = occurrences.rows[i];
+        if (values.empty() || row_id != values.back())
+        {
+            values.push_back(row_id);
+            if (weights)
+                weights->addNewRow();
+        }
+        else if (scoring == TextIndexScoringKind::BM25)
+        {
+            addRowRepeat(row_id);
+        }
+        positions->add(row_id, occurrences.positions[i]);
+    }
 }
 
 void PostingListBuilder::Large::addRowRepeat(UInt32 row_id)
