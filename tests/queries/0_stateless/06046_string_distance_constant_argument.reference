@@ -1,5 +1,0 @@
-stringJaccardIndex	65536
-stringJaccardIndexUTF8	65536
-editDistanceUTF8	1048576000000
-editDistanceRatioUTF8	0
-stringSimilarityRatioUTF8	0

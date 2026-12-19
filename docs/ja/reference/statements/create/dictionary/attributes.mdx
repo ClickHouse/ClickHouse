@@ -53,7 +53,7 @@ PRIMARY KEY Id
 * `AttrName AttrType` — データカラム。属性は複数指定できます。
 
 <div id="key">
-  ## キー {#key}
+  ## キー
 </div>
 
 ClickHouse は、次の種類のキーをサポートしています。
@@ -68,7 +68,7 @@ XML 構造には `<id>` と `<key>` のどちらか一方のみを含めるこ�
 </Note>
 
 <div id="numeric-key">
-  ### 数値キー {#numeric-key}
+  ### 数値キー
 </div>
 
 型: `UInt64`。
@@ -100,13 +100,13 @@ PRIMARY KEY Id
 
 ### 複合キー {#composite-key}
 
-キーには、任意の型のフィールドからなる`tuple`を指定できます。一般的な複合キーには、`complex_key_*`の[レイアウト](/ja/reference/statements/create/dictionary/layouts/overview)を選択してください。
+キーには、任意の型のフィールドからなる`tuple`を指定できます。この場合、[layout](/ja/reference/statements/create/dictionary/layouts/overview)は`complex_key_hashed`または`complex_key_cache`である必要があります。
 
 <Tip>
   複合キーは、単一の要素から構成することもできます。これにより、たとえば文字列をキーとして使用できます。
 </Tip>
 
-キーの構造は`<key>`要素で設定します。キーのフィールドは、辞書の[属性](#attributes)と同じ形式で指定します。例:
+キーの構造は`<key>`要素で設定します。キーのフィールドは、Dictionaryの[属性](#attributes)と同じ形式で指定します。例:
 
 ```xml
 <structure>
@@ -141,14 +141,8 @@ PRIMARY KEY field1, field2
 
 複合キーが単一の属性で構成されている場合、キーの値は`tuple`で囲まずに直接渡すことができます。たとえば、`dictGetString('dict_name', 'attr_name', 'key')`と`dictGetString('dict_name', 'attr_name', tuple('key'))`はいずれも有効です。
 
-複合キーは、SQL の浮動小数点の等値比較ではなく、シリアル化されたバイト列によって照合されます。`Float32` および `Float64` のキーの部分では、正のゼロと負のゼロは別のキーとして扱われます。ビットパターンが異なる NaN 同士も同様です。たとえば、辞書 に `0.0` のみが格納されている場合、`tuple(-0.0)` に対する `dictHas` は `0` を返し、`dictGetOrDefault` は指定されたデフォルト値を返します。この動作は、`complex_key_direct` を含むすべての `complex_key_*` レイアウトに当てはまります。
-
-`direct` アルゴリズムによる結合では、辞書 と同じ方法でキーが照合されます。右テーブルが 辞書 で、そのキーによって結合する場合、デフォルトの [`join_algorithm`](/ja/reference/settings/session-settings/join#join_algorithm) ではこのアルゴリズムが最優先で選択されます。その他の結合アルゴリズムは 辞書 全体を読み込み、浮動小数点のキーをそれぞれ独自のルールで照合します。たとえば、ハッシュベースのアルゴリズムは `0.0` と `-0.0` を同一のキーとして扱います。
-
-こうした区別が不要な場合は、辞書 ソースとルックアップの式の両方でキーを一貫した方法で正規化するか、浮動小数点以外の型のキーを使用してください。`direct` および `cache` レイアウトでは、ソース側で行われる比較や型変換によっても、フェッチできる行が変わります。
-
 <div id="attributes">
-  ## 属性 {#attributes}
+  ## 属性
 </div>
 
 設定例:

@@ -15,9 +15,7 @@
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/logger_useful.h>
 #include <Common/CurrentMemoryTracker.h>
-#include <Common/SensitiveDataMasker.h>
 #include <Core/Settings.h>
-#include <Core/SettingsSecrets.h>
 
 #include <wasm_sjlj.h>
 
@@ -80,33 +78,6 @@ Exception::Exception(MessageMasked && msg_masked, int code, bool remote_)
 {
 }
 
-/// The same as in `Common/Exception.cpp`. The message is formatted by `Common/LoggingFormatStringHelpers.cpp`,
-/// which is built: it needs nothing but `fmt`.
-Exception::Exception(const PreformattedMessage & msg, int code)
-    : Exception(msg.text, code, std::string(msg.format_string))
-{
-    if (terminate_on_any_exception)
-        std::terminate();
-    capture_thread_frame_pointers = getThreadFramePointers();
-    message_format_string = msg.format_string;
-    message_format_string_args = msg.format_string_args;
-}
-
-Exception::Exception(PreformattedMessage && msg, int code)
-    : Exception(std::move(msg.text), code, std::string(msg.format_string))
-{
-    if (terminate_on_any_exception)
-        std::terminate();
-    capture_thread_frame_pointers = getThreadFramePointers();
-    message_format_string = msg.format_string;
-    message_format_string_args = std::move(msg.format_string_args);
-}
-
-Exception::Exception(FormatArgsTag, int code, std::string_view message_format_string_, fmt::string_view fmt_str, fmt::format_args args, size_t num_args)
-    : Exception(PreformattedMessage::format(message_format_string_, fmt_str, args, num_args), code)
-{
-}
-
 Exception::~Exception() = default;
 
 void Exception::addMessage(const MessageMasked & msg_masked)
@@ -138,30 +109,6 @@ template Exception::Exception(int, FormatStringHelperImpl<>);
 Field Settings::castValueUtil(std::string_view, const Field & value)
 {
     return value;
-}
-
-/// `Core/SettingsSecrets.cpp` is not built: the module formats with secrets shown, so no setting
-/// value is masked, and the URL masking it reaches stays out of the bundle.
-std::optional<String> CoreSettings::renderSecretSettingValue(const String &, const Field &)
-{
-    return {};
-}
-
-/// `Common/SensitiveDataMasker.cpp` is not built: it needs `re2` and the server configuration. No `query_masking_rules`
-/// exist in a browser, so there is no masker, and the parser that asks for it to mask a syntax error message gets none.
-SensitiveDataMasker::MaskerMultiVersion::Version SensitiveDataMasker::getInstance()
-{
-    return {};
-}
-
-bool SensitiveDataMasker::hasSensitiveData(std::string_view) const
-{
-    return false;
-}
-
-size_t SensitiveDataMasker::wipeSensitiveData(std::string &) const
-{
-    return 0;
 }
 
 /// Logging is not wired up: nothing consumes it in a browser.
@@ -201,35 +148,12 @@ namespace ProfileEvents
     void incrementLoggerElapsedNanoseconds(UInt64) {}
 }
 
-/// The part of the `LOG_*` macros that lives in `Common/LoggingHelpers.cpp`, which is not built (it needs the server's
-/// channels and `ProfileEvents`). No logger has a channel here, so the macros never get to format or write a message,
-/// but they name these methods.
-namespace impl
-{
-    LogMessageWriter::LogMessageWriter(Poco::Message::Priority priority_, bool) : priority(priority_) {}
-    LogMessageWriter::~LogMessageWriter() = default;
-
-    void LogMessageWriter::setMessage(const char *) {}
-    void LogMessageWriter::setMessage(std::string &&) {}
-    void LogMessageWriter::setPreformatted(const PreformattedMessage &) {}
-    void LogMessageWriter::setPreformatted(PreformattedMessage &&) {}
-    void LogMessageWriter::format(fmt::string_view, fmt::format_args, size_t) {}
-
-    void LogMessageWriter::write(Poco::Channel &, const std::string &, const char *, const char *, int, const char *) noexcept {}
-    void LogMessageWriter::write(LogFrequencyLimiterImpl &, const std::string &, const char *, const char *, int, const char *) noexcept {}
-    void LogMessageWriter::write(LogSeriesLimiter &, const std::string &, const char *, const char *, int, const char *) noexcept {}
-    void LogMessageWriter::write(LogToStrImpl &, const std::string &, const char *, const char *, int, const char *) noexcept {}
-
-    void LogMessageWriter::onBadAlloc(const char *, const std::bad_alloc &) noexcept {}
-}
-
 /// ---------------------------------------------------------------------------------------------
 /// Server-side facilities the parser links against but never meaningfully uses in a browser.
 /// ---------------------------------------------------------------------------------------------
 
 #include <Common/CurrentThread.h>
 #include <Common/LockMemoryExceptionInThread.h>
-#include <Common/ProfileEvents.h>
 #include <Common/StackTrace.h>
 #include <Common/filesystemHelpers.h>
 #include <IO/ReadHelpers.h>
@@ -296,11 +220,6 @@ namespace Poco
 namespace ProfileEvents
 {
     void incrementForLogMessage(Poco::Message::Priority) {}
-
-    /// `CREATE QUOTA` accepts a limit over any profile event, and the parser looks the name up to
-    /// tell an event from a typo. The table of events is generated in ProfileEvents.cpp, which
-    /// this module does not carry, so any name is accepted here; the server does the real check.
-    std::optional<Event> tryGetByName(std::string_view) { return Event(0); }
 }
 
 namespace FS
