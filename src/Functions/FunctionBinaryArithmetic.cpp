@@ -362,10 +362,12 @@ ColumnPtr executeNumericKernels(
 ColumnPtr executeNumericKernelsViaCommonType(
     const NumericKernels & kernels, TypeIndex result, const ColumnsWithTypeAndName & arguments, std::optional<NullMapView> right_nullmap, NullMap * result_nullmap)
 {
-    const DataTypePtr common_type = createNumberType(kernels.left);
-
     ColumnPtr res = executeNumericKernels(
-        kernels, *castColumn(arguments[0], common_type), *castColumn(arguments[1], common_type), right_nullmap, result_nullmap);
+        kernels,
+        *castColumn(arguments[0], createNumberType(kernels.left)),
+        *castColumn(arguments[1], createNumberType(kernels.right)),
+        right_nullmap,
+        result_nullmap);
 
     if (!res)
         return nullptr;
