@@ -1,0 +1,18 @@
+1. OPTIMIZE FINAL
+returned_while_insert_paused 1
+insert_committed 1
+merge_ok 0
+Part all_2_2_0 is not visible without a transaction
+parts	2	4
+0	a
+1	b
+2	a
+2. DRY RUN
+returned_while_insert_paused 1
+insert_committed 1
+merge_ok 0
+SERIALIZATION_ERROR
+parts	2	4
+0	a
+1	b
+2	a
