@@ -295,7 +295,7 @@ void StorageFactory::checkEngineFeatures(
 
 
 StoragePtr StorageFactory::get(
-    const ASTCreateQuery & query,
+    ASTCreateQuery & query,
     const String & relative_data_path,
     ContextMutablePtr local_context,
     ContextMutablePtr context,
@@ -307,9 +307,9 @@ StoragePtr StorageFactory::get(
     String name;
     String comment;
 
-    ASTStorage * storage_def = query.storage;
-
-    bool has_engine_args = false;
+    /// The storage creator can modify the storage definition and the arguments of the engine in `query`.
+    ASTStorage * storage_def = query.storage ? &query.mutableChild(query.storage) : nullptr;
+    ASTs * engine_args = nullptr;
 
     if (query.is_ordinary_view)
     {
@@ -343,13 +343,13 @@ StoragePtr StorageFactory::get(
             if (!storage_def->engine)
                 throw Exception(ErrorCodes::ENGINE_REQUIRED, "Incorrect CREATE query: ENGINE required");
 
-            const ASTFunction & engine_def = *storage_def->engine;
+            ASTFunction & engine_def = storage_def->mutableChild(storage_def->engine);
 
             if (engine_def.parameters)
                 throw Exception(ErrorCodes::FUNCTION_CANNOT_HAVE_PARAMETERS, "Engine definition cannot take the form of a parametric function");
 
             if (engine_def.arguments)
-                has_engine_args = true;
+                engine_args = &engine_def.mutableChild(engine_def.arguments).children;
 
             name = engine_def.name;
 
@@ -394,7 +394,7 @@ StoragePtr StorageFactory::get(
     ASTs empty_engine_args;
     Arguments arguments{
         .engine_name = name,
-        .engine_args = has_engine_args ? storage_def->engine->arguments->children : empty_engine_args,
+        .engine_args = engine_args ? *engine_args : empty_engine_args,
         .storage_def = storage_def,
         .query = query,
         .relative_data_path = relative_data_path,
@@ -432,9 +432,11 @@ StoragePtr StorageFactory::get(
     {
         /// Storage creator modified empty arguments list, so we should modify the query
         chassert(storage_def && storage_def->engine && !storage_def->engine->arguments);
-        storage_def->engine->arguments = make_intrusive<ASTExpressionList>();  /// NOLINT(clang-analyzer-core.NullDereference)
-        storage_def->engine->children.push_back(storage_def->engine->arguments);
-        storage_def->engine->arguments->children = empty_engine_args;
+        auto & engine_def = storage_def->mutableChild(storage_def->engine);  /// NOLINT(clang-analyzer-core.NullDereference)
+        auto new_engine_args = make_intrusive<ASTExpressionList>();
+        new_engine_args->children = empty_engine_args;
+        engine_def.arguments = new_engine_args;
+        engine_def.children.push_back(std::move(new_engine_args));
     }
 
     if (local_context->hasQueryContext() && local_context->getSettingsRef()[Setting::log_queries])

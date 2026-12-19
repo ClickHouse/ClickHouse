@@ -11,7 +11,7 @@ namespace DB
 
 void RewriteSumFunctionWithSumAndCountMatcher::visit(ASTPtr & ast, const Data & data)
 {
-    if (auto * func = ast->as<ASTFunction>())
+    if (const auto * func = ast->as<ASTFunction>())
     {
         if (func->isWindowFunction())
             return;

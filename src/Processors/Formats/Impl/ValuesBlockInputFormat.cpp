@@ -651,7 +651,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             column.popBack(1);
     }
 
-    normalizeDivision(*ast, context);
+    normalizeDivision(IAST::mutateInPlace(ast), context);
 
     parser_type_for_column[column_idx] = ParserType::SingleExpressionEvaluation;
 

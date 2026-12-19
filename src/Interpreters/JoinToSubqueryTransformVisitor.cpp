@@ -137,7 +137,7 @@ public:
 
     static void visit(const ASTPtr & ast, Data & data)
     {
-        if (auto * t = ast->as<ASTExpressionList>())
+        if (const auto * t = ast->as<ASTExpressionList>())
             visit(*t, ast, data);
     }
 
@@ -460,9 +460,9 @@ struct CollectColumnIdentifiersMatcher
 
     static void visit(const ASTPtr & ast, Data & data)
     {
-        if (auto * t = ast->as<ASTIdentifier>())
+        if (const auto * t = ast->as<ASTIdentifier>())
             visit(*t, ast, data);
-        else if (auto * f = ast->as<ASTFunction>())
+        else if (const auto * f = ast->as<ASTFunction>())
             visit(*f, ast, data);
     }
 
@@ -828,7 +828,7 @@ void JoinToSubqueryTransformMatcher::visit(ASTSelectQuery & select, ASTPtr & ast
     /// Collect columns from JOIN sections. Detect if we have aliases there (they need pushdown).
     for (size_t table_pos = 0; table_pos < tables_count; ++table_pos)
     {
-        auto * table = src_tables[table_pos]->as<ASTTablesInSelectQueryElement>();
+        const auto * table = src_tables[table_pos]->as<ASTTablesInSelectQueryElement>();
         if (table->table_join)
         {
             auto & join = table->table_join->as<ASTTableJoin &>();

@@ -1597,13 +1597,8 @@ void ASTAlterQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & s
 
 void ASTAlterQuery::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
-    /// The commands are rewritten in place by the visitors that handle `ALTER` as a whole
-    /// (see `AddDefaultDatabaseVisitor`), and their pointers are updated through the query.
-    if (command_list)
-    {
-        for (const auto & child : command_list->children)
-            child->assumeMutableRef().as<ASTAlterCommand &>().forEachPointerToChild(f);
-    }
+    /// The members of the commands are not listed here: every node lists the pointers to its own children only,
+    /// and whoever replaces a child of a command updates the pointers of that command.
     f(reinterpret_cast<const IAST **>(&command_list), nullptr);
     ASTQueryWithTableAndOutput::forEachPointerToChild(f);
 }

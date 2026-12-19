@@ -313,7 +313,7 @@ void TranslateQualifiedNamesMatcher::visit(ASTExpressionList & node, const ASTPt
                     applyColumnsTransformer(transformer, columns);
             }
         }
-        else if (auto * asterisk_column_list = child->as<ASTColumnsListMatcher>())
+        else if (const auto * asterisk_column_list = child->as<ASTColumnsListMatcher>())
         {
             for (const auto & ident : asterisk_column_list->column_list->children)
                 columns.emplace_back(ident->clone());

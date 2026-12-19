@@ -72,8 +72,7 @@ SQLQueryPiece applyUnaryOperator(
             /// SELECT -value AS value FROM <subquery>
             SelectQueryBuilder builder;
 
-            builder.select_list.push_back(makeASTFunction("negate", make_intrusive<ASTIdentifier>(ColumnNames::Value)));
-            builder.select_list.back()->setAlias(ColumnNames::Value);
+            builder.select_list.push_back(setAlias(makeASTFunction("negate", make_intrusive<ASTIdentifier>(ColumnNames::Value)), ColumnNames::Value));
 
             context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE});
             builder.from_table = context.subqueries.back().name;
@@ -96,15 +95,15 @@ SQLQueryPiece applyUnaryOperator(
             if (argument.store_method == StoreMethod::VECTOR_GRID)
                 builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
-            builder.select_list.push_back(makeASTFunction(
-                "arrayMap",
+            builder.select_list.push_back(setAlias(
                 makeASTFunction(
-                    "lambda",
-                    makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x")),
-                    makeASTFunction("negate", make_intrusive<ASTIdentifier>("x"))),
-                make_intrusive<ASTIdentifier>(ColumnNames::Values)));
-
-            builder.select_list.back()->setAlias(ColumnNames::Values);
+                    "arrayMap",
+                    makeASTFunction(
+                        "lambda",
+                        makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x")),
+                        makeASTFunction("negate", make_intrusive<ASTIdentifier>("x"))),
+                    make_intrusive<ASTIdentifier>(ColumnNames::Values)),
+                ColumnNames::Values));
 
             context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE});
             builder.from_table = context.subqueries.back().name;

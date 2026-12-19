@@ -109,30 +109,31 @@ namespace
             /// SELECT timeSeriesGroupToTags(group) AS tags, timeSeriesGroupArray(samples) AS samples
             auto select_list_exp = make_intrusive<ASTExpressionList>();
 
-            select_list_exp->children.push_back(
-                makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Group)));
+            select_list_exp->children.push_back(setAlias(
+                makeASTFunction("timeSeriesGroupToTags", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Group)),
+                TimeSeriesColumnNames::Tags));
 
-            select_list_exp->children.back()->setAlias(TimeSeriesColumnNames::Tags);
-
+            boost::intrusive_ptr<ASTFunction> samples;
             if (table_has_bucketed_samples)
             {
-                select_list_exp->children.push_back(makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples)));
+                samples = makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples));
             }
             else
             {
-                select_list_exp->children.push_back(makeASTFunction(
+                samples = makeASTFunction(
                     "timeSeriesGroupArray",
                     make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp),
-                    make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value)));
+                    make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Value));
             }
 
-            select_list_exp->children.back()->setAlias(TimeSeriesColumnNames::Samples);
+            samples->setAlias(TimeSeriesColumnNames::Samples);
+            select_list_exp->children.push_back(std::move(samples));
 
             if (table_has_histograms)
             {
-                select_list_exp->children.push_back(
-                    makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Histograms)));
-                select_list_exp->children.back()->setAlias(TimeSeriesColumnNames::Histograms);
+                select_list_exp->children.push_back(setAlias(
+                    makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Histograms)),
+                    TimeSeriesColumnNames::Histograms));
             }
 
             select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list_exp));
@@ -167,10 +168,9 @@ namespace
             /// GROUP BY timeSeriesIdToGroup(id) AS group
             auto group_by_list = make_intrusive<ASTExpressionList>();
 
-            group_by_list->children.push_back(
-                makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID)));
-
-            group_by_list->children.back()->setAlias(TimeSeriesColumnNames::Group);
+            group_by_list->children.push_back(setAlias(
+                makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID)),
+                TimeSeriesColumnNames::Group));
 
             select_query->setExpression(ASTSelectQuery::Expression::GROUP_BY, std::move(group_by_list));
         }

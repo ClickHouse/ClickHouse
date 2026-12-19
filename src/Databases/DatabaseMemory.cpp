@@ -26,7 +26,7 @@ namespace ErrorCodes
     extern const int TABLE_ALREADY_EXISTS;
 }
 
-static ASTPtr parseCreateQuery(std::string_view query)
+static MutableASTPtr parseCreateQuery(std::string_view query)
 {
     ParserCreateQuery parser;
     return parseQueryFromText(parser, query);
@@ -63,11 +63,12 @@ void DatabaseMemory::createTable(
     ASTPtr query_to_store = query;
     if (query)
     {
-        query_to_store = query->clone();
-        auto * create = query_to_store->as<ASTCreateQuery>();
+        auto query_clone = query->clone();
+        auto * create = query_clone->as<ASTCreateQuery>();
         if (!create)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Query '{}' is not CREATE query", query->formatForErrorMessage());
         cleanupObjectDefinitionFromTemporaryFlags(*create);
+        query_to_store = std::move(query_clone);
     }
 
     create_queries.emplace(table_name, query_to_store ? query_to_store->formatWithSecretsOneLine<SecretString>() : SecretString());
@@ -118,10 +119,11 @@ ASTPtr DatabaseMemory::getCreateDatabaseQueryImpl() const
 {
     auto create_query = make_intrusive<ASTCreateQuery>();
     create_query->setDatabase(database_name);
-    create_query->set(create_query->storage, make_intrusive<ASTStorage>());
+    auto storage = make_intrusive<ASTStorage>();
     auto engine = makeASTFunction(getEngineName());
     engine->setNoEmptyArgs(true);
-    create_query->storage->set(create_query->storage->engine, engine);
+    storage->set(storage->engine, engine);
+    create_query->set(create_query->storage, storage);
 
     if (!comment.empty())
         create_query->set(create_query->comment, make_intrusive<ASTLiteral>(comment));
@@ -189,7 +191,7 @@ void DatabaseMemory::drop(ContextPtr local_context)
 void DatabaseMemory::alterTable(ContextPtr local_context, const StorageID & table_id, const StorageInMemoryMetadata & metadata, const bool validate_new_create_query)
 {
     ensurePopulated();
-    ASTPtr create_query;
+    MutableASTPtr create_query;
     {
         std::lock_guard lock{mutex};
         auto it = tables.find(table_id.table_name);
@@ -205,7 +207,7 @@ void DatabaseMemory::alterTable(ContextPtr local_context, const StorageID & tabl
 
     /// Apply metadata changes to the cloned AST without holding a lock to avoid possible deadlock
     /// (i.e. when ALTER contains IN (table)).
-    applyMetadataChangesToCreateQuery(create_query, metadata, local_context, validate_new_create_query);
+    applyMetadataChangesToCreateQuery(*create_query, metadata, local_context, validate_new_create_query);
 
     /// The create query of the table has been just changed, we need to update dependencies too.
     auto ref_dependencies = getDependenciesFromCreateQuery(local_context->getGlobalContext(), table_id.getQualifiedName(), create_query, local_context->getCurrentDatabase());
@@ -253,19 +255,19 @@ std::vector<std::pair<ASTPtr, StoragePtr>> DatabaseMemory::getTablesForBackup(co
             continue;
         }
 
-        auto * create = create_table_query->as<ASTCreateQuery>();
+        const auto * create = create_table_query->as<ASTCreateQuery>();
         if (create->getTable() != table_name)
         {
             /// Probably the database has been just renamed. Use the older name for backup to keep the backup consistent.
             LOG_WARNING(log, "Got a create query with unexpected name {} for temporary table {}",
                         backQuoteIfNeed(create->getTable()), backQuoteIfNeed(table_name));
-            create_table_query = create_table_query->clone();
-            create = create_table_query->as<ASTCreateQuery>();
-            create->setTable(table_name);
+            auto new_create_table_query = create_table_query->clone();
+            new_create_table_query->as<ASTCreateQuery &>().setTable(table_name);
+            create_table_query = std::move(new_create_table_query);
         }
 
         chassert(storage);
-        storage->applyMetadataChangesToCreateQueryForBackup(create_table_query);
+        storage->applyMetadataChangesToCreateQueryForBackup(IAST::mutateInPlace(create_table_query));
         res.emplace_back(create_table_query, storage);
     }
 

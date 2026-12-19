@@ -131,19 +131,19 @@ SQLQueryPiece applyFusedAggregationBinaryOperator(
         ASTPtr new_group = transformGroupASTForAggregationOperator(
             left_aggregation, make_intrusive<ASTIdentifier>(ColumnNames::Group), res.metric_name_count, /*drop_metric_name=*/ true);
 
-        builder.select_list.push_back(std::move(new_group));
-        builder.select_list.back()->setAlias(ColumnNames::NewGroup);
+        builder.select_list.push_back(setAlias(std::move(new_group), ColumnNames::NewGroup));
 
-        builder.select_list.push_back(makeASTFunction(
-            "arrayMap",
+        builder.select_list.push_back(setAlias(
             makeASTFunction(
-                "lambda",
-                makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTIdentifier>("y")),
-                applyMathBinaryOperatorToAST(
-                    operator_node->operator_name, make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTIdentifier>("y"))),
-            left_transform(make_intrusive<ASTIdentifier>(ColumnNames::Values)),
-            right_transform(make_intrusive<ASTIdentifier>(ColumnNames::Values))));
-        builder.select_list.back()->setAlias(ColumnNames::Values);
+                "arrayMap",
+                makeASTFunction(
+                    "lambda",
+                    makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTIdentifier>("y")),
+                    applyMathBinaryOperatorToAST(
+                        operator_node->operator_name, make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTIdentifier>("y"))),
+                left_transform(make_intrusive<ASTIdentifier>(ColumnNames::Values)),
+                right_transform(make_intrusive<ASTIdentifier>(ColumnNames::Values))),
+            ColumnNames::Values));
 
         if (left_aggregation->by || left_aggregation->without)
             builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
@@ -158,8 +158,7 @@ SQLQueryPiece applyFusedAggregationBinaryOperator(
 
         SelectQueryBuilder builder;
         builder.from_table = context.subqueries.back().name;
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-        builder.select_list.back()->setAlias(ColumnNames::Group);
+        builder.select_list.push_back(setAlias(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup), ColumnNames::Group));
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
         builder.where = makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(ColumnNames::Values));
 

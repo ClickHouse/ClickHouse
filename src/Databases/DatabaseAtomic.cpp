@@ -959,7 +959,7 @@ void registerDatabaseAtomic(DatabaseFactory & factory)
                     backQuoteIfNeed(args.database_name)));
 
         DatabaseMetadataDiskSettings database_metadata_disk_settings;
-        auto * engine_define = args.create_query.storage;
+        auto * engine_define = args.storage;
         chassert(engine_define);
         database_metadata_disk_settings.loadFromQuery(
             *engine_define, args.context, args.isLoadingFromExistingMetadata(), /* stored_definition */ args.create_query.attach_short_syntax);

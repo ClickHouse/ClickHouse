@@ -67,8 +67,9 @@ boost::intrusive_ptr<T> setAlias(boost::intrusive_ptr<T> ast, const String & ali
     return ast;
 }
 
-/// The same for a node that is possibly shared: it is copied in this case.
-inline ASTPtr setAlias(ASTPtr ast, const String & alias)
+/// The same for a node that is possibly shared: it is copied in this case,
+/// so the alias is set in the returned node, and not necessarily in the one that was passed.
+[[nodiscard]] inline ASTPtr setAlias(ASTPtr ast, const String & alias)
 {
     auto res = IAST::mutate(std::move(ast));
     res->setAlias(alias);

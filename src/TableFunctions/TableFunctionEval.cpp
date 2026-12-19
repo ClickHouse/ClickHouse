@@ -181,7 +181,7 @@ void TableFunctionEval::parseArguments(IAST & ast_function, ContextPtr context)
 
     /// The generated query cannot disable the analyzer in a SETTINGS clause, the same way a usual
     /// query cannot: such a change is rewritten to `1`.
-    normalizeAnalyzerSettings(query);
+    normalizeAnalyzerSettings(IAST::mutateInPlace(query));
 
     /// The generated query does not go through `executeQuery`, so materialize the construction
     /// settings a NON-last `UNION` arm carries in its own `SETTINGS` clause here, same as

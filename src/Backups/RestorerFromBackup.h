@@ -122,7 +122,7 @@ private:
     void createDatabase(const String & database_name) const;
     void checkDatabase(const String & database_name);
 
-    void applyCustomStoragePolicy(ASTPtr query_ptr) override;
+    void applyCustomStoragePolicy(ASTCreateQuery & create_query) override;
 
     void removeUnresolvedDependencies();
 

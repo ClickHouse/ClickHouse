@@ -45,7 +45,7 @@ struct MergeTreeDataSelectSamplingData
     bool use_sampling = false;
     bool read_nothing = false;
     Float64 used_sample_factor = 1.0;
-    boost::intrusive_ptr<ASTFunction> filter_function;
+    boost::intrusive_ptr<const ASTFunction> filter_function;
     std::shared_ptr<const ActionsDAG> filter_expression;
 };
 

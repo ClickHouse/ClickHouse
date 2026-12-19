@@ -1327,7 +1327,7 @@ public:
 
     /// TODO (alesap) Duplicate method required for compatibility.
     /// Must be removed.
-    static ASTPtr extractKeyExpressionList(const ASTPtr & node)
+    static MutableASTPtr extractKeyExpressionList(const ASTPtr & node)
     {
         return DB::extractKeyExpressionList(node);
     }

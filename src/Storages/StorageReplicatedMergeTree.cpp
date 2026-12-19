@@ -7665,7 +7665,7 @@ void StorageReplicatedMergeTree::alter(
             /// so we have to update metadata of DatabaseReplicated here.
             String metadata_zk_path = zkutil::joinZooKeeperPath(txn->getDatabaseZooKeeperPath(), "metadata", escapeForFileName(table_id.table_name));
             auto ast = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getCreateTableQuery(table_id.table_name, query_context);
-            applyMetadataChangesToCreateQuery(ast, future_metadata, query_context);
+            applyMetadataChangesToCreateQuery(IAST::mutateInPlace(ast), future_metadata, query_context);
             ops.emplace_back(zkutil::makeSetRequest(metadata_zk_path, getObjectDefinitionFromCreateQuery(ast), -1));
         }
 
@@ -9021,8 +9021,8 @@ static void checkAccessToFetchSource(const String & zookeeper_name, const String
                 ASTPtr create_ast = database->tryGetCreateTableQuery(it->name(), context);
                 if (!create_ast)
                     continue; /// Dropped meanwhile.
-                create_ast = create_ast->clone();
-                auto & create_query = create_ast->as<ASTCreateQuery &>();
+                auto create_copy = create_ast->clone();
+                auto & create_query = create_copy->as<ASTCreateQuery &>();
                 create_query.attach = true;
                 auto znode_info = extractZnodeInfoFromReplicatedTableDef(
                     create_query, table->getStorageID(), LoadingStrictnessLevel::ATTACH, context);
@@ -12968,7 +12968,7 @@ void StorageReplicatedMergeTree::createAndStoreFreezeMetadata(DiskPtr disk, Data
 }
 
 
-void StorageReplicatedMergeTree::applyMetadataChangesToCreateQueryForBackup(const ASTPtr & create_query) const
+void StorageReplicatedMergeTree::applyMetadataChangesToCreateQueryForBackup(IAST & create_query) const
 {
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::applyMetadataChangesToCreateQueryForBackup");
     try

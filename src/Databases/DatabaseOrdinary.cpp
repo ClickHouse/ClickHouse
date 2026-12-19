@@ -195,7 +195,7 @@ String DatabaseOrdinary::getConvertedMergeTreeEngineName(const String & engine_n
 
 void DatabaseOrdinary::setMergeTreeEngine(ASTCreateQuery & create_query, ContextPtr local_context, bool replicated, const TableZnodeInfo * ordinary_znode_info)
 {
-    auto * storage = create_query.storage;
+    const auto * storage = create_query.storage;
     auto args = make_intrusive<ASTExpressionList>();
     auto engine = make_intrusive<ASTFunction>();
     const String engine_name = getConvertedMergeTreeEngineName(storage->engine->name, replicated);
@@ -238,7 +238,8 @@ void DatabaseOrdinary::setMergeTreeEngine(ASTCreateQuery & create_query, Context
     engine->name = engine_name;
     engine->arguments = args;
     engine->setNoEmptyArgs(true);
-    create_query.storage->set(create_query.storage->engine, engine->clone());
+    auto & mutable_storage = create_query.mutableChild(create_query.storage);
+    mutable_storage.set(mutable_storage.engine, engine->clone());
 }
 
 StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(const ASTCreateQuery & create_query, bool create_custom_disk) const
@@ -256,7 +257,7 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(const ASTCrea
     /// the flag is not looked for.
     if (create_query.storage)
     {
-        if (auto * query_settings = create_query.storage->settings)
+        if (const auto * query_settings = create_query.storage->settings)
         {
             if (const Field * disk_setting = query_settings->changes.tryGet("disk"))
             {
@@ -299,15 +300,13 @@ String DatabaseOrdinary::getConvertToReplicatedFlagPath(const String & table_nam
     return pathToGenericString(fs::path(getTableDataPath(table_name)) / CONVERT_TO_REPLICATED_FLAG_NAME);
 }
 
-void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name)
+void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTCreateQuery & create_query, const QualifiedTableName & qualified_name, const String & file_name)
 {
     auto db_disk = getDisk();
 
     fs::path path(getMetadataPath());
     fs::path file_path(file_name);
     fs::path full_path = path / file_path;
-
-    auto & create_query = ast->as<ASTCreateQuery &>();
 
     if (!create_query.storage || !create_query.storage->engine->name.ends_with("MergeTree") || create_query.storage->engine->name.starts_with("Replicated") || create_query.storage->engine->name.starts_with("Shared"))
         return;
@@ -375,7 +374,7 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
     /// Write changes to metadata
     String table_metadata_path = pathToGenericString(full_path);
     String table_metadata_tmp_path = table_metadata_path + ".tmp";
-    String statement = getObjectDefinitionFromCreateQuery(ast);
+    String statement = getObjectDefinitionFromCreateQuery(create_query.ptr());
     writeMetadataFile(
         db_disk,
         /*file_path=*/table_metadata_tmp_path,
@@ -409,12 +408,13 @@ void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTables
 
         try
         {
-            auto ast
+            ASTPtr ast
                 = parseQueryFromMetadata(log, local_context, db_disk, full_path.string(), /*throw_on_error*/ true, /*remove_empty*/ false);
             if (ast)
             {
-                FunctionNameNormalizer::visit(ast.get());
-                auto * create_query = ast->as<ASTCreateQuery>();
+                auto & mutable_ast = IAST::mutateInPlace(ast);
+                FunctionNameNormalizer::visit(&mutable_ast);
+                auto * create_query = mutable_ast.as<ASTCreateQuery>();
                 /// NOTE No concurrent writes are possible during database loading
                 create_query->setDatabase(TSA_SUPPRESS_WARNING_FOR_READ(database_name));
 
@@ -462,7 +462,7 @@ void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTables
 
                 QualifiedTableName qualified_name{TSA_SUPPRESS_WARNING_FOR_READ(database_name), create_query->getTable()};
 
-                convertMergeTreeToReplicatedIfNeeded(ast, qualified_name, file_name);
+                convertMergeTreeToReplicatedIfNeeded(*create_query, qualified_name, file_name);
 
                 /// A lazily loaded table has no storage policy until it is materialized, so remember the definition
                 /// of every table that may still have to finish the conversion, for `restoreMetadataAfterConvertingToReplicated`.
@@ -1133,7 +1133,7 @@ void DatabaseOrdinary::alterTable(ContextPtr local_context, const StorageID & ta
     String statement = readMetadataFile(db_disk, table_metadata_path);
 
     ParserCreateQuery parser;
-    ASTPtr ast = parseQuery(
+    auto ast = parseQuery(
         parser,
         statement.data(),
         statement.data() + statement.size(),
@@ -1142,11 +1142,11 @@ void DatabaseOrdinary::alterTable(ContextPtr local_context, const StorageID & ta
         local_context->getSettingsRef()[Setting::max_parser_depth],
         local_context->getSettingsRef()[Setting::max_parser_backtracks]);
 
-    auto & create_query = ast->as<ASTCreateQuery &>();
+    const auto & create_query = ast->as<ASTCreateQuery &>();
     if (table_id.uuid != UUIDHelpers::Nil && create_query.uuid != table_id.uuid)
         throw Exception(ErrorCodes::UNKNOWN_TABLE, "Cannot alter table {}: metadata file {} has different UUID", table_id.getNameForLogs(), table_metadata_path);
 
-    applyMetadataChangesToCreateQuery(ast, metadata, local_context, validate_new_create_query);
+    applyMetadataChangesToCreateQuery(*ast, metadata, local_context, validate_new_create_query);
 
     statement = getObjectDefinitionFromCreateQuery(ast);
 
@@ -1215,7 +1215,7 @@ void registerDatabaseOrdinary(DatabaseFactory & factory)
                     backQuoteIfNeed(args.database_name)));
 
         DatabaseMetadataDiskSettings database_metadata_disk_settings;
-        auto * engine_define = args.create_query.storage;
+        auto * engine_define = args.storage;
         chassert(engine_define);
         database_metadata_disk_settings.loadFromQuery(
             *engine_define, args.context, args.isLoadingFromExistingMetadata(), /* stored_definition */ args.create_query.attach_short_syntax);

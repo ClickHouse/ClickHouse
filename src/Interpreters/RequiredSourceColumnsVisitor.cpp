@@ -66,12 +66,12 @@ void RequiredSourceColumnsMatcher::visit(const ASTPtr & ast, Data & data)
 {
     /// results are columns
 
-    if (auto * t = ast->as<ASTIdentifier>())
+    if (const auto * t = ast->as<ASTIdentifier>())
     {
         visit(*t, ast, data);
         return;
     }
-    if (auto * t = ast->as<ASTFunction>())
+    if (const auto * t = ast->as<ASTFunction>())
     {
         data.addColumnAliasIfAny(*ast);
         visit(*t, ast, data);
@@ -80,19 +80,19 @@ void RequiredSourceColumnsMatcher::visit(const ASTPtr & ast, Data & data)
 
     /// results are tables
 
-    if (auto * t = ast->as<ASTTablesInSelectQueryElement>())
+    if (const auto * t = ast->as<ASTTablesInSelectQueryElement>())
     {
         visit(*t, ast, data);
         return;
     }
 
-    if (auto * t = ast->as<ASTTableExpression>())
+    if (const auto * t = ast->as<ASTTableExpression>())
     {
         visit(*t, ast, data);
         return;
     }
 
-    if (auto * t = ast->as<ASTSelectQuery>())
+    if (const auto * t = ast->as<ASTSelectQuery>())
     {
         visit(*t, ast, data);
         return;
@@ -105,7 +105,7 @@ void RequiredSourceColumnsMatcher::visit(const ASTPtr & ast, Data & data)
 
     /// other
 
-    if (auto * t = ast->as<ASTArrayJoin>())
+    if (const auto * t = ast->as<ASTArrayJoin>())
     {
         data.has_array_join = true;
         visit(*t, ast, data);

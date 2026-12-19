@@ -204,7 +204,7 @@ bool hasDeprecatedMergeTreeSyntax(const ASTStorage & storage)
 void updateCreateQueryWithDatabaseBackupStoragePolicy(
     ASTCreateQuery * create_query, const String & local_database_name, const DatabaseBackup::Configuration & config)
 {
-    auto * storage = create_query->storage;
+    auto * storage = &create_query->mutableChild(create_query->storage);
 
     bool is_replicated_or_shared_engine = false;
     auto engine = make_intrusive<ASTFunction>();
@@ -248,12 +248,14 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
     engine->setNoEmptyArgs(true);
 
     /// Set new engine for the old query
-    create_query->storage->set(create_query->storage->engine, engine->clone());
+    storage->set(storage->engine, engine->clone());
 
-    ASTSetQuery * settings = storage->settings;
+    ASTSetQuery * settings = nullptr;
 
-    if (settings)
+    if (storage->settings)
     {
+        settings = &storage->mutableChild(storage->settings);
+
         while (settings->changes.removeSetting("disk"))
             ;
 
@@ -264,8 +266,8 @@ void updateCreateQueryWithDatabaseBackupStoragePolicy(
     {
         auto settings_ast = make_intrusive<ASTSetQuery>();
         settings_ast->is_standalone = false;
+        settings = settings_ast.get();
         storage->set(storage->settings, settings_ast);
-        settings = storage->settings;
     }
 
     auto storage_policy_name = buildStoragePolicyName(local_database_name, config);
@@ -460,13 +462,14 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
             /// We do not pass logger here, because we do not want to log warnings about backup metadata files
             /// containing both UUID and table name, this is expected
-            auto ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path, query);
+            ASTPtr ast = DatabaseOnDisk::parseQueryFromMetadata({}, local_context, metadata_file_path, query);
             if (!ast)
                 return;
 
-            FunctionNameNormalizer::visit(ast.get());
+            auto & mutable_ast = IAST::mutateInPlace(ast);
+            FunctionNameNormalizer::visit(&mutable_ast);
 
-            auto * create_query = ast->as<ASTCreateQuery>();
+            auto * create_query = mutable_ast.as<ASTCreateQuery>();
 
             create_query->attach = true;
             create_query->setDatabase(current_database_name);
@@ -561,7 +564,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
         current_database_name, tables_in_database, dictionaries_in_database);
 }
 
-ASTPtr DatabaseBackup::getCreateQueryFromMetadata(const String & table_name, bool throw_on_error) const
+MutableASTPtr DatabaseBackup::getCreateQueryFromMetadata(const String & table_name, bool throw_on_error) const
 {
     std::lock_guard lock{table_name_to_create_query_mutex};
 
@@ -596,7 +599,7 @@ ASTPtr DatabaseBackup::getCreateDatabaseQueryImpl() const
         query += fmt::format(" SETTINGS {} = {}", backup_metadata_sha256_setting, quoteString(formatBackupChain(config.pinned_backup_chain)));
 
     ParserCreateQuery parser;
-    ASTPtr ast = parseQuery(parser,
+    auto ast = parseQuery(parser,
         query.data(),
         query.data() + query.size(),
         "",
@@ -718,18 +721,19 @@ void DatabaseBackup::pinBackupChain(ASTStorage & storage, const VectorWithMemory
         settings->is_standalone = false;
         storage.set(storage.settings, settings);
     }
-    storage.settings->changes.setSetting(backup_metadata_sha256_setting, Field(formatBackupChain(chain)));
+    storage.mutableChild(storage.settings).changes.setSetting(backup_metadata_sha256_setting, Field(formatBackupChain(chain)));
 }
 
 bool DatabaseBackup::tryRemovePinnedBackupChain(ASTCreateQuery & create)
 {
-    auto * storage = create.storage;
-    if (!storage || !storage->engine || storage->engine->name != "Backup" || !storage->settings)
+    if (!create.storage || !create.storage->engine || create.storage->engine->name != "Backup" || !create.storage->settings)
         return false;
-    if (!storage->settings->changes.removeSetting(backup_metadata_sha256_setting))
+    auto & storage = create.mutableChild(create.storage);
+    auto & changes = storage.mutableChild(storage.settings).changes;
+    if (!changes.removeSetting(backup_metadata_sha256_setting))
         return false;
-    if (storage->settings->changes.empty())
-        storage->reset(storage->settings);
+    if (changes.empty())
+        storage.reset(storage.settings);
     return true;
 }
 
@@ -994,7 +998,7 @@ void registerDatabaseBackup(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        auto * engine_define = args.create_query.storage;
+        const auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
 
         ASTs engine_args;
@@ -1029,7 +1033,7 @@ void registerDatabaseBackup(DatabaseFactory & factory)
             {
                 config.pinned_backup_chain = DatabaseBackup::authorizeBackup(config, args.context);
                 /// Metadata is written from this query after the database is created (`InterpreterCreateQuery::createDatabase`).
-                DatabaseBackup::pinBackupChain(*engine_define, config.pinned_backup_chain);
+                DatabaseBackup::pinBackupChain(*args.storage, config.pinned_backup_chain);
             }
             else if (config.pinned_backup_chain.empty())
                 throw Exception(ErrorCodes::ACCESS_DENIED,

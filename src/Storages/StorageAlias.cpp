@@ -711,7 +711,7 @@ void StorageAlias::updateExternalDynamicMetadataIfExists(ContextPtr local_contex
     resolveStorageProxyLoading(getTargetTable())->updateExternalDynamicMetadataIfExists(local_context);
 }
 
-std::optional<QueryPipeline> StorageAlias::distributedWrite(const ASTInsertQuery & query, ContextPtr local_context)
+std::optional<QueryPipeline> StorageAlias::distributedWrite(ASTInsertQuery & query, ContextPtr local_context)
 {
     return getTargetTable(TargetAccess{local_context, AccessType::INSERT})->distributedWrite(query, local_context);
 }

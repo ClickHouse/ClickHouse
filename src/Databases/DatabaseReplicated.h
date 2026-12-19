@@ -175,7 +175,7 @@ public:
 
     void renameDatabase(ContextPtr query_context, const String & new_name) override;
 
-    static ASTPtr parseQueryFromMetadataInZooKeeper(
+    static MutableASTPtr parseQueryFromMetadataInZooKeeper(
         ContextPtr context_, const String & database_name_, const String & zookeeper_path_, const String & node_name, const String & query);
 
     friend struct DatabaseReplicatedTask;
@@ -214,7 +214,7 @@ private:
 
     void fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context, bool loading_from_existing_metadata);
 
-    void checkQueryValid(const ASTPtr & query, ContextPtr query_context) const;
+    void checkQueryValid(IAST & query, ContextPtr query_context) const;
     void checkTableEngine(const ASTCreateQuery & query, ASTStorage & storage, ContextPtr query_context) const;
 
 
@@ -239,9 +239,9 @@ private:
                                                                size_t max_retries, UInt32 & max_log_ptr,
                                                                int64_t expected_max_log_ptr_czxid = 0) const;
 
-    static ASTPtr parseQueryFromMetadata(
+    static MutableASTPtr parseQueryFromMetadata(
         ContextPtr context_, const String & database_name_, const String & table_name, const String & query, const String & description);
-    ASTPtr parseQueryFromMetadataOnDisk(const String & table_name) const;
+    MutableASTPtr parseQueryFromMetadataOnDisk(const String & table_name) const;
     String readMetadataFile(const String & table_name) const;
 
     ASTPtr getCreateDatabaseQueryImpl() const override TSA_REQUIRES(mutex);

@@ -77,7 +77,7 @@ bool ExecuteScalarSubqueriesMatcher::needChildVisit(ASTPtr & node, const ASTPtr 
             return false;
     }
 
-    if (auto * tables = node->as<ASTTablesInSelectQueryElement>())
+    if (const auto * tables = node->as<ASTTablesInSelectQueryElement>())
     {
         /// Contrary to what's said in the code block above, ARRAY JOIN needs to resolve the subquery if possible
         /// and assign an alias for 02367_optimize_trivial_count_with_array_join to pass. Otherwise it will fail in
@@ -294,8 +294,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
                     type = makeNullable(type);
                 }
 
-                ASTPtr ast_new = make_intrusive<ASTLiteral>(Null());
-                ast_new = addTypeConversionToAST(std::move(ast_new), type->getName());
+                ASTPtr ast_new = addTypeConversionToAST(make_intrusive<ASTLiteral>(Null()), type->getName());
 
                 ast_new->assumeMutableRef().setAlias(ast->tryGetAlias());
                 ast = std::move(ast_new);

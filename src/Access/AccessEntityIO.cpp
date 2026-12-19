@@ -90,42 +90,42 @@ static AccessEntityPtr deserializeAccessEntityImpl(const String & definition)
 
     for (const auto & query : queries)
     {
-        if (auto * create_user_query = query->as<ASTCreateUserQuery>())
+        if (const auto * create_user_query = query->as<ASTCreateUserQuery>())
         {
             if (res)
                 throw Exception(ErrorCodes::INCORRECT_ACCESS_ENTITY_DEFINITION, "Two access entities attached in the same file");
             res = user = std::make_unique<User>();
             InterpreterCreateUserQuery::updateUserFromQuery(*user, *create_user_query, /* allow_no_password = */ true, /* allow_plaintext_password = */ true, /* max_number_of_authentication_methods = zero is unlimited*/ 0);
         }
-        else if (auto * create_role_query = query->as<ASTCreateRoleQuery>())
+        else if (const auto * create_role_query = query->as<ASTCreateRoleQuery>())
         {
             if (res)
                 throw Exception(ErrorCodes::INCORRECT_ACCESS_ENTITY_DEFINITION, "Two access entities attached in the same file");
             res = role = std::make_unique<Role>();
             InterpreterCreateRoleQuery::updateRoleFromQuery(*role, *create_role_query);
         }
-        else if (auto * create_policy_query = query->as<ASTCreateRowPolicyQuery>())
+        else if (const auto * create_policy_query = query->as<ASTCreateRowPolicyQuery>())
         {
             if (res)
                 throw Exception(ErrorCodes::INCORRECT_ACCESS_ENTITY_DEFINITION, "Two access entities attached in the same file");
             res = policy = std::make_unique<RowPolicy>();
             InterpreterCreateRowPolicyQuery::updateRowPolicyFromQuery(*policy, *create_policy_query);
         }
-        else if (auto * create_quota_query = query->as<ASTCreateQuotaQuery>())
+        else if (const auto * create_quota_query = query->as<ASTCreateQuotaQuery>())
         {
             if (res)
                 throw Exception(ErrorCodes::INCORRECT_ACCESS_ENTITY_DEFINITION, "Two access entities attached in the same file");
             res = quota = std::make_unique<Quota>();
             InterpreterCreateQuotaQuery::updateQuotaFromQuery(*quota, *create_quota_query);
         }
-        else if (auto * create_profile_query = query->as<ASTCreateSettingsProfileQuery>())
+        else if (const auto * create_profile_query = query->as<ASTCreateSettingsProfileQuery>())
         {
             if (res)
                 throw Exception(ErrorCodes::INCORRECT_ACCESS_ENTITY_DEFINITION, "Two access entities attached in the same file");
             res = profile = std::make_unique<SettingsProfile>();
             InterpreterCreateSettingsProfileQuery::updateSettingsProfileFromQuery(*profile, *create_profile_query);
         }
-        else if (auto * grant_query = query->as<ASTGrantQuery>())
+        else if (const auto * grant_query = query->as<ASTGrantQuery>())
         {
             if (!user && !role)
                 throw Exception(ErrorCodes::INCORRECT_ACCESS_ENTITY_DEFINITION, "A user or role should be attached before grant");

@@ -691,7 +691,7 @@ ClientBase::ClientBase(
 #endif
 }
 
-ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Settings & settings, bool allow_multi_statements, const char * raw_query_begin)
+MutableASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Settings & settings, bool allow_multi_statements, const char * raw_query_begin)
 {
     std::unique_ptr<IParserBase> parser;
     ASTPtr res;
@@ -946,7 +946,8 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
         }
     }
 
-    return res;
+    /// The tree has just been parsed, so this is the only reference to it.
+    return IAST::mutate(std::move(res));
 }
 
 
@@ -1897,7 +1898,7 @@ void ClientBase::updateSuggest(const ASTPtr & ast)
 {
     std::vector<std::string> new_words;
 
-    if (auto * create = ast->as<ASTCreateQuery>())
+    if (const auto * create = ast->as<ASTCreateQuery>())
     {
         if (create->database)
             new_words.push_back(create->getDatabase());
@@ -2048,7 +2049,7 @@ std::optional<Settings> ClientBase::settingsWithoutCompatibilityDerived() const
     return result;
 }
 
-void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
+void ClientBase::processOrdinaryQuery(String query, MutableASTPtr parsed_query)
 {
     /// Rewrite query only when we have query parameters.
     /// Note that if query is rewritten, comments in query are lost.
@@ -2058,8 +2059,10 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
         && connection->getServerRevision(connection_parameters.timeouts) < DBMS_MIN_PROTOCOL_VERSION_WITH_PARAMETERS)
     {
         /// Replace ASTQueryParameter with ASTLiteral for prepared statements.
+        /// The visitor rewrites the tree in place. The node of the query itself is never replaced.
         ReplaceQueryParameterVisitor visitor(query_parameters);
-        visitor.visit(parsed_query);
+        ASTPtr query_for_visitor = parsed_query;
+        visitor.visit(query_for_visitor);
 
         /// Get new query after substitutions.
         if (visitor.getNumberOfReplacedParameters())
@@ -2076,7 +2079,8 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
             if (!query_parameters.empty())
             {
                 ReplaceQueryParameterVisitor visitor(query_parameters);
-                visitor.visit(parsed_query);
+                ASTPtr query_for_visitor = parsed_query;
+                visitor.visit(query_for_visitor);
             }
 
             query = parsed_query->formatWithSecretsOneLine();
@@ -2087,7 +2091,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
     String out_file_if_truncated;
 
     // Run some local checks to make sure queries into output file will work before sending to server.
-    if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(parsed_query.get()))
+    if (auto * query_with_output = dynamic_cast<ASTQueryWithOutput *>(parsed_query.get()))
     {
         if (query_with_output->out_file)
         {
@@ -2105,7 +2109,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
                 /// Update the AST literal so that initOutputFormat writes to the temp file
                 /// and performAtomicRename reads the temp path from the AST.
-                auto & out_file_node_mutable = query_with_output->out_file->as<ASTLiteral &>();
+                auto & out_file_node_mutable = query_with_output->mutableChild<ASTLiteral>(query_with_output->out_file);
                 out_file_node_mutable.value = out_file;
             }
 
@@ -2972,14 +2976,16 @@ StdinState getStdinStateNonBlocking(ReadBuffer & std_in, int fd)
 }
 
 
-void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
+void ClientBase::processInsertQuery(String query, MutableASTPtr parsed_query)
 {
     if (!query_parameters.empty()
         && connection->getServerRevision(connection_parameters.timeouts) < DBMS_MIN_PROTOCOL_VERSION_WITH_PARAMETERS)
     {
         /// Replace ASTQueryParameter with ASTLiteral for prepared statements.
+        /// The visitor rewrites the tree in place. The node of the query itself is never replaced.
         ReplaceQueryParameterVisitor visitor(query_parameters);
-        visitor.visit(parsed_query);
+        ASTPtr query_for_visitor = parsed_query;
+        visitor.visit(query_for_visitor);
 
         /// Get new query after substitutions.
         if (visitor.getNumberOfReplacedParameters())
@@ -3077,7 +3083,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
 }
 
 
-void ClientBase::sendData(Block & sample, const ColumnsDescription & columns_description, ASTPtr parsed_query)
+void ClientBase::sendData(Block & sample, const ColumnsDescription & columns_description, MutableASTPtr parsed_query)
 {
     /// Get columns description from variable or (if it was empty) create it from sample.
     auto columns_description_for_query = columns_description.empty() ? ColumnsDescription(sample.getNamesAndTypesList()) : columns_description;
@@ -3514,7 +3520,7 @@ void ClientBase::cancelQuery()
 
 void ClientBase::processParsedSingleQuery(
     std::string_view query_,
-    ASTPtr parsed_query,
+    MutableASTPtr parsed_query,
     bool & is_async_insert_with_inlined_data,
     size_t insert_query_without_data_length)
 {
@@ -4004,7 +4010,7 @@ static const char * findEndOfInlineInsertData(const ASTInsertQuery & insert_ast,
 
 MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
     const char *& this_query_begin, const char *& this_query_end, const char * all_queries_end,
-    ASTPtr & parsed_query,
+    MutableASTPtr & parsed_query,
     std::unique_ptr<Exception> & current_exception)
 {
     if (!is_interactive && cancelled)
@@ -4129,7 +4135,9 @@ MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
         auto * explain_ast = parsed_query->as<ASTExplainQuery>();
         if (explain_ast && explain_ast->getExplainedQuery())
         {
-            insert_ast = explain_ast->getExplainedQuery()->as<ASTInsertQuery>();
+            const IAST * explained_query = explain_ast->getExplainedQuery().get();
+            if (explained_query->as<ASTInsertQuery>())
+                insert_ast = explain_ast->mutableChild(explained_query).as<ASTInsertQuery>();
         }
     }
     if (insert_ast && insert_ast->data)
@@ -4261,7 +4269,7 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
     UInt32 script_query_number = 0;
     UInt32 script_line_number = 0;
 
-    ASTPtr parsed_query;
+    MutableASTPtr parsed_query;
     std::unique_ptr<Exception> current_exception;
     size_t retries_count = 0;
     bool is_first = true;
@@ -4835,14 +4843,15 @@ bool ClientBase::addMergeTreeSettings(ASTCreateQuery & ast_create)
     if (all_changed.begin() == all_changed.end())
         return false;
 
-    if (!ast_create.storage->settings)
+    auto & storage = ast_create.mutableChild(ast_create.storage);
+    if (!storage.settings)
     {
         auto settings_ast = make_intrusive<ASTSetQuery>();
         settings_ast->is_standalone = false;
-        ast_create.storage->set(ast_create.storage->settings, settings_ast);
+        storage.set(storage.settings, settings_ast);
     }
 
-    auto & storage_settings = *ast_create.storage->settings;
+    auto & storage_settings = storage.mutableChild(storage.settings);
     bool added_new_setting = false;
 
     /// The query may name a setting by its alias, while the changes from the command line use canonical names.

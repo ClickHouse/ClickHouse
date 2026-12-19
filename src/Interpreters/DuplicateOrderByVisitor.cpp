@@ -83,7 +83,7 @@ void DuplicateOrderByFromSubqueriesData::visit(ASTSelectQuery & select_query, AS
         /// If ORDER BY contains filling (in addition to sorting) it is non-removable.
         for (const auto & child : select_query.orderBy()->children)
         {
-            auto * ast = child->as<ASTOrderByElement>();
+            const auto * ast = child->as<ASTOrderByElement>();
             if (!ast || ast->children.empty())
                 throw Exception(ErrorCodes::UNKNOWN_TYPE_OF_AST_NODE, "Bad ORDER BY expression AST");
 

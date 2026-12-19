@@ -359,7 +359,8 @@ public:
     NameDependencies getDependentViewsByColumn(ContextPtr context) const;
 
     /// Modify a CREATE TABLE query to make a variant which must be written to a backup.
-    virtual void applyMetadataChangesToCreateQueryForBackup(const ASTPtr & create_query) const;
+    /// The query is modified in place, so the caller has to own it (see `IAST::mutate`).
+    virtual void applyMetadataChangesToCreateQueryForBackup(IAST & create_query) const;
 
     /// Makes backup entries to backup the data of this storage.
     virtual void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions);
@@ -626,8 +627,10 @@ public:
       * INSERT SELECT if it is possible with current storage as a receiver and query SELECT part as a producer.
       *
       * Returns query pipeline if distributed writing is possible, and nullptr otherwise.
+      *
+      * The implementation can modify the `SELECT` part of the query in place (it applies the `WITH` clause).
       */
-    virtual std::optional<QueryPipeline> distributedWrite(const ASTInsertQuery & /*query*/, ContextPtr /*context*/);
+    virtual std::optional<QueryPipeline> distributedWrite(ASTInsertQuery & /*query*/, ContextPtr /*context*/);
 
     /** Delete the table data. Called before deleting the directory with the data.
       * The method can be called only after detaching table from Context (when no queries are performed with table).

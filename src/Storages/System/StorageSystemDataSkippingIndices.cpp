@@ -150,7 +150,7 @@ protected:
                     // 'type_full' column
                     if (column_mask[src_index++])
                     {
-                        auto * expression = index.definition_ast->as<ASTIndexDeclaration>();
+                        const auto * expression = index.definition_ast->as<ASTIndexDeclaration>();
                         auto index_type = expression ? expression->getType() : nullptr;
                         if (index_type)
                             res_columns[res_index++]->insert(index_type->formatForLogging());

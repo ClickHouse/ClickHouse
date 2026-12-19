@@ -233,7 +233,7 @@ ASTPtr DatabaseSQLite::getCreateDatabaseQueryImpl() const
 {
     auto create_query = make_intrusive<ASTCreateQuery>();
     create_query->setDatabase(database_name);
-    create_query->set(create_query->storage, database_engine_define);
+    create_query->set(create_query->storage, database_engine_define->clone());
 
     if (!comment.empty())
         create_query->set(create_query->comment, make_intrusive<ASTLiteral>(comment));
@@ -257,11 +257,12 @@ ASTPtr DatabaseSQLite::getCreateTableQueryImpl(const String & table_name, Contex
     }
     auto table_storage_define = database_engine_define->clone();
     ASTStorage * ast_storage = table_storage_define->as<ASTStorage>();
-    ast_storage->engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
-    auto storage_engine_arguments = ast_storage->engine->arguments;
+    auto & storage_engine = ast_storage->mutableChild(ast_storage->engine);
+    storage_engine.setKind(ASTFunction::Kind::TABLE_ENGINE);
+    auto & storage_engine_arguments = storage_engine.mutableChild(storage_engine.arguments).children;
     auto table_id = storage->getStorageID();
     /// Add table_name to engine arguments
-    storage_engine_arguments->children.insert(storage_engine_arguments->children.begin() + 1, make_intrusive<ASTLiteral>(table_id.table_name));
+    storage_engine_arguments.insert(storage_engine_arguments.begin() + 1, make_intrusive<ASTLiteral>(table_id.table_name));
 
     const Settings & settings = getContext()->getSettingsRef();
 
@@ -282,7 +283,7 @@ void registerDatabaseSQLite(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        auto * engine_define = args.create_query.storage;
+        const auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
 
         if (!engine->arguments || engine->arguments->children.size() != 1)

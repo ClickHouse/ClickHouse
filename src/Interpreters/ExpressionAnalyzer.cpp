@@ -1304,7 +1304,7 @@ ActionsAndProjectInputsFlagPtr SelectQueryExpressionAnalyzer::appendOrderBy(Expr
 
     for (auto & child : select_query->orderBy()->children)
     {
-        auto * ast = child->as<ASTOrderByElement>();
+        const auto * ast = child->as<ASTOrderByElement>();
         ASTPtr order_expression = ast->children.at(0);
         const String & column_name = order_expression->getColumnName();
         step.addRequiredOutput(column_name);

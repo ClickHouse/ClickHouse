@@ -67,12 +67,12 @@ std::shared_ptr<StorageMaterializedView> attachRefreshableView(const ContextMuta
         + ".target AS SELECT x FROM " + db + ".src";
 
     ParserCreateQuery parser;
-    ASTPtr ast = parseQuery(parser, query, 100000, 1000, 1000000);
+    auto ast = parseQuery(parser, query, 100000, 1000, 1000000);
 
     return std::make_shared<StorageMaterializedView>(
         StorageID(database_name, view_name),
         context,
-        ast->as<const ASTCreateQuery &>(),
+        ast->as<ASTCreateQuery &>(),
         ColumnsDescription{{"x", DB::make_intrusive<DataTypeUInt64>()}},
         LoadingStrictnessLevel::ATTACH,
         /*comment=*/String{},

@@ -101,7 +101,7 @@ ASTPtr normalizeAndValidateQuery(const ASTPtr & query, const Names & column_name
 
     if (query->as<ASTSelectWithUnionQuery>() || query->as<ASTSelectQuery>())
         result_query = query;
-    else if (auto * subquery = query->as<ASTSubquery>())
+    else if (const auto * subquery = query->as<ASTSubquery>())
         result_query = subquery->children[0];
     else
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,

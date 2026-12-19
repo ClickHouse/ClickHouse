@@ -1461,7 +1461,7 @@ SortDescription InterpreterSelectQuery::getSortDescription(const ASTSelectQuery 
             collator = std::make_shared<Collator>(order_by_elem.getCollation()->as<ASTLiteral &>().value.safeGet<String>());
 
         std::string alias;
-        if (auto * identifier = order_by_elem.children[0]->as<ASTIdentifier>())
+        if (const auto * identifier = order_by_elem.children[0]->as<ASTIdentifier>())
             alias = identifier->name();
 
         if (order_by_elem.with_fill)

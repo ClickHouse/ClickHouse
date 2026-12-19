@@ -3685,7 +3685,10 @@ static void checkAccessToParameterizedView(const Context & context, const String
 
 StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const ASTSelectQuery * select_query_hint)
 {
-    const ASTFunction * function = assert_cast<const ASTFunction *>(table_expression.get());
+    /// This overload is called by the old analyzer with a table expression of the query that its interpreter owns.
+    /// The table function is rewritten in that query in place (its arguments are evaluated, the formatting of
+    /// a parameterized view is chosen), and the interpreter formats and sends on the rewritten query.
+    ASTFunction * function = assert_cast<ASTFunction *>(&table_expression->assumeMutableRef());
     /// Same split as the analyzer: a stored `` `db.view`(...) `` has no compound-name flag.
     auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(function->name, function->isCompoundName(), shared_from_this());
 
@@ -3726,9 +3729,7 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
                                                      /* comment */ "",
                                                      /* is_parameterized_view */ true);
             res->startup();
-            /// The table function is a node of the query that the caller interprets and formats afterwards,
-            /// so the flag is set in the caller's tree.
-            table_expression->assumeMutableRef().as<ASTFunction &>().setPreferSubqueryToFunctionFormatting(true);
+            function->setPreferSubqueryToFunctionFormatting(true);
             return res;
         }
     }
@@ -3746,7 +3747,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
         TableFunctionPtr table_function_ptr;
         try
         {
-            table_function_ptr = TableFunctionFactory::instance().get(table_expression, shared_from_this());
+            /// The table function evaluates its arguments in the query of the interpreter, see above.
+            table_function_ptr = TableFunctionFactory::instance().get(*function, shared_from_this());
         }
         catch (Exception & e)
         {
@@ -3784,7 +3786,7 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             /// which type will be used as a hint for the file structure inference.
             for (; expression != expression_list.end() && insert_column_name_it != insert_column_names_end; ++expression)
             {
-                if (auto * identifier = (*expression)->as<ASTIdentifier>())
+                if (const auto * identifier = (*expression)->as<ASTIdentifier>())
                 {
                     if (!virtual_column_names.contains(identifier->name()))
                     {
@@ -3854,7 +3856,7 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
 
                     asterisk = true;
                 }
-                else if (auto * func = (*expression)->as<ASTFunction>())
+                else if (const auto * func = (*expression)->as<ASTFunction>())
                 {
                     if (use_structure_from_insertion_table_in_table_functions == 2 && findIdentifier(func))
                     {

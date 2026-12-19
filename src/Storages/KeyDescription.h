@@ -113,7 +113,8 @@ struct KeyDescription
     KeyDescription & operator=(const KeyDescription & other);
 
     /// Substitute modulo with moduloLegacy. Used in KeyCondition to allow proper comparison with keys.
-    static bool moduloToModuloLegacyRecursive(ASTPtr node_expr);
+    /// The expression is modified in place, so it must be a copy that the caller owns.
+    static bool moduloToModuloLegacyRecursive(IAST & node_expr);
 
     /// Parse description from string
     static KeyDescription parse(

@@ -94,7 +94,8 @@ boost::intrusive_ptr<ASTAlterCommand> parseAlterCommand(const String & ast_text,
             "Expected exactly one ALTER command parsed from mutation command text, got {}",
             commands_ast->children.size());
 
-    auto child = std::move(commands_ast->children[0]);
+    /// The list is parsed just above, so its only element is taken out of it without a copy.
+    auto child = IAST::mutate(std::move(commands_ast->children[0]));
     auto * alter = child->as<ASTAlterCommand>();
     if (!alter)
         throw Exception(
@@ -334,7 +335,7 @@ boost::intrusive_ptr<ASTExpressionList> MutationCommands::ast(bool with_pure_met
         {
             auto parsed = command.ast();
             if (parsed)
-                res->children.emplace_back(const_cast<ASTAlterCommand *>(parsed.get()));
+                res->children.emplace_back(std::move(parsed));
         }
     }
     return res;
@@ -386,7 +387,7 @@ void MutationCommands::readText(ReadBuffer & in, bool with_pure_metadata_command
 
     for (const auto & child : commands_ast->children)
     {
-        auto * command_ast = child->as<ASTAlterCommand>();
+        const auto * command_ast = child->as<ASTAlterCommand>();
         auto command = MutationCommand::parse(*command_ast, true, with_pure_metadata_commands);
         if (!command)
             throw Exception(ErrorCodes::UNKNOWN_MUTATION_COMMAND, "Unknown mutation command type: {}", DB::toString<int>(command_ast->type));

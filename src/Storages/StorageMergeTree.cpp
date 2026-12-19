@@ -807,7 +807,7 @@ void StorageMergeTree::alter(
         /// Mirrors the pattern in `StorageReplicatedMergeTree::alter`.
         {
             auto create_ast = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getCreateTableQuery(table_id.table_name, local_context);
-            applyMetadataChangesToCreateQuery(create_ast, new_metadata, local_context);
+            applyMetadataChangesToCreateQuery(IAST::mutateInPlace(create_ast), new_metadata, local_context);
         }
 
         /// Waiting for a mutation takes as long as the mutation runs, so the guard is not held for it.

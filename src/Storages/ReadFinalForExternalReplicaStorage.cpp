@@ -51,7 +51,7 @@ void readFinalFromNestedStorage(
 
     String filter_column_name;
     Names require_columns_name = column_names;
-    ASTPtr expressions = make_intrusive<ASTExpressionList>();
+    auto expressions = make_intrusive<ASTExpressionList>();
     if (column_names_set.empty() || !column_names_set.contains(sign_column.name))
     {
         require_columns_name.emplace_back(sign_column.name);

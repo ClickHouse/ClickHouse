@@ -37,7 +37,7 @@ void TableFunctionView::parseArguments(IAST & ast_function, ContextPtr /*context
     const auto * function = ast_function.as<ASTFunction>();
     if (function)
     {
-        if (auto * select = function->tryGetQueryArgument())
+        if (const auto * select = function->tryGetQueryArgument())
         {
             create.set(create.select, select->clone());
             return;

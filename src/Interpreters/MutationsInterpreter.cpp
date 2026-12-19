@@ -2930,13 +2930,15 @@ void MutationsInterpreter::Source::read(
         auto select = make_intrusive<ASTSelectQuery>();
         std::shared_ptr<const ActionsDAG> filter_actions_dag;
 
-        select->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
+        auto select_list = make_intrusive<ASTExpressionList>();
         for (const auto & column_name : first_stage.output_columns)
-            select->select()->children.push_back(make_intrusive<ASTIdentifier>(column_name));
+            select_list->children.push_back(make_intrusive<ASTIdentifier>(column_name));
 
         /// Don't let select list be empty.
-        if (select->select()->children.empty())
-            select->select()->children.push_back(make_intrusive<ASTLiteral>(Field(0)));
+        if (select_list->children.empty())
+            select_list->children.push_back(make_intrusive<ASTLiteral>(Field(0)));
+
+        select->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list));
 
         if (!first_stage.filters.empty())
         {
@@ -2950,9 +2952,10 @@ void MutationsInterpreter::Source::read(
             {
                 auto coalesced_predicates = make_intrusive<ASTFunction>();
                 coalesced_predicates->name = "and";
-                coalesced_predicates->arguments = make_intrusive<ASTExpressionList>();
-                coalesced_predicates->children.push_back(coalesced_predicates->arguments);
-                coalesced_predicates->arguments->children = first_stage.filters;
+                auto arguments = make_intrusive<ASTExpressionList>();
+                arguments->children = first_stage.filters;
+                coalesced_predicates->arguments = arguments;
+                coalesced_predicates->children.push_back(std::move(arguments));
                 where_expression = std::move(coalesced_predicates);
             }
 
@@ -3155,7 +3158,7 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
         {
             if (const auto * column = real_columns.tryGet(command.column_name); column && column->default_desc.expression)
             {
-                ASTPtr expressions = make_intrusive<ASTExpressionList>();
+                auto expressions = make_intrusive<ASTExpressionList>();
                 expressions->children.push_back(column->default_desc.expression->clone());
                 scopes.push_back(std::move(expressions));
             }
@@ -3165,7 +3168,7 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
         if (command.type != MutationCommand::UPDATE && command.type != MutationCommand::DELETE)
             continue;
 
-        ASTPtr expressions = make_intrusive<ASTExpressionList>();
+        auto expressions = make_intrusive<ASTExpressionList>();
         auto alter = command.ast();
         if (alter->predicate)
             expressions->children.push_back(alter->predicate->clone());
@@ -3246,7 +3249,7 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
             const auto * description = real_columns.tryGet(column->getNameInStorage());
             if (description && description->default_desc.expression && followed_ephemeral_columns.insert(description->name).second)
             {
-                ASTPtr expressions = make_intrusive<ASTExpressionList>();
+                auto expressions = make_intrusive<ASTExpressionList>();
                 expressions->children.push_back(description->default_desc.expression->clone());
                 scopes.push_back(std::move(expressions));
             }

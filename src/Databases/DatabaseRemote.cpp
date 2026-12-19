@@ -1015,11 +1015,12 @@ ASTPtr DatabaseRemote::getCreateTableQueryImpl(const String & table_name, Contex
     auto table_storage_define = parseDatabaseEngineDefinition(database_engine_define);
     {
         ASTStorage * ast_storage = table_storage_define->as<ASTStorage>();
-        ast_storage->engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
+        auto & engine = ast_storage->mutableChild(ast_storage->engine);
+        engine.setKind(ASTFunction::Kind::TABLE_ENGINE);
         ast_storage->reset(ast_storage->settings);
 
-        auto & engine_arguments = ast_storage->engine->arguments->children;
-        if (typeid_cast<ASTIdentifier *>(engine_arguments[0].get()))
+        auto & engine_arguments = engine.mutableChild(engine.arguments).children;
+        if (typeid_cast<const ASTIdentifier *>(engine_arguments[0].get()))
         {
             if (!effective_addresses.empty())
             {
@@ -1219,7 +1220,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args) -> DatabasePtr
     {
-        auto * engine_define = args.create_query.storage;
+        const auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
         const String & engine_name = engine->name;
         const bool secure = engine_name == "RemoteSecure";
@@ -1227,7 +1228,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         if (!engine->arguments)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", engine_name);
 
-        ASTs & engine_args = engine->arguments->children;
+        ASTs & engine_args = args.engine_args;
 
         String addresses_expr;
         String remote_database;

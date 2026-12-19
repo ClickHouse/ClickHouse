@@ -32,7 +32,7 @@ MergeTreePartInfo MergeTreePartInfo::fromPartName(const String & part_name, Merg
 void MergeTreePartInfo::validatePartitionID(const ASTPtr & partition_id_ast, MergeTreeDataFormatVersion format_version)
 {
     std::string partition_id;
-    if (auto * literal = partition_id_ast->as<ASTLiteral>(); literal != nullptr && literal->value.getType() == Field::Types::String)
+    if (const auto * literal = partition_id_ast->as<ASTLiteral>(); literal != nullptr && literal->value.getType() == Field::Types::String)
         partition_id = literal->value.safeGet<String>();
 
     else

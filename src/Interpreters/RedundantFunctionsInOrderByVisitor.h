@@ -58,7 +58,7 @@ public:
                 continue;
 
             /// Allow known identifiers: they are present in ORDER BY before current item
-            if (auto * identifier = arg->as<ASTIdentifier>())
+            if (const auto * identifier = arg->as<ASTIdentifier>())
                 if (data.keys.contains(getIdentifierName(identifier)))
                     continue;
 

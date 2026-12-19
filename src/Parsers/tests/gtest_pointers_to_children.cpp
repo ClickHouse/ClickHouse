@@ -122,6 +122,18 @@ const std::string queries[] = {
     "SELECT 1 INTO OUTFILE 'f' COMPRESSION 'gzip' FORMAT CSV",
     "SELECT a FROM t WHERE (a, b) IN ((1, 2), (3, 4)) OR a IN [1, 2]",
     "SELECT toStartOfInterval(d, INTERVAL 5 MINUTE), extract(YEAR FROM d), substring(s FROM 1 FOR 2), trim(BOTH ' ' FROM s), position('a' IN s)",
+    "ALTER TABLE t MODIFY COLUMN e ADD ENUM VALUES ('c' = 3)",
+    "CREATE USER {u:Identifier} IDENTIFIED WITH no_password",
+    "GRANT {r:Identifier} TO {u:Identifier}",
+    "DROP ROLE {r:Identifier}",
+    "CREATE ROLE {r:Identifier} SETTINGS max_threads = 1",
+    "ALTER USER {u:Identifier} RENAME TO {v:Identifier}",
+    "CREATE USER u IDENTIFIED WITH sha256_password BY 'p', plaintext_password BY 'q'",
+    "SELECT x AS {a:Identifier} FROM t",
+    "CREATE VIEW v DEFINER = u SQL SECURITY DEFINER AS SELECT 1",
+    "CREATE TABLE t (a UInt8) ENGINE = Memory AS SELECT 1 SETTINGS max_threads = 1",
+    "SELECT * FROM t SETTINGS disk = disk(type = 'local', path = '/x/')",
+    "CREATE TABLE t (a UInt8, PRIMARY KEY a) ENGINE = MergeTree SETTINGS disk = disk(name = 'd', type = 'local', path = '/x/')",
 };
 
 MutableASTPtr parse(const std::string & query)

@@ -1087,11 +1087,12 @@ void MergeTreeData::resolvePartitionIdsOfScopedCommands(MutationCommands & comma
         /// another replica, the rewrites of `AlterConversions`) gets the same partitions back without
         /// evaluating any user SQL.
         auto handle = command.mutateAst();
-        if (auto * partitions = handle->partitions)
+        if (handle->partitions)
         {
-            chassert(partitions->children.size() == resolved.size());
+            auto & partitions = handle->mutableChild(handle->partitions);
+            chassert(partitions.children.size() == resolved.size());
             for (size_t i = 0; i < resolved.size(); ++i)
-                partitions->children[i] = make_partition_id_ast(resolved[i]);
+                partitions.children[i] = make_partition_id_ast(resolved[i]);
         }
         else if (const auto * partition = handle->partition)
         {
@@ -1709,7 +1710,7 @@ void MergeTreeData::checkProperties(
         allow_minmax_index_for_json |= local_context->getSettingsRef()[Setting::allow_minmax_index_for_json];
 
     if (!allow_suspicious_indices && !is_stored_definition)
-        if (const auto * index_function = typeid_cast<ASTFunction *>(new_sorting_key.definition_ast.get()))
+        if (const auto * index_function = typeid_cast<const ASTFunction *>(new_sorting_key.definition_ast.get()))
             checkSuspiciousIndices(index_function);
 
     /// The sorting key, the partition id and the part minmax index are computed from the block before
@@ -1777,7 +1778,7 @@ void MergeTreeData::checkProperties(
     Names new_primary_key_columns = new_primary_key.column_names;
     Names new_sorting_key_columns = new_sorting_key.column_names;
 
-    ASTPtr added_key_column_expr_list = make_intrusive<ASTExpressionList>();
+    auto added_key_column_expr_list = make_intrusive<ASTExpressionList>();
     const auto & old_sorting_key_columns = old_metadata.getSortingKeyColumns();
     for (size_t new_i = 0, old_i = 0; new_i < sorting_key_size; ++new_i)
     {
@@ -1798,10 +1799,12 @@ void MergeTreeData::checkProperties(
         NamesAndTypesList added_columns;
         old_columns_for_analysis.getDifference(new_columns_for_analysis, deleted_columns, added_columns);
 
+        ASTPtr added_key_column_expr_list_ast = added_key_column_expr_list;
+
         /// Only the columns added by this ALTER are accepted right below, so only they may be suggested for a typo.
         auto syntax = TreeRewriter(getContext())
                           .setHintColumns(added_columns.getNames())
-                          .analyze(added_key_column_expr_list, new_columns_for_analysis);
+                          .analyze(added_key_column_expr_list_ast, new_columns_for_analysis);
         Names used_columns = syntax->requiredSourceColumns();
 
         for (const String & col : used_columns)
@@ -2283,7 +2286,7 @@ ExpressionActionsPtr getCombinedIndicesExpression(
     ContextPtr context,
     const std::function<bool(const String &)> & use_index_expression = {})
 {
-    ASTPtr combined_expr_list = key ? key->expression_list_ast->clone() : make_intrusive<ASTExpressionList>();
+    MutableASTPtr combined_expr_list = key ? key->expression_list_ast->clone() : make_intrusive<ASTExpressionList>();
 
     for (const auto & index : indices)
     {
@@ -12497,7 +12500,7 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
     }
     else if (fields_count == 1)
     {
-        if (auto * tuple = partition_value_ast->as<ASTFunction>(); tuple)
+        if (const auto * tuple = partition_value_ast->as<ASTFunction>(); tuple)
         {
             if (tuple->name == "tuple")
             {
@@ -12961,7 +12964,7 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
     if (contains_nondeterministic_function(predicate, contains_nondeterministic_function))
         return std::nullopt;
 
-    auto predicate_clone = predicate->clone();
+    ASTPtr predicate_clone = predicate->clone();
 
     /// The analysis must accept everything the mutation itself accepts, so it has to run in the
     /// same context the commands will be interpreted in. An ALTER mutation does not run with the

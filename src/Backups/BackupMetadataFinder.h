@@ -21,6 +21,7 @@ class QueryStatus;
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;
 class IDatabase;
 using DatabasePtr = std::shared_ptr<IDatabase>;
+class ASTCreateQuery;
 
 
 /// Base class for discovering and navigating backup metadata structure.
@@ -82,7 +83,7 @@ protected:
     void waitFutures(bool throw_if_error = true);
 
     /// Apply custom storage policy to a CREATE query (can be overridden by derived classes).
-    virtual void applyCustomStoragePolicy(ASTPtr query_ptr);
+    virtual void applyCustomStoragePolicy(ASTCreateQuery & create_query);
 
     /// Information about a database found in the backup.
     struct DatabaseInfo

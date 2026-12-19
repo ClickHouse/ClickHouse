@@ -3406,7 +3406,7 @@ void MergeTreeSettingsImpl::loadFromQuery(
         storage_def.set(storage_def.settings, settings_ast);
     }
 
-    SettingsChanges & changes = storage_def.settings->changes;
+    SettingsChanges & changes = storage_def.mutableChild(storage_def.settings).changes;
 
 #define ADD_IF_ABSENT(NAME)                                                                                   \
     if (std::find_if(changes.begin(), changes.end(),                                                          \

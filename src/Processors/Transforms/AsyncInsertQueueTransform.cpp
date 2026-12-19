@@ -292,9 +292,10 @@ AsyncInsertQueueTransform::GenerateResult AsyncInsertQueueTransform::getRemainin
         auto & async_insert_query = async_query->as<ASTInsertQuery &>();
         /// `preprocessInsertQuery` rejects an empty format and a plain `INSERT ... SELECT` carries none.
         async_insert_query.format = "Native";
-        async_insert_query.columns = make_intrusive<ASTExpressionList>();
+        auto columns = make_intrusive<ASTExpressionList>();
         for (const auto & name : insert_column_names)
-            async_insert_query.columns->children.push_back(make_intrusive<ASTIdentifier>(name));
+            columns->children.push_back(make_intrusive<ASTIdentifier>(name));
+        async_insert_query.columns = std::move(columns);
         auto result = queue->pushQueryWithBlock(async_query, std::move(block), context);
 
         /// The queue owns the block, and the flush relocks the table under a fresh query id, so it

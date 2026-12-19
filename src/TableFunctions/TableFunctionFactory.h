@@ -70,12 +70,13 @@ public:
     /// Throws an exception if not found.
     /// `is_replayed_definition` is passed on to `ITableFunction::setReplayedDefinition`.
     /// `creates_table` is passed on to `ITableFunction::setCreatesTable`.
-    /// `ast_function` stays as it is: the arguments are evaluated in a copy of the list of the arguments.
+    /// `ast_function` stays as it is: the table function gets a copy with a list of arguments of its own.
     [[nodiscard]] TableFunctionPtr get(
         const ASTPtr & ast_function, ContextPtr context, bool is_replayed_definition = false, bool creates_table = false) const;
 
-    /// The same, and the arguments are evaluated in `ast_function` itself, see `ITableFunction::parseArguments`.
-    /// It is for the caller that stores the function afterwards, such as `CREATE TABLE ... AS f(...)`.
+    /// The same, and the table function may evaluate the arguments in `ast_function` itself, see
+    /// `ITableFunction::parseArguments`. It is for the caller that stores the function afterwards,
+    /// such as `CREATE TABLE ... AS f(...)`.
     [[nodiscard]] TableFunctionPtr get(
         IAST & ast_function, ContextPtr context, bool is_replayed_definition = false, bool creates_table = false) const;
 

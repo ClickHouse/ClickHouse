@@ -1761,7 +1761,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 aliases = cached.aliases;
 
                 /// Deep-clone the AST `query` because `createPlanForTable` may mutate it
-                /// in-place via `modified_select.setFinal()` (e.g. when the underlying storage's
+                /// in-place via `setFinal` (e.g. when the underlying storage's
                 /// `needRewriteQueryWithFinal` returns true). Without this clone, one table
                 /// would flip `FINAL` on the shared AST for every subsequent table in this
                 /// cache bucket, making semantics depend on table iteration order.
@@ -1802,7 +1802,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 if (can_cache)
                 {
                     /// Store a deep clone of the AST in the cache so that subsequent in-place
-                    /// mutation by `createPlanForTable` (e.g. `modified_select.setFinal`) on
+                    /// mutation by `createPlanForTable` (e.g. `setFinal`) on
                     /// the first table does not leak into the cached baseline. Otherwise, later
                     /// cache hits would clone an already-mutated AST and `FINAL` propagation
                     /// would depend on the first table's `needRewriteQueryWithFinal` result.
@@ -2422,10 +2422,11 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     }
     else
     {
-        modified_query_info.query = query_info.query->clone();
+        auto modified_query = query_info.query->clone();
+        modified_query_info.query = modified_query;
 
         /// Original query could contain JOIN but we need only the first joined table and its columns.
-        auto & modified_select = modified_query_info.query->as<ASTSelectQuery &>();
+        auto & modified_select = modified_query->as<ASTSelectQuery &>();
         TreeRewriterResult new_analyzer_res = *modified_query_info.syntax_analyzer_result;
         if (removeJoin(modified_select, new_analyzer_res, modified_context))
         {
@@ -2532,13 +2533,13 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
     size_t streams_num) const
 {
     const auto & [database_name, storage, _, table_name, metadata_snapshot] = storage_with_lock;
-    auto & modified_select = modified_query_info.query->as<ASTSelectQuery &>();
 
     if (!InterpreterSelectQuery::isQueryWithFinal(modified_query_info) && storage->needRewriteQueryWithFinal(real_column_names_read_from_the_source_table))
     {
         /// NOTE: It may not work correctly in some cases, because query was analyzed without final.
         /// However, it's needed for Materialized...SQL and it's unlikely that someone will use it with Merge tables.
-        modified_select.setFinal();
+        /// The query is the copy made for this table (see `getModifiedQueryInfo`); it is copied here if something else refers to it.
+        IAST::mutateInPlace(modified_query_info.query).as<ASTSelectQuery &>().setFinal();
 
         if (modified_query_info.query_tree)
         {
@@ -2669,6 +2670,7 @@ String makeUniqueRowPolicyFilterColumnName(const ActionsDAG & dag, const NamesAn
 }
 
 /// Identifiers in subqueries and those rooted at a lambda argument are not this table's columns.
+/// Rewrites the expression in place: the caller owns it as a whole (it is a copy).
 void replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(ASTPtr & ast, const ColumnsDescription & columns, const NameSet & lambda_arguments)
 {
     if (const auto * identifier = ast->as<ASTIdentifier>())
@@ -2699,11 +2701,11 @@ void replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(ASTPtr & ast, const Columns
         NameSet body_lambda_arguments = lambda_arguments;
         for (auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
             body_lambda_arguments.insert(std::move(name));
-        replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(function->arguments->children[1], columns, body_lambda_arguments);
+        replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(function->arguments->assumeMutableRef().children[1], columns, body_lambda_arguments);
         return;
     }
 
-    for (auto & child : ast->children)
+    for (auto & child : ast->assumeMutableRef().children)
         replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(child, columns, lambda_arguments);
 }
 
@@ -3918,7 +3920,7 @@ std::tuple<bool /* is_regexp */, ASTPtr> StorageMerge::evaluateDatabaseName(cons
         if (func->arguments->children.size() != 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "REGEXP in Merge ENGINE takes only one argument");
 
-        auto * literal = func->arguments->children[0]->as<ASTLiteral>();
+        const auto * literal = func->arguments->children[0]->as<ASTLiteral>();
         if (!literal || literal->value.getType() != Field::Types::Which::String || literal->value.safeGet<String>().empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument for REGEXP in Merge ENGINE should be a non empty String Literal");
 

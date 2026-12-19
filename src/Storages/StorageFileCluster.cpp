@@ -135,11 +135,11 @@ void StorageFileCluster::updateQueryToSendIfNeeded(
     /// destination drives the fan-out (`INSERT INTO <Distributed table> SELECT`), and those nodes reject a
     /// name their own `remote_servers` does not define even though they take their share of the work from
     /// the initiator rather than dispatching by it.
-    auto * expression_list = table_function->arguments->as<ASTExpressionList>();
+    const auto * expression_list = table_function->arguments->as<ASTExpressionList>();
     if (!expression_list || expression_list->children.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected SELECT query from table function fileCluster, got '{}'", query->formatForErrorMessage());
     if (!target_cluster_name.empty())
-        expression_list->children.front() = make_intrusive<ASTLiteral>(target_cluster_name);
+        table_function->mutableChild(table_function->arguments).children.front() = make_intrusive<ASTLiteral>(target_cluster_name);
 }
 
 RemoteQueryExecutor::Extension StorageFileCluster::getTaskIteratorExtension(

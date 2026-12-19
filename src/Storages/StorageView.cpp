@@ -672,7 +672,8 @@ StorageView::StorageView(
         throw Exception(ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", getName());
     SelectQueryDescription description;
 
-    description.inner_query = query.select->ptr();
+    /// The definition in `query` belongs to the caller, so the query is normalized in a copy.
+    description.inner_query = query.select->clone();
 
     NormalizeSelectWithUnionQueryVisitor::Data data{SetOperationMode::Unspecified};
     NormalizeSelectWithUnionQueryVisitor{data}.visit(description.inner_query);
@@ -1088,17 +1089,18 @@ void StorageView::alter(
     setInMemoryMetadata(new_metadata);
 }
 
+/// The first table expression for modification. The nodes on the way to it are copied if they are shared.
 static ASTTableExpression * getFirstTableExpression(ASTSelectQuery & select_query)
 {
     if (!select_query.tables() || select_query.tables()->children.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No table expression in view select AST");
 
-    auto * select_element = select_query.tables()->children[0]->as<ASTTablesInSelectQueryElement>();
+    auto * select_element = select_query.mutableChild(select_query.refTables()).mutableChild(0).as<ASTTablesInSelectQueryElement>();
 
     if (!select_element->table_expression)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Incorrect table expression");
 
-    return select_element->table_expression->as<ASTTableExpression>();
+    return select_element->mutableChild(select_element->table_expression).as<ASTTableExpression>();
 }
 
 void StorageView::replaceQueryParametersIfParameterizedView(ASTPtr & outer_query, const NameToNameMap & parameter_values)
@@ -1135,8 +1137,9 @@ void StorageView::replaceWithSubquery(ASTSelectQuery & outer_query, ASTPtr view_
 
     view_name = table_expression->database_and_table_name;
     table_expression->database_and_table_name = {};
-    table_expression->subquery = make_intrusive<ASTSubquery>(view_query);
-    table_expression->subquery->setAlias(alias);
+    auto subquery = make_intrusive<ASTSubquery>(view_query);
+    subquery->setAlias(alias);
+    table_expression->subquery = std::move(subquery);
 
     for (auto & child : table_expression->children)
         if (child.get() == view_name.get())
@@ -1198,8 +1201,12 @@ void registerStorageView(StorageFactory & factory)
             SelectIntersectExceptQueryVisitor::Data data{
                 context->getSettingsRef()[Setting::intersect_default_mode],
                 context->getSettingsRef()[Setting::except_default_mode]};
-            auto select = args.query.select->ptr();
+            /// The query is normalized in the definition of the table, which the caller stores.
+            ASTPtr select = args.query.mutableChild(args.query.select).ptr();
             SelectIntersectExceptQueryVisitor{data}.visit(select);
+
+            NormalizeSelectWithUnionQueryVisitor::Data normalize_data{SetOperationMode::Unspecified};
+            NormalizeSelectWithUnionQueryVisitor{normalize_data}.visit(select);
         }
 
         return std::make_shared<StorageView>(args.table_id, args.query, args.columns, args.comment);

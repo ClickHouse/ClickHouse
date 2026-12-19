@@ -151,7 +151,7 @@ public:
         else
         {
             /// The node is modified in place, see `getChildrenForVisitor`.
-            if (auto * t = typeid_cast<TypeToVisit *>(&ast->assumeMutableRef()))
+            if (auto * t = ast ? typeid_cast<TypeToVisit *>(&ast->assumeMutableRef()) : nullptr)
                 data.visit(*t, ast);
         }
     }

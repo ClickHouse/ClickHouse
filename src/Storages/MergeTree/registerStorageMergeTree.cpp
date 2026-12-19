@@ -204,7 +204,7 @@ static void evaluateEngineArgs(ASTs & engine_args, const ContextPtr & context)
         for (; arg_idx < engine_args.size(); ++arg_idx)
         {
             auto & arg = engine_args[arg_idx];
-            auto * arg_func = arg->as<ASTFunction>();
+            const auto * arg_func = arg->as<ASTFunction>();
             if (!arg_func)
                 continue;
 
@@ -288,12 +288,12 @@ static TableZnodeInfo extractZooKeeperPathAndReplicaNameFromEngineArgs(
         bool is_replicated_database = local_context->isDDLOrOnClusterInternal() &&
             DatabaseCatalog::instance().getDatabase(table_id.database_name)->getEngineName() == "Replicated";
 
-        /// Get path and name from engine arguments
-        auto * ast_zk_path = engine_args[arg_num]->as<ASTLiteral>();
+        /// Get path and name from engine arguments. Both are modified below, so that the resolved values are written to metadata.
+        auto * ast_zk_path = IAST::mutateInPlace(engine_args[arg_num]).as<ASTLiteral>();
         if (!ast_zk_path || ast_zk_path->value.getType() != Field::Types::String)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path in ZooKeeper must be a string literal{}", verbose_help_message);
 
-        auto * ast_replica_name = engine_args[arg_num + 1]->as<ASTLiteral>();
+        auto * ast_replica_name = IAST::mutateInPlace(engine_args[arg_num + 1]).as<ASTLiteral>();
         if (!ast_replica_name || ast_replica_name->value.getType() != Field::Types::String)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Replica name must be a string literal{}", verbose_help_message);
 
@@ -434,7 +434,7 @@ std::optional<StoredExpressions> collectStoredExpressions(
     {
         const auto & storage_def = *args.storage_def;
 
-        auto * order_by = storage_def.order_by ? storage_def.order_by : storage_def.primary_key;
+        const auto * order_by = storage_def.order_by ? storage_def.order_by : storage_def.primary_key;
         result.order_by = order_by ? order_by->ptr() : nullptr;
 
         if (storage_def.partition_by)

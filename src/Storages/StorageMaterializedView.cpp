@@ -148,9 +148,9 @@ namespace
     }
 
     /// Returns nullptr instead of throwing when `can_throw` is false.
-    ASTTableExpression * tryGetIncrementalSourceTableExpression(const ASTPtr & select_with_union, bool can_throw)
+    const ASTTableExpression * tryGetIncrementalSourceTableExpression(const IAST & select_with_union, bool can_throw)
     {
-        auto * union_query = select_with_union->as<ASTSelectWithUnionQuery>();
+        const auto * union_query = select_with_union.as<ASTSelectWithUnionQuery>();
         if (!union_query || !union_query->list_of_selects || union_query->list_of_selects->children.size() != 1)
         {
             if (!can_throw)
@@ -158,7 +158,7 @@ namespace
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incremental refresh requires a single SELECT query");
         }
 
-        auto * select = union_query->list_of_selects->children[0]->as<ASTSelectQuery>();
+        const auto * select = union_query->list_of_selects->children[0]->as<ASTSelectQuery>();
         if (!select)
         {
             if (!can_throw)
@@ -174,7 +174,7 @@ namespace
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incremental refresh requires exactly one source table (no joins)");
         }
 
-        auto * table_element = tables->children[0]->as<ASTTablesInSelectQueryElement>();
+        const auto * table_element = tables->children[0]->as<ASTTablesInSelectQueryElement>();
         if (!table_element || !table_element->table_expression)
         {
             if (!can_throw)
@@ -182,7 +182,7 @@ namespace
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incremental refresh requires a source table");
         }
 
-        auto * table_expr = table_element->table_expression->as<ASTTableExpression>();
+        const auto * table_expr = table_element->table_expression->as<ASTTableExpression>();
         if (!table_expr || !table_expr->database_and_table_name)
         {
             if (!can_throw)
@@ -193,9 +193,22 @@ namespace
         return table_expr;
     }
 
-    ASTTableExpression & getIncrementalSourceTableExpression(const ASTPtr & select_with_union)
+    const ASTTableExpression & getIncrementalSourceTableExpression(const IAST & select_with_union)
     {
         return *tryGetIncrementalSourceTableExpression(select_with_union, /*can_throw*/ true);
+    }
+
+    /// The same for modification. The nodes on the way to the table expression are copied if they are shared.
+    ASTTableExpression & getMutableIncrementalSourceTableExpression(IAST & select_with_union)
+    {
+        /// Checks the shape of the query.
+        getIncrementalSourceTableExpression(select_with_union);
+
+        auto & union_query = select_with_union.as<ASTSelectWithUnionQuery &>();
+        auto & select = union_query.mutableChild(union_query.list_of_selects).mutableChild(0).as<ASTSelectQuery &>();
+        auto & tables = select.mutableChild<ASTTablesInSelectQuery>(select.refTables());
+        auto & table_element = tables.mutableChild(0).as<ASTTablesInSelectQueryElement &>();
+        return table_element.mutableChild<ASTTableExpression>(table_element.table_expression);
     }
 
     size_t countTableExpressions(const IAST & ast)
@@ -208,7 +221,7 @@ namespace
 
     void validateIncrementalDefinition(const ASTPtr & select_with_union, const ContextPtr & context)
     {
-        auto & source_table_expr = getIncrementalSourceTableExpression(select_with_union);
+        const auto & source_table_expr = getIncrementalSourceTableExpression(*select_with_union);
 
         /// The cursor advances only on the source, so any other table (a JOIN or a subquery) would silently diverge from a full refresh.
         if (countTableExpressions(*select_with_union) != 1)
@@ -254,9 +267,9 @@ namespace
 
     /// Attach `STREAM BOUNDED UNORDERED [CURSOR {...}]` to the single source table of an incremental refresh's
     /// SELECT, so each refresh reads only the safe snapshot committed since `stream_cursor` (null on the first refresh).
-    void injectIncrementalStreamModifier(const ASTPtr & select_with_union, const CursorTreeNodePtr & stream_cursor)
+    void injectIncrementalStreamModifier(IAST & select_with_union, const CursorTreeNodePtr & stream_cursor)
     {
-        auto & table_expr = getIncrementalSourceTableExpression(select_with_union);
+        auto & table_expr = getMutableIncrementalSourceTableExpression(select_with_union);
 
         auto stream_settings = make_intrusive<ASTStreamSettings>();
         stream_settings->setSubscribeForUpdates(false);   /// BOUNDED: read the first safe snapshot and finish.
@@ -272,7 +285,7 @@ namespace
 StorageMaterializedView::StorageMaterializedView(
     const StorageID & table_id_,
     ContextPtr local_context,
-    const ASTCreateQuery & query,
+    ASTCreateQuery & query,
     const ColumnsDescription & columns_,
     LoadingStrictnessLevel mode,
     const String & comment,
@@ -298,7 +311,7 @@ StorageMaterializedView::StorageMaterializedView(
     auto to_table_id = query.getTargetTableID(ViewTarget::To);
     has_inner_table = to_table_id.empty();
     auto to_inner_uuid = query.getTargetInnerUUID(ViewTarget::To);
-    auto * to_table_engine = query.getTargetInnerEngine(ViewTarget::To);
+    const auto * to_table_engine = query.getTargetInnerEngine(ViewTarget::To);
 
     if (has_inner_table && !to_table_engine)
         throw Exception(ErrorCodes::INCORRECT_QUERY,
@@ -403,7 +416,7 @@ StorageMaterializedView::StorageMaterializedView(
             String inner_engine;
             if (has_inner_table)
             {
-                auto * storage = query.getTargetInnerEngine(ViewTarget::To);
+                const auto * storage = query.getTargetInnerEngine(ViewTarget::To);
                 if (storage && storage->engine)
                     inner_engine = storage->engine->name;
             }
@@ -538,6 +551,11 @@ StorageMaterializedView::StorageMaterializedView(
         /// generates only for a new table. They are not in the backup, so they must be generated again.
         create_interpreter.setIsRestoreFromBackup(is_restore_from_backup && !manual_create_query->is_time_series_table);
         create_interpreter.execute();
+
+        /// The interpreter and the table engine fill in the storage definition of the inner table (the default settings,
+        /// the arguments of the engine and so on). The definition of the view, which the caller stores, gets the same one.
+        if (manual_create_query->storage)
+            query.setTargetInnerEngine(ViewTarget::To, manual_create_query->storage->ptr());
 
         if (fixed_uuid)
             target_table_id = DatabaseCatalog::instance().getTable({db_name, inner_name}, getContext())->getStorageID();
@@ -895,7 +913,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
     {
         validateIncrementalDefinition(select_query, refresh_context);
 
-        injectIncrementalStreamModifier(select_query, stream_cursor);
+        injectIncrementalStreamModifier(*select_query, stream_cursor);
 
         /// Re-assert after applySettingsFromQuery so a view's own SETTINGS cannot disable what the STREAM source needs.
         refresh_context->setSetting("enable_streaming_queries", Field(UInt64{1}));
@@ -934,7 +952,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         create_query->uuid = UUIDHelpers::generateV4();
         create_query->has_uuid = true;
         if (create_query->targets)
-            create_query->targets->resetInnerUUIDs();
+            create_query->mutableChild(create_query->targets).resetInnerUUIDs();
 
         /// Bypass the dropped-table size limits so CREATE OR REPLACE can drop a large leftover temp
         /// table from a previous failed refresh instead of leaking it as `_tmp_replace_*` (issue #104900).
@@ -1546,7 +1564,7 @@ void StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(const Stor
         if (!refresh_strategy || !refresh_strategy->isIncremental())
             continue;
 
-        auto * source_table_expr = tryGetIncrementalSourceTableExpression(metadata->getSelectQuery().select_query, /*can_throw*/ false);
+        const auto * source_table_expr = tryGetIncrementalSourceTableExpression(*metadata->getSelectQuery().select_query, /*can_throw*/ false);
         if (!source_table_expr)
             continue;
         const auto * identifier = source_table_expr->database_and_table_name->as<ASTTableIdentifier>();

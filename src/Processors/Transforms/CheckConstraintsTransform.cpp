@@ -108,7 +108,7 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
                 return;
             }
 
-            auto * constraint_ptr = constraints_to_check[i]->as<ASTConstraintDeclaration>();
+            const auto * constraint_ptr = constraints_to_check[i]->as<ASTConstraintDeclaration>();
 
             ColumnWithTypeAndName res_column = block_to_calculate.getByName(constraint_ptr->expr->getColumnName());
 

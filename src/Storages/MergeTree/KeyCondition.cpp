@@ -787,9 +787,10 @@ static ASTPtr cloneASTWithInversionPushDown(const ASTPtr node, const bool need_i
 
         if (func->arguments)
         {
+            auto & result_arguments = result_node->mutableChild(result_node->arguments);
             for (const auto & child : func->arguments->children)
             {
-                result_node->arguments->children.push_back(cloneASTWithInversionPushDown(child, need_inversion));
+                result_arguments.children.push_back(cloneASTWithInversionPushDown(child, need_inversion));
             }
         }
 

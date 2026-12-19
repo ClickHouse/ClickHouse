@@ -37,8 +37,8 @@ const char * ITableFunction::getNonClusteredStorageEngineName() const
 
 void ITableFunction::parseArguments(const ASTPtr & ast_function, ContextPtr context)
 {
-    /// The arguments are replaced in the list of the arguments, so the copy is the function with a list of its own.
-    /// The arguments themselves are shared with `ast_function`: they are copied only if something modifies them.
+    /// A table function replaces the arguments in the list of the arguments, so the copy is the function with a list
+    /// of its own. The arguments themselves are shared with `ast_function`: they are copied only if they are modified.
     MutableASTPtr copy;
 
     const auto * function = ast_function->as<ASTFunction>();

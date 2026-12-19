@@ -247,8 +247,7 @@ SQLQueryPiece applyFunctionOverRange(
 
     if (from_scalar)
     {
-        builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
-        builder.select_list.back()->setAlias(ColumnNames::Group);
+        builder.select_list.push_back(setAlias(timeSeriesNoTagsGroupToAST(), ColumnNames::Group));
     }
     else
     {
@@ -271,8 +270,7 @@ SQLQueryPiece applyFunctionOverRange(
         aggregate_values = makeASTFunction("CAST", std::move(aggregate_values), make_intrusive<ASTLiteral>("Array(Nullable(Float64))"));
     }
 
-    builder.select_list.push_back(std::move(aggregate_values));
-    builder.select_list.back()->setAlias(ColumnNames::Values);
+    builder.select_list.push_back(setAlias(std::move(aggregate_values), ColumnNames::Values));
 
     if (!from_scalar)
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));

@@ -981,7 +981,7 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
 
     /// Take database engine definition AST as base.
     auto table_engine_definition_ast = parseDatabaseEngineDefinition(table_engine_definition);
-    ASTStorage * storage = table_engine_definition_ast->as<ASTStorage>();
+    const ASTStorage * storage = table_engine_definition_ast->as<ASTStorage>();
     if (storage->engine->arguments)
         result.args = storage->engine->arguments->children;
 
@@ -2108,7 +2108,7 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
     const bool implementation_changed = (*new_settings)[DatabaseDataLakeSetting::use_unity_catalog_v2].value
         != (*current_settings)[DatabaseDataLakeSetting::use_unity_catalog_v2].value;
 
-    ASTPtr new_engine_definition;
+    MutableASTPtr new_engine_definition;
     {
         std::lock_guard lock(mutex);
         new_engine_definition = parseDatabaseEngineDefinition(database_engine_definition);
@@ -2119,7 +2119,7 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
 
     if (storage->settings)
     {
-        auto & stored_changes = storage->settings->changes;
+        auto & stored_changes = storage->mutableChild(storage->settings).changes;
         for (const auto & change : settings_changes)
         {
             /// cleanup duplicates
@@ -2213,12 +2213,13 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     auto table_storage_define = parseDatabaseEngineDefinition(table_engine_definition);
 
     auto * storage = table_storage_define->as<ASTStorage>();
-    if (storage->engine->arguments == nullptr)
+    auto & storage_engine = storage->mutableChild(storage->engine);
+    if (storage_engine.arguments == nullptr)
     {
-        storage->engine->arguments = make_intrusive<ASTExpressionList>();
+        storage_engine.arguments = make_intrusive<ASTExpressionList>();
     }
-    storage->engine->setKind(ASTFunction::Kind::TABLE_ENGINE);
-    storage->engine->name = String(catalog->getTableEngineName(table_metadata));
+    storage_engine.setKind(ASTFunction::Kind::TABLE_ENGINE);
+    storage_engine.name = String(catalog->getTableEngineName(table_metadata));
 
     storage->settings = {};
 
@@ -2253,7 +2254,7 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
         columns_expression_list->children.emplace_back(column_declaration);
     }
 
-    auto storage_engine_arguments = storage->engine->arguments;
+    auto & storage_engine_arguments = storage_engine.mutableChild(storage_engine.arguments).children;
     if (table_metadata.isDefaultReadableTable())
     {
         auto table_endpoint = getStorageEndpointForTable(table_metadata);
@@ -2261,14 +2262,14 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
             table_endpoint = table_endpoint.substr(DataLake::FILE_PATH_PREFIX.length());
 
         LOG_DEBUG(log, "Table endpoint {}", table_endpoint);
-        if (storage_engine_arguments->children.empty())
-            storage_engine_arguments->children.emplace_back();
+        if (storage_engine_arguments.empty())
+            storage_engine_arguments.emplace_back();
 
-        storage_engine_arguments->children[0] = make_intrusive<ASTLiteral>(table_endpoint);
+        storage_engine_arguments[0] = make_intrusive<ASTLiteral>(table_endpoint);
     }
     else
     {
-        storage_engine_arguments->children.clear();
+        storage_engine_arguments.clear();
     }
 
     return create_table_query;
@@ -2412,7 +2413,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         /// The clone is retained for the lifetime of the database, its SETTINGS may hold credentials, and no reader needs them.
         auto & engine_for_tables_storage = engine_for_tables->as<ASTStorage &>();
         engine_for_tables_storage.reset(engine_for_tables_storage.settings);
-        ASTFunction * engine_func = engine_for_tables->as<ASTStorage &>().engine;
+        ASTFunction * engine_func = &engine_for_tables_storage.mutableChild(engine_for_tables_storage.engine);
         if (engine_func->arguments == nullptr)
         {
             engine_func->arguments = make_intrusive<ASTExpressionList>();

@@ -129,7 +129,7 @@ private:
             const String create_sql = fmt::format(
                 "CREATE MATERIALIZED VIEW {0}.{1} TO {0}.tgt AS SELECT k, 1 AS v FROM {0}.src", DATABASE_NAME, view_name);
             ParserCreateQuery parser;
-            ASTPtr ast = parseQuery(parser, create_sql, 100000, 1000, 1000000);
+            auto ast = parseQuery(parser, create_sql, 100000, 1000, 1000000);
 
             auto view = std::make_shared<StorageMaterializedView>(
                 StorageID(DATABASE_NAME, view_name),

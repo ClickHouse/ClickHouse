@@ -85,7 +85,7 @@ bool FindUsedFunctionsMatcher::needChildVisit(const ASTPtr & node, const ASTPtr 
 
 void FindUsedFunctionsMatcher::visit(const ASTPtr & ast, Data & data)
 {
-    if (auto * func = ast->as<ASTFunction>())
+    if (const auto * func = ast->as<ASTFunction>())
         visit(*func, data);
 }
 

@@ -317,13 +317,14 @@ ASTPtr convertSetColumnToAST(const IColumn & column)
 
     const size_t num_elements = key_columns.front()->size();
     auto elements = makeASTFunction("tuple");
-    elements->arguments->children.reserve(num_elements);
+    auto & elements_list = elements->mutableChild(elements->arguments);
+    elements_list.children.reserve(num_elements);
 
     for (size_t i = 0; i < num_elements; ++i)
     {
         if (key_columns.size() == 1)
         {
-            elements->arguments->children.push_back(make_intrusive<ASTLiteral>((*key_columns.front())[i]));
+            elements_list.children.push_back(make_intrusive<ASTLiteral>((*key_columns.front())[i]));
             continue;
         }
 
@@ -332,7 +333,7 @@ ASTPtr convertSetColumnToAST(const IColumn & column)
         key.reserve(key_columns.size());
         for (const auto & key_column : key_columns)
             key.push_back((*key_column)[i]);
-        elements->arguments->children.push_back(make_intrusive<ASTLiteral>(Field(std::move(key))));
+        elements_list.children.push_back(make_intrusive<ASTLiteral>(Field(std::move(key))));
     }
 
     return elements;
@@ -365,22 +366,24 @@ ASTPtr convertCapturedLambdaToAST(const LambdaCapture & capture, const ActionsDA
 
     auto arguments = make_intrusive<ASTFunction>();
     arguments->name = "tuple";
-    arguments->arguments = make_intrusive<ASTExpressionList>();
-    arguments->children.push_back(arguments->arguments);
+    auto arguments_list = make_intrusive<ASTExpressionList>();
+    arguments->arguments = arguments_list;
+    arguments->children.push_back(arguments_list);
     for (const auto & lambda_argument : capture.lambda_arguments)
-        arguments->arguments->children.push_back(make_intrusive<ASTIdentifier>(lambda_argument.name));
+        arguments_list->children.push_back(make_intrusive<ASTIdentifier>(lambda_argument.name));
 
     auto lambda = make_intrusive<ASTFunction>();
     lambda->name = "lambda";
-    lambda->arguments = make_intrusive<ASTExpressionList>();
-    lambda->children.push_back(lambda->arguments);
-    lambda->arguments->children.push_back(std::move(arguments));
+    auto lambda_arguments = make_intrusive<ASTExpressionList>();
+    lambda->arguments = lambda_arguments;
+    lambda->children.push_back(lambda_arguments);
+    lambda_arguments->children.push_back(std::move(arguments));
 
     auto body = convertNodeToAST(*capture_dag.getOutputs().front(), body_captured);
     if (!body)
         return nullptr;
 
-    lambda->arguments->children.push_back(std::move(body));
+    lambda_arguments->children.push_back(std::move(body));
     return lambda;
 }
 
@@ -454,8 +457,9 @@ ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const UnorderedMapWithMem
             }
 
             auto function = make_intrusive<ASTFunction>();
-            function->arguments = make_intrusive<ASTExpressionList>();
-            function->children.push_back(function->arguments);
+            auto function_arguments = make_intrusive<ASTExpressionList>();
+            function->arguments = function_arguments;
+            function->children.push_back(function_arguments);
             function->name = node.function_base->getName();
             for (const auto * child : node.children)
             {
@@ -463,7 +467,7 @@ ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const UnorderedMapWithMem
                 if (!arg_ast)
                     return nullptr;
 
-                function->arguments->children.push_back(std::move(arg_ast));
+                function_arguments->children.push_back(std::move(arg_ast));
             }
 
             return function;

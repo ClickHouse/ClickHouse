@@ -371,7 +371,7 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
 
         applySettingsFromQuery(explain_query->getExplainedQuery(), context_);
     }
-    else if (auto * insert_query = ast->as<ASTInsertQuery>())
+    else if (const auto * insert_query = ast->as<ASTInsertQuery>())
     {
         context_->setInsertFormat(insert_query->format);
         if (insert_query->settings_ast)

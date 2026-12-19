@@ -601,7 +601,7 @@ ASTPtr StorageMaterializedPostgreSQL::getCreateNestedTableQuery(
                 columns_declare_list->set(columns_declare_list->columns, getColumnsExpressionList(ordinary_columns_and_types));
             }
 
-            auto * columns = table_override->columns;
+            const auto * columns = table_override->columns;
             if (columns && columns->constraints)
                 constraints = ConstraintsDescription(columns->constraints->children);
         }
@@ -642,9 +642,10 @@ ASTPtr StorageMaterializedPostgreSQL::getCreateNestedTableQuery(
             merging_columns = table_structure->replica_identity_columns->columns;
 
         order_by_expression->name = "tuple";
-        order_by_expression->arguments = make_intrusive<ASTExpressionList>();
+        auto order_by_arguments = make_intrusive<ASTExpressionList>();
         for (const auto & column : merging_columns)
-            order_by_expression->arguments->children.emplace_back(make_intrusive<ASTIdentifier>(column.name));
+            order_by_arguments->children.emplace_back(make_intrusive<ASTIdentifier>(column.name));
+        order_by_expression->arguments = std::move(order_by_arguments);
 
         storage->set(storage->order_by, order_by_expression);
     }
@@ -665,13 +666,13 @@ ASTPtr StorageMaterializedPostgreSQL::getCreateNestedTableQuery(
 
     if (table_override)
     {
-        if (auto * columns = table_override->columns)
+        if (const auto * columns = table_override->columns)
         {
             if (columns->columns)
             {
                 for (const auto & override_column_ast : columns->columns->children)
                 {
-                    auto * override_column = override_column_ast->as<ASTColumnDeclaration>();
+                    const auto * override_column = override_column_ast->as<ASTColumnDeclaration>();
                     if (override_column->name == "_sign" || override_column->name == "_version")
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot override _sign and _version column");
                 }
@@ -682,13 +683,16 @@ ASTPtr StorageMaterializedPostgreSQL::getCreateNestedTableQuery(
 
         applyTableOverrideToCreateQuery(*table_override, create_table_query.get());
 
-        create_table_query->columns_list->columns->children.emplace_back(getMaterializedColumnsDeclaration("_sign", "Int8", 1));
-        create_table_query->columns_list->columns->children.emplace_back(getMaterializedColumnsDeclaration("_version", "UInt64", 1));
+        auto & columns_list = create_table_query->mutableChild(create_table_query->columns_list);
+        auto & columns = columns_list.mutableChild(columns_list.columns).children;
+        columns.emplace_back(getMaterializedColumnsDeclaration("_sign", "Int8", 1));
+        columns.emplace_back(getMaterializedColumnsDeclaration("_version", "UInt64", 1));
     }
     else
     {
-        columns_declare_list->columns->children.emplace_back(getMaterializedColumnsDeclaration("_sign", "Int8", 1));
-        columns_declare_list->columns->children.emplace_back(getMaterializedColumnsDeclaration("_version", "UInt64", 1));
+        auto & columns = columns_declare_list->mutableChild(columns_declare_list->columns).children;
+        columns.emplace_back(getMaterializedColumnsDeclaration("_sign", "Int8", 1));
+        columns.emplace_back(getMaterializedColumnsDeclaration("_version", "UInt64", 1));
         create_table_query->set(create_table_query->columns_list, columns_declare_list);
     }
 

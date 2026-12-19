@@ -389,7 +389,7 @@ std::optional<BlockIO> tryExecute(const ASTPtr & query_ptr, ContextMutablePtr cu
         FunctionNameNormalizer::visit(&query_ptr->assumeMutableRef());
     }
     const auto updated_query_ptr = removeOnClusterClauseIfNeeded(query_ptr, current_context);
-    auto * create_function_query = updated_query_ptr->as<T>();
+    const auto * create_function_query = updated_query_ptr->as<T>();
     if (!create_function_query)
         return std::nullopt;
 
@@ -425,7 +425,7 @@ std::optional<BlockIO> tryExecute(const ASTPtr & query_ptr, ContextMutablePtr cu
 static std::optional<BlockIO> tryExecuteWithDriver(const ASTPtr & query_ptr, ContextMutablePtr current_context)
 {
     const auto updated_query_ptr = removeOnClusterClauseIfNeeded(query_ptr, current_context);
-    auto * create_function_query = updated_query_ptr->as<ASTCreateFunctionWithDriverQuery>();
+    const auto * create_function_query = updated_query_ptr->as<ASTCreateFunctionWithDriverQuery>();
     if (!create_function_query)
         return std::nullopt;
 

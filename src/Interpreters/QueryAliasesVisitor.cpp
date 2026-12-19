@@ -44,11 +44,11 @@ bool QueryAliasesNoSubqueries::needChildVisit(const ASTPtr & node, const ASTPtr 
 template <typename T>
 void QueryAliasesMatcher<T>::visit(const ASTPtr & ast, Data & data)
 {
-    if (auto * s = ast->as<ASTSubquery>())
+    if (const auto * s = ast->as<ASTSubquery>())
         visit(*s, ast, data);
-    else if (auto * q = ast->as<ASTSelectQuery>())
+    else if (const auto * q = ast->as<ASTSelectQuery>())
         visit(*q, ast, data);
-    else if (auto * aj = ast->as<ASTArrayJoin>())
+    else if (const auto * aj = ast->as<ASTArrayJoin>())
         visit(*aj, ast, data);
     else
         visitOther(ast, data);

@@ -62,11 +62,11 @@ public:
 
     static void visit(const ASTPtr & ast, Data & data)
     {
-        if (auto * func = ast->as<ASTFunction>())
+        if (const auto * func = ast->as<ASTFunction>())
         {
             visit(*func, ast, data);
         }
-        else if (auto * ident = ast->as<ASTIdentifier>())
+        else if (const auto * ident = ast->as<ASTIdentifier>())
         {
             visit(*ident, ast, data);
         }
@@ -81,7 +81,7 @@ public:
 
     static bool needChildVisit(const ASTPtr & node, const ASTPtr &)
     {
-        if (auto * func = node->as<ASTFunction>())
+        if (const auto * func = node->as<ASTFunction>())
             return func->name == "and";
         return true;
     }

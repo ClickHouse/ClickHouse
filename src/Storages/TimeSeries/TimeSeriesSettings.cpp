@@ -109,7 +109,7 @@ void TimeSeriesSettings::copyToQuery(ASTStorage & storage_def) const
         storage_def.set(storage_def.settings, settings_ast);
     }
 
-    auto & dest_changes = storage_def.settings->changes;
+    auto & dest_changes = storage_def.mutableChild(storage_def.settings).changes;
     for (const auto & src_change : changes())
     {
         bool exists = dest_changes.tryGet(src_change.name) != nullptr;

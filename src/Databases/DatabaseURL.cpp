@@ -403,7 +403,7 @@ ASTPtr DatabaseURL::getCreateDatabaseQueryImpl() const
         : fmt::format("CREATE DATABASE {} ENGINE = URL({})", backQuoteIfNeed(database_name), quoteString(base_url));
 
     ParserCreateQuery parser;
-    ASTPtr ast
+    auto ast
         = parseQuery(parser, query.data(), query.data() + query.size(), "", 0, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
 
     if (!comment.empty())
@@ -437,7 +437,7 @@ void registerDatabaseURL(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        auto * engine_define = args.create_query.storage;
+        const auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
         const String & engine_name = engine_define->engine->name;
 

@@ -134,7 +134,7 @@ void NormalizeSelectWithUnionQueryMatcher::visit(ASTSelectWithUnionQuery & ast, 
 
         if (union_modes[i] == SelectUnionMode::UNION_ALL)
         {
-            if (auto * inner_union = select_list[i + 1]->as<ASTSelectWithUnionQuery>(); canLiftUnionAll(inner_union))
+            if (const auto * inner_union = select_list[i + 1]->as<ASTSelectWithUnionQuery>(); canLiftUnionAll(inner_union))
             {
                 /// Inner_union is an UNION ALL list, just lift up
                 for (auto child = inner_union->list_of_selects->children.rbegin(); child != inner_union->list_of_selects->children.rend();
@@ -180,7 +180,7 @@ void NormalizeSelectWithUnionQueryMatcher::visit(ASTSelectWithUnionQuery & ast, 
     /// No UNION DISTINCT or only one child in select_list
     if (!distinct_found)
     {
-        if (auto * inner_union = select_list[0]->as<ASTSelectWithUnionQuery>(); canLiftUnionAll(inner_union))
+        if (const auto * inner_union = select_list[0]->as<ASTSelectWithUnionQuery>(); canLiftUnionAll(inner_union))
         {
             /// Inner_union is an UNION ALL list, just lift it up
             for (auto child = inner_union->list_of_selects->children.rbegin(); child != inner_union->list_of_selects->children.rend();

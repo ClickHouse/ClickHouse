@@ -381,7 +381,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
 
     for (const auto & child : alter.command_list->children)
     {
-        auto * command_ast = child->as<ASTAlterCommand>();
+        const auto * command_ast = child->as<ASTAlterCommand>();
         if (command_ast->type == ASTAlterCommand::EXECUTE_COMMAND)
         {
             segments_holder.take<ExecuteCommands>().push_back(command_ast);
@@ -415,7 +415,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
                 auto rewritten_command_ast = replaceNonDeterministicToScalars(*command_ast, context);
                 if (rewritten_command_ast)
                 {
-                    auto * new_alter_command = rewritten_command_ast->as<ASTAlterCommand>();
+                    const auto * new_alter_command = rewritten_command_ast->as<ASTAlterCommand>();
                     mutation_command = MutationCommand::parse(
                         *new_alter_command,
                         /* parse_alter_commands = */ false,
@@ -441,7 +441,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
                     *source_alter, metadata_snapshot->columns, session_tz);
                 if (tz_rewritten_ast)
                 {
-                    auto * tz_alter_command = tz_rewritten_ast->as<ASTAlterCommand>();
+                    const auto * tz_alter_command = tz_rewritten_ast->as<ASTAlterCommand>();
                     mutation_command = MutationCommand::parse(
                         *tz_alter_command,
                         /* parse_alter_commands = */ false,
@@ -1042,7 +1042,7 @@ BlockIO InterpreterAlterQuery::executeToDatabase(const ASTAlterQuery & alter)
 
     for (const auto & child : alter.command_list->children)
     {
-        auto * command_ast = child->as<ASTAlterCommand>();
+        const auto * command_ast = child->as<ASTAlterCommand>();
         if (auto alter_command = AlterCommand::parse(command_ast))
             alter_commands.emplace_back(std::move(*alter_command));
         else

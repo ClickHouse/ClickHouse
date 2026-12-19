@@ -54,10 +54,14 @@ public:
     struct Arguments
     {
         const String & engine_name;
-        /// Mutable to allow replacing constant expressions with literals, and other transformations.
+        /// The argument list of the engine in `query`. Its elements can be replaced, e.g. constant expressions with literals:
+        /// the caller writes the modified query to the metadata of the table.
         ASTs & engine_args;
+        /// The storage definition in `query` (can be modified, e.g. to add the default settings), or nullptr.
         ASTStorage * storage_def;
-        const ASTCreateQuery & query;
+        /// The query that the interpreter is executing. An engine can modify it: the interpreter writes it to the metadata
+        /// of the table afterwards (a materialized view puts the definition of its inner table there, a view normalizes its `SELECT`).
+        ASTCreateQuery & query;
         /// Path to table data.
         /// Relative to <path> from server config (possibly <path> of some <disk> of some <volume> for *MergeTree)
         const String & relative_data_path;
@@ -133,8 +137,9 @@ public:
 
     using Storages = std::unordered_map<std::string, Creator>;
 
+    /// The engine can modify the storage definition of `query` (see `Arguments::engine_args`, `Arguments::storage_def`).
     [[nodiscard]] StoragePtr get(
-        const ASTCreateQuery & query,
+        ASTCreateQuery & query,
         const String & relative_data_path,
         ContextMutablePtr local_context,
         ContextMutablePtr context,

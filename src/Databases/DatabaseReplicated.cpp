@@ -1180,12 +1180,15 @@ void DatabaseReplicated::createReplicaNodesInZooKeeper(const zkutil::ZooKeeperPt
 
 ASTPtr DatabaseReplicated::getCreateDatabaseQueryImpl() const
 {
-    ASTPtr ast = DatabaseOnDisk::getCreateDatabaseQueryImpl();
+    auto ast = IAST::mutate(DatabaseOnDisk::getCreateDatabaseQueryImpl());
 
     /// The metadata file may still hold a `logs_to_keep` above `MAX_LOGS_TO_KEEP`, if written by an older server.
     auto * create = ast->as<ASTCreateQuery>();
     if (create && create->storage && create->storage->settings)
-        DatabaseReplicatedSettings::checkOrClampLogsToKeep(*create->storage->settings, true /* clamp_on_overflow */);
+    {
+        auto & storage = create->mutableChild(create->storage);
+        DatabaseReplicatedSettings::checkOrClampLogsToKeep(storage.mutableChild(storage.settings), true /* clamp_on_overflow */);
+    }
 
     return ast;
 }
@@ -1368,7 +1371,7 @@ void DatabaseReplicated::reinitializeDDLWorker()
 
 ASTPtr DatabaseReplicated::tryGetCreateOrAttachTableQuery(const String & name, ContextPtr local_context) const
 {
-    auto res = tryGetCreateTableQuery(name, local_context);
+    auto res = IAST::mutate(tryGetCreateTableQuery(name, local_context));
     auto & create = res->as<ASTCreateQuery &>();
     create.attach = false;
     if (create.is_materialized_view_with_inner_table())
@@ -1462,7 +1465,7 @@ void DatabaseReplicated::checkTableEngine(const ASTCreateQuery & query, ASTStora
     if (!replicated_table || !storage.engine->arguments)
         return;
 
-    ASTs & args_ref = storage.engine->arguments->children;
+    const ASTs & args_ref = storage.engine->arguments->children;
     ASTs args = args_ref;
     if (args.size() < 2)
         return;
@@ -1481,8 +1484,8 @@ void DatabaseReplicated::checkTableEngine(const ASTCreateQuery & query, ASTStora
         }
     }
 
-    ASTLiteral * arg1 = args[0]->as<ASTLiteral>();
-    ASTLiteral * arg2 = args[1]->as<ASTLiteral>();
+    const ASTLiteral * arg1 = args[0]->as<ASTLiteral>();
+    const ASTLiteral * arg2 = args[1]->as<ASTLiteral>();
     if (!arg1 || !arg2 || arg1->value.getType() != Field::Types::String || arg2->value.getType() != Field::Types::String)
         return;
 
@@ -1511,8 +1514,10 @@ void DatabaseReplicated::checkTableEngine(const ASTCreateQuery & query, ASTStora
     {
         if (maybe_path.empty() || maybe_path.back() != '/')
             maybe_path += '/';
-        args_ref[0]->as<ASTLiteral>()->value = maybe_path + "auto_{shard}";
-        args_ref[1]->as<ASTLiteral>()->value = maybe_replica + "auto_{replica}";
+        auto & engine = storage.mutableChild(storage.engine);
+        auto & engine_args = engine.mutableChild(engine.arguments);
+        engine_args.mutableChild(0).as<ASTLiteral &>().value = maybe_path + "auto_{shard}";
+        engine_args.mutableChild(1).as<ASTLiteral &>().value = maybe_replica + "auto_{replica}";
         return;
     }
 
@@ -1640,29 +1645,33 @@ bool DatabaseReplicated::checkDigestValid(const ContextPtr & local_context) cons
     return true;
 }
 
-void DatabaseReplicated::checkQueryValid(const ASTPtr & query, ContextPtr query_context) const
+void DatabaseReplicated::checkQueryValid(IAST & query, ContextPtr query_context) const
 {
     /// Replicas will set correct name of current database in query context (database name can be different on replicas)
-    if (auto * ddl_query = dynamic_cast<ASTQueryWithTableAndOutput *>(query.get()))
+    if (auto * ddl_query = dynamic_cast<ASTQueryWithTableAndOutput *>(&query))
     {
         if (ddl_query->getDatabase() != getDatabaseName())
             throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database was renamed");
         ddl_query->reset(ddl_query->database);
 
-        if (auto * create = query->as<ASTCreateQuery>())
+        if (auto * create = query.as<ASTCreateQuery>())
         {
             if (create->storage)
-                checkTableEngine(*create, *create->storage, query_context);
+                checkTableEngine(*create, create->mutableChild(create->storage), query_context);
 
             if (create->targets)
             {
-                for (const auto & inner_table_engine : create->targets->getInnerEngines())
-                    checkTableEngine(*create, *inner_table_engine, query_context);
+                auto & targets = create->mutableChild(create->targets);
+                for (auto & target : targets.targets)
+                {
+                    if (target.inner_engine)
+                        checkTableEngine(*create, targets.mutableChild<ASTStorage>(target.inner_engine), query_context);
+                }
             }
         }
     }
 
-    if (auto * rename = query->as<ASTRenameQuery>(); rename && !rename->database)
+    if (auto * rename = query.as<ASTRenameQuery>(); rename && !rename->database)
     {
         for (const auto & elem : rename->getElements())
         {
@@ -1680,7 +1689,7 @@ void DatabaseReplicated::checkQueryValid(const ASTPtr & query, ContextPtr query_
         rename->resetDatabases();
     }
 
-    if (const auto * query_alter = query->as<ASTAlterQuery>())
+    if (auto * query_alter = query.as<ASTAlterQuery>())
     {
         /// The other table of a partition command must be in this database. A table of another database is a different table
         /// on each replica, and an empty database, which the access check resolves with the current database of the query,
@@ -1697,9 +1706,10 @@ void DatabaseReplicated::checkQueryValid(const ASTPtr & query, ContextPtr query_
             database.clear();
         };
 
-        for (const auto & command_ast : query_alter->command_list->children)
+        auto & command_list = query_alter->mutableChild(query_alter->command_list);
+        for (size_t i = 0; i < command_list.children.size(); ++i)
         {
-            auto & command = command_ast->as<ASTAlterCommand &>();
+            auto & command = command_list.mutableChild(i).as<ASTAlterCommand &>();
             if (!isSupportedAlterTypeForOnClusterDDLQuery(command.type))
             {
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unsupported type of ALTER query");
@@ -1723,7 +1733,7 @@ void DatabaseReplicated::checkQueryValid(const ASTPtr & query, ContextPtr query_
         }
     }
 
-    if (auto * query_drop = query->as<ASTDropQuery>())
+    if (auto * query_drop = query.as<ASTDropQuery>())
     {
         if (query_drop->kind == ASTDropQuery::Kind::Detach
             && query_context->getSettingsRef()[Setting::database_replicated_always_detach_permanently])
@@ -1768,7 +1778,9 @@ BlockIO DatabaseReplicated::tryEnqueueReplicatedDDL(const ASTPtr & query, Contex
     if (!flags.internal || flags.distributed_backup_restore)
         query_context->checkAccess(getNamedCollectionsOfQuery(query).getRights());
 
-    checkQueryValid(query, query_context);
+    /// The query is brought in place to the form that is written to the log (e.g. the name of this database is removed):
+    /// it is the query of the interpreter that enqueues it, and the interpreter sees it changed, as before.
+    checkQueryValid(query->assumeMutableRef(), query_context);
     LOG_DEBUG(log, "Proposing query: {}", query->formatForLogging());
 
     DDLLogEntry entry;
@@ -2177,7 +2189,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
                     return;
                 }
 
-                auto query_ast = parseQueryFromMetadataInZooKeeper(
+                ASTPtr query_ast = parseQueryFromMetadataInZooKeeper(
                     getContext(),
                     /*database_name_=*/getDatabaseName(),
                     /*zookeeper_path_=*/zookeeper_path,
@@ -2576,7 +2588,7 @@ std::map<String, String> DatabaseReplicated::getConsistentMetadataSnapshotImpl(
     return table_name_to_metadata;
 }
 
-ASTPtr DatabaseReplicated::parseQueryFromMetadata(
+MutableASTPtr DatabaseReplicated::parseQueryFromMetadata(
     ContextPtr context_, const String & database_name_, const String & table_name, const String & query, const String & description)
 {
     ParserCreateQuery parser;
@@ -2603,17 +2615,17 @@ ASTPtr DatabaseReplicated::parseQueryFromMetadata(
         create.attach = true;
 
     if (create.select && create.isView())
-        ApplyWithSubqueryVisitor::visit(*create.select, /*max_expanded_ast_elements=*/ 0); /// Bounded when it was created.
+        ApplyWithSubqueryVisitor::visit(create.mutableChild(create.select), /*max_expanded_ast_elements=*/ 0); /// Bounded when it was created.
 
     return ast;
 }
-ASTPtr DatabaseReplicated::parseQueryFromMetadataInZooKeeper(
+MutableASTPtr DatabaseReplicated::parseQueryFromMetadataInZooKeeper(
     ContextPtr context_, const String & database_name_, const String & zookeeper_path_, const String & node_name, const String & query)
 {
     String description = fmt::format("in ZooKeeper {}/metadata/{}", zookeeper_path_, escapeForFileName(node_name));
     return parseQueryFromMetadata(context_, database_name_, node_name, query, description);
 }
-ASTPtr DatabaseReplicated::parseQueryFromMetadataOnDisk(const String & table_name) const
+MutableASTPtr DatabaseReplicated::parseQueryFromMetadataOnDisk(const String & table_name) const
 {
     auto file_path = getObjectMetadataPath(table_name);
     String description = fmt::format("in metadata {}", file_path);
@@ -3352,8 +3364,8 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        auto * engine_define = args.create_query.storage;
-        ASTFunction * engine = engine_define->engine;
+        auto * engine_define = args.storage;
+        ASTFunction * engine = &engine_define->mutableChild(engine_define->engine);
 
         /// Fill in default parameters
         if (!args.create_query.attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
@@ -3365,18 +3377,19 @@ void registerDatabaseReplicated(DatabaseFactory & factory)
             }
 
             auto settings = args.context->getDatabaseReplicatedSettings();
-            if (engine->arguments->children.empty())
-                engine->arguments->children.emplace_back(make_intrusive<ASTLiteral>(settings[DatabaseReplicatedSetting::default_replica_path].value));
-            if (engine->arguments->children.size() == 1)
-                engine->arguments->children.emplace_back(make_intrusive<ASTLiteral>(settings[DatabaseReplicatedSetting::default_replica_shard_name].value));
-            if (engine->arguments->children.size() == 2)
-                engine->arguments->children.emplace_back(make_intrusive<ASTLiteral>(settings[DatabaseReplicatedSetting::default_replica_name].value));
+            auto & default_arguments = engine->mutableChild(engine->arguments).children;
+            if (default_arguments.empty())
+                default_arguments.emplace_back(make_intrusive<ASTLiteral>(settings[DatabaseReplicatedSetting::default_replica_path].value));
+            if (default_arguments.size() == 1)
+                default_arguments.emplace_back(make_intrusive<ASTLiteral>(settings[DatabaseReplicatedSetting::default_replica_shard_name].value));
+            if (default_arguments.size() == 2)
+                default_arguments.emplace_back(make_intrusive<ASTLiteral>(settings[DatabaseReplicatedSetting::default_replica_name].value));
         }
 
         if (!engine->arguments || engine->arguments->children.size() != 3)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Replicated database requires 3 arguments: zookeeper path, shard name and replica name");
 
-        auto & arguments = engine->arguments->children;
+        auto & arguments = engine->mutableChild(engine->arguments).children;
         for (auto & engine_arg : arguments)
             engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, args.context);
 

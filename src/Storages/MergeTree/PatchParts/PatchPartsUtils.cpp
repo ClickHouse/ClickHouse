@@ -124,9 +124,10 @@ StorageMetadataPtr getPatchPartMetadataV1(ColumnsDescription patch_part_desc, Co
 
     const auto & key_column_names = {"_part", "_part_offset"};
     auto order_by_expression = makeASTOperator("tuple");
+    auto & order_by_arguments = order_by_expression->mutableChild(order_by_expression->arguments);
 
     for (const auto & key_column_name : key_column_names)
-        order_by_expression->arguments->children.push_back(make_intrusive<ASTIdentifier>(key_column_name));
+        order_by_arguments.children.push_back(make_intrusive<ASTIdentifier>(key_column_name));
 
     addCodecsForPatchSystemColumns(patch_part_desc);
 
@@ -174,8 +175,9 @@ StorageMetadataPtr getPatchPartMetadataV2(ColumnsDescription patch_part_desc, co
 
     if (sorting_key_expr_list)
     {
+        auto & order_by_arguments = order_by_expression->mutableChild(order_by_expression->arguments);
         for (const auto & child : sorting_key_expr_list->children)
-            order_by_expression->arguments->children.push_back(child->clone());
+            order_by_arguments.children.push_back(child->clone());
     }
 
     /// `_block_number` and `_block_offset` are part of the sorting key and are appended to the key
@@ -250,10 +252,12 @@ std::shared_ptr<const KeyDescription> getEffectivePatchSortingKey(size_t effecti
         return std::make_shared<const KeyDescription>(storage_sorting_key);
 
     auto order_by_expression = makeASTFunction("tuple");
-    order_by_expression->arguments = make_intrusive<ASTExpressionList>();
+    auto order_by_arguments = make_intrusive<ASTExpressionList>();
 
     for (size_t i = 0; i < effective_key_size; ++i)
-        order_by_expression->arguments->children.push_back(storage_expr_list->children[i]->clone());
+        order_by_arguments->children.push_back(storage_expr_list->children[i]->clone());
+
+    order_by_expression->arguments = std::move(order_by_arguments);
 
     return std::make_shared<const KeyDescription>(KeyDescription::getKeyFromAST(
         order_by_expression,

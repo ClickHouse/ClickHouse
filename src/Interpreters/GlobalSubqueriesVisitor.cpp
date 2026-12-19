@@ -106,7 +106,7 @@ void GlobalSubqueriesMatcher::Data::addExternalStorage(ASTPtr & ast, const Names
     auto database_and_table_name = make_intrusive<ASTTableIdentifier>(external_table_name);
     if (set_alias)
     {
-        if (auto * table_name = subquery_or_table_name->as<ASTTableIdentifier>())
+        if (const auto * table_name = subquery_or_table_name->as<ASTTableIdentifier>())
             if (alias.empty())
                 alias = table_name->shortName();
         database_and_table_name->setAlias(alias);

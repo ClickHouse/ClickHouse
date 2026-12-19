@@ -1059,7 +1059,7 @@ void TCPHandler::runImpl()
 
                 // Send final progress if query had completed pipeline which was executed separately
                 // in a such case those completed pipeline uses cancellation callback for sending intermediate progress.
-                if (auto * create_query = query_state->parsed_query->as<ASTCreateQuery>();
+                if (const auto * create_query = query_state->parsed_query->as<ASTCreateQuery>();
                     create_query && create_query->isCreateQueryWithImmediateInsertSelect())
                 {
                     std::lock_guard lock(*callback_mutex);

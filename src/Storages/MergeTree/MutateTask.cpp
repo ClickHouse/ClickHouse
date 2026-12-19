@@ -404,14 +404,13 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
             /// the coalesced commands are counted for the first one, and zero for the others.
             auto combined = commands[i];
             auto alter = combined.mutateAst();
-            auto * predicate = alter->predicate->as<ASTFunction>();
-            auto * membership = predicate->arguments->children[1]->as<ASTFunction>();
             if (mixed_prefixes)
             {
                 auto pairs = makeASTFunction("tuple");
+                auto & pairs_arguments = pairs->mutableChild(pairs->arguments);
                 for (size_t j = 0; j < keys.size(); ++j)
                 {
-                    pairs->arguments->children.push_back(makeASTFunction(
+                    pairs_arguments.children.push_back(makeASTFunction(
                         "tuple",
                         make_intrusive<ASTLiteral>(prefixes[j]),
                         makeASTFunction("toUInt128", make_intrusive<ASTLiteral>(keys[j]))));
@@ -425,24 +424,31 @@ static MutationCommands coalesceSingletonRowMaskUpdates(
                         make_intrusive<ASTIdentifier>(first->key_column)),
                     pairs));
             }
-            else if (first->key_from_uint128_array_join)
-            {
-                auto * subquery = membership->arguments->children[1]->as<ASTSubquery>();
-                auto * union_query = subquery->children[0]->as<ASTSelectWithUnionQuery>();
-                auto * selects = union_query->list_of_selects->as<ASTExpressionList>();
-                auto * select = selects->children[0]->as<ASTSelectQuery>();
-                auto * projections = select->select()->as<ASTExpressionList>();
-                auto * conversion = projections->children[0]->as<ASTFunction>();
-                auto * array_join = conversion->arguments->children[0]->as<ASTFunction>();
-                Array values;
-                values.reserve(keys.size());
-                for (const auto & key : keys)
-                    values.emplace_back(key);
-                array_join->arguments->children[0] = make_intrusive<ASTLiteral>(std::move(values));
-            }
             else
             {
-                membership->arguments->children[1] = make_intrusive<ASTLiteral>(std::move(keys));
+                /// The shape of the predicate was checked by `getSingletonRowMaskUpdate`.
+                auto & predicate = alter->mutableChild(alter->predicate).as<ASTFunction &>();
+                auto & membership = predicate.mutableChild(predicate.arguments).mutableChild(1).as<ASTFunction &>();
+                auto & membership_arguments = membership.mutableChild(membership.arguments);
+                if (first->key_from_uint128_array_join)
+                {
+                    auto & subquery = membership_arguments.mutableChild(1).as<ASTSubquery &>();
+                    auto & union_query = subquery.mutableChild(0).as<ASTSelectWithUnionQuery &>();
+                    auto & selects = union_query.mutableChild(union_query.list_of_selects);
+                    auto & select = selects.mutableChild(0).as<ASTSelectQuery &>();
+                    auto & projections = select.mutableChild(select.refSelect());
+                    auto & conversion = projections.mutableChild(0).as<ASTFunction &>();
+                    auto & array_join = conversion.mutableChild(conversion.arguments).mutableChild(0).as<ASTFunction &>();
+                    Array values;
+                    values.reserve(keys.size());
+                    for (const auto & key : keys)
+                        values.emplace_back(key);
+                    array_join.mutableChild(array_join.arguments).children[0] = make_intrusive<ASTLiteral>(std::move(values));
+                }
+                else
+                {
+                    membership_arguments.children[1] = make_intrusive<ASTLiteral>(std::move(keys));
+                }
             }
             alter.commit();
             const auto combined_ast = combined.ast();
@@ -5173,7 +5179,7 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
 
     /// Checks if columns used in skipping indexes modified.
     const auto & index_factory = MergeTreeIndexFactory::instance();
-    ASTPtr indices_recalc_expr_list = make_intrusive<ASTExpressionList>();
+    auto indices_recalc_expr_list = make_intrusive<ASTExpressionList>();
     const auto & indices = metadata_snapshot->getSecondaryIndices();
     bool is_per_file_part_storage = isPerFilePartStorage(source_part->getDataPartStorage());
 

@@ -65,9 +65,10 @@ namespace
             select_query->replaceDatabaseAndTable(database, table);
 
         auto select_ast = make_intrusive<ASTSelectWithUnionQuery>();
-        select_ast->list_of_selects = make_intrusive<ASTExpressionList>();
-        select_ast->list_of_selects->children.push_back(select_query);
-        select_ast->children.push_back(select_ast->list_of_selects);
+        auto list_of_selects = make_intrusive<ASTExpressionList>();
+        list_of_selects->children.push_back(select_query);
+        select_ast->list_of_selects = list_of_selects;
+        select_ast->children.push_back(std::move(list_of_selects));
 
         auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false);
 

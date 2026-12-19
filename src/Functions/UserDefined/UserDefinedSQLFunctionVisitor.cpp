@@ -92,9 +92,9 @@ bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Exp
         if (ttl_element && child == ttl_element->recompression_codec)
             continue;
 
-        auto * old_ptr = child.get();
+        const auto * old_ptr = child.get();
         has_replacement |= visit(child, context_, budget);
-        auto * new_ptr = child.get();
+        const auto * new_ptr = child.get();
 
         /// Some AST classes have naked pointers to children elements as members.
         /// We have to replace them if the child was replaced.
@@ -670,7 +670,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
     const auto & function_arguments_list = function.children.at(0)->as<ASTExpressionList>();
     auto & function_arguments = function_arguments_list->children;
 
-    auto * create_function_query = user_defined_function->as<ASTCreateSQLFunctionQuery>();
+    const auto * create_function_query = user_defined_function->as<ASTCreateSQLFunctionQuery>();
 
     if (!create_function_query && user_defined_function->as<ASTCreateWasmFunctionQuery>())
         return nullptr;
@@ -736,7 +736,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
 
         replaceInChildren(arguments_of_place_of_call, *outer_scope, udf_in_replace_process, context_, budget);
 
-        /// The call is a node of a copy of the body of the other function, see `replaceInChildren`.
+        /// The call is a node of a copy that `replaceInChildren` rewrites in place.
         auto & visited_function_arguments = function_arguments_list->assumeMutableRef().children;
         for (size_t i = 0; i < positions.size(); ++i)
             visited_function_arguments[positions[i]] = arguments_of_place_of_call->children[i];
@@ -900,7 +900,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
         auto [ast_node_to_update, lambda_arguments] = std::move(ast_nodes_to_update.top());
         ast_nodes_to_update.pop();
 
-        /// The nodes are the ones of the copies of the bodies and of the arguments, which are rewritten in place.
+        /// The nodes are the ones of the copies of the bodies and of the arguments: these copies are rewritten in place.
         auto & node_to_update = ast_node_to_update->assumeMutableRef();
 
         for (auto & child : node_to_update.children)

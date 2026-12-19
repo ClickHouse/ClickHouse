@@ -429,7 +429,7 @@ static bool hasAggregateFunctions(const IAST * ast)
   */
 static bool isTrivialSelect(const ASTPtr & select)
 {
-    if (auto * select_query = select->as<ASTSelectQuery>())
+    if (const auto * select_query = select->as<ASTSelectQuery>())
     {
         const auto & tables = select_query->tables();
 
@@ -882,16 +882,16 @@ void InterpreterInsertQuery::applyTrivialInsertSelectOptimization(ASTInsertQuery
 
 bool InterpreterInsertQuery::queryHasOrderByAll(const ASTPtr & select)
 {
-    if (auto * select_query = select->as<ASTSelectQuery>())
+    if (const auto * select_query = select->as<ASTSelectQuery>())
     {
         return select_query->order_by_all;
     }
-    else if (auto * union_query = select->as<ASTSelectWithUnionQuery>())
+    else if (const auto * union_query = select->as<ASTSelectWithUnionQuery>())
     {
         if (union_query->list_of_selects->children.size() != 1)
             return false;
 
-        if (auto * first_select_query = union_query->list_of_selects->children.front()->as<ASTSelectQuery>())
+        if (const auto * first_select_query = union_query->list_of_selects->children.front()->as<ASTSelectQuery>())
             return first_select_query->order_by_all;
     }
     return false;
@@ -972,7 +972,7 @@ static bool isInsertSelectTrivialEnoughForDistributedExecution(const ASTInsertQu
     if (selects.size() != 1)
         return {};
 
-    if (auto * select_query = selects.front()->as<ASTSelectQuery>())
+    if (const auto * select_query = selects.front()->as<ASTSelectQuery>())
     {
         const auto & tables = select_query->tables();
 

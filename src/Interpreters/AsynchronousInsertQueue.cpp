@@ -319,7 +319,7 @@ StorageID AsynchronousInsertQueue::InsertQuery::getStorageID() const
     if (!query)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "InsertQuery AST is null");
 
-    auto * insert_query = query->as<ASTInsertQuery>();
+    const auto * insert_query = query->as<ASTInsertQuery>();
     if (!insert_query)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "AST is not type of ASTInsertQuery");
 
