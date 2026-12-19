@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 import zlib
 from datetime import timezone
+from decimal import Context, Decimal
 
 import pyarrow as pa
 import pyarrow.orc as pa_orc
@@ -169,6 +170,9 @@ _DATA_FILE_ERRORS = (
 )
 
 
+_HADOOP_SNAPPY_BLOCK = 256 * 1024
+
+
 def _compress_bytes(data: bytes, compression: str) -> bytes:
     """Apply the whole-file compression wrapper the engine declares, or picks from the extension."""
     if compression == "none":
@@ -184,7 +188,13 @@ def _compress_bytes(data: bytes, compression: str) -> bytes:
     if compression == "bz2":
         return bz2.compress(data)
     if compression == "snappy":
-        return snappy.HadoopStreamCompressor().add_chunk(data)
+        # One block per 256 KiB, as Hadoop's default buffer: ClickHouse rejects a compressed block over 1 MiB.
+        # No block for empty data, as Hadoop: python-snappy gives a zero-length block a subblock ClickHouse does not expect.
+        compressor = snappy.HadoopStreamCompressor()
+        return b"".join(
+            compressor.add_chunk(data[i : i + _HADOOP_SNAPPY_BLOCK])
+            for i in range(0, len(data), _HADOOP_SNAPPY_BLOCK)
+        )
     raise ValueError(f"Unsupported file compression {compression}")
 
 
@@ -443,6 +453,11 @@ def _avro_value(value, dtype):
         return {
             f.name: _avro_value(value.get(f.name), f.dataType) for f in dtype.fields
         }
+    if isinstance(dtype, DecimalType):
+        # The Avro writer stores the digits as given, so they must be at the schema's scale
+        return value.quantize(
+            Decimal(1).scaleb(-dtype.scale), context=Context(prec=dtype.precision)
+        )
     if isinstance(dtype, _TS_TYPES) and value.tzinfo is None:
         # timestamp-micros requires an aware datetime
         return value.replace(tzinfo=timezone.utc)
@@ -535,11 +550,19 @@ def serialize_data_file(table: FileTable, arrow_table) -> bytes:
         )
         payload = sink.getvalue().to_pybytes()
     elif fmt == "avro":
+        # ClickHouse reads an Avro decimal only into a column of the same precision and scale
+        mapper = ClickHouseTypeMapper()
+        file_types = {
+            c.column_name: mapper.with_clickhouse_decimals(
+                c.spark_type, c.clickhouse_type
+            )
+            for c in table.columns.values()
+        }
         counter = [0]
         fields = [
             {
                 "name": c.column_name,
-                "type": _avro_type(c.spark_type, c.nullable, counter),
+                "type": _avro_type(file_types[c.column_name], c.nullable, counter),
             }
             for c in table.columns.values()
         ]
@@ -552,7 +575,9 @@ def serialize_data_file(table: FileTable, arrow_table) -> bytes:
             for rec in arrow_table.to_pylist():
                 writer.append(
                     {
-                        c.column_name: _avro_value(rec.get(c.column_name), c.spark_type)
+                        c.column_name: _avro_value(
+                            rec.get(c.column_name), file_types[c.column_name]
+                        )
                         for c in table.columns.values()
                     }
                 )
@@ -867,9 +892,13 @@ class FileHandler:
         # settings once and reuse them for the count/hash comparison below, so a file ClickHouse
         # truncated to 0 bytes is skipped consistently instead of passing here and throwing there.
         decode_settings = self._full_decode_settings(table)
+        # An INSERT with `s3_create_new_file_on_insert` (or the Azure and File equivalents)
+        # adds a file next to ours that the table reads too, but the temp view does not
+        data_file = os.path.basename(table.path).replace("\\", "\\\\").replace("'", "\\'")
+        ch_where = f" WHERE _file = '{data_file}'"
         try:
             client.query(
-                f"SELECT * FROM {table.get_clickhouse_path()} FORMAT Null"
+                f"SELECT * FROM {table.get_clickhouse_path()}{ch_where} FORMAT Null"
                 f" SETTINGS {decode_settings};"
             )
         except QueryRuntimeException as e:
@@ -919,7 +948,11 @@ class FileHandler:
                 k: v for k, v in for_check.columns.items() if k not in unsupported
             }
         return self.spark.table_check.check_table(
-            cluster, next_session, for_check, extra_ch_settings=decode_settings
+            cluster,
+            next_session,
+            for_check,
+            extra_ch_settings=decode_settings,
+            ch_where=ch_where,
         )
 
     def update_or_check_table(self, cluster, next_session, data) -> bool:
