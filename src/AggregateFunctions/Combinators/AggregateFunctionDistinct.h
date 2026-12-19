@@ -555,6 +555,9 @@ public:
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
+    /// The state is the set of distinct values only: the nested state is rebuilt from it on merge.
+    [[nodiscard]] bool isStateSerializable() const override { return true; }
+
     [[nodiscard]] AggregateFunctionPtr getOwnNullAdapter(
         const AggregateFunctionPtr & nested_function,
         const DataTypes & arguments,

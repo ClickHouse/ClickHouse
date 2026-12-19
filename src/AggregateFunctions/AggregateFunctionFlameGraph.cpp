@@ -672,6 +672,8 @@ public:
         data(place).merge(data(rhs), arena);
     }
 
+    bool isStateSerializable() const override { return false; }
+
     void serialize(ConstAggregateDataPtr __restrict, WriteBuffer &, std::optional<size_t> /* version */) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Serialization for function flameGraph is not implemented.");

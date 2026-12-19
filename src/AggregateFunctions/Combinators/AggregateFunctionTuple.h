@@ -75,6 +75,14 @@ public:
             nested->checkAllowedBySettings(settings);
     }
 
+    bool isStateSerializable() const override
+    {
+        for (const auto & nested : nested_functions)
+            if (!nested->isStateSerializable())
+                return false;
+        return true;
+    }
+
     bool isVersioned() const override;
     size_t getDefaultVersion() const override;
     size_t getVersionFromRevision(size_t revision) const override;
