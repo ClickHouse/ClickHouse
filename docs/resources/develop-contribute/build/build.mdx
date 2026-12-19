@@ -99,7 +99,7 @@ A build with `-DUSE_MUSL=OFF` (glibc) uses the `*-unknown-linux-gnu` target, whi
 
 <Tip>
 ccache does not cache Rust, so a new build directory compiles all Rust crates again.
-With `-DRUST_BUILD_CACHE_DIR=<path>`, Cargo keeps the compiled crates in that directory and new build directories of the same checkout and configuration reuse them (except delta-kernel-rs). It takes about 7 GB per checkout and configuration, is not size-limited, and can be deleted at any time.
+With `-DRUST_BUILD_CACHE_DIR=<path>`, Cargo keeps the compiled crates in that directory and new build directories of the same checkout and configuration reuse them. It takes about 7 GB per checkout and configuration, is not size-limited, and can be deleted at any time.
 </Tip>
 
 ## Build ClickHouse {#build-clickhouse}
