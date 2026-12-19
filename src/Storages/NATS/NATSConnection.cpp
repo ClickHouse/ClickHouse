@@ -39,6 +39,7 @@ NATSClient::TLSSettings getTLSSettings(const NATSConfiguration & configuration)
 NATSClient::ConnectionSettings NATSConfiguration::getConnectionSettings() const
 {
     NATSClient::ConnectionSettings settings;
+    settings.inbox_prefix = inbox_prefix;
 
     /// `nats_url` is one address, validated and rebuilt by `StorageNATS`, so it is not split here: a password may contain a
     /// comma. `nats_server_list` is a comma-separated list (split by `StorageNATS`, as before), so a comma in the

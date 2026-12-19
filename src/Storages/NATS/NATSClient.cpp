@@ -598,7 +598,7 @@ void Connection::handshake(const ServerAddress & server)
         /// `+OK` is not needed.
     }
 
-    inbox_prefix = "_INBOX." + randomToken(22);
+    inbox_prefix = fmt::format("{}.{}", settings.inbox_prefix.empty() ? "_INBOX" : settings.inbox_prefix, randomToken(22));
 }
 
 void Connection::updateDiscoveredServers(const Poco::JSON::Object & info)

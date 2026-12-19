@@ -210,6 +210,51 @@ def nats_setup_teardown():
 
 # Tests
 
+@pytest.mark.parametrize("prefix", [None, "", "_INBOX.tenant_a", "tenant.replies"])
+def test_nats_inbox_prefix(nats_cluster, prefix):
+    asyncio.run(add_durable_consumer(nats_cluster, "test_stream", "test_consumer"))
+
+    async def check_replies():
+        nc = await nats_helpers.nats_connect_ssl(nats_cluster)
+        try:
+            # Observe the reply subjects on both the consumer lookup and the pull request.
+            info = await nc.subscribe("$JS.API.CONSUMER.INFO.test_stream.test_consumer")
+            pull = await nc.subscribe("$JS.API.CONSUMER.MSG.NEXT.test_stream.test_consumer")
+            await nc.flush()
+
+            setting = "" if prefix is None else f", nats_inbox_prefix = '{prefix}'"
+            await asyncio.to_thread(
+                instance.query,
+                f"""
+                CREATE TABLE test.nats (key UInt64) ENGINE = NATS
+                SETTINGS nats_url = 'nats1:4444', nats_stream = 'test_stream',
+                         nats_consumer_name = 'test_consumer', nats_subjects = 'test_subject',
+                         nats_format = 'TSV' {setting}
+                """
+            )
+            await asyncio.to_thread(nats_helpers.wait_for_table_is_ready, instance, "test.nats")
+            assert int(await asyncio.to_thread(instance.query, "SELECT count() FROM test.nats")) == 0
+            for sub in (info, pull):
+                msg = await sub.next_msg(timeout=5)
+                assert msg.reply.startswith((prefix or "_INBOX") + "."), msg.reply
+        finally:
+            await nc.close()
+
+    asyncio.run(check_replies())
+
+
+@pytest.mark.parametrize("prefix", [".tenant", "tenant.", "a..b", "a.*", "a.>", "a b", "a\\r\\nb"])
+def test_nats_invalid_inbox_prefix(nats_cluster, prefix):
+    error = instance.query_and_get_error(
+        f"""
+        CREATE TABLE test.nats (key UInt64) ENGINE = NATS
+        SETTINGS nats_url = 'nats1:4444', nats_subjects = 'test_subject',
+                 nats_format = 'TSV', nats_inbox_prefix = '{prefix}'
+        """
+    )
+    assert "BAD_ARGUMENTS" in error and "nats_inbox_prefix" in error
+
+
 def test_nats_select_empty(nats_cluster):
 
     asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))

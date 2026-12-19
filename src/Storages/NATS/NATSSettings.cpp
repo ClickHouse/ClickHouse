@@ -21,6 +21,7 @@ namespace ErrorCodes
 #define NATS_RELATED_SETTINGS(DECLARE, ALIAS) \
     DECLARE(String, nats_url, "", "A host-port to connect to NATS server.", 0) \
     DECLARE(String, nats_stream, "", "Stream name for NATS JetStream", 0) \
+    DECLARE(String, nats_inbox_prefix, "", "Prefix for NATS reply subjects. An empty value uses _INBOX.", 0) \
     DECLARE(String, nats_consumer_name, "", "Name of a durable pull consumer for NATS JetStream.", 0) \
     DECLARE(String, nats_subjects, "", "List of subject for NATS table to subscribe/publish to.", 0) \
     DECLARE(String, nats_format, "", "The message format.", 0) \
