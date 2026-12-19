@@ -602,7 +602,7 @@ TEST(GCSHeaderTranslation, CreateIfAbsentWithHMACReportsALostRace)
 
 TEST(GCSHeaderTranslation, AuthenticationRequiredPreservesOriginalError)
 {
-    ScriptedGCSServer server([](size_t, const Poco::Net::HTTPServerRequest &, Poco::Net::HTTPServerResponse & response)
+    ScriptedGCSServer server([](size_t, const DB::HTTPServerRequest &, DB::HTTPServerResponse & response)
     {
         response.set("WWW-Authenticate", R"(Bearer realm="https://accounts.google.com/", error="invalid_token")");
         response.setReason("Unauthorized");
