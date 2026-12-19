@@ -1,0 +1,43 @@
+<clickhouse>
+    <http_handlers>
+        <common_http_response_headers>
+            <X-Common>common</X-Common>
+        </common_http_response_headers>
+
+        <rule>
+            <methods>GET</methods>
+            <url>/lower</url>
+            <handler>
+                <type>predefined_query_handler</type>
+                <query>SELECT 'pq'</query>
+                <http_response_headers>
+                    <content-type>text/csv; charset=UTF-8</content-type>
+                </http_response_headers>
+            </handler>
+        </rule>
+
+        <rule>
+            <methods>GET</methods>
+            <url>/dynamic_lower</url>
+            <handler>
+                <type>dynamic_query_handler</type>
+                <query_param_name>query</query_param_name>
+                <http_response_headers>
+                    <content-type>text/csv; charset=UTF-8</content-type>
+                </http_response_headers>
+            </handler>
+        </rule>
+
+        <rule>
+            <methods>GET</methods>
+            <url>/s4</url>
+            <handler>
+                <type>static</type>
+                <response_content>hi</response_content>
+                <http_response_headers>
+                    <x-common>rule</x-common>
+                </http_response_headers>
+            </handler>
+        </rule>
+    </http_handlers>
+</clickhouse>

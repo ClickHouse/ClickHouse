@@ -971,7 +971,7 @@ PrometheusRequestHandler::PrometheusRequestHandler(
     const PrometheusRequestHandlerConfig & config_,
     const AsynchronousMetrics & async_metrics_,
     std::shared_ptr<PrometheusMetricsWriter> metrics_writer_,
-    std::unordered_map<String, String> response_headers_)
+    HTTPResponseHeaders response_headers_)
     : server(server_)
     , config(config_)
     , async_metrics(async_metrics_)

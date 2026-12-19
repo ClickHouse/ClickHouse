@@ -1465,6 +1465,8 @@ For example, you can configure headers for:
 
 It is also possible to specify `common_http_response_headers`. These will be applied to all http handlers defined in the configuration.
 
+Since version 27.1, header names are case-insensitive. A `content-type` header overrides the default content type like `Content-Type` does. A header in a rule overrides a common header in any letter case. A header defined twice in one section, in different letter case, is a configuration error.
+
 The headers will be included in the HTTP response for every configured handler.
 
 In the example below, every server response will contain two custom headers: `X-My-Common-Header` and `X-My-Custom-Header`.

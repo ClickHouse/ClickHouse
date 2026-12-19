@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 #include <Core/Types_fwd.h>
+#include <Server/HTTPResponseHeaderWriter.h>
 #include <memory>
 #include <optional>
 
@@ -91,7 +92,7 @@ HTTPRequestHandlerFactoryPtr createPrometheusHandlerFactoryForHTTPRule(
     const Poco::Util::AbstractConfiguration & config,
     const String & config_prefix, /// path to "http_handlers.my_handler_1"
     const AsynchronousMetrics & asynchronous_metrics,
-    std::unordered_map<String, String> & common_headers,
+    HTTPResponseHeaders & common_headers,
     const std::optional<String> & default_session_user = {});
 
 /// Makes a HTTP Handler factory to handle requests for prometheus metrics as a part of the default HTTP rule in the <http_handlers> section.
