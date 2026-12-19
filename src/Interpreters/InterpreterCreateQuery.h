@@ -122,6 +122,8 @@ public:
 
     /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
     /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.
+    /// If `access_control_improvements.inherit_table_secrets_requires_grant` is on, it requires instead
+    /// `INHERIT TABLE SECRETS` on the source, unless the user can see the secrets (see `canDisplaySecrets`).
     static void checkAccessToCopyMaskedDefinition(
         const ContextPtr & query_context, const String & database, const String & table,
         const std::vector<StoragePtr> & storages_read_through_source = {});
@@ -130,9 +132,9 @@ public:
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
 
-    /// The grants that the stated `SQL SECURITY` of a view requires, checked where the query is not executed by the user
-    /// (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
-    /// `created_without_user`: the hosts create the view without a user, as for `RESTORE ... ON CLUSTER`.
+    /// The grants that the stated `SQL SECURITY` of a view, or of a table of a streaming engine, requires, checked where the
+    /// query is not executed by the user (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
+    /// `created_without_user`: the hosts create the object without a user, as for `RESTORE ... ON CLUSTER`.
     static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false);
 
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
@@ -151,6 +153,7 @@ private:
         ConstraintsDescription constraints;
         ProjectionsDescription projections;
         bool columns_inferred_from_select_query = false;
+        bool columns_copied_from_as_table = false;
     };
 
     BlockIO createDatabase(ASTCreateQuery & create);
@@ -165,8 +168,11 @@ private:
     void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode) const;
     /// Analyzes the query of a materialized view as the user. Throws without the rights for a table that it reads.
     [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
+    /// Checks the rights for the tables that the query of a materialized view reads, also when the query cannot be analyzed.
+    void checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
+    void rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;
 
     /// The part of `getRequiredAccess` for engine settings (`getExportAccess`, `getCreateAccess`), checked again once
