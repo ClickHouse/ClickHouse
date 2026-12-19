@@ -320,18 +320,7 @@ Block InterpreterInsertQuery::getSampleBlock(
 {
     /// If the query does not include information about columns
     if (!query.columns)
-    {
-        if (no_destination)
-        {
-            /// A physical column overrides a virtual column with the same name (possibly of another type),
-            /// so do not add such a virtual column: it would make the block ambiguous.
-            auto res = metadata_snapshot->getSampleBlock();
-            for (const auto & column : metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::All))
-                res.insertUnique(column);
-            return res;
-        }
-        return metadata_snapshot->getSampleBlockNonMaterialized();
-    }
+        return getSampleBlockWithoutColumnList(metadata_snapshot, no_destination);
 
     /// Form the block based on the column names from the query
     const auto columns_ast = processColumnTransformers(context_->getCurrentDatabase(), table, metadata_snapshot, query.columns);
@@ -344,6 +333,20 @@ Block InterpreterInsertQuery::getSampleBlock(
     }
 
     return getSampleBlock(names, table, metadata_snapshot, no_destination, allow_materialized);
+}
+
+Block InterpreterInsertQuery::getSampleBlockWithoutColumnList(const StorageMetadataPtr & metadata_snapshot, bool no_destination)
+{
+    if (no_destination)
+    {
+        /// A physical column overrides a virtual column with the same name (possibly of another type),
+        /// so do not add such a virtual column: it would make the block ambiguous.
+        auto res = metadata_snapshot->getSampleBlock();
+        for (const auto & column : metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::All))
+            res.insertUnique(column);
+        return res;
+    }
+    return metadata_snapshot->getSampleBlockNonMaterialized();
 }
 
 Block InterpreterInsertQuery::getSampleBlock(

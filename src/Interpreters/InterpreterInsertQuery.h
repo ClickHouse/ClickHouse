@@ -65,6 +65,8 @@ public:
         bool no_destination = false,
         bool allow_materialized = false);
 
+    static Block getSampleBlockWithoutColumnList(const StorageMetadataPtr & metadata_snapshot, bool no_destination);
+
     /// Calls `IStorage::checkInsertIsAllowed` before the columns of the insert are expanded by `getSampleBlock`.
     /// If `check_insert_grant` is set and the user cannot insert into any column of the table that the insert can write into
     /// (`MATERIALIZED` columns count only with `allow_materialized`), throws `ACCESS_DENIED` for the table itself instead,
