@@ -444,7 +444,7 @@ void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context
         convertSetSourceForDistributedPlan(*source, context);
 }
 
-void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
+void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context, const std::optional<SizeLimits> & keep_elements_within_limits)
 {
     if (external_table_set)
         external_table_set->buildSetInplace(context);
@@ -461,6 +461,13 @@ void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
     if (settings[Setting::make_distributed_plan])
     {
         prepareForDistributedPlan(context);
+        prepared_sets_cache = nullptr;
+    }
+    else if (keep_elements_within_limits && !set_and_key->set->isCreated() && !set_and_key->set->hasExplicitSetElements())
+    {
+        /// A cached set has no elements. Unlike `prepareForDistributedPlan`, spilling stays allowed: a spilled set drops its
+        /// elements, and the caller has to do without them.
+        set_and_key->set->fillSetElements(*keep_elements_within_limits);
         prepared_sets_cache = nullptr;
     }
 
