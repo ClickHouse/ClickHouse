@@ -389,6 +389,9 @@ void Reader::init(const ReadOptions & options_, const Block & sample_block_, For
 
 const parq::FileMetaData Reader::empty_file_metadata{};
 
+/// The largest adaptive footer read, and the most bytes before the footer that `readFileFooter` keeps for the prefetcher.
+static constexpr size_t max_kept_bytes_before_footer = 2ul << 20;
+
 std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher, size_t footer_read_size)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ParquetFooterReadMicroseconds);
@@ -405,7 +408,7 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read usually covers the footer.
     if (footer_read_size == 0)
     {
-        const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, 2ul << 20));
+        const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, max_kept_bytes_before_footer));
         const bool second_read_is_cheap = prefetcher.isLocalFile()
             || prefetcher.isRangeCachedLocally(file_size - adaptive_read_size, adaptive_read_size);
         footer_read_size = second_read_is_cheap ? 64ul << 10 : adaptive_read_size;
@@ -413,7 +416,7 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     /// The read must cover at least the 8-byte trailer (metadata size + magic) so the offsets below
     /// don't underflow; an explicit `footer_read_size` smaller than that is bumped up to 8.
     size_t initial_read_size = std::min(file_size, std::max<size_t>(footer_read_size, 8));
-    PODArray<char> buf(initial_read_size);
+    PaddedPODArray<char> buf(initial_read_size);
     prefetcher.readSync(buf.data(), initial_read_size, file_size - initial_read_size);
 
     if (memcmp(buf.data() + initial_read_size - 4, "PAR1", 4) != 0)
@@ -442,6 +445,25 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
         footer->metadata, footer->serialized.data(), footer->serialized.size(), footer->column_chunk_offsets);
     checkSchemaElementEnums(footer->metadata);
     checkSchemaTree(footer->metadata);
+
+    /// The bytes before the footer are usually the page index and the last bloom filters.
+    if (metadata_size + 8 < initial_read_size)
+    {
+        size_t bytes_before_footer = initial_read_size - metadata_size - 8;
+        size_t tail_offset = file_size - initial_read_size;
+        if (initial_read_size <= max_kept_bytes_before_footer)
+        {
+            buf.resize(bytes_before_footer);
+            prefetcher.keepTail(tail_offset, std::move(buf));
+        }
+        else
+        {
+            size_t kept_bytes = std::min(bytes_before_footer, max_kept_bytes_before_footer);
+            PaddedPODArray<char> kept(kept_bytes);
+            memcpy(kept.data(), buf.data() + bytes_before_footer - kept_bytes, kept_bytes);
+            prefetcher.keepTail(tail_offset + bytes_before_footer - kept_bytes, std::move(kept));
+        }
+    }
     return footer;
 }
 
