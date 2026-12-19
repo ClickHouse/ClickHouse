@@ -300,6 +300,8 @@ ContextMutablePtr MutatePlainMergeTreeTask::createTaskContext() const
 {
     auto context = Context::createCopy(storage.getContext()->getBackgroundContext());
     context->makeQueryContextForMutate(*storage.getSettings());
+    /// The background context has no current database, and a mutation runs with the database of its table as the current one.
+    context->setCurrentDatabaseUnchecked(storage.getStorageID().getDatabaseName());
     /// Called from the constructor, hence the qualified name.
     auto queryId = MutatePlainMergeTreeTask::getQueryId();
     context->setCurrentQueryId(queryId);
