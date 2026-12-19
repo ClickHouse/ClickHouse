@@ -4,7 +4,7 @@
 -- When a later command of the same ALTER changes the column again (not only its comment), the data is converted as before.
 -- A MODIFY COLUMN to ALIAS is refused while an unfinished mutation reads the column, also through a subcolumn, another ALIAS,
 -- a default the part does not store, or a MATERIALIZED column or TTL it computes. A stored column that uses it is read as stored.
--- A lambda argument with the name of the column does not read it.
+-- A table-qualified name reads the column, a lambda argument or a tuple element with its name does not.
 
 SET mutations_sync = 2;
 
@@ -42,6 +42,8 @@ DROP TABLE IF EXISTS t_alias_then_nested_group;
 DROP TABLE IF EXISTS t_alias_pending_lambda;
 DROP TABLE IF EXISTS t_alias_pending_lambda_body;
 DROP TABLE IF EXISTS t_alias_pending_lambda_subquery;
+DROP TABLE IF EXISTS t_alias_pending_qualified;
+DROP TABLE IF EXISTS t_alias_pending_tuple_field;
 DROP TABLE IF EXISTS t_alias_projection_lambda;
 
 CREATE TABLE t_alias_type (a Int32, b Int32) ENGINE = MergeTree ORDER BY a;
@@ -319,6 +321,30 @@ ALTER TABLE t_alias_pending_lambda_subquery DELETE WHERE arrayExists(b -> a IN (
 ALTER TABLE t_alias_pending_lambda_subquery MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
 SYSTEM START MERGES t_alias_pending_lambda_subquery;
 
+CREATE TABLE t_alias_pending_qualified (a Int32, b Int32, c Int32, t_alias_pending_qualified Int32) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_qualified VALUES (1, 42, 0, 0), (2, 101, 0, 0);
+SYSTEM STOP MERGES t_alias_pending_qualified;
+ALTER TABLE t_alias_pending_qualified UPDATE c = t_alias_pending_qualified.b WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
+ALTER TABLE t_alias_pending_qualified MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_qualified;
+ALTER TABLE t_alias_pending_qualified DELETE WHERE a = -1;
+SYSTEM STOP MERGES t_alias_pending_qualified;
+ALTER TABLE t_alias_pending_qualified DELETE WHERE t_alias_pending_qualified.b = 101 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_qualified MODIFY COLUMN b Int64 ALIAS a + 100; -- { serverError BAD_ARGUMENTS }
+SYSTEM START MERGES t_alias_pending_qualified;
+ALTER TABLE t_alias_pending_qualified DELETE WHERE a = -1;
+ALTER TABLE t_alias_pending_qualified MODIFY COLUMN b Int64 ALIAS a + 100;
+SELECT a, b, c FROM t_alias_pending_qualified;
+
+CREATE TABLE t_alias_pending_tuple_field (a Int32, b Int32, tup Tuple(b Int32)) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias_pending_tuple_field VALUES (1, 42, tuple(5)), (2, 101, tuple(6));
+SYSTEM STOP MERGES t_alias_pending_tuple_field;
+ALTER TABLE t_alias_pending_tuple_field DELETE WHERE tup.b = 6 SETTINGS mutations_sync = 0;
+ALTER TABLE t_alias_pending_tuple_field MODIFY COLUMN b Int64 ALIAS a + 100;
+SYSTEM START MERGES t_alias_pending_tuple_field;
+ALTER TABLE t_alias_pending_tuple_field DELETE WHERE a = -1;
+SELECT a, b FROM t_alias_pending_tuple_field;
+
 CREATE TABLE t_alias_projection_lambda (a Int32, b Int32, c Array(Int32) DEFAULT arrayMap(b -> b + a, [1]), PROJECTION p (SELECT a, c ORDER BY c)) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_alias_projection_lambda (a, b) VALUES (1, 10);
 ALTER TABLE t_alias_projection_lambda MODIFY COLUMN b Int64 ALIAS a + 100;
@@ -365,4 +391,6 @@ DROP TABLE t_alias_then_nested_group;
 DROP TABLE t_alias_pending_lambda;
 DROP TABLE t_alias_pending_lambda_body;
 DROP TABLE t_alias_pending_lambda_subquery;
+DROP TABLE t_alias_pending_qualified;
+DROP TABLE t_alias_pending_tuple_field;
 DROP TABLE t_alias_projection_lambda;
