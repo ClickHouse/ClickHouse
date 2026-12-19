@@ -1,0 +1,60 @@
+--- no grants, the SELECT does not execute the function
+SELECT id FROM v
+1
+SELECT id FROM (SELECT id, dictGetString('d', 'value', id) AS name FROM plain)
+1
+SELECT id, x FROM t
+1	a
+SELECT * FROM t
+1	a
+SELECT count() FROM t WHERE id = 1
+1
+SELECT a.id FROM t AS a INNER JOIN t AS b USING (id)
+1
+--- no grants, the SELECT executes the function
+SELECT name FROM v
+ACCESS_DENIED
+SELECT name FROM (SELECT id, dictGetString('d', 'value', id) AS name FROM plain)
+ACCESS_DENIED
+SELECT dictGetString('d', 'value', id) FROM plain
+ACCESS_DENIED
+SELECT dictGetString('d', 'value', toUInt64(1))
+ACCESS_DENIED
+SELECT name FROM t
+ACCESS_DENIED
+SELECT id FROM t WHERE has
+ACCESS_DENIED
+SELECT nested FROM t
+ACCESS_DENIED
+SELECT in_lambda FROM t
+ACCESS_DENIED
+SELECT * FROM t SETTINGS asterisk_include_alias_columns = 1
+ACCESS_DENIED
+SELECT a.id FROM t AS a INNER JOIN t AS b ON a.name = b.name
+ACCESS_DENIED
+SELECT id FROM t WHERE id IN (SELECT id FROM t WHERE has)
+ACCESS_DENIED
+--- no grants, not a SELECT
+DESCRIBE (SELECT name FROM v)
+ACCESS_DENIED
+DESCRIBE (SELECT nested FROM t)
+ACCESS_DENIED
+INSERT INTO dst SELECT id, name FROM v
+ACCESS_DENIED
+INSERT INTO dst SELECT id, name FROM t
+ACCESS_DENIED
+ALTER TABLE t UPDATE x = name WHERE 1 SETTINGS mutations_sync = 2
+ACCESS_DENIED
+ALTER TABLE t UPDATE x = 'c' WHERE has SETTINGS mutations_sync = 2
+ACCESS_DENIED
+SELECT id, x FROM t
+1	a
+--- dictGet
+SELECT name FROM v
+secret
+SELECT name, has, nested, in_lambda FROM t
+secret	1	secret!	['secret']
+ALTER TABLE t UPDATE x = name WHERE 1 SETTINGS mutations_sync = 2
+
+SELECT id, x FROM t
+1	secret

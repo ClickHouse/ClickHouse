@@ -1,8 +1,15 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsExternalDictionaries.h>
+#include <Interpreters/ProcessList.h>
 
 namespace DB
 {
+
+bool FunctionDictHelper::isSelectQuery() const
+{
+    const auto process_list_element = context->getProcessListElementSafe();
+    return process_list_element && process_list_element->getQueryKind() == IAST::QueryKind::Select;
+}
 
 /// Helper to get the description for dictGet<type> functions
 static String getDictGetDescription(const String & type_name)
