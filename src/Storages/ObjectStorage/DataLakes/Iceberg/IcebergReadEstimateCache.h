@@ -26,7 +26,7 @@ struct IcebergReadEstimateCacheCell
     explicit IcebergReadEstimateCacheCell(const DataLakeReadEstimate & query_estimate);
 
     /// A copy that shares nothing with this cell and whose estimator estimates with `context`.
-    DataLakeReadEstimate getEstimate(ContextPtr context) const;
+    [[nodiscard]] DataLakeReadEstimate getEstimate(ContextPtr context) const;
 
     DataLakeReadEstimate estimate;
     size_t memory_bytes = 0;
