@@ -13,6 +13,30 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
+void AggregateFunctionForEach::addRowFromCopies(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row, Arena * arena) const
+{
+    IColumn::OffsetsView offsets = assert_cast<const ColumnArray &>(*columns[0]).getOffsets();
+    size_t size = offsets[row] - offsets[static_cast<ssize_t>(row) - 1];
+    if (size == 0)
+        return;
+
+    AggregateFunctionForEachData & state = ensureAggregateData(place, size, *arena);
+
+    absl::InlinedVector<ColumnPtr, 5> copies(num_arguments);
+    absl::InlinedVector<const IColumn *, 5> nested(num_arguments);
+    for (size_t i = 0; i < num_arguments; ++i)
+    {
+        const ColumnArray & array_column = assert_cast<const ColumnArray &>(*columns[i]);
+        copies[i] = array_column.getData().cut(array_column.getOffsets()[static_cast<ssize_t>(row) - 1], size);
+        nested[i] = copies[i].get();
+    }
+
+    if (size >= 2)
+        nested_func->addBatchConsecutivePlaces(0, size, state.array_of_aggregate_datas, nested_size_of_data, nested.data(), arena);
+    else
+        nested_func->add(state.array_of_aggregate_datas, nested.data(), 0, arena);
+}
+
 namespace
 {
 
