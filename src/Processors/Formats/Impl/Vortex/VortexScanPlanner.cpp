@@ -51,12 +51,7 @@ namespace DB::Vortex
 namespace
 {
 
-/// The fields of the file to read for `header`, in header order. The header's columns that the file does not have are
-/// filled with default values.
-///
-/// A header entry can also name a subcolumn, `name.sub`, which `ArrowIPC::buildChunk` can only extract once the whole
-/// field `name` has been read - hence the second name per column. With case-insensitive matching all fields equal to
-/// the name up to case are read, `ArrowIPC::buildChunk` picks one.
+/// The file fields to read for the header, in header order.
 VectorWithMemoryTracking<std::string>
 planColumns(const Block & header, const ArrowIPC::ArrowSchema & file_schema, const FormatSettings & format_settings)
 {
@@ -85,14 +80,13 @@ planColumns(const Block & header, const ArrowIPC::ArrowSchema & file_schema, con
     for (const auto & column : header)
     {
         add_column_name(column.name);
+        /// A subcolumn is extracted from its whole field.
         add_column_name(Nested::extractTableName(column.name));
     }
     return column_names;
 }
 
-/// Translates the WHERE condition: NOTs are pushed into the atoms first, then every top-level conjunct is translated on
-/// its own, and the ones that do not translate are dropped - the scan may keep more rows than the condition, never
-/// fewer, and ClickHouse reapplies the full WHERE afterwards.
+/// Pushes the conjuncts of WHERE that translate. ClickHouse applies the whole WHERE again.
 void planFilter(
     const Block & header,
     const ArrowIPC::ArrowSchema & file_schema,
@@ -143,7 +137,7 @@ void planFilter(
         ProfileEvents::VortexFilterPushdownConjunctsDropped, plan.filter_conjuncts_total - plan.filter_conjuncts_pushed);
 }
 
-/// Adds `column <= threshold` of `ORDER BY ... LIMIT` to the filter.
+/// Adds the threshold of `ORDER BY ... LIMIT` to the filter.
 void planTopK(
     const Block & header,
     const ArrowIPC::ArrowSchema & file_schema,
@@ -151,7 +145,6 @@ void planTopK(
     const FormatSettings & format_settings,
     VortexScanPlan & plan)
 {
-    /// The threshold is a value of the sort column's type, no string is parsed.
     VortexExpressionConverter converter(header, file_schema, format_settings, format_settings);
     auto threshold = converter.tryConvertTopKThreshold(top_k_filter);
     if (!threshold)
@@ -171,7 +164,7 @@ VortexScanPlan planVortexScan(
     const LoggerPtr & log)
 {
     VortexScanPlan plan;
-    /// Without columns there is no scan at all, only a row count.
+    /// No columns means no scan, only a row count.
     plan.column_names = planColumns(header, file_schema, format_settings);
 
     if (filter_info)

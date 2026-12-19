@@ -154,7 +154,7 @@ FFI_VortexComparisonOperator mirrorComparisonOperator(FFI_VortexComparisonOperat
     }
 }
 
-/// The builders return null for a null operand, so an operand that does not translate makes the whole expression null.
+/// Null if an operand is null.
 VortexExpressionPtr makeCompare(FFI_VortexComparisonOperator op, const VortexExpressionPtr & lhs, const VortexExpressionPtr & rhs)
 {
     return buildVortexExpression(vortex_ffi_expr_compare, op, lhs.get(), rhs.get());
@@ -933,7 +933,7 @@ VortexExpressionPtr VortexExpressionConverter::convertLike(const RPNBuilderFunct
     if (!column)
         return nullptr;
 
-    /// The negation is exact only when the prefix describes the pattern exactly, so `NOT LIKE` takes only a perfect prefix.
+    /// `NOT LIKE` is exact only with a perfect prefix.
     const bool negated = node.getFunctionName() == "notLike";
     auto prefix = extractFixedPrefixFromLikePattern(pattern.safeGet<String>(), /* requires_perfect_prefix */ negated);
 
