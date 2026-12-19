@@ -204,8 +204,11 @@ public:
     /// set of concurrent threads will then try to call its load_func etc.
     ///
     /// Returns std::pair of the cached value and a bool indicating whether the value was produced during this call.
+    ///
+    /// With `skip_if_too_heavy`, a produced value that the cache could not keep is not inserted (it would only evict
+    /// other entries); it is still returned, also to the concurrent callers waiting for it.
     template <typename LoadFunc>
-    std::pair<MappedPtr, bool> getOrSet(const Key & key, LoadFunc && load_func)
+    std::pair<MappedPtr, bool> getOrSet(const Key & key, LoadFunc && load_func, bool skip_if_too_heavy = false)
     {
         /// Declared first, so that it covers the release of the token too.
         auto server_owned_scope = serverOwnedScope();
@@ -253,7 +256,8 @@ public:
         /// (The token may be absent because of a concurrent clear() call).
         bool result = false;
         auto token_it = insert_tokens.find(key);
-        if (token_it != insert_tokens.end() && token_it->second.get() == token)
+        if (token_it != insert_tokens.end() && token_it->second.get() == token
+            && !(skip_if_too_heavy && token->value && WeightFunction()(*token->value) > cache_policy->maxSizeInBytesOfNewEntry()))
         {
             cache_policy->set(key, token->value);
             result = true;

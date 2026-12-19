@@ -14,14 +14,14 @@ namespace ProfileEvents
 namespace DB
 {
 
-/// Statistics of one column of one data part, as read from disk.
+/// Statistics of all columns of one data part, as read from disk.
 ///
-/// `stats` is nullptr when the part stores statistics for the column that cannot be used because they
-/// were built for a different column type (a `MODIFY COLUMN` mutation is pending). That is cached too,
-/// so every query does not re-read the part until the mutation replaces it.
+/// The statistics of a column are absent when the part stores statistics for the column that cannot be used
+/// because they were built for a different column type (a `MODIFY COLUMN` mutation is pending), or when the
+/// part has no statistics for the column.
 struct StatisticsCacheCell
 {
-    ColumnStatisticsPtr stats;
+    ColumnsStatistics stats;
     /// The memory retained by `stats` (see `ColumnStatistics::allocatedBytes`).
     size_t memory_bytes = 0;
 };
@@ -36,12 +36,13 @@ struct StatisticsCacheWeightFunction
 
 extern template class CacheBase<UInt128, StatisticsCacheCell, UInt128TrivialHash, StatisticsCacheWeightFunction>;
 
-/** Cache of column statistics of the data parts of MergeTree tables, one entry per part and column.
+/** Cache of column statistics of the data parts of MergeTree tables, one entry per part.
   *
-  * A data part is immutable, so an entry never becomes stale: a new part is a miss, and a removed part
-  * has its entries removed. A query merges the cached statistics of its parts on the fly, which is cheap,
-  * so the merged statistics are never cached. The cached objects are shared between queries and must
-  * not be modified: merge them into a fresh copy.
+  * The statistics of a part are small, so all of them are read at once. A data part is immutable, so an
+  * entry never becomes stale: a new part is a miss, and a removed part has its entry removed. A query
+  * merges the cached statistics of its parts on the fly, which is cheap, so the merged statistics are
+  * never cached. The cached objects are shared between queries and must not be modified: merge them
+  * into a fresh copy.
   */
 class StatisticsCache : public CacheBase<UInt128, StatisticsCacheCell, UInt128TrivialHash, StatisticsCacheWeightFunction>
 {
@@ -51,10 +52,10 @@ private:
 public:
     StatisticsCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio);
 
-    /// The key of the statistics of a column of the part stored at `part_path`.
-    static UInt128 hash(const String & part_path, const String & column_name);
+    /// The key of the statistics of the part stored at `part_path`.
+    static UInt128 hash(const String & part_path);
 
-    /// Does not count a miss: the statistics are loaded with `getOrSet` then, which counts it.
+    /// Does not count a miss: the statistics are loaded with `getOrLoad` then, which counts it.
     MappedPtr get(const Key & key)
     {
         auto result = Base::get(key);
@@ -63,16 +64,22 @@ public:
         return result;
     }
 
+    /// Like `CacheBase::getOrSet`, but the loaded value is not inserted if the cache cannot keep it:
+    /// such an entry would only evict other entries (e.g. of the narrow tables) before it is evicted itself.
+    /// Concurrent misses of the same key still wait for one load and share its result.
     template <typename LoadFunc>
-    MappedPtr getOrSet(const Key & key, LoadFunc && load)
+    MappedPtr getOrLoad(const Key & key, LoadFunc && load)
     {
-        auto result = Base::getOrSet(key, load);
-        if (result.second)
+        bool loaded = false;
+        auto result = Base::getOrSet(key, [&]
+        {
             ProfileEvents::increment(ProfileEvents::StatisticsCacheMisses);
-        else
+            loaded = true;
+            return load();
+        }, /* skip_if_too_heavy = */ true).first;
+        if (!loaded)
             ProfileEvents::increment(ProfileEvents::StatisticsCacheHits);
-
-        return result.first;
+        return result;
     }
 };
 
