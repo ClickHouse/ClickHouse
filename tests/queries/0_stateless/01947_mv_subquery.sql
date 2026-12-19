@@ -23,7 +23,7 @@ LEFT JOIN
 USING (id);
 
 -- Inserting 2 numbers should require 2 calls to sleep
-INSERT into src SELECT number + 100 as id, 1 FROM numbers(2);
+INSERT into src SELECT number + 100 as id, 1 FROM numbers(2) SETTINGS async_insert = 0;
 
 -- Describe should not need to call sleep
 DESCRIBE ( SELECT '1947 #3 QUERY - TRUE',
@@ -93,7 +93,7 @@ LEFT JOIN
 USING (id);
 
 -- Inserting 2 numbers should require 2 calls to sleep
-INSERT into src SELECT number + 200 as id, 1 FROM numbers(2);
+INSERT into src SELECT number + 200 as id, 1 FROM numbers(2) SETTINGS async_insert = 0;
 
 -- Describe should not need to call sleep
 DESCRIBE ( SELECT '1947 #3 QUERY - FALSE',

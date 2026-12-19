@@ -22,10 +22,10 @@ SET log_queries_min_type='QUERY_FINISH';
 SET log_queries=1;
 
 -- INSERT 1
-INSERT INTO table_a SELECT '111', * FROM numbers(100);
+INSERT INTO table_a SELECT '111', * FROM numbers(100) SETTINGS async_insert = 0;
 
 -- INSERT 2
-INSERT INTO table_d SELECT 0.5, * FROM numbers(50);
+INSERT INTO table_d SELECT 0.5, * FROM numbers(50) SETTINGS async_insert = 0;
 
 SYSTEM FLUSH LOGS query_log, query_views_log;
 
