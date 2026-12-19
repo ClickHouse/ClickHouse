@@ -3227,7 +3227,40 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 "CREATE CLONE AS is not supported with Replicated databases. Consider using separate CREATE and INSERT queries.");
     }
 
-    if (database && database->shouldReplicateQuery(getContext(), query_ptr))
+    const bool replicate_query = database && database->shouldReplicateQuery(getContext(), query_ptr);
+    /// The replicas and the ON CLUSTER hosts run the query without the temporary tables of this session, so these names would bind to other tables.
+    if (replicate_query || !create.cluster.empty())
+    {
+        ASTPtr select = create.select && !(create.is_create_empty && !create.isView()) ? create.select->clone() : nullptr;
+        /// The expressions of the columns are evaluated when the table is filled.
+        ASTPtr columns = select && create.columns_list ? create.columns_list->clone() : nullptr;
+        ASTPtr table_function = create.as_table_function ? create.as_table_function->clone() : nullptr;
+        auto read = AddDefaultDatabaseVisitor(getContext(), database_name).collectTemporaryTables(select, columns, table_function);
+        auto & temporary_tables = read.names;
+        if (read.join_get_with_computed_table || read.eval)
+        {
+            for (const auto & [name, storage] : getContext()->getExternalTables())
+            {
+                if (storage && (read.eval || storage->getName() == "Join"))
+                    temporary_tables.insert(name);
+            }
+        }
+        if (!temporary_tables.empty())
+        {
+            if (replicate_query)
+                throw Exception(
+                    ErrorCodes::UNKNOWN_TABLE,
+                    "Table {} is a temporary table of the session, the replicas of the Replicated database {} do not see it",
+                    backQuoteIfNeed(*temporary_tables.begin()),
+                    backQuoteIfNeed(database_name));
+            throw Exception(
+                ErrorCodes::UNKNOWN_TABLE,
+                "Table {} is a temporary table of the session, the hosts of an ON CLUSTER query do not see it",
+                backQuoteIfNeed(*temporary_tables.begin()));
+        }
+    }
+
+    if (replicate_query)
     {
         chassert(!ddl_guard);
         /// Release before the guard: this replica runs the entry in this thread, and a synchronous drop waits for every snapshot.
