@@ -2,8 +2,6 @@
 
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
-#include <DataTypes/IDataType.h>
-#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <Common/SettingsChanges.h>
 
 namespace DB
@@ -12,21 +10,6 @@ namespace DB
 class ASTCreateWasmFunctionQuery : public IAST, public ASTQueryWithOnCluster
 {
 public:
-    struct Definition
-    {
-        String function_name;
-        Strings argument_names;
-        DataTypes argument_types;
-        DataTypePtr result_type;
-        String module_name;
-        String module_hash;
-        String source_function_name;
-        WasmAbiVersion abi_version = WasmAbiVersion::RowDirect;
-        bool is_deterministic = false;
-
-        WebAssemblyFunctionSettings settings;
-    };
-
     bool or_replace = false;
     bool if_not_exists = false;
     bool is_deterministic = false;
@@ -44,8 +27,15 @@ public:
 
     QueryKind getQueryKind() const override { return QueryKind::Create; }
 
-    Definition validateAndGetDefinition() const;
     String getFunctionName() const;
+
+    const ASTPtr & getArguments() const { return arguments_ast; }
+    const ASTPtr & getReturnType() const { return result_type_ast; }
+    const ASTPtr & getModuleName() const { return module_name_ast; }
+    const ASTPtr & getModuleHash() const { return module_hash_ast; }
+    const ASTPtr & getSourceFunctionName() const { return source_function_name_ast; }
+    const ASTPtr & getAbi() const { return abi_ast; }
+    const SettingsChanges & getSettings() const { return function_settings; }
 
     /// Number of declared arguments, taken from the AST without validating it, so that a probe that
     /// only needs the arity of a stored definition stays non-throwing.

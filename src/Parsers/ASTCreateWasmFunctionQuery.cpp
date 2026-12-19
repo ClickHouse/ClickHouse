@@ -10,8 +10,6 @@
 #include <Parsers/ASTNameTypePair.h>
 
 #include <Common/quoteString.h>
-#include <DataTypes/DataTypeFactory.h>
-#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTSetQuery.h>
 
@@ -123,13 +121,6 @@ void ASTCreateWasmFunctionQuery::formatImpl(WriteBuffer & ostr, const FormatSett
 String ASTCreateWasmFunctionQuery::getFunctionName() const
 {
     return getIdentifierName(function_name_ast);
-}
-
-static String getAstAsStringLiteral(const ASTPtr & ast)
-{
-    if (const auto * literal = typeid_cast<const ASTLiteral *>(ast.get()))
-        return literal->value.safeGet<String>();
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected ASTLiteral, got '{}'", ast->formatForErrorMessage());
 }
 
 void ASTCreateWasmFunctionQuery::setModuleHash(String hash_str)
@@ -284,51 +275,6 @@ void ASTCreateWasmFunctionQuery::readJSON(const Poco::JSON::Object & json)
             function_settings.push_back(std::move(change));
         }
     }
-}
-
-ASTCreateWasmFunctionQuery::Definition ASTCreateWasmFunctionQuery::validateAndGetDefinition() const
-{
-    ASTCreateWasmFunctionQuery::Definition info;
-
-    info.function_name = getFunctionName();
-
-    const auto & data_type_factory = DataTypeFactory::instance();
-    for (const auto & argument_type : arguments_ast->children)
-    {
-        const auto * name_type_pair = argument_type->as<ASTNameTypePair>();
-        if (name_type_pair)
-        {
-            info.argument_names.push_back(name_type_pair->name);
-            info.argument_types.push_back(data_type_factory.get(name_type_pair->type));
-        }
-        else
-        {
-            info.argument_names.push_back("");
-            info.argument_types.push_back(data_type_factory.get(argument_type));
-        }
-    }
-
-    info.result_type = data_type_factory.get(result_type_ast);
-
-    info.module_name = getAstAsStringLiteral(module_name_ast);
-    if (module_hash_ast)
-        info.module_hash = getAstAsStringLiteral(module_hash_ast);
-
-    if (source_function_name_ast)
-        info.source_function_name = getAstAsStringLiteral(source_function_name_ast);
-
-    if (abi_ast)
-    {
-        String abi_name = getIdentifierName(abi_ast);
-        info.abi_version = getWasmAbiFromString(abi_name);
-    }
-
-    info.is_deterministic = is_deterministic;
-
-    for (const auto & setting : function_settings)
-        info.settings.trySet(setting.name, setting.value);
-
-    return info;
 }
 
 }

@@ -74,7 +74,6 @@ EXCEPTIONS = {
     ("src/Parsers/ASTSetQuery.cpp", "Core/SettingsSecrets.h"),
     ("src/Parsers/Access/ASTSettingsProfileElement.cpp", "Core/SettingsSecrets.h"),
 
-    ("src/Parsers/ASTCreateWasmFunctionQuery.cpp", "DataTypes/DataTypeFactory.h"),
 
     ("src/Parsers/Prometheus/parseTimeSeriesTypes.cpp", "DataTypes/DataTypeInterval.h"),
 
@@ -82,7 +81,6 @@ EXCEPTIONS = {
 
     ("src/Parsers/Prometheus/parseTimeSeriesTypes.cpp", "DataTypes/DataTypesDecimal.h"),
 
-    ("src/Parsers/ASTCreateWasmFunctionQuery.h", "DataTypes/IDataType.h"),
 
 
     ("src/Parsers/parseFieldFromCastedLiteral.cpp", "DataTypes/Serializations/SerializationDecimal.h"),
@@ -93,8 +91,6 @@ EXCEPTIONS = {
     ("src/Parsers/ASTJSONHelpers.h", "Formats/FormatSettings.h"),
     ("src/Parsers/IAST.cpp", "Formats/FormatSettings.h"),
 
-    ("src/Parsers/ASTCreateWasmFunctionQuery.cpp", "Functions/UserDefined/UserDefinedWebAssembly.h"),
-    ("src/Parsers/ASTCreateWasmFunctionQuery.h", "Functions/UserDefined/UserDefinedWebAssembly.h"),
 
 
     ("src/Parsers/Access/ASTUserNameWithHost.cpp", "Interpreters/Context_fwd.h"),
