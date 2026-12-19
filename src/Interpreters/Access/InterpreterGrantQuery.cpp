@@ -400,7 +400,8 @@ namespace
 
     /// A revoke of `SELECT` on a subcolumn (e.g. `c.x`) is stored only if the subcolumn inherits `SELECT` from the table
     /// or above. After `GRANT SELECT(c)` it does not, so the revoke would be dropped while `c` still reads `c.x`: such a
-    /// revoke is refused. `revoked_elements` are the elements as the query names them.
+    /// revoke is refused. A granted column that does not contain the subcolumn does not block the revoke.
+    /// `revoked_elements` are the elements as the query names them.
     void checkRevokedSubcolumnsAreStored(const IAccessEntity & grantee, const AccessRightsElements & revoked_elements, const ContextPtr & context)
     {
         const AccessRights * access = nullptr;
@@ -424,18 +425,39 @@ namespace
                     != access->isGrantedInherited(AccessType::SELECT, element.database, element.table, column))
                     continue;
 
+                StorageMetadataHandle metadata;
+                std::optional<std::optional<NameAndTypePair>> resolved;
                 for (size_t pos = column.find('.', 1); pos != String::npos; pos = column.find('.', pos + 1))
                 {
                     std::string_view granted_column(column.data(), pos);
                     if (!access->isGranted(AccessType::SELECT, element.database, element.table, granted_column))
                         continue;
 
-                    /// A real column with a dot in its name is not a part of another column.
-                    if (auto table = DatabaseCatalog::instance().tryGetTable({element.database, element.table}, context))
+                    if (!resolved)
                     {
-                        auto metadata = table->getInMemoryMetadataPtr(context, false);
-                        if (metadata->getColumns().has(column))
+                        resolved.emplace();
+                        if (auto table = DatabaseCatalog::instance().tryGetTable({element.database, element.table}, context))
+                        {
+                            metadata = table->getInMemoryMetadataPtr(context, false);
+                            *resolved = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+                        }
+                    }
+
+                    if (*resolved)
+                    {
+                        /// A real column with a dot in its name is not a part of another column.
+                        if (!(*resolved)->isSubcolumn())
                             break;
+
+                        const String storage_column = (*resolved)->getNameInStorage();
+                        bool reads_column = granted_column == storage_column;
+                        if (!reads_column)
+                        {
+                            auto granted = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, String(granted_column));
+                            reads_column = granted && granted->isSubcolumn() && granted->getNameInStorage() == storage_column;
+                        }
+                        if (!reads_column)
+                            continue;
                     }
 
                     throw Exception(ErrorCodes::INVALID_GRANT,

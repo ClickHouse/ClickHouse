@@ -40,3 +40,12 @@ GRANT SELECT(a) ON t_dot TO u: OK
 "SELECT","a",0
 REVOKE SELECT(`a.b`) ON t_dot FROM u: OK
 "SELECT","a",0
+GRANT SELECT(a, `a.c.d`) ON t_dot TO u: OK
+"SELECT","a",0
+"SELECT","a.c.d",0
+REVOKE SELECT(`a.c.d`) ON t_dot FROM u: OK
+"SELECT","a",0
+GRANT SELECT(`a.c`) ON t_dot TO u: OK
+"SELECT","a.c",0
+REVOKE SELECT(`a.c.d`) ON t_dot FROM u: INVALID_GRANT
+"SELECT","a.c",0

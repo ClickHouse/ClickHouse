@@ -28,7 +28,7 @@ CREATE TABLE t_merge ENGINE = Merge(currentDatabase(), '^t\$');
 CREATE TABLE t_set (p Tuple(a UInt64, b UInt64)) ENGINE = Set;
 INSERT INTO t_set VALUES ((1, 2));
 CREATE VIEW t_view SQL SECURITY INVOKER AS SELECT p FROM t;
-CREATE TABLE t_dot (a UInt64, \`a.b\` UInt64) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_dot (a UInt64, \`a.b\` UInt64, \`a.c\` Tuple(d UInt64)) ENGINE = MergeTree ORDER BY tuple();
 CREATE USER $user;
 CREATE ROLE $role;
 "
@@ -184,6 +184,10 @@ reset; run_grant "GRANT SELECT(\`p.a.secret\`) ON $t TO $user"
 run_grant "REVOKE SELECT(\`p.a.secret\`) ON $t FROM $user"
 reset; run_grant "GRANT SELECT(a) ON $db.t_dot TO $user"
 run_grant "REVOKE SELECT(\`a.b\`) ON $db.t_dot FROM $user"
+reset; run_grant "GRANT SELECT(a, \`a.c.d\`) ON $db.t_dot TO $user"
+run_grant "REVOKE SELECT(\`a.c.d\`) ON $db.t_dot FROM $user"
+reset; run_grant "GRANT SELECT(\`a.c\`) ON $db.t_dot TO $user"
+run_grant "REVOKE SELECT(\`a.c.d\`) ON $db.t_dot FROM $user"
 
 $CLICKHOUSE_CLIENT -q "
 DROP USER $user;
