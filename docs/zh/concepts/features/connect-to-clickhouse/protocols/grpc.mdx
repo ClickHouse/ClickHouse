@@ -54,6 +54,13 @@ ClickHouse 支持 [gRPC](https://grpc.io/) 接口。gRPC 是一个开源的远�
     </grpc>
 ```
 
+## 限制 {#grpc-limits}
+
+自 26.12 版本起，gRPC 调用的处理方式与其他协议的连接相同：
+
+* gRPC 调用运行在为客户端连接提供服务的线程中，同一时间最多处理 [`max_connections`](/zh/reference/settings/server-settings/settings/max#max_connections) 个。当所有线程都处于忙碌状态时，新调用将进入等待；如果已有 [`listen_backlog`](/zh/reference/settings/server-settings/settings/listen#listen_backlog) 个调用在等待，则新调用会被取消。
+* 对于流式调用，如果其第一个 `QueryInfo` 未在 [`handshake_timeout_milliseconds`](/zh/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds) 内到达，该调用将被取消。在身份验证之前就已失败的调用 (例如密码错误) ，如果其客户端未在该时间内收到错误，也会以同样的方式被取消。
+
 ## 身份验证 {#grpc-authentication}
 
 查询通过 `QueryInfo` 的 `user_name` 和 `password` 字段进行身份验证 (`quota` 字段用于设置配额键) 。`user_name` 字段为可选：若该字段为空，查询将以 `default_session_user` [服务器设置](/zh/reference/settings/server-settings/settings)所指定的用户 (未另行配置时为 `default`) 及所提供的密码 (可以为空) 进行身份验证，行为与不带 `user` 参数的 HTTP 请求完全一致。空用户名只是该用户的别名：该用户的密码、`networks` 及其他访问检查照常生效，因此不带凭证的查询能否被接受，取决于该用户的配置。如果将 `default_session_user` 设置为空字符串，则不带 `user_name` 的查询将被拒绝；此时若服务器配置中启用了 `session_log` 配置节，该拒绝会作为 `user` 为空的 `LoginFailure` 事件记录到 [`system.session_log`](/zh/reference/system-tables/session_log) 中。

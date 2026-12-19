@@ -1251,7 +1251,7 @@ JSONHas(json[ ,indices_or_keys, ...])
 
 **引数**
 
-* `json` — パースする JSON 文字列 [`String`](/ja/reference/data-types/string)
+* `json` — パース対象の JSON 文字列 [`String`](/ja/reference/data-types/string)
 * `[ ,indices_or_keys, ...]` — 0 個以上の引数の一覧。 [`String`](/ja/reference/data-types/string) または [`(U)Int*`](/ja/reference/data-types/int-uint)
 
 **戻り値**
@@ -1270,6 +1270,26 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 ```response title=Response
 1
 1
+```
+
+**整数を使用して JSON 配列と JSON オブジェクトの両方にアクセスする**
+
+```sql title=Query
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
+```
+
+```response title=Response
+0
+1
+1
+1
+1
+0
 ```
 
 ## JSONKey {#JSONKey}
@@ -1823,26 +1843,6 @@ SELECT isValidJSON('not JSON') = 0;
 1
 ```
 
-**整数を使ってJSON配列とJSONオブジェクトの両方にアクセスする**
-
-```sql title=Query
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
-```
-
-```response title=Response
-0
-1
-1
-1
-1
-0
-```
-
 ## prettyPrintJSON {#prettyPrintJSON}
 
 導入バージョン: v26.4.0
@@ -1869,21 +1869,26 @@ prettyPrintJSON(json [, indent])
 **シンプルなオブジェクト**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1,"b":"hello"}');
+SELECT prettyPrintJSON('{"a":1,"b":"hello"}') FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n    "a": 1,\n    "b": "hello"\n}
+{
+    "a": 1,
+    "b": "hello"
+}
 ```
 
 **インデントのカスタマイズ**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1}', 8);
+SELECT prettyPrintJSON('{"a":1}', 8) FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n        "a": 1\n}
+{
+        "a": 1
+}
 ```
 
 ## simpleJSONExtractBool {#simpleJSONExtractBool}

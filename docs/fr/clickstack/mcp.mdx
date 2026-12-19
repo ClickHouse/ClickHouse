@@ -30,17 +30,7 @@ Les déploiements Open Source et BYOC utilisent l&#39;endpoint MCP intégré de 
 ### Prérequis {#oss-prerequisites}
 
 * Une instance ClickStack active (voir [Déploiement](/fr/clickstack/deployment/oss) pour les options de déploiement)
-* Une **Personal API Access Key** — trouvez la vôtre dans l’interface utilisateur de ClickStack, sous **Team Settings → API Keys → Personal API Access Key**
-
-<div className="ch-image-md">
-  <Frame>
-    ![Personal API Access Key dans Team Settings](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
-
-<Note>
-  La **Personal API Access Key** est différente de la **clé API d’ingestion** disponible dans Team Settings, qui sert à authentifier les données de télémétrie envoyées au collecteur OpenTelemetry.
-</Note>
+* Une **Personal access key**, disponible sous **Team settings → API keys**. Pour un client partagé sur ClickStack Open Source, vous pouvez plutôt [créer une API key d’organisation](/fr/clickstack/api-reference#create-organization-api-key) disposant de l’accès **serveur MCP**.
 
 <div id="oss-endpoint">
   ### endpoint {#oss-endpoint}
@@ -60,7 +50,7 @@ Le serveur MCP utilise le transport **Streamable HTTP** avec une authentificatio
   ### Connexion d’un client MCP {#oss-connecting-a-client}
 </div>
 
-Remplacez `<YOUR_CLICKSTACK_URL>` par l’URL de votre instance (par exemple, `http://localhost:8080`) et `<YOUR_API_KEY>` par votre Personal API Access Key.
+Remplacez `<YOUR_CLICKSTACK_URL>` par l’URL de votre instance (par exemple, `http://localhost:8080`) et `<YOUR_API_KEY>` par votre API key personnelle ou celle de votre organisation.
 
 <Tabs>
   <Tab title="Claude Code">
@@ -71,7 +61,7 @@ Remplacez `<YOUR_CLICKSTACK_URL>` par l’URL de votre instance (par exemple, `h
   </Tab>
 
   <Tab title="Cursor">
-    Ajoutez les éléments suivants à `.cursor/mcp.json` :
+    Ajoutez les éléments suivants à `.cursor/mcp.json` :
 
     ```json
     {
@@ -88,7 +78,7 @@ Remplacez `<YOUR_CLICKSTACK_URL>` par l’URL de votre instance (par exemple, `h
   </Tab>
 
   <Tab title="VS Code">
-    Ajoutez les éléments suivants à `.vscode/mcp.json` :
+    Ajoutez les éléments suivants à `.vscode/mcp.json` :
 
     ```json
     {
@@ -106,7 +96,7 @@ Remplacez `<YOUR_CLICKSTACK_URL>` par l’URL de votre instance (par exemple, `h
   </Tab>
 
   <Tab title="OpenCode">
-    Ajoutez les éléments suivants à `opencode.json` :
+    Ajoutez les éléments suivants à `opencode.json` :
 
     ```json
     {
@@ -125,7 +115,7 @@ Remplacez `<YOUR_CLICKSTACK_URL>` par l’URL de votre instance (par exemple, `h
   </Tab>
 
   <Tab title="LibreChat">
-    Ajoutez les éléments suivants à `librechat.yaml` :
+    Ajoutez les éléments suivants à `librechat.yaml` :
 
     ```yaml
     mcpServers:
@@ -138,10 +128,10 @@ Remplacez `<YOUR_CLICKSTACK_URL>` par l’URL de votre instance (par exemple, `h
   </Tab>
 
   <Tab title="Autre">
-    Tout client MCP prenant en charge **Streamable HTTP** peut se connecter. Configurez-le comme suit :
+    Tout client MCP prenant en charge **Streamable HTTP** peut se connecter. Configurez-le comme suit :
 
-    * **URL :** `<YOUR_CLICKSTACK_URL>/api/mcp`
-    * **En-tête :** `Authorization: Bearer <YOUR_API_KEY>`
+    * **URL :** `<YOUR_CLICKSTACK_URL>/api/mcp`
+    * **En-tête :** `Authorization: Bearer <YOUR_API_KEY>`
   </Tab>
 </Tabs>
 
@@ -178,7 +168,8 @@ Utilisez l&#39;outil de liste des équipes de votre client MCP pour voir à quel
 ## Dépannage {#troubleshooting}
 
 <Accordion title="J’obtiens une erreur d’authentification 403">
-  * Vérifiez que vous utilisez la **Personal API Access Key** (et non la clé API d’ingestion).
+  * Si vous utilisez une API key d’organisation, vérifiez qu’elle autorise l’accès au **serveur MCP**. Une clé limitée à l’**External API** renvoie une erreur `403` sur les requêtes MCP.
+  * Utilisez une API key personnelle ou d’organisation, et non l’API key d’ingestion.
   * Vérifiez que la clé est bien incluse sous forme de jeton `Bearer` dans l’en-tête `Authorization`.
   * Vérifiez que votre instance ClickStack est en cours d’exécution et accessible à l’URL que vous avez configurée.
 </Accordion>

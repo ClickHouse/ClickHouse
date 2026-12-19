@@ -13,19 +13,15 @@ integration:
 * [JDBC 0.8+](/ja/integrations/language-clients/java/jdbc)
 * [R2DBC Driver](/ja/integrations/language-clients/java/r2dbc)
 
-<div id="clickhouse-client">
-  ## ClickHouse client
-</div>
+## ClickHouse client {#clickhouse-client}
 
 Java クライアントは、ClickHouse server とのネットワーク通信の詳細を抽象化する独自の API を実装したライブラリです。現時点でサポートされているのは HTTP インターフェイスのみです。このライブラリには、さまざまな ClickHouse フォーマットの操作や、そのほかの関連機能のためのユーティリティが用意されています。
 
 Java クライアントは 2015 年とかなり早い時期に開発されましたが、コードベースの保守は非常に難しくなり、API もわかりにくく、これ以上の最適化も困難になっていました。そのため、2024 年にこれを新しいコンポーネント `client-v2` としてリファクタリングしました。これにより、API はより明確になり、コードベースはより軽量になり、パフォーマンスも改善され、ClickHouse フォーマット (特に RowBinary と Native) のサポートも強化されました。JDBC も近いうちにこのクライアントを使用する予定です。
 
-<div id="supported-data-types">
-  ### サポートされているデータ型
-</div>
+### サポートされているデータ型 {#supported-data-types}
 
-| **データ型**                | **Client V2対応** | **Client V1対応** |
+| **データ型**                | **クライアント V2対応** | **Client V1対応** |
 | ----------------------- | --------------- | --------------- |
 | Int8                    | ✔               | ✔               |
 | Int16                   | ✔               | ✔               |
@@ -77,6 +73,9 @@ Java クライアントは 2015 年とかなり早い時期に開発されまし
 | Variant                 | ✔               | ✗               |
 | Dynamic                 | ✔               | ✗               |
 | JSON                    | ✔               | ✗               |
+| MultiPoint              | ✔               | ✗               |
+| BFloat16                | ✔               | ✗               |
+| QBit                    | ✔               | ✗               |
 
 [ClickHouse のデータ型](/ja/reference/data-types/index)
 
@@ -92,51 +91,47 @@ Java クライアントは 2015 年とかなり早い時期に開発されまし
   * **Decimal** — 一貫性を保つため、21.9 以降では `SET output_format_decimal_trailing_zeros=1` を使用します。
   * **Enum** — 文字列としても整数としても扱えます。
   * **UInt64** — client-v1 では `long` にマッピングされます。
+  * **JSON** — client-v1 は `JSON` をサポートしていません。`RowBinary` フォーマット (V1 JDBCドライバーなど) では `JSON` 値を `String` として読み取りますが、サーバーが値を文字列として書き込むのは `output_format_binary_write_json_as_string=1` が設定されている場合に限られます。デフォルト設定のままでは、結果に誤った値が含まれ、余分な行が含まれることもあります ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585))。結果の末尾で読み取りが失敗する場合もあれば、エラーが発生しない場合もあります。JSON テキストを読み取るには、クライアントオプション `custom_settings`、クエリの `SETTINGS` 句、またはユーザーの設定で `output_format_binary_write_json_as_string=1` を設定してください。client-v2 については、[データ型](/ja/integrations/language-clients/java/client#data-types) を参照してください。
 </Info>
 
-<div id="features">
-  ### 機能
-</div>
+### 機能 {#features}
 
 クライアントの機能一覧:
 
-| Name                  | Client V2 | Client V1 |          Comments          |
-| --------------------- | :-------: | :-------: | :------------------------: |
-| HTTP 接続               |     ✔     |     ✔     |                            |
-| HTTP 圧縮 (LZ4)         |     ✔     |     ✔     |                            |
-| アプリケーション制御の圧縮         |     ✔     |     ✗     |                            |
-| サーバー応答の圧縮 - LZ4       |     ✔     |     ✔     |                            |
-| クライアントリクエストの圧縮 - LZ4  |     ✔     |     ✔     |                            |
-| HTTPS                 |     ✔     |     ✔     |                            |
-| クライアント SSL 証明書 (mTLS) |     ✔     |     ✔     |                            |
-| HTTP プロキシ             |     ✔     |     ✔     |                            |
-| POJO SerDe            |     ✔     |     ✗     |                            |
-| 接続プール                 |     ✔     |     ✔     | Apache HTTP Client を使用する場合 |
-| 名前付きパラメーター            |     ✔     |     ✔     |                            |
-| 障害時の再試行               |     ✔     |     ✔     |                            |
-| フェイルオーバー              |     ✗     |     ✔     |                            |
-| 負荷分散                  |     ✗     |     ✔     |                            |
-| サーバーの自動検出             |     ✗     |     ✔     |                            |
-| ログコメント                |     ✔     |     ✔     |                            |
-| セッションロール              |     ✔     |     ✔     |                            |
-| SSL クライアント認証          |     ✔     |     ✔     |                            |
-| SNI 設定                |     ✔     |     ✗     |                            |
-| セッションタイムゾーン           |     ✔     |     ✔     |                            |
+| Name                       | クライアント V2 | Client V1 |                Comments               |
+| -------------------------- | :-------: | :-------: | :-----------------------------------: |
+| HTTP 接続                    |     ✔     |     ✔     |                                       |
+| HTTP 圧縮                    |     ✔     |     ✔     |                                       |
+| アプリケーション制御の圧縮              |     ✔     |     ✗     |                                       |
+| サーバー応答の圧縮 - LZ4, ZSTD      |     ✔     |     ✗     |                                       |
+| クライアントリクエストの圧縮 - LZ4, ZSTD |     ✔     |     ✔     |                                       |
+| HTTPS                      |     ✔     |     ✔     |                                       |
+| クライアント SSL 証明書 (mTLS)      |     ✔     |     ✔     |                                       |
+| HTTP プロキシ                  |     ✔     |     ✔     |                                       |
+| POJO SerDe                 |     ✔     |     ✗     |                                       |
+| 接続プール                      |     ✔     |     ✔     |       Apache HTTP Client を使用する場合      |
+| 名前付きパラメーター                 |     ✔     |     ✔     |                                       |
+| 障害時の再試行                    |     ✔     |     ✔     |                                       |
+| フェイルオーバー                   |     ✗     |     ✔     | クライアント V2 は障害が発生したエンドポイントを 30 秒間隔離します |
+| 負荷分散                       |     ✗     |     ✔     |                                       |
+| サーバーの自動検出                  |     ✗     |     ✔     |                                       |
+| ログコメント                     |     ✔     |     ✔     |                                       |
+| セッションロール                   |     ✔     |     ✔     |                                       |
+| SSL クライアント認証               |     ✔     |     ✔     |                                       |
+| SNI 設定                     |     ✔     |     ✗     |                                       |
+| セッション                      |     ✔     |     ✔     |                                       |
+| テレメトリー (トレーシング、メトリクス)      |     ✔     |     ✗     |                                       |
 
 JDBC ドライバは、基盤となるクライアント実装と同じ機能を継承します。その他の JDBC 機能は、[ページ](/ja/integrations/language-clients/java/jdbc)に記載されています。
 
-<div id="compatibility">
-  ### 互換性
-</div>
+### 互換性 {#compatibility}
 
 * このリポジトリ内のすべてのプロジェクトは、ClickHouse の[現在サポート中のすべての LTS バージョン](https://github.com/ClickHouse/ClickHouse/pulls?q=is%3Aopen+is%3Apr+label%3Arelease)でテストされています。
 * [サポートポリシー](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md#security-change-log-and-support)
 * セキュリティ修正や新しい改善を見逃さないよう、クライアントは継続的にアップグレードすることを推奨します
 * v2 API への移行で問題がある場合は、[issue を作成](https://github.com/ClickHouse/clickhouse-java/issues/new?assignees=\&labels=v2-feedback\&projects=\&template=v2-feedback.md\&title=)してください。対応します！
 
-<div id="logging">
-  ### ログ
-</div>
+### ログ {#logging}
 
 Java 言語クライアントでは、ログに [SLF4J](https://www.slf4j.org/) を使用しています。`Logback` や `Log4j` など、SLF4J 互換の任意のログフレームワークを使用できます。
 たとえば、Maven を使用している場合は、`pom.xml` ファイルに次の依存関係を追加できます。
@@ -166,22 +161,20 @@ Java 言語クライアントでは、ログに [SLF4J](https://www.slf4j.org/) 
 </dependencies>
 ```
 
-<div id="configuring-logging">
-  #### ログの設定
-</div>
+#### ログの設定 {#configuring-logging}
 
-これは、使用しているロギングフレームワークによって異なります。たとえば、`Logback` を使用している場合は、`logback.xml` という名前のファイルでログを設定できます。
+これは、使用しているログフレームワークによって異なります。たとえば、`Logback` を使用している場合は、`logback.xml` という名前のファイルでログを設定できます。
 
 ```xml title="logback.xml"
 <configuration>
-    <!-- コンソールアペンダー -->
+    <!-- Console Appender -->
     <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>[%d{yyyy-MM-dd HH:mm:ss}] [%level] [%thread] %logger{36} - %msg%n</pattern>
         </encoder>
     </appender>
 
-    <!-- ファイルアペンダー -->
+    <!-- File Appender -->
     <appender name="FILE" class="ch.qos.logback.core.FileAppender">
         <file>logs/app.log</file>
         <append>true</append>
@@ -190,15 +183,51 @@ Java 言語クライアントでは、ログに [SLF4J](https://www.slf4j.org/) 
         </encoder>
     </appender>
 
-    <!-- ルートロガー -->
+    <!-- Root Logger -->
     <root level="info">
         <appender-ref ref="STDOUT" />
         <appender-ref ref="FILE" />
     </root>
 
-    <!-- 特定パッケージのカスタムログレベル -->
+    <!-- Custom Log Levels for Specific Packages -->
     <logger name="com.clickhouse" level="info" />
 </configuration>
 ```
 
-[変更履歴](https://github.com/ClickHouse/clickhouse-java/blob/main/CHANGELOG.md)
+#### HTTP wire ログ {#http-wire-logs}
+
+クライアント (`client-v2`) および JDBCドライバー (`jdbc-v2`) は、リクエストとレスポンスのバイト列である HTTP wire ログを、Apache HttpClient のロガー `org.apache.hc.client5.http.wire` に一切書き込みません。これは、このロガーまたはルートロガーが `DEBUG` に設定されている場合でも変わりません。wire ログには認証情報、SQL、データが含まれるためです。HTTP トラフィックを調査する場合は、テスト環境でテスト用の認証情報を使い、パケットキャプチャを行ってください。
+
+一方、Apache HttpClient のヘッダーロガー `org.apache.hc.client5.http.headers` は無効化されていません。`DEBUG` レベルでは、`Authorization` や `X-ClickHouse-Key` に含まれる認証情報も含め、すべてのリクエストヘッダーとレスポンスヘッダーが出力されます。本番環境では `INFO` 以上に設定してください。シェーディングされたアーティファクトでは、ロガー名の先頭にそのアーティファクトのリロケーションプレフィックスが付きます。`all` classifier 付きの `client-v2` では `com.clickhouse.shaded.` (`com.clickhouse.shaded.org.apache.hc.client5.http.headers`)、`clickhouse-jdbc-all` では `com.clickhouse.client.internal.` です。なお、`clickhouse-jdbc-all` にはシェーディングされていない名前のロガーも含まれます。3 つの名前はすべて、[安全なログ設定](#safe-logging-configuration)の表に記載されています。
+
+#### クライアントとドライバーがログに記録する内容 {#what-the-client-logs}
+
+クライアント (`client-v2`) とJDBCドライバー (`jdbc-v2`) は、`TRACE` を含むいずれのレベルでも、アプリケーションのデータをログに記録しません。以下の情報は一切ログに記録されません。
+
+* SQL ステートメント、バインドされたパラメータの値、行、リクエストおよびレスポンスの本文
+* 認証情報、トークン、ヘッダー値
+* 完全なURLやURLクエリ文字列、および設定値
+* クライアント名とクライアントのメタデータ
+
+クエリ ID は機密情報ではありません。クライアントは、リクエストの失敗時およびサーバーエラー発生時に、クエリ ID とサーバーアドレス (ホストとポート) をログに記録します。これにより、`system.query_log` で該当するクエリを特定できます。クエリ ID のないリクエストは `unknown` としてログに記録されます。ログに記録される失敗には、例外とそのスタックトレースが含まれます。サーバーエラーのメッセージには SQL の一部が引用される場合があるため、失敗したリクエストの `DEBUG` ログにはその部分が含まれることがあります。各レベルの用途は次のとおりです。
+
+* `ERROR`: アプリケーションに通知できない失敗。例: ドライバーの登録失敗。
+* `WARN`: クライアントの動作に支障をきたす状態。サーバーのエラー応答 (クエリ ID とサーバーアドレスを含む) 、再試行の末に成功した操作 (再試行回数と最後の失敗の種別を含み、操作ごとに1回) 、隔離されたエンドポイント (ホスト名のみを含み、隔離の原因となった失敗のたびに記録) 、すべてのエンドポイントが使用不可の状態 (いずれかのエンドポイントが再び使用可能になるまでに1回) 、無視された設定や競合する設定 (オプション名のみを含む) 、読み取れないサーバーエラーメッセージが該当します。
+* `DEBUG`: 出力量が抑えられた診断情報。たとえば、クライアント作成時の設定、失敗したリクエスト (サーバーアドレスと例外を含む) 、クリーンアップの失敗 (例外を含む) などです。`DEBUG` メッセージは、行ごと、値ごと、再試行ごと、メタデータオブジェクトごとには出力されません。
+* `TRACE`: 詳細な診断情報。例: SQLパーサーが関数呼び出しとして処理する insert や、JDBC の型にマッピングできない列の型。
+
+さらに詳しく診断するには、クライアントのメトリクスとスパン ([オブザーバビリティと監視](/ja/integrations/language-clients/java/client#v2-o11y)を参照) を使用するか、テスト用の認証情報を使ってテスト環境でパケットキャプチャを取得してください。
+
+#### 安全なログ設定 {#safe-logging-configuration}
+
+以下のロガーを、アプリケーションのログ設定で指定します。ロガーに明示的に設定したレベルは、ルートロガーが `DEBUG` に設定されている場合でも適用されます。ロガーを完全に無効にするには、`OFF` を指定します。
+
+| ロガー                                                                                                                                                                           | 推奨レベル                            | 出力される内容                                                                                                                                                                                                   |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `com.clickhouse`                                                                                                                                                              | `INFO`                           | すべての ClickHouse Java モジュール。`client-v2` と `jdbc-v2` で `INFO` の場合は、アプリケーションに伝えられない障害、サーバーエラー、成功した再試行、隔離されたエンドポイント、無視された設定が出力されます。アプリケーションデータは含まれません ([クライアントとドライバーがログに記録する内容](#what-the-client-logs) を参照) 。 |
+| `com.clickhouse.client.api`                                                                                                                                                   | `INFO`。問題の診断時のみ短時間 `DEBUG`       | クライアント (`client-v2`) 。`DEBUG` では、新しいクライアントの設定、サーバーアドレスと例外を含む失敗したリクエスト、クリーンアップの失敗も出力されます。                                                                                                                  |
+| `com.clickhouse.jdbc`                                                                                                                                                         | `INFO`。問題の診断時のみ短時間 `DEBUG`       | JDBCドライバー (`jdbc-v2`) 。`DEBUG` と `TRACE` では、SQLパーサーが特別に処理するステートメントなどのドライバー診断情報も出力されます。SQL 自体は含まれません。                                                                                                      |
+| `org.apache.hc.client5.http.headers`<br />`com.clickhouse.shaded.org.apache.hc.client5.http.headers`<br />`com.clickhouse.client.internal.org.apache.hc.client5.http.headers` | `INFO` 以上。本番環境では決して `DEBUG` にしない | Apache HttpClient のヘッダーロガー (本来の名前と、シェーディングされたアーティファクト内での名前) 。`DEBUG` では、`Authorization` と `X-ClickHouse-Key` の認証情報を含む、すべてのリクエストヘッダーとレスポンスヘッダーが書き込まれます ([HTTP wire ログ](#http-wire-logs) を参照) 。                |
+| `org.apache.hc.client5.http.wire`                                                                                                                                             | 設定不要                             | Apache HttpClient の wire ロガー。クライアントは、どのレベルでもこのロガーに書き込みません ([HTTP wire ログ](#http-wire-logs) を参照) 。                                                                                                         |
+
+[変更ログ](https://github.com/ClickHouse/clickhouse-java/blob/main/CHANGELOG.md)

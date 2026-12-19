@@ -93,7 +93,7 @@ SETTINGS filesystem_cache_name = 'cache_for_s3', enable_filesystem_cache = 1;
 
 `wildcard`：将文件路径中的 `{_partition_id}` 通配符替换为实际的分区键。不支持读取。当路径包含 `{_partition_id}` 时，默认选择此策略。
 
-未设置 `partition_strategy` 时，包含其他 通配符 的路径不使用分区策略，并忽略 `PARTITION BY`。不含 通配符 的路径会在 `file_like_engine_default_partition_strategy` 为 `hive` 时使用 `hive`；否则不使用分区策略。
+未设置 `partition_strategy` 时，包含其他 通配符 的路径不使用分区策略，并忽略 `PARTITION BY`。不含 通配符 的路径会在 `file_like_engine_default_partition_strategy` 为 `hive` 时使用 `hive`；否则不使用分区策略。加载时，对于未指定 `partition_strategy` 且路径不含 通配符 的已存储定义，如果它只可能由 26.6 之前的版本创建 (例如其分区键为 `Nullable` 列) ，则与 26.6 版本之前创建的表一样，不使用分区策略；否则使用 `hive`。
 
 `hive` 实现了适用于读写的 Hive 风格分区。读取通过递归 通配符 模式实现，等价于 `SELECT * FROM s3('table_root/**.parquet')`，区别在于会按照 Hive 生态系统的惯例跳过隐藏路径 (即表根目录下以 `_` 或 `.` 开头的路径分段，例如 `_temporary/`、`.spark-staging-<id>/`、`_SUCCESS`) 。对于未使用分区策略的普通 通配符 路径，可通过 `s3_skip_hidden_files` / `azure_skip_hidden_files` / `hdfs_skip_hidden_files` 设置实现相同的过滤。
 写入时会按以下格式生成文件：`<prefix>/<key1=val1/key2=val2...>/<snowflakeid>.<toLower(file_format)>`。

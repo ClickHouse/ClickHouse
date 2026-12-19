@@ -2,7 +2,7 @@
 title: Postgres Clickpipe Cli
 ---
 
-На этой странице рассматривается создание ClickPipe для CDC Postgres, наблюдение за ним до начала репликации и проверка данных в ClickHouse — и всё это из командной строки с помощью [clickhousectl](/ru/concepts/features/interfaces/cli). За исключением необязательного входа с флагом `--interactive`, команды выполняются в неинтерактивном режиме. `clickhousectl` выводит результат в формате JSON при указании флага `--json`, а также автоматически, если обнаруживает ИИ-агента для написания кода; чтобы получить значения в простом виде, передайте флаг `--format` команде `cloud clickhouse query`.
+На этой странице рассматривается создание ClickPipe для CDC Postgres, наблюдение за ним до начала репликации и проверка данных в ClickHouse — и всё это из командной строки с помощью [clickhousectl](/ru/concepts/features/interfaces/cli). За исключением одобрения в браузере (`cloud auth login` / `cloud access request`) и необязательного входа с флагом `--interactive`, команды выполняются в неинтерактивном режиме. `clickhousectl` выводит результат в формате JSON при указании флага `--json`, а также автоматически, если обнаруживает ИИ-агента для написания кода; чтобы получить значения в простом виде, передайте флаг `--format` команде `cloud clickhouse query`.
 
 ## Предварительные требования {#cli-prerequisites}
 
@@ -16,20 +16,33 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 Также для шага проверки вам понадобятся `jq` и `psql`.
 
-Операции записи (создание, удаление) требуют [ключа API](/ru/products/cloud/features/admin-features/api/openapi); вход через OAuth (`clickhousectl cloud auth login` без флагов) доступен только для чтения. Войдите с помощью своего ключа; с флагом `--interactive` ключ и секрет запрашиваются интерактивно, поэтому секрет не попадает в историю командной оболочки:
+Операции записи (создание, удаление) требуют [ключа API](/ru/products/cloud/features/admin-features/api/openapi); вход через OAuth (`clickhousectl cloud auth login` без флагов) доступен только для чтения. Войдите с помощью ключа API, используя флаг `--interactive` (ключ и секрет запрашиваются интерактивно, поэтому секрет не попадает в историю командной оболочки):
 
 ```bash
 clickhousectl cloud auth login --interactive
 ```
 
-Либо передайте ключ и секрет команде `clickhousectl cloud auth login` с помощью `--api-key` и `--api-secret`, либо задайте переменные окружения `CLICKHOUSE_CLOUD_API_KEY` и `CLICKHOUSE_CLOUD_API_SECRET`. При входе учётные данные проверяются и выводятся сведения об идентичности; позднее их можно проверить повторно командой `clickhousectl cloud auth whoami`. Если вы состоите в нескольких организациях, добавляйте `--org-id <id>` (или `--org-name <name>`) к каждой команде.
+Либо передайте ключ и секрет команде `clickhousectl cloud auth login` с помощью `--api-key` и `--api-secret`, либо задайте переменные окружения `CLICKHOUSE_CLOUD_API_KEY` и `CLICKHOUSE_CLOUD_API_SECRET`. При входе учётные данные проверяются и выводятся сведения об идентичности; позднее их можно проверить повторно командой `clickhousectl cloud auth whoami`.
+
+Команды Cloud никогда не определяют организацию автоматически, даже если ваши учётные данные дают доступ только к одной организации. Выведите список своих организаций и закрепите одну из них за текущим проектом (или вместо этого передавайте `--org <org-id-or-name>` в каждой команде):
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
+```
+
+Кроме того, можно поступить иначе: после входа через OAuth (`clickhousectl cloud auth login`) и закрепления организации командой `cloud use --org` запросите краткосрочный ключ API с ограниченными правами, подтверждаемый в браузере. В этом случае не нужно управлять долгосрочным секретом:
+
+```bash
+clickhousectl cloud access request --purpose "Create Postgres CDC ClickPipe"
+```
 
 Исходная база данных Postgres должна быть предварительно подготовлена к CDC (фиксации изменений данных): включена логическая репликация, создан пользователь для репликации, а IP-адреса ClickPipes разрешены в межсетевом экране. Следуйте руководству по настройке для вашего провайдера — например, [Amazon RDS](/ru/integrations/clickpipes/postgres/source/rds), [Supabase](/ru/integrations/clickpipes/postgres/source/supabase), [Neon](/ru/integrations/clickpipes/postgres/source/neon-postgres), либо [общему руководству по источнику Postgres](/ru/integrations/clickpipes/postgres/source/generic) для самоуправляемых и прочих провайдеров. Подключайтесь непосредственно к хосту Postgres: прокси и пулеры соединений, такие как PgBouncer, RDS Proxy и Supabase Pooler, для CDC не поддерживаются.
 
 Также потребуется запущенный сервис ClickHouse Cloud в качестве пункта назначения. Получите его ID командой `clickhousectl cloud clickhouse list --json` или сначала создайте сервис, следуя [Быстрому старту в Cloud](/ru/get-started/setup/cloud):
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-service --json | jq -r .id)
 ```
 
 Запишите сведения о подключении к источнику, полученные на шаге с предварительными требованиями, в переменные. В этом руководстве реплицируется одна таблица — `public.orders`; замените это имя, а также все последующие упоминания о ней (включая имена столбцов на этапах проверки), на имя своей таблицы:
@@ -47,7 +60,8 @@ PG_PASSWORD='<your-password>'
 Создайте пайп на целевом сервисе и сохраните ответ:
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -108,10 +122,11 @@ PIPE_ID=$(jq -r .id pipe.json)
 
 ### Настройка формы целевых таблиц {#shaping-the-destination-tables}
 
-`--table-mapping` выполняет только переименование. Чтобы задать параметры уровня таблицы, определяющие форму целевой таблицы, передайте сопоставление в виде объекта JSON через `--table-mapping-json` — этот флаг принимает объект table mapping из API без изменений. Поля `sourceSchemaName`, `sourceTable` и `targetTable` обязательны; `excludedColumns`, `sortingKeys`, `useCustomSortingKey`, `partitionByExpr`, `partitionKey` и `tableEngine` необязательны. Оба флага можно указывать несколько раз и комбинировать в одной команде:
+`--table-mapping` выполняет только переименование. Чтобы задать параметры уровня таблицы, определяющие форму целевой таблицы, передайте сопоставление в виде объекта JSON через `--table-mapping-json` — этот флаг принимает объект сопоставления таблиц из API без изменений. Поля `sourceSchemaName`, `sourceTable` и `targetTable` обязательны; `excludedColumns`, `sortingKeys`, `useCustomSortingKey`, `partitionByExpr`, `partitionKey` и `tableEngine` необязательны. Оба флага можно указывать несколько раз и комбинировать в одной команде:
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -127,7 +142,7 @@ clickhousectl cloud clickpipe create postgres "$CH_ID" \
 Такое сопоставление полностью исключает `ssn` из пункта назначения и сортирует `customers` по `(created_at, customer_id)`, а не по первичному ключу источника:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "SHOW CREATE TABLE customers" --format TSVRaw
 ```
 
@@ -162,7 +177,7 @@ SETTINGS index_granularity = 8192
 Пайп CDC Postgres хранит настройки в самом пайпе, поэтому просмотреть их можно командой `clickpipe get`:
 
 ```bash
-clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json \
+clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json \
   | jq .source.postgres.settings
 ```
 
@@ -207,7 +222,7 @@ Hint: The source certificate chain is not publicly trusted. For a private or sel
 Передайте набор CA источника в форме PEM с помощью `--ca-certificate`. Для ClickHouse Managed Postgres `clickhousectl` загружает набор автоматически:
 
 ```bash
-clickhousectl cloud postgres certs get <postgres-service-id> --output pg-ca.pem
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output pg-ca.pem
 ```
 
 Затем повторно выполните команду создания, добавив `--ca-certificate pg-ca.pem`.
@@ -216,11 +231,11 @@ clickhousectl cloud postgres certs get <postgres-service-id> --output pg-ca.pem
 
 ## Дождитесь перехода пайпа в состояние Running {#wait-for-running}
 
-Пайп последовательно проходит состояния `Provisioning`, `Setup` и (для крупных таблиц) `Snapshot`, прежде чем перейти в `Running`; для первого пайпа в сервисе это может занять несколько минут. Состояния `Failed` и `InternalError` являются терминальными:
+Пайп последовательно проходит состояния `Provisioning`, `Setup` и (для крупных таблиц) `Snapshot`, прежде чем перейти в `Running`; для первого пайпа в сервисе это может занять несколько минут. Состояния `Failed` и `InternalError` являются терминальными. (С флагом `--wait` команда `create` завершается, как только пайп переходит в состояние `Snapshot`, `Running` или `Completed`. Поэтому, если вы хотите дождаться окончания первоначальной загрузки, прежде чем выполнять запросы к строкам, опрашивайте `clickpipe get`, пока пайп не перейдёт в состояние `Running`.)
 
 ```bash
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in
     Running) break ;;
     Failed|InternalError) echo "ClickPipe entered terminal state: $STATE" >&2; break ;;
@@ -234,7 +249,7 @@ done
 `clickpipe list` показывает все пайпы в сервисе; `clickpipe get` возвращает один пайп с его полной конфигурацией:
 
 ```bash
-clickhousectl cloud clickpipe list "$CH_ID" --json \
+clickhousectl cloud clickpipe list --clickhouse "$CH_ID" --json \
   | jq -r '.[] | [.id, .name, .state] | @tsv'
 ```
 
@@ -249,7 +264,7 @@ e3d9a1f4-7b2c-4c58-9f6a-0d8b4e2c7a19	orders-sync	Running
 Целевая таблица использует движок `ReplacingMergeTree`, поэтому обновления и удаления из источника поступают в виде новых версий строк. Получайте текущее состояние с помощью `FINAL`, а удалённые строки исключайте условием `WHERE _peerdb_is_deleted = 0`:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT order_id, customer, amount FROM orders FINAL WHERE _peerdb_is_deleted = 0 ORDER BY order_id"
 ```
 
@@ -272,7 +287,7 @@ Binding the authenticated API key to the Query API endpoint for service 'my-serv
 PGPASSWORD="$PG_PASSWORD" psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USERNAME" -d "$PG_DATABASE" \
   -c "INSERT INTO orders (customer, amount) VALUES ('Frank', 12.34);"
 
-while [ "$(clickhousectl cloud clickhouse query "$CH_ID" --format TabSeparated \
+while [ "$(clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format TabSeparated \
   --query "SELECT count() FROM orders FINAL WHERE _peerdb_is_deleted = 0")" != "6" ]; do
   sleep 10
 done
@@ -280,33 +295,30 @@ done
 
 ## Управление пайпом {#manage-the-pipe}
 
-Жизненный цикл пайпа управляется командами `clickhousectl cloud clickpipe stop`, `clickhousectl cloud clickpipe start` и `clickhousectl cloud clickpipe resync` (удаляет целевые таблицы и заново создаёт их снимок), каждая из которых принимает одни и те же аргументы `"$CH_ID" "$PIPE_ID"`.
+Жизненный цикл пайпа управляется командами `clickhousectl cloud clickpipe stop`, `clickhousectl cloud clickpipe start` и `clickhousectl cloud clickpipe resync` (удаляет целевые таблицы и заново создаёт их снимок), каждая из которых принимает аргументы `--clickhouse "$CH_ID" --clickpipe "$PIPE_ID"`.
 
 Чтобы изменить пайп, сначала приостановите его: перед обновлением пайп CDC Postgres должен находиться в состоянии `Paused`. Команда `clickpipe update` принимает JSON-файл с патчем; поля, которые вы не указали, остаются без изменений. Например, сохраните `{"name":"orders-sync-v2"}` в файл `patch.json` и выполните:
 
 ```bash
-clickhousectl cloud clickpipe stop "$CH_ID" "$PIPE_ID" &&
-until [ "$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)" = "Paused" ]; do
-  sleep 10
-done
+clickhousectl cloud clickpipe stop --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --wait
 
 STATE=""
-clickhousectl cloud clickpipe update "$CH_ID" "$PIPE_ID" --file patch.json &&
+clickhousectl cloud clickpipe update --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --file patch.json &&
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in Paused|Running|Failed) break ;; esac
   sleep 10
 done
-[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start "$CH_ID" "$PIPE_ID"
+[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
 Сервис может возобновить пайп в рамках успешного обновления, а команда `start` для уже работающего пайпа завершается с кодом 1 и сообщением `ClickPipe is already running`, поэтому запускайте пайп, только если он по-прежнему находится в состоянии `Paused`. Если обновление завершилось ошибкой, оставьте пайп приостановленным, пока не разберётесь с ошибкой. Из настроек CDC после создания можно изменить только `syncIntervalSeconds` и `pullBatchSize`; список полей, которые принимает патч, включая добавление и удаление таблиц, см. в [справочнике по конфигурации ClickPipe](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/clickpipe-configuration.md#update-a-pipe).
 
-Вычислительные ресурсы для CDC задаются на уровне сервиса, а не пайпа, и совместно используются всеми CDC-пайпами баз данных в этом сервисе. Получите текущие значения, а затем измените объём CPU или памяти на реплику:
+Вычислительные ресурсы для CDC задаются на уровне сервиса, а не пайпа, и совместно используются всеми CDC-пайпами баз данных в этом сервисе. Получите текущие значения, а затем измените объём CPU или памяти на реплику (`--wait` блокирует выполнение, пока не будет применено новое выделение ресурсов):
 
 ```bash
-clickhousectl cloud clickpipe cdc-scaling get "$CH_ID"
-clickhousectl cloud clickpipe cdc-scaling update "$CH_ID" --cpu-millicores 4000 --memory-gb 16
+clickhousectl cloud clickpipe cdc-scaling get --clickhouse "$CH_ID"
+clickhousectl cloud clickpipe cdc-scaling update --clickhouse "$CH_ID" --cpu-millicores 4000 --memory-gb 16 --wait
 ```
 
 Если источник доступен только через частное сетевое подключение, команда `clickhousectl cloud clickpipe reverse-private-endpoint` управляет конечной точкой AWS PrivateLink или Google Private Service Connect; при создании пайпа передайте одно из возвращаемых ею DNS-имён в параметре `--host`. Источники Postgres с SSH-туннелированием пока настраиваются только через интерфейс: CLI поддерживает прямые подключения и обратные частные конечные точки, но не позволяет настроить SSH-туннелирование. Полный список подкоманд см. в `clickhousectl cloud clickpipe --help`.
@@ -316,7 +328,7 @@ clickhousectl cloud clickpipe cdc-scaling update "$CH_ID" --cpu-millicores 4000 
 Удаление пайпа останавливает репликацию:
 
 ```bash
-clickhousectl cloud clickpipe delete "$CH_ID" "$PIPE_ID"
+clickhousectl cloud clickpipe delete --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
 clickhousectl выводит строку `ClickPipe ... deleted` с именем или ID пайпа. В режиме JSON (с флагом `--json` или при запуске ИИ-агентом для написания кода) вместо этого выводится ID пайпа:

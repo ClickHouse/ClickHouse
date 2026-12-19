@@ -13,6 +13,22 @@ import { VersionHistory } from "/snippets/fr/components/VersionHistory/VersionHi
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## optimize_rewrite_aggregate_function_or_null {#optimize_rewrite_aggregate_function_or_null}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Nouveau paramètre permettant de calculer `sumOrNull`, `avgOrNull`, `minOrNull` et `maxOrNull` à partir des projections et des statistiques, comme les fonctions simples."}]}]} />
+
+Réécrit les fonctions d’agrégation `sumOrNull`, `avgOrNull`, `minOrNull` et `maxOrNull` sous la forme de la fonction simple, accompagnée d’une vérification de l’existence d’au moins une ligne à agréger.
+Par exemple, `sumOrNull(x)` est calculé comme `if(count() = 0, NULL, sum(x))`.
+
+Les fonctions simples sont ensuite calculées à partir des projections et des statistiques des parts, sans lire la table.
+Pour être utilisée avec ces fonctions, une projection d’agrégation doit calculer `count`.
+L’argument de la fonction reste inchangé : les optimisations arithmétiques à l’intérieur des fonctions d’agrégation, comme le calcul de `sum(x + 1)` sous la forme `sum(x) + count(x)`, ne s’appliquent pas.
+Une fonction n’est pas réécrite si une projection d’une table de la requête la contient sous la forme `-OrNull`, car une telle projection ne peut répondre qu’à cette forme.
+
+Ce paramètre s’applique également aux fonctions auxquelles le paramètre [`aggregate_functions_null_for_empty`](/fr/reference/settings/session-settings/aggregate#aggregate_functions_null_for_empty) ajoute le suffixe `-OrNull`, si la requête lit uniquement des tables `MergeTree` de ce serveur, sans répliques parallèles.
+
 ## optimize_rewrite_aggregate_function_with_if {#optimize_rewrite_aggregate_function_with_if}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

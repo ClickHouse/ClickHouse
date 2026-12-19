@@ -60,8 +60,8 @@ Use estas configurações para começar a usar o on-demand compute:
 
 | Setting                                        | Valor obrigatório     | Finalidade                                                                                                                                     |
 | ---------------------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `make_distributed_plan`                        | Sim                   | Habilita o plano de consulta distribuído experimental. Obrigatório para o On-Demand Compute.                                                   |
-| `distributed_plan_workers_num`                 | Sim                   | Número de workers a serem alocados para esta consulta. Se for `0` (o padrão), a consulta é executada no seu service, e não no pool de workers. |
+| `make_distributed_plan`                        | Sim                   | Habilita o plano de consulta distribuído. Obrigatório para o On-Demand Compute.                                                                |
+| `distributed_plan_workers_num`                 | Sim                   | Número de workers a serem alocados para esta consulta. Se for `0` (o padrão), a consulta é executada no seu serviço, e não no pool de workers. |
 | `enable_parallel_replicas`                     | Sim (defina como `0`) | Parallel replicas são incompatíveis com o distributed plan.                                                                                    |
 | `distributed_plan_fallback_to_local_execution` | Não (padrão `0`)      | Configuração para recorrer à execução local quando um plano não puder ser distribuído (só tem efeito com `make_distributed_plan`)              |
 
@@ -285,7 +285,7 @@ Toda connection entre o seu service, o serviço de atribuição de workers e os 
 
 <AccordionGroup>
   <Accordion title="O On-Demand Compute é open source?">
-    Não. Trata-se de uma arquitetura do ClickHouse Cloud: ClickHouse server (distributed plan), data plane (pool de workers e leases) e control plane. A configuração experimental `make_distributed_plan` e o CBO existem no ClickHouse OSS, mas o pool compartilhado de workers e a execução sem estado são exclusivos do Cloud.
+    Não. Trata-se de uma arquitetura do ClickHouse Cloud: ClickHouse server (distributed plan), data plane (pool de workers e leases) e control plane. A configuração `make_distributed_plan` e o CBO existem no ClickHouse OSS, mas o pool compartilhado de workers e a execução sem estado são exclusivos do Cloud.
   </Accordion>
 
   <Accordion title="Preciso de uma versão específica para participar do private preview?">
@@ -293,7 +293,7 @@ Toda connection entre o seu service, o serviço de atribuição de workers e os 
   </Accordion>
 
   <Accordion title="Como será o preço?">
-    Ainda não temos um preço público para divulgar. Porém, o uso do recurso é gratuito durante o private preview. Dito isso, a filosofia de preço será a mesma do ClickHouse Cloud: cobrar pelo compute utilizado, e não pelos dados varridos ou pelas linhas lidas. As taxas exatas serão publicadas antes de o preço entrar em vigor.
+    Ainda não temos um preço público para divulgar. Porém, o uso do recurso é gratuito durante o private preview. Dito isso, a filosofia de preço será a mesma do ClickHouse Cloud: cobrar pela capacidade computacional utilizada, e não pelos dados varridos ou pelas linhas lidas. As taxas exatas serão publicadas antes de o preço entrar em vigor.
   </Accordion>
 
   <Accordion title="Posso usar isso em produção?">
@@ -301,11 +301,11 @@ Toda connection entre o seu service, o serviço de atribuição de workers e os 
   </Accordion>
 
   <Accordion title="Qual é a diferença em relação ao autoscaling do meu service?">
-    O autoscaling altera o compute atribuído ao seu primary service. Durante o private preview, o On-Demand Compute concede a consultas `SELECT` elegíveis acesso temporário a workers de um pool gerenciado, sem alterar o tamanho do primary service. O autoscaling gerencia a capacidade contínua do service, enquanto o On-Demand Compute fornece compute temporário para workloads específicas.
+    O autoscaling altera a capacidade computacional atribuída ao seu serviço primário. Durante o private preview, o On-Demand Compute concede a consultas `SELECT` elegíveis acesso temporário a workers de um pool gerenciado, sem alterar o tamanho do serviço primário. O autoscaling gerencia a capacidade contínua do serviço, enquanto o On-Demand Compute fornece capacidade computacional temporária para workloads específicas.
   </Accordion>
 
   <Accordion title="Onde posso fazer perguntas?">
-    Fale com o seu account team; eles o apresentarão ao product manager do On-Demand Compute.
+    Fale com a sua equipe de conta; ela o apresentará ao product manager do On-Demand Compute.
   </Accordion>
 
   <Accordion title="Onde posso relatar bugs?">
@@ -313,11 +313,11 @@ Toda connection entre o seu service, o serviço de atribuição de workers e os 
   </Accordion>
 
   <Accordion title="Outro ClickHouse Cloud service pode acessar os workers que executam a minha consulta?">
-    Não. Enquanto um worker está em lease para o seu service, a plataforma permite tráfego somente entre esse worker e o seu service, bloqueando-o para todos os demais services. Workers não atribuídos e workers em lease para outro service não têm caminho de rede até o seu. Consulte [Isolamento de rede](#network-isolation).
+    Não. Enquanto um worker está alocado para o seu serviço, a plataforma permite tráfego somente entre esse worker e o seu serviço, bloqueando-o para todos os demais serviços. Workers não atribuídos e workers alocados para outro serviço não têm caminho de rede até o seu. Consulte [Isolamento de rede](#network-isolation).
   </Accordion>
 
   <Accordion title="Um worker é reutilizado por outro service depois que a minha consulta termina?">
-    Não. Quando um lease termina, o worker é destruído e substituído por um novo, em vez de ser repassado ao próximo service.
+    Não. Quando um lease termina, o worker é destruído e substituído por um novo, em vez de ser repassado ao próximo serviço.
   </Accordion>
 
   <Accordion title="Isso está disponível no ClickHouse BYOC ou no ClickHouse Private?">

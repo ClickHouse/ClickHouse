@@ -119,6 +119,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
+      "title": "为 MongoDB ClickPipes 配置 AWS PrivateLink",
+      "description": "如何使用 AWS PrivateLink 将 ClickPipes 通过私网连接到 MongoDB Atlas、Amazon DocumentDB 或 AWS 上的自托管 MongoDB。",
+      "href": "/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
+      "category": "Cloud",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "cloud-services/aws-privatelink-setup-for-msk-clickpipes",
       "title": "AWS PrivateLink setup to expose MSK for ClickPipes",
       "description": "Setup steps to expose a private MSK via MSK multi-VPC connectivity to ClickPipes.",
@@ -949,6 +960,16 @@ export const kbIndex = {
         "System Tables",
         "Troubleshooting",
         "Managing Data"
+      ]
+    },
+    {
+      "id": "queries-sql/format-number-with-thousands-separator",
+      "title": "如何使用千位分隔符格式化数字",
+      "description": "ClickHouse 没有为数字添加千位分隔符的内置函数。本文介绍如何使用字符串函数对数字位进行分组，使用任意分隔符并保留固定的小数位数。",
+      "href": "/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
       ]
     },
     {

@@ -1533,6 +1533,7 @@ DESC format(TSV, 'Hello, World!    42    [1, 2, 3]') settings column_names_for_s
 
 Список имён столбцов и их типов, которые используются при автоматическом определении схемы вместо типов, определённых автоматически. Формат: &#39;column&#95;name1 column&#95;type1, column&#95;name2 column&#95;type2, ...&#39;.
 С помощью этой настройки можно задать типы столбцов, которые не удалось определить автоматически, или оптимизировать схему.
+Она также работает для [самоописывающихся форматов](#self-describing-formats) `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` и `Native`: типы из подсказок заменяют типы, сохранённые в данных.
 
 **Пример**
 
@@ -1846,6 +1847,32 @@ $$)
 это может быть заголовок с описанием, двоичное дерево типов или своего рода таблица.
 Чтобы автоматически определить схему по файлам в таких форматах, ClickHouse считывает часть данных, содержащую
 информацию о типах, и преобразует её в схему таблицы ClickHouse.
+
+Чтобы прочитать данные в форматах `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` или `Native` как значения типов, отличных от хранящихся в них, используйте настройку [`schema_inference_hints`](#schema-inference-hints).
+
+**Пример**
+
+```sql
+DESC file('data.parquet')
+```
+
+```response
+┌─name─┬─type───┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt64 │              │                    │         │                  │                │
+│ name │ String │              │                    │         │                  │                │
+└──────┴────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
+
+```sql
+DESC file('data.parquet') SETTINGS schema_inference_hints = 'id UInt8, name LowCardinality(String)'
+```
+
+```response
+┌─name─┬─type───────────────────┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt8                  │              │                    │         │                  │                │
+│ name │ LowCardinality(String) │              │                    │         │                  │                │
+└──────┴────────────────────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
 
 ### Форматы с суффиксом -WithNamesAndTypes {#formats-with-names-and-types}
 

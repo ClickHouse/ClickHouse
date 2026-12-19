@@ -125,6 +125,24 @@ app.log.2.gz    older files, compressed
 
 注意：只有在解析过程中发生异常时，才会填充 `_raw_record` 和 `_error` 这两个虚拟列；如果消息解析成功，它们始终为 `NULL`。
 
+## SQL 安全性 {#sql-security}
+
+该表在后台以其 definer 的权限解析所消费的数据，方式与 [materialized view](/zh/reference/statements/create/view#sql_security) 运行其查询相同。这对于会对表达式求值的格式 (例如 `Values`) 尤为重要。该子句位于引擎及其设置之后：
+
+```sql
+CREATE TABLE t (...) ENGINE = FileLog('path_to_logs', 'format') [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — 以 definer 的访问权限解析数据。格式设置来自表和服务器，而非 definer 的设置配置文件，因此无论 definer 是谁，相同的数据都会以相同的方式解析。
+* `SQL SECURITY INVOKER` — 在没有用户的情况下解析数据，因为后台数据消费不存在调用者，所以其中的 SQL 表达式 (例如 `Values` 格式中的表达式) 不会被解释：只接受字面量。
+* 不支持 `SQL SECURITY NONE`。
+
+没有该子句的表 (例如 26.12 版本之前创建的表) 会在没有用户的情况下解析数据，效果与 `SQL SECURITY INVOKER` 相同。仅当启用了 [`apply_default_sql_security_to_streaming_tables`](/zh/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 服务器设置时，新表才会默认带有该子句，其值为 [`default_streaming_table_sql_security`](/zh/reference/settings/session-settings/default#default_streaming_table_sql_security)，即 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`。
+
+直接对该表执行 `SELECT` 时，会以执行查询的用户的权限解析数据。可使用 `ALTER TABLE ... MODIFY SQL SECURITY` 更改该子句。若某个用户是某张表的 definer，则无法删除该用户；但 `Ordinary` 数据库中的表除外，删除后该表会停止消费。26.11 或更早版本的服务器无法加载带有该子句的表。
+
+如果表从[命名集合](/zh/reference/statements/create/named-collection)中获取数据来源 (例如地址、topic 或路径) 、格式或 schema，则该表不能设置 definer：请在表定义中指定这些内容，以免通过 `ALTER NAMED COLLECTION` 更改以 definer 身份解析的内容。对于已存储的、设置了 definer 且从命名集合中获取上述内容的表，仍可正常加载，但会在没有用户的情况下解析数据。
+
 ## 数据持久性 {#data-durability}
 
 `FileLog` 引擎会在所属插入操作提交前记录已消费分片的偏移量，因此服务器中断时，记录的偏移量可能会超过已写入目标表的数据。重启后，每个日志文件都会从其元数据目录中记录的偏移量继续读取，因此这些行永远不会被再次读取：它们会在不报错的情况下丢失，`count()` 结果也会相应变小。普通的进程故障就足以触发这一问题，无需断电，因为偏移量会记录在元数据文件中，而目标分片仍在写入时，该文件就会通过重命名替换到位。

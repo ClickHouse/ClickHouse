@@ -26,12 +26,22 @@ La compresión `'gzip'` se ejecuta en hasta `max_generic_compression_threads` th
 
 ## Detalles de implementación {#implementation-details}
 
-* Esta funcionalidad está disponible en el [cliente de línea de comandos](/es/concepts/features/interfaces/client) y [clickhouse-local](/es/concepts/features/tools-and-utilities/clickhouse-local). Por lo tanto, una consulta enviada a través de la [interfaz HTTP](/es/concepts/features/interfaces/http) fallará.
+* Esta funcionalidad está disponible en el [cliente de línea de comandos](/es/concepts/features/interfaces/client) y [clickhouse-local](/es/concepts/features/tools-and-utilities/clickhouse-local). A través de la [interfaz HTTP](/es/concepts/features/interfaces/http), la respuesta es el propio archivo (véase más abajo).
 * La consulta fallará si ya existe un archivo con el mismo nombre de archivo.
 * El [formato de salida](/es/reference/formats/index) predeterminado es `TabSeparated` (como en el modo por lotes del cliente de línea de comandos). Use la cláusula [FORMAT](/es/reference/statements/select/format) para cambiarlo.
 * Si se menciona `AND STDOUT` en la consulta, la salida que se escribe en el archivo también se muestra en la salida estándar. Si se usa compresión, el texto sin cifrar se muestra en la salida estándar.
 * Si se menciona `APPEND` en la consulta, la salida se añade a un archivo existente. Si se usa compresión, no se puede usar `APPEND`. Con los formatos que no admiten añadir datos, como `JSON`, `Parquet`, `Arrow`, `ORC` y `Avro`, no es posible añadir datos a un archivo que no esté vacío: la consulta falla con `CANNOT_APPEND_TO_FILE`. Al añadir datos a un archivo que no está vacío, el encabezado de formatos como `CSVWithNames` no se vuelve a escribir.
 * Al escribir en un archivo que ya existe, se debe usar `APPEND` o `TRUNCATE`.
+
+## Interfaz HTTP {#http-interface}
+
+A través de la [interfaz HTTP](/es/concepts/features/interfaces/http), el servidor no escribe ningún archivo. En su lugar, la respuesta es el propio archivo, por lo que una consulta escrita para el cliente de línea de comandos puede pegarse en una interfaz de usuario del navegador:
+
+* La respuesta incluye el encabezado `Content-Disposition: attachment` con el nombre de archivo, sin directorios. El navegador lo guarda como una descarga.
+* El formato y la compresión se determinan a partir del nombre de archivo, como en el cliente de línea de comandos. Una cláusula `FORMAT` o el parámetro de configuración `format` u `output_format` tienen prioridad sobre la extensión del archivo.
+* La respuesta nunca se envía enmarcada, aunque se haya establecido [framing&#95;output&#95;format](/es/reference/settings/session-settings/other#framing_output_format).
+* `AND STDOUT`, `APPEND` y `TRUNCATE` no tienen efecto.
+* Si la consulta falla una vez iniciada la respuesta, la transferencia se interrumpe. Descarte el archivo incompleto.
 
 **Ejemplo**
 

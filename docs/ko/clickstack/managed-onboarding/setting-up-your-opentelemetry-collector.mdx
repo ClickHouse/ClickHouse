@@ -44,12 +44,12 @@ clickhousectl skills --detected-only
   description="에이전트가 ClickStack OpenTelemetry collector 설정을 대신 수행합니다. Claude Code, Cursor, Codex 및 기타 코딩 에이전트에서 사용할 수 있습니다."
   repositoryUrl="https://github.com/ClickHouse/agent-skills"
   outline={[
-  "clickhousectl이 없으면 설치하고 API Key로 인증되어 있는지 확인합니다(브라우저 로그인은 읽기 전용이므로 수집 사용자를 생성할 수 없습니다). 인증되어 있지 않으면 같은 프로젝트 디렉터리에서 별도의 터미널을 열어 clickhousectl cloud auth login --interactive를 직접 실행하도록 요청합니다(키는 해당 디렉터리의 .clickhouse/credentials.json에 저장됩니다). API Key 시크릿은 절대 채팅에 붙여 넣지 마십시오.",
-  "대상 ClickHouse Cloud 서비스 ID 또는 이름을 확인한 다음 HTTPS 엔드포인트를 가져옵니다.",
-  "서비스에 hyperdx_ingest SQL 사용자를 생성합니다(강력한 password를 생성하거나 제공한 값을 사용합니다).",
-  "서비스를 가리키도록 ClickStack OpenTelemetry collector를 Docker에서 로컬로 실행합니다.",
-  "짧은 synthetic logs, traces, 메트릭을 collector를 통해 전송해 파이프라인이 정상적으로 작동하는지 확인합니다.",
-  "데이터가 otel 데이터베이스에 적재되었는지 확인하고, 확인에 사용할 수 있는 ClickStack UI URL을 제공합니다."
+  "Install clickhousectl if missing and check that it's authenticated with an API key (browser login is read-only and can't create the ingestion user). If it isn't, ask you to approve a short-lived scoped key with clickhousectl cloud access request or run clickhousectl cloud auth login --interactive yourself in a separate terminal, from the same project directory (saved to .clickhouse/credentials.json). Never paste the API key secret into the chat.",
+  "Ask you for the target ClickHouse Cloud service ID or name, then fetch its HTTPS endpoint.",
+  "Create a hyperdx_ingest SQL user on the service (generates a strong password, or uses one you provide).",
+  "Run the ClickStack OpenTelemetry collector locally in Docker, pointed at your service.",
+  "Send a short burst of synthetic logs, traces, and metrics through the collector to prove the pipeline works.",
+  "Verify the data has landed in the otel database, and hand you the ClickStack UI URL where you can view it."
   ]}
 />
 

@@ -704,21 +704,21 @@ SELECT dictGetDateTimeOrDefault('all_types_dict', 'DateTime_value', 999, toDateT
 
 ## dictGetDescendants {#dictGetDescendants}
 
-طُرح في: v21.4.0
+أُضيف في: v21.4.0
 
 يعيد جميع العناصر المتحدّرة كما لو جرى تطبيق الدالة [`dictGetChildren`](#dictGetChildren) تكراريًا `level` مرات.
 
 <Note>
-  هذه الدالة غير حتمية: قد تُرجِع نتائج مختلفة للمعاملات نفسها.
+  هذه الدالة غير حتمية: قد تُرجِع نتائج مختلفة للوسائط نفسها.
 </Note>
 
-**البنية**
+**الصيغة**
 
 ```sql
 dictGetDescendants(dict_name, key, level)
 ```
 
-**المعاملات**
+**الوسائط**
 
 * `dict_name` — اسم القاموس. [`String`](/ar/reference/data-types/string)
 * `key` — المفتاح المطلوب التحقق منه. [`const String`](/ar/reference/data-types/string)
@@ -730,7 +730,7 @@ dictGetDescendants(dict_name, key, level)
 
 **أمثلة**
 
-**الحصول على الأبناء من المستوى الأول لقاموس**
+**الحصول على المتحدرين من المستوى الثاني لمفتاح**
 
 ```sql title=Query
 CREATE TABLE hierarchy_source (id UInt64, parent_id UInt64, name String) ENGINE = Memory;

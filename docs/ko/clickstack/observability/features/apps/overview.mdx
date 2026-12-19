@@ -1,0 +1,170 @@
+---
+slug: /clickstack/observability/features/apps/overview
+title: '관측성 앱'
+sidebarTitle: '개요'
+description: 'AI 빌더로 관측성 데이터 기반의 대화형 앱을 구축한 뒤, ClickHouse Observability에서 앱을 공유하고 버전을 관리하며 Terraform으로 운영합니다.'
+doc_type: 'guide'
+keywords: ['ClickStack', 'observability', 'apps', 'AI builder', 'React', 'TSX', 'Terraform', 'clickhouse_clickstack_app', 'RBAC', 'versions']
+---
+
+import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
+
+<BetaBadge />
+
+앱은 관측성 데이터를 기반으로 만든 사용자 정의 대화형 페이지입니다. 앱은 제품 내 AI 어시스턴트를 사용하거나, [ClickStack MCP 서버](/ko/clickstack/observability/mcp)를 통해 자체 에이전트로 구축할 수 있습니다.
+
+각 앱은 브라우저의 샌드박스에서 실행되는 단일 React(TSX) 파일입니다. 코드는 **코드 보기**에서 언제든지 확인할 수 있으며, Terraform 등을 사용해 직접 작성하거나 편집할 수도 있습니다. 앱 코드에서 사용하는 인터페이스는 [App SDK 및 런타임](/ko/clickstack/observability/features/apps/sdk)을 참조하십시오.
+
+## 앱을 사용해야 하는 경우 {#when-to-use-an-app}
+
+[대시보드](/ko/clickstack/observability/features/dashboards/overview)는 표준 차트 타일과 대시보드 필터, 알림으로 구성됩니다. 사용자 정의 레이아웃, 서비스 맵, 여러 단계로 이루어진 워크플로, 뷰 간의 복잡한 상호 작용처럼 차트 그리드로는 구현할 수 없는 기능이 필요하다면 앱이 더 적합합니다. 앱은 알림을 지원하지 않으며, 앱을 대시보드로 변환할 수도 없습니다.
+
+## 사전 요구 사항 {#prerequisites}
+
+* 빌더로 앱을 빌드하거나 수정하려면 서비스에서 생성형 AI가 활성화되어 있어야 합니다. 자세한 내용은 [생성형 AI 활성화](/ko/clickstack/observability/notebooks#enabling-generative-ai)를 참조하십시오. 앱을 조회할 때는 AI가 사용되지 않습니다.
+* 적절한 [앱 권한](#access-control)이 부여된 역할이 필요합니다. 내장 **관리자** 및 **멤버** 역할은 앱을 생성, 편집, 삭제할 수 있습니다.
+
+## 앱 만들기 {#create-an-app}
+
+<Steps>
+  <Step title="Apps 열기" id="open-apps">
+    왼쪽 탐색 메뉴에서 **Apps**를 선택하세요.
+  </Step>
+
+  <Step title="앱 설명하기" id="describe-the-app">
+    원하는 앱을 설명하세요(예: &quot;대화형 시스템 개요&quot;). 앱이 답해야 할 질문과 앱을 사용할 사람을 구체적으로 작성하세요. 예시를 바탕으로 시작하려면 **Apps guide &amp; ideas**, **System overview**, **Service and infrastructure map** 중 하나의 시작 프롬프트를 선택하세요.
+
+    Enter를 누르거나 **Build app**을 선택하면 앱 빌드 에이전트가 시작됩니다.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Apps guide & ideas 시작 프롬프트로 "What should we build?" 프롬프트가 채워져 있고, 그 아래에 세 가지 시작 프롬프트가 표시된 Apps 페이지](/images/clickstack/apps/create-app-prompt.webp)
+      </Frame>
+    </div>
+
+    <Warning>
+      빌더에게 개인 식별 정보(PII)나 기타 민감한 데이터를 앱에 포함하도록 요청하지 마십시오. 앱의 코드와 채팅은 앱과 함께 저장되며, 앱을 공유받은 모든 사용자가 볼 수 있습니다.
+    </Warning>
+  </Step>
+
+  <Step title="빌드 완료 대기" id="wait-for-the-build">
+    ClickStack은 **Untitled app**이라는 이름으로 앱을 생성한 뒤 엽니다. 빌드는 보통 몇 분 정도 걸립니다. 빌드가 진행되는 동안 빌더 패널에 진행 상황이 표시됩니다. 빌드가 완료되면 빌더가 앱 이름을 지정하고 빌드한 내용을 요약합니다.
+  </Step>
+</Steps>
+
+새 앱은 프라이빗 상태이므로 [앱을 공유](#share-an-app)하기 전까지는 본인만 볼 수 있습니다.
+
+## 앱 사용하기 {#use-an-app}
+
+앱 도구 모음은 각 앱이 제공하는 사용자 정의 동작 외에도 모든 앱에 공통으로 다음 기능을 제공합니다.
+
+* **시간 선택기**: 앱의 쿼리에 적용할 시간 범위를 설정합니다. 기본값은 **Past 1h**입니다. 앱에서 범위를 변경하거나 재정의할 수 있습니다.
+* **앱 갱신**: 시간 범위를 갱신하고 쿼리를 다시 실행합니다.
+* **이 앱 정보**: 앱의 쿼리를 포함한 앱 정보를 표시합니다. **소스 다운로드**를 클릭하면 앱의 코드와 메타데이터가 JSON 파일로 저장됩니다.
+* **버전**: [이전 버전](#versions)을 나열하고 복원합니다.
+* **코드 보기**: 앱의 소스 코드를 읽기 전용으로 표시합니다.
+* **Terraform으로 내보내기**: [기존 앱 내보내기](#export-an-existing-app)를 참조하십시오.
+* **공유** 및 **링크 복사**: [앱 공유하기](#share-an-app)를 참조하십시오. 기본적으로 앱은 생성자에게만 공개되며, 공유 설정도 생성자만 변경할 수 있습니다.
+* **AI로 편집**: 에이전트형 채팅 인터페이스를 엽니다. 앱에 대한 [**관리** 액세스](#access-control) 권한이 필요합니다.
+
+<div className="ch-image-lg">
+  <Frame>
+    ![ClickStack에서 앱을 연 화면으로, 오른쪽 상단의 앱 도구 모음이 강조 표시되어 있고 페이지 오른쪽에 AI 빌더 패널이 열려 있는 모습](/images/clickstack/apps/app-toolbar-and-builder.webp)
+  </Frame>
+</div>
+
+## 앱 편집 {#edit-an-app}
+
+**AI로 편집**을 선택하여 빌더 패널을 연 다음, 원하는 변경 사항을 설명하십시오. 예를 들어 &quot;p99 선을 추가하고 리전별로 분할해 줘&quot;와 같이 입력할 수 있습니다. **Update app**을 선택하면 빌드가 시작되며, 몇 분 후 빌드가 완료되면 앱에 변경 사항이 반영됩니다. 실행 중인 빌드를 취소하려면 **Stop**을 선택하십시오. 앱마다 한 번에 하나의 빌드만 실행할 수 있습니다.
+
+앱 이름을 변경하려면 이동 경로(breadcrumb)에서 앱 이름을 선택하여 편집하십시오.
+
+<div className="ch-image-lg">
+  <Frame>
+    ![빌더 패널이 열린 앱 화면으로, 선택하여 이름을 변경할 수 있는 앱 이름과 Update app 버튼이 있는 빌더의 프롬프트 입력란이 강조 표시되어 있습니다](/images/clickstack/apps/edit-app.webp)
+  </Frame>
+</div>
+
+## 버전 {#versions}
+
+빌더에 보낸 요청으로 앱이 변경될 때마다 새 버전이 하나씩 저장됩니다. [Terraform](#manage-apps-with-terraform), [API](/ko/clickstack/observability/api-reference) 또는 MCP를 통해 저장한 경우에도 버전이 저장됩니다. 별도의 초안은 없으며, 새 버전은 저장되는 즉시 앱을 볼 수 있는 모든 사용자에게 반영됩니다.
+
+버전을 복원하려면 **버전**을 열고 원하는 버전을 선택하십시오. 각 엔트리에는 변경 사항 요약, 변경 시각, 변경한 사용자가 표시됩니다. 빌드가 진행 중일 때는 버전을 복원할 수 없습니다. 메뉴에는 최근 버전이 최대 50개까지 표시됩니다.
+
+## 앱 공유 {#share-an-app}
+
+UI에서 생성한 앱은 기본적으로 프라이빗 상태입니다. 팀과 공유하려면 공유 버튼(잠금 아이콘)을 선택한 후 **공유**를 눌러 확인하세요. 이후 팀의 모든 구성원은 자신의 [역할](#access-control)이 허용하는 범위에서 앱을 보거나 편집할 수 있습니다.
+
+공유된 앱의 쿼리는 앱을 보는 각 사용자의 데이터 액세스 권한으로 실행됩니다. 따라서 같은 앱을 보더라도 사용자마다 서로 다른 결과가 표시될 수 있습니다.
+
+공유를 중지하려면 공유 버튼을 선택한 후 **Make private**를 선택하세요. 다른 사용자는 액세스 권한을 잃게 되며, 해당 사용자가 시작한 빌드도 모두 중지됩니다. 앱을 공유하거나 프라이빗으로 전환할 수 있는 사람은 앱 생성자뿐입니다.
+
+**링크 복사**를 누르면 현재 시간 범위와 상태가 적용된 앱 링크가 복사됩니다.
+
+<Warning>
+  앱의 코드와 채팅에는 빌더가 사용자의 액세스 권한으로 확인한 데이터가 포함될 수 있으며, 이 중에는 일부 팀 구성원이 원래 볼 수 없는 데이터도 있을 수 있습니다. 앱을 공유하기 전에 반드시 검토하세요.
+</Warning>
+
+<div className="ch-image-lg">
+  <Frame>
+    ![공유 버튼(잠금 아이콘)과 링크 복사 버튼이 강조 표시된 앱 도구 모음](/images/clickstack/apps/share-app.webp)
+  </Frame>
+</div>
+
+## 액세스 제어 {#access-control}
+
+**Apps**는 [역할 기반 액세스 제어](/ko/clickstack/observability/managing/rbac)의 리소스 유형입니다. 역할은 다음 액세스 수준 중 하나를 부여합니다.
+
+| 액세스 수준     | 허용 범위                                                               |
+| --------- | ------------------------------------------------------------------- |
+| **액세스 불가** | 없음. 내비게이션에서 **Apps**가 숨겨집니다.                                        |
+| **읽기**    | 앱 목록 조회 및 열기, 앱의 버전, 코드, About 페이지 보기                               |
+| **관리**    | **읽기**의 모든 권한과 함께 앱 생성, 빌더를 사용한 앱 수정, 이름 변경, 공유(생성자만 가능), 버전 복원, 삭제 |
+
+내장 **관리자** 및 **멤버** 역할은 앱을 관리할 수 있으며, **ReadOnly** 역할은 앱을 읽을 수만 있습니다. custom 역할에서는 [세분화된 액세스 규칙](/ko/clickstack/observability/managing/rbac#fine-grained-access-rules)을 사용하여 **Name** 또는 **ID** 기준으로 특정 앱에 대한 액세스를 제한할 수 있습니다.
+
+역할은 [공유](#share-an-app) 설정에 더해 적용됩니다. 즉, 역할은 사용자가 이미 볼 수 있는 앱, 다시 말해 사용자 본인의 앱과 팀에 공유된 앱에 대해서만 액세스 권한을 부여합니다.
+
+이러한 권한은 앱에 표시되는 데이터가 아니라 앱 자체에 대해 수행할 수 있는 작업을 제어합니다. 앱 쿼리는 항상 앱을 보는 사용자 본인의 데이터 액세스 권한으로 실행됩니다.
+
+## 앱 삭제 {#delete-an-app}
+
+**Apps** 목록에서 해당 앱의 **…** 메뉴를 열고 **Delete**를 선택하십시오. 앱과 함께 해당 앱의 모든 버전과 채팅이 삭제되며, 이 작업은 되돌릴 수 없습니다.
+
+## Terraform으로 앱 관리 {#manage-apps-with-terraform}
+
+ClickHouse Terraform 프로바이더는 베타 리소스인 `clickhouse_clickstack_app`으로 앱을 관리합니다. 이 리소스는 프로바이더 버전 3.45.0 이상에서 사용할 수 있습니다. 프로바이더 설정, 인수 및 예시는 [리소스 문서](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/clickstack_app)를 참조하십시오. 앱의 `code`에서 사용할 수 있는 인터페이스는 [App SDK 및 런타임](/ko/clickstack/observability/features/apps/sdk)을 참조하십시오.
+
+### Terraform 변경 사항이 앱에 반영되는 방식 {#terraform-behavior}
+
+* `terraform plan`은 서버에서 코드를 컴파일하고 검사하므로, 컴파일 오류나 유효하지 않은 가져오기(import)가 있으면 plan이 실패합니다.
+* `code` 또는 `purpose`를 변경하는 apply를 실행할 때마다 앱의 [버전 이력](#versions)에 새 버전이 저장됩니다. 앱 이름이나 `is_shared`만 변경하면 새 버전이 저장되지 않습니다.
+* 빌더에서 변경한 내용은 드리프트로 표시되며, 다음 `terraform apply` 실행 시 덮어쓰입니다. 빌더에서 생성한 버전은 버전 이력에 그대로 남습니다.
+* 리소스를 삭제하면 앱과 해당 버전 이력이 함께 삭제됩니다.
+* Terraform으로 생성한 앱은 API Key가 소유하며, 소유자만 공유 설정을 변경할 수 있습니다. ClickHouse Cloud에서 `is_shared = false`인 앱은 UI에서 아무에게도 표시되지 않으므로 기본값인 `true`를 유지하십시오.
+
+### 기존 앱 내보내기 {#export-an-existing-app}
+
+UI에서 만든 앱을 Terraform으로 관리하려면 해당 앱을 열고 도구 모음에서 **Terraform으로 내보내기**를 선택하십시오. 이 기능은 앱이 공유된 상태이고 저장된 버전이 있을 때 사용할 수 있습니다. 내보내기를 실행하면 `import` 블록과 프로바이더 설정이 제공됩니다.
+
+<div className="ch-image-md">
+  <Frame>
+    ![Terraform으로 내보내기 팝오버. 앱의 import 블록과 Copy 버튼, Show provider setup 링크가 표시되어 있습니다](/images/clickstack/apps/export-to-terraform.webp)
+  </Frame>
+</div>
+
+이 내용을 구성에 추가한 다음 Terraform 1.5 이상에서 리소스 구성을 생성하십시오:
+
+```bash
+terraform plan -generate-config-out=generated.tf
+```
+
+앱 ID로 앱을 가져올 수도 있습니다.
+
+```bash
+terraform import clickhouse_clickstack_app.checkout_errors <app_id>
+```
+
+가져오기가 끝나면 생성된 `code`를 별도의 `App.tsx` 파일로 옮기고, [리소스 예시](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/clickstack_app#example-usage)처럼 `file`로 읽어 오는 방식을 고려하십시오.
+
+[ClickHouse Observability API](/ko/clickstack/observability/api-reference)를 사용하여 앱을 직접 관리할 수도 있습니다.

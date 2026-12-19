@@ -1,9 +1,10 @@
 {
   "item": "Kubernetes Operator",
+  "icon": "/images/icons/icon-kubernetes-operator.svg",
   "pages": [
     "ko/products/kubernetes-operator/overview",
     {
-      "group": "Install",
+      "group": "설치",
       "expanded": true,
       "pages": [
         "ko/products/kubernetes-operator/install/kubectl",
@@ -12,7 +13,7 @@
       ]
     },
     {
-      "group": "Guides",
+      "group": "가이드",
       "expanded": true,
       "pages": [
         "ko/products/kubernetes-operator/guides/introduction",
@@ -26,7 +27,7 @@
       ]
     },
     {
-      "group": "Reference",
+      "group": "참고",
       "expanded": true,
       "pages": [
         "ko/products/kubernetes-operator/reference/api-reference"

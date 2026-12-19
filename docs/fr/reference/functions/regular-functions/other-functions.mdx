@@ -1012,8 +1012,9 @@ SELECT currentQueryID();
 
 Introduite dans : v26.8.0
 
-Renvoie l’URL de la requête HTTP (chemin et chaîne de requête) ayant déclenché la requête.
+Renvoie l’URL de la requête HTTP (chemin et chaîne de requête) ayant déclenché la requête, telle que le client l’a envoyée.
 Renvoie une chaîne vide si la requête n’a pas été effectuée via HTTP.
+Les identifiants transmis dans l’URL, comme le paramètre `password`, sont également renvoyés.
 
 Utile, en combinaison avec les gestionnaires HTTP définis en SQL (`CREATE HANDLER`), pour extraire les paramètres
 intégrés au chemin de la requête.
@@ -2661,9 +2662,9 @@ Introduit dans : v20.1.0
 
 Renvoie la valeur d’une macro du fichier de configuration du serveur.
 Les macros sont définies dans la section [`<macros>`](/fr/reference/settings/server-settings/settings/other#macros) du fichier de configuration et peuvent être utilisées pour distinguer les serveurs à l’aide de noms explicites, même si leurs noms d’hôte sont complexes.
-Si la fonction est exécutée dans le contexte d’une table distribuée, elle génère une colonne normale avec des valeurs correspondant à chaque fragment partitionné.
+Si la fonction est exécutée dans le contexte d’une table distribuée, elle génère une colonne normale avec des valeurs correspondant à chaque partitionné.
 
-Nécessite le privilège `SELECT` sur `system.macros`, tout comme la lecture de cette table.
+Tout utilisateur peut lire les macros répertoriées dans le paramètre du serveur [`public_macros`](/fr/reference/settings/server-settings/settings/other#public_macros) (par défaut, `replica`, `shard` et `cluster`). Les autres macros nécessitent le privilège `SELECT` sur `system.macros`, qui ne les affiche qu’aux utilisateurs disposant de ce privilège.
 Nécessite soit l’absence de politique de ligne sur `system.macros`, soit une politique dont la condition est la constante `1` (`true`) ; dans le cas contraire, une erreur `ACCESS_DENIED` est renvoyée.
 
 <Note>
@@ -2738,7 +2739,7 @@ Introduit dans : v25.6.0
 
 Renvoie la valeur actuelle d’un paramètre MergeTree.
 
-Nécessite le privilège `SELECT` sur `system.merge_tree_settings`, tout comme la lecture de cette table.
+Tout utilisateur peut l’appeler, de même que tout utilisateur peut lire `system.merge_tree_settings`.
 Nécessite soit l’absence de politique de ligne sur `system.merge_tree_settings`, soit une politique dont la condition est la constante `1` (`true`) ; à défaut, une erreur `ACCESS_DENIED` est renvoyée.
 
 <Note>
@@ -2855,7 +2856,7 @@ Introduit dans : v25.6.0
 
 Renvoie la valeur actuellement définie pour le paramètre du serveur indiqué.
 
-Nécessite le privilège `SELECT` sur `system.server_settings`, tout comme la lecture de cette table.
+Tout utilisateur peut l&#39;appeler, de même que tout utilisateur peut lire `system.server_settings`.
 Nécessite soit l&#39;absence de politique de ligne sur `system.server_settings`, soit une politique dont la condition est la constante `1` (`true`) ; sinon, une erreur `ACCESS_DENIED` est renvoyée.
 
 <Note>
@@ -4593,18 +4594,18 @@ SELECT normalizedQueryHashUnordered('SELECT a, b FROM t WHERE x = 1') = normaliz
 
 ## obfuscateQuery {#obfuscateQuery}
 
-Introduit dans : v26.4.0
+Introduit dans : v26.4.0
 
 Obfusque une requête SQL en remplaçant les identifiants par des mots aléatoires et les littéraux par des valeurs aléatoires, tout en préservant la structure de la requête.
 
 Cette fonction est utile pour anonymiser les requêtes avant de les consigner dans les logs ou de les partager à des fins de débogage.
-Des lignes différentes produiront des résultats masqués différents, même pour la même requête en entrée, ce qui aide
+Des lignes différentes produiront des résultats obfusqués différents, même pour la même requête en entrée, ce qui aide
 à préserver la confidentialité lors du traitement de plusieurs requêtes.
 
 Le paramètre facultatif `tag` empêche l’élimination des sous-expressions communes lorsque le même appel de fonction
-est utilisé plusieurs fois dans une requête. Cela garantit que chaque appel produit un résultat masqué différent.
+est utilisé plusieurs fois dans une requête. Cela garantit que chaque appel produit un résultat obfusqué différent.
 
-Fonctionnalités :
+Fonctionnalités :
 
 * Remplace les noms de table, les noms de colonnes et les alias par des mots aléatoires
 * Remplace les littéraux numériques et textuels par des valeurs aléatoires
@@ -4612,7 +4613,7 @@ Fonctionnalités :
 * Produit des résultats différents pour des lignes différentes
 
 <Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
@@ -4635,36 +4636,38 @@ La requête obfusquée, dans laquelle les identifiants et les littéraux sont re
 **Utilisation de base**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
+SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
 ```
 
 ```response title=Response
-SELECT fruit, number FROM table WHERE number > 12
+SELECT verification, demur FROM riding WHERE demur > 27
 ```
 
 **Avec un tag pour éviter l&#39;élimination des sous-expressions communes**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
+SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
 ```
 
 ```response title=Response
-SELECT a FROM b, SELECT c FROM d
+SELECT woodland FROM privilege	SELECT phrase FROM offense
 ```
 
 **Des lignes différentes donnent des résultats différents**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
+SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
 ```
 
 ```response title=Response
-SELECT 1	SELECT 1
+SELECT carrier FROM repair
+SELECT indigence FROM fav
+SELECT act FROM online
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
 
-Introduite dans : v26.4.0
+Introduite dans : v26.4.0
 
 Obfusque une requête SQL à l’aide d’une seed spécifiée afin d’obtenir des résultats déterministes.
 
@@ -4672,14 +4675,14 @@ Contrairement à `obfuscateQuery()`, cette fonction produit des résultats déte
 Cela est utile lorsque vous avez besoin d’une obfuscation constante sur plusieurs exécutions, ou lorsque vous souhaitez
 reproduire la même requête obfusquée à des fins de test ou de débogage.
 
-Fonctionnalités :
+Fonctionnalités :
 
 * Obfuscation déterministe basée sur la seed fournie
 * La même seed produit toujours le même résultat obfusqué
 * Des seeds différentes produisent des résultats différents
-* Préserve la structure de la requête, comme `obfuscateQuery()`
+* Préserve la structure de la requête, comme obfuscateQuery()
 
-Cas d’utilisation :
+Cas d’utilisation :
 
 * Cas de test reproductibles
 * Anonymisation constante sur plusieurs exécutions
@@ -4705,27 +4708,27 @@ La requête obfusquée, générée de manière déterministe à partir de la see
 **Obfuscation déterministe avec une seed entière**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
 ```
 
 ```response title=Response
-SELECT name FROM users
+SELECT basin, diction FROM squeegee WHERE diction > 25
 ```
 
 **Obfuscation déterministe avec une seed de type chaîne**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
 ```
 
 ```response title=Response
-SELECT id, value FROM data
+SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
 ```
 
 **Même seed, même résultat**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
+SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
 ```
 
 ```response title=Response
@@ -5176,7 +5179,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
+## planToString {#planToString}
 
 Introduit dans : v26.12.0
 
@@ -5189,7 +5192,7 @@ Un plan vide, comme celui d&#39;une ligne `QueryStart`, génère une chaîne vid
 **Syntaxe**
 
 ```sql
-planToASCII(query_plan)
+planToString(query_plan)
 ```
 
 **Arguments**
@@ -5208,7 +5211,7 @@ Le plan de requête sous forme d&#39;arborescence textuelle. [`String`](/fr/refe
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC
@@ -6850,6 +6853,64 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
+
+## windowEnd {#windowEnd}
+
+Introduit dans : v26.12.0
+
+Renvoie la fin de la fenêtre de la ligne en cours d&#39;un flux. La fin n&#39;appartient pas à la fenêtre.
+
+Un flux possède des fenêtres lorsqu&#39;il est lu avec `STREAM ... WATERMARK ... TUMBLE` ou `STREAM ... WATERMARK ... HOP`.
+Seules les lignes renvoyées par une agrégation par fenêtre possèdent une fenêtre. Pour toute autre ligne, la fonction lève une exception.
+
+<Note>
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+</Note>
+
+**Syntaxe**
+
+```sql
+windowEnd()
+```
+
+**Arguments**
+
+* Aucun.
+
+**Valeur renvoyée**
+
+Renvoie la fin de la fenêtre de la ligne en cours, dans le type de la colonne `WATERMARK FOR`. [`Date`](/fr/reference/data-types/date) ou [`Date32`](/fr/reference/data-types/date32) ou [`DateTime`](/fr/reference/data-types/datetime) ou [`DateTime64`](/fr/reference/data-types/datetime64)
+
+**Exemples**
+
+## windowStart {#windowStart}
+
+Introduit dans : v26.12.0
+
+Renvoie le début de la fenêtre associée à la ligne en cours d&#39;un flux. Ce début est inclus dans la fenêtre.
+
+Un flux comporte des fenêtres lorsqu&#39;il est lu avec `STREAM ... WATERMARK ... TUMBLE` ou `STREAM ... WATERMARK ... HOP`.
+Seules les lignes renvoyées par une agrégation par fenêtre ont une fenêtre. Pour les autres lignes, la fonction lève une exception.
+
+<Note>
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+</Note>
+
+**Syntaxe**
+
+```sql
+windowStart()
+```
+
+**Arguments**
+
+* Aucun.
+
+**Valeur renvoyée**
+
+Renvoie le début de la fenêtre de la ligne en cours, dans le type de la colonne `WATERMARK FOR`. [`Date`](/fr/reference/data-types/date) ou [`Date32`](/fr/reference/data-types/date32) ou [`DateTime`](/fr/reference/data-types/datetime) ou [`DateTime64`](/fr/reference/data-types/datetime64)
+
+**Exemples**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

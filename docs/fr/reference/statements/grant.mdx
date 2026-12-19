@@ -233,7 +233,7 @@ La hiérarchie des privilèges dans ClickHouse est présentée ci-dessous :
       * `ALTER TABLE EXECUTE`
     * `ALTER VIEW`
       * `ALTER VIEW MODIFY QUERY`
-      * `ALTER VIEW REFRESH`
+      * `ALTER VIEW MODIFY REFRESH`
       * `ALTER VIEW MODIFY SQL SECURITY`
   * [`BACKUP`](#backup)
   * [`CLUSTER`](#cluster)
@@ -262,6 +262,13 @@ La hiérarchie des privilèges dans ClickHouse est présentée ci-dessous :
     * `CREATE HANDLER`
     * `DROP HANDLER`
     * `SHOW HANDLERS`
+  * `ICEBERG WAREHOUSE ADMIN`
+    * `ALTER ICEBERG WAREHOUSE`
+    * `CREATE ICEBERG WAREHOUSE`
+    * `DROP ICEBERG WAREHOUSE`
+    * `SHOW ICEBERG WAREHOUSES`
+  * [`IMPERSONATE`](#impersonate)
+  * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
     * `addressToLine`
@@ -450,53 +457,54 @@ Le privilège accordé permet à `john` d’insérer des données dans les colon
 
 ### ALTER {#alter}
 
-Permet d’exécuter des requêtes [ALTER](/fr/reference/statements/alter/index) selon la hiérarchie de privilèges suivante :
+Permet d’exécuter des requêtes [ALTER](/fr/reference/statements/alter/index) selon la hiérarchie de privilèges suivante :
 
-* `ALTER`. Niveau : `COLUMN`.
-  * `ALTER TABLE`. Niveau : `GROUP`
-  * `ALTER UPDATE`. Niveau : `COLUMN`. Alias : `UPDATE`
-  * `ALTER DELETE`. Niveau : `COLUMN`. Alias : `DELETE`
-  * `ALTER COLUMN`. Niveau : `GROUP`
-  * `ALTER ADD COLUMN`. Niveau : `COLUMN`. Alias : `ADD COLUMN`
-  * `ALTER DROP COLUMN`. Niveau : `COLUMN`. Alias : `DROP COLUMN`
-  * `ALTER MODIFY COLUMN`. Niveau : `COLUMN`. Alias : `MODIFY COLUMN`
-  * `ALTER COMMENT COLUMN`. Niveau : `COLUMN`. Alias : `COMMENT COLUMN`
-  * `ALTER CLEAR COLUMN`. Niveau : `COLUMN`. Alias : `CLEAR COLUMN`
-  * `ALTER RENAME COLUMN`. Niveau : `COLUMN`. Alias : `RENAME COLUMN`
-  * `ALTER INDEX`. Niveau : `GROUP`. Alias : `INDEX`
-  * `ALTER ORDER BY`. Niveau : `TABLE`. Alias : `ALTER MODIFY ORDER BY`, `MODIFY ORDER BY`
-  * `ALTER SAMPLE BY`. Niveau : `TABLE`. Alias : `ALTER MODIFY SAMPLE BY`, `MODIFY SAMPLE BY`
-  * `ALTER ADD INDEX`. Niveau : `TABLE`. Alias : `ADD INDEX`
-  * `ALTER DROP INDEX`. Niveau : `TABLE`. Alias : `DROP INDEX`
-  * `ALTER MATERIALIZE INDEX`. Niveau : `TABLE`. Alias : `MATERIALIZE INDEX`
-  * `ALTER CLEAR INDEX`. Niveau : `TABLE`. Alias : `CLEAR INDEX`
-  * `ALTER CONSTRAINT`. Niveau : `GROUP`. Alias : `CONSTRAINT`
-  * `ALTER ADD CONSTRAINT`. Niveau : `TABLE`. Alias : `ADD CONSTRAINT`
-  * `ALTER DROP CONSTRAINT`. Niveau : `TABLE`. Alias : `DROP CONSTRAINT`
-  * `ALTER MODIFY CONSTRAINT`. Niveau : `TABLE`. Alias : `MODIFY CONSTRAINT`
-  * `ALTER TTL`. Niveau : `TABLE`. Alias : `ALTER MODIFY TTL`, `MODIFY TTL`
-  * `ALTER MATERIALIZE TTL`. Niveau : `TABLE`. Alias : `MATERIALIZE TTL`
-  * `ALTER SETTINGS`. Niveau : `TABLE`. Alias : `ALTER SETTING`, `ALTER MODIFY SETTING`, `MODIFY SETTING`
-  * `ALTER MOVE PARTITION`. Niveau : `TABLE`. Alias : `ALTER MOVE PART`, `MOVE PARTITION`, `MOVE PART`
-  * `ALTER FETCH PARTITION`. Niveau : `TABLE`. Alias : `ALTER FETCH PART`, `FETCH PARTITION`, `FETCH PART`
-  * `ALTER FREEZE PARTITION`. Niveau : `TABLE`. Alias : `FREEZE PARTITION`
-  * `ALTER EXECUTE`. Niveau : `TABLE`. Alias : `ALTER TABLE EXECUTE`
-  * `ALTER VIEW`. Niveau : `GROUP`
-  * `ALTER VIEW REFRESH`. Niveau : `VIEW`. Alias : `REFRESH VIEW`
-  * `ALTER VIEW MODIFY QUERY`. Niveau : `VIEW`. Alias : `ALTER TABLE MODIFY QUERY`
-  * `ALTER VIEW MODIFY SQL SECURITY`. Niveau : `VIEW`. Alias : `ALTER TABLE MODIFY SQL SECURITY`
+* `ALTER`. Niveau : `COLUMN`.
+  * `ALTER TABLE`. Niveau : `GROUP`
+  * `ALTER UPDATE`. Niveau : `COLUMN`. Alias : `UPDATE`
+  * `ALTER DELETE`. Niveau : `COLUMN`. Alias : `DELETE`
+  * `ALTER COLUMN`. Niveau : `GROUP`
+  * `ALTER ADD COLUMN`. Niveau : `COLUMN`. Alias : `ADD COLUMN`
+  * `ALTER DROP COLUMN`. Niveau : `COLUMN`. Alias : `DROP COLUMN`
+  * `ALTER MODIFY COLUMN`. Niveau : `COLUMN`. Alias : `MODIFY COLUMN`
+  * `ALTER COMMENT COLUMN`. Niveau : `COLUMN`. Alias : `COMMENT COLUMN`
+  * `ALTER CLEAR COLUMN`. Niveau : `COLUMN`. Alias : `CLEAR COLUMN`
+  * `ALTER RENAME COLUMN`. Niveau : `COLUMN`. Alias : `RENAME COLUMN`
+  * `ALTER INDEX`. Niveau : `GROUP`. Alias : `INDEX`
+  * `ALTER ORDER BY`. Niveau : `TABLE`. Alias : `ALTER MODIFY ORDER BY`, `MODIFY ORDER BY`
+  * `ALTER SAMPLE BY`. Niveau : `TABLE`. Alias : `ALTER MODIFY SAMPLE BY`, `MODIFY SAMPLE BY`
+  * `ALTER ADD INDEX`. Niveau : `TABLE`. Alias : `ADD INDEX`
+  * `ALTER DROP INDEX`. Niveau : `TABLE`. Alias : `DROP INDEX`
+  * `ALTER MATERIALIZE INDEX`. Niveau : `TABLE`. Alias : `MATERIALIZE INDEX`
+  * `ALTER CLEAR INDEX`. Niveau : `TABLE`. Alias : `CLEAR INDEX`
+  * `ALTER CONSTRAINT`. Niveau : `GROUP`. Alias : `CONSTRAINT`
+  * `ALTER ADD CONSTRAINT`. Niveau : `TABLE`. Alias : `ADD CONSTRAINT`
+  * `ALTER DROP CONSTRAINT`. Niveau : `TABLE`. Alias : `DROP CONSTRAINT`
+  * `ALTER MODIFY CONSTRAINT`. Niveau : `TABLE`. Alias : `MODIFY CONSTRAINT`
+  * `ALTER TTL`. Niveau : `TABLE`. Alias : `ALTER MODIFY TTL`, `MODIFY TTL`
+  * `ALTER MATERIALIZE TTL`. Niveau : `TABLE`. Alias : `MATERIALIZE TTL`
+  * `ALTER SETTINGS`. Niveau : `TABLE`. Alias : `ALTER SETTING`, `ALTER MODIFY SETTING`, `MODIFY SETTING`
+  * `ALTER MOVE PARTITION`. Niveau : `TABLE`. Alias : `ALTER MOVE PART`, `MOVE PARTITION`, `MOVE PART`
+  * `ALTER FETCH PARTITION`. Niveau : `TABLE`. Alias : `ALTER FETCH PART`, `FETCH PARTITION`, `FETCH PART`
+  * `ALTER FREEZE PARTITION`. Niveau : `TABLE`. Alias : `FREEZE PARTITION`
+  * `ALTER EXECUTE`. Niveau : `TABLE`. Alias : `ALTER TABLE EXECUTE`
+  * `ALTER VIEW`. Niveau : `GROUP`
+  * `ALTER VIEW MODIFY REFRESH`. Niveau : `VIEW`. Alias : `ALTER TABLE MODIFY REFRESH` (depuis la version 27.1)
+  * `ALTER VIEW MODIFY QUERY`. Niveau : `VIEW`. Alias : `ALTER TABLE MODIFY QUERY`
+  * `ALTER VIEW MODIFY SQL SECURITY`. Niveau : `VIEW`. Alias : `ALTER TABLE MODIFY SQL SECURITY`
 
-Exemples de traitement de cette hiérarchie :
+Exemples de traitement de cette hiérarchie :
 
 * Le privilège `ALTER` inclut tous les autres privilèges `ALTER*`.
 * `ALTER CONSTRAINT` inclut les privilèges `ALTER ADD CONSTRAINT`, `ALTER DROP CONSTRAINT` et `ALTER MODIFY CONSTRAINT`.
 
 **Remarques**
 
-* Le privilège `MODIFY SETTING` permet de modifier les paramètres du moteur de table. Il n’affecte ni les settings ni les paramètres de configuration du serveur.
+* Le privilège `MODIFY SETTING` permet de modifier les paramètres du moteur de table. Il n’affecte ni les paramètres ni les paramètres de configuration du serveur.
 * L’opération `ATTACH` nécessite le privilège [CREATE](#create).
 * L’opération `DETACH` nécessite le privilège [DROP](#drop).
 * Pour arrêter une mutation avec la requête [KILL MUTATION](/fr/reference/statements/kill#kill-mutation), vous devez disposer d’un privilège permettant de lancer cette mutation. Par exemple, si vous voulez arrêter la requête `ALTER UPDATE`, vous avez besoin du privilège `ALTER UPDATE`, `ALTER TABLE` ou `ALTER`.
+* Depuis la version 27.1, la requête `ALTER TABLE ... MODIFY SAMPLE BY` nécessite également le privilège `SELECT` sur les colonnes lues par la nouvelle expression d’échantillonnage. Avec `ON CLUSTER`, elle nécessite `SELECT` sur l’ensemble de la table. Elle n’est pas prise en charge via une table `Alias` : exécutez-la sur la table cible.
 
 ### BACKUP {#backup}
 
@@ -731,7 +739,7 @@ Exemples :
 * Pour créer une table avec le [moteur de table MySQL](/fr/reference/engines/table-engines/integrations/mysql), vous devez disposer de `CREATE TABLE (ON db.table_name)` et des privilèges `MYSQL`.
 * Pour utiliser la [fonction de table mysql](/fr/reference/functions/table-functions/mysql), vous devez disposer de `CREATE TEMPORARY TABLE` et des privilèges `MYSQL`.
 
-### Grants de filtres de source {#source-filter-grants}
+### Privilèges accordés de filtres de source {#source-filter-grants}
 
 <Note>
   Cette fonctionnalité est disponible à partir de la version 25.8 et uniquement avec le paramètre serveur
@@ -746,7 +754,7 @@ Vous pouvez accorder l&#39;accès à des URI de sources spécifiques en utilisan
 GRANT READ ON S3('regexp_pattern') TO user
 ```
 
-Ce grant permet à l&#39;utilisateur de lire uniquement des URI S3 correspondant au motif d&#39;expression régulière spécifié.
+Ce privilège accordé permet à l&#39;utilisateur de lire uniquement des URI S3 correspondant au motif d&#39;expression régulière spécifié.
 
 **Exemples :**
 
@@ -764,8 +772,29 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+Pour `AZURE`, le filtre est comparé à l’URL du blob, sans la chaîne de requête.
+Il s’agit de l’URL du compte de stockage (pour une chaîne de connexion, son endpoint blob), avec son schéma et son hôte en minuscules, suivie du conteneur et du chemin du blob.
+Le port fait partie de l’URL, et un `$`, comme dans le conteneur `$logs`, doit être échappé dans le filtre.
+Depuis la version 27.1, un filtre écrit pour le seul chemin du blob doit être réécrit.
+S’il commence par le chemin, comme `data/.*`, il ne correspond à aucun blob.
+S’il commence par un caractère générique, comme `.*reports.*`, il peut correspondre à l’URL du compte de stockage ou au conteneur à la place, et autorise alors tous les blobs d’un conteneur nommé `reports`.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+Une URL `abfss://` est mise en correspondance en tant qu’URL de l’endpoint blob de son compte.
+Par exemple, `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` est mise en correspondance en tant que `https://<account>.blob.core.windows.net/sales/data/a.csv`.
+
+Une URL de compte de stockage ou un conteneur contenant un caractère autre qu’une lettre ASCII, un chiffre, `-`, `.`, `_`, `:`, `/` ou `$`, ou comportant un segment réduit à un point ou un segment vide, nécessite le privilège accordé sur l’ensemble de la source.
+Il en va de même pour un chemin de blob qui commence par `/` ou contient un `\`, un segment réduit à un point ou un segment vide.
+Il en va de même pour une fonction de lac de données s’appliquant à un `disk` Azure, car le disque ajoute un préfixe de clé que l’URL ne mentionne pas.
+Il en va de même pour une chaîne de connexion OneLake dont le `DfsEndpoint`, vers lequel sont dirigées les écritures, n’est pas l’hôte DFS de son `BlobEndpoint`.
+
 <Warning>
-  Le filtre de source prend **regexp** comme paramètre ; ainsi, le grant
+  Le filtre de source prend **regexp** comme paramètre ; ainsi, le privilège accordé
   `GRANT READ ON URL('http://www.google.com') TO john;`
 
   autorisera les requêtes
@@ -776,7 +805,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
   ```
 
   car `.` est interprété comme un `Any Single Character` dans les expressions régulières.
-  Cela peut entraîner une vulnérabilité potentielle. Le grant correct doit être
+  Cela peut entraîner une vulnérabilité potentielle. Le privilège accordé correct doit être
 
   ```sql
   GRANT READ ON URL('https://www\.google\.com') TO john;
@@ -785,7 +814,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
 
 **Nouvelle attribution avec GRANT OPTION :**
 
-Si le grant d’origine inclut `WITH GRANT OPTION`, il peut être réattribué à l’aide de `GRANT CURRENT GRANTS` :
+Si le privilège accordé d’origine inclut `WITH GRANT OPTION`, il peut être réattribué à l’aide de `GRANT CURRENT GRANTS` :
 
 ```sql
 -- Original grant with GRANT OPTION
@@ -830,6 +859,42 @@ Permet à un utilisateur de voir les secrets dans les requêtes `SHOW` et `SELEC
 [`paramètre du serveur display_secrets_in_show_and_select`](/fr/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
 et
 [`paramètre de format format_display_secrets_in_show_and_select`](/fr/reference/settings/formats/format#format_display_secrets_in_show_and_select).
+
+### IMPERSONATE {#impersonate}
+
+Permet à un utilisateur d’exécuter des requêtes au nom d’un autre utilisateur avec [`EXECUTE AS`](/fr/reference/statements/execute_as).
+Un utilisateur qui agit en tant qu’un autre utilisateur obtient tous les droits de celui-ci, y compris l’accès à ses données.
+C’est pourquoi ce privilège ne fait pas partie de [`ACCESS MANAGEMENT`](#access-management) et doit être accordé séparément.
+Un utilisateur défini dans le fichier de configuration (`users.xml`) en dispose si `access_management` est activé pour lui, ou si ce privilège lui est accordé dans ses `grants`.
+`EXECUTE AS` n’est pas autorisé en mode `readonly`.
+
+* `IMPERSONATE`. Niveau : `USER_NAME`. Alias : `EXECUTE AS`
+
+**Exemples**
+
+* `GRANT IMPERSONATE ON user1 TO john`
+* `GRANT IMPERSONATE ON * TO john`
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+Permet à un utilisateur d’exécuter `CREATE TABLE ... AS source_table` lorsque la définition de `source_table` contient des secrets,
+par exemple un mot de passe dans les arguments ou dans les paramètres de son moteur, ou une clé dans une expression.
+`SHOW CREATE TABLE` affiche ces secrets sous la forme `[HIDDEN]`. La nouvelle table les utilise, même si l’utilisateur ne peut pas les voir.
+La nouvelle table peut lire et écrire tout ce à quoi ces secrets donnent accès,
+quels que soient les privilèges et les politiques de ligne dont dispose l’utilisateur sur `source_table`.
+
+Le privilège est accordé sur la table source. Un utilisateur qui peut voir les secrets n’en a pas besoin :
+un tel utilisateur dispose du privilège [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect), et le
+[paramètre du serveur `display_secrets_in_show_and_select`](/fr/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+ainsi que le
+[paramètre de format `format_display_secrets_in_show_and_select`](/fr/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+sont activés pour la requête.
+
+Le privilège n’est vérifié que si le paramètre du serveur
+[`inherit_table_secrets_requires_grant`](/fr/reference/settings/server-settings/settings/access-control#access_control_improvements)
+est activé. Dans le cas contraire, une telle requête nécessite le privilège `SELECT` sur la table source, et aucune politique de ligne ne doit s’y appliquer.
+
+* `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 

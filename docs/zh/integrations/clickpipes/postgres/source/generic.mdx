@@ -16,27 +16,28 @@ integration:
 
 ClickPipes 支持 Postgres 12 及以上版本。
 
-<div id="enable-logical-replication">
-  ## 启用逻辑复制
-</div>
+## 启用逻辑复制 {#enable-logical-replication}
 
-1. 要在 Postgres 实例上启用复制，需要确保已设置以下参数：
+1. 你的 Postgres 实例必须支持逻辑复制。所需的 `wal_level` 取决于 Postgres 版本：
 
-   ```sql
-   wal_level = logical
-   ```
+   * **Postgres 19 及更高版本**：使用默认的 `wal_level = replica` 即可。ClickPipes 创建其 replication slot 时，Postgres 会自动启用逻辑解码，因此无需更改该设置，也无需重启。`wal_level = logical` 同样可用。不支持 `wal_level = minimal`。
+   * **Postgres 18 及更早版本**：`wal_level` 必须为 `logical`。
 
-   要检查该参数，可以运行以下 SQL 命令：
+   要检查当前值，请运行以下 SQL 命令：
 
    ```sql
    SHOW wal_level;
    ```
 
-   输出应为 `logical`。如果不是，请运行：
+   如需更改，请运行：
 
    ```sql
    ALTER SYSTEM SET wal_level = logical;
    ```
+
+<Note>
+  如果你的 source 是 Postgres 19 或更高版本上的只读副本 (备用实例) ，则主节点上的逻辑解码必须处于活跃状态，即在副本上执行 `SHOW effective_wal_level;` 必须返回 `logical`。此时，建议在主节点上设置 `wal_level = logical`。若使用 `wal_level = replica`，主节点仅在自身拥有逻辑 replication slot 时才会保持逻辑解码处于活跃状态。
+</Note>
 
 2. 此外，建议在 Postgres 实例上设置以下参数：
 
@@ -58,12 +59,9 @@ ClickPipes 支持 Postgres 12 及以上版本。
    ALTER SYSTEM SET max_wal_senders = 10;
    ALTER SYSTEM SET max_replication_slots = 10;
    ```
-
 3. 如果你已按上述说明修改了配置，则必须重启 Postgres 实例，更改才会生效。
 
-<div id="creating-a-user-with-permissions-and-publication">
-  ## 创建具有权限和 publication 的用户
-</div>
+## 创建具有权限和 publication 的用户 {#creating-a-user-with-permissions-and-publication}
 
 以管理员用户身份连接到你的 Postgres 实例，并执行以下命令：
 
@@ -90,7 +88,7 @@ ClickPipes 支持 Postgres 12 及以上版本。
 4. 使用你想要复制的表创建一个 [publication](https://www.postgresql.org/docs/current/logical-replication-publication.html)。我们强烈建议只在 publication 中包含实际需要的表，以避免额外的性能开销。
 
 <Warning>
-  publication 中包含的任何表都必须已定义 **主键**，&#95;或&#95;将其 **副本标识** 配置为 `FULL`。有关范围界定的指导，请参阅 [Postgres FAQ](/zh/integrations/clickpipes/postgres/faq#how-should-i-scope-my-publications-when-setting-up-replication)。
+  publication 中包含的任何表都必须已定义 **主键**，*或*将其 **副本标识** 配置为 `FULL`。有关范围界定的指导，请参阅 [Postgres FAQ](/zh/integrations/clickpipes/postgres/faq#how-should-i-scope-my-publications-when-setting-up-replication)。
 </Warning>
 
 * 为特定表创建 publication：
@@ -99,17 +97,15 @@ ClickPipes 支持 Postgres 12 及以上版本。
   CREATE PUBLICATION clickpipes FOR TABLE table_to_replicate, table_to_replicate2;
   ```
 
-  * 为特定 schema 中的所有表创建 publication：
+* 为特定 schema 中的所有表创建 publication：
 
-    ```sql
-    CREATE PUBLICATION clickpipes FOR TABLES IN SCHEMA "public";
-    ```
+  ```sql
+  CREATE PUBLICATION clickpipes FOR TABLES IN SCHEMA "public";
+  ```
 
 `clickpipes` publication 定义了会将变更事件流式传输到 ClickPipes 的表集合。除非你打算复制每一张表，否则我们不建议使用 `FOR ALL TABLES`，因为包含不必要的表会增加从 Postgres 到 ClickPipes 的 WAL 流量，并降低整体复制效率。
 
-<div id="enabling-connections-in-pg_hbaconf-to-the-clickpipes-user">
-  ## 在 pg_hba.conf 中为 ClickPipes 用户启用连接
-</div>
+## 在 pg_hba.conf 中为 ClickPipes 用户启用连接 {#enabling-connections-in-pg_hbaconf-to-the-clickpipes-user}
 
 如果你是自行托管，则需要按照以下步骤允许 ClickPipes IP addresses 连接到 ClickPipes 用户。如果你使用的是托管服务，也可以按照提供商的文档完成相同操作。
 
@@ -123,9 +119,7 @@ ClickPipes 支持 Postgres 12 及以上版本。
    SELECT pg_reload_conf();
    ```
 
-<div id="increase-max_slot_wal_keep_size">
-  ## 增加 `max_slot_wal_keep_size`
-</div>
+## 增加 `max_slot_wal_keep_size` {#increase-max_slot_wal_keep_size}
 
 这是一个推荐的配置更改，可确保大型事务/commit 不会导致 replication slot 被删除。
 
@@ -145,9 +139,7 @@ SELECT pg_reload_conf();
   如需就该值获得更合适的建议，可联系 ClickPipes 团队。
 </Note>
 
-<div id="whats-next">
-  ## 下一步是什么？
-</div>
+## 下一步是什么？ {#whats-next}
 
 您现在可以[创建您的 ClickPipe](/zh/integrations/clickpipes/postgres/index)，并开始将 Postgres 实例中的数据摄取到 ClickHouse Cloud。
 请务必记下您在设置 Postgres 实例时使用的连接信息，因为在创建 ClickPipe 的过程中需要用到这些信息。

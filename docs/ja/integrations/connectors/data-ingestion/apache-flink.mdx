@@ -14,19 +14,19 @@ import { ClickHouseSupportedBadge } from "/snippets/ja/components/ClickHouseSupp
 
 <ClickHouseSupportedBadge />
 
-これは、ClickHouse がサポートする公式の [Apache Flink シンク Connector](https://github.com/ClickHouse/flink-connector-clickhouse) です。Flink の [AsyncSinkBase](https://cwiki.apache.org/confluence/display/FLINK/FLIP-171%3A+Async+Sink) と、公式の ClickHouse [Java クライアント](https://github.com/ClickHouse/clickhouse-java) をベースに構築されています。
+これは、ClickHouse がサポートする公式の [Apache Flink シンク コネクタ](https://github.com/ClickHouse/flink-connector-clickhouse) です。Flink の [AsyncSinkBase](https://cwiki.apache.org/confluence/display/FLINK/FLIP-171%3A+Async+Sink) と、公式の ClickHouse [Java クライアント](https://github.com/ClickHouse/clickhouse-java) をベースに構築されています。
 
-このコネクタは Apache Flink の DataStream API をサポートしています。Table API のサポートは、[今後のリリースで追加される予定です](https://github.com/ClickHouse/flink-connector-clickhouse/issues/42)。
+このコネクタは Apache Flink の DataStream API をサポートしており、バージョン 0.3.0 以降では Table API および Flink SQL (挿入のみ) にも対応しています。
 
 <div id="requirements">
-  ## 要件
+  ## 要件 {#requirements}
 </div>
 
 * Java 11 以上 (Flink 1.17 以降) または 17 以上 (Flink 2.0 以降)
 * Apache Flink 1.17 以上
 
 <div id="flink-compatibility-matrix">
-  ## Flink バージョン互換性マトリックス
+  ## Flink バージョン互換性マトリックス {#flink-compatibility-matrix}
 </div>
 
 このコネクタは、Flink 1.17+ と Flink 2.0+ の両方をサポートするため、2 つのアーティファクトに分かれています。利用する Flink のバージョンに対応するアーティファクトを選択してください。
@@ -46,15 +46,15 @@ import { ClickHouseSupportedBadge } from "/snippets/ja/components/ClickHouseSupp
 </Note>
 
 <div id="installation--setup">
-  ## インストールと設定
+  ## インストールと設定 {#installation--setup}
 </div>
 
 <div id="import-as-a-dependency">
-  ### 依存関係として追加する
+  ### 依存関係として追加する {#import-as-a-dependency}
 </div>
 
 <div id="flink-2">
-  #### Flink 2.0 以降の場合
+  #### Flink 2.0 以降の場合 {#flink-2}
 </div>
 
 <Tabs>
@@ -85,7 +85,7 @@ import { ClickHouseSupportedBadge } from "/snippets/ja/components/ClickHouseSupp
 </Tabs>
 
 <div id="flink-117">
-  #### Flink 1.17 以降の場合
+  #### Flink 1.17 以降の場合 {#flink-117}
 </div>
 
 <Tabs>
@@ -116,7 +116,7 @@ import { ClickHouseSupportedBadge } from "/snippets/ja/components/ClickHouseSupp
 </Tabs>
 
 <div id="download-the-binary">
-  ### バイナリをダウンロード
+  ### バイナリをダウンロード {#download-the-binary}
 </div>
 
 バイナリJARの命名パターンは次のとおりです:
@@ -133,11 +133,11 @@ flink-connector-clickhouse-${flink_version}-${stable_version}-all.jar
 利用可能なリリース済みの JAR ファイルはすべて、[Maven Central Repository](https://repo1.maven.org/maven2/com/clickhouse/flink/) で確認できます。
 
 <div id="using-the-datastream-api">
-  ## DataStream API の使用
+  ## DataStream API の使用 {#using-the-datastream-api}
 </div>
 
 <div id="datastream-snippet">
-  ### コードスニペット
+  ### コードスニペット {#datastream-snippet}
 </div>
 
 ClickHouse に生の CSV データを insert する場合は、次のようになります。
@@ -190,7 +190,7 @@ ClickHouse に生の CSV データを insert する場合は、次のように�
 * [flink-connector-clickhouse-2.0.0](https://github.com/ClickHouse/flink-connector-clickhouse/tree/main/flink-connector-clickhouse-2.0.0/src/test/java/org/apache/flink/connector/clickhouse/sink)
 
 <div id="datastream-quick-start">
-  ### クイックスタート例
+  ### クイックスタート例 {#datastream-quick-start}
 </div>
 
 ClickHouse Sink をすぐに使い始められるように、Maven ベースのサンプルを用意しています。
@@ -201,11 +201,11 @@ ClickHouse Sink をすぐに使い始められるように、Maven ベースの�
 詳しい手順については、[Example Guide](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/examples/README.md) を参照してください。
 
 <div id="datastream-api-connection-options">
-  ### DataStream APIの接続オプション
+  ### DataStream APIの接続オプション {#datastream-api-connection-options}
 </div>
 
 <div id="client-options">
-  #### ClickHouse クライアントオプション
+  #### ClickHouse クライアントオプション {#client-options}
 </div>
 
 | Parameters                  | Description                                                                                         | Default Value | Required |
@@ -258,7 +258,7 @@ ClickHouse Sink をすぐに使い始められるように、Maven ベースの�
 </Tabs>
 
 <div id="sink-options">
-  #### シンクオプション
+  #### シンクオプション {#sink-options}
 </div>
 
 以下のオプションは、Flink の `AsyncSinkBase` に直接由来しています。
@@ -272,14 +272,148 @@ ClickHouse Sink をすぐに使い始められるように、Maven ベースの�
 | `maxTimeInBufferMS`    | レコードがフラッシュされるまでにシンク内に保持される最大時間                | N/A    | はい |
 | `maxRecordSizeInBytes` | シンクが受け入れるレコードの最大サイズ。これを超えるレコードは自動的に拒否されます     | N/A    | はい |
 
+## Table API と Flink SQL の使用 {#using-the-table-api}
+
+このコネクタは `clickhouse` SQL コネクタとして登録されます。Flink SQL で `'connector' = 'clickhouse'` を指定してテーブルを作成し、そのテーブルに `INSERT INTO` するか、Table API で `TableDescriptor.forConnector("clickhouse")` を使用してください。
+
+このシンクは挿入専用です。追記型のクエリは動作しますが、更新を生成するクエリ (例：単純な `GROUP BY` による集約) はプランナーによって拒否されます。
+
+<Note>
+  Table API / SQL シンクを使用するには、コネクタのバージョン 0.3.0 以降および ClickHouse 23.10 以降が必要です。
+</Note>
+
+### コードスニペット {#table-api-snippet}
+
+```sql
+CREATE TABLE ch_events (
+    event_id   BIGINT NOT NULL,
+    amount     DECIMAL(18, 4) NOT NULL,
+    created_at TIMESTAMP(3) NOT NULL
+) WITH (
+    'connector' = 'clickhouse',
+    'url'       = 'http://localhost:8123',
+    'username'  = 'default',
+    'password'  = '',
+    'database'  = 'analytics',
+    'table'     = 'events'
+);
+
+INSERT INTO ch_events SELECT event_id, amount, created_at FROM kafka_src;
+```
+
+実際のClickHouseサーバーに対してDDLと`INSERT INTO`を実行する完全な例については、結合テスト[`ClickHouseTableApiIntegrationTests`](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/flink-connector-clickhouse-table/src/integrationTest/java/org/apache/flink/connector/clickhouse/table/ClickHouseTableApiIntegrationTests.java)を参照してください。
+
+### スキーマの検証 {#table-api-schema-validation}
+
+コネクタは実行計画の作成時に ClickHouse のターゲットテーブルのカラム型を読み取り、Flink のスキーマをそれと照合して検証します。タイプミス、型の不一致、サポートされていない型があると、最初の flush 時ではなくジョブの送信時点で、具体的なメッセージとともにエラーになります。
+
+* カラムは**名前で、大文字と小文字を区別して**照合されます。
+* Flink のスキーマに含まれていない ClickHouse のカラムには、その `DEFAULT` expression が適用されます。`DEFAULT` expression がない場合は、型のデフォルト値 (`0`、`''`、空) が適用されます。後者の場合は、実行計画の作成時に警告としてログに記録されます。
+* NULL許容の Flink カラムは、`Nullable(...)` の ClickHouse カラムにのみ対応付けできます。Flink SQL では、カラムおよびコレクションの要素は特に宣言しない限り NULL許容となるため、対象カラムが `Nullable` でない場合はカラムを `NOT NULL` として宣言してください。
+* `INSERT INTO t (a, b)` のようにカラムリストを指定した場合はそれに従います。省略されたカラムは挿入対象から除外され、ClickHouse がそれらの `DEFAULT` を適用します。これには Flink 1.18 以降が必要です。Flink 1.17 では、部分的な挿入を行うと、省略されたすべてのカラムに明示的に `NULL` が書き込まれます。
+* `MATERIALIZED`、`ALIAS`、`EPHEMERAL` カラムは、挿入時に値を受け取りません。すべてのステートメントでカラムリストを使ってこれらを省略するのであれば、Flink のスキーマで宣言しても構いません。Flink では `NOT NULL` カラムをカラムリストから除外できないため、これらは NULL許容として宣言してください。
+
+### Table API コネクタのオプション {#table-api-connector-options}
+
+#### 接続オプション {#table-api-connection-options}
+
+| オプション      | 説明                     | デフォルト | 必須  |
+| ---------- | ---------------------- | ----- | --- |
+| `url`      | ClickHouse の完全修飾 URL   | N/A   | はい  |
+| `username` | ClickHouseデータベースのユーザー名 | N/A   | はい  |
+| `password` | ClickHouseデータベースのパスワード | `''`  | いいえ |
+| `database` | ClickHouseデータベース名      | N/A   | はい  |
+| `table`    | ClickHouse テーブル名       | N/A   | はい  |
+
+#### バッチ処理とバックプレッシャーのオプション {#table-api-batching-options}
+
+| オプション                         | 説明                                     | デフォルト   | DataStream での同等の設定     |
+| ----------------------------- | -------------------------------------- | ------- | ---------------------- |
+| `sink.buffer-flush.max-rows`  | 1つのバッチで挿入されるレコードの最大数                   | `500`   | `maxBatchSize`         |
+| `sink.buffer-flush.max-bytes` | バッチの最大サイズ                              | `5mb`   | `maxBatchSizeInBytes`  |
+| `sink.buffer-flush.interval`  | レコードが flush されるまでシンク内に保持される最大時間        | `5s`    | `maxTimeInBufferMS`    |
+| `sink.max-in-flight-requests` | シンクがバックプレッシャーをかける前に許容される処理中のリクエストの最大数  | `50`    | `maxInFlightRequests`  |
+| `sink.max-buffered-requests`  | バックプレッシャーがかかる前にシンク内でバッファリングできるレコードの最大数 | `10000` | `maxBufferedRequests`  |
+| `sink.record.max-bytes`       | レコードの最大サイズ。これを超えるレコードは拒否されます           | `1mb`   | `maxRecordSizeInBytes` |
+| `sink.parallelism`            | シンクオペレーターの並列度                          | 入力と同じ   | `setParallelism(n)`    |
+
+#### 信頼性オプション {#table-api-reliability-options}
+
+| オプション                         | 説明                                                                                                                         | デフォルト        | DataStream での同等設定                                  |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------ | -------------------------------------------------- |
+| `sink.max-retries`            | 失敗したバッチの最大再試行回数。`-1` の場合は無制限に再試行します                                                                                        | `-1`         | `ClickHouseClientConfig.setRetryPolicy()`          |
+| `sink.batch-failure-strategy` | ClickHouse がバッチをパースできないデータとして拒否した場合の動作。`stop-flink` はジョブを失敗させ、`drop-batch` はそのバッチを破棄します。再試行回数の上限到達を含むその他の失敗では、常にジョブが失敗します。 | `stop-flink` | `ClickHouseClientConfig.setBatchFailureStrategy()` |
+
+#### 型および互換性のオプション {#table-api-type-options}
+
+| オプション                               | 説明                                                                                                                | デフォルト   |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------- |
+| `sink.timezone`                     | `TIMESTAMP` (タイムゾーンなし) のローカル時刻の値を解釈する際に使用するタイムゾーン。DST のギャップに該当するローカル時刻は先の時刻へシフトされ、夏時間終了時の曖昧な時刻には早い方のオフセットが適用されます。 | `UTC`   |
+| `sink.ignore-unknown-flink-columns` | `true` の場合、ClickHouse テーブルに存在しない Flink のカラムは、ジョブを失敗させる代わりに破棄されます。                                                 | `false` |
+| `sink.strict-numeric-mapping`       | `true` の場合、値がすべてカラムに収まるとは限らない数値型の組み合わせは、書き込み時に値ごとに範囲チェックするのではなく、実行計画の作成時点で拒否されます。情報損失のない拡大変換は引き続き許可されます。          | `false` |
+
+#### パススルーオプション {#table-api-passthrough-options}
+
+* `clickhouse.client.<key>` オプションは [Java クライアント](/ja/integrations/language-clients/java/client#configuration)に転送されます。使用可能なキーについては [ClientConfigProperties.java](https://github.com/ClickHouse/clickhouse-java/blob/main/client-v2/src/main/java/com/clickhouse/client/api/ClientConfigProperties.java) を参照してください。
+* `clickhouse.server.<key>` オプションは、クエリ単位の[サーバー設定](/ja/reference/settings/session-settings)として送信されます。
+
+例:
+
+```sql
+CREATE TABLE ch_events (
+    ...
+) WITH (
+    'connector' = 'clickhouse',
+    ...
+    'clickhouse.client.http_max_open_connections' = '5',
+    'clickhouse.server.insert_deduplicate'        = '1'
+);
+```
+
+以下の設定はコネクタ自身が管理するため、指定するとエラーとして拒否されます: `input_format_null_as_default`、`input_format_defaults_for_omitted_fields`、`input_format_binary_read_json_as_string`、およびクライアントオプション `async`。
+
+Flink の `STRING` から ClickHouse の `JSON` カラムへの書き込みは、追加設定なしでそのまま動作します。`JSON` カラムがマッピングされている場合、コネクタがクライアントの JSON-as-string モードを自動的に有効にします。
+
+### Table API の型マッピング {#table-api-type-mapping}
+
+情報が失われない拡大変換は暗黙的に行われます。値が丸められてしまう組み合わせ (`DOUBLE` から `Float32` への変換や、`Decimal` のスケールまたはタイムスタンプの精度を縮める変換) は、実行計画の作成時に拒否されます。すべての値がカラムに収まるとは限らない組み合わせ (下記の注記を参照) は受け入れられ、書き込み時に各値がチェックされます。範囲外の値があるとジョブは失敗し、該当するカラム、値、範囲がエラーに示されます。`'sink.strict-numeric-mapping' = 'true'` を指定した場合は、これらのうち数値型の組み合わせが、代わりに実行計画の作成時に拒否されます。その他の組み合わせは実行計画の作成時に失敗し、カラムと両方の型がエラーに示されます。
+
+| Flink SQL の型                              | ClickHouse のカラム型                                                                          | 注記                                                                                                                                                                                             |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BOOLEAN`                                 | `Bool`                                                                                    |                                                                                                                                                                                                |
+| `TINYINT` / `SMALLINT` / `INT` / `BIGINT` | 任意の `Int8..Int256` または `UInt8..UInt256`                                                   | より狭いカラムや符号なしのカラムは、レコードごとに範囲チェックされます                                                                                                                                                            |
+| `DECIMAL(p, s)`                           | 値が収まる `Decimal(p', s')`。`s = 0` の場合は、桁数が `p` を満たす任意の `Int8..Int256` / `UInt8..UInt256` も可 | 境界となる精度 (`DECIMAL(19, 0)` → `Int64`、`DECIMAL(20, 0)` → `UInt64`) や符号なしの変換先は、レコードごとに範囲チェックされます                                                                                                  |
+| `FLOAT`                                   | `Float32`, `Float64`                                                                      |                                                                                                                                                                                                |
+| `DOUBLE`                                  | `Float64`                                                                                 | `Float32` では丸めが発生します。明示的に丸める場合は `FLOAT` へ `CAST` してください                                                                                                                                        |
+| `CHAR` / `VARCHAR` / `STRING`             | `String`, `FixedString(n)`, `UUID`, `JSON`                                                | `FixedString` の長さはレコードごとに UTF-8 のバイト数でチェックされます。`UUID` のテキストもレコードごとにチェックされます                                                                                                                    |
+| `DATE`                                    | `Date`, `Date32`                                                                          | レコードごとに範囲チェックされます: `Date` は 1970-01-01..2149-06-06、`Date32` は 1900-01-01..2299-12-31                                                                                                           |
+| `TIMESTAMP(p)` / `TIMESTAMP_LTZ(p)`       | `DateTime` (`p = 0`), `DateTime64(s >= p)`                                                | レコードごとに範囲チェックされます。Flink の `TIMESTAMP` のデフォルト精度は 6 であるため、`DateTime64(3)` に書き込む場合は `TIMESTAMP(3)` と宣言してください。`TIMESTAMP` は `sink.timezone` におけるローカルの時計時刻、`TIMESTAMP_LTZ` は時間軸上の一時点 (インスタント) を表します |
+| `ARRAY<t>`                                | `Array(T)`                                                                                | NULL 許容の要素には `Array(Nullable(T))` が必要です                                                                                                                                                        |
+| `MAP<k, v>`                               | `Map(K, V)`                                                                               | キーには文字列、整数、10 進数を使用できます (`UInt64` を除く) 。NULL 許容の値には `Map(K, Nullable(V))` が必要です                                                                                                                |
+| `MULTISET<t>`                             | 任意の整数型 `I` に対する `Map(T, I)`                                                               | 出現回数が値になります。`Int8`、`Int16`、`UInt8`、`UInt16` はレコードごとに範囲チェックされます                                                                                                                                 |
+| `ROW<...>`                                | `Tuple(...)`                                                                              | 位置に基づいて対応付けられます。NULL 許容のフィールドには `Nullable` 要素が必要です                                                                                                                                             |
+
+* `LowCardinality` は透過的に扱われ、`SimpleAggregateFunction(f, T)` は `T` として照合されます (top-level のみ) 。
+* 複合型 (`ARRAY`、`MAP`、`MULTISET`、`ROW`) は `NOT NULL` である必要があります。
+* top-level の `Nullable(UInt8/16/32/64)` カラムは現時点ではサポートされていません ([#144](https://github.com/ClickHouse/flink-connector-clickhouse/issues/144)) 。
+* 非サポートの Flink の型: `BINARY`/`VARBINARY`、`TIME`、`TIMESTAMP WITH TIME ZONE`、`INTERVAL`。
+* 非サポートの ClickHouse の型: `Enum` ([#43](https://github.com/ClickHouse/flink-connector-clickhouse/issues/43)) 、`Variant` ([#60](https://github.com/ClickHouse/flink-connector-clickhouse/issues/60)) 、`Time` ([#91](https://github.com/ClickHouse/flink-connector-clickhouse/issues/91)) 、`IPv4`/`IPv6`、`Dynamic`、および地理型。これらのカラムは Flink のスキーマから除外し、ClickHouse 側でデフォルト値が設定されるようにしてください。
+
+### SQL ユーザー向けの注記 {#table-api-notes}
+
+* オペレーター名はプランナーによって生成され (例: `Sink: ch_events[3]`) 、これがメトリクスの識別子に影響します。
+* コンパイル済みの実行計画によって ClickHouse のマッピングが固定されるわけではありません。実行計画の作成から実行までの間に `ALTER TABLE` が実行されると、最初の flush で失敗します。
+* ClickHouse へのネットワークアクセスがない SQL ゲートウェイは、アプリケーションモードでデプロイできます。このモードでは、実行計画の作成は JobManager 上で行われます。
+* 委任トークンは DataStream シンクでのみサポートされています。Table API / SQL シンクではユーザー名とパスワードを使用します。
+
 <div id="supported-data-types">
-  ## サポートされているデータ型
+  ## サポートされているデータ型 {#supported-data-types}
 </div>
 
-以下の表は、Flink から ClickHouse にデータを挿入する際のデータ型変換の早見表です。
+以下の表は、DataStream API から ClickHouse にデータを挿入する際の Java 型変換の早見表です。Flink SQL の型については、[Table API 型マッピング](#table-api-type-mapping)を参照してください。
 
 <div id="inserting-data-from-flink-into-clickhouse">
-  ### Flink から ClickHouse にデータを挿入する
+  ### Flink から ClickHouse にデータを挿入する {#inserting-data-from-flink-into-clickhouse}
 </div>
 
 [//]: # "TODO: Table API のサポートが追加されたら、「Flink SQL Type」カラムを追加する "
@@ -335,7 +469,7 @@ ClickHouse Sink をすぐに使い始められるように、Maven ベースの�
 * コネクタでは、入力 DataStream 内の要素を ClickHouse の ペイロード にマッピングするために `ElementConvertor` が必要です。そのため、コネクタには `ClickHouseConvertor` と `POJOConvertor` が用意されており、これらを使用して、前述の `DataWriter` のシリアライゼーションメソッドでこのマッピングを実装できます。
 
 <div id="supported-input-formats">
-  ## サポートされている入力フォーマット
+  ## サポートされている入力フォーマット {#supported-input-formats}
 </div>
 
 利用可能な ClickHouse の入力フォーマットの一覧は、[このドキュメントページ](/ja/reference/formats/index#formats-overview) と [ClickHouseFormat.java](https://github.com/ClickHouse/clickhouse-java/blob/main/clickhouse-data/src/main/java/com/clickhouse/data/ClickHouseFormat.java) で確認できます。
@@ -361,7 +495,7 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 </Note>
 
 <div id="metrics">
-  ## メトリクス
+  ## メトリクス {#metrics}
 </div>
 
 このコネクタは、Flink の既存のメトリクスに加えて、以下の追加メトリクスも公開します。
@@ -385,15 +519,15 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 [//]: # "| actualTimeInBuffer           | フラッシュ前の実際のバッファ滞留時間分布のヒストグラム       | Histogram | ❌      |"
 
 <div id="limitations">
-  ## 制限事項
+  ## 制限事項 {#limitations}
 </div>
 
 * このシンクは現在、少なくとも 1 回の配信を保証します。exactly-once セマンティクスへの対応状況は[こちら](https://github.com/ClickHouse/flink-connector-clickhouse/issues/106)で追跡されています。
 * このシンクはまだ、処理できないレコードをバッファリングするための dead-letter キュー (DLQ) をサポートしていません。それまでの間、コネクタは失敗したレコードの再挿入を試み、成功しない場合はそれらを破棄します。この機能の対応状況は[こちら](https://github.com/ClickHouse/flink-connector-clickhouse/issues/105)で追跡されています。
-* このシンクはまだ、Flink の Table API または Flink SQL 経由での作成をサポートしていません。この機能の対応状況は[こちら](https://github.com/ClickHouse/flink-connector-clickhouse/issues/42)で追跡されています。
+* Table API / SQL シンクは挿入のみに対応しています。更新や削除を発生させるクエリは、プランナーによって拒否されます。
 
 <div id="compatibility-and-security">
-  ## ClickHouse バージョンの互換性とセキュリティ
+  ## ClickHouse バージョンの互換性とセキュリティ {#compatibility-and-security}
 </div>
 
 * このコネクタは、最新版や head を含む最近の複数の ClickHouse バージョンに対して、日次の CI ワークフローでテストされています。テスト対象のバージョンは、新しい ClickHouse リリースが有効になるたびに定期的に更新されます。コネクタが日次でテストしているバージョンについては、[こちら](https://github.com/ClickHouse/flink-connector-clickhouse/blob/main/.github/workflows/tests-nightly.yaml#L15)を参照してください。
@@ -402,7 +536,7 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 * 移行で問題が発生した場合は、GitHub の [issue](https://github.com/ClickHouse/flink-connector-clickhouse/issues) を作成してください。こちらで対応します。
 
 <div id="advanced-and-recommended-usage">
-  ## 高度な使用方法と推奨事項
+  ## 高度な使用方法と推奨事項 {#advanced-and-recommended-usage}
 </div>
 
 * 最適なパフォーマンスを得るには、DataStream の element type が Generic 型**ではない**ことを確認してください。詳しくは、[Flink の型の区別についてはこちら](https://nightlies.apache.org/flink/flink-docs-release-2.2/docs/dev/datastream/fault-tolerance/serialization/types_serialization/#flinks-typeinformation-class)を参照してください。Generic ではない要素を使用すると、Kryo によるシリアライゼーションのオーバーヘッドを回避でき、ClickHouse へのスループットが向上します。
@@ -410,11 +544,11 @@ csvSink.setClickHouseFormat(ClickHouseFormat.CSV);
 * ClickHouse に対して OLTP スタイルの 重複排除 や upsert を行う場合は、[こちらのドキュメント](/ja/concepts/features/operations/insert/deduplication#options-for-deduplication)を参照してください。*注: これは、再試行時に発生するバッチ単位の 重複排除 とは異なります。*
 
 <div id="troubleshooting">
-  ## トラブルシューティング
+  ## トラブルシューティング {#troubleshooting}
 </div>
 
 <div id="cannot_read_all_data">
-  ### CANNOT_READ_ALL_DATA
+  ### CANNOT_READ_ALL_DATA {#cannot_read_all_data}
 </div>
 
 次のようなエラーが発生することがあります。
@@ -428,7 +562,7 @@ com.clickhouse.client.api.ServerException: Code: 33. DB::Exception: Cannot read 
 **解決策**: 互換性が保たれるように、ClickHouse テーブルまたはコネクタの入力データ型、あるいはその両方のスキーマを更新してください。必要に応じて、Java 型を ClickHouse の型にどのように対応付けるかについては、[型マッピング](#inserting-data-from-flink-into-clickhouse)を参照してください。*注: まだ処理中のレコードがある場合は、コネクタの再起動時に Flink のステートをリセットする必要があります。*
 
 <div id="low_throughput">
-  ### スループットが低い
+  ### スループットが低い {#low_throughput}
 </div>
 
 ClickHouse への書き込み時に、コネクタのスループットがジョブの並列度 (Flink の task 数) に応じて伸びないことがあります。
@@ -466,7 +600,7 @@ ClickHouse への書き込み時に、コネクタのスループットがジョ
 [//]: # (*注 2: `(non_)replicated_deduplication_window` に大きな値を設定すると、比較するエントリが増えるため挿入が遅くなる可能性があります。*)
 
 <div id="missing_rows">
-  ### ClickHouse テーブルの行が不足しています
+  ### ClickHouse テーブルの行が不足しています {#missing_rows}
 </div>
 
 **原因**: バッチが、再試行不可能な障害により破棄されたか、設定された再試行回数内に挿入できませんでした (`ClickHouseClientConfig.setNumberOfRetries()` で設定可能) 。*注: デフォルトでは、コネクタはバッチを破棄する前に最大 3 回まで再挿入を試みます。*
@@ -474,7 +608,7 @@ ClickHouse への書き込み時に、コネクタのスループットがジョ
 **解決策**: 根本原因を特定するため、TaskManager のログやスタックトレースを確認してください。
 
 <div id="contributing-and-support">
-  ## コントリビューションとサポート
+  ## コントリビューションとサポート {#contributing-and-support}
 </div>
 
 このプロジェクトへのコントリビューションや問題の報告をご希望の場合は、ぜひお知らせください。

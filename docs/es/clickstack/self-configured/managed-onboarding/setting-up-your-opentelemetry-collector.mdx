@@ -27,12 +27,20 @@ Instale las ClickHouse agent skills oficiales antes de usar el asistente de conf
 npx skills add clickhouse/agent-skills
 ```
 
+Si ya tiene [`clickhousectl`](/es/concepts/features/interfaces/cli), también puede instalar las mismas habilidades en los agentes de programación que detecte:
+
+```bash
+clickhousectl skills --detected-only
+```
+
+Para seleccionar un agente concreto, pasa `--agent` (por ejemplo, `--agent claude`). Añade `--global` para instalar en tu directorio personal en lugar de en el proyecto actual.
+
 <AgentPrompt
   prompt="Usa la habilidad clickstack-otel-collector para conectar un Colector de OpenTelemetry a mi servicio Self-managed ClickHouse Observability."
   description="Tu agente configurará el Colector de OpenTelemetry de ClickStack por ti. Funciona con Claude Code, Cursor, Codex y otros agentes de programación."
   repositoryUrl="https://github.com/ClickHouse/agent-skills"
   outline={[
-  "Instala clickhousectl si no está instalado y lo autentica (te pide una clave de API de ClickHouse Cloud: pégala en el chat o ejecuta tú mismo el comando de inicio de sesión).",
+  "Instala clickhousectl si no está instalado y comprueba que esté autenticado con una clave de API (el inicio de sesión en el navegador es de solo lectura y no puede crear el usuario de ingestión). Si no lo está, te pide que apruebes una clave de alcance limitado y corta duración con clickhousectl cloud access request o que ejecutes tú mismo clickhousectl cloud auth login --interactive en otra terminal, desde el mismo directorio del proyecto (se guarda en .clickhouse/credentials.json). Nunca pegues el secreto de la clave de API en el chat.",
   "Te pide el ID o el nombre del servicio de ClickHouse Cloud de destino y, a continuación, obtiene su punto de conexión HTTPS.",
   "Crea un usuario SQL hyperdx_ingest en el servicio (genera una contraseña segura o usa la que proporciones).",
   "Ejecuta localmente en Docker el Colector de OpenTelemetry de ClickStack, apuntando a tu servicio.",

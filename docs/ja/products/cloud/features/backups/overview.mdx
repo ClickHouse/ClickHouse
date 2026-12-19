@@ -76,11 +76,13 @@ ClickHouse Cloud のバックアップの仕組みについて詳しくは、[�
 また、バックアップをご自身のバケットにエクスポートし、そこから復元するためのバックアップ / 復元コマンドも紹介します。
 
 <Info>
-  **クロスリージョンバックアップ**
+  **cross-regionバックアップ**
 
   同じクラウドプロバイダー内であっても、バックアップを
   別のリージョンにエクスポートする場合は、[データ転送](/ja/products/cloud/reference/billing/network-data-transfer)
   料金が発生します。
+
+  cross-regionバックアップは、バックアップと復元による災害復旧の手段です。同期型のアクティブ/パッシブレプリケーションが必要な対象の AWS サービスについては、[cross-region レプリケーション](/ja/products/cloud/features/infrastructure/cross-region-replication)を参照してください。
 </Info>
 
 <Warning>

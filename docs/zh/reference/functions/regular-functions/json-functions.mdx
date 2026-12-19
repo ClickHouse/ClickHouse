@@ -1239,7 +1239,7 @@ SELECT JSONExtractUIntCaseInsensitive('{"COUNT": 789}', 'count')
 
 ## JSONHas {#JSONHas}
 
-引入于版本：v20.1.0
+引入版本：v20.1.0
 
 检查 JSON 文档中是否存在给定的值。
 
@@ -1251,7 +1251,7 @@ JSONHas(json[ ,indices_or_keys, ...])
 
 **参数**
 
-* `json` — 要解析的 JSON 字符串 [`String`](/zh/reference/data-types/string)
+* `json` — 待解析的 JSON 字符串 [`String`](/zh/reference/data-types/string)
 * `[ ,indices_or_keys, ...]` — 由零个或多个参数组成的列表。[`String`](/zh/reference/data-types/string) 或 [`(U)Int*`](/zh/reference/data-types/int-uint)
 
 **返回值**
@@ -1260,7 +1260,7 @@ JSONHas(json[ ,indices_or_keys, ...])
 
 **示例**
 
-**用法示例**
+**使用示例**
 
 ```sql title=Query
 SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b') = 1;
@@ -1270,6 +1270,26 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 ```response title=Response
 1
 1
+```
+
+**使用整数访问 JSON 数组和 JSON 对象**
+
+```sql title=Query
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
+```
+
+```response title=Response
+0
+1
+1
+1
+1
+0
 ```
 
 ## JSONKey {#JSONKey}
@@ -1794,7 +1814,7 @@ SELECT d, isDynamicElementInSharedData(d) FROM test;
 
 ## isValidJSON {#isValidJSON}
 
-自 v20.1.0 引入
+引入版本：v20.1.0
 
 检查传入的字符串是否为有效的 JSON。
 
@@ -1814,7 +1834,7 @@ isValidJSON(json)
 
 **示例**
 
-**用法示例**
+**使用示例**
 
 ```sql title=Query
 SELECT isValidJSON('{"a": "hello", "b": [-100, 200.0, 300]}') = 1;
@@ -1826,29 +1846,9 @@ SELECT isValidJSON('not JSON') = 0;
 1
 ```
 
-**使用整数访问 JSON 数组和 JSON 对象**
-
-```sql title=Query
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
-```
-
-```response title=Response
-0
-1
-1
-1
-1
-0
-```
-
 ## prettyPrintJSON {#prettyPrintJSON}
 
-引入于：v26.4.0
+引入版本：v26.4.0
 
 返回经过美化格式化的 JSON 字符串，带有换行和空格缩进。
 
@@ -1872,21 +1872,26 @@ prettyPrintJSON(json [, indent])
 **简单对象**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1,"b":"hello"}');
+SELECT prettyPrintJSON('{"a":1,"b":"hello"}') FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n    "a": 1,\n    "b": "hello"\n}
+{
+    "a": 1,
+    "b": "hello"
+}
 ```
 
 **自定义缩进**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1}', 8);
+SELECT prettyPrintJSON('{"a":1}', 8) FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n        "a": 1\n}
+{
+        "a": 1
+}
 ```
 
 ## simpleJSONExtractBool {#simpleJSONExtractBool}

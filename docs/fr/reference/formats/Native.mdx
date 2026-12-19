@@ -31,6 +31,8 @@ Pour chaque bloc, le nombre de lignes, le nombre de colonnes, les noms et types 
 
 C’est le format utilisé dans l’interface native pour les échanges entre serveurs, par le client en ligne de commande et par les clients C++.
 
+Pour insérer des données dont certaines valeurs individuelles prennent la valeur `DEFAULT` de leur colonne, utilisez le format [`NativeWithDefaults`](/fr/reference/formats/NativeWithDefaults).
+
 <Tip>
   Vous pouvez utiliser ce format pour générer rapidement des dumps qui ne peuvent être lus que par le SGBD ClickHouse.
   Il n’est pas forcément pratique de manipuler directement ce format.

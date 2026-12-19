@@ -13,19 +13,15 @@ integration:
 * [JDBC 0.8+](/es/integrations/language-clients/java/jdbc)
 * [Controlador R2DBC](/es/integrations/language-clients/java/r2dbc)
 
-<div id="clickhouse-client">
-  ## Cliente de ClickHouse
-</div>
+## Cliente de ClickHouse {#clickhouse-client}
 
 El cliente de Java es una biblioteca que implementa una API propia y abstrae los detalles de la comunicación de red con el servidor ClickHouse. Actualmente, solo admite la interfaz HTTP. La biblioteca proporciona utilidades para trabajar con distintos formatos de ClickHouse y otras funciones relacionadas.
 
 El cliente de Java se desarrolló allá por 2015. Su base de código se volvió muy difícil de mantener, la API es confusa y resulta difícil seguir optimizándola. Por eso, en 2024 lo refactorizamos como un nuevo componente, `client-v2`. Tiene una API clara, una base de código más ligera, mejor rendimiento y una mejor compatibilidad con los formatos de ClickHouse (principalmente RowBinary y Native). JDBC usará este cliente en un futuro próximo.
 
-<div id="supported-data-types">
-  ### Tipos de datos compatibles
-</div>
+### Tipos de datos compatibles {#supported-data-types}
 
-| **Tipo de dato**        | **Compatibilidad con el cliente V2** | **Compatibilidad con el cliente V1** |
+| **Tipo de dato**        | **Compatibilidad con el Client V2** | **Compatibilidad con el Client V1** |
 | ----------------------- | ------------------------------------ | ------------------------------------ |
 | Int8                    | ✔                                    | ✔                                    |
 | Int16                   | ✔                                    | ✔                                    |
@@ -77,6 +73,9 @@ El cliente de Java se desarrolló allá por 2015. Su base de código se volvió 
 | Variant                 | ✔                                    | ✗                                    |
 | Dynamic                 | ✔                                    | ✗                                    |
 | JSON                    | ✔                                    | ✗                                    |
+| MultiPoint              | ✔                                    | ✗                                    |
+| BFloat16                | ✔                                    | ✗                                    |
+| QBit                    | ✔                                    | ✗                                    |
 
 [Tipos de datos de ClickHouse](/es/reference/data-types/index)
 
@@ -92,51 +91,47 @@ El cliente de Java se desarrolló allá por 2015. Su base de código se volvió 
   * **Decimal** — `SET output_format_decimal_trailing_zeros=1` en 21.9+ para mantener la coherencia.
   * **Enum** — puede tratarse tanto como cadena como entero.
   * **UInt64** — se asigna a `long` en client-v1.
+  * **JSON** — client-v1 no es compatible con `JSON`. Con un formato `RowBinary`, por ejemplo en el controlador JDBC V1, el Client lee un valor `JSON` como `String`, y el servidor solo escribe el valor como cadena si se establece `output_format_binary_write_json_as_string=1`. Con los ajustes predeterminados, el resultado contiene valores incorrectos y puede incluir filas adicionales ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)). La lectura puede fallar al final del resultado o completarse sin ningún error. Para leer el texto JSON, establezca `output_format_binary_write_json_as_string=1` en la opción del Client `custom_settings`, en una cláusula `SETTINGS` de la consulta o en los ajustes del usuario. Para client-v2, consulte [Tipos de datos](/es/integrations/language-clients/java/client#data-types).
 </Info>
 
-<div id="features">
-  ### Características
-</div>
+### Características {#features}
 
-Tabla de características de los clientes:
+Tabla de características de los Clients:
 
-| Nombre                                        | Cliente V2 | Cliente V1 |            Comentarios           |
-| --------------------------------------------- | :--------: | :--------: | :------------------------------: |
-| Conexión HTTP                                 |     ✔      |     ✔      |                                  |
-| Compresión HTTP (LZ4)                         |     ✔      |     ✔      |                                  |
-| Compresión controlada por la aplicación       |     ✔      |     ✗      |                                  |
-| Compresión de la respuesta del servidor - LZ4 |     ✔      |     ✔      |                                  |
-| Compresión de la solicitud del cliente - LZ4  |     ✔      |     ✔      |                                  |
-| HTTPS                                         |     ✔      |     ✔      |                                  |
-| Certificado SSL del cliente (mTLS)            |     ✔      |     ✔      |                                  |
-| Proxy HTTP                                    |     ✔      |     ✔      |                                  |
-| POJO SerDe                                    |     ✔      |     ✗      |                                  |
-| Pool de conexiones                            |     ✔      |     ✔      | Cuando se usa Apache HTTP Cliente |
-| Parámetros con nombre                         |     ✔      |     ✔      |                                  |
-| Reintento en caso de fallo                    |     ✔      |     ✔      |                                  |
-| Conmutación por error                         |     ✗      |     ✔      |                                  |
-| Balanceo de carga                             |     ✗      |     ✔      |                                  |
-| Detección automática del servidor             |     ✗      |     ✔      |                                  |
-| Comentario de log                             |     ✔      |     ✔      |                                  |
-| Roles de sesión                               |     ✔      |     ✔      |                                  |
-| Autenticación del cliente mediante SSL        |     ✔      |     ✔      |                                  |
-| Configuración de SNI                          |     ✔      |     ✗      |                                  |
-| Zona horaria de la sesión                     |     ✔      |     ✔      |                                  |
+| Nombre                                              | Client V2 | Client V1 |                             Comentarios                             |
+| --------------------------------------------------- | :--------: | :--------: | :-----------------------------------------------------------------: |
+| Conexión HTTP                                       |      ✔     |      ✔     |                                                                     |
+| Compresión HTTP                                     |      ✔     |      ✔     |                                                                     |
+| Compresión controlada por la aplicación             |      ✔     |      ✗     |                                                                     |
+| Compresión de la respuesta del servidor - LZ4, ZSTD |      ✔     |      ✗     |                                                                     |
+| Compresión de la solicitud del Client - LZ4, ZSTD  |      ✔     |      ✔     |                                                                     |
+| HTTPS                                               |      ✔     |      ✔     |                                                                     |
+| Certificado SSL del Client (mTLS)                  |      ✔     |      ✔     |                                                                     |
+| Proxy HTTP                                          |      ✔     |      ✔     |                                                                     |
+| POJO SerDe                                          |      ✔     |      ✗     |                                                                     |
+| Pool de conexiones                                  |      ✔     |      ✔     |                  Cuando se usa Apache HTTP Client                  |
+| Parámetros con nombre                               |      ✔     |      ✔     |                                                                     |
+| Reintento en caso de fallo                          |      ✔     |      ✔     |                                                                     |
+| Conmutación por error                               |      ✗     |      ✔     | El Client V2 pone en cuarentena durante 30 s un endpoint que falla |
+| Balanceo de carga                                   |      ✗     |      ✔     |                                                                     |
+| Detección automática del servidor                   |      ✗     |      ✔     |                                                                     |
+| Comentario de log                                   |      ✔     |      ✔     |                                                                     |
+| Roles de sesión                                     |      ✔     |      ✔     |                                                                     |
+| Autenticación del Client mediante SSL              |      ✔     |      ✔     |                                                                     |
+| Configuración de SNI                                |      ✔     |      ✗     |                                                                     |
+| Sesiones                                            |      ✔     |      ✔     |                                                                     |
+| Telemetría (tracing, métricas)                      |      ✔     |      ✗     |                                                                     |
 
-El controlador JDBC hereda las mismas características que la implementación de cliente subyacente. Las demás características de JDBC se enumeran en su [página](/es/integrations/language-clients/java/jdbc).
+El controlador JDBC hereda las mismas características que la implementación de Client subyacente. Las demás características de JDBC se enumeran en su [página](/es/integrations/language-clients/java/jdbc).
 
-<div id="compatibility">
-  ### Compatibilidad
-</div>
+### Compatibilidad {#compatibility}
 
 * Todos los proyectos de este repositorio se prueban con todas las [versiones LTS activas](https://github.com/ClickHouse/ClickHouse/pulls?q=is%3Aopen+is%3Apr+label%3Arelease) de ClickHouse.
 * [Política de soporte](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md#security-change-log-and-support)
 * Recomendamos actualizar el cliente de forma continua para no perder correcciones de seguridad ni nuevas mejoras.
 * Si tienes algún problema con la migración a la API v2, [abre una incidencia](https://github.com/ClickHouse/clickhouse-java/issues/new?assignees=\&labels=v2-feedback\&projects=\&template=v2-feedback.md\&title=) y te responderemos.
 
-<div id="logging">
-  ### Logging
-</div>
+### Logging {#logging}
 
 Nuestro cliente de Java usa [SLF4J](https://www.slf4j.org/) para el logging. Puedes usar cualquier framework de logging compatible con SLF4J, como `Logback` o `Log4j`.
 Por ejemplo, si usas Maven, puedes añadir la siguiente dependencia a tu archivo `pom.xml`:
@@ -166,22 +161,20 @@ Por ejemplo, si usas Maven, puedes añadir la siguiente dependencia a tu archivo
 </dependencies>
 ```
 
-<div id="configuring-logging">
-  #### Configuración del logging
-</div>
+#### Configuración del registro {#configuring-logging}
 
-Esto dependerá del framework de logging que esté usando. Por ejemplo, si está usando `Logback`, podría configurar el logging en un archivo llamado `logback.xml`:
+Esto dependerá del framework de registro que esté usando. Por ejemplo, si está usando `Logback`, podría configurar el registro en un archivo llamado `logback.xml`:
 
 ```xml title="logback.xml"
 <configuration>
-    <!-- Appender de consola -->
+    <!-- Console Appender -->
     <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>[%d{yyyy-MM-dd HH:mm:ss}] [%level] [%thread] %logger{36} - %msg%n</pattern>
         </encoder>
     </appender>
 
-    <!-- Appender de archivo -->
+    <!-- File Appender -->
     <appender name="FILE" class="ch.qos.logback.core.FileAppender">
         <file>logs/app.log</file>
         <append>true</append>
@@ -190,15 +183,51 @@ Esto dependerá del framework de logging que esté usando. Por ejemplo, si está
         </encoder>
     </appender>
 
-    <!-- Logger raíz -->
+    <!-- Root Logger -->
     <root level="info">
         <appender-ref ref="STDOUT" />
         <appender-ref ref="FILE" />
     </root>
 
-    <!-- Niveles de log personalizados para paquetes específicos -->
+    <!-- Custom Log Levels for Specific Packages -->
     <logger name="com.clickhouse" level="info" />
 </configuration>
 ```
+
+#### Logs wire de HTTP {#http-wire-logs}
+
+El Client (`client-v2`) y el controlador JDBC (`jdbc-v2`) nunca escriben logs wire de HTTP, es decir, los bytes de las solicitudes y respuestas, en el logger de Apache HttpClient `org.apache.hc.client5.http.wire`. Esto se cumple incluso cuando ese logger o el registrador raíz están configurados en `DEBUG`. Los logs wire contienen credenciales, SQL y datos. Para examinar el tráfico HTTP, utilice una captura de paquetes en un entorno de pruebas con credenciales de prueba.
+
+El logger de encabezados de Apache HttpClient `org.apache.hc.client5.http.headers` no está desactivado. En el nivel `DEBUG`, escribe todos los encabezados de solicitud y respuesta, incluidas las credenciales de `Authorization` y `X-ClickHouse-Key`. En producción, manténgalo en `INFO` o en un nivel superior. En un artefacto sombreado (shaded), el nombre del logger comienza con el prefijo de reubicación de ese artefacto: `com.clickhouse.shaded.` para `client-v2` con el clasificador `all` (`com.clickhouse.shaded.org.apache.hc.client5.http.headers`), y `com.clickhouse.client.internal.` para `clickhouse-jdbc-all`, que también contiene el nombre sin sombrear. La tabla de [Configuración segura del registro](#safe-logging-configuration) recoge los tres nombres.
+
+#### Qué registran el Client y el controlador {#what-the-client-logs}
+
+El Client (`client-v2`) y el controlador JDBC (`jdbc-v2`) no registran los datos de la aplicación en ningún nivel, incluido `TRACE`. Nunca registran:
+
+* sentencias SQL, valores de parámetros enlazados, filas ni cuerpos de solicitudes y respuestas
+* credenciales, tokens ni valores de cabeceras
+* URL completas ni cadenas de consulta de la URL, ni valores de configuración
+* el nombre del Client ni la metadata del Client
+
+Los identificadores de consultas no son datos sensibles. El Client registra el ID de consulta y la dirección del servidor (host y puerto) junto con los fallos de solicitud y los errores del servidor, para que pueda localizar la consulta en `system.query_log`. Una solicitud sin ID de consulta se registra como `unknown`. Cada fallo registrado incluye su excepción con la traza de pila. El mensaje de un error del servidor puede citar partes del SQL, por lo que el log `DEBUG` de una solicitud fallida puede contener dichas partes. Los niveles se usan de la siguiente manera:
+
+* `ERROR`: un fallo que no se puede notificar a la aplicación, por ejemplo, un error al registrar el controlador.
+* `WARN`: un estado que degrada el funcionamiento del Client: una respuesta de error del servidor (con el ID de consulta y la dirección del servidor), una operación que se completó correctamente tras varios reintentos (con el número de reintentos y el tipo del último fallo, una vez por operación), un endpoint puesto en cuarentena (solo con su nombre del host, en cada fallo que provoque la cuarentena), la falta de disponibilidad de todos los puntos de conexión (una vez, hasta que vuelva a haber un endpoint disponible), configuración ignorada o en conflicto (solo con los nombres de las opciones) y un mensaje de error del servidor que no se puede leer.
+* `DEBUG`: diagnósticos acotados, como los ajustes con los que se creó un Client, las solicitudes fallidas (con la dirección del servidor y la excepción) y los fallos de limpieza (con la excepción). Los mensajes `DEBUG` no se escriben por fila, por valor, por reintento ni por objeto de metadata.
+* `TRACE`: diagnósticos detallados, por ejemplo, un insert que el analizador de SQL trata como una llamada a función, o un tipo de columna que no se puede asignar a un tipo JDBC.
+
+Para un diagnóstico más profundo, utilice las métricas y los spans del Client (consulte [Observabilidad y monitorización](/es/integrations/language-clients/java/client#v2-o11y)) o una captura de paquetes en un entorno de pruebas con credenciales de prueba.
+
+#### Configuración segura del registro {#safe-logging-configuration}
+
+Configure estos loggers en la configuración del registro de la aplicación. El nivel establecido explícitamente para un logger se aplica también cuando el registrador raíz está configurado en `DEBUG`. Para silenciar un logger por completo, use `OFF`.
+
+| Logger                                                                                                                                                                        | Nivel recomendado                                                      | Qué muestra                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `com.clickhouse`                                                                                                                                                              | `INFO`                                                                 | Todos los módulos Java de ClickHouse. Para `client-v2` y `jdbc-v2` en `INFO`: fallos que no pueden llegar a la aplicación, errores del servidor, reintentos que se completaron correctamente, endpoints en cuarentena y configuración ignorada, sin datos de la aplicación (consulte [Qué registran el Client y el controlador](#what-the-client-logs)). |
+| `com.clickhouse.client.api`                                                                                                                                                   | `INFO`; `DEBUG` durante un breve periodo para diagnosticar un problema | El Client (`client-v2`). En `DEBUG`, también los ajustes de un Client nuevo, las solicitudes fallidas junto con la dirección del servidor y la excepción, y los fallos de limpieza.                                                                                                                                                                      |
+| `com.clickhouse.jdbc`                                                                                                                                                         | `INFO`; `DEBUG` durante un breve periodo para diagnosticar un problema | El controlador JDBC (`jdbc-v2`). En `DEBUG` y `TRACE`, también diagnósticos del controlador, como las sentencias que el analizador de SQL trata de forma especial, sin incluir el propio SQL.                                                                                                                                                            |
+| `org.apache.hc.client5.http.headers`<br />`com.clickhouse.shaded.org.apache.hc.client5.http.headers`<br />`com.clickhouse.client.internal.org.apache.hc.client5.http.headers` | `INFO` o superior; nunca `DEBUG` en producción                         | Logger de encabezados de Apache HttpClient, con su nombre original y con los nombres que recibe en los artefactos sombreados (shaded). En `DEBUG`, escribe todos los encabezados de solicitud y respuesta, incluidas las credenciales de `Authorization` y `X-ClickHouse-Key` (consulte [Logs wire de HTTP](#http-wire-logs)).                                        |
+| `org.apache.hc.client5.http.wire`                                                                                                                                             | No es necesario configurarlo                                           | Logger wire de Apache HttpClient. El Client nunca escribe en él, sea cual sea el nivel (consulte [Logs wire de HTTP](#http-wire-logs)).                                                                                                                                                                                                                  |
 
 [Registro de cambios](https://github.com/ClickHouse/clickhouse-java/blob/main/CHANGELOG.md)

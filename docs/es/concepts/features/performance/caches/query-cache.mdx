@@ -115,12 +115,12 @@ registros) se pueden configurar mediante distintas [opciones de configuración d
 </query_cache>
 ```
 
-También es posible limitar el uso de la caché por usuario mediante [perfiles de configuración](/es/concepts/features/configuration/settings/settings-profiles) y [restricciones de
-configuración](/es/concepts/features/configuration/settings/constraints-on-settings). Más concretamente, puede restringir la cantidad máxima de memoria (en bytes) que un usuario puede
+También es posible limitar el uso de la caché por usuario mediante [perfiles de ajustes](/es/concepts/features/configuration/settings/settings-profiles) y [restricciones de
+ajustes](/es/concepts/features/configuration/settings/constraints-on-settings). Más concretamente, puede restringir la cantidad máxima de memoria (en bytes) que un usuario puede
 asignar a la caché de consultas en memoria y el número máximo de resultados de consultas almacenados (estos límites no se aplican a la [caché de consultas en
 disco](#query-cache-on-disk)). Para ello, primero defina las configuraciones
 [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/es/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) y
-[query&#95;cache&#95;max&#95;entries](/es/reference/settings/session-settings/query-cache#query_cache_max_entries) en un perfil de usuario de `users.xml` y, a continuación, establezca ambas configuraciones como
+[query&#95;cache&#95;max&#95;entries](/es/reference/settings/session-settings/query-cache#query_cache_max_entries) en un perfil de usuario de `users.xml` y, a continuación, establezca ambos ajustes como
 solo lectura:
 
 ```xml
@@ -143,7 +143,7 @@ solo lectura:
 </profiles>
 ```
 
-Para definir cuánto tiempo debe ejecutarse como mínimo una consulta para que su resultado pueda almacenarse en caché, puede usar la opción de configuración
+Para definir cuánto tiempo debe ejecutarse como mínimo una consulta para que su resultado pueda almacenarse en caché, puede usar el parámetro de configuración
 [query&#95;cache&#95;min&#95;query&#95;duration](/es/reference/settings/session-settings/query-cache#query_cache_min_query_duration). Por ejemplo, el resultado de la consulta
 
 ```sql
@@ -153,21 +153,33 @@ SETTINGS use_query_cache = true, query_cache_min_query_duration = 5000;
 ```
 
 solo se almacena en caché si la consulta tarda más de 5 segundos en ejecutarse. También es posible especificar cuántas veces debe ejecutarse una consulta antes de que su resultado se
-almacene en caché; para ello, use la configuración [query&#95;cache&#95;min&#95;query&#95;runs](/es/reference/settings/session-settings/query-cache#query_cache_min_query_runs).
+almacene en caché; para ello, use el parámetro de configuración [query&#95;cache&#95;min&#95;query&#95;runs](/es/reference/settings/session-settings/query-cache#query_cache_min_query_runs).
 
-Las entradas de la caché de consultas se vuelven obsoletas tras un determinado período de tiempo (time-to-live). De forma predeterminada, este período es de 60 segundos, pero se puede especificar un
-valor diferente a nivel de sesión, perfil o consulta mediante la configuración [query&#95;cache&#95;ttl](/es/reference/settings/session-settings/query-cache#query_cache_ttl). La caché de
-consultas desaloja las entradas &quot;de forma diferida&quot;, es decir, cuando una entrada se vuelve obsoleta, no se elimina inmediatamente de la caché. En su lugar, cuando se va a insertar una nueva entrada
+Las entradas de la caché de consultas se vuelven desactualizadas tras un determinado período de tiempo (time-to-live). De forma predeterminada, este período es de 60 segundos, pero se puede especificar un
+valor diferente a nivel de sesión, perfil o consulta mediante el parámetro de configuración [query&#95;cache&#95;ttl](/es/reference/settings/session-settings/query-cache#query_cache_ttl). La caché de
+consultas desaloja las entradas &quot;de forma diferida&quot;, es decir, cuando una entrada se vuelve desactualizada, no se elimina inmediatamente de la caché. En su lugar, cuando se va a insertar una nueva entrada
 en la caché de consultas, la base de datos comprueba si la caché tiene suficiente espacio libre para ella. Si no es
-así, la base de datos intenta eliminar todas las entradas obsoletas. Si la caché sigue sin tener suficiente espacio libre, la nueva entrada no se inserta.
+así, la base de datos elimina todas las entradas desactualizadas. Si la caché sigue sin tener suficiente espacio libre, la base de datos desaloja entradas que aún no están
+desactualizadas, empezando por la usada menos recientemente (la entrada que lleva más tiempo sin escribirse ni leerse), hasta que quepa la nueva
+entrada. En otras palabras, el time-to-live determina cuándo una entrada deja de ser válida, y lo reciente de su último uso determina qué entradas válidas
+se eliminan cuando la caché está llena. Por ello, una caché con un time-to-live largo conserva los resultados de las consultas que realmente
+se repiten, mientras que los resultados de las consultas que no se vuelven a ejecutar acaban siendo desalojados.
 
-Si la consulta se ejecuta a través de HTTP, ClickHouse establece los encabezados `Age` y `Expires` con la antigüedad (en segundos) y la marca temporal de expiración de la
+Los límites por usuario [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/es/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) y
+[query&#95;cache&#95;max&#95;entries](/es/reference/settings/session-settings/query-cache#query_cache_max_entries) funcionan de la misma manera: si una nueva entrada
+superara el límite del usuario, la base de datos elimina todas las entradas desactualizadas y, a continuación, desaloja las entradas de ese usuario que se hayan usado menos recientemente.
+Las entradas de otros usuarios solo se desalojan cuando la caché de consultas en su conjunto está llena.
+
+Un resultado de consulta que nunca podría caber, es decir, que es mayor que la caché de consultas (`max_size_in_bytes`) o que el límite del usuario
+(`query_cache_max_size_in_bytes`), no se almacena en caché y no se desaloja ninguna otra entrada para hacerle sitio.
+
+Si la consulta se ejecuta mediante HTTP, ClickHouse establece los encabezados `Age` y `Expires` con la antigüedad (en segundos) y la marca de tiempo de expiración de la
 entrada almacenada en caché.
 
-Las entradas de la caché de consultas se comprimen de forma predeterminada. Esto reduce el consumo total de memoria a costa de escrituras en / lecturas desde
-la caché de consultas más lentas. Para deshabilitar la compresión, use la configuración [query&#95;cache&#95;compress&#95;entries](/es/reference/settings/session-settings/query-cache#query_cache_compress_entries).
+Las entradas en la caché de consultas se comprimen de forma predeterminada. Esto reduce el consumo de memoria total a costa de escrituras y lecturas más lentas
+en la caché de consultas. Para desactivar la compresión, utilice el parámetro de configuración [query&#95;cache&#95;compress&#95;entries](/es/reference/settings/session-settings/query-cache#query_cache_compress_entries).
 
-A veces resulta útil mantener en caché varios resultados de la misma consulta. Esto se puede lograr mediante la configuración
+A veces resulta útil mantener en caché varios resultados de la misma consulta. Esto se puede lograr mediante el parámetro de configuración
 [query&#95;cache&#95;tag](/es/reference/settings/session-settings/query-cache#query_cache_tag), que actúa como una etiqueta (o espacio de nombres) para las entradas de la caché de consultas. La caché de consultas
 considera distintos los resultados de la misma consulta con diferentes etiquetas.
 

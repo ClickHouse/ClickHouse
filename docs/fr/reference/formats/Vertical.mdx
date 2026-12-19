@@ -36,7 +36,12 @@ x: 1
 y: ᴺᵁᴸᴸ
 ```
 
-Par défaut, les caractères de contrôle non imprimables (caractères de contrôle C0 `0x00`–`0x1F` et `DEL` `0x7F`) présents dans les valeurs et dans les noms de colonnes sont affichés sous la forme des symboles Unicode « Control Pictures » correspondants (`U+2400`–`U+2421`), afin qu&#39;ils restent visibles au lieu d&#39;être discrètement absorbés par le terminal. Par exemple, un caractère NUL s&#39;affiche sous la forme `␀` :
+Par défaut, les caractères de contrôle présents dans les valeurs et dans les noms de colonnes sont affichés sous forme de symboles visibles, afin que le terminal ne les absorbe pas et ne les interprète pas non plus :
+
+* Les caractères de contrôle C0 `0x00`-`0x1F` et `DEL` `0x7F` sont affichés sous la forme des symboles Unicode « Control Pictures » correspondants (`U+2400`-`U+2421`).
+* Les caractères de contrôle C1 (`U+0080`-`U+009F`) et les octets qui ne sont pas de l&#39;UTF-8 valide sont affichés sous la forme `U+FFFD` (`�`).
+
+Par exemple, un caractère NUL s&#39;affiche sous la forme `␀` :
 
 ```sql
 SELECT 'string with a NUL \0 character' AS test FORMAT Vertical
@@ -48,7 +53,13 @@ Row 1:
 test: string with a NUL ␀ character
 ```
 
-`TAB`, le saut de ligne et `ESC` font exception : ils sont toujours affichés tels quels, car un terminal les interprète au lieu de les ignorer — une tabulation avance jusqu&#39;au taquet de tabulation suivant, un saut de ligne passe à la ligne, et c&#39;est grâce à une séquence d&#39;échappement ANSI que les données peuvent contenir une visualisation. Le nom de colonne constitue l&#39;exception à cette exception : il est rendu sur une seule ligne, si bien qu&#39;un saut de ligne dans un nom est remplacé comme n&#39;importe quel autre caractère de contrôle.
+Il existe trois exceptions :
+
+* `TAB` est affiché tel quel. Il avance jusqu&#39;au taquet de tabulation suivant.
+* Un saut de ligne dans une valeur est affiché tel quel et passe à la ligne. Un saut de ligne dans un nom de colonne est remplacé, car un nom est généré sur une ligne unique.
+* Une séquence SGR complète (`ESC [`, puis des chiffres, `;` ou `:`, puis `m`) est affichée telle quelle. Elle se contente de définir les couleurs et le style du texte, et c&#39;est ce qui permet aux données de contenir une visualisation. Tout autre `ESC` s&#39;affiche sous la forme `␛`, et les octets qui le suivent sont affichés comme du texte.
+
+Depuis la version 26.12, `ESC` (sauf dans une séquence SGR), les caractères de contrôle C1 et les octets qui ne sont pas de l&#39;UTF-8 valide sont également remplacés. Auparavant, ils étaient affichés tels quels.
 
 Pour afficher au contraire les caractères de contrôle tels quels, désactivez [`output_format_pretty_display_control_characters`](/fr/reference/settings/formats#output_format_pretty_display_control_characters) :
 

@@ -878,6 +878,10 @@ BlobKiller 线程的执行次数
 
 写透缓存为在新的 File 段中继续缓存，而收缩某个滞留在当前写入 offset 之后的覆盖 File 段 (中间的 ranges 交由另一台分布式缓存服务器处理) 的次数
 
+### CachedWriteBufferIgnoredBytes {#cachedwritebufferignoredbytes}
+
+以写透缓存方式写入分布式缓存时，因 File 段中已包含而未写入的字节数 (重试的请求会重复发送这些字节)
+
 ### CacheWarmerBytesDownloaded {#cachewarmerbytesdownloaded}
 
 专用后台线程拉取到文件系统缓存的数据量。
@@ -1437,10 +1441,6 @@ GCS 磁盘上 GCS API ListObjects 的调用次数。
 
 GCS 磁盘发起的 GCS API 可续传上传 (WriteObject) 调用次数。
 
-### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
-
-提交元数据事务后，等待待删除 blob 被移除所花费的时间
-
 ### DiskPlainRewritableAzureDirectoryCreated {#diskplainrewritableazuredirectorycreated}
 
 由 AzureObjectStorage 使用的 &#39;plain&#95;rewritable&#39; 元数据存储创建的目录数量。
@@ -1635,7 +1635,7 @@ DiskS3 存储上的 POST、DELETE、PUT 和 PATCH 请求中 429 和 503 错误�
 
 ### DistrCacheBackgroundWrites {#distrcachebackgroundwrites}
 
-分布式缓存写入缓冲区事件。在后台线程上执行的缓存写入次数 (即已获取后台写入槽位)
+分布式缓存写入缓冲区事件。交由后台线程写入分布式缓存的数据块数量
 
 ### DistrCacheConnectAttempts {#distrcacheconnectattempts}
 
@@ -1679,7 +1679,7 @@ Distributed Cache registry 事件。分布式缓存哈希环重建的次数
 
 ### DistrCacheInlineWrites {#distrcacheinlinewrites}
 
-分布式缓存写入缓冲区事件。在调用线程上以内联方式执行的缓存写入次数 (即临时数据的写入，这类写入没有可与之重叠的对象存储写入)
+分布式缓存写入缓冲区事件。在查询线程上写入分布式缓存的数据块数量 (即临时数据的写入，这类写入没有可与之并行执行的对象存储写入)
 
 ### DistrCacheKeptConnectionsInflightBytes {#distrcachekeptconnectionsinflightbytes}
 
@@ -2031,7 +2031,7 @@ Distributed Cache 事件。由于哈希选中的服务器发生变化 (例如服
 
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
-分布式缓存写入缓冲区事件。由于没有空闲的后台写入槽位 (已达到服务器设置 `distributed_cache_write_pool_size` 设定的上限) ，或后台写入无法启动，而跳过写穿缓存写入的写入缓冲区数量。数据仍会写入对象存储
+分布式缓存写入缓冲区事件。由于没有空闲的后台写入槽位 (已达到服务器设置 `distributed_cache_write_pool_size` 设定的上限) ，或后台写入无法启动，写入缓冲区跳过写穿缓存写入的次数。数据仍会写入对象存储
 
 ### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
 
@@ -2055,7 +2055,7 @@ Distributed Cache registry 事件。服务器 registry 成功更新的次数
 
 ### DistrCacheSystemTablesErrors {#distrcachesystemtableserrors}
 
-Distributed Cache 客户端事件。在请求内部信息系统表 (system.distributed&#95;cache、system.distributed&#95;cache&#95;metrics、system.distributed&#95;cache&#95;events) 时发生的分布式缓存错误数量。这些请求不会重试，因此可重试错误和不可重试错误会合并统计
+Distributed Cache 客户端事件。在请求内部信息系统表 (`system.distributed_cache`、`system.distributed_cache_metrics`、`system.distributed_cache_events`、`system.distributed_cache_usage`) 时发生的分布式缓存错误数量。这些请求不会重试，因此可重试错误和不可重试错误会合并统计
 
 ### DistrCacheTemporaryDataRegistryCallbackFailures {#distrcachetemporarydataregistrycallbackfailures}
 
@@ -2189,6 +2189,18 @@ Distributed Cache 客户端事件。写请求期间发生的可重试分布式�
 
 查询因遵守 `max_distributed_cache_write_bandwidth_for_server` 限流而休眠的总时长。
 
+### DistrCacheWriteThroughChunksWritten {#distrcachewritethroughchunkswritten}
+
+分布式缓存写入缓冲区事件。由后台线程或在查询线程上完整写入分布式缓存的数据块数量
+
+### DistrCacheWriteThroughSegmentResumes {#distrcachewritethroughsegmentresumes}
+
+分布式缓存写入缓冲区事件。某个 File 段被放弃后，改用后续 File 段恢复缓存的次数
+
+### DistrCacheWriteThroughSegmentSuspends {#distrcachewritethroughsegmentsuspends}
+
+分布式缓存写入缓冲区事件。向缓存写入 File 段的操作被放弃的次数 (缓存服务器发送了 `Stop` 或 `SlowDown`；或者在 `distributed_cache_retry_range` 不为零时，没有空闲的后台写入槽位，或客户端写入失败) 。之后会从文件的后续位置继续缓存
+
 ### DistributedAsyncInsertionFailures {#distributedasyncinsertionfailures}
 
 异步插入到 分布式表 的失败次数 (当 &#39;distributed&#95;foreground&#95;insert&#39; = 0 时)
@@ -2245,6 +2257,10 @@ Distributed Cache 客户端事件。写请求期间发生的可重试分布式�
 
 分布式索引分析期间缺失且将由本地处理的 parts 数量
 
+### DistributedIndexAnalysisOnWorkersAnalysisThreads {#distributedindexanalysisonworkersanalysisthreads}
+
+无状态工作线程可用于分析索引分析任务中 parts 的线程数：取实际生效的 `max_threads`，而非其实际使用的线程数
+
 ### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
 
 无状态工作线程在索引分析中分析的 parts 数量
@@ -2277,9 +2293,33 @@ Distributed Cache 客户端事件。写请求期间发生的可重试分布式�
 
 当 `make_distributed_plan` 查询由本地执行器 (`distributed_plan_execute_locally`) 在进程内执行，而不是分派给远程工作线程时，其值为 1。
 
+### DistributedPlanQueryCancelRequests {#distributedplanquerycancelrequests}
+
+分布式查询在终止时，若无状态工作节点上仍有未完成的任务，该查询向这些节点发送的 `cancel_query` 请求数量。
+
+### DistributedPlanQueryCleanupRequests {#distributedplanquerycleanuprequests}
+
+分布式查询向在其上打开该查询的无状态工作节点发送的 `cleanup_query` 请求数。
+
+### DistributedPlanQueryOpenRequests {#distributedplanqueryopenrequests}
+
+分布式查询已在其上打开 (`open_query`) 、但尚未首次执行 `start_tasks` 的无状态工作节点数量。
+
 ### DistributedPlanRemoteTasks {#distributedplanremotetasks}
 
-执行使用 make&#95;distributed&#95;plan 的查询时，派发到远程工作线程的任务数量。非零值表示该查询确实以分布式方式执行。
+执行使用 make&#95;distributed&#95;plan 的查询时，排队等待发往远程工作线程的任务数量，这些任务以 `start_tasks` 批次发送。非零值表示该查询确实以分布式方式执行。
+
+### DistributedPlanRemoteTasksSent {#distributedplanremotetaskssent}
+
+某个查询在 `start_tasks` 批次中被无状态工作节点接受的任务数。如果查询在所有批次发送完毕之前就已结束，该值会小于 `DistributedPlanRemoteTasks`。
+
+### DistributedPlanTaskBatches {#distributedplantaskbatches}
+
+无状态工作节点已接受的某个查询的 `start_tasks` 批次数，每个批次包含同一个工作线程的任务。
+
+### DistributedPlanTaskStatusRequests {#distributedplantaskstatusrequests}
+
+分布式查询向无状态工作节点发送的 `get_statuses` 请求数，每个请求负责在一个工作线程上轮询该查询的任务。
 
 ### DistributedPlanWorkerPartsPruned {#distributedplanworkerpartspruned}
 
@@ -2292,6 +2332,22 @@ coordinator 分配给 distributed query plan 中某个工作线程的数据分�
 ### DistributedPlanWorkerPartsScanned {#distributedplanworkerpartsscanned}
 
 工作线程保留下来用于读取的已分配数据分区片段数量。
+
+### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
+
+服务器停止时仍在等待移除的分布式查询临时 File 的数量。
+
+### DistributedQueryTemporaryFilesRemoved {#distributedquerytemporaryfilesremoved}
+
+已移除的分布式查询临时 File 数量。
+
+### DistributedQueryTemporaryFilesRemovedByQuery {#distributedquerytemporaryfilesremovedbyquery}
+
+因后台移除功能已关闭或待移除的文件过多，而由查询自行移除的分布式查询临时 File 数量。
+
+### DistributedQueryTemporaryFilesRemoveFailed {#distributedquerytemporaryfilesremovefailed}
+
+分布式查询中未能移除的临时 File 数量。
 
 ### DistributedRejectedInserts {#distributedrejectedinserts}
 
@@ -3045,6 +3101,14 @@ GCS API 可恢复上传 (WriteObject) 的调用次数。
 
 通过实验性 GPU 聚合功能在 GPU 上聚合的行数。
 
+### GPUDecompressionBytes {#gpudecompressionbytes}
+
+发送到 GPU、由实验性 GPU 聚合功能在 GPU 端解压缩的已压缩字节数。
+
+### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
+
+为实验性 GPU 聚合而由主机解压缩的字节数，涉及的块所用编解码器不受 GPU 解压缩支持。当某个数据分片写入于对列编解码器执行 `ALTER` 之前时，便会出现这种情况。
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 在索引分析期间，因分区键及其最小值-最大值索引而在读取 MergeTree 表时被排除的标记 (索引粒度) 数量。
@@ -3265,6 +3329,10 @@ Iceberg 分区剪枝期间跳过的文件数量
 
 因 manifest 中记录的取值范围不可能包含 JOIN 运行时过滤器中的任何键而被跳过的 Iceberg 数据文件数量
 
+### IcebergTopKPrunedFiles {#icebergtopkprunedfiles}
+
+在 ORDER BY ... LIMIT 读取中，因排序列在清单中记录的边界值超出 top-K 阈值而被直接跳过、未打开的 Iceberg 数据文件数量
+
 ### IcebergTrivialCountOptimizationApplied {#icebergtrivialcountoptimizationapplied}
 
 读取 Iceberg 时应用了简单计数优化
@@ -3465,6 +3533,10 @@ NonJoinedBlocksTransform 输出的块数。
 
 哈希连接以内联方式插入其哈希表的单个 `String` 连接键 (长度不超过 15 字节) 的数量 (参见 `enable_packed_string_keys_in_hash_join`) 。包含 `OR` 的连接会为每个条件各插入一个键。同一行若被再次插入，则会被重复计数：例如 `grace_hash` 连接拆分其桶之后，或发生溢写的连接切换为 `grace_hash` 之后。
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+AMAC 处理的哈希连接探测行数，包括被跳过的行 (参见 `enable_amac_in_hash_join`) 。
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 JOIN 操作中探测表中的总行数。
@@ -3597,6 +3669,14 @@ Keeper 更新日志执行 fsync 的耗时 (仅限未压缩日志)
 
 等待获取 Keeper 更新日志锁的耗时
 
+### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
+
+Keeper 更新日志轮换时需要预填充文件，但未找到任何就绪的预填充文件的次数
+
+### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
+
+轮换时为预填充文件的新 Keeper 更新日志文件数量
+
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 并行 Keeper 启动读取器从更新日志文件中读取的物理字节数 (校验和 + 请求头 + blob)
@@ -3616,6 +3696,18 @@ Keeper 启动期间并行读取更新日志所耗费的墙钟时间
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 写入 Keeper 更新日志的字节数
+
+### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
+
+Keeper 线程向预填充的更新日志文件中写入的零字节数
+
+### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
+
+Keeper 线程准备预填充的更新日志文件 (预分配、填零、同步) 所花费的时间
+
+### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
+
+启动时因最后一条记录之后以零字节结尾而被截断的 Keeper 更新日志文件数量 (这些零字节是预填充文件中发生崩溃后遗留的，参见 changelog&#95;prefill&#95;next&#95;file)
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -3648,6 +3740,10 @@ exists 请求数量
 ### KeeperGetRequest {#keepergetrequest}
 
 get 请求数量
+
+### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
+
+Keeper 连接处理器从流水线化连接中读取的请求数。这些请求此前已被缓冲，因此读取时无需在其间对套接字进行轮询
 
 ### KeeperLatency {#keeperlatency}
 
@@ -4101,6 +4197,14 @@ MergeTree 表在初始化过程中加载数据分区片段所耗费的微秒数�
 
 已加载标记的内存表示大小。
 
+### LoadedPartStatistics {#loadedpartstatistics}
+
+按 分片 和列统计的统计信息加载次数
+
+### LoadedPartStatisticsMicroseconds {#loadedpartstatisticsmicroseconds}
+
+按每个 分片、每列计算的统计信息加载耗时
+
 ### LoadedPrimaryIndexBytes {#loadedprimaryindexbytes}
 
 已加载的主键行数。
@@ -4348,6 +4452,10 @@ MemoryWorker 执行后台工作的总耗时
 ### MergedRows {#mergedrows}
 
 后台合并读取的行数。这是合并前的行数。
+
+### MergedTextIndexes {#mergedtextindexes}
+
+在 MergeTree 合并过程中直接合并 (而非重建) 的文本索引数量。
 
 ### MergedUncompressedBytes {#mergeduncompressedbytes}
 
@@ -4749,6 +4857,10 @@ Move 执行器 任务在 cancel() 中耗费的时间。
 
 由于另一副本并发更新日志，未能创建用于对 ReplicatedMergeTree 中 parts 执行变更的日志条目。
 
+### NullableNullMapMaterializations {#nullablenullmapmaterializations}
+
+为没有空值映射的 `Nullable` 列创建全零填充空值映射的次数。之所以需要创建，是因为该列被需要空值映射的代码修改了。
+
 ### ObjectStorageExclusiveLeasesAcquired {#objectstorageexclusiveleasesacquired}
 
 此服务器在对象存储中获取的键独占租用数量，例如对 Iceberg 表执行合并整理时获取的租用。
@@ -4760,6 +4872,10 @@ Move 执行器 任务在 cancel() 中耗费的时间。
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 从对象存储中移除的已过期租用对象及废弃标记的数量。
+
+### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
+
+对象存储源已处理完毕的对象的总大小，包括已读取到末尾的对象，以及未经读取即被跳过的对象 (例如被查询条件缓存跳过) 。该值统计的是对象在存储中的完整大小，与实际读取了对象的哪一部分无关，因此其上限为该查询涉及的全部对象的总大小。对于总行数未知的查询，可将该值与 `system.processes` 中的 `total_bytes_approx` 进行比较，以估算查询进度。
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -5245,6 +5361,10 @@ DB::Parquet::Prefetcher 所读取的范围中，实际被 Parquet 读取器使�
 
 因列统计信息表明不可能包含 JOIN 运行时过滤器中的任何键而被跳过的 Parquet 行组数量
 
+### ParquetTopKPrunedPages {#parquettopkprunedpages}
+
+因列索引表明数据页中 `ORDER BY ... LIMIT` 排序列的列值超出 top-K 阈值而被跳过的 Parquet 数据页数量 (参见 `use_top_k_dynamic_filtering`) 。自 26.12 版本起提供。
+
 ### ParquetTopKRowGroupsBoundedByDictionary {#parquettopkrowgroupsboundedbydictionary}
 
 因 min/max 统计信息无法确定边界，而改用字典中可通过过滤器的值来确定 `ORDER BY ... LIMIT` 排序列范围的 Parquet 行组数量 (参见 `use_top_k_dynamic_filtering`)
@@ -5589,6 +5709,10 @@ QueryProfiler 的运行次数。
 
 所有查询耗费的总时间。
 
+### QueryTreeHashedNodes {#querytreehashednodes}
+
+在查询的分析和计划生成过程中，为计算查询树的哈希值而访问的查询树节点数量。analyzer 和查询规划器会对表达式计算哈希，以找出相同的表达式。如果该值远大于查询树的大小，则说明相同的子树被重复计算了多次哈希。
+
 ### QuorumFailedInserts {#quorumfailedinserts}
 
 因未达到 quorum 而失败的插入次数。
@@ -5805,6 +5929,10 @@ ReadWriteBufferFromHTTP 发出的 HTTP 请求数
 
 在 MergeTree 合并过程中从头开始重建的投影数。
 
+### RebuiltTextIndexes {#rebuilttextindexes}
+
+在 MergeTree 合并过程中从头重建的文本索引数量。
+
 ### RefreshableViewLockTableRetry {#refreshableviewlocktableretry}
 
 由于旧表被删除，从可刷新materialized view 执行 SELECT 时不得不切换到新表的次数
@@ -5932,6 +6060,10 @@ ReadWriteBufferFromHTTP 发出的 HTTP 请求数
 ### ReplicaPartialShutdown {#replicapartialshutdown}
 
 Replicated 表因 ZooKeeper 中的会话过期而不得不反初始化其状态的次数。每当 ZooKeeper 恢复可用时，都会重新初始化该状态。
+
+### ReplicatedColumnsRepeatedRowsSkipped {#replicatedcolumnsrepeatedrowsskipped}
+
+不含聚合函数的 `GROUP BY`、`DISTINCT`、`LIMIT BY` 以及忽略重复值的聚合函数所跳过的行数。这些行之所以未被处理，是因为它们引用的复制列值与该块中其他行引用的值相同。
 
 ### ReplicatedCoveredPartsInZooKeeperOnStart {#replicatedcoveredpartsinzookeeperonstart}
 
@@ -6327,7 +6459,7 @@ POST、DELETE、PUT 和 PATCH 请求中可重试错误的数量，不包括由�
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-请求的源已在缓存中，但从文件进行计数时，行数不在缓存中的次数
+请求的数据源已在缓存中，但从文件进行计数时，行数不在缓存中或是使用其他列名计数的次数
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6376,6 +6508,10 @@ schema 推断期间，请求的 source 在缓存中但 schema 不在缓存中的
 ### SelectivityEstimatorInSetNotBuilt {#selectivityestimatorinsetnotbuilt}
 
 选择性估算器无法分析的 `IN` 条件数量，原因是对应的 Set 尚未构建，而估算器又不能执行子查询来填充它
+
+### SelectivityEstimatorMergedStatistics {#selectivityestimatormergedstatistics}
+
+已合并到选择性估算器中的列统计信息数量，这些统计信息来自数据分区片段或数据湖文件中的某一列。自 26.12 版本起可用。
 
 ### 使用主键的 SELECT 查询数 {#selectquerieswithprimarykeyusage}
 
@@ -6737,6 +6873,10 @@ MergeTree 表中共享数据分区片段锁的获取次数
 
 等待 MergeTree 表中共享数据分区片段锁的总耗时
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+MergeTree 表复用该查询此前已为其获取的存储快照的次数，参见 `enable_shared_storage_snapshot_in_query`。
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 `and` 或 `or` 函数未按查询中的顺序计算其参数的块数：即先计算开销较小的参数、再计算开销较大的参数，或根据先前块上收集的统计信息调整计算顺序 (由设置 `short_circuit_function_evaluation_reorder_arguments` 控制) 。`WHERE` / `HAVING` 中 AND 链各原子条件的重排序不计入此项，因为该重排序是在 `FilterStep` 构建其管道时一次性确定的。
@@ -7091,11 +7231,11 @@ MergeTree 表中共享数据分区片段锁的获取次数
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-从流式 exchange 读取的数据包数：每个块对应一个数据包，此外每个 stream 还有一个流结束数据包。
+从流式 exchange 读取的数据包数：每个块对应一个或多个数据包，此外每个 stream 还有一个流结束数据包。
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-完整写入流式 exchange 套接字的数据包数量：每个块对应一个数据包，此外每个 stream 还有一个流结束数据包。通过同一个缓冲区发出的多个数据包，会在其中最后一个被完整写入时计数；若某个缓冲区因接收方不再需要更多数据而未被完整写入，则其中的数据包不计入。
+完整写入流式 exchange 套接字的数据包数量：每个块对应一个或多个数据包，此外每个 stream 还有一个流结束数据包。通过同一个缓冲区发出的多个数据包，会在其中最后一个被完整写入时计数；若某个缓冲区因接收方不再需要更多数据而未被完整写入，则其中的数据包不计入。
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -7263,7 +7403,7 @@ MergeTree 表中共享数据分区片段锁的获取次数
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-对一个数据分片执行文本索引模式 dictionary scan 时因成本过高而跳过的次数。跳过条件为：待扫描的字典块所占字节数，超过了经主键和此前的跳过索引筛选后，被索引列中仍可读取的行所占字节数。
+对一个数据分片执行文本索引模式 dictionary scan 时因成本过高而跳过 (或在已解码标记超出预算后停止) 的次数。跳过条件为：匹配待扫描字典块中标记的成本，高于对经主键和此前的跳过索引筛选后，被索引列中仍可读取的行进行过滤的成本。
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 
@@ -7729,6 +7869,10 @@ Vortex 扫描通过 ClickHouse 读取缓冲区发出的读取请求数
 
 所有行均被下推过滤器过滤掉的 Vortex 扫描拆分数量。只有当扫描保持文件顺序 (`input_format_vortex_preserve_order`) 时，此类拆分才会被传递，从而被计入——只有该读取器会处理此类拆分
 
+### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
+
+读取器未读取的 Vortex 文件桶 (每个桶为 65536 行的范围) 数量，因为查询条件缓存已确定这些桶中不包含满足该条件的行
+
 ### VortexScanSplits {#vortexscansplits}
 
 Vortex 扫描产出的拆分数量
@@ -7836,6 +7980,10 @@ WriteBufferFromHTTP 发送的 HTTP 请求数
 ### ZooKeeperClose {#zookeeperclose}
 
 主动关闭与 ZooKeeper 的连接的次数。
+
+### ZooKeeperCoalescedRequests {#zookeepercoalescedrequests}
+
+在启用管道化请求的连接上，与先前某个请求在同一次套接字刷写中一并发送的 ZooKeeper 请求数。
 
 ### ZooKeeperCreate {#zookeepercreate}
 

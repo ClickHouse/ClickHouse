@@ -48,6 +48,8 @@ doc_type: 'reference'
 
 <br />
 
+Если словарь создаётся запросом, `PATH` должен находиться внутри каталога `user_files`. Начиная с версии 26.12, пользователю также требуется привилегия `WRITE ON FILE`: словарь создаёт каталоги, указанные в `PATH`, и перезаписывает файл `PATH.bin`.
+
 ## complex_key_ssd_cache {#complex_key_ssd_cache}
 
 Этот тип хранилища используется с составными [ключами](/ru/reference/statements/create/dictionary/attributes#composite-key). Аналогичен `ssd_cache`.

@@ -66,6 +66,20 @@ default=>
   Actualmente, el protocolo de PostgreSQL solo admite contraseñas en texto sin cifrar.
 </Note>
 
+## Constantes de cadena e identificadores entre comillas {#string-constants}
+
+El servidor notifica `standard_conforming_strings = on` e interpreta las consultas según las reglas de PostgreSQL:
+
+* En `'...'` y `"..."`, la barra invertida es un carácter normal. Para escribir una comilla, use dos comillas: `'it''s'`.
+* `E'...'` admite las secuencias de escape con barra invertida de PostgreSQL, por ejemplo `E'a\tb'` y `E'it\'s'`.
+* Se admiten cadenas delimitadas con dólares, como `$$a\b$$` y `$tag$...$tag$`.
+* Una constante de cadena puede continuar en la línea siguiente, como en PostgreSQL: `'a'`, un salto de línea y `'b'` dan como resultado `'ab'`.
+* `U&'...'` y `U&"..."` no son compatibles.
+* La sintaxis que no existe en PostgreSQL conserva su significado en ClickHouse: los comentarios `//` y los identificadores y cadenas entre acentos graves o comillas Unicode. `#` seguido de un espacio no es compatible, porque en PostgreSQL es un operador y en ClickHouse, un comentario.
+* Los datos en línea después de `INSERT ... FORMAT <name>` no son compatibles. Envíe las filas con [`COPY ... FROM STDIN`](#copy). `INSERT ... VALUES` sí es compatible.
+
+Por ejemplo, `SELECT 'a\nb'` devuelve cuatro caracteres, mientras que `SELECT E'a\nb'` devuelve `a`, un salto de línea y `b`.
+
 ## COPY {#copy}
 
 Introducido en: v25.8.0

@@ -1,0 +1,128 @@
+---
+slug: /use-cases/observability/clickstack/demo-days/2026/2026-12-04
+title: 'Demo days - 2026-12-04'
+sidebarTitle: '2026-12-04'
+description: 'ClickStack dias de demonstração em 2026-12-04'
+doc_type: 'guide'
+keywords: ['ClickStack', 'Demo days']
+---
+
+## Um protótipo de exploração que começa pela fonte de dados {#explore-prototype-starting-from-the-data-source}
+
+*Demonstração por [@elizabetdev](https://github.com/elizabetdev)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+**Este é um trabalho exploratório, sem compromisso de lançamento.**
+
+Atualmente, o Chart Explorer exige que você escolha uma visualização antes de escrever uma consulta. Este protótipo começa pelos dados. Você seleciona uma fonte de dados, como logs, e refina o resultado com um filtro no estilo de busca, por exemplo `ServiceName` igual a um serviço específico. Em seguida, é possível escolher como visualizar os resultados: como padrões de eventos, como tabela ou como gráfico de barras agrupado por `SeverityText` por padrão, com a opção de agrupar por outra coluna. O objetivo é facilitar a criação de um gráfico útil sem que seja preciso saber usar o construtor de consultas.
+
+Para métricas, o protótipo oferece uma visão de navegação que lista todas as métricas da fonte de dados. Na demonstração, 24 de pouco mais de 3,000 métricas apareciam ao mesmo tempo. Você pode filtrar a lista, por exemplo pelo nome da métrica, e clicar em uma métrica para abri-la como gráfico.
+
+Depois, qualquer gráfico pode ser aberto no editor de gráficos e adicionado a um dashboard. Há também um modo **Charts**, que funciona de forma muito parecida com o Chart Explorer atual, além de um modo avançado no topo da página para escrever consultas diretamente.
+
+Esta ainda é uma exploração inicial e, em particular, a experiência com métricas ainda não está concluída. Adoraríamos receber seu feedback sobre como ela funciona.
+
+**PRs relacionados:** nenhum até o momento, pois este é um protótipo, e não uma funcionalidade lançada
+
+## Reorganizando os controles do Chart Explorer {#reorganising-the-chart-explorer-controls}
+
+*Demonstração por [@elizabetdev](https://github.com/elizabetdev)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=176" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+**Este é um trabalho exploratório, sem compromisso de lançamento.**
+
+O Chart Explorer acumulou várias linhas de controles. O campo de nome do gráfico fica no topo, mas só é usado ao salvar em um dashboard, enquanto as abas de tipo de gráfico ocupam uma linha só para elas. O botão de execução e o seletor de intervalo de tempo ficam abaixo do editor, **Configurações de Exibição** abre um painel deslizante sobre a página e o editor de alertas abre à direita. Além disso, um filtro Lucene aplicado a uma série deixa de ser exibido ao alternar para SQL, embora continue sendo aplicado. Com isso, fica difícil saber o que está sendo executado e é fácil digitar a consulta de novo.
+
+O [#3864](https://github.com/ClickHouse/ClickStack/pull/3864) cria um protótipo de layout mais compacto. O interruptor Builder, SQL e PromQL, os controles de fonte de dados, o tipo de gráfico, o botão de execução e o seletor de intervalo de tempo passam todos para uma única linha de cabeçalho. As abas de tipo de gráfico são substituídas por um select, que usa o mesmo componente do protótipo de exploração. **Configurações de Exibição** passa para o mesmo painel à direita do editor de alertas, mantendo a prévia visível enquanto você faz alterações. Apenas um dos dois pode ficar aberto por vez. O Assistente de IA também abre em um painel redimensionável à direita, com a opção de desfazer sua última alteração.
+
+O campo de nome do gráfico foi removido: os gráficos do explorer passam a ser nomeados automaticamente ao serem salvos pelo botão **Save to dashboard**, agora com rótulo. Cada série fica em um card com uma amostra da mesma cor de sua linha no gráfico. A cor é lida do gráfico renderizado, já que as cores são atribuídas após a ordenação pela chave da série. O Markdown não está mais disponível no explorer, mas continua disponível nos painéis do dashboard.
+
+Há alguns trade-offs. O select de tipo de gráfico é menos evidente que as abas, e talvez seja necessário, no início, passar o mouse sobre os ícones para descobrir o que cada um representa. Desfazer uma alteração do assistente também sobrescreve todas as edições feitas depois dela, e abrir um painel lateral estreita o editor, deixando menos espaço para o filtro da série. O PR está marcado como &quot;não mesclar&quot;: o objetivo é explorar onde os controles devem ficar, e as alterações que funcionarem serão divididas em PRs separados. Adoraríamos receber seu feedback sobre o layout.
+
+**PRs relacionados:** [#3864](https://github.com/ClickHouse/ClickStack/pull/3864) Atualiza a UI do Chart Explorer e esclarece os controles do Assistente de IA (aberto)
+
+## Criando Observability Apps via MCP {#building-observability-apps-through-mcp}
+
+*Demonstração por [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=438" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Os Observability Apps fazem parte do ClickHouse Observability. Basta descrever o fluxo de trabalho de que sua equipe precisa para obter uma aplicação interativa sobre dados em tempo real, com visualizações personalizadas, controles e visões conectadas, tudo baseado em SQL. Os Apps agora estão em Beta, com suporte ao servidor MCP do ClickStack: tudo o que você faz com Apps na UI também fica disponível para um agente via MCP. O [anúncio da versão Beta](https://clickhouse.com/blog/announcing-observability-apps-in-beta) explica com mais detalhes o raciocínio por trás dos Apps.
+
+Na demonstração, o Claude recebeu a solicitação de usar MCP para criar um app de monitoramento do uso de MCP. Ele construiu o app e retornou um link. Em seguida, uma nova requisição pediu um detalhamento por usuário, e o Claude editou o próprio app.
+
+Dentro do app, o painel de conversa registra cada alteração feita via MCP. Cada alteração também gera uma versão, o que permite voltar a uma versão anterior. O histórico da conversa e a lista de versões fornecem contexto caso você continue editando o app pela conversa integrada.
+
+O servidor MCP pode listar e recuperar apps, de modo que um agente pode usar um app existente como referência ao criar um novo, assim como dashboards e outros recursos aos quais tenha acesso. Os Apps também podem ser compartilhados via MCP.
+
+Na demonstração, a primeira coisa que o agente fez foi chamar o guia de criação de apps. Assim como o guia de criação de dashboards, ele descreve como construir um app, incluindo o SDK e as interfaces disponíveis. O guia de apps é exposto como uma ferramenta MCP, para que o agente possa obtê-lo sempre que construir um app, sem que alguém precise invocar um comando de barra.
+
+**PRs relacionados:** nenhum no repositório de código aberto; os Observability Apps e suas ferramentas MCP fazem parte do ClickHouse Observability no Cloud
+
+## Referenciando variáveis de fonte de dados e de conexão em texto {#referencing-data-source-and-connection-variables-in-text}
+
+*Demonstração por [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=594" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Antes, variáveis do painel do tipo fonte de dados ou conexão só podiam ser usadas nos campos de fonte de dados e de conexão de um bloco, tanto no construtor de consultas quanto em SQL bruto. Não era possível referenciá-las em texto. Agora, `$src` é expandida em SQL, nos campos do construtor e em blocos de Markdown, assim como seus campos individuais: `${src.id}`, `${src.name}`, `${src.table}` e `${src.database}`. Fontes de dados de métricas também expõem suas tabelas por tipo, como `${src.table.gauge}` e `${src.table.histogram}`. Variáveis de conexão disponibilizam `$conn`, `${conn.name}` e `${conn.id}`.
+
+Um novo formato de variável, `sqlidentifier`, envolve cada valor em backticks, permitindo usar em SQL nomes de banco de dados e de tabela que contenham espaços ou outros caracteres que exigem delimitação. Esse é o formato padrão para os campos de tabela e de banco de dados de uma fonte de dados; assim, `FROM $src` é expandido para os nomes do banco de dados e da tabela entre aspas, com o ponto entre eles sem delimitação. Nomes e IDs usam `sqlstring` por padrão. Também é possível aplicar `sqlidentifier` a variáveis de valor comuns. O formato aparece nas conclusões de SQL e na tabela de formatos do prompt do MCP.
+
+Os alertas são desabilitados em blocos cujo texto referencia uma dessas variáveis. Como os alertas são executados com todas as variáveis sem seleção, a consulta ficaria com um `FROM` vazio. O editor de gráficos desativa o botão de alerta e exibe uma dica de ferramenta explicando o motivo, enquanto os fluxos de salvamento da API e do MCP rejeitam tentativas de criar esses alertas. Ao salvar um dashboard, quaisquer alertas existentes nos blocos afetados também são removidos. Esse é o mesmo comportamento já adotado para blocos que selecionam sua fonte de dados por meio de uma variável.
+
+Essas referências também funcionam em filtros dependentes, de modo que a consulta de opções de um filtro pode usar `${logs.name}` ou outro campo. As conclusões de SQL e PromQL exibem os campos de cada variável e sua expansão atual, enquanto blocos que referenciam uma variável sem seleção aguardam até que uma seleção seja feita.
+
+No MCP, `clickstack_query_tile` e `clickstack_query_tiles` expandem as mesmas referências usando `variableValues` ou a seleção salva do dashboard. Se uma variável não tiver seleção, tiver mais de um valor selecionado ou tiver um valor que não oferece, as ferramentas retornam um erro informando o nome da variável. Antes, o SQL malformado resultante era enviado ao ClickHouse.
+
+**PRs relacionados:** [#3889](https://github.com/ClickHouse/ClickStack/pull/3889) Adiciona referências de campos a variáveis de fonte de dados e de conexão, [#3890](https://github.com/ClickHouse/ClickStack/pull/3890) Bloqueia alertas em blocos cujo texto referencia uma variável de fonte de dados ou de conexão, [#3892](https://github.com/ClickHouse/ClickStack/pull/3892) Expande referências a variáveis de fonte de dados e de conexão no texto dos blocos, [#3893](https://github.com/ClickHouse/ClickStack/pull/3893) Referencia variáveis do painel de fonte de dados e de conexão em texto
+
+## Variáveis de consulta SQL com opção All e filtros dependentes {#sql-query-variables-all-option-and-dependent-filters}
+
+*Demonstração por [@karl-power](https://github.com/karl-power)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=733" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Os filtros de consulta SQL, adicionados há algumas semanas, populam uma lista suspensa do dashboard a partir da primeira coluna de uma consulta do ClickHouse. A consulta pode usar macros de tempo, a conexão, `$__sourceTable` e `$__filters` quando o filtro tem uma fonte de dados, além das seleções de outros filtros por meio de `$__filter(column, $var)`. O editor de filtros agora exibe o SQL gerado em **Preview values**, com as variáveis e macros já preenchidas. A consulta é encapsulada em um `SELECT DISTINCT` sobre a primeira coluna, então você não precisa adicionar `DISTINCT` manualmente, e valores duplicados não aparecerão na lista suspensa.
+
+Filtros de lista estática e de consulta SQL agora podem oferecer uma opção &quot;All&quot;, habilitada pela caixa de seleção **Include &quot;All&quot; option** em filtros de seleção múltipla. Ao selecionar All, todas as opções retornadas pelo filtro são selecionadas. Em um bloco, `$var` e `$__filter(col, $var)` são expandidos para a lista completa de opções, enquanto `$__conditionalAll(cond, $var)` se torna `1=1`, deixando o bloco sem filtro. Esse comportamento é igual ao do plugin ClickHouse do Grafana.
+
+Essa distinção é importante quando um filtro restringe as opções disponíveis em outro. Na demonstração, a consulta de um filtro de serviços referenciava um filtro de severidade. Ao selecionar uma severidade, os serviços disponíveis caíram de cinco para três. Com All selecionado no filtro de serviços, um gráfico que usava `$__filter` consultou esses três serviços. Um gráfico idêntico que usava `$__conditionalAll` retornou todos os cinco, porque seu SQL gerado não continha nenhuma condição de serviço.
+
+Quando um filtro referenciado está definido como All, as listas suspensas dependentes agora recebem a lista completa de opções dele. Antes, elas tratavam All como ausência de restrição, o que podia fazer aparecer opções para valores fora dessa lista. As listas suspensas dependentes aguardam o carregamento das opções e, se o carregamento falhar ou a lista ultrapassar 1,000 opções, exibem um erro em vez de executar a consulta. Filtros definidos como All também buscam suas opções novamente a cada atualização do dashboard, para que novos serviços ou regiões cheguem aos blocos sem que seja necessário recarregar a página.
+
+Dois filtros cujas consultas de opções fazem referência um ao outro ficariam aguardando indefinidamente. Quando um loop inclui um filtro que oferece All, ambos os filtros e os blocos que os utilizam são desabilitados, com um aviso que identifica os filtros, como no Grafana. Os editores de filtros não salvam uma referência que criaria um loop, então esse estado só pode ocorrer ao importar o JSON de um dashboard. Remover a referência faz o aviso desaparecer. O `clickstack_save_dashboard` do MCP emite avisos sobre esses loops, enquanto `query_tile` e `query_tiles` falham se All for passado a um filtro em loop.
+
+A consulta de opções é interrompida após 30 segundos e retorna resultados parciais, com um aviso no filtro e nos blocos afetados. A opção All não está disponível para filtros de expressão de consulta nem de rótulos PromQL, porque suas listas de opções são limitadas e restritas ao intervalo de tempo, de modo que All poderia deixar valores de fora.
+
+**PRs relacionados:** [#3672](https://github.com/ClickHouse/ClickStack/pull/3672) Adiciona o tipo de filtro de dashboard SQL&#95;QUERY ao schema, [#3674](https://github.com/ClickHouse/ClickStack/pull/3674) Aceita filtros de dashboard SQL&#95;QUERY na API, na External API e no MCP, [#3678](https://github.com/ClickHouse/ClickStack/pull/3678) Cria filtros de dashboard baseados em consulta SQL e preenche suas listas suspensas, [#3691](https://github.com/ClickHouse/ClickStack/pull/3691) Permite que filtros de dashboard baseados em consulta SQL usem uma fonte de dados opcional, [#3714](https://github.com/ClickHouse/ClickStack/pull/3714) Permite que o filtro SQL referencie a variável de fonte de dados, [#3719](https://github.com/ClickHouse/ClickStack/pull/3719) Ajustes complementares do filtro de consulta SQL: preenchimento automático de tabelas, renomeação de tipo, correção na troca de tipo, testes E2E, [#3823](https://github.com/ClickHouse/ClickStack/pull/3823) Exibe o SQL gerado na prévia do filtro de consulta SQL, [#3830](https://github.com/ClickHouse/ClickStack/pull/3830) Adiciona a base para uma opção &quot;All&quot; nos filtros de dashboard, [#3847](https://github.com/ClickHouse/ClickStack/pull/3847) Adiciona uma opção &quot;All&quot; aos filtros de dashboard de lista estática, [#3861](https://github.com/ClickHouse/ClickStack/pull/3861) Adiciona uma opção &quot;All&quot; aos filtros de dashboard baseados em consulta SQL, [#3862](https://github.com/ClickHouse/ClickStack/pull/3862) Busca novamente as opções &quot;All&quot; da consulta SQL a cada atualização do dashboard, [#3896](https://github.com/ClickHouse/ClickStack/pull/3896) Expande a opção &quot;All&quot; do filtro de consulta SQL em filtros dependentes e desativa loops
+
+## Restrição de chaves de API da organização ao MCP ou à External API {#restricting-organization-api-keys-to-mcp-or-the-external-api}
+
+*Demonstração por [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=1033" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+As chaves de API da organização, adicionadas por Jordan há algumas semanas, pertencem à equipe, e não a um indivíduo. Assim, o Terraform, a CI e outras automações continuam funcionando quando a pessoa que as configurou deixa a equipe. Antes, essas chaves funcionavam em qualquer lugar onde uma chave pessoal funcionasse, tanto na External API em `/api/v2` quanto no servidor MCP. Por isso, uma chave fornecida a um cliente MCP também podia chamar a External API e ler conexões que as ferramentas MCP ocultam de propósito.
+
+Agora é possível restringir uma chave de API da organização a uma única superfície no momento da criação, usando a caixa de seleção **Restrict where this key can be used** em Team Settings. Por exemplo, uma chave do Terraform pode ser limitada à External API, e a chave de um agente, ao MCP. A restrição não pode ser alterada após a criação. Chaves sem restrição continuam funcionando nas duas superfícies, e uma nova coluna **Access** na lista de chaves mostra All, MCP ou API. A mudança atende a uma solicitação de governança e conformidade.
+
+A chave armazena `allowedSurfaces: ['mcp']` ou `['api']`. O middleware `requireOrgKeySurface` é executado após a validação da chave em todas as rotas `/api/v2` e em `POST /mcp`. Requisições à superfície errada recebem um 403 com uma breve explicação, como `This API key is limited to MCP`. Isso permite que os clientes diferenciem uma restrição de superfície de uma chave inválida, que retorna 401. Chaves de acesso pessoais não estão sujeitas a essa verificação.
+
+**PRs relacionados:** [#3435](https://github.com/ClickHouse/ClickStack/pull/3435) Chaves de API pertencentes à equipe, [#3869](https://github.com/ClickHouse/ClickStack/pull/3869) Permitir que chaves de API da organização sejam restritas ao MCP ou à External API
+
+## Autenticação por chave de API para o servidor MCP no ClickHouse Cloud {#api-key-authentication-for-the-mcp-server-in-clickhouse-cloud}
+
+*Demonstração por [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/VNja6oHWuKs?start=1083" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Até então, o servidor MCP do ClickStack no ClickHouse Cloud era compatível apenas com OAuth, que exige que alguém faça login pelo navegador. Isso impedia o uso de clientes headless, como tarefas de CI, agentes executados em um host remoto ou agentes acionados por um alerta. Agora, o servidor também aceita chaves de API do ClickHouse Cloud.
+
+Para começar, crie uma chave de API no console do ClickHouse Cloud ou com `clickhousectl cloud key create` e habilite o endpoint genérico da API de consultas no serviço para essa chave. Codifique em Base64 o ID e o secret da chave em um cabeçalho HTTP Basic `Authorization`, como faria com qualquer outro servidor MCP do ClickHouse, e depois adicione o servidor MCP do ClickStack ao seu cliente. A [documentação de MCP remoto](https://clickhouse.com/docs/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication) apresenta os mesmos passos para o servidor do ClickHouse Cloud.
+
+[Building headless AI SRE agents with ClickStack MCP and API keys](https://clickhouse.com/blog/building-headless-ai-sre-agents-with-clickstack-mcp-api-keys) mostra o que isso possibilita: um alerta é disparado, um agente se autentica com uma chave de API, investiga o problema por meio do servidor MCP e cria uma aplicação com suas conclusões, sem que ninguém precise concluir um fluxo do OAuth.
+
+**PRs relacionados:** nenhum no repositório de código aberto; trata-se de autenticação no endpoint MCP do ClickHouse Cloud

@@ -22,5 +22,7 @@ title: 修改 TLS 设置
 
 * `Disable TLS` 用于为该连接启用或禁用 TLS。关闭 TLS 意味着数据会以明文形式通过网络传输，其中可能包含 secrets 和敏感数据。
 * `Skip certificate verification` 用于启用或禁用对源数据库所提供证书的验证。请务必考虑跳过证书验证带来的安全影响。
-* `TLS Host` (可选，默认为源 *Host*) 是在启用证书验证时，证书的 CN 必须匹配的 hostname。
+* `TLS Host` (可选，默认为源 *Host*) 是启用证书验证时，证书的主题备用名称 (SAN) 中必须包含的主机名。此检查不使用通用名称 (CN)。
 * `Upload CA` 可用于提供在启用证书验证时使用的 CA。
+
+通过[反向私有端点](/zh/integrations/clickpipes/networking#managed-private-endpoints)连接时，ClickPipes 会连接到该端点的 DNS name。如果证书的 SAN 列表中不包含该名称，证书验证就会失败。此时，请将 `TLS Host` 设置为 SAN 列表中的某个主机名，例如数据库自身的端点。

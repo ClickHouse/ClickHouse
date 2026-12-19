@@ -1,0 +1,165 @@
+---
+title: 'Configuration d’AWS PrivateLink pour les ClickPipes MongoDB'
+sidebarTitle: 'AWS PrivateLink pour les ClickPipes MongoDB'
+slug: /resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes
+description: 'Comment connecter ClickPipes de manière privée à MongoDB Atlas, à Amazon DocumentDB ou à un MongoDB auto-hébergé sur AWS à l’aide d’AWS PrivateLink.'
+doc_type: 'guide'
+date: 2026-12-09
+tags: ['Security and Authentication', 'Managing Cloud']
+keywords: ['ClickPipes', 'MongoDB', 'MongoDB Atlas', 'DocumentDB', 'AWS PrivateLink', 'reverse private endpoint']
+---
+
+ClickPipes prend en charge [AWS PrivateLink](/fr/integrations/clickpipes/networking/aws-privatelink) pour les déploiements MongoDB hébergés sur AWS, afin que le trafic de réplication ne transite pas par Internet public.
+
+La configuration dépend de l’endroit où s’exécute votre cluster :
+
+* [MongoDB Atlas](#mongodb-atlas) : Atlas crée et gère pour vous le service de point de terminaison VPC, et un seul reverse private endpoint suffit pour atteindre tous les nœuds d’un cluster mono-région.
+* [Amazon DocumentDB et MongoDB auto-hébergé sur AWS](#documentdb-and-self-hosted) : le cluster s’exécute dans votre propre AWS VPC ; c’est donc à vous de créer la ressource VPC ou le service de point de terminaison VPC auquel ClickPipes se connecte.
+
+## MongoDB Atlas {#mongodb-atlas}
+
+### Fonctionnement de la configuration {#how-atlas-privatelink-works}
+
+Une connexion AWS PrivateLink entre ClickPipes et MongoDB Atlas repose sur deux éléments : un service de point de terminaison VPC dans le VPC Atlas et un point de terminaison VPC de type interface dans le VPC ClickPipes.
+
+* Un cluster Atlas s’exécute dans un VPC géré par MongoDB ; c’est donc Atlas qui crée pour vous le Network Load Balancer et le service de point de terminaison VPC.
+* ClickPipes crée le point de terminaison VPC de type interface dans le VPC ClickPipes.
+
+Pour relier les deux, fournissez le nom du service de point de terminaison Atlas à ClickHouse Cloud afin que ClickPipes puisse créer le reverse private endpoint, puis enregistrez dans Atlas l’ID du point de terminaison VPC ainsi créé afin qu’Atlas accepte la connexion.
+
+### Configurer la connexion {#atlas-setup}
+
+<Steps>
+  <Step title="Créer le service de point de terminaison dans MongoDB Atlas" id="create-atlas-endpoint-service">
+    1. Dans la console MongoDB Atlas, ouvrez votre projet et accédez à `Database & Network Access` sous `Security`.
+    2. Sélectionnez `Private Endpoint`, puis `Dedicated Cluster`.
+    3. Cliquez sur `Create Endpoint Service`, sélectionnez `AWS` et choisissez la région AWS dans laquelle s&#39;exécute votre cluster Atlas. Si votre région ClickPipes diffère de celle de votre cluster Atlas (généralement identique à la région de votre service ClickHouse Cloud ; consultez les [régions ClickPipes](/fr/integrations/clickpipes/networking/static-ips) pour connaître les exceptions), sélectionnez également votre région ClickPipes sous `Accepted Endpoint Regions`. Nous recommandons de déployer les deux dans la même région afin d&#39;éviter la latence interrégionale et les coûts de transfert de données.
+    4. Cliquez sur `Create Endpoint Service` et attendez que `Atlas Endpoint Service Status` affiche `Available`.
+    5. Copiez le nom du service de point de terminaison que vous venez de créer, par exemple `com.amazonaws.vpce.us-east-2.vpce-svc-065xxxxx`.
+  </Step>
+
+  <Step title="Créer le reverse private endpoint dans ClickHouse Cloud" id="create-clickpipes-rpe">
+    1. Ouvrez votre service dans ClickHouse Cloud, commencez à [créer un MongoDB ClickPipe](/fr/integrations/clickpipes/mongodb/index), activez `Use secure connection`, sélectionnez `Reverse private endpoint`, puis cliquez sur `+ Reverse private endpoint`. Vous pouvez également créer le point de terminaison via [OpenAPI](/fr/products/cloud/api-reference/clickpipes/create-reverse-private-endpoint) ou Terraform.
+    2. Remplissez le formulaire `Create a new reverse private endpoint` :
+
+       * Saisissez une `Description`.
+       * Définissez `VPC endpoint type` sur `VPC Endpoint Service`.
+       * Collez dans `Service name` le nom du service de point de terminaison Atlas obtenu à l&#39;étape précédente.
+       * Laissez `Custom private DNS names (optional)` vide (Atlas associe automatiquement le nom d’hôte de son point de terminaison privé au point de terminaison VPC).
+       * Cliquez sur `Create`.
+
+       Le point de terminaison passe au statut `Pending Acceptance`.
+    3. Ouvrez les `Settings` de votre service ClickHouse Cloud (dans un autre onglet si vous souhaitez garder la configuration du ClickPipe ouverte), cliquez sur `Reverse private endpoints` dans la section `ClickPipe reverse private endpoints`, puis copiez l&#39;`Endpoint ID` du nouveau point de terminaison, par exemple `vpce-07cxxxxxx`.
+  </Step>
+
+  <Step title="Accepter le point de terminaison dans MongoDB Atlas et vérifier la connexion" id="accept-atlas-endpoint">
+    1. Revenez dans la console Atlas, sous `Database & Network Access` → `Private Endpoint` → `Dedicated Cluster`.
+    2. Cliquez sur `Add Endpoint`, sélectionnez `Connect Existing Endpoint`, collez l&#39;`Endpoint ID` obtenu à l&#39;étape précédente dans `Your VPC Endpoint ID`, puis cliquez sur `Add Endpoint`.
+    3. Patientez quelques minutes, puis vérifiez les deux côtés :
+       * Dans Atlas, `Atlas Endpoint Service Status` et `Endpoint Status` affichent tous deux `Available`.
+       * Dans ClickHouse Cloud, le reverse private endpoint affiche `Ready`.
+  </Step>
+
+  <Step title="Utiliser la chaîne de connexion du point de terminaison privé dans ClickPipes" id="use-atlas-private-connection-string">
+    Dans Atlas, ouvrez votre cluster, cliquez sur `Connect`, sélectionnez `Private Endpoint`, choisissez votre point de terminaison et copiez la chaîne de connexion du point de terminaison privé. Son nom d’hôte contient `-pl-`, par exemple `mongodb+srv://cluster0-pl-0.k45tp.mongodb.net`. Lorsque vous configurez votre MongoDB ClickPipe, utilisez cette chaîne de connexion à la place de la chaîne de connexion publique standard.
+  </Step>
+</Steps>
+
+<Note>
+  Un seul reverse private endpoint permet d&#39;atteindre tous les nœuds d&#39;un cluster mono-région ainsi que tous les clusters dédiés d&#39;un même projet et d&#39;une même région Atlas. Vous pouvez réutiliser ce point de terminaison pour plusieurs ClickPipes au sein du même service ClickHouse Cloud.
+</Note>
+
+<Note>
+  Si vous n&#39;enregistrez pas l&#39;`Endpoint ID` dans Atlas dans un délai de 1 jour, ClickPipes [supprime automatiquement le point de terminaison](/fr/integrations/clickpipes/networking/aws-privatelink#automatic-cleanup). Dans ce cas, créez un nouveau reverse private endpoint et répétez l&#39;étape d&#39;acceptation dans Atlas.
+</Note>
+
+## Amazon DocumentDB et MongoDB auto-hébergé sur AWS {#documentdb-and-self-hosted}
+
+Les clusters Amazon DocumentDB et MongoDB auto-hébergés s’exécutant dans votre propre AWS VPC, vous pouvez les exposer à ClickPipes de deux manières :
+
+* [Ressource VPC](#documentdb-vpc-resource) : recommandée pour les déploiements dans une même région (aucun Network Load Balancer requis ; l’accès interrégional n’est pas pris en charge).
+* [Service de point de terminaison VPC](#documentdb-vpc-endpoint-service) : convient aux déploiements dans une même région comme aux déploiements interrégionaux (repose sur des Network Load Balancers).
+
+### Nœud unique ou ensemble de réplicas {#single-node-vs-replica-set}
+
+Avant de configurer AWS PrivateLink, déterminez si ClickPipes doit se connecter à un nœud unique ou à l’ensemble de réplicas complet :
+
+* **Nœud unique (option la plus simple)** : exposez un seul nœud et ajoutez `/?directConnection=true` à la fin de la chaîne de connexion afin que le driver MongoDB ignore la découverte de l’ensemble de réplicas. Avec cette option, le ClickPipe ne bascule pas vers un autre nœud si celui-ci tombe en panne.
+* **Ensemble de réplicas (recommandé en production)** : exposez chaque nœud du cluster afin que le driver MongoDB puisse découvrir tous les membres et basculer automatiquement en cas de panne d’un nœud.
+
+### Configurer une ressource VPC {#documentdb-vpc-resource}
+
+Suivez le [guide de configuration de la ressource VPC](/fr/integrations/clickpipes/networking/aws-privatelink#vpc-resource) en appliquant les ajustements suivants pour MongoDB et DocumentDB :
+
+* Pour un **nœud unique**, créez une configuration de ressource `SINGLE` pour ce nœud (par nom de domaine ou adresse IP privée).
+* Pour un **ensemble de réplicas**, créez une configuration de ressource `GROUP` attachée à votre passerelle de ressources, ainsi qu’une configuration de ressource `CHILD` par nœud :
+  * Ciblez chaque `CHILD` par un nom de domaine résolvable publiquement (par exemple l’endpoint d’une instance DocumentDB) ou par son adresse IP privée dans votre VPC, sur le port MongoDB (généralement `27017`).
+  * Partagez l’ARN de la configuration de ressource `GROUP` dans le partage de ressources AWS RAM, puis indiquez l’ID de la configuration de ressource `GROUP` lors de la création du reverse private endpoint ClickPipes.
+  * Pour acheminer le nom d’hôte annoncé par chaque nœud vers sa propre configuration de ressource `CHILD` (nécessaire à la découverte de l’ensemble de réplicas et à la vérification du nom d’hôte TLS), créez ou mettez à jour le reverse private endpoint via l’[OpenAPI](/fr/products/cloud/api-reference/clickpipes/create-reverse-private-endpoint) et, dans `customPrivateDnsMappings`, définissez `targetId` sur l’ID de la configuration de ressource `CHILD` de chaque nœud. Si `targetId` est omis (y compris via le formulaire de la console), tous les noms d’hôte sont acheminés vers la cible par défaut plutôt que vers les ressources `CHILD` individuelles :
+
+    ```json
+    {
+      "description": "MongoDB replica set",
+      "type": "VPC_RESOURCE",
+      "vpcResourceConfigurationId": "rcfg-<group-id>",
+      "vpcResourceShareArn": "arn:aws:ram:<region>:<account-id>:resource-share/<share-id>",
+      "customPrivateDnsMappings": [
+        { "privateDnsName": "node-0.example.com", "targetId": "rcfg-<child-0-id>" },
+        { "privateDnsName": "node-1.example.com", "targetId": "rcfg-<child-1-id>" },
+        { "privateDnsName": "node-2.example.com", "targetId": "rcfg-<child-2-id>" }
+      ]
+    }
+    ```
+
+    Pour connaître les règles de nommage du DNS privé personnalisé, consultez [DNS privé personnalisé](/fr/integrations/clickpipes/networking/aws-privatelink#custom-private-dns).
+
+### Configurer un service de point de terminaison VPC {#documentdb-vpc-endpoint-service}
+
+Suivez ces étapes pour exposer un nœud. Si vous vous connectez à un ensemble de réplicas, répétez les étapes 1 à 3 pour chaque nœud du cluster.
+
+<Steps>
+  <Step title="Créer un NLB interne, un groupe cible et un point d’écoute TCP" id="documentdb-create-nlb">
+    1. Dans votre AWS VPC, créez un [Network Load Balancer (NLB)](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/create-network-load-balancer.html) interne dans des sous-réseaux privés. Si vous associez un groupe de sécurité au NLB, désactivez l’[application des règles entrantes au trafic PrivateLink](/fr/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules).
+    2. Créez un groupe cible pour le nœud :
+       * Type de cible : `IP` (requis pour DocumentDB) ou `Instance` (pour les instances EC2 auto-hébergées)
+       * Protocole : `TCP`
+       * Port : le port MongoDB (généralement `27017`)
+       * Cible : l’adresse IP privée ou l’instance de ce seul nœud, avec des contrôles d’intégrité TCP sur le port de trafic
+    3. Ajoutez au NLB un point d’écoute `TCP` sur le même port, qui transfère le trafic vers ce groupe cible. Utilisez le passthrough TCP plutôt que la terminaison TLS, afin que le driver MongoDB effectue les négociations TLS et la validation du certificat directement avec le nœud. Vérifiez que le groupe de sécurité du nœud autorise le trafic entrant sur ce port en provenance du NLB.
+
+    <Note>
+      Les groupes cibles NLB n’acceptent pas les noms de domaine comme cibles, et les adresses IP privées des instances Amazon DocumentDB peuvent changer lors d’un redémarrage, d’une opération de maintenance ou d’un basculement. Si une adresse IP change, mettez à jour le groupe cible du NLB (par exemple, au moyen d’une automatisation AWS Lambda), ou utilisez une [ressource VPC](#documentdb-vpc-resource) dans la même région afin de pouvoir configurer les cibles par nom de domaine plutôt que par adresse IP.
+    </Note>
+  </Step>
+
+  <Step title="Créer le service de point de terminaison VPC" id="documentdb-create-endpoint-service">
+    1. Dans la console AWS VPC, créez un service de point de terminaison VPC adossé au NLB et exigez l’acceptation des connexions au point de terminaison.
+
+    2. Ajoutez le principal de sécurité AWS de ClickPipes aux principaux autorisés :
+
+       ```text
+       arn:aws:iam::072088201116:root
+       ```
+
+    3. Si votre région ClickPipes diffère de la région AWS de votre cluster (en général identique à la région de votre service ClickHouse Cloud ; consultez [régions ClickPipes](/fr/integrations/clickpipes/networking/static-ips) pour les exceptions), activez l’accès interrégional en ajoutant votre région ClickPipes aux régions prises en charge.
+
+    4. Copiez le nom du service de point de terminaison, par exemple `com.amazonaws.vpce.us-east-2.vpce-svc-0123456789abcdef0`.
+  </Step>
+
+  <Step title="Créer le reverse private endpoint ClickPipes et l’accepter" id="documentdb-create-rpe">
+    1. Dans ClickHouse Cloud, créez un reverse private endpoint en définissant `VPC endpoint type` sur `VPC Endpoint Service`, puis collez le nom du service de point de terminaison dans `Service name`.
+    2. Pour un ensemble de réplicas, saisissez le nom d’hôte annoncé du nœud dans `Custom private DNS names (optional)` (requis pour la découverte de l’ensemble de réplicas et la vérification du nom d’hôte TLS ; consultez [DNS privé personnalisé](/fr/integrations/clickpipes/networking/aws-privatelink#custom-private-dns)). Pour une configuration à nœud unique, vous pouvez laisser ce champ vide.
+    3. Cliquez sur `Create`.
+    4. Dans la console AWS VPC, sous `Endpoint services` → `Endpoint connections`, acceptez la demande de connexion en attente, puis attendez que le reverse private endpoint affiche l’état `Ready` dans ClickHouse Cloud.
+  </Step>
+
+  <Step title="Créer le MongoDB ClickPipe" id="documentdb-create-clickpipe">
+    Lors de la création du MongoDB ClickPipe :
+
+    * Activez `Use secure connection` et sélectionnez `Reverse private endpoint`.
+    * Pour un ensemble de réplicas, utilisez les noms d’hôte des nœuds qui correspondent aux noms DNS privés personnalisés configurés sur vos reverse private endpoints.
+    * Pour une configuration à nœud unique, connectez-vous à l’aide du nom DNS du point de terminaison, ajoutez `/?directConnection=true` à la chaîne de connexion, puis définissez `TLS Host` dans les [paramètres TLS](/fr/integrations/clickpipes/mongodb/index#optional-changing-tls-settings) sur le nom d’hôte du certificat de la base de données.
+  </Step>
+</Steps>
+
+Pour toute aide, contactez l’assistance ClickHouse.

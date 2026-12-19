@@ -22,7 +22,7 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 
 ## enable_iceberg_rest_catalog {#enable_iceberg_rest_catalog}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />يُمكّن خادم كتالوج REST التجريبي لـ Iceberg، الذي تتم تهيئته في القسم `iceberg_rest_catalog`. يسري أي تغيير بعد إعادة تشغيل الخادم.
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />يُمكّن كتالوج REST التجريبي لـ Iceberg. تستخدمه (أ) قواعد البيانات التي يكون فيها `catalog_type = 'clickhouse'`، و(ب) العملاء الخارجيون عبر المستمعين المُهيَّئين في القسم `iceberg_rest_catalog`. يسري أي تغيير بعد إعادة تشغيل الخادم.
 
 ## enable_read_through_distributed_cache {#enable_read_through_distributed_cache}
 

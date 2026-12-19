@@ -192,18 +192,18 @@ Para eliminar una vista, use [DROP VIEW](/es/reference/statements/drop#drop-view
 La siguiente tabla explica qué permisos se requieren para cada usuario al seleccionar datos de una vista.
 Tenga en cuenta que, independientemente de la opción de SQL security, en todos los casos sigue siendo necesario tener `GRANT SELECT ON <view>` para poder leer de ella.
 
-| Opción de SQL security | Vista                                                                           | Vista materializada                                                                                                                         |
-| ---------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Opción de SQL security | Vista                                                                              | Vista materializada                                                                                                                            |
+| ---------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DEFINER alice`        | `alice` debe tener el privilegio `SELECT` sobre la tabla de origen de la vista.    | `alice` debe tener el privilegio `SELECT` sobre la tabla de origen de la vista y el privilegio `INSERT` sobre la tabla de destino de la vista. |
-| `INVOKER`              | El usuario debe tener el privilegio `SELECT` sobre la tabla de origen de la vista. | No se puede especificar `SQL SECURITY INVOKER` para las vistas materializadas.                                                              |
-| `NONE`                 | -                                                                               | -                                                                                                                                           |
+| `INVOKER`              | El usuario debe tener el privilegio `SELECT` sobre la tabla de origen de la vista. | No se puede especificar `SQL SECURITY INVOKER` para las vistas materializadas.                                                                 |
+| `NONE`                 | -                                                                                  | -                                                                                                                                              |
 
 <Note>
   `SQL SECURITY NONE` es una opción obsoleta. Cualquier usuario con permisos para crear vistas con `SQL SECURITY NONE` podrá ejecutar cualquier consulta arbitraria.
   Por lo tanto, es necesario tener `GRANT ALLOW SQL SECURITY NONE TO <user>` para crear una vista con esta opción.
 </Note>
 
-Si no se especifican `DEFINER`/`SQL SECURITY`, el resultado depende de la configuración del servidor [`ignore_empty_sql_security_in_create_view_query`](/es/reference/settings/server-settings/settings/other#ignore_empty_sql_security_in_create_view_query).
+Si no se especifican `DEFINER`/`SQL SECURITY`, el resultado depende del ajuste del servidor [`ignore_empty_sql_security_in_create_view_query`](/es/reference/settings/server-settings/settings/other#ignore_empty_sql_security_in_create_view_query).
 
 Con su valor predeterminado de `true`, la consulta se almacena tal como se escribió y la vista obtiene un tipo de SQL security vacío. Una vista normal se ejecuta entonces con los permisos del invocador y, en el caso de una vista materializada con una tabla de destino especificada explícitamente, se omiten las comprobaciones de acceso a esa tabla de destino: insertar en la tabla de origen no requiere el privilegio `INSERT` en la tabla de destino, y leer de la vista no requiere el privilegio `SELECT` sobre ella.
 
@@ -224,6 +224,13 @@ ALTER TABLE MODIFY SQL SECURITY { DEFINER | INVOKER | NONE } [DEFINER = { user |
 
 Un `DEFINER` que no sea el usuario actual requiere el privilegio `SET DEFINER` sobre ese usuario, tanto al crear la vista como al usar `MODIFY SQL SECURITY`.
 Para cambiar la consulta de una vista con `SQL SECURITY DEFINER` o `SQL SECURITY NONE` mediante [`ALTER TABLE ... MODIFY QUERY`](/es/reference/statements/alter/view#required-privileges), se necesitan los mismos privilegios que para declarar su SQL security.
+
+A partir de la versión 26.10, una vista normal con `SQL SECURITY DEFINER` o `SQL SECURITY NONE` se lee por completo si hace algo más que seleccionar columnas almacenadas de una única tabla `MergeTree`.
+Por ejemplo, una vista con `FINAL`, `GROUP BY` o una columna calculada se lee por completo.
+En ese caso, las condiciones de su consulta se aplican al resultado de la vista, por lo que la consulta puede llegar a leer muchos más datos.
+A partir de la versión 26.10.5, el definidor puede consultar una vista con `SQL SECURITY DEFINER` sin leerla por completo, siempre que se cumplan ciertas condiciones.
+Si los ajustes del definidor (o el perfil predeterminado, en el caso de una vista con `SQL SECURITY NONE`) incluyen un valor de `compatibility` anterior a 26.10, dicha vista se lee como antes de 26.10.
+Consulte [`sql_security_view_isolation`](/es/reference/settings/session-settings/other#sql_security_view_isolation) para conocer las condiciones exactas y las soluciones alternativas.
 
 ### Ejemplos {#examples}
 

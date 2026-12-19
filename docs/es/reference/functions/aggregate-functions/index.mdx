@@ -13,13 +13,12 @@ ClickHouse también admite:
 * [Funciones de agregación paramétricas](/es/reference/functions/aggregate-functions/parametric-functions), que aceptan otros parámetros además de las columnas.
 * [Combinadores](/es/reference/functions/aggregate-functions/combinators), que cambian el comportamiento de las funciones de agregación.
 
-<div id="null-processing">
-  ## Procesamiento de NULL
-</div>
+## Procesamiento de NULL {#null-processing}
 
 Durante la agregación, se omiten todos los argumentos `NULL`. Si la agregación tiene varios argumentos, se ignorará cualquier fila en la que uno o más de ellos sean NULL.
 
 Hay una excepción a esta regla: las funciones [`first_value`](/es/reference/functions/aggregate-functions/first_value), [`last_value`](/es/reference/functions/aggregate-functions/last_value) y sus alias (`any` y `anyLast`, respectivamente) cuando van seguidas del modificador `RESPECT NULLS`. Por ejemplo, `FIRST_VALUE(b) RESPECT NULLS`.
+Desde la versión 27.1, [`groupArray`](/es/reference/functions/aggregate-functions/groupArray) y su alias `array_agg` también admiten el modificador `RESPECT NULLS`, por ejemplo, `array_agg(b) RESPECT NULLS`.
 
 **Ejemplos:**
 

@@ -42,6 +42,8 @@ doc_type: 'reference'
 
 عند إنشاء قاموس بمصدر `FILE` عبر أمر DDL (`CREATE DICTIONARY ...`)، يجب أن يكون ملف المصدر موجودًا في الدليل `user_files` لمنع مستخدمي قاعدة البيانات من الوصول إلى ملفات اعتباطية على عقدة ClickHouse.
 
+بدءًا من الإصدار 26.12، يحتاج المستخدم أيضًا إلى إذن `READ ON FILE` لإنشاء هذا القاموس، كما هو الحال مع دالة الجدول [`file`](/ar/reference/functions/table-functions/file).
+
 **انظر أيضًا**
 
 * [دالة القاموس](/ar/reference/functions/table-functions/dictionary)

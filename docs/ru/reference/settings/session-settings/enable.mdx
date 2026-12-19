@@ -35,6 +35,31 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 Включает `DISTINCT` в подзапросах `IN`. Это компромиссная настройка: при включении она может значительно уменьшить размер временных таблиц, передаваемых для распределённых подзапросов `IN`, и существенно ускорить передачу данных между сегментами, поскольку отправляются только уникальные значения.
 Однако включение этой настройки требует дополнительных затрат на слияние на каждом узле, так как необходимо выполнять дедупликацию (`DISTINCT`). Используйте эту настройку, если передача данных по сети является узким местом, а дополнительные затраты на слияние допустимы.
 
+## enable_amac_in_hash_join {#enable_amac_in_hash_join}
+
+<SettingsInfoBlock type="HashJoinAmacMode" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "auto"},{"label": "Новая настройка для управления AMAC при поиске в hash JOIN."}]}]} />
+
+Управляет асинхронной цепочкой обращений к памяти (asynchronous memory access chaining, AMAC) при поиске в hash JOIN. AMAC одновременно держит в обработке несколько операций поиска для строк левой таблицы и для каждой из них заранее выполняет предварительную выборку следующей ячейки хеш-таблицы, скрывая тем самым задержку доступа к памяти.
+
+Возможные значения:
+
+* `auto` — AMAC используется, если хеш-таблица превышает размер кэша L2.
+* `on` — AMAC используется при любом размере таблицы.
+* `off` — используется обычный поиск.
+
+Не применяется к:
+
+* единственному числовому ключу размером 1 или 2 байта;
+* таблицам на основе плоского массива (`enable_join_fixed_hash_table_conversion`);
+* единственному ключу `LowCardinality(String)` или `LowCardinality(FixedString)` в структуре `serial`;
+* таблицам движка `Join` и `joinGet`;
+* соединениям с несколькими дизъюнктами в `ON`.
+
+AMAC выполняет предварительную выборку ячеек хеш-таблицы независимо от значения `enable_software_prefetch_in_join`.
+Для `INNER ANY JOIN` с дополнительным фильтром в `ON` настройка `enable_software_prefetch_in_join` по-прежнему определяет, выполнять ли предварительную выборку флагов совпадений после фильтрации.
+
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -124,13 +149,13 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 
 ## enable_elasticsearch {#enable_elasticsearch}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Новая настройка, управляющая доступностью экспериментальной интеграции с Elasticsearch (движок таблицы `Elasticsearch` и табличная функция `elasticsearch`)."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "Новая настройка, управляющая доступностью экспериментальной интеграции с Elasticsearch (движок таблицы `Elasticsearch` и табличная функция `elasticsearch`)."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Интеграция с Elasticsearch переведена в статус бета."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "Новая настройка, управляющая доступностью экспериментальной интеграции с Elasticsearch (движок таблицы `Elasticsearch` и табличная функция `elasticsearch`)."}]}, {"id": "row-3","items": [{"label": "26.10"},{"label": "0"},{"label": "Новая настройка, управляющая доступностью экспериментальной интеграции с Elasticsearch (движок таблицы `Elasticsearch` и табличная функция `elasticsearch`)."}]}]} />
 
-Включает экспериментальную интеграцию с Elasticsearch: движок таблицы `Elasticsearch` и табличную функцию `elasticsearch`.
+Включает интеграцию с Elasticsearch: движок таблицы `Elasticsearch` и табличную функцию `elasticsearch`.
 
 ## enable_eval_table_function {#enable_eval_table_function}
 
@@ -364,6 +389,16 @@ SET dialect = 'clickhouse_json';
 Когда эта настройка включена, запрос `ALTER TABLE ... MODIFY COLUMN json JSON(path TypeName)`, который лишь добавляет или изменяет
 подсказки типов, выполняется только над метаданными: для существующих частей подсказки типов применяются во время выполнения запроса и
 материализуются при вставках и фоновых слияниях, а не за счёт перезаписи исторических данных.
+
+## enable_keyed_recursive_cte {#enable_keyed_recursive_cte}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Настройка была бэкпортирована в 26.12."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка, управляющая доступностью экспериментального модификатора `USING KEY` для рекурсивного CTE."}]}]} />
+
+Включает экспериментальный модификатор `USING KEY` для рекурсивного общего табличного выражения (CTE) (`WITH RECURSIVE name USING KEY (columns) AS (...)`), который переводит рекурсию в режим оценки по ключу (полунаивная оценка).
 
 ## enable_kusto_dialect {#enable_kusto_dialect}
 
@@ -833,6 +868,16 @@ WHERE (_part, _part_offset) IN (
 с помощью записей `CODEC name (...)` в `CREATE TABLE`, а также с помощью `ALTER TABLE ... MODIFY COLUMN name CODEC(...)`.
 Таблицы, в которых такие объявления уже есть, работают независимо от этой настройки, а сами объявления можно удалить в любой момент.
 Сервер более старой версии не сможет подключить таблицу с кодеками подстолбцов.
+
+## enable_substrait {#enable_substrait}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Новая настройка, включающая экспериментальный оператор `EXPLAIN SUBSTRAIT`."}]}]} />
+
+Включает экспериментальный оператор `EXPLAIN SUBSTRAIT`, который сериализует план запроса в формат Substrait.
 
 ## enable_sz3_codec {#enable_sz3_codec}
 

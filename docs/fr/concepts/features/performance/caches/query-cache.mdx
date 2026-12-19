@@ -159,13 +159,25 @@ Les entrées du cache de requêtes deviennent obsolètes après une certaine pé
 valeur peut être spécifiée au niveau de la session, du profil ou de la requête à l&#39;aide du paramètre [query&#95;cache&#95;ttl](/fr/reference/settings/session-settings/query-cache#query_cache_ttl). Le cache de
 requêtes évince les entrées de manière &quot;paresseuse&quot;, c.-à-d. que lorsqu&#39;une entrée devient obsolète, elle n&#39;est pas immédiatement supprimée du cache. Au lieu de cela, lorsqu&#39;une nouvelle entrée
 doit être insérée dans le cache de requêtes, la base de données vérifie si le cache dispose de suffisamment d&#39;espace libre pour la nouvelle entrée. Si ce n&#39;est pas le
-cas, la base de données essaie de supprimer toutes les entrées obsolètes. Si le cache ne dispose toujours pas d&#39;assez d&#39;espace libre, la nouvelle entrée n&#39;est pas insérée.
+cas, la base de données supprime toutes les entrées obsolètes. Si le cache ne dispose toujours pas d&#39;assez d&#39;espace libre, la base de données évince des entrées qui ne sont pas
+encore obsolètes, en commençant par la moins récemment utilisée (celle qui n&#39;a été ni écrite ni lue depuis le plus longtemps), jusqu&#39;à ce que la nouvelle
+entrée puisse y trouver place. Autrement dit, le time-to-live détermine quand une entrée devient invalide, et la date de dernière utilisation détermine quelles entrées valides
+sont supprimées lorsque le cache est plein. Ainsi, un cache avec un time-to-live long conserve les résultats des requêtes réellement
+répétées, tandis que les résultats des requêtes qui ne sont pas réexécutées finissent par être évincés.
 
-Si la requête est exécutée via HTTP, alors ClickHouse définit les en-têtes `Age` et `Expires` avec l&#39;âge (en secondes) et l&#39;horodatage d&#39;expiration de l&#39;entrée
-mise en cache.
+Les limites par utilisateur [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/fr/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) et
+[query&#95;cache&#95;max&#95;entries](/fr/reference/settings/session-settings/query-cache#query_cache_max_entries) fonctionnent de la même manière : si une nouvelle entrée
+devait dépasser la limite de l&#39;utilisateur, la base de données supprime toutes les entrées obsolètes, puis évince les entrées les moins récemment utilisées de cet utilisateur.
+Les entrées des autres utilisateurs ne sont évincées que lorsque le cache de requêtes est plein dans son ensemble.
 
-Les entrées du cache de requêtes sont compressées par défaut. Cela réduit la consommation globale de mémoire au prix d&#39;écritures plus lentes dans / de lectures plus lentes
-depuis le cache de requêtes. Pour désactiver la compression, utilisez le paramètre [query&#95;cache&#95;compress&#95;entries](/fr/reference/settings/session-settings/query-cache#query_cache_compress_entries).
+Un résultat de requête qui ne peut en aucun cas tenir dans le cache, c&#39;est-à-dire qui est plus volumineux que le cache de requêtes (`max_size_in_bytes`) ou que la limite de l&#39;utilisateur
+(`query_cache_max_size_in_bytes`), n&#39;est pas mis en cache, et aucune autre entrée n&#39;est évincée pour lui faire de la place.
+
+Si la requête est exécutée via HTTP, ClickHouse renseigne les en-têtes `Age` et `Expires` avec l&#39;âge (en secondes) et le timestamp d&#39;expiration de
+l&#39;entrée mise en cache.
+
+Les entrées dans le cache de requêtes sont compressées par défaut. Cela réduit la consommation de mémoire globale, au prix d&#39;écritures et de lectures plus lentes
+dans le cache de requêtes. Pour désactiver la compression, utilisez le paramètre [query&#95;cache&#95;compress&#95;entries](/fr/reference/settings/session-settings/query-cache#query_cache_compress_entries).
 
 Il est parfois utile de conserver en cache plusieurs résultats pour la même requête. Cela peut être réalisé à l&#39;aide du paramètre
 [query&#95;cache&#95;tag](/fr/reference/settings/session-settings/query-cache#query_cache_tag), qui agit comme une étiquette (ou un espace de noms) pour les entrées du cache de requêtes. Le cache de requêtes

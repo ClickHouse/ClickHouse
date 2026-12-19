@@ -28,7 +28,7 @@ integration:
 
 打开您的 ClickHouse Managed Postgres 服务并点击 **Connect**，即可查看主机、端口、数据库、用户名和密码。请使用 Postgres 直连方式，而非 **via PgBouncer** 开关：ClickPipes 不支持通过 PgBouncer 或任何其他连接池器进行复制。详情请参阅 [Connection](/zh/products/managed-postgres/connection)。
 
-使用 [clickhousectl](/zh/concepts/features/interfaces/cli) 时，`clickhousectl cloud postgres get <postgres-id>` 会显示主机名和用户名，但不会返回密码：密码仅在执行 `cloud postgres create` 时显示一次。如需新密码，可运行 `clickhousectl cloud postgres reset-password <postgres-id> --generate` 重新生成。
+使用 [clickhousectl](/zh/concepts/features/interfaces/cli) 时，`clickhousectl cloud postgres get --postgres <ID_OR_NAME>` 会显示主机名和用户名，但不会返回密码：密码仅在执行 `cloud postgres create` 时显示一次。如需新密码，可运行 `clickhousectl cloud postgres reset-password --postgres <ID_OR_NAME> --generate` 重新生成。
 
 ### 创建具有权限的用户 {#creating-a-user-with-permissions}
 
@@ -82,10 +82,10 @@ SHOW wal_level; -- should be logical
 
 ### 网络访问 {#network-access}
 
-ClickHouse Managed Postgres 默认接受来自 ClickPipes 的连接。如果您已在 Postgres 服务上配置了 [IP filters](/zh/products/managed-postgres/security#ip-whitelisting)，请将 **ClickHouse 服务**所在区域的 [ClickPipes 静态 IP 地址](/zh/integrations/clickpipes/networking/static-ips)添加到允许列表中。使用 clickhousectl 时，请在 Postgres 直连端口上为每个地址分别添加一条规则，然后运行 `clickhousectl cloud postgres get <postgres-id>` 检查结果：
+ClickHouse Managed Postgres 默认接受来自 ClickPipes 的连接。如果您已在 Postgres 服务上配置了 [IP filters](/zh/products/managed-postgres/security#ip-whitelisting)，请将 **ClickHouse 服务**所在区域的 [ClickPipes 静态 IP 地址](/zh/integrations/clickpipes/networking/static-ips)添加到允许列表中。使用 clickhousectl 时，请在 Postgres 直连端口上为每个地址分别添加一条规则，然后运行 `clickhousectl cloud postgres get --postgres <ID_OR_NAME>` 检查结果：
 
 ```bash
-clickhousectl cloud postgres update <postgres-id> \
+clickhousectl cloud postgres update --postgres <ID_OR_NAME> \
   --add-ip-allow '<clickpipes-ip>:5432=clickpipes'
 ```
 
@@ -100,19 +100,20 @@ ClickHouse Managed Postgres 实例出示的证书由该实例专属的 CA 签发
 
 ## 选项 3：使用 clickhousectl 创建管道 {#clickhousectl}
 
-[clickhousectl](/zh/concepts/features/interfaces/cli) 也可以通过命令行创建同样的管道。请先按照[选项 2](#clickpipes-source) 中的说明设置用户和 `clickpipes` publication。如果改用默认的 `postgres` 用户，请去掉 `--publication-name` 参数，命令行客户端会自动为映射的表创建 publication。创建管道需要使用 [API key](/zh/products/cloud/features/admin-features/api/openapi)；通过 OAuth 登录仅具有只读权限。
+[clickhousectl](/zh/concepts/features/interfaces/cli) 也可以通过命令行创建同样的管道。请先按照[选项 2](#clickpipes-source) 中的说明设置用户和 `clickpipes` publication。如果改用默认的 `postgres` 用户，请去掉 `--publication-name` 参数，命令行客户端会自动为映射的表创建 publication。创建管道需要使用 [API key](/zh/products/cloud/features/admin-features/api/openapi)。由于通过 OAuth 登录仅具有只读权限，请使用 `clickhousectl cloud access request --purpose "Create Postgres ClickPipe"` 申请一个限定权限范围的短期 key，或配置一个 API key。Cloud 命令还需要指定组织：可使用 `clickhousectl cloud use --org <org-id-or-name>` 为项目固定一个组织 (可通过 `clickhousectl cloud org list` 查找您的组织) ，或在每条命令中传入 `--org <org-id-or-name>`。
 
-先查询主机名，然后保存该实例的 CA 证书包：
+固定组织并查询主机名，然后保存该实例的 CA 证书包：
 
 ```bash
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output pg-ca.pem
+clickhousectl cloud use --org <org-id-or-name>
+clickhousectl cloud postgres get --postgres <postgres-id-or-name>
+clickhousectl cloud postgres certs get --postgres <postgres-id-or-name> --output pg-ca.pem
 ```
 
 在目标端 ClickHouse 服务上创建管道，并通过 `--ca-certificate` 传入 CA 证书包：
 
 ```bash
-clickhousectl cloud clickpipe create postgres <clickhouse-service-id> \
+clickhousectl cloud clickpipe create postgres --clickhouse <clickhouse-id-or-name> \
   --name events-sync \
   --host <postgres-hostname> \
   --pg-database postgres \

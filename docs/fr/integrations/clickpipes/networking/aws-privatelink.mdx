@@ -51,13 +51,75 @@ La configuration de la ressource peut cibler un hôte spécifique ou l’ARN d�
 
 C’est l’option privilégiée pour l’ingestion de données Postgres CDC depuis un cluster RDS.
 
-Pour configurer PrivateLink avec une ressource VPC :
+Pour configurer PrivateLink avec une ressource VPC :
 
-1. Créez une passerelle de ressources
-2. Créez une configuration de ressources
-3. Créez un partage de ressources
+1. Configurez les groupes de sécurité
+2. Créez une passerelle de ressources
+3. Créez une configuration de ressources
+4. Créez un partage de ressources
 
 <Steps>
+  <Step title="Configurer les groupes de sécurité" id="configure-security-groups">
+    Le trafic provenant de ClickPipes atteint votre base de données en deux sauts : ClickPipes → passerelle de ressources → base de données.
+    La passerelle de ressources ouvre une nouvelle connexion vers votre base de données à partir de ses propres interfaces réseau ; la base de données voit donc l&#39;adresse IP de la passerelle de ressources comme source, et non celle de ClickPipes.
+    Deux groupes de sécurité contrôlent cette connexion, et tous deux doivent l&#39;autoriser :
+
+    | Groupe de sécurité                                | Direction | Protocole et port | Destination ou source                                                                                          |
+    | ------------------------------------------------- | --------- | ----------------- | -------------------------------------------------------------------------------------------------------------- |
+    | Groupe de sécurité de la passerelle de ressources | Sortant   | TCP `<DB_PORT>`   | Groupe de sécurité de la base de données, ou les CIDR des sous-réseaux de la base de données                   |
+    | Groupe de sécurité de la base de données          | Entrant   | TCP `<DB_PORT>`   | Groupe de sécurité de la passerelle de ressources, ou les CIDR des sous-réseaux de la passerelle de ressources |
+
+    `<DB_PORT>` est le port sur lequel votre base de données écoute, par exemple `5432` pour Postgres, `3306` pour MySQL ou `27017` pour MongoDB.
+    Les groupes de sécurité sont avec état : vous n&#39;avez donc pas besoin de règles pour le trafic de retour.
+
+    <Note>
+      Le groupe de sécurité d&#39;une passerelle de ressources contrôle uniquement le trafic sortant de la passerelle vers vos ressources. Il n&#39;est pas nécessaire d&#39;y définir de règles entrantes pour ClickPipes.
+      Par défaut, un nouveau groupe de sécurité autorise tout le trafic sortant. Si vous conservez cette règle, la passerelle de ressources peut déjà atteindre votre base de données ; pour restreindre l&#39;accès, remplacez-la par la règle sortante ci-dessus.
+      Pour plus d&#39;informations, consultez la [documentation AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/resource-gateway.html#resource-gateway-security-groups).
+    </Note>
+
+    Vous pouvez configurer les groupes de sécurité depuis la [console AWS](https://docs.aws.amazon.com/vpc/latest/userguide/creating-security-groups.html) ou à l&#39;aide des commandes suivantes.
+
+    Créez un groupe de sécurité pour la passerelle de ressources :
+
+    ```bash
+    aws ec2 create-security-group \
+        --vpc-id <VPC_ID> \
+        --group-name <RESOURCE_GATEWAY_SG_NAME> \
+        --description "ClickPipes resource gateway"
+    ```
+
+    La sortie contiendra un ID de groupe de sécurité, dont vous aurez besoin à l&#39;étape suivante.
+
+    Autorisez le trafic sortant de la passerelle de ressources vers votre base de données :
+
+    ```bash
+    aws ec2 authorize-security-group-egress \
+        --group-id <RESOURCE_GATEWAY_SG_ID> \
+        --ip-permissions 'IpProtocol=tcp,FromPort=<DB_PORT>,ToPort=<DB_PORT>,UserIdGroupPairs=[{GroupId=<DB_SG_ID>}]'
+    ```
+
+    Autorisez le trafic entrant vers votre base de données depuis la passerelle de ressources :
+
+    ```bash
+    aws ec2 authorize-security-group-ingress \
+        --group-id <DB_SG_ID> \
+        --protocol tcp \
+        --port <DB_PORT> \
+        --source-group <RESOURCE_GATEWAY_SG_ID>
+    ```
+
+    <Note>
+      Si les sous-réseaux de votre passerelle de ressources ou de votre base de données utilisent des ACL réseau personnalisées, celles-ci doivent également autoriser ce trafic.
+      Les ACL réseau étant sans état, autorisez sur les sous-réseaux de la base de données le trafic TCP entrant sur le port `<DB_PORT>` ainsi que le trafic TCP sortant sur les ports `1024-65535` pour le trafic de retour.
+    </Note>
+
+    <Tip>
+      Si un ClickPipe utilisant une ressource VPC échoue avec l’erreur `dial error: timeout`, vérifiez les deux groupes de sécurité.
+      Il ne suffit pas d’autoriser `<DB_PORT>` sur le seul groupe de sécurité de la passerelle de ressources : le groupe de sécurité de la base de données doit également autoriser le trafic entrant provenant de la passerelle de ressources.
+    </Tip>
+  </Step>
+
   <Step title="Créer une passerelle de ressources" id="create-resource-gateway">
     La passerelle de ressources est le point qui reçoit le trafic destiné aux ressources spécifiées dans votre VPC.
 
@@ -69,19 +131,19 @@ Pour configurer PrivateLink avec une ressource VPC :
       Si cette exigence n&#39;est pas respectée, le Reverse Private Endpoint passera à l&#39;état Failed.
     </Note>
 
-    Vous pouvez créer une passerelle de ressources depuis la [console AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) ou à l&#39;aide de la commande suivante :
+    Vous pouvez créer une passerelle de ressources depuis la [console AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) ou à l&#39;aide de la commande suivante, en utilisant le groupe de sécurité de la passerelle de ressources créé à l&#39;[étape précédente](#configure-security-groups) :
 
     ```bash
     aws vpc-lattice create-resource-gateway \
         --vpc-identifier <VPC_ID> \
         --subnet-ids <SUBNET_IDS> \
-        --security-group-ids <SG_IDs> \
+        --security-group-ids <RESOURCE_GATEWAY_SG_ID> \
         --name <RESOURCE_GATEWAY_NAME>
     ```
 
     La sortie contiendra l’ID de la passerelle de ressources, dont vous aurez besoin à l’étape suivante.
 
-    Avant de continuer, attendez que la passerelle de ressources atteigne l’état `Active`. Vous pouvez vérifier son état en exécutant la commande suivante :
+    Avant de continuer, attendez que la passerelle de ressources atteigne l’état `Active`. Vous pouvez vérifier son état en exécutant la commande suivante :
 
     ```bash
     aws vpc-lattice get-resource-gateway \
@@ -141,7 +203,7 @@ Pour configurer PrivateLink avec une ressource VPC :
       Nous vous recommandons de créer le Point de terminaison privé inversé immédiatement après la création du Resource-Share et de garder les informations de ce dernier confidentielles jusque-là.
     </Tip>
 
-    Vous pouvez ajouter la Resource-Configuration au Resource-Share via la [console AWS](https://docs.aws.amazon.com/ram/latest/userguide/working-with-sharing-create.html) ou en exécutant la commande suivante avec l&#39;ID du compte ClickPipes `072088201116` (arn:aws:iam::072088201116:root) :
+    Vous pouvez ajouter la Resource-Configuration au Resource-Share via la [console AWS](https://docs.aws.amazon.com/ram/latest/userguide/working-with-sharing-create.html) ou en exécutant la commande suivante avec l&#39;ID du compte ClickPipes `072088201116` (arn:aws:iam::072088201116:root) :
 
     ```bash
     aws ram create-resource-share \
@@ -155,8 +217,8 @@ Pour configurer PrivateLink avec une ressource VPC :
     Vous pouvez maintenant [créer un ClickPipe avec un endpoint privé inverse](#creating-clickpipe) à l’aide d’une ressource VPC. Vous devrez :
 
     * Définir `VPC endpoint type` sur `VPC Resource`.
-    * Définir `Resource configuration ID` sur l’ID de la Resource-Configuration créée à l’étape 2.
-    * Définir `Resource share ARN` sur l’ARN du Resource-Share créé à l’étape 3.
+    * Définir `Resource configuration ID` sur l’ID de la Resource-Configuration créée à l’étape 3.
+    * Définir `Resource share ARN` sur l’ARN du Resource-Share créé à l’étape 4.
 
     Pour plus d’informations sur PrivateLink avec une ressource VPC, consultez la [documentation AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html).
   </Step>
@@ -184,21 +246,25 @@ Le [service de point de terminaison VPC](https://docs.aws.amazon.com/vpc/latest/
 Il nécessite de configurer un NLB (Network Load Balancer) devant votre source de données
 et de configurer le service de point de terminaison VPC pour qu&#39;il utilise ce NLB.
 
-Un service de point de terminaison VPC peut être [configuré avec un DNS privé](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), accessible depuis un VPC ClickPipes.
-Le DNS privé géré par AWS PrivateLink n&#39;est pas toujours une solution viable :
+<Note>
+  Certains services managés créent le service de point de terminaison VPC pour vous : vous n&#39;avez donc pas besoin de configurer vous-même un NLB ni un service de point de terminaison. Pour MongoDB Atlas, suivez le [guide de configuration d&#39;AWS PrivateLink pour MongoDB ClickPipes](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas).
+</Note>
 
-* vous ne possédez pas le nom de domaine de votre source de données et ne pouvez donc pas le vérifier auprès d&#39;AWS ;
+Un service de point de terminaison VPC peut être [configuré avec un DNS privé](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), accessible depuis un VPC ClickPipes.
+Le DNS privé géré par AWS PrivateLink n&#39;est pas toujours une solution viable :
+
+* vous ne possédez pas le nom de domaine de votre source de données et ne pouvez donc pas le vérifier auprès d&#39;AWS ;
 * le fournisseur exige que les consommateurs gèrent la résolution DNS, comme Confluent Cloud.
   Dans ces cas, consultez [DNS privé personnalisé](#custom-private-dns).
 
-Cette solution est à privilégier pour :
+Cette solution est à privilégier pour :
 
-* toute configuration Kafka sur site nécessitant la prise en charge du DNS privé ;
-* la [connectivité privée de Confluent Cloud](/fr/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes) ;
-* la [connectivité inter-régions pour Postgres CDC](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes) ;
-* la [connectivité inter-régions pour les clusters MSK](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster).
+* toute configuration Kafka sur site nécessitant la prise en charge du DNS privé ;
+* la [connectivité privée de Confluent Cloud](/fr/resources/support-center/knowledge-base/cloud-services/confluent-cloud-private-connectivity-for-clickpipes) ;
+* la [connectivité interrégionale pour Postgres CDC](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes) ;
+* la [connectivité interrégionale pour les clusters MSK](/fr/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster).
 
-Consultez le guide de [mise en route](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) pour plus de détails.
+Consultez le guide de [Premiers pas](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) pour plus de détails.
 
 <Info>
   Ajoutez l&#39;ID de compte ClickPipes `072088201116` aux principaux autorisés de votre service de point de terminaison VPC.
@@ -302,7 +368,7 @@ Pour configurer des noms DNS privés personnalisés :
   </Frame>
 </div>
 
-6. Renseignez les paramètres requis pour le type d’endpoint sélectionné.
+6. Renseignez les paramètres requis pour le type de point de terminaison sélectionné.
 
 <div className="ch-image-lg">
   <Frame>
@@ -334,6 +400,8 @@ Pour configurer des noms DNS privés personnalisés :
    ou d’un [nom DNS privé personnalisé](#custom-private-dns).
    Un nom DNS ne constitue pas une adresse réseau complète.
    Ajoutez le port correspondant à la source de données.
+
+   Si le certificat d’une source Postgres, MySQL ou MongoDB n’inclut pas ce nom DNS, définissez `TLS Host` dans les paramètres TLS du ClickPipe ([Postgres](/fr/integrations/clickpipes/postgres#optional-changing-tls-settings), [MySQL](/fr/integrations/clickpipes/mysql#optional-changing-tls-settings), [MongoDB](/fr/integrations/clickpipes/mongodb#optional-changing-tls-settings)).
 
    La chaîne de connexion MSK est accessible dans la console AWS.
 

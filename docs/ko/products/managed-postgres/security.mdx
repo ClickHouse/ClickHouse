@@ -75,33 +75,9 @@ TLS 구성 및 연결 옵션에 대한 자세한 내용은 [Connection](/ko/prod
 
 ## AWS PrivateLink {#private-link}
 
-AWS PrivateLink를 사용하면 ClickHouse Managed Postgres 인스턴스와 AWS Virtual Private Cloud(VPC) 사이에 퍼블릭 인터넷으로 트래픽을 노출하지 않는 프라이빗 연결을 설정할 수 있습니다. 이를 통해 네트워크 격리와 보안을 한층 강화할 수 있습니다.
+AWS PrivateLink를 사용하면 ClickHouse Managed Postgres 인스턴스와 AWS Virtual Private Cloud(VPC) 사이에 공용 인터넷으로 트래픽을 노출하지 않는 프라이빗 연결을 설정할 수 있습니다. 이를 통해 네트워크 격리와 보안을 한층 강화할 수 있습니다.
 
-<Info>
-  **수동 설정 필요**
-
-  AWS PrivateLink는 지원되지만, ClickHouse 지원팀을 통한 수동 구성이 필요합니다. 이 기능은 엄격한 네트워크 격리 요구 사항이 있는 엔터프라이즈 고객에게 적합합니다.
-</Info>
-
-### AWS PrivateLink 설정 요청 {#requesting-private-link}
-
-ClickHouse Managed Postgres 인스턴스에서 AWS PrivateLink를 활성화하려면 다음 단계를 수행하십시오.
-
-1. **지원 티켓을 생성하여 ClickHouse 지원팀에 문의합니다**
-
-2. **다음 정보를 제공합니다**:
-   * ClickHouse 조직 ID
-   * Postgres 서비스의 ID/호스트명
-   * Private Link에 연결할 AWS 계정 ID/ARN
-     * (선택 사항) Postgres 인스턴스 리전 외에 연결하려는 다른 리전
-
-3. **ClickHouse 지원팀에서 다음 작업을 수행합니다**:
-   * ClickHouse Managed Postgres 측에 Private Link 엔드포인트를 프로비저닝합니다
-   * 엔드포인트 인터페이스를 생성하는 데 사용할 수 있도록 엔드포인트 연결 정보를 제공합니다.
-
-4. **AWS PrivateLink를 설정합니다**:
-   * AWS 설정에서 엔드포인트 인터페이스로 이동한 다음 ClickHouse 지원팀이 제공한 구성을 사용해 AWS PrivateLink를 생성합니다.
-   * AWS PrivateLink 상태가 &quot;Available&quot;이 되면 AWS UI에 표시된 Private DNS 이름을 사용하여 연결할 수 있습니다.
+ClickHouse Cloud 콘솔의 **설정** 탭이나 API를 사용하여 인스턴스에 AWS PrivateLink를 직접 설정할 수 있습니다. 단계별 지침은 [ClickHouse Managed Postgres용 AWS PrivateLink](/ko/products/managed-postgres/aws-privatelink)를 참조하십시오.
 
 ## GCP Private Service Connect {#gcp-private-service-connect}
 

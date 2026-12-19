@@ -27,12 +27,20 @@ import { AgentPrompt } from '/snippets/ar/components/AgentPrompt/AgentPrompt.jsx
 npx skills add clickhouse/agent-skills
 ```
 
+إذا كانت أداة [`clickhousectl`](/ar/concepts/features/interfaces/cli) مثبّتة لديك بالفعل، فيمكنك بدلًا من ذلك تثبيت المهارات نفسها في وكلاء البرمجة الذين تكتشفهم الأداة:
+
+```bash
+clickhousectl skills --detected-only
+```
+
+لاستهداف وكيل واحد، مرّر `--agent` (على سبيل المثال، `--agent claude`). أضف `--global` للتثبيت في الدليل الرئيسي لديك بدلًا من المشروع الحالي.
+
 <AgentPrompt
   prompt="استخدم مهارة clickstack-otel-collector لربط مُجمِّع OpenTelemetry بخدمة Self-managed ClickHouse Observability الخاصة بي."
   description="سيتولى وكيلك إعداد مُجمِّع OpenTelemetry الخاص بـ ClickStack نيابةً عنك. يعمل مع Claude Code وCursor وCodex وغيرها من وكلاء البرمجة."
   repositoryUrl="https://github.com/ClickHouse/agent-skills"
   outline={[
-  "تثبيت clickhousectl إن لم يكن مثبتًا، والتحقق من الهوية من خلاله (سيطلب منك مفتاح API لـ ClickHouse Cloud — الصقه في المحادثة أو شغّل أمر تسجيل الدخول بنفسك).",
+  "تثبيت clickhousectl إن لم يكن مثبتًا، والتأكد من أنه مُصادَق عليه باستخدام مفتاح API (تسجيل الدخول عبر المتصفح يمنح صلاحية القراءة فقط، ولا يمكنه إنشاء مستخدم الإدخال). وإن لم يكن كذلك، فسيطلب منك الموافقة على مفتاح قصير الأمد ومحدود النطاق باستخدام clickhousectl cloud access request، أو تشغيل clickhousectl cloud auth login --interactive بنفسك في طرفية منفصلة من دليل المشروع نفسه (يُحفظ في .clickhouse/credentials.json). لا تلصق أبدًا سرّ مفتاح API في المحادثة.",
   "طلب معرّف خدمة ClickHouse Cloud المستهدفة أو اسمها، ثم جلب نقطة نهاية HTTPS الخاصة بها.",
   "إنشاء مستخدم SQL باسم hyperdx_ingest على الخدمة (مع توليد كلمة مرور قوية، أو استخدام كلمة المرور التي تقدّمها).",
   "تشغيل مُجمِّع OpenTelemetry الخاص بـ ClickStack محليًا في Docker، مع توجيهه إلى خدمتك.",

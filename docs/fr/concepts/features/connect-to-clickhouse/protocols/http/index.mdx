@@ -77,7 +77,8 @@ Il existe trois façons d’exécuter des requêtes via HTTP/HTTPS :
 </Note>
 
 En cas de succès, vous recevez le code de réponse 200 et l’ensemble de résultats dans le corps de la réponse.
-En cas d’erreur, vous recevez le code de réponse 500 et un texte décrivant l’erreur dans le corps de la réponse.
+En cas d’erreur, vous recevez un texte décrivant l’erreur dans le corps de la réponse.
+Le code de réponse dépend de l’erreur ; voir [Codes de réponse HTTP des erreurs](#http-error-response-codes).
 
 Les requêtes GET sont en mode &#39;readonly&#39;. Autrement dit, pour les requêtes qui modifient des données, seule la méthode POST peut être utilisée.
 Vous pouvez envoyer la requête elle-même soit dans le corps de la requête POST, soit dans le paramètre d’URL. Voyons quelques exemples.
@@ -93,7 +94,7 @@ curl 'http://localhost:8123/?query=SELECT%201'
 ```
 
 Dans cet exemple, wget est utilisé avec les paramètres `-nv` (mode non verbeux) et `-O-` pour afficher l’ensemble de résultats dans le terminal.
-Dans ce cas, il n’est pas nécessaire d’encoder l’espace dans l’URL :
+Dans ce cas, il n’est pas nécessaire d’encoder l’espace dans l’URL :
 
 ```bash title="command"
 wget -nv -O- 'http://localhost:8123/?query=SELECT 1'
@@ -115,7 +116,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -307,7 +308,7 @@ curl -G 'http://localhost:8123/' --data-urlencode 'query=SELECT * FROM hits' --d
 curl 'http://localhost:8123/?query=SELECT+a,+count()+FROM+hits+GROUP+BY+a+ORDER+BY+a&limit=-5'
 ```
 
-Comme ces paramètres encapsulent la requête au lieu de la réécrire, ils se combinent avec une clause `FORMAT` et avec un `ORDER BY` à l&#39;intérieur de la requête, et ils ne modifient jamais les lignes écrites par un `INSERT` : un paramètre de construction appliqué à un statement `INSERT ... SELECT` agit sur l&#39;ensemble de résultats (vide) du statement lui-même, et non sur son `SELECT` source. Pour agir sur la source, placez le paramètre dans la clause `SETTINGS` du `SELECT` lui-même :
+Comme ces paramètres encapsulent la requête au lieu de la réécrire, ils se combinent avec une clause `FORMAT` et avec un `ORDER BY` à l&#39;intérieur de la requête, et ils ne modifient jamais les lignes écrites par un `INSERT` : un paramètre de construction appliqué à un statement `INSERT ... SELECT` agit sur l&#39;ensemble de résultats (vide) du statement lui-même, et non sur son `SELECT` source. Pour agir sur la source, placez le paramètre dans la clause `SETTINGS` du `SELECT` lui-même :
 
 ```sql
 -- Inserts all 10 rows: `limit` applies to the INSERT statement, not to its SELECT
@@ -318,7 +319,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-  `filter` n&#39;est pas un mécanisme de contrôle d&#39;accès. Il enveloppe la requête dans une sous-requête à laquelle il applique une clause `WHERE` : les données sous-jacentes peuvent donc être lues et traitées avant l&#39;application du filtre. Pour restreindre les lignes auxquelles un utilisateur peut accéder, utilisez des [politiques de ligne](/fr/concepts/features/security/access-rights#row-policy-management) ou [`additional_table_filters`](/fr/reference/settings/session-settings/additional#additional_table_filters).
+  `filter` n&#39;est pas un mécanisme de contrôle d&#39;accès. Il enveloppe la requête dans une sous-requête à laquelle il applique une clause `WHERE` : les données sous-jacentes peuvent donc être lues et traitées avant l&#39;application du filtre. Pour restreindre les lignes auxquelles un utilisateur peut accéder, utilisez des [politiques de ligne](/fr/concepts/features/security/access-rights#row-policy-management).
 </Warning>
 
 ### Surcharger les formats et la compression {#format-and-compression-overrides}
@@ -336,6 +337,28 @@ Les paramètres de format fonctionnent également avec d’autres protocoles, no
 `compression` est propre à la mise en forme des réponses HTTP et est consommé avant l’exécution de la requête. Vous pouvez le fournir via un paramètre d’URL HTTP, une extension de Chemin ou un profil utilisateur. Il est en revanche rejeté s’il figure dans une clause `SETTINGS` au sein de la requête.
 
 Les réponses HTTP binaires et compressées incluent un en-tête `Content-Disposition: attachment; filename=…`. Le nom de fichier est dérivé du Chemin d’URL ; si le Chemin n’en fournit pas, il prend la forme `result.<format>.<compression>`.
+
+### Télécharger un résultat de requête sous forme de fichier {#into-outfile}
+
+Une requête avec [`INTO OUTFILE`](/fr/reference/statements/select/into-outfile) renvoie le fichier dans la réponse. Le serveur n’écrit aucun fichier. Une requête rédigée pour le client en ligne de commande peut être collée dans l’UI d’un navigateur, qui télécharge alors le résultat.
+
+* La réponse comporte un en-tête `Content-Disposition: attachment` contenant le nom de fichier, sans les répertoires.
+* Le format et la compression sont déduits du nom de fichier, comme dans le client en ligne de commande.
+* La clause `FORMAT` ainsi que les paramètres `format` et `output_format` sont prioritaires sur l’extension du fichier. `default_format` ne s’applique qu’à un nom de fichier sans extension connue.
+* La réponse n’est jamais encapsulée en trames, même si `framing_output_format` est défini.
+* Si la requête échoue avant le début de la réponse, celle-ci contient le message d’erreur en texte en clair, sans `Content-Disposition`, de sorte qu’un navigateur affiche l’erreur au lieu de l’enregistrer comme fichier. Cela vaut pour toute réponse qui serait une pièce jointe, sauf si le message est compressé avec le fichier : via le paramètre `compression`, la compression indiquée dans le chemin d’URL ou `compress=1`.
+* Si la requête échoue après le début de la réponse, le transfert est interrompu. Supprimez le fichier incomplet.
+
+```bash
+curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
+zcat numbers.csv.gz
+```
+
+```response
+0
+1
+2
+```
 
 ### Utiliser une table de Chemin avec une requête {#implicit-table}
 
@@ -672,7 +695,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. Dans les paramètres d’URL `user` et `password`
 
 <Warning>
-  Nous déconseillons d&#39;utiliser cette méthode, car le paramètre risque d’être journalisé par un proxy web et mis en cache dans le navigateur
+  Nous déconseillons d&#39;utiliser cette méthode. Le mot de passe faisant partie de l’URL, il peut être :
+
+  * journalisé par un proxy web et mis en cache dans le navigateur ;
+  * renvoyé par [`currentRequestURL`](/fr/reference/functions/regular-functions/other-functions#currentRequestURL), y compris dans un handler [`CREATE HANDLER`](/fr/reference/statements/create/handler) défini par un autre utilisateur ;
+  * envoyé aux serveurs distants auxquels la requête se connecte.
+
+  Utilisez plutôt l’authentification de base HTTP ou les en-têtes `X-ClickHouse-User` et `X-ClickHouse-Key`.
 </Warning>
 
 Par exemple :
@@ -818,6 +847,31 @@ curl -sS "http://localhost:8123?role=my_role&role=my_other_role" --data-binary "
 Dans ce cas, `?role=my_role&role=my_other_role` produit un effet similaire à l’exécution de `SET ROLE my_role, my_other_role` avant le statement.
 
 Le paramètre de requête `role` n’est pas affecté par le paramètre du serveur `access_control_improvements.readonly_restricts_set_role`, qui interdit uniquement les statements `SET ROLE` et `SET DEFAULT ROLE`.
+
+## Codes de réponse HTTP des erreurs {#http-error-response-codes}
+
+Le code de réponse d’une erreur dépend de son code d’erreur ClickHouse.
+Si l’erreur se produit avant que ClickHouse ait fini d’envoyer les en-têtes de réponse, l’en-tête de réponse `X-ClickHouse-Exception-Code` contient le code d’erreur ClickHouse.
+Le code de réponse n’est défini que si l’erreur survient avant le début de la réponse ; voir [Mises en garde concernant les codes de réponse HTTP](#http_response_codes_caveats).
+
+| Code de réponse                | Erreurs                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400 Bad Request`              | Une erreur dans la requête : erreur de syntaxe, type ou nombre d’arguments incorrect, mauvaise utilisation d’une fonction d’agrégation, valeur qui ne peut pas être analysée ou convertie, division par zéro ou valeur de paramètre incorrecte. Par exemple, `SYNTAX_ERROR`, `ILLEGAL_TYPE_OF_ARGUMENT`, `NOT_AN_AGGREGATE`, `CANNOT_PARSE_TEXT`, `ILLEGAL_DIVISION`. |
+| `401 Unauthorized`             | L’utilisateur doit fournir un mot de passe : `REQUIRED_PASSWORD`.                                                                                                                                                                                                                                                                                                     |
+| `403 Forbidden`                | L’utilisateur est inconnu, le mot de passe est incorrect ou l’accès est refusé. Par exemple, `AUTHENTICATION_FAILED`, `ACCESS_DENIED`.                                                                                                                                                                                                                                |
+| `404 Not Found`                | La requête fait référence à un objet inexistant, comme une table, une base de données, une fonction ou un paramètre. Par exemple, `UNKNOWN_TABLE`, `UNKNOWN_FUNCTION`.                                                                                                                                                                                                |
+| `408 Request Time-out`         | L’exécution de la requête a dépassé sa limite de temps : `TIMEOUT_EXCEEDED`.                                                                                                                                                                                                                                                                                          |
+| `409 Conflict`                 | La table, la base de données, le dictionnaire, l’entité d’accès (comme un utilisateur ou un rôle) ou le gestionnaire HTTP à créer existe déjà. Par exemple, `TABLE_ALREADY_EXISTS`.                                                                                                                                                                                   |
+| `411 Length Required`          | La longueur de la requête n’est pas indiquée : `HTTP_LENGTH_REQUIRED`.                                                                                                                                                                                                                                                                                                |
+| `413 Request Entity Too Large` | Un `ALTER` rendrait les métadonnées d’une table plus volumineuses que `max_query_size`, ou une requête Kusto dépasse `max_query_size` : `QUERY_IS_TOO_LARGE`. Une requête SQL dépassant `max_query_size` constitue une `SYNTAX_ERROR` et renvoie `400`.                                                                                                               |
+| `415 Unsupported Media Type`   | Le serveur n’accepte pas le type de contenu ou l’encodage du corps de la requête : `UNSUPPORTED_MEDIA_TYPE`.                                                                                                                                                                                                                                                          |
+| `500 Internal Server Error`    | Toute autre erreur.                                                                                                                                                                                                                                                                                                                                                   |
+| `501 Not Implemented`          | La requête utilise une fonctionnalité non prise en charge : `NOT_IMPLEMENTED`.                                                                                                                                                                                                                                                                                        |
+| `503 Service Unavailable`      | Un problème temporaire sur le serveur, comme un délai d’attente réseau dépassé. Une nouvelle tentative peut réussir. Par exemple, `SOCKET_TIMEOUT`, `CANNOT_SCHEDULE_TASK`.                                                                                                                                                                                           |
+
+Depuis la version 27.1, davantage d’erreurs dans la requête renvoient `400`, par exemple `ILLEGAL_TYPE_OF_ARGUMENT` et `NOT_AN_AGGREGATE`.
+Le code de réponse `409` est également utilisé depuis la version 27.1.
+Auparavant, ces erreurs renvoyaient `500`.
 
 ## Mises en garde concernant les codes de réponse HTTP {#http_response_codes_caveats}
 
@@ -1085,6 +1139,10 @@ Les méthodes de configuration des différentes valeurs de `type` sont présent�
 `predefined_query_handler` permet de définir les valeurs de `Settings` et de `query_params`. Vous pouvez configurer `query` pour le type `predefined_query_handler`.
 
 La valeur de `query` est une requête prédéfinie de `predefined_query_handler`, exécutée par ClickHouse lorsqu&#39;une requête HTTP correspond aux critères définis. L&#39;ensemble de résultats de la requête est alors renvoyé. Ce paramètre est obligatoire.
+
+Le corps de la requête n&#39;est ajouté à la requête qu&#39;en tant que données d&#39;un `INSERT` (ou de la fonction de table `input`). Il ne complète jamais aucune autre requête configurée.
+
+Le corps d&#39;une requête `INSERT` est constitué de ses données telles quelles. Les caractères d&#39;espacement en début de corps, comme une espace ou un saut de ligne, font partie des données et ne sont pas ignorés.
 
 L&#39;exemple suivant définit les valeurs des paramètres [`max_threads`](/fr/reference/settings/session-settings/max-threads#max_threads) et [`max_final_threads`](/fr/reference/settings/session-settings/max#max_final_threads), puis interroge la table système pour vérifier que ces paramètres ont bien été définis.
 

@@ -54,6 +54,13 @@ gRPC 인터페이스를 사용하려면 기본 [서버 구성](/ko/concepts/feat
     </grpc>
 ```
 
+## 제한 {#grpc-limits}
+
+버전 26.12부터 gRPC 호출은 다른 프로토콜의 연결과 동일한 방식으로 처리됩니다.
+
+* gRPC 호출은 클라이언트 연결을 처리하는 스레드에서 실행되며, 동시에 최대 [`max_connections`](/ko/reference/settings/server-settings/settings/max#max_connections)개까지 처리됩니다. 모든 스레드가 사용 중이면 새 호출은 대기하며, 이미 [`listen_backlog`](/ko/reference/settings/server-settings/settings/listen#listen_backlog)개의 호출이 대기 중이면 새 호출은 취소됩니다.
+* 첫 번째 `QueryInfo`가 [`handshake_timeout_milliseconds`](/ko/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds) 이내에 도착하지 않는 스트리밍 호출은 취소됩니다. 잘못된 비밀번호 등으로 인증 전에 실패한 호출도 클라이언트가 이 시간 내에 오류를 수신하지 못하면 같은 방식으로 취소됩니다.
+
 ## 인증 {#grpc-authentication}
 
 쿼리는 `QueryInfo`의 `user_name` 및 `password` 필드로 인증됩니다(`quota` 필드는 할당량 키(quota key)를 설정합니다). `user_name` 필드는 선택 사항입니다. 이 필드가 비어 있으면 쿼리는 `default_session_user` [서버 설정](/ko/reference/settings/server-settings/settings)에 지정된 사용자(별도로 구성하지 않으면 `default`)로 인증되며, 이때 제공된 비밀번호(비어 있을 수 있음)가 사용됩니다. 이는 `user` 매개변수가 없는 HTTP 요청과 정확히 동일한 방식입니다. 빈 사용자 이름은 해당 사용자의 별칭일 뿐이므로 해당 사용자의 비밀번호, `networks` 및 기타 액세스 검사가 그대로 적용됩니다. 따라서 자격 증명이 없는 쿼리를 허용할지 여부는 해당 사용자의 구성에 따라 결정됩니다. `default_session_user`가 빈 문자열로 설정되어 있으면 `user_name`이 없는 쿼리는 거부됩니다. 또한 서버 구성에서 `session_log` 섹션이 활성화되어 있으면 이 거부 내역이 [`system.session_log`](/ko/reference/system-tables/session_log)에 `user`가 비어 있는 `LoginFailure` 이벤트로 기록됩니다.

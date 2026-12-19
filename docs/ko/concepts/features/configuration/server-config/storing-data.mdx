@@ -277,6 +277,9 @@ ORDER BY (postcode1, postcode2, addr1, addr2)
 `disk`의 각 인수는 한 번만 지정할 수 있습니다. 단, 디스크가 목록으로 읽어 들이는 인수는 예외이며,
 `s3` 디스크의 `header`와 `access_header`, 그리고 `encrypted` 디스크의 `key`와 `key_hex`가 이에 해당합니다.
 
+인수 값은 작성된 그대로 사용됩니다. 서버 설정 파일의 치환(`include`, `from_env`, `from_zk`)은
+`disk`의 인수에서 지원되지 않으며, 이를 사용하는 정의는 거부됩니다.
+
 설정 파일 기반 구성과 SQL로 정의한 구성을 함께 사용하는 것도
 가능합니다:
 
@@ -359,6 +362,8 @@ S3 기본값은 릴리스마다 변경되어 왔습니다. `23.4`에서는 `use_
 | `s3_max_single_read_retries`                    | 재시도 가능한 오류로 읽기에 실패했을 때 최초 시도를 포함한 최대 읽기 시도 횟수입니다.                                                                                                                                                                   | `4`                                                         |
 | `min_bytes_for_seek`                            | 디스크 구성 리더에서는 허용되지만 현재 S3 읽기 버퍼(read buffer)에서는 사용되지 않습니다. 해당 버퍼를 설정하려면 [`remote_read_min_bytes_for_seek`](/ko/reference/settings/session-settings/other#remote_read_min_bytes_for_seek)를 사용하십시오.                       | `1048576` (1 MiB)                                           |
 | `metadata_path`                                 | `metadata_type=local`일 때 사용하는 로컬 메타데이터 디렉터리입니다.                                                                                                                                                                     | `<path>/disks/<disk_name>/`이며, 여기서 `<path>`는 서버 데이터 디렉터리입니다 |
+| `persistent_removal_log`                        | `true`이면 백그라운드 삭제 대기 중인 블롭 큐를 메타데이터 디스크의 `.metadata/blobs_to_remove.log`에 영구 저장하여, 재시작 후에도 제거된 파일의 블롭이 삭제되도록 합니다. `metadata_type=local`과 함께 사용합니다.                                                                  | `true`                                                      |
+| `metadata_removal_log_compaction_threshold`     | 로그 압축이 수행되는 기준이 되는 `.metadata/blobs_to_remove.log` 내 제거된 엔트리 수입니다.                                                                                                                                                  | `1000`                                                      |
 | `skip_access_check`                             | `true`이면 시작 시 디스크 접근 검사를 건너뜁니다.                                                                                                                                                                                     | `false`                                                     |
 | `header`                                        | 지정된 HTTP 헤더를 요청에 추가합니다. 여러 번 지정할 수 있습니다.                                                                                                                                                                            | *                                                           |
 | `request_payer`                                 | 요청자 지불 버킷에 액세스하려면 `requester`로 설정하십시오. 요청에 `x-amz-request-payer: requester` 헤더를 추가합니다.                                                                                                                              | -                                                           |
@@ -630,18 +635,20 @@ writer만 스냅샷을 지원하지 않는 버전으로 다운그레이드하는
 
 #### 기타 매개변수 {#azure-blob-storage-other-parameters}
 
-| 매개변수                             | 설명                                                       | 기본값                                                |
-| -------------------------------- | -------------------------------------------------------- | -------------------------------------------------- |
-| `metadata_path`                  | 로컬 메타데이터 디렉터리이며, `metadata_type=local`인 경우에만 사용됩니다.      | `<path>/disks/<disk_name>/`(`<path>`는 서버 데이터 디렉터리) |
-| `skip_access_check`              | 시작 시 수행되는 디스크 액세스 검사를 건너뜁니다. 인증이나 컨테이너 초기화는 비활성화하지 않습니다. | `false`                                            |
-| `metadata_keep_free_space_bytes` | 로컬 메타데이터 디스크에 여유 공간으로 남겨 둘 바이트 수입니다.                     | `0`                                                |
+| 매개변수                                        | 설명                                                                                                                   | 기본값                                                |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `metadata_path`                             | 로컬 메타데이터 디렉터리이며, `metadata_type=local`인 경우에만 사용됩니다.                                                                  | `<path>/disks/<disk_name>/`(`<path>`는 서버 데이터 디렉터리) |
+| `persistent_removal_log`                    | `true`이면 백그라운드 삭제 대기 중인 블롭 큐를 메타데이터 디스크의 `.metadata/blobs_to_remove.log`에 영구 저장하여, 재시작 후에도 삭제된 파일의 블롭이 계속 삭제되도록 합니다. | `true`                                             |
+| `metadata_removal_log_compaction_threshold` | `.metadata/blobs_to_remove.log`에서 삭제된 엔트리 수가 이 값에 도달하면 로그를 컴팩션합니다.                                                   | `1000`                                             |
+| `skip_access_check`                         | 시작 시 수행되는 디스크 액세스 검사를 건너뜁니다. 인증이나 컨테이너 초기화는 비활성화하지 않습니다.                                                             | `false`                                            |
+| `metadata_keep_free_space_bytes`            | 로컬 메타데이터 디스크에 여유 공간으로 남겨 둘 바이트 수입니다.                                                                                 | `0`                                                |
 
 작동하는 구성 예시는 integration tests 디렉터리에서 확인할 수 있습니다(예: [test&#95;merge&#95;tree&#95;azure&#95;blob&#95;storage](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_merge_tree_azure_blob_storage/configs/config.d/storage_conf.xml) 또는 [test&#95;azure&#95;blob&#95;storage&#95;zero&#95;copy&#95;replication](https://github.com/ClickHouse/ClickHouse/blob/master/tests/integration/test_azure_blob_storage_zero_copy_replication/configs/config.d/storage_conf.xml)).
 
 <Info>
-  **Zero-copy 복제는 프로덕션용으로는 아직 준비되지 않았습니다**
+  **Zero-copy 복제는 운영 환경용으로는 아직 준비되지 않았습니다**
 
-  ClickHouse 버전 22.8 이상에서는 zero-copy 복제가 기본적으로 비활성화되어 있습니다. 이 기능은 프로덕션 환경에서 사용하도록 권장되지 않습니다.
+  ClickHouse 버전 22.8 이상에서는 zero-copy 복제가 기본적으로 비활성화되어 있습니다. 이 기능은 운영 환경에서 사용하도록 권장되지 않습니다.
 </Info>
 
 ### 네이티브 Google Cloud Storage 사용 (실험적) {#native-gcs-storage}
@@ -684,7 +691,7 @@ SETTINGS disk = disk(
 
 #### 매개변수 {#native-gcs-storage-parameters}
 
-다음은 서버 구성에서 정의하는 디스크의 매개변수입니다. 사용자 SQL로 생성한 동적 `disk(...)` 정의에서도 동일한 매개변수를 사용할 수 있지만, 서버가 로컬 파일을 읽거나 서버 자신의 권한으로 동작하게 만드는 인증 정보 매개변수는 예외입니다. `service_account_key_file`은 무조건 거부되며(개인 키를 인라인으로 전달하려면 `service_account_key`를 사용하십시오), `from_env` 또는 `from_zk`를 통해 제공되는 인증 정보 매개변수도 마찬가지로 거부됩니다. 리터럴(Literal)로 지정한 `service_account_key`, 리터럴로 지정한 `google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token`, 그리고 `no_sign_request` 및 `use_environment_credentials = 0`은 허용됩니다. 이 중 어느 것도 포함하지 않는 정의는 Application Default Credentials로 폴백하며, 이 경우 서버의 아이덴티티가 사용될 수 있으므로 [`s3_allow_server_credentials_in_user_queries`](/ko/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) 설정의 적용을 받습니다.
+다음은 서버 구성에서 정의하는 디스크의 매개변수입니다. 사용자 SQL로 생성한 동적 `disk(...)` 정의에서도 동일한 매개변수를 사용할 수 있지만, 서버가 로컬 파일을 읽거나 서버 자신의 권한으로 동작하게 만드는 인증 정보 매개변수는 예외입니다. `service_account_key_file`은 무조건 거부됩니다(개인 키를 인라인으로 전달하려면 `service_account_key`를 사용하십시오). `service_account_key`, `google_adc_client_id`·`google_adc_client_secret`·`google_adc_refresh_token` 세 매개변수의 조합, 그리고 `no_sign_request` 및 `use_environment_credentials = 0`은 허용됩니다. 이 중 어느 것도 포함하지 않는 정의는 Application Default Credentials로 폴백하며, 이 경우 서버의 아이덴티티가 사용될 수 있으므로 [`s3_allow_server_credentials_in_user_queries`](/ko/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) 설정의 적용을 받습니다.
 
 | 매개변수                                                                           | 설명                                                                                                                                                                                                   | 기본값                                   |
 | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
@@ -709,9 +716,11 @@ SETTINGS disk = disk(
 | `readonly`                                                                     | 디스크에서 읽기만 허용합니다.                                                                                                                                                                                     | `false`                               |
 | `proxy`                                                                        | `s3` 디스크 유형과 동일한 형식의 프록시 구성입니다. 서버 전체의 `<proxy>` 섹션과 프록시 환경 변수도 적용됩니다. 프록시는 각 대상의 URL 스킴(scheme)에 따라 선택되므로, `google_adc_token_uri`에 대한 요청은 해당 스킴용 프록시를 사용합니다.                                        | -                                     |
 
-명시적 인증 정보 매개변수가 하나도 설정되지 않았고 `use_environment_credentials`가 `0`이 아니면, 클라이언트는 [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)(`GOOGLE_APPLICATION_CREDENTIALS` 환경 변수가 참조하는 키 파일 또는 GCE/GKE의 메타데이터 서버)로 폴백합니다.
+명시적 인증 정보 매개변수가 하나도 설정되지 않았고 `use_environment_credentials`가 `0`이 아니면, 클라이언트는 [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)로 폴백합니다. 이때 다음 소스 중 가장 먼저 확인되는 소스를 사용합니다.
 
-클라이언트는 메타데이터 서버에 요청하기 전에 먼저 `$HOME/.config/gcloud/`에서 `gcloud` 자격 증명 파일을 찾습니다. 이 디렉터리가 존재하지만 서버 프로세스가 읽을 수 없으면(예: 서버는 `clickhouse` 사용자로 실행되는데 `HOME`이 `/root`인 경우), 클라이언트는 메타데이터 서버로 폴백하지 않고 `Cannot open credentials file` 오류를 보고합니다. 이때는 `HOME`이 서버가 읽을 수 있는 디렉터리(예: `/var/lib/clickhouse`)를 가리키도록 설정하거나, `GOOGLE_APPLICATION_CREDENTIALS`를 명시적으로 설정하십시오.
+1. `GOOGLE_APPLICATION_CREDENTIALS` 환경 변수가 가리키는 자격 증명 파일입니다. 이 변수가 설정되어 있지만 파일을 읽을 수 없으면 요청이 `Cannot open credentials file` 오류와 함께 실패합니다.
+2. `gcloud`의 자격 증명 파일인 `$HOME/.config/gcloud/application_default_credentials.json`입니다. 서버 프로세스가 이 파일의 존재를 확인할 수 있는 경우에만 사용됩니다. 서버 프로세스에 탐색 권한이 없는 `HOME`이라면 서버 입장에서는 이 파일이 존재하지 않는 것과 같습니다. 예를 들어 공식 Docker 이미지의 기본 설정처럼 서버가 `clickhouse` 사용자로 실행되는데 `HOME`이 `/root`인 경우가 이에 해당합니다.
+3. GCE/GKE의 메타데이터 서버입니다. 인스턴스의 서비스 계정 또는 Workload Identity를 통해 파드에 바인딩된 서비스 계정이 사용됩니다.
 
 #### 네이티브 GCS 디스크에서 Apache Iceberg 사용하기 {#native-gcs-storage-iceberg}
 

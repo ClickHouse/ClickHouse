@@ -720,7 +720,7 @@ dictGetDescendants(dict_name, key, level)
 
 **引数**
 
-* `dict_name` — Dictionary 名。[`String`](/ja/reference/data-types/string)
+* `dict_name` — 辞書 名。[`String`](/ja/reference/data-types/string)
 * `key` — 確認するキー。[`const String`](/ja/reference/data-types/string)
 * `level` — 確認するキーの階層レベル。`level = 0` の場合は、末端まですべての子孫を返します。[`UInt8`](/ja/reference/data-types/int-uint)
 
@@ -730,7 +730,7 @@ dictGetDescendants(dict_name, key, level)
 
 **例**
 
-**Dictionary の第1レベルの子を取得する**
+**キーの第2レベルの子孫を取得する**
 
 ```sql title=Query
 CREATE TABLE hierarchy_source (id UInt64, parent_id UInt64, name String) ENGINE = Memory;

@@ -173,6 +173,31 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 * 0 — التحسين معطّل.
 * 1 — التحسين مُمكَّن.
 
+## optimize_insert_select_in_order {#optimize_insert_select_in_order}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "إعداد جديد لقراءة صفوف INSERT SELECT بترتيب مفتاح الفرز لجدول الوجهة."}]}]} />
+
+يقرأ صفوف `INSERT ... SELECT` بترتيب مفتاح الفرز لجدول الوجهة من نوع [MergeTree](/ar/reference/engines/table-engines/mergetree-family/mergetree)، إذا كان بإمكان `SELECT` إعادتها بهذا الترتيب دون فرز. ومثال ذلك `INSERT INTO dst SELECT * FROM src` عندما يكون للجدولين `ORDER BY` نفسه.
+
+وبذلك تصل كتل `SELECT` مرتّبةً مسبقًا، فلا حاجة إلى فرزها قبل كتابتها، ولا تتداخل أجزاء البيانات المُنشأة من حيث مفتاح الفرز، مما يجعل دمجها أقل تكلفة.
+
+يُطبَّق التحسين عند تحقق جميع الشروط التالية:
+
+* أن يتمكن `SELECT` من القراءة من جدوله بترتيب مفتاح الفرز لذلك الجدول، على غرار ما يفعله [optimize&#95;read&#95;in&#95;order](/ar/reference/settings/session-settings/optimize#optimize_read_in_order) مع `ORDER BY`، وأن يغطي هذا الترتيب مفتاح الفرز الكامل لجدول الوجهة. ويتطلب ذلك أن يكون `optimize_read_in_order` مفعّلًا.
+* أن يعيد `SELECT` أعمدة الجدول كما هي، مع إمكانية إعادة تسميتها أو إعادة ترتيبها أو تمريرها عبر استعلامات فرعية أو تصفيتها في `PREWHERE` (وعادةً ما يُنقل شرط `WHERE` إلى هناك). أما الدوال المطبّقة على الأعمدة، وعامل التصفية الذي يبقى في `WHERE`، و`ARRAY JOIN` و`JOIN` و`GROUP BY` و`ORDER BY` و`LIMIT` و`UNION`، فتؤدي إلى تعطيل التحسين، إذ تُدمج التدفقات المقروءة بالترتيب في تدفق واحد، مما يجعل حسابات الاستعلام أحادية الخيط.
+* أن تكون أعمدة مفتاح الفرز لجدول الوجهة ضمن قائمة الأعمدة المُدرَجة، وأن يعيدها `SELECT` بأنواع البيانات نفسها الموجودة في الجدول.
+* ألّا يكون لجدول الوجهة مفتاح تقسيم، أو أن يتكوّن مفتاح التقسيم الخاص به من دوال رتيبة للتعبير الأول في مفتاح الفرز، كما في `PARTITION BY toYYYYMM(time) ORDER BY (time, id)`.
+* أن تُكتب الصفوف بواسطة خيط تنفيذ واحد، أي أن تكون قيمة [max&#95;insert&#95;threads](/ar/reference/settings/session-settings/max-insert#max_insert_threads) تساوي 1، أو أن تكون قيمته التلقائية 1 (وهي محدودة بعدد أنوية وحدة المعالجة المركزية وبمقدار مساحة القرص المتاحة). أما مع وجود عدة خيوط تنفيذ للإدراج، فلا تُدمج تدفقات `SELECT` في تدفق واحد، كي تُقرأ الصفوف وتُفرز وتُكتب بالتوازي.
+* ألّا يعتمد جدول الوجهة ولا هدف أي عرض مُجسَّد مبني عليه على ترتيب الصفوف المُدرَجة ذات مفاتيح الفرز المتساوية، كما هو الحال في `ReplacingMergeTree` و`CollapsingMergeTree`.
+* ألّا يستخدم `SELECT` النسخ المتماثلة المتوازية.
+
+القيم الممكنة:
+
+* 0 — معطّل.
+* 1 — مفعّل.
+
 ## optimize_inverse_dictionary_lookup {#optimize_inverse_dictionary_lookup}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -1052,7 +1052,7 @@ spec:
 
 활성화하면 연산자가 Replicated 및 통합 테이블을 새 레플리카에 동기화합니다.
 
-각 레플리카 파드에는 `clickhouse.com/ReplicaInitialized` 준비 상태 게이트가 적용되므로, 연산자가 초기화를 완료한 후에만 새 레플리카가 공개 헤드리스 Service를 통해 게시됩니다. 초기화 과정에서는 `default` 데이터베이스가 Replicated 엔진으로 변환되고 스키마가 동기화됩니다. 그때까지 연산자와 다른 레플리카는 내부 Service를 통해 해당 레플리카에 연결합니다. `enableDatabaseSync: false`를 사용하면 연산자가 레플리카를 즉시 초기화된 것으로 표시하므로 준비 상태는 컨테이너 프로브만 따릅니다.
+각 레플리카 파드에는 `clickhouse.com/ReplicaInitialized` 준비 상태 게이트가 적용되므로, 연산자가 초기화를 완료한 후에만 새 레플리카가 공개 헤드리스 Service를 통해 게시됩니다. 초기화 과정에서는 `default` 데이터베이스가 Replicated 엔진으로 변환되고, 이전 볼륨을 가지고 다시 합류하는 레플리카가 Keeper에 재등록되며, 스키마가 동기화됩니다. 그때까지 연산자와 다른 레플리카는 내부 Service를 통해 해당 레플리카에 연결합니다. `enableDatabaseSync: false`를 사용하면 연산자가 레플리카를 즉시 초기화된 것으로 표시하므로 준비 상태는 컨테이너 프로브만 따릅니다.
 
 연산자는 데이터가 채워진 non-Replicated `default` 데이터베이스를 절대 삭제하지 않습니다. 이러한 레플리카도 스키마 준비 후 클라이언트 트래픽 처리를 시작하지만, 해당 데이터베이스 문제를 직접 해결할 때까지 클러스터는 이유가 `DefaultDatabaseNotReplicated`인 `SchemaInSync=False`를 보고합니다.
 
@@ -1310,6 +1310,19 @@ env:
 연산자는 리컨실리에이션 루프와 별개로 모든 클러스터의 외부에서 확인 가능한 상태를 주기적으로 관측합니다. 관측 대상은 `mntr` 명령으로 확인하는 Keeper 정족수(quorum), ClickHouse 레플리카 도달 가능 여부, 적용된 구성 다시 로드 revision, 그리고 `system.warnings`입니다. 관측된 상태가 바뀌면 해당 클러스터를 즉시 조정하므로, 상태 전환과 완료된 구성 다시 로드가 Kubernetes 이벤트나 다음 resync를 기다리지 않고 관측 인터벌 이내에 상태 조건에 반영됩니다.
 
 인터벌은 연산자의 `OBSERVE_INTERVAL` 환경 변수(기본값 `15s`)로 제어합니다. 이 값을 `0`으로 설정하면 관측이 비활성화되며, 이때 관측된 상태 전환은 `RESYNC_PERIOD` 주기에 맞춰서만 반영됩니다.
+
+## 객체 캐시 {#object-cache}
+
+연산자는 자신이 생성하는 모든 리소스에 `clickhouse.com/cluster` 레이블을 설정하며, 이 레이블이 지정된 Kubernetes 내장 객체만 캐시합니다. Secret, PersistentVolumeClaim, Job은 API 서버에서 직접 읽습니다. 따라서 감시(watch) 대상 네임스페이스에 관련 없는 객체가 있더라도 메모리 사용량(memory usage)이 늘어나지 않습니다.
+
+v0.0.8 이하 버전의 연산자는 일부 리소스에 이 레이블을 설정하지 않습니다. 해당 버전에서 업그레이드할 때는 `ENABLE_FILTERED_CACHE` 환경 변수를 `false`로 설정하여 모든 객체를 캐시하도록 하고, 일시 중지된 클러스터를 재개하십시오. Keeper 복제본(replicas)은 레이블을 적용하기 위해 한 번에 하나씩 재시작됩니다. 새 버전이 모든 클러스터를 조정하고 각 클러스터가 `ConfigurationInSync=True` 및 `ClusterSizeAligned=True`를 보고하면 이 변수를 제거하십시오.
+
+```yaml
+# in the operator Deployment spec
+env:
+- name: ENABLE_FILTERED_CACHE
+  value: "false"
+```
 
 ## 리컨실리에이션 일시 중지 {#pausing-reconciliation}
 

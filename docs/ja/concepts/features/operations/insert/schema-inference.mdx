@@ -1531,6 +1531,7 @@ DESC format(TSV, 'Hello, World!    42    [1, 2, 3]') settings column_names_for_s
 
 スキーマ推論で、自動的に推論された型の代わりに使用するカラム名と型のリストです。フォーマットは &#39;column&#95;name1 column&#95;type1, column&#95;name2 column&#95;type2, ...&#39; です。
 この設定を使用すると、自動的に推論できなかったカラムの型を指定したり、スキーマを最適化したりできます。
+この設定は、[自己記述型フォーマット](#self-describing-formats)である `Parquet`、`ORC`、`Arrow`、`ArrowStream`、`Avro`、`Native` でも機能します。その場合、データ内に保存されている型は、ヒントで指定した型に置き換えられます。
 
 **例**
 
@@ -1844,6 +1845,32 @@ $$)
 この情報は、構造を記述したヘッダーやバイナリ形式の型ツリー、表などの形で格納されます。
 このようなフォーマットのファイルからスキーマを自動的に推論する際、ClickHouse はデータのうち
 型に関する情報を含む部分を読み取り、ClickHouse テーブルのスキーマに変換します。
+
+`Parquet`、`ORC`、`Arrow`、`ArrowStream`、`Avro`、`Native` のデータを、保存されている型とは異なる型として読み取るには、[`schema_inference_hints`](#schema-inference-hints) 設定を使用します。
+
+**例**
+
+```sql
+DESC file('data.parquet')
+```
+
+```response
+┌─name─┬─type───┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt64 │              │                    │         │                  │                │
+│ name │ String │              │                    │         │                  │                │
+└──────┴────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
+
+```sql
+DESC file('data.parquet') SETTINGS schema_inference_hints = 'id UInt8, name LowCardinality(String)'
+```
+
+```response
+┌─name─┬─type───────────────────┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt8                  │              │                    │         │                  │                │
+│ name │ LowCardinality(String) │              │                    │         │                  │                │
+└──────┴────────────────────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
 
 ### 接尾辞 -WithNamesAndTypes が付くフォーマット {#formats-with-names-and-types}
 

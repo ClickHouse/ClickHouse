@@ -185,10 +185,10 @@ Este tutorial mostra como implantar e agendar um pipeline no dltHub para carrega
   </Step>
 
   <Step title="Verifique os dados no ClickHouse" id="7-verify-the-data">
-    Você pode usar a interface web ou a CLI [`clickhousectl`](/pt-BR/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) para verificar os dados carregados. Autentique-se uma única vez com `clickhousectl cloud auth login` e, em seguida, liste as tabelas:
+    Você pode usar a interface web ou a CLI [`clickhousectl`](/pt-BR/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) para verificar os dados carregados. Autentique-se uma única vez com `clickhousectl cloud auth login`, fixe sua organização com `clickhousectl cloud use --org <org-id-or-name>` (para encontrar a sua, use `clickhousectl cloud org list`) e, em seguida, liste as tabelas:
 
     ```bash
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLES FROM dlt"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SHOW TABLES FROM dlt"
     ```
 
     ```response
@@ -208,9 +208,9 @@ Este tutorial mostra como implantar e agendar um pipeline no dltHub para carrega
     Verifique o status das cargas e a contagem de linhas:
 
     ```bash
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
     ```
 
     Um `status` igual a `0` indica que o carregamento foi concluído com sucesso.

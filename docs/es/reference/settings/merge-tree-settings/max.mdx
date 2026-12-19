@@ -178,6 +178,16 @@ Número máximo de claves en una única actualización combinada de máscara de 
 también tiene en cuenta `max_rows_in_set` en los ajustes de consulta en segundo plano. Los valores inferiores
 a 2 desactivan la combinación.
 
+## max_shared_typed_paths_to_store_separately_in_compact_parts {#max_shared_typed_paths_to_store_separately_in_compact_parts}
+
+<SettingsInfoBlock type="UInt64" default_value="256" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "Nuevo ajuste. Las partes compactas almacenan por separado hasta 256 rutas tipadas SHARED de JSON; 0 mantiene la disposición anterior, que pueden leer las versiones más antiguas"}]}]} />
+
+En las partes compactas, las rutas tipadas declaradas como `SHARED` en un tipo JSON se almacenan como rutas tipadas ordinarias, cada una en sus propios subflujos, si el tipo tiene como máximo esta cantidad de ellas; de lo contrario, se almacenan juntas, como en las partes de formato amplio. Una parte compacta tiene un único archivo de datos, por lo que los subflujos separados no generan archivos adicionales, pero cada subflujo añade marcas y una entrada a la lista de subflujos de la parte. De este modo, una lectura acotada descomprime solo sus rutas.
+
+`0` - las rutas `SHARED` siempre se almacenan juntas. Las versiones anteriores a la 26.12 no pueden leer las partes que las almacenan por separado.
+
 ## max_table_size_bytes_compressed {#max_table_size_bytes_compressed}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

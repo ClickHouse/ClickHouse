@@ -40,6 +40,9 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 `number_of_free_entries_in_pool_to_lower_max_size_of_merge`, лимит снижается до `max_bytes_to_merge_at_min_space_in_pool`
 (обе настройки задаются в разделе `merge_tree` конфигурации).
 Файлы партиции, не уместившиеся в лимит, объединяются последующими слияниями. Не распространяется на слияния, при которых применяются файлы позиционного удаления.
+В таблице с порядком сортировки настройка также ограничивает общий размер объединяемых отсортированных серий; такое слияние разбивается на части по
+диапазонам ключа сортировки, каждая размером примерно вдвое больше `iceberg_data_file_size_lower_threshold_compaction`; каждая часть записывает один файл, части выполняются
+параллельно и фиксируются (коммит) независимо друг от друга.
 
 ## iceberg_compaction_max_rows_to_merge {#iceberg_compaction_max_rows_to_merge}
 

@@ -24,33 +24,15 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
 
   ### Setup {#setup}
 
-  <Tabs>
-    <Tab title="Maven">
-      ```xml
-      {/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
-      <dependency>
-          <groupId>com.clickhouse</groupId>
-          <artifactId>clickhouse-jdbc</artifactId>
-          <version>0.9.8</version>
-          <classifier>all</classifier>
-      </dependency>
-      ```
-    </Tab>
-
-    <Tab title="Gradle (Kotlin)">
-      ```kotlin
-      // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-      implementation("com.clickhouse:clickhouse-jdbc:0.9.8:all")
-      ```
-    </Tab>
-
-    <Tab title="Gradle">
-      ```groovy
-      // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-      implementation 'com.clickhouse:clickhouse-jdbc:0.9.8:all'
-      ```
-    </Tab>
-  </Tabs>
+  ```xml
+  {/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
+  <dependency>
+      <groupId>com.clickhouse</groupId>
+      <artifactId>clickhouse-jdbc</artifactId>
+      <version>0.10.0</version>
+      <classifier>all</classifier>
+  </dependency>
+  ```
 
   Если вы используете JDBC driver в приложении, которое требует добавления jar-файла в classpath, скачайте jar-файл по адресу:
 
@@ -90,21 +72,27 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   ### Свойства подключения {#connection-properties}
 
   Основные параметры конфигурации определены в разделе [Java-клиента](/ru/integrations/language-clients/java/client#client-configuration). Их следует передавать в драйвер без изменений. Драйвер также имеет ряд собственных свойств, не входящих в конфигурацию клиента; они перечислены ниже.
+  `Driver#getPropertyInfo` возвращает все свойства клиента и драйвера с их значениями по умолчанию и описаниями.
+  Для свойств с фиксированным набором значений, например `ssl_mode`, `compression.method` и `jdbc_sql_parser`, эти значения содержатся в `DriverPropertyInfo#choices`.
+  Среди вариантов для `ssl_mode` также есть `none` — псевдоним драйвера для `TRUST`. Для остальных свойств `choices` равно `null`.
+  Все результаты `Driver#getPropertyInfo` ссылаются на одни и те же массивы `choices`, поэтому не изменяйте их.
 
   **Свойства драйвера**:
 
-  | Свойство                            | По умолчанию | Описание                                                                                                                                                                                                                      |
-  | ----------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `disable_frameworks_detection`      | `true`       | Отключает определение фреймворков по User-Agent                                                                                                                                                                               |
-  | `jdbc_ignore_unsupported_values`    | `false`      | Подавляет `SQLFeatureNotSupportedException`, если это не влияет на работу драйвера                                                                                                                                            |
-  | `clickhouse.jdbc.v1`                | `false`      | Использует старую реализацию JDBC вместо новой                                                                                                                                                                                |
-  | `default_query_settings`            | `null`       | Позволяет передавать настройки запроса по умолчанию при выполнении запросов                                                                                                                                                   |
-  | `jdbc_resultset_auto_close`         | `true`       | Автоматически закрывает `ResultSet` при закрытии `Statement`                                                                                                                                                                  |
-  | `beta.row_binary_for_simple_insert` | `false`      | Использует реализацию `PreparedStatement` на основе записи `RowBinary`. Работает только для запросов `INSERT INTO ... VALUES`.                                                                                                |
-  | `jdbc_resultset_auto_close`         | `true`       | Автоматически закрывает `ResultSet` при закрытии `Statement`                                                                                                                                                                  |
-  | `jdbc_use_max_result_rows`          | `false`      | Включает использование свойства сервера `max_result_rows` для ограничения количества строк, возвращаемых запросом. Если параметр включен, он переопределяет заданный пользователем режим overflow. Подробности см. в JavaDoc. |
-  | `jdbc_sql_parser`                   | `JAVACC`     | Определяет, какой SQL-парсер использовать. Возможные значения: `ANTLR4`, `ANTLR4_PARAMS_PARSER`, `JAVACC`.                                                                                                                    |
-  | `remember_last_set_roles`           | `true`       | Запоминает последние заданные роли для соединения.                                                                                                                                                                            |
+  | Свойство                                    | По умолчанию | Описание                                                                                                                                                                                                                                                                                                           |
+  | ------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | `disable_frameworks_detection`              | `false`      | Отключает определение фреймворков по User-Agent                                                                                                                                                                                                                                                                    |
+  | `jdbc_ignore_unsupported_values`            | `false`      | Подавляет `SQLFeatureNotSupportedException`, если это не влияет на работу драйвера                                                                                                                                                                                                                                 |
+  | `clickhouse.jdbc.v1`                        | `false`      | Использует старую реализацию JDBC вместо новой                                                                                                                                                                                                                                                                     |
+  | `default_query_settings`                    | `null`       | Позволяет передавать настройки запроса по умолчанию при выполнении запросов                                                                                                                                                                                                                                        |
+  | `jdbc_resultset_auto_close`                 | `true`       | Автоматически закрывает `ResultSet` при закрытии `Statement`                                                                                                                                                                                                                                                       |
+  | `beta.row_binary_for_simple_insert`         | `false`      | Использует реализацию `PreparedStatement` на основе записи `RowBinary`. Работает только для запросов `INSERT INTO ... VALUES`. Механизм записи не преобразует `String` в другой тип: см. раздел [Внутреннее устройство PreparedStatement](#preparedstatement-internals).                                           |
+  | `jdbc_resultset_auto_close`                 | `true`       | Автоматически закрывает `ResultSet` при закрытии `Statement`                                                                                                                                                                                                                                                       |
+  | `jdbc_use_max_result_rows`                  | `false`      | Включает использование свойства сервера `max_result_rows` для ограничения количества строк, возвращаемых запросом. Если параметр включен, он переопределяет заданный пользователем режим overflow. Подробности см. в JavaDoc.                                                                                      |
+  | `jdbc_sql_parser`                           | `JAVACC`     | Определяет, какой SQL-парсер использовать. Возможные значения: `ANTLR4`, `ANTLR4_PARAMS_PARSER`, `JAVACC`.                                                                                                                                                                                                         |
+  | `remember_last_set_roles`                   | `true`       | Запоминает последние заданные роли для соединения.                                                                                                                                                                                                                                                                 |
+  | `jdbc_multi_dimensional_array_element_type` | `true`       | Для многомерного массива `Array.getBaseTypeName()` и `Array.getBaseType()` возвращают тип элемента, то есть массив следующего уровня. Установите значение `false`, чтобы возвращался самый внутренний тип, не являющийся массивом, как в предыдущих версиях. См. раздел **Метаданные типа элемента массива** ниже. |
+  | `jdbc_json_parser_factory`                  | `null`       | Полное квалифицированное имя класса `JsonParserFactory` для результатов `JSONEachRow` (бета). Класс должен иметь публичный конструктор без аргументов. См. [Наборы результатов JSONEachRow](#jsoneachrow).                                                                                                         |
 
   <Info>
     **Настройки сервера**
@@ -138,7 +126,7 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
 
   ```sql
   jdbc:ch:http://localhost:8123/?user=default&password=password&client_name=my-app-01
-  // credentials should be passed in `Properties`. Here it is just for example.
+  // credentials shoud be passed in `Properties`. Here it is just for example.
   ```
 
   Примечание: кодировать JDBC URL или свойства в формате URL не нужно — они будут закодированы автоматически.
@@ -148,6 +136,67 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   Мы намеренно не добавляем настройки по умолчанию в свойства подключения, чтобы избежать проблем с профилями только для чтения.
   Однако некоторым пользователям необходимо передавать настройки формата (например, для чтения JSON как String), и в таких случаях мы рекомендуем использовать профиль `readonly=2`.
   Подробнее о профилях только для чтения читайте [здесь](/ru/concepts/features/configuration/settings/constraints-on-settings#read-only).
+
+  ### Ожидание завершения запроса {#wait-end-of-query}
+
+  HTTP-параметр `wait_end_of_query` определяет, когда сервер начинает отправлять ответ.
+  Драйвер не задаёт его для операторов, выполняемых приложением. Поэтому действует серверное значение по умолчанию `0`, и сервер передаёт строки результирующего набора по мере выполнения запроса.
+  При `wait_end_of_query=1` сервер накапливает полный ответ и отправляет его только после завершения запроса.
+
+  Чтобы включить этот режим для соединения, задайте свойству `clickhouse_setting_wait_end_of_query` значение `1` в свойствах соединения или добавьте `clickhouse_setting_wait_end_of_query=1` в JDBC URL:
+
+  ```java
+  Properties properties = new Properties();
+  properties.setProperty("user", "default");
+  properties.setProperty("password", getPassword());
+  properties.put(ClientConfigProperties.serverSetting("wait_end_of_query"), "1"); // clickhouse_setting_wait_end_of_query
+
+  Connection conn = Driver.connect("jdbc:ch:http://localhost:8123/", properties);
+  ```
+
+  Чтобы включить её для одного оператора, используйте метод `com.clickhouse.jdbc.StatementImpl#getLocalSettings` (см. [Идентификация операций](#operation-identification)):
+
+  ```java
+  StatementImpl stmt = (StatementImpl) conn.createStatement();
+  stmt.getLocalSettings().waitEndOfQuery(true);
+  ```
+
+  Драйвер передаёт это свойство в параметре URL `wait_end_of_query`. Этот параметр не является настройкой, и сервер считывает его ещё до разбора запроса. Поэтому:
+
+  * Профиль с `readonly=1` принимает этот параметр. Не указывайте в свойстве имя настройки `http_wait_end_of_query`: профиль с `readonly=1` его отклоняет.
+  * Включить его через предложение `SETTINGS` в запросе нельзя. Сервер отклоняет `SETTINGS wait_end_of_query=1` как неизвестную настройку, а `SETTINGS http_wait_end_of_query=1` никак не влияет на ответ.
+
+  Настройка сервера [`http_wait_end_of_query`](/ru/reference/settings/session-settings#http_wait_end_of_query) задаёт значение по умолчанию для этого параметра. Чтобы включить его для всех HTTP-запросов пользователя, задайте его в профиле настроек этого пользователя.
+
+  | Поведение                                                                                                                          | `wait_end_of_query=0` (по умолчанию)                                                                                                                                                                                                       | `wait_end_of_query=1`                                                                                                                                                                                                                 |
+  | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | Первая строка результирующего набора                                                                                               | Доступна, когда сервер отправляет первые данные.                                                                                                                                                                                           | Доступна только после завершения запроса.                                                                                                                                                                                             |
+  | Ресурсы сервера                                                                                                                    | Сервер отправляет данные по мере выполнения запроса.                                                                                                                                                                                       | Сервер хранит ответ целиком. При значении [`http_response_buffer_size`](/ru/reference/settings/session-settings#http_response_buffer_size) по умолчанию `0` он записывает каждый ответ во временный файл на своём диске, даже небольшой. |
+  | Счётчик обновлений (update count) для `executeUpdate` и `executeBatch`                                                             | Этот параметр не влияет на значение. Если оператор не возвращает результирующий набор, сервер отправляет сводку после завершения его выполнения.                                                                                           | Этот параметр не влияет на значение.                                                                                                                                                                                                  |
+  | Статистика запроса с результирующим набором, например атрибуты спана `db.response.returned_rows` и `clickhouse.response.read_rows` | Может быть неполной. Сервер отправляет заголовок `X-ClickHouse-Summary` до первых строк, поэтому заголовок содержит сведения о ходе выполнения только на этот момент, а `result_rows` может быть равно `0`.                                | Полная.                                                                                                                                                                                                                               |
+  | Ошибка при выполнении запроса                                                                                                      | Если сервер уже отправил строки, `ResultSet.next()` может вернуть их до того, как выбросит исключение. Последняя из этих строк может содержать неверные значения, поскольку драйвер считывает часть сообщения об ошибке как данные строки. | `executeQuery` выбрасывает `SQLException` с кодом ошибки сервера. Приложение не получает ни одной строки.                                                                                                                             |
+
+  Рекомендации:
+
+  * Для запросов, возвращающих много строк, оставляйте значение по умолчанию. Приложение может обрабатывать строки прямо во время выполнения запроса, а сервер не хранит результат.
+  * Используйте `wait_end_of_query=1` для запросов с небольшим результатом, если приложению нужна полная статистика или если оно должно получить ошибку до начала обработки строк.
+  * При `wait_end_of_query=1` драйвер не получает данных до завершения запроса. Задайте тайм-аут сокета больше, чем время выполнения самого долгого запроса. Он задаётся свойством `socket_timeout` (по умолчанию `0`, то есть без тайм-аута) и изменяется методом `Connection#setNetworkTimeout`.
+
+  ### Сеансы и тайм-ауты {#sessions}
+
+  Свойство `clickhouse_setting_session_id` (в свойствах соединения или в JDBC URL) задаёт сеанс ClickHouse для соединения. В рамках одного сеанса сервер выполняет одновременно только один запрос.
+
+  После тайм-аута сокета (свойство `socket_timeout` или `Connection#setNetworkTimeout`) сервер продолжает выполнять запрос. Запрос, который не отправляет никаких данных до своего завершения (например, aggregation), выполняется до конца. До этого момента любой оператор с тем же идентификатором сеанса завершается исключением `SQLException` с кодом ошибки `373` (`SESSION_IS_LOCKED`), в том числе в новом соединении.
+
+  Чтобы остановить длительный запрос в рамках сеанса, используйте следующие методы. По умолчанию они останавливают запрос на сервере:
+
+  * `Statement#setQueryTimeout` задаёт настройку сервера `max_execution_time`: по достижении лимита сервер останавливает запрос, и сеанс освобождается. При `async=true` драйвер применяет тайм-аут запроса только на стороне клиента, и сеанс остаётся заблокированным, как после тайм-аута сокета.
+  * `Statement#cancel()` отправляет `KILL QUERY` для запроса этого оператора отдельным запросом вне сеанса. Как только запрос останавливается, сеанс освобождается. `KILL QUERY` выполняется без `SYNC`, поэтому `cancel()` может вернуть управление ещё до остановки запроса: оператор, запущенный в этот промежуток, завершится с ошибкой `SESSION_IS_LOCKED`.
+
+  Тайм-аут сокета должен быть больше тайм-аута запроса. Чтобы освободить сеанс после тайм-аута сокета:
+
+  * Если никакой код не вызывал `Connection#setNetworkTimeout` для соединения, вызовите `Statement#cancel()` у того же оператора.
+  * После вызова `Connection#setNetworkTimeout` с исполнителем (его также может вызвать пул соединений) драйвер закрывает соединение при тайм-ауте сокета. Затем отправьте `KILL QUERY ... SYNC` для идентификатора запроса (`StatementImpl#getLastQueryId()`) через соединение без сеанса. Если запрос уже завершился, серверы версии 26.11 и новее возвращают `NOTHING_TO_KILL` (код `785`).
 
   ### Идентификация клиента {#client-identification}
 
@@ -167,10 +216,14 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   Оба способа дадут следующее значение `http_user_agent` в журнале запросов:
 
   ```
-  my-app-01/1.0 jdbc-v2/0.9.7 clickhouse-java-v2/0.9.6 (Linux; jvm:17.0.17) Apache-HttpClient/5.4.4
+  my-app-01/1.0 jdbc-v2/0.12.0 clickhouse-java-v2/0.12.0 (lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)
   ```
 
+  Чтобы добавить пары «ключ — значение» в группу комментариев заголовка, задайте свойство `client_id_metadata`. Например,
+  `client_id_metadata=fv=flink/2.0.0,api=table` даёт результат `(fv:flink/2.0.0; api:table; lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)`.
+
   **Примечание:** Рекомендуем использовать формат `app_name/version` для свойства `client_name` — это помогает идентифицировать приложение в журнале запросов.
+  Для идентификации приложения используйте имя клиента. Не задавайте для этого пользовательский HTTP-заголовок `User-Agent`: он заменяет часть заголовка, относящуюся к приложению, включая `jdbc-v2/<version>`.
 
   ### Идентификация операции {#operation-identification}
 
@@ -232,7 +285,7 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
 
   #### Начальная конфигурация {#initial-configuration}
 
-  Чтобы настроить начальную JWT-аутентификацию в JDBC, передайте свойство `bearer_token` в свойствах подключения или непосредственно в JDBC URL:
+  Чтобы настроить начальную JWT-аутентификацию в JDBC, передайте свойство `bearer_token` в свойствах подключения:
 
   ```java showLineNumbers
   import java.sql.Connection;
@@ -248,11 +301,9 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   }
   ```
 
-  Эквивалентный URL:
-
-  ```plaintext
-  jdbc:ch:https://your-service.clickhouse.cloud:8443?bearer_token=<your_jwt_token>
-  ```
+  <Warning>
+    Драйвер также считывает `bearer_token` из JDBC URL, но не указывайте токен в URL: приложения, пулы соединений и инструменты часто записывают URL в журналы и сообщения об ошибках. Используйте URL с `https://`, чтобы токен передавался по сети в зашифрованном виде.
+  </Warning>
 
   #### Обновление токена в среде выполнения {#updating-token-at-runtime}
 
@@ -321,7 +372,8 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
     * `rs.getByte(1)` может вернуть значение типа `Byte` из столбца `Int16`, если оно помещается в `Byte`.
   * Преобразование из более широкого типа в более узкий не рекомендуется из-за риска повреждения данных.
   * Тип `Bool` также может использоваться как число.
-  * Все числовые типы можно считывать как `java.lang.String`.
+  * Все числовые типы можно считывать как `java.lang.String`. О текстовом представлении значений `Float64` см. раздел [Значения Decimal и Float64 в запросах](#decimal-and-float64-values-in-queries).
+  * Значение `BigDecimal`, заданное через `PreparedStatement#setBigDecimal`, может потерять точность в условии запроса. См. раздел [Значения Decimal и Float64 в запросах](#decimal-and-float64-values-in-queries).
   * При сохранении `Float.MAX_VALUE` из Java как `Float` возникает проблема (https://github.com/ClickHouse/clickhouse-java/issues/809). Если сохранить то же значение как `Double`, проблема исчезает.
 
   **Строковые типы**
@@ -331,8 +383,8 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   | String         | VARCHAR  | java.lang.String |
   | FixedString    | VARCHAR  | java.lang.String |
 
-  * `String` можно считывать только как `java.lang.String` или `byte[]`.
-  * `FixedString` считывается как есть и дополняется нулями до длины столбца. (Например, `FixedString(10)` для `'John'` будет считан как `'John\0\0\0\0\0\0\0\0\0'`.)
+  * `String` можно прочитать только как `java.lang.String` или `byte[]`.
+  * Значения `FixedString(N)` дополняются нулевыми байтами (`\0`) до длины `N` байт. `getString(...)`, а также `getObject(...)`, если он возвращает `String`, усекают значение после последнего корректного символа UTF-8: удаляются концевые символы `\0` и неполный многобайтовый символ в конце (декодируемый как `U+FFFD`). Например, `FixedString(10)` со значением `'John'` читается как `'John'`. `getBytes(...)`, `getBinaryStream(...)` и `getObject(..., byte[].class)` возвращают все `N` байт.
 
   **Типы перечислений**
 
@@ -389,20 +441,21 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
 
   Общие правила соответствия для массивов:
 
-  | Тип ClickHouse                             | `getBaseTypeName()`                               | `getBaseType()`                          |
-  | ------------------------------------------ | ------------------------------------------------- | ---------------------------------------- |
-  | `Array(<Примитивный тип>)`                 | `<Примитивный тип>`                               | `<Примитивный тип JDBC>`                 |
-  | `Array(<Parameterized Type>(<N>))`         | `<Параметризованный тип>(<N>)`                    | `<тип JDBC базового типа>`               |
-  | `Array(Nullable(<Type>))`                  | `Nullable(<Type>)`                                | `<тип JDBC внутреннего типа>`            |
-  | `Array(LowCardinality(<Type>))`            | `LowCardinality(<Type>)`                          | `<тип JDBC внутреннего типа>`            |
-  | `Array(Array(...(<Type>)))`                | `<Type>` (элемент на самом глубоком уровне)       | `<JDBC-тип самого внутреннего элемента>` |
-  | `Array(Tuple(...))`                        | `Tuple(...)` (полное определение)                 | `OTHER`                                  |
-  | `Array(Enum8(...))` / `Array(Enum16(...))` | `Enum8(...)` / `Enum16(...)` (полное определение) | `VARCHAR`                                |
+  | Тип ClickHouse                             | `getBaseTypeName()`                                          | `getBaseType()`               |
+  | ------------------------------------------ | ------------------------------------------------------------ | ----------------------------- |
+  | `Array(<Примитивный тип>)`                 | `<Примитивный тип>`                                          | `<Примитивный тип JDBC>`      |
+  | `Array(<Parameterized Type>(<N>))`         | `<Параметризованный тип>(<N>)`                               | `<тип JDBC базового типа>`    |
+  | `Array(Nullable(<Type>))`                  | `Nullable(<Type>)`                                           | `<тип JDBC внутреннего типа>` |
+  | `Array(LowCardinality(<Type>))`            | `LowCardinality(<Type>)`                                     | `<тип JDBC внутреннего типа>` |
+  | `Array(Array(...(<Type>)))`                | `Array(...(<Type>))` (следующий уровень вложенности массива) | `ARRAY`                       |
+  | `Array(Tuple(...))`                        | `Tuple(...)` (полное определение)                            | `OTHER`                       |
+  | `Array(Enum8(...))` / `Array(Enum16(...))` | `Enum8(...)` / `Enum16(...)` (полное определение)            | `VARCHAR`                     |
 
   Примечания к приведённым выше правилам:
 
   * Типы-обёртки (`Nullable`, `LowCardinality`) сохраняются в `getBaseTypeName()`, но `getBaseType()` возвращает JDBC-код внутреннего типа.
-  * Вложенные массивы в метаданных представлены в развёрнутом виде: `getBaseTypeName()` возвращает тип самого глубоко вложенного элемента, не являющегося массивом, а не тип непосредственного дочернего элемента.
+  * В метаданных вложенные массивы не преобразуются в плоское представление: `getBaseTypeName()` возвращает непосредственный дочерний тип, то есть следующий уровень массива, а `getBaseType()` возвращает `ARRAY`. Столбец `VALUE` в `getResultSet()` имеет тот же тип; чтобы прочитать следующий уровень, вызовите для него `getArray()`.
+    Чтобы вернуть прежнее поведение, задайте свойство драйвера `jdbc_multi_dimensional_array_element_type=false`: тогда `getBaseTypeName()` и `getBaseType()` на каждом уровне массива возвращают самый внутренний тип, не являющийся массивом (`Int32` и `INTEGER` для `Array(Array(Int32))`). Метаданные столбца `VALUE` в `getResultSet()` всегда указывают на следующий уровень массива, и это свойство на них не влияет.
   * Параметризованные типы (`FixedString(N)`, полные определения `Enum`/`Tuple`) сохраняют свои параметры в `getBaseTypeName()`.
 
   **Примеры:**
@@ -429,8 +482,8 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   | Array(Nullable(String))                                                    | Nullable(String)                                                    | VARCHAR         |
   | Array(LowCardinality(String))                                              | LowCardinality(String)                                              | VARCHAR         |
   | Array(LowCardinality(Nullable(String)))                                    | LowCardinality(Nullable(String))                                    | VARCHAR         |
-  | Array(Array(Int32))                                                        | Int32                                                               | INTEGER         |
-  | Array(Array(Array(String)))                                                | String                                                              | VARCHAR         |
+  | Array(Array(Int32))                                                        | Array(Int32)                                                        | ARRAY           |
+  | Array(Array(Array(String)))                                                | Array(Array(String))                                                | ARRAY           |
   | Array(Tuple(name String, val Int32))                                       | Tuple(name String, val Int32)                                       | OTHER           |
   | Array(Enum8(&#39;alpha&#39; = 1, &#39;beta&#39; = 2, &#39;gamma&#39; = 3)) | Enum8(&#39;alpha&#39; = 1, &#39;beta&#39; = 2, &#39;gamma&#39; = 3) | VARCHAR         |
 
@@ -650,25 +703,25 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   | ----------------------- | --------------- | ------------------------ |
   | UUID                    | OTHER           | java.util.UUID           |
   | IPv4                    | OTHER           | java.net.Inet4Address    |
-  | IPv6                    | OTHER           | java.net.Inet6Address    |
-  | JSON                    | OTHER           | java.lang.String         |
+  | IPv6                    | OTHER           | java.net.InetAddress     |
+  | JSON                    | OTHER           | java.util.Map            |
   | AggregateFunction       | OTHER           | (двоичное представление) |
   | SimpleAggregateFunction | (обернутый тип) | (обернутый класс)        |
 
   * `UUID` не входит в стандарт JDBC. Однако он входит в состав JDK. По умолчанию метод `getObject()` возвращает объект `java.util.UUID`.
   * `UUID` можно считывать и записывать как `String` с помощью метода `getObject(columnIndex, String.class)`.
-  * `IPv4` и `IPv6` не относятся к стандартным типам JDBC. Однако они входят в JDK. По умолчанию метод `getObject()` возвращает `java.net.Inet4Address` и `java.net.Inet6Address`.
+  * `IPv4` и `IPv6` не относятся к стандартным типам JDBC. Однако они входят в JDK. По умолчанию метод `getObject()` возвращает `java.net.Inet4Address` и `java.net.Inet6Address`. Значение `IPv6` с отображением IPv4 (`::ffff:a.b.c.d`) возвращается как `java.net.Inet4Address`. Поэтому для `IPv6` метод `ResultSetMetaData#getColumnClassName` возвращает `java.net.InetAddress`.
   * `IPv4` и `IPv6` можно считывать и записывать как `String` с помощью метода `getObject(columnIndex, String.class)`.
 
   **Тип JSON**
 
-  По умолчанию тип JSON сопоставляется с `Map<String, Object>`, где ключи — это ключи объекта JSON, а значения — значения объекта JSON.
+  По умолчанию `getObject()` возвращает значение `JSON` в виде `Map<String, Object>`. Этот Map плоский: каждый ключ — это путь к значению в объекте JSON, а вложенный объект не превращается во вложенный Map. Массив объектов представляется как `List` таких плоских словарей.
   Например:
 
   ```json
   {
       "key1": "value1",
-      "key2": ["value2", "value3"]
+      "key2": ["value2", "value3"],
       "key3": {
           "key4": "value4",
           "key5": "value5"
@@ -676,32 +729,33 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   }
   ```
 
-  будет преобразовано в:
+  возвращается как:
 
   ```java
   Map<String, Object> map = new HashMap<>();
   map.put("key1", "value1");
   map.put("key2", Arrays.asList("value2", "value3"));
-  map.put("key3", new HashMap<String, Object>() {{
-      put("key4", "value4");
-      put("key5", "value5");
-  }});
+  map.put("key3.key4", "value4");
+  map.put("key3.key5", "value5");
   ```
 
-  Существует более удобный способ читать JSON как строку: передать настройку сервера `jdbc_read_json_as_string=true` в свойства подключения.
-  Это заставляет драйвер возвращать значения JSON в виде строки, которые можно распарсить с помощью любой JSON-библиотеки.
+  Чтобы прочитать значение `JSON` как `String`, например, чтобы разобрать его с помощью JSON-библиотеки, задайте настройку сервера `output_format_binary_write_json_as_string=1` в свойствах соединения (свойство `clickhouse_setting_output_format_binary_write_json_as_string`).
+  После этого `getString()` и `getObject()` возвращают JSON-текст значения, например `{"key1":"value1","key2":["value2","value3"],"key3":{"key4":"value4","key5":"value5"}}`.
+  Задавайте её в свойствах соединения или в URL, а не только в профиле настроек или предложении `SETTINGS`: драйвер использует это свойство для чтения столбца, и без него результат может не содержать строк или содержать неверные значения, причём без сообщения об ошибке ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)).
+  Пользователь с профилем `readonly=1` не может изменить эту настройку (см. **Профили только для чтения** в разделе «Свойства соединения»).
+  `ResultSetMetaData#getColumnClassName` возвращает `java.lang.Object` для JSON-столбца, даже когда эта настройка включена.
 
   ```java
   Properties properties = new Properties();
   properties.setProperty(
                   ClientConfigProperties.serverSetting(ServerSettings.OUTPUT_FORMAT_BINARY_WRITE_JSON_AS_STRING),
                   "1");
-  try (Connection conn = DriverManager.getConnection(url, properties)) {
-       try (ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
-          while (rs.next()) {
-              String json = rs.getString("json");
-              // ...
-          }
+  try (Connection conn = DriverManager.getConnection(url, properties);
+       Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
+      while (rs.next()) {
+          String json = rs.getString("json");
+          // ...
       }
   }
   ```
@@ -714,6 +768,55 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_64bit_floats"), "0");
   properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "0");
   ```
+
+  ### Внутренние компоненты PreparedStatement {#preparedstatement-internals}
+
+  То, как `PreparedStatement` передаёт значения параметров, зависит от оператора и от свойства соединения `beta.row_binary_for_simple_insert`:
+
+  * Драйвер передаёт значения в формате `RowBinary`, а не в тексте SQL-запроса, только если выполняются все следующие условия:
+    * Параметр `beta.row_binary_for_simple_insert` имеет значение `true` (по умолчанию — `false`).
+    * Оператор имеет вид `INSERT INTO ... VALUES` с одним списком `VALUES`, и каждое значение в этом списке — `?`. Например, `INSERT INTO t VALUES (?, ?)` или `INSERT INTO t (c1, c2) VALUES (?, ?)`.
+    * Вставка выполняется в таблицу, которую драйвер может определить по оператору, а не в табличную функцию (`INSERT INTO FUNCTION ...`).
+  * Во всех остальных случаях драйвер подставляет значения в текст SQL на стороне клиента, а затем отправляет этот текст на сервер.
+    Это относится к любому запросу `SELECT`, любому `INSERT INTO ... SELECT` и любому `INSERT`, в списке `VALUES` которого есть литерал, функция или выражение (`VALUES (1, ?)`, `VALUES (now(), ?)`, `VALUES (? + 1)`), а также к `INSERT` с несколькими списками `VALUES`.
+
+  То же правило действует и для `executeBatch()`.
+
+  Эти два подхода по-разному обрабатывают значение типа `String`:
+
+  * Модуль записи `RowBinary` знает типы столбцов таблицы и не преобразует `String` в другой тип. Начиная с версии `0.12.0`, он принимает отличное от `null` значение `String` из `setString()`, `setNString()` и методов `setObject()` только для столбцов типа `String`, `FixedString`, `Enum8`, `Enum16`, `JSON`, `Dynamic` или `Variant` (в том числе внутри `Nullable`, `LowCardinality` и `SimpleAggregateFunction`). Для столбца любого другого типа, в том числе для столбца `AggregateFunction`, сеттер выбрасывает `SQLException` с SQL state `22000` (метод `setObject()` с целевым SQL-типом даты или времени сначала проверяет целевой тип и выбрасывает собственное `SQLException`). Привязывайте значение с помощью сеттера для соответствующего типа Java, например `setInt()`, `setLong()`, `setBigDecimal()` или `setObject()` с `BigInteger` или `UUID`.
+  * В тексте SQL-запроса драйвер не знает типов столбцов. Он отправляет `String` как литерал, заключённый в кавычки, а сервер сам преобразует его в тип столбца по своим правилам.
+
+  ### Значения Decimal и Float64 в запросах {#decimal-and-float64-values-in-queries}
+
+  В тексте SQL ([Внутреннее устройство PreparedStatement](#preparedstatement-internals)) методы `setBigDecimal()` и `setObject()` записывают `BigDecimal` с помощью `BigDecimal.toString()` без кавычек, например `123.45` или `1E+20`.
+  ClickHouse интерпретирует число без кавычек, содержащее десятичный разделитель или порядок либо не помещающееся в 64 бита, как `Float64` (15–17 значащих цифр).
+  Поэтому условие вида `WHERE col_decimal < ?` может дать неверный результат для столбцов `Decimal` с высокой точностью. Если же `?` целиком занимает место значения в `INSERT INTO ... VALUES (?, ?)`, полная точность сохраняется.
+
+  Чтобы сохранить точность, задайте значение с помощью `setString()` и приведите его к типу столбца. Выражение сохраняет тип `Decimal`, в том числе в `SELECT` и в арифметических операциях:
+
+  ```java
+  public List<BigDecimal> findBelowThreshold(Connection conn, BigDecimal threshold) throws SQLException {
+      String sql = "SELECT col_decimal FROM test_table WHERE col_decimal < CAST(? AS Decimal(38, 10))";
+      List<BigDecimal> results = new ArrayList<>();
+      try (PreparedStatement ps = conn.prepareStatement(sql)) {
+          // toPlainString() prevents scientific notation (for example 1E+20)
+          ps.setString(1, threshold.toPlainString());
+          try (ResultSet rs = ps.executeQuery()) {
+              while (rs.next()) {
+                  results.add(rs.getBigDecimal(1));
+              }
+          }
+      }
+      return results;
+  }
+  ```
+
+  * `toDecimal64(?, S)`, `toDecimal128(?, S)` и `toDecimal256(?, S)` также работают, но только с `setString()`.
+  * Без приведения типа строковое значение работает только при сравнении со столбцом типа `Decimal`, например `WHERE col_decimal < ?`. В выражениях `? + 1`, `abs(?)` или `SELECT ?` значение имеет тип `String`.
+  * В client-v2 типизированный [параметр запроса](/ru/integrations/language-clients/java/client#querystring-sqlquery-mapltstring-object-queryparams-querysettings-settings), например `{threshold:Decimal(38, 10)}`, сохраняет полную точность.
+
+  `ResultSet#getString` для столбца типа `Float64` использует `Double.toString(double)`. Поэтому текстовое представление может отличаться от того, что возвращает сервер, например `1.0E-4` вместо `0.0001` и `1.0E7` вместо `10000000`.
 
   ### Работа с датами, временем и часовыми поясами {#handling-dates-times-and-timezones}
 
@@ -766,6 +869,55 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### Закрытие `ResultSet` до завершения чтения {#closing-a-resultset-before-the-end}
+
+  Если приложение закрывает `ResultSet`, не прочитав все строки, драйвер считывает оставшуюся часть ответа и отбрасывает её, чтобы пул мог повторно использовать HTTP-соединение. То же относится и к `Statement#close()`. Сервер не прерывает выполнение запроса и отправляет результат целиком. Поэтому при большом объёме результата `close()` может выполняться столько же времени, сколько весь запрос.
+
+  Если на этот раз кратко:
+
+  * Добавьте в запрос `LIMIT`, если приложению нужна только часть строк.
+  * Используйте `Statement#setMaxRows` вместе со свойством соединения `jdbc_use_max_result_rows=true`: в этом случае драйвер передаёт [`max_result_rows`](/ru/reference/settings/session-settings/max-result#max_result_rows) с `result_overflow_mode = 'break'`. Без этого свойства `setMaxRows` ограничивает только строки `ResultSet`, а `close()` считывает весь результат.
+  * Используйте `Statement#setQueryTimeout(seconds)`: драйвер передаёт [`max_execution_time`](/ru/reference/settings/session-settings/max-execution#max_execution_time) (кроме случаев с `async=true`).
+  * Чтобы остановить выполняющийся запрос, вызовите `Statement#cancel()` во время закрытия `ResultSet`. Драйвер отправит [`KILL QUERY`](/ru/reference/statements/kill#kill-query) с идентификатором запроса, и сервер остановит его выполнение:
+
+  ```java
+  try (Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT * FROM events")) {
+      while (rs.next()) {
+          // process row data
+          if (noMoreRowsNeeded()) {
+              CompletableFuture<Void> cancel = CompletableFuture.runAsync(() -> {
+                  try {
+                      stmt.cancel();
+                  } catch (SQLException e) {
+                      throw new CompletionException(e);
+                  }
+              });
+              rs.close(); // reads the rest of the response until the server stops the query
+              cancel.join();
+              break;
+          }
+      }
+  }
+  ```
+
+  Вызывайте `cancel()` одновременно с `ResultSet#close()`, а не до него, и держите `Statement` открытым, пока `cancel()` не вернёт управление: после начала `Statement#close()` вызов `cancel()` ничего не делает. При `clickhouse_setting_wait_end_of_query=1` сервер формирует полный результат до отправки первой строки, и `cancel()` не сокращает время выполнения `close()`. Пока приложение не читает данные, сервер ожидает возможности записать следующую порцию данных и может остановить запрос только после этой записи. В этом случае `cancel()`, вызванный до `close()`, ожидает до `http_send_timeout` (по умолчанию 30 секунд), после чего `close()` завершается ошибкой `SQLException`.
+
+  `cancel()` использует второе соединение из пула. `KILL QUERY` останавливает запрос только на том сервере, который его получил: если load balancer распределяет соединения между несколькими серверами, задайте свойство соединения `jdbc_cluster_name`, и тогда `cancel()` будет отправлять `KILL QUERY ON CLUSTER`.
+
+  ### Запросы с `WITH TOTALS` {#with-totals}
+
+  `ResultSet` не содержит строку итогов запроса `GROUP BY ... WITH TOTALS`. `ResultSet` читает только двоичный формат (по умолчанию `RowBinaryWithNamesAndTypes`) или `JSONEachRow` (`format=JSONEachRow` с `jdbc_json_parser_factory`), а сервер не записывает строку итогов в этих форматах. В `ResultSet` попадают только строки групп, драйвер не вызывает исключение, а `getMoreResults()` возвращает `false`.
+
+  Секция `FORMAT` в SQL-запросе не возвращает строку итогов. В ClickHouse 26.8+ вместо формата из секции используется формат драйвера. Секция задаёт формат ответа только на более старых серверах или при `format=` (пустое значение). В этом случае формат, который `ResultSet` не может прочитать (например, `JSON` или `TabSeparated`), приводит к тому, что `executeQuery()` завершается с исключением `SQLException`.
+
+  Чтобы получить итоги:
+
+  * Замените `WITH TOTALS` на `WITH ROLLUP` (для одного ключа) или на `GROUPING SETS ((key1, key2), ())`. Тогда итоги будут возвращены в обычной строке `ResultSet` — строке общего итога. Её столбцы ключа содержат значение по умолчанию для своего типа (например, `0`), поэтому, чтобы найти эту строку, добавьте в выборку `grouping(...)`: при настройках по умолчанию это значение равно `0` в строках групп и отлично от `0` в строке общего итога.
+  * Либо получите клиент с помощью `conn.unwrap(ConnectionImpl.class).getClient()` и прочитайте ответ в формате, который содержит строку итогов.
+
+  В разделе [Чтение итогов](/ru/integrations/language-clients/java/client#reading-totals) приведены примеры каждого варианта, а также описаны различия между строкой общего итога и строкой итогов (`ORDER BY`, `LIMIT`, `HAVING`).
+
   ## Вставка {#insert}
 
   ```java showLineNumbers
@@ -777,6 +929,64 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
       ps.executeBatch(); // stream everything on-hand into ClickHouse
   }
   ```
+
+  ## Наборы результатов JSONEachRow {#jsoneachrow}
+
+  <Note>
+    Наборы результатов в формате `JSONEachRow` находятся на стадии бета. Их поведение может измениться в одном из следующих релизов.
+  </Note>
+
+  По умолчанию драйвер читает результаты в формате `RowBinaryWithNamesAndTypes`. Он также может читать их в формате `JSONEachRow` с помощью клиентского `JSONEachRowFormatReader` (см. [Чтение JSONEachRow](/ru/integrations/language-clients/java/client#reading-jsoneachrow)). Этот вариант подходит, например, в следующих случаях:
+
+  * Ваш код использует только JDBC API и получает значения столбцов типа `JSON`, `Map`, `Array` или `Tuple` через `getObject(...)` в виде объектов `Map` и `List` библиотеки Jackson или Gson.
+  * Ваше приложение преобразует эти значения в собственные классы с помощью своего `ObjectMapper` или `Gson` (см. [Сценарии использования](/ru/integrations/language-clients/java/client#jsoneachrow-use-cases)).
+
+  ### Настройка JSONEachRow {#jsoneachrow-setup}
+
+  Драйвер не содержит библиотеку JSON. Он предоставляет только интерфейс `JsonParserFactory` и две фабрики клиента: `JacksonJsonParserFactory` и `GsonJsonParserFactory`. Добавьте в приложение библиотеку JSON, соответствующую выбранной фабрике:
+
+  * При использовании Maven или Gradle добавьте `com.fasterxml.jackson.core:jackson-databind` (он подтягивает `jackson-core` и `jackson-annotations`) или `com.google.code.gson:gson`. Строки зависимостей и последнюю версию возьмите из официального репозитория библиотеки: [Jackson databind 2.x](https://github.com/FasterXML/jackson-databind/tree/2.x) или [Gson](https://github.com/google/gson). Версии, необходимые фабрикам, указаны в документации клиента (см. [Настройка считывателя](/ru/integrations/language-clients/java/client#jsoneachrow-setup)).
+  * Если вы сами добавляете JAR-файл драйвера в classpath, например в SQL-инструменте, то обычно используется JAR-файл `all`. Этот JAR-файл (как и артефакт `clickhouse-jdbc-all`) не содержит ни классов Jackson, ни классов Gson. Добавьте JAR-файлы `jackson-databind`, `jackson-core` и `jackson-annotations` одной и той же версии Jackson либо JAR-файл `gson`. В версии `0.11.3` и более ранних `GsonJsonParserFactory` с JAR-файлом `all` завершается ошибкой `NoClassDefFoundError`, даже если Gson есть в classpath: используйте `JacksonJsonParserFactory` или `clickhouse-jdbc` без классификатора `all`.
+
+  Затем задайте два свойства подключения:
+
+  * `jdbc_json_parser_factory` (`DriverProperties.JSON_PARSER_FACTORY`): полное имя класса, реализующего `JsonParserFactory`: `com.clickhouse.client.api.data_formats.JacksonJsonParserFactory`, `com.clickhouse.client.api.data_formats.GsonJsonParserFactory` или собственный класс. Собственный класс должен быть публичным (вложенный класс должен быть `static`) и иметь публичный конструктор без аргументов. Драйвер загружает класс при создании соединения, поэтому если библиотеки фабрики нет в classpath, вызов `DriverManager.getConnection(...)` завершается ошибкой. Если это свойство не задано, получение результата в формате `JSONEachRow` завершается ошибкой `SQLException`.
+  * `format` (`ClientConfigProperties.INPUT_OUTPUT_FORMAT`): `JSONEachRow`.
+
+  ```java
+  Properties properties = new Properties();
+  properties.setProperty("user", "default");
+  properties.setProperty("password", getPassword());
+  properties.setProperty(DriverProperties.JSON_PARSER_FACTORY.getKey(), JacksonJsonParserFactory.class.getName());
+  properties.setProperty(ClientConfigProperties.INPUT_OUTPUT_FORMAT.getKey(), "JSONEachRow");
+  // Jackson reads a Decimal number as Double: get Decimal values as strings
+  properties.setProperty(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "1");
+
+  try (Connection conn = DriverManager.getConnection("jdbc:ch:http://localhost:8123/", properties);
+       Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT id, price, payload FROM orders")) {
+      while (rs.next()) {
+          long id = rs.getLong("id");
+          BigDecimal price = rs.getBigDecimal("price");
+          Object payload = rs.getObject("payload"); // Map of the parser
+      }
+  }
+  ```
+
+  ### Значения {#jsoneachrow-values}
+
+  Синтаксический анализатор определяет Java-класс каждого значения так же, как и клиент (см. [Числа](/ru/integrations/language-clients/java/client#jsoneachrow-numbers)):
+
+  * При использовании `JacksonJsonParserFactory` значение `Decimal` с дробной частью представляется как `Double` и может незаметно, без какой-либо ошибки, потерять точность — в том числе при настройках сервера по умолчанию. Чтобы получать точные значения, задайте `clickhouse_setting_output_format_json_quote_decimals=1`, как в коде выше, используйте `GsonJsonParserFactory` или фабрику, которая включает `DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS`. При `output_format_json_quote_decimals=1` значение `Decimal` возвращается как строка: `getBigDecimal(...)` возвращает точное значение, `getObject(...)` возвращает `String`, а `getDouble(...)` завершается ошибкой. Не задавайте одновременно с этим `json_disable_number_quoting`, поскольку эта настройка сбрасывает `output_format_json_quote_decimals` обратно в `0`.
+  * Версии ClickHouse до 25.8 записывают 64-битные целые числа как строки. Чтобы получать числа, задайте `clickhouse_setting_output_format_json_quote_64bit_integers=0`.
+  * `getObject(...)` преобразует каждое значение в Java-класс того типа, который драйвер определяет по первой строке. `ResultSetMetaData` возвращает именно этот тип, а не тип столбца на сервере. Поэтому на одной из последующих строк может возникнуть `SQLException`: например, при использовании Jackson ошибка возникает, если в столбце `UInt64` в первой строке стоит `1`, а в одной из последующих — `3000000000`. Если первое значение равно `null`, последующие значения возвращаются как строки. Считывайте числа с помощью `getBigDecimal(...)` или `getString(...)`. `getLong(...)` и `getInt(...)` не проверяют диапазон: `getLong(...)` для значения `UInt64` `18446744073709551615` возвращает `-1`.
+  * По умолчанию сервер записывает `nan` и `inf` как JSON `null`. В этом случае `getObject(...)` возвращает `null`, а `getDouble(...)` возвращает `0.0`, при этом `wasNull()` возвращает `true` (см. [Ограничения](/ru/integrations/language-clients/java/client#jsoneachrow-limitations)).
+  * JSON-массив представляется как `List`: `getArray(...)` завершается ошибкой, поэтому считывайте его с помощью `getObject(...)`.
+  * Значения даты и времени возвращаются как строки: `getTimestamp(...)` завершается ошибкой, поэтому считывайте их с помощью `getString(...)`.
+
+  ### Пример {#jsoneachrow-example}
+
+  Пример [jdbc-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/jdbc-v2-json-processors) ([`JdbcV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/jdbc-v2-json-processors/src/main/java/com/clickhouse/examples/jdbc_v2/json_processors/JdbcV2JsonProcessorsExample.java)) создаёт таблицу со столбцом `payload` типа `JSON` и вставляет в неё строки. Затем он четыре раза читает таблицу: с `JacksonJsonParserFactory`, с `GsonJsonParserFactory` и с подклассом каждой из фабрик. Подклассы изменяют настройки библиотеки и преобразуют `payload` в класс `Payload`. Это вложенные классы, поэтому их полные имена в `jdbc_json_parser_factory` имеют вид `package.Outer$Inner`. Они объявлены как `public static`, чтобы драйвер мог создавать их экземпляры. Для работы примера требуются JDK 17 и сборка драйвера из репозитория (см. раздел «Requirements» в его README).
 
   ## Обсервабилити и мониторинг {#jdbc-v2-o11y}
 
@@ -865,6 +1075,8 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   ### Логирование {#logging}
 
   Драйвер использует [slf4j](https://www.slf4j.org/) для логирования и задействует первую доступную реализацию в `classpath`.
+  Драйвер никогда не пишет wire-логи HTTP. См. раздел [Wire-логи HTTP](/ru/integrations/java#http-wire-logs).
+  Драйвер не записывает в журнал SQL, значения параметров, учётные данные или другие данные приложения ни на каком уровне, включая `TRACE`. При ошибках запросов клиент записывает в журнал идентификаторы запросов и адрес сервера. Сведения о логгерах и рекомендуемых для них уровнях см. в разделах [Что записывают в журнал клиент и драйвер](/ru/integrations/java#what-the-client-logs) и [Безопасная конфигурация логирования](/ru/integrations/java#safe-logging-configuration).
 
   ### Устранение тайм-аута JDBC при больших вставках {#resolving-jdbc-timeout-on-large-inserts}
 
@@ -948,7 +1160,7 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   Пример:
 
   ```java
-  String url = "jdbc:ch://my-server:8443/default?" +
+  String url = "jdbc:ch:https://my-server:8443/default?" +
               "jdbc_ignore_unsupported_values=true&" +
               "socket_rcvbuf=800000";
 
@@ -956,7 +1168,7 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   properties.setProperty("socket_rcvbuf", "900000");
   try (Connection conn = DriverManager.getConnection(url, properties)) {
       // Connection will use socket_rcvbuf=800000 and jdbc_ignore_unsupported_values=true
-      // Endpoints: my-server:8443 protocol: http (not secure)
+      // Endpoints: my-server:8443 protocol: https
       // Database: default
   }
   ```
@@ -996,7 +1208,7 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
   | String         | ✅                  | VARCHAR       | java.lang.String | VARCHAR       | java.lang.String |
   | FixedString    | ✅                  | VARCHAR       | java.lang.String | VARCHAR       | java.lang.String |
 
-  * `FixedString` в обеих версиях читается как есть. Например, `FixedString(10)` для `'John'` будет прочитан как `'John\0\0\0\0\0\0\0\0\0'`.
+  * Текст `FixedString` читается по-разному: V1 читает его как есть, а в V2 `getString(...)` и `getObject(...)` (если возвращается `String`) удаляют концевое дополнение `\0` и неполный многобайтовый символ в конце. Например, `FixedString(10)` для `'John'` будет прочитан как `'John\0\0\0\0\0\0'` в V1 и как `'John'` в V2. В V2 `getBytes(...)` возвращает все `N` байт.
   * При использовании `PreparedStatement#setBytes` значение преобразуется в `unhex('<hex_string>')`, а затем считывается как `String`.
   * Строки хранятся в кодировке UTF-8.
 
@@ -1059,17 +1271,18 @@ import WideTableWrapper from "/snippets/ru/components/WideTableWrapper/WideTable
 
   | Тип ClickHouse          | Совместимость с V1 | Тип JDBC (V2)   | Класс Java (V2)          | Тип JDBC (V1)     | Класс Java (V1)          |
   | ----------------------- | ------------------ | --------------- | ------------------------ | ----------------- | ------------------------ |
-  | JSON                    | ❌                  | OTHER           | java.lang.String         | не поддерживается | не поддерживается        |
+  | JSON                    | ❌                  | OTHER           | java.util.Map            | не поддерживается | не поддерживается        |
   | AggregateFunction       | ✅                  | OTHER           | (двоичное представление) | OTHER             | (двоичное представление) |
   | SimpleAggregateFunction | ✅                  | (обернутый тип) | (обернутый класс)        | (обернутый тип)   | (обернутый класс)        |
   | UUID                    | ✅                  | OTHER           | java.util.UUID           | VARCHAR           | java.util.UUID           |
   | IPv4                    | ✅                  | OTHER           | java.net.Inet4Address    | VARCHAR           | java.net.Inet4Address    |
-  | IPv6                    | ✅                  | OTHER           | java.net.Inet6Address    | VARCHAR           | java.net.Inet6Address    |
+  | IPv6                    | ❌                  | OTHER           | java.net.InetAddress     | VARCHAR           | java.net.Inet6Address    |
   | Dynamic                 | ❌                  | OTHER           | java.Object              | не поддерживается | не поддерживается        |
   | Variant                 | ❌                  | OTHER           | java.Object              | не поддерживается | не поддерживается        |
 
   * V1 использует `VARCHAR` для `UUID`, но при этом всегда возвращает объект `java.util.UUID`. В V2 это исправлено: `UUID` сопоставляется с `OTHER`, и возвращается объект `java.util.UUID`.
   * V1 использует `VARCHAR` для `IPv4` и `IPv6`, но всегда возвращает объекты `java.net.Inet4Address` и `java.net.Inet6Address`. В V2 это исправлено: `IPv4` и `IPv6` теперь сопоставляются с `OTHER`, а возвращаемыми значениями являются объекты `java.net.Inet4Address` и `java.net.Inet6Address`.
+  * V2 возвращает значение `IPv6` с отображением IPv4 (`::ffff:a.b.c.d`) как `java.net.Inet4Address`, а V1 — как `java.net.Inet6Address`. Чтобы всегда получать `java.net.Inet6Address`, используйте `getObject(columnIndex, Inet6Address.class)`.
   * `Dynamic` и `Variant` — новые типы в V2. В V1 не поддерживаются.
   * `JSON` основан на типе `Dynamic`, поэтому поддерживается только в V2.
   * Значения IPv4 и IPv6 можно читать как `byte[]` с помощью метода `getBytes(columnIndex)`. Однако для этих типов рекомендуется использовать специальные классы.

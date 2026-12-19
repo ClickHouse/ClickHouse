@@ -14,9 +14,7 @@ integration:
   إذا كنت تستخدم MongoDB Atlas، فيُرجى الرجوع إلى الدليل المخصّص [هنا](/ar/integrations/clickpipes/mongodb/source/atlas).
 </Info>
 
-<div id="enable-oplog-retention">
-  ## فعّل مدة الاحتفاظ بـ oplog
-</div>
+## فعّل مدة الاحتفاظ بـ oplog {#enable-oplog-retention}
 
 يتطلب النسخ المتماثل مدة احتفاظ بـ oplog لا تقل عن 24 ساعة. ونوصي بضبط مدة الاحتفاظ بـ oplog على 72 ساعة أو أكثر لضمان عدم اقتطاع `oplog` قبل اكتمال اللقطة الأولية.
 
@@ -37,9 +35,7 @@ db.adminCommand({
 
 لمزيد من التفاصيل حول الأمر `replSetResizeOplog` وإعداد الاحتفاظ بـ `oplog`، راجع [وثائق MongoDB](https://www.mongodb.com/docs/manual/reference/command/replSetResizeOplog/).
 
-<div id="configure-database-user">
-  ## تكوين مستخدم قاعدة بيانات
-</div>
+## تكوين مستخدم قاعدة بيانات {#configure-database-user}
 
 اتصل بمثيل MongoDB الخاص بك باستخدام مستخدم إداري، ثم نفّذ الأمر التالي لإنشاء مستخدم لـ ClickPipes الخاصة بـ MongoDB CDC:
 
@@ -55,9 +51,11 @@ db.getSiblingDB("admin").createUser({
   تأكد من استبدال `clickpipes_user` و`some_secure_password` باسم المستخدم وكلمة المرور المطلوبين.
 </Note>
 
-<div id="whats-next">
-  ## ما الخطوة التالية؟
-</div>
+## (اختياري) وصول خاص عبر AWS PrivateLink {#aws-privatelink}
+
+يمكنك استخدام AWS PrivateLink للاتصال بعنقود MongoDB الخاص بك على AWS عبر شبكة خاصة. لإعداد الاتصال، اتبع [دليل إعداد AWS PrivateLink لـ MongoDB ClickPipes](/ar/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#documentdb-and-self-hosted).
+
+## ما الخطوة التالية؟ {#whats-next}
 
 يمكنك الآن [إنشاء ClickPipe الخاص بك](/ar/integrations/clickpipes/mongodb/index) وبدء إدخال البيانات من مثيل MongoDB الخاص بك إلى ClickHouse Cloud.
 احرص على تدوين تفاصيل الاتصال التي استخدمتها أثناء إعداد مثيل MongoDB الخاص بك، إذ ستحتاج إليها خلال عملية إنشاء ClickPipe.

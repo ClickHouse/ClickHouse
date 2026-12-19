@@ -178,6 +178,16 @@ Nombre maximal de clés dans une mise à jour fusionnée du masque de lignes. La
 tient également compte de `max_rows_in_set` dans les paramètres des requêtes en arrière-plan. Une valeur inférieure
 à 2 désactive la fusion.
 
+## max_shared_typed_paths_to_store_separately_in_compact_parts {#max_shared_typed_paths_to_store_separately_in_compact_parts}
+
+<SettingsInfoBlock type="UInt64" default_value="256" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "Nouveau paramètre. Les parts compactes stockent séparément jusqu’à 256 chemins typés SHARED de JSON ; 0 conserve l’ancienne disposition, lisible par les versions antérieures"}]}]} />
+
+Dans les parts compactes, les chemins typés déclarés `SHARED` dans un type JSON sont stockés comme des chemins typés ordinaires, chacun dans ses propres sous-flux, si le type n’en comporte pas plus que cette valeur ; sinon, ils sont stockés ensemble, comme dans les Parties au format Wide. Une part compacte ne comporte qu’un seul fichier de données : des sous-flux séparés n’entraînent donc aucun fichier supplémentaire, mais chaque sous-flux ajoute des marques ainsi qu’une entrée dans la liste des sous-flux de la part. Une lecture ciblée ne décompresse alors que les chemins qui la concernent.
+
+`0` - les chemins `SHARED` sont toujours stockés ensemble. Les parts qui les stockent séparément ne peuvent pas être lues par les versions antérieures à 26.12.
+
 ## max_table_size_bytes_compressed {#max_table_size_bytes_compressed}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

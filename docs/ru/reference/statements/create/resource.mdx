@@ -33,7 +33,7 @@ CREATE [OR REPLACE] RESOURCE [IF NOT EXISTS] name [ON CLUSTER cluster] (access_m
 Все режимы доступа одного ресурса должны относиться к одному виду: диск, потоки CPU, `QUERY` или `MEMORY RESERVATION`. Каждый из режимов `MASTER THREAD`, `WORKER THREAD`, `QUERY` и `MEMORY RESERVATION` может относиться не более чем к одному ресурсу. `CREATE OR REPLACE RESOURCE` не позволяет изменить вид ресурса: удалите ресурс и создайте его заново.
 
 <Note>
-  `MEMORY RESERVATION` — экспериментальная возможность: её SQL-интерфейс и поведение могут измениться в будущих версиях.
+  `MEMORY RESERVATION` — бета-возможность: её SQL-интерфейс и поведение могут измениться в будущих версиях.
 </Note>
 
 ## Хранилище {#storage}

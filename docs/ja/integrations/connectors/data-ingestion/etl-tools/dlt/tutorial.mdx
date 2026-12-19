@@ -185,10 +185,10 @@ import ConnectionDetails from '/snippets/ja/_gather_your_details_http.mdx';
   </Step>
 
   <Step title="ClickHouse 内のデータを確認する" id="7-verify-the-data">
-    読み込まれたデータは、ウェブUIまたは [`clickhousectl`](/ja/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) CLI で確認できます。`clickhousectl cloud auth login` で一度認証したら、テーブルを一覧表示します：
+    読み込まれたデータは、ウェブUIまたは [`clickhousectl`](/ja/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) CLI で確認できます。`clickhousectl cloud auth login` で一度認証し、`clickhousectl cloud use --org <org-id-or-name>` で使用する組織を固定したら (自分の組織は `clickhousectl cloud org list` で確認できます) 、テーブルを一覧表示します：
 
     ```bash
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLES FROM dlt"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SHOW TABLES FROM dlt"
     ```
 
     ```response
@@ -208,9 +208,9 @@ import ConnectionDetails from '/snippets/ja/_gather_your_details_http.mdx';
     ロード処理のステータスと行数を確認します。
 
     ```bash
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
     ```
 
     `status` が `0` の場合、ロードは正常に完了しています。

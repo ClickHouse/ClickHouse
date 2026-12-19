@@ -333,7 +333,33 @@ revision `0`으로 기록되는 `Native` 파일에도 이 변형이 포함되지
 01                      Column[0].data: one UInt8 byte = 1
 ```
 
-(헤더만 있는 블록처럼 행이 0개인 결과는 `FORMAT Native`로 출력할 때 바이트를 전혀 생성하지 않습니다. 이 출력 형식은 빈 블록을 내보내지 않기 때문입니다.)
+(행(rows)이 없는 결과(result)는 `FORMAT Native`로 출력할 때 컬럼의 이름과 타입, 그리고 `num_rows = 0`을 담은 블록 1개를 생성하므로 리더는 결과의 structure를 여전히 파악할 수 있습니다. 예를 들어 `SELECT 1 AS x WHERE 0 FORMAT Native`의 크기는 10바이트이며, 그 내용은 `01 00 01 78 05 55 49 6e 74 38`입니다. `output_format_native_write_header_for_empty_result = 0`으로 설정하거나 `compatibility`를 `26.12` 이하로 설정하면 바이트를 전혀 생성하지 않습니다.)
+
+### `NativeWithDefaults` 컬럼 레이아웃(layout) {#native-with-defaults}
+
+`NativeWithDefaults` 입력 형식은 `FORMAT Native` 입력(revision `0`)과 동일한 블록(blocks)을 읽되, 모든 컬럼의 타입과 데이터 사이에 두 개의 필드가 추가됩니다. writer는 이 필드를 사용해 값을 보내는 대신 개별 행이 대상 컬럼의 기본값, 즉 해당 컬럼의 `DEFAULT` 표현식 또는 해당 타입의 기본값을 사용하도록 표시할 수 있습니다. 이 포맷은 입력 전용입니다. ClickHouse는 이 포맷으로 데이터를 쓰지 않으며, 네이티브 TCP 프로토콜에서도 사용되지 않습니다.
+
+| # | 필드                        | 유형                      | 조건             | 설명                                                                            |
+| - | ------------------------- | ----------------------- | -------------- | ----------------------------------------------------------------------------- |
+| 1 | name                      | String                  | 항상             | [컬럼 전송 데이터 레이아웃(Column wire layout)](#column-wire-layout)과 동일                     |
+| 2 | type                      | String *또는* 바이너리 타입 인코딩 | 항상             | [컬럼 전송 데이터 레이아웃(Column wire layout)](#column-wire-layout)과 동일                     |
+| 3 | has&#95;defaults&#95;mask | UInt8                   | 항상             | `0` = 모든 행에 값이 있음, `1` = 뒤에 기본값 마스크가 이어짐. 그 외의 값은 `INCORRECT_DATA` 오류로 거부됩니다. |
+| 4 | defaults&#95;mask         | UInt8 × `num_rows`      | 필드 3 = `1`인 경우 | 행당 1바이트입니다. 0이 아닌 바이트는 해당 행이 기본값을 사용함을 의미합니다.                                 |
+| 5 | data                      | 바이트                     | 항상             | 마스크 바이트가 0인 행의 값을 행 순서대로 담으며, 해당 개수의 행을 가진 컬럼의 `data`와 같은 방식으로 배치됩니다.         |
+
+[`Nullable`](#nullable)의 널 맵(null map)과 달리, 기본값 마스크에 해당하는 행에는 플레이스홀더 값이 들어가지 않습니다. 마스크에 0이 아닌 바이트가 `K`개 있는 컬럼은 `num_rows − K`개의 값을 담습니다. 값이 있는 행이 하나도 없으면 `data`는 비어 있으며, [버전이 명시된 타입](#versioned-types)의 상태 접두사도 포함되지 않습니다. `has_defaults_mask = 0`인 컬럼은 타입 뒤에 `0x00` 바이트 하나가 추가된 revision-`0` `Native` 컬럼입니다.
+
+`DEFAULT`, `NULL`, `7`의 세 행을 가진 `Nullable(UInt32)` 타입의 `x` 컬럼은 다음과 같습니다.
+
+```text
+01 "x"                  Column.name = "x"
+10 "Nullable(UInt32)"   Column.type = "Nullable(UInt32)"
+01                      Column.has_defaults_mask = 1
+01 00 00                Column.defaults_mask: row 0 takes the default
+01 00                   Column.data: null map of the 2 values
+00 00 00 00             Column.data: first value, NULL
+07 00 00 00             Column.data: second value = 7
+```
 
 ## 프로토콜 revision과 Native 형식 {#protocol-revision}
 
@@ -357,9 +383,10 @@ revision은 하나의 `UInt64` 값이며, `NativeWriter`와 `NativeReader` 모�
 | `quantileDeterministic` 상태의 `skip_degree` | `DBMS_MIN_REVISION_WITH_QUANTILE_DETERMINISTIC_SKIP_DEGREE`        | `54491`  | `AggregateFunction(quantileDeterministic, ...)` 상태(및 같은 함수의 `quantiles`/`median` 표기)가 끝부분의 `UInt8 skip_degree` 없이 상태 버전 `0`으로 기록됩니다. [타입 별칭](#type-aliases)의 참고 사항을 확인하십시오.                                                                                                                                                                                                                                                                                                                                                                           |
 | `uniq` 상태의 64비트 해시 샘플                     | `DBMS_MIN_REVISION_WITH_UNIQ_STATE_VERSION_1`                      | `54493`  | `AggregateFunction(uniq, ...)` 상태가 상태 버전 `0`으로 기록되며, 앞부분의 플래그 바이트와 끝부분의 64비트 해시 샘플이 모두 포함되지 않습니다. [타입 별칭](#type-aliases)의 참고 사항을 확인하십시오.                                                                                                                                                                                                                                                                                                                                                                                                              |
 | 버전이 명시된 `-Merge` 상태                       | `DBMS_MIN_REVISION_WITH_MERGE_COMBINATOR_STATE_VERSION`            | `54494`  | `-Merge` 함수 자체의 상태(머지 대상이 되는 상태가 아님)는 버전 `0`으로 기록되며, 타입에 버전이 명시되지 않은 경우 버전 `0`으로 읽힙니다. 예를 들어 분산 `quantileDeterministicMerge(state)`에서 세그먼트는 `AggregateFunction(quantileDeterministicMerge, AggregateFunction(1, quantileDeterministic, UInt64, UInt64))`를 전송합니다. 이때 payload는 바깥쪽 `AggregateFunction`의 버전을 따르는데, 여기서는 그 버전이 `0`이므로 끝부분의 `skip_degree`가 없습니다. `1`은 인수 타입에 속하며 이 payload에는 적용되지 않습니다. [타입 별칭](#type-aliases)의 참고 사항을 확인하십시오.                                                                                                             |
+| `groupConcat`의 빈 문자열                      | `DBMS_MIN_REVISION_WITH_GROUP_CONCAT_EMPTY_STRING`                 | `54501`  | 비어 있지 않은 구분자를 사용하는 무제한 `groupConcat`은 버전 `0`을 사용하며, 이 버전에서는 행이 없는 경우와 빈 문자열 하나만 있는 경우가 모두 `00`으로 인코딩됩니다. 버전 `1`에서는 2바이트 길이 0 값인 `80 00`을 빈 문자열 하나를 나타내는 용도로 예약합니다. 그 밖의 길이는 모두 기존 인코딩을 그대로 따릅니다.                                                                                                                                                                                                                                                                                                                                                      |
 | `BlockInfo`의 `out_of_order_buckets`       | `DBMS_MIN_REVISION_WITH_OUT_OF_ORDER_BUCKETS_IN_AGGREGATION`       | `54480`  | `BlockInfo` 필드 ID `3`이 기록되지 않습니다([BlockInfo](#blockinfo) 참조).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| 병렬 블록 마셜링(`DETACHED`)                     | `DBMS_MIN_REVISON_WITH_PARALLEL_BLOCK_MARSHALLING`                 | `54478`  | 컬럼이 `ColumnBLOB`로 감싸지지 않으며, `DETACHED` / `DETACHED_OVER_SPARSE` 종류가 나타나지 않습니다([kind&#95;stack](#kind-stack-and-sparse-encoding) 참조).                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `DateTime(tz)` 타입 매개변수                    | `DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE` | `54337`  | `type` 문자열에서 시간대 매개변수가 제외됩니다. 즉, `DateTime('UTC')`는 매개변수 없이 `DateTime`으로만 전달됩니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 병렬 블록 마셜링(`DETACHED`)                     | `DBMS_MIN_REVISON_WITH_PARALLEL_BLOCK_MARSHALLING`                 | `54478`  | 컬럼이 `ColumnBLOB`로 래핑되는 일이 없으며, `DETACHED` / `DETACHED_OVER_SPARSE` 종류도 나타나지 않습니다([kind&#95;stack](#kind-stack-and-sparse-encoding) 참조).                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `DateTime(tz)` 타입 매개변수                    | `DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE` | `54337`  | `type` 문자열에서 시간대 매개변수가 제거되므로 `DateTime('UTC')`는 매개변수 없이 `DateTime`으로만 전달됩니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 따라서 revision `0`은 거의 모든 항목에서 가장 보수적인 인코딩입니다. 스트림에는 `BlockInfo`도, `has_custom_serialization` 바이트도 없으며, V1 `Dynamic`/`JSON`이 사용되고, 집계 함수 버전도 없고, 시간대 매개변수가 제거된 순수한 `DateTime`만 포함됩니다. 다만 revision `0`에서 집계 함수 *state* 버전은 예외입니다. 버전을 도출할 기준이 되는 피어가 없기 때문입니다. 이 스트림은 이를 생성한 쪽(`StripeLog` 데이터 파일, `Set`/`Join` 백업, `Native` 포맷 파일)이 직접 쓰고 다시 읽습니다. 그래서 writer는 state를 버전 `0`으로 낮추지 않고 유형에 고정된 버전을 그대로 유지하며(평소처럼 유형 문자열에 명시함), 고정된 버전이 없는 유형만 버전 `0`으로 기록됩니다.
 

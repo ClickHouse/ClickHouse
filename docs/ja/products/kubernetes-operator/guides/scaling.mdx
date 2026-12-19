@@ -29,7 +29,7 @@ spec:
 ```
 
 スケールアップ時には、オペレーターがレプリカごとの新しい StatefulSets を作成し、新しいレプリカにスキーマを同期します ([スキーマの自動同期](#automatic-schema-sync) を参照) 。その後で初めて、各新規ポッドを Ready 状態にしてクライアントトラフィックを受け付けられるようにします。
-スケールダウン時には、余分な StatefulSets を削除し、削除したレプリカが残した古い replicated-database のレプリカ登録をクリーンアップします。ただし、[ゼロへのスケーリング](#scaling-to-zero)の場合は除きます。
+スケールダウン時には、余分な StatefulSets を削除し、削除したレプリカの Keeper 登録 (`Replicated` データベースのエントリと、それらのデータベース内にある `ReplicatedMergeTree` テーブルのエントリ) を削除します。これにより、後でスケールアップする際に同じレプリカ名を再利用できます。ただし、[ゼロへのスケーリング](#scaling-to-zero)の場合は除きます。分片を削除した場合は、データベースのエントリのみが削除されます。
 
 ## 分片のスケーリング {#scaling-shards}
 
@@ -54,13 +54,16 @@ spec:
 
 ClickHouse を Keeper とあわせて停止するには、まず `ClickHouseCluster` をゼロにスケールし、`ScaledToZero` が報告されるのを待ってから `KeeperCluster` をスケールします。再開は逆の順序で行います。`KeeperCluster` のすべてのレプリカが準備完了 (`status.readyReplicas`) になるのを待ってから、`ClickHouseCluster` をスケールアップしてください。`ClickHouseCluster` が Keeper ノードなしで稼働している間、オペレーターは [`NoKeeperNodes`](/ja/products/kubernetes-operator/guides/kubernetes-events#keeper-availability) 警告イベントを発行します。
 
-## 自動スキーマ同期 {#automatic-schema-sync}
+## スキーマの自動同期 {#automatic-schema-sync}
 
 `spec.settings.enableDatabaseSync` が `true`(デフォルト)の場合、オペレーターはトポロジーの変化に合わせてスキーマの整合性を保ちます。
 
 * **スケールアップ時** — オペレーターは、すでにクライアントトラフィックを処理しているレプリカのデータベース定義を、新しく作成されたレプリカに複製します。これにより、新しいレプリカはクラスター内の他のレプリカと同じ `Replicated` データベースおよびインテグレーションデータベースを持った状態で参加します。クラスター作成時など、まだどのレプリカもトラフィックを処理していない場合は、接続可能なすべてのレプリカの定義がマージされます。すでにトラフィックを処理しているレプリカが変更されることはないため、すべてのレプリカにデータベースを作成するには `ON CLUSTER` を指定して作成してください。
   トラフィックを処理したことのあるレプリカが存在するものの、そのいずれにも接続できない間は、新しいレプリカは待機します。
-* **スケールダウン時** — レプリカが削除されると、オペレーターは `SYSTEM DROP DATABASE REPLICA` を使用して、各 `Replicated` データベースからそのレプリカの登録を削除します。これにより、縮小されたクラスターが、すでに存在しない `Replicated` データベースのレプリカを待ち続けることがなくなります。[ゼロへのスケーリング](#scaling-to-zero)では、再開に備えて登録が保持されます。
+  参加するレプリカは、レプリケーションされたスキーマに追いつくまでクライアントトラフィックの対象から外されます。テーブルデータはその後も引き続き複製されます。以前のボリュームを保持したまま再参加するレプリカは、`SYSTEM RESTORE DATABASE REPLICA` と `SYSTEM RESTORE REPLICA` によって再登録され、すでに保持しているデータがそのまま再利用されます。ただし、その間にデータベースまたはテーブルがクラスターから削除されていた場合は除きます。そのような残存オブジェクトはレプリカ上で読み取り専用のまま残り(レプリカ自体は引き続きクライアントトラフィックを処理します)、オペレーターはそれらの名前を示す警告をログに出力します。これらはスケールダウン前に行われる分片同期を失敗させる原因となるため、そのレプリカ上で削除してください。
+  他のレプリカがもはや保持していないローカルパーツ(マージ済み、削除済み、または一度も複製されなかったパーツなど)は、テーブルの `detached` ディレクトリに残ります。これらには一度も複製されなかった行の唯一のコピーが含まれている可能性があるため、オペレーターが削除することはありません。`system.detached_parts` で内容を確認し、不要になったら `ALTER TABLE ... DROP DETACHED PART` で削除してください。
+* **スケールダウン時** — レプリカが削除されると、オペレーターは `SYSTEM DROP DATABASE REPLICA ... WITH TABLES` を使用して、各 `Replicated` データベースおよびその中の `ReplicatedMergeTree` テーブルからそのレプリカの登録を削除します。これにより、縮小されたクラスターが、すでに存在しないレプリカを待ち続けることがなくなり、古い登録情報が残っていて同じ名前で再登録できなくなることもありません。[ゼロへのスケーリング](#scaling-to-zero)では、再開に備えて登録が保持されます。
+  `Atomic` データベースなど、他のデータベース内の `ReplicatedMergeTree` テーブルには、削除されたレプリカの Keeper エントリが残ります。必要に応じて `SYSTEM DROP REPLICA` で削除してください。
 
 この機能の対象は、`Replicated` データベースとインテグレーション用のデータベースエンジンです。テーブルデータは移動しません。行データは `ReplicatedMergeTree` テーブルに格納され、このスキーマ同期とは独立して Keeper を介して複製されます。レプリカが1つだけの場合は、複製の対象がありません。
 
@@ -74,19 +77,20 @@ ClickHouse を Keeper とあわせて停止するには、まず `ClickHouseClus
 kubectl get clickhousecluster sample -o yaml | sed -n '/conditions:/,/^[^ ]/p'
 ```
 
-| 条件                   | 理由                     | 意味                                   |
-| -------------------- | ---------------------- | ------------------------------------ |
-| `ClusterSizeAligned` | `UpToDate`             | 稼働中のレプリカ数が要求されたトポロジーと一致している          |
-| `ClusterSizeAligned` | `ScalingUp`            | オペレーターがレプリカを追加している                   |
-| `ClusterSizeAligned` | `ScalingDown`          | オペレーターがレプリカを削除している                   |
-| `SchemaInSync`       | `ReplicasInSync`       | すべてのレプリカ上にデータベースが存在し、古いメタデータが削除されている |
-| `SchemaInSync`       | `DatabasesNotCreated`  | オペレーターは新しいレプリカ上でのデータベース作成をまだ完了していない  |
-| `SchemaInSync`       | `ReplicasNotCleanedUp` | スケールダウンで発生した古いレプリカのメタデータがまだ削除されていない  |
-| `SchemaInSync`       | `SchemaSyncDisabled`   | `enableDatabaseSync` が `false` である   |
-| `Ready`              | `AllShardsReady`       | すべての分片に Ready なレプリカがある               |
-| `Ready`              | `SomeShardsNotReady`   | 少なくとも 1 つの分片に Ready なレプリカがない         |
-| `Ready`              | `ScalingDown`          | クラスターはゼロにスケールされているが、レプリカはまだ停止処理中である  |
-| `Ready`              | `ScaledToZero`         | クラスターはゼロにスケールされ、レプリカのポッドは残っていない      |
+| 条件                   | 理由                      | 意味                                                                              |
+| -------------------- | ----------------------- | ------------------------------------------------------------------------------- |
+| `ClusterSizeAligned` | `UpToDate`              | 稼働中のレプリカ数が要求されたトポロジーと一致している                                                     |
+| `ClusterSizeAligned` | `ScalingUp`             | オペレーターがレプリカを追加している                                                              |
+| `ClusterSizeAligned` | `ScalingDown`           | オペレーターがレプリカを削除している                                                              |
+| `SchemaInSync`       | `ReplicasInSync`        | すべてのレプリカ上にデータベースが存在し、古いメタデータが削除されている                                            |
+| `SchemaInSync`       | `DatabasesNotCreated`   | オペレーターは新しいレプリカ上でのデータベース作成をまだ完了していない                                             |
+| `SchemaInSync`       | `ReplicasNotCleanedUp`  | スケールダウンで発生した古いレプリカのメタデータがまだ削除されていない                                             |
+| `SchemaInSync`       | `ReplicaRestorePending` | 新たに参加するレプリカが Keeper に再登録中か、レプリケーションされたスキーマに追従中である。復元が失敗している場合は、メッセージにそのエラーが示される |
+| `SchemaInSync`       | `SchemaSyncDisabled`    | `enableDatabaseSync` が `false` である                                              |
+| `Ready`              | `AllShardsReady`        | すべての分片に Ready なレプリカがある                                                          |
+| `Ready`              | `SomeShardsNotReady`    | 少なくとも 1 つの分片に Ready なレプリカがない                                                    |
+| `Ready`              | `ScalingDown`           | クラスターはゼロにスケールされているが、レプリカはまだ停止処理中である                                             |
+| `Ready`              | `ScaledToZero`          | クラスターはゼロにスケールされ、レプリカのポッドは残っていない                                                 |
 
 スケール操作は、`ClusterSizeAligned` が `UpToDate`、`SchemaInSync` が `ReplicasInSync`、`Ready` が `AllShardsReady` (ゼロへのスケーリング後は `ScaledToZero`) をそれぞれ報告した時点で完了します。
 

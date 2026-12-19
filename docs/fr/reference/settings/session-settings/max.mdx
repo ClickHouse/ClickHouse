@@ -104,6 +104,10 @@ Taille maximale de l&#39;arbre de syntaxe d&#39;une requête, en nombre de nœud
 
 Cette même limite s&#39;applique également au nombre de nœuds créés lors de la substitution des éléments `WITH` (expressions de table communes et expressions avec alias) dans la requête. Elle vaut partout où des éléments `WITH` sont substitués, notamment dans les requêtes `SELECT`, `CREATE VIEW` et `CREATE MATERIALIZED VIEW`, `ATTACH` avec une définition complète, `ALTER TABLE ... MODIFY QUERY`, les expressions de mutation dans `ALTER TABLE ... UPDATE/DELETE` et l&#39;`UPDATE` léger, les `INSERT ... SELECT` distribués, ainsi que lors de la propagation des éléments `WITH` à toutes les parties d&#39;une `UNION`. En cas de dépassement de la limite, la requête échoue avec l&#39;erreur `TOO_BIG_AST`.
 
+Cette même limite s&#39;applique également au nombre de nœuds copiés lorsque les appels de fonctions SQL définies par l&#39;utilisateur sont remplacés par le corps de ces fonctions. C&#39;est le cas dans les requêtes qui stockent une expression, telles que `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` et `DELETE`. Les nœuds de la requête ainsi que chaque copie d&#39;un corps ou d&#39;un argument sont comptabilisés, y compris les copies supprimées par un remplacement ultérieur.
+
+Lors de l&#39;analyse d&#39;une requête ou d&#39;une expression stockée, la limite s&#39;applique à chaque expression. Pour une requête, elle s&#39;applique également au nombre de nœuds de l&#39;ensemble de la requête, sous-requêtes comprises. La limite s&#39;applique aussi au nombre total de nœuds contenus dans les copies de fonctions lambda et de fonctions SQL définies par l&#39;utilisateur que l&#39;analyse génère lorsqu&#39;elle remplace leurs appels. Les copies qu&#39;elle supprime par la suite sont également comptabilisées. En cas de dépassement de l&#39;une de ces limites, la requête échoue avec l&#39;erreur `BAD_ARGUMENTS`.
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
@@ -145,7 +149,7 @@ La sortie reste au format `gzip` standard et peut être lue par n’importe quel
 
 Valeurs possibles :
 
-* 0 ou `auto` - le nombre de cœurs CPU (par défaut). Pour `INTO OUTFILE`, dont la compression est effectuée par `clickhouse-client` et `clickhouse-local` eux-mêmes, il s’agit du nombre de cœurs CPU de la machine cliente.
+* 0 ou `auto` - le nombre de cœurs CPU (par défaut). Pour `INTO OUTFILE`, dont la compression est effectuée par `clickhouse-client` et `clickhouse-local` eux-mêmes, il s’agit du nombre de cœurs CPU de la machine cliente. Via HTTP, c’est le serveur qui compresse le fichier `INTO OUTFILE`.
 * 1 - compression sur un seul fil d’exécution.
 * Entier positif supérieur à 1 - compression sur ce nombre maximal de fils d’exécution.
 

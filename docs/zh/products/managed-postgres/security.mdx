@@ -77,31 +77,7 @@ ClickHouse Managed Postgres 会对静态数据和传输中的数据进行加密�
 
 AWS PrivateLink 可在您的 ClickHouse Managed Postgres 实例与您的 AWS 虚拟私有云 (VPC) 之间建立私有连接，无需将流量暴露到公共互联网。这进一步增强了网络隔离性和安全性。
 
-<Info>
-  **需要手动设置**
-
-  AWS PrivateLink 已支持，但需要由 ClickHouse 支持团队手动配置。此功能非常适合对网络隔离有严格要求的企业客户。
-</Info>
-
-### 请求设置 AWS PrivateLink {#requesting-private-link}
-
-要为您的 ClickHouse Managed Postgres 实例启用 AWS PrivateLink：
-
-1. **创建支持工单，联系 ClickHouse 支持团队**
-
-2. **提供以下信息**：
-   * 您的 ClickHouse Organization ID
-   * Postgres service 的 ID/主机名
-   * 您希望通过 Private Link 连接的 AWS 账户 ID/ARN
-     * (可选) 您希望发起连接的、除 Postgres 实例所在区域之外的其他区域
-
-3. **ClickHouse 支持团队将**：
-   * 在 ClickHouse Managed Postgres 侧预配 Private Link 端点
-   * 向您提供端点连接详细信息，您可使用这些信息创建端点接口。
-
-4. **设置您的 AWS PrivateLink**：
-   * 前往 AWS 设置中的端点接口，使用 ClickHouse 支持团队提供的配置创建 AWS PrivateLink。
-   * 当您的 AWS PrivateLink 处于“Available”状态后，您即可使用 AWS UI 中提供的 Private DNS 名称进行连接。
+您可以在 ClickHouse Cloud 控制台的 **设置** 选项卡中或通过 API，自行为实例配置 AWS PrivateLink。具体操作步骤请参阅 [适用于 ClickHouse Managed Postgres 的 AWS PrivateLink](/zh/products/managed-postgres/aws-privatelink)。
 
 ## GCP Private Service Connect {#gcp-private-service-connect}
 

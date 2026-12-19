@@ -24,7 +24,7 @@ import SystemTableCloud from '/snippets/ja/_system_table_cloud.mdx';
 * `type` ([String](/ja/reference/data-types/string)) — スケジューリングノードのタイプ
 * `weight` ([Float64](/ja/reference/data-types/float)) — `fair` タイプの親ノードで使用されるノードの重み
 * `priority` ([Int64](/ja/reference/data-types/int-uint)) — &#39;priority&#39; タイプの親ノードで使用されるノードの優先度 (値が小さいほど優先度が高い)
-* `precedence` ([Int64](/ja/reference/data-types/int-uint)) — admission とエビクションの順序付けに使用される、space-shared (メモリ) 親ノードのノード優先順位 (値が小さいほど優先順位が高い)
+* `precedence` ([Int64](/ja/reference/data-types/int-uint)) — admission とエビクションの順序付けに使用される、space-shared 親ノード (メモリ予約およびクエリスロット) のノード優先順位 (値が小さいほど優先順位が高い)
 * `is_active` ([Nullable(UInt8)](/ja/reference/data-types/nullable)) — このノードが現在アクティブかどうか。アクティブな場合、キューから取り出すリソースリクエストがあり、制約が満たされています
 * `active_children` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — アクティブ状態にある子ノードの数
 * `dequeued_requests` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — このノードからキュー取り出しされたリソースリクエストの総数
@@ -44,26 +44,26 @@ import SystemTableCloud from '/snippets/ja/_system_table_cloud.mdx';
 * `inflight_requests` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — `inflight_limit` ノードの場合のみ。このノードからキュー取り出しされ、現在使用中のリソースリクエストの数
 * `inflight_cost` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — `inflight_limit` ノードの場合のみ。このノードからキュー取り出しされ、現在使用中のすべてのリソースリクエストのコスト (例: バイト) の合計
 * `max_requests` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — `inflight_limit` ノードの場合のみ。制約違反につながる inflight&#95;requests の上限
-* `max_cost` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — `inflight_limit` ノードのみ。制約違反を引き起こす inflight&#95;cost の上限。
-* `max_speed` ([Nullable(Float64)](/ja/reference/data-types/nullable)) — `bandwidth_limit` ノードのみ。1 秒あたりのトークン数で表した帯域幅の上限。
-* `max_burst` ([Nullable(Float64)](/ja/reference/data-types/nullable)) — `bandwidth_limit` ノードのみ。トークンバケットスロットラーで使用可能なトークン数の上限。
-* `throttling_us` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — `bandwidth_limit` ノードのみ。このノードがスロットリング状態にあった合計マイクロ秒数。
-* `tokens` ([Nullable(Float64)](/ja/reference/data-types/nullable)) — `bandwidth_limit` ノードのみ。トークンバケットスロットラーで現在使用可能なトークン数。
-* `allocated` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。このノード配下で現在割り当てられているリソース量。
-* `reclaimable` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。このノード配下で新しいスピルリクエストに使用できるメモリ。各割り当てについて、報告された回収可能なメモリから未処理のリクエスト分を差し引き、結果が負になる場合は 0 として扱ったうえで合計します。
-* `reclaiming` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。このノード配下でスピルのために要求されたものの、まだ確定していないメモリ (実行が開始されていないリクエストを含む)。確定時には、実際に解放された量にかかわらず、要求された量が差し引かれます。
-* `allocations` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。このノード配下で現在実行中のリソース割り当て数。
-* `updates` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。このノードを通じて伝播された更新の合計数。
-* `increases` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。このノードが承認した増加リクエストの合計数。
-* `decreases` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。このノードが承認した減少リクエストの合計数。
-* `admits` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。このノードが受け入れた割り当ての合計数。
-* `removes` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。このノードから削除された割り当ての合計数。
-* `killers` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。このノードへの増加リクエストにより開始されたエビクションの合計数。
-* `victims` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。このノードから追い出された割り当ての合計数。
-* `spills` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — space-shared ノードのみ。ソフトメモリ制限の超過により、このノードが発行したスピルリクエストの合計数。
-* `soft_limit` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — `allocation_limit` ノードのみ。実効ソフトメモリ制限で、これを超えると回収可能な割り当てにスピルが要求されます (`max_memory_before_spill` と `max_memory_to_spill_ratio * max_memory` のうち小さい方)。値がハードリミット以上の場合、スピルは無効です。
-* `rejects` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — `allocation_queue` ノードのみ。このノードで拒否されたリソース割り当ての合計数。
-* `pending` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — `allocation_queue` ノードのみ。このノード内で保留中のリソース割り当て数。
+* `max_cost` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — `inflight_limit` ノードの場合は、制約違反となる inflight&#95;cost の上限です。`allocation_limit` ノードの場合は、`allocated` の上限です。
+* `max_speed` ([Nullable(Float64)](/ja/reference/data-types/nullable)) — `bandwidth_limit` および `allocation_rate_limit` ノードのみ。1 秒あたりのトークン数で表される速度の上限です (`QUERY` リソースの場合は 1 秒あたりのクエリ数)。
+* `max_burst` ([Nullable(Float64)](/ja/reference/data-types/nullable)) — `bandwidth_limit` および `allocation_rate_limit` ノードのみ。トークンバケット方式のスロットラーで利用可能なトークン数の上限です。
+* `throttling_us` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — `bandwidth_limit` および `allocation_rate_limit` ノードのみ。このノードがスロットリング状態にあった合計時間 (マイクロ秒) です。
+* `tokens` ([Nullable(Float64)](/ja/reference/data-types/nullable)) — `bandwidth_limit` および `allocation_rate_limit` ノードのみ。トークンバケット方式のスロットラーで現在利用可能なトークン数です。
+* `allocated` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。このノード配下で現在割り当てられているリソース量です。
+* `reclaimable` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。このノード配下で新たなスピル要求に利用可能なメモリです。各割り当てについて、報告された回収可能なメモリから未処理の要求分が差し引かれ、その結果は 0 を下限として制限されたうえで合計されます。
+* `reclaiming` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。このノード配下でスピルが要求されたものの、まだ確定していないメモリです。実行が開始されていない要求も含みます。確定時には、実際に解放された量とは関係なく、要求された量が処理済みとして扱われます。
+* `allocations` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。このノード配下で現在実行中のリソース割り当ての数です。
+* `updates` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。このノードを通じて伝播された更新の総数です。
+* `increases` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。このノードが承認した増加要求の総数です。
+* `decreases` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。このノードが承認した減少要求の総数です。
+* `admits` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。このノードが受け入れた割り当ての総数です。
+* `removes` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。このノードから削除された割り当ての総数です。
+* `killers` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。このノードでの増加要求が原因で開始されたエビクションの総数です。
+* `victims` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。このノードから追い出された割り当ての総数です。
+* `spills` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — 空間共有ノードのみ。ソフトメモリ制限の超過により、このノードが発行したスピル要求の総数です。
+* `soft_limit` ([Nullable(Int64)](/ja/reference/data-types/nullable)) — `allocation_limit` ノードのみ。この値を超えると回収可能な割り当てにスピルが要求される、実効的なソフトメモリ制限です (`max_memory_before_spill` と `max_memory_to_spill_ratio * max_memory` のうち小さい方)。値がハードリミット以上の場合、スピルは無効です。
+* `rejects` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — `allocation_queue` ノードのみ。このノードで拒否されたリソース割り当ての総数です。
+* `pending` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — `allocation_queue` ノードのみ。このノード内で現在保留中のリソース割り当ての数です。
 
 ## 例 {#examples}
 

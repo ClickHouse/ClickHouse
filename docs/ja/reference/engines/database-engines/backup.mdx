@@ -13,9 +13,7 @@ Backup データベースエンジンでは、[バックアップ](/ja/concepts/
 
 Backup データベースエンジンは、増分バックアップと非増分バックアップの両方に対応しています。
 
-<div id="creating-a-database">
-  ## データベースの作成
-</div>
+## データベースの作成 {#creating-a-database}
 
 ```sql
 CREATE DATABASE backup_database
@@ -29,9 +27,11 @@ ENGINE = Backup('database_name_inside_backup', Disk('disk_name', 'backup_name'))
 * `database_name_inside_backup` — バックアップ内のデータベース名。
 * `backup_destination` — バックアップの宛先。
 
-<div id="usage-example">
-  ## 使用例
-</div>
+## 設定 {#settings}
+
+* `backup_metadata_sha256` — バックアップおよびその各ベースバックアップのメタデータファイル (`.backup`) の SHA-256 を小文字の16進数で表し、バックアップ自体を先頭にしてカンマ区切りで並べたものです。この値は、データベースの作成時に、データベースを作成するユーザーの権限で開いたバックアップに基づいてサーバーが設定し、`SHOW CREATE DATABASE` で確認できます。以降、データベースはこれらのバックアップのみを開きます。宛先に別のバックアップが存在する場合 (たとえば、宛先の名前付きコレクションが変更された、同じパスにバックアップが再作成された、またはそのメタデータファイルが上書きされた場合など) 、データベースのアタッチは `BACKUP_METADATA_MISMATCH` で失敗し、サーバー起動時にはデータベースがテーブルなしで読み込まれます。新しいバックアップを読み取るには、データベースを再作成してください。`CREATE DATABASE` でこの設定を指定する場合、その値は宛先が保持するバックアップと一致している必要があります。この設定をサポートしていないサーバーで作成されたデータベースにはこの設定がなく、宛先が保持するバックアップをそのまま開きます。
+
+## 使用例 {#usage-example}
 
 `Disk` バックアップの宛先を使った例を見てみましょう。まず、`storage.xml` でバックアップ用ディスクを設定します。
 

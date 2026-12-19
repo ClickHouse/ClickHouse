@@ -21,35 +21,16 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
   ## セットアップ {#setup}
 
   * Maven Central (プロジェクトのWebページ) : https://mvnrepository.com/artifact/com.clickhouse/client-v2
-  * ナイトリービルド (リポジトリへのリンク): https://central.sonatype.com/repository/maven-snapshots/
 
   <br />
 
-  <Tabs>
-    <Tab title="Maven">
-      ```xml
-      <dependency>
-          <groupId>com.clickhouse</groupId>
-          <artifactId>client-v2</artifactId>
-          <version>0.9.8</version>
-      </dependency>
-      ```
-    </Tab>
-
-    <Tab title="Gradle (Kotlin)">
-      ```kotlin
-      // https://mvnrepository.com/artifact/com.clickhouse/client-v2
-      implementation("com.clickhouse:client-v2:0.9.8")
-      ```
-    </Tab>
-
-    <Tab title="Gradle">
-      ```groovy
-      // https://mvnrepository.com/artifact/com.clickhouse/client-v2
-      implementation 'com.clickhouse:client-v2:0.9.8'
-      ```
-    </Tab>
-  </Tabs>
+  ```xml
+  <dependency>
+      <groupId>com.clickhouse</groupId>
+      <artifactId>client-v2</artifactId>
+      <version>0.10.0</version>
+  </dependency>
+  ```
 
   <br />
 
@@ -108,7 +89,7 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
 
     証明書と秘密鍵の検証には、[openssl](https://docs.openssl.org/master/man1/openssl/) などのツールを使用してください。
 
-    * 秘密鍵の整合性を確認する: `openssl rsa -in [key-file.key] -check -noout`
+    * 秘密鍵の整合性を確認する: `openssl pkey -in [key-file.key] -check -noout`
     * クライアント証明書に、ユーザーに対応する CN が含まれていることを確認する:
       * ユーザー証明書から CN を取得する - `openssl x509 -noout -subject -in [user.cert]`
       * 同じ値がデータベースに設定されていることを確認する: `select name, auth_type, auth_params from system.users where auth_type = 'ssl_certificate'` (このクエリを実行すると、`auth_params` に ` {"common_names":["some_user"]}` のような内容が出力されます)
@@ -154,16 +135,16 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
 
   <Tabs>
     <Tab title="接続とエンドポイント">
-      | メソッド                                                                    | 引数                                                                        | 説明                                                              | デフォルト     | キー                          |
-      | ----------------------------------------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------- | --------- | --------------------------- |
-      | `addEndpoint(String endpoint)`                                          | `endpoint` - URL形式のサーバーアドレス                                               | 利用可能なサーバーの一覧にサーバーのエンドポイントを追加します。現在サポートされているエンドポイントは1つのみです。      | `none`    | `none`                      |
-      | `addEndpoint(Protocol protocol, String host, int port, boolean secure)` | `protocol` - 接続プロトコル<br />`host` - IPアドレスまたはホスト名<br />`secure` - HTTPSを使用 | 利用可能なサーバーの一覧にサーバーのエンドポイントを追加します。現在サポートされているエンドポイントは1つのみです。      | `none`    | `none`                      |
-      | `enableConnectionPool(boolean enable)`                                  | `enable` - 有効/無効を切り替えるフラグ                                                 | 接続プールを有効にするかどうかを設定します                                           | `true`    | `connection_pool_enabled`   |
-      | `setMaxConnections(int maxConnections)`                                 | `maxConnections` - 接続数                                                    | クライアントが各サーバーのエンドポイントに対して開ける接続数を設定します。                           | `10`      | `max_open_connections`      |
-      | `setConnectionTTL(long timeout, ChronoUnit unit)`                       | `timeout` - タイムアウト値<br />`unit` - 時間単位                                    | 接続が非アクティブと見なされるまでの有効期限 (TTL) を設定します                             | `-1`      | `connection_ttl`            |
-      | `setKeepAliveTimeout(long timeout, ChronoUnit unit)`                    | `timeout` - タイムアウト値<br />`unit` - 時間単位                                    | HTTP接続の Keep-Alive タイムアウトを設定します。`0` に設定すると Keep-Alive は無効になります。 | -         | `http_keep_alive_timeout`   |
-      | `setConnectionReuseStrategy(ConnectionReuseStrategy strategy)`          | `strategy` - `LIFO` または `FIFO`                                            | 接続プールで使用する戦略を選択します                                              | `FIFO`    | `connection_reuse_strategy` |
-      | `setDefaultDatabase(String database)`                                   | `database` - データベース名                                                      | デフォルトのデータベースを設定します。                                             | `default` | `database`                  |
+      | メソッド                                                                    | 引数                                                                        | 説明                                                                                                                  | デフォルト     | キー                          |
+      | ----------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------- |
+      | `addEndpoint(String endpoint)`                                          | `endpoint` - URL形式のサーバーアドレス                                               | 利用可能なサーバーの一覧にサーバーのエンドポイントを追加します。複数のエンドポイントを追加できます。再試行可能な原因でリクエストが失敗すると、そのエンドポイントは 30 秒間、隔離され、リクエストは次のエンドポイントに送られます。 | `none`    | `none`                      |
+      | `addEndpoint(Protocol protocol, String host, int port, boolean secure)` | `protocol` - 接続プロトコル<br />`host` - IPアドレスまたはホスト名<br />`secure` - HTTPSを使用 | 利用可能なサーバーの一覧にサーバーのエンドポイントを追加します。複数のエンドポイントを追加できます。再試行可能な原因でリクエストが失敗すると、そのエンドポイントは 30 秒間、隔離され、リクエストは次のエンドポイントに送られます。 | `none`    | `none`                      |
+      | `enableConnectionPool(boolean enable)`                                  | `enable` - 有効/無効を切り替えるフラグ                                                 | 接続プールを有効にするかどうかを設定します                                                                                               | `true`    | `connection_pool_enabled`   |
+      | `setMaxConnections(int maxConnections)`                                 | `maxConnections` - 接続数                                                    | クライアントが各サーバーのエンドポイントに対して開ける接続数を設定します。                                                                               | `10`      | `max_open_connections`      |
+      | `setConnectionTTL(long timeout, ChronoUnit unit)`                       | `timeout` - タイムアウト値<br />`unit` - 時間単位                                    | 接続が非アクティブと見なされるまでの有効期限 (TTL) を設定します                                                                                 | `-1`      | `connection_ttl`            |
+      | `setKeepAliveTimeout(long timeout, ChronoUnit unit)`                    | `timeout` - タイムアウト値<br />`unit` - 時間単位                                    | HTTP接続の Keep-Alive タイムアウトを設定します。`0` に設定すると Keep-Alive は無効になります。                                                     | -         | `http_keep_alive_timeout`   |
+      | `setConnectionReuseStrategy(ConnectionReuseStrategy strategy)`          | `strategy` - `LIFO` または `FIFO`                                            | 接続プールで使用する戦略を選択します                                                                                                  | `FIFO`    | `connection_reuse_strategy` |
+      | `setDefaultDatabase(String database)`                                   | `database` - データベース名                                                      | デフォルトのデータベースを設定します。                                                                                                 | `default` | `database`                  |
     </Tab>
 
     <Tab title="認証">
@@ -178,14 +159,14 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="タイムアウトと再試行">
-      | メソッド                                                         | 引数                                         | 説明                                              | デフォルト                                                        | キー                           |
-      | ------------------------------------------------------------ | ------------------------------------------ | ----------------------------------------------- | ------------------------------------------------------------ | ---------------------------- |
-      | `setConnectTimeout(long timeout, ChronoUnit unit)`           | `timeout` - タイムアウト値<br />`unit` - 時間単位     | すべての送信接続に対する接続開始タイムアウトを設定します。                   | -                                                            | `connection_timeout`         |
-      | `setConnectionRequestTimeout(long timeout, ChronoUnit unit)` | `timeout` - タイムアウト値<br />`unit` - 時間単位     | 接続リクエストのタイムアウトを設定します。これは、プールから接続を取得する場合にのみ有効です。 | `10000`                                                      | `connection_request_timeout` |
-      | `setSocketTimeout(long timeout, ChronoUnit unit)`            | `timeout` - タイムアウト値<br />`unit` - 時間単位     | 読み取りおよび書き込み操作に適用されるソケットタイムアウトを設定します。            | `0`                                                          | `socket_timeout`             |
-      | `setExecutionTimeout(long timeout, ChronoUnit timeUnit)`     | `timeout` - タイムアウト値<br />`timeUnit` - 時間単位 | クエリの最大実行時間のタイムアウトを設定します。                        | `0`                                                          | `max_execution_time`         |
-      | `retryOnFailures(ClientFaultCause ...causes)`                | `causes` - `ClientFaultCause` の enum 定数    | 回復可能な障害、または再試行可能な障害の種類を設定します。                   | `NoHttpResponse` `ConnectTimeout` `ConnectionRequestTimeout` | `client_retry_on_failures`   |
-      | `setMaxRetries(int maxRetries)`                              | `maxRetries` - 再試行回数                       | `retryOnFailures` で定義された障害に対する最大再試行回数を設定します。    | `3`                                                          | `retry`                      |
+      | メソッド                                                         | 引数                                         | 説明                                                                                                                                                                                                                                                                                               | デフォルト                                                                          | キー                           |
+      | ------------------------------------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ | ---------------------------- |
+      | `setConnectTimeout(long timeout, ChronoUnit unit)`           | `timeout` - タイムアウト値<br />`unit` - 時間単位     | すべての送信接続に対する接続開始タイムアウトを設定します。                                                                                                                                                                                                                                                                    | -                                                                              | `connection_timeout`         |
+      | `setConnectionRequestTimeout(long timeout, ChronoUnit unit)` | `timeout` - タイムアウト値<br />`unit` - 時間単位     | 接続リクエストのタイムアウトを設定します。これは、プールから接続を取得する場合にのみ有効です。                                                                                                                                                                                                                                                  | `10000`                                                                        | `connection_request_timeout` |
+      | `setSocketTimeout(long timeout, ChronoUnit unit)`            | `timeout` - タイムアウト値<br />`unit` - 時間単位     | 読み取りおよび書き込み操作に適用されるソケットタイムアウトを設定します。                                                                                                                                                                                                                                                             | `0`                                                                            | `socket_timeout`             |
+      | `setExecutionTimeout(long timeout, ChronoUnit timeUnit)`     | `timeout` - タイムアウト値<br />`timeUnit` - 時間単位 | クエリの最大実行時間のタイムアウトを設定します。                                                                                                                                                                                                                                                                         | `0`                                                                            | `max_execution_time`         |
+      | `retryOnFailures(ClientFaultCause ...causes)`                | `causes` - `ClientFaultCause` の enum 定数    | 回復可能な障害、または再試行可能な障害の種類を設定します。`ClientFaultCause.None` を指定すると再試行が無効になります。`NoHttpResponse` などの一部の障害が発生した場合、サーバー側ではすでにリクエストが実行されている可能性があるため、再試行によって書き込みステートメントが 2 回実行されることがあります。特定の操作の再試行のみを無効化するには、その操作の設定で `client_retry_on_failures` を `Collections.singletonList(ClientFaultCause.None)` に設定します。 | `NoHttpResponse` `ConnectTimeout` `ConnectionRequestTimeout` `ServerRetryable` | `client_retry_on_failures`   |
+      | `setMaxRetries(int maxRetries)`                              | `maxRetries` - 再試行回数                       | `retryOnFailures` で定義された障害に対する最大再試行回数を設定します。エンドポイントが複数ある場合、最大再試行回数はこの値と「エンドポイント数 - 1」のうち大きい方になります。[再試行と入力ストリーム](#insert-stream-retries)を参照してください。                                                                                                                                                | `3`                                                                            | `retry`                      |
     </Tab>
 
     <Tab title="socket オプション">
@@ -199,26 +180,30 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="圧縮">
-      | メソッド                                      | 引数                   | 説明                                                        | デフォルト   | キー                                         |
-      | ----------------------------------------- | -------------------- | --------------------------------------------------------- | ------- | ------------------------------------------ |
-      | `compressServerResponse(boolean enabled)` | `enabled` - 有効/無効フラグ | server がレスポンスを圧縮するかどうかを設定します。                             | `true`  | `compress`                                 |
-      | `compressClientRequest(boolean enabled)`  | `enabled` - 有効/無効フラグ | クライアントがリクエストを圧縮するかどうかを設定します。                              | `false` | `decompress`                               |
-      | `useHttpCompression(boolean enabled)`     | `enabled` - 有効/無効フラグ | 対応するオプションが有効な場合に、クライアント/サーバー間の通信で HTTP 圧縮を使用するかどうかを設定します。 | -       | -                                          |
-      | `appCompressedData(boolean enabled)`      | `enabled` - 有効/無効フラグ | 圧縮をアプリケーション側で処理することをクライアントに通知します。                         | `false` | `app_compressed_data`                      |
-      | `setLZ4UncompressedBufferSize(int size)`  | `size` - バイト単位のサイズ   | データストリームの非圧縮部分を受け取るバッファのサイズを設定します。                        | `65536` | `compression.lz4.uncompressed_buffer_size` |
-      | `disableNativeCompression`                | `disable` - 無効化フラグ   | native 圧縮を無効にします。`true` に設定すると、native 圧縮は無効になります。         | `false` | `disable_native_compression`               |
+      | メソッド                                      | 引数                                                               | 説明                                                        | デフォルト      | キー                                         |
+      | ----------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------- | ---------- | ------------------------------------------ |
+      | `compressServerResponse(boolean enabled)` | `enabled` - 有効/無効フラグ                                             | server がレスポンスを圧縮するかどうかを設定します。                             | `true`     | `compress`                                 |
+      | `compressClientRequest(boolean enabled)`  | `enabled` - 有効/無効フラグ                                             | クライアントがリクエストを圧縮するかどうかを設定します。                              | `false`    | `decompress`                               |
+      | `useHttpCompression(boolean enabled)`     | `enabled` - 有効/無効フラグ                                             | 対応するオプションが有効な場合に、クライアント/サーバー間の通信で HTTP 圧縮を使用するかどうかを設定します。 | -          | -                                          |
+      | `appCompressedData(boolean enabled)`      | `enabled` - 有効/無効フラグ                                             | 圧縮をアプリケーション側で処理することをクライアントに通知します。                         | `false`    | `app_compressed_data`                      |
+      | `setLZ4UncompressedBufferSize(int size)`  | `size` - バイト単位のサイズ                                               | データストリームの非圧縮部分を受け取るバッファのサイズを設定します。                        | `65536`    | `compression.lz4.uncompressed_buffer_size` |
+      | `setMaxCompressionBlockSize(int size)`    | `size` - バイト単位のサイズ (`1048576` ～ `1073741824`、すなわち 1 MiB ～ 1 GiB) | native 圧縮済みレスポンスブロックを読み取る際に許容する非圧縮ブロックサイズの最大値を設定します。      | `67108864` | `compression.max_block_size`               |
+      | `disableNativeCompression`                | `disable` - 無効化フラグ                                               | native 圧縮を無効にします。`true` に設定すると、native 圧縮は無効になります。         | `false`    | `disable_native_compression`               |
     </Tab>
 
     <Tab title="SSL/セキュリティ">
-      | メソッド                                        | 引数                        | 説明                                                            | デフォルト | キー                   |
-      | ------------------------------------------- | ------------------------- | ------------------------------------------------------------- | ----- | -------------------- |
-      | `setSSLTrustStore(String path)`             | `path` - ローカルシステム上のファイルパス | サーバーホストの検証にクライアントが SSL トラストストアを使用するかどうかを設定します。                | -     | `trust_store`        |
-      | `setSSLTrustStorePassword(String password)` | `password` - シークレット値      | `setSSLTrustStore` で指定した SSL トラストストアのロック解除に使用するパスワードを設定します。   | -     | `key_store_password` |
-      | `setSSLTrustStoreType(String type)`         | `type` - トラストストアの型名       | `setSSLTrustStore` で指定したトラストストアのタイプを設定します。                    | -     | `key_store_type`     |
-      | `setRootCertificate(String path)`           | `path` - ローカルシステム上のファイルパス | サーバーホストの検証にクライアントが指定したルート (CA) 証明書を使用するかどうかを設定します。            | -     | `sslrootcert`        |
-      | `setClientCertificate(String path)`         | `path` - ローカルシステム上のファイルパス | SSL 接続の確立時および SSL 認証で使用するクライアント証明書のパスを設定します。                  | -     | `sslcert`            |
-      | `setClientKey(String path)`                 | `path` - ローカルシステム上のファイルパス | サーバーとの SSL 通信の暗号化に使用するクライアント秘密鍵を設定します。                        | -     | `ssl_key`            |
-      | `sslSocketSNI(String sni)`                  | `sni` - サーバー名文字列          | SSL/TLS 接続における SNI (Server Name Indication) に使用するサーバー名を設定します。 | -     | `ssl_socket_sni`     |
+      | メソッド                                         | 引数                                                      | 説明                                                                                                                                                                                                                                                                                                                                                                                                                                             | デフォルト    | キー                   |
+      | -------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------- |
+      | `setSSLTrustStore(String path)`              | `path` - ローカルシステム上のファイルパス                               | サーバーホストの検証に使用する SSL トラストストアを設定します。`setRootCertificate` に代わるものです。`setClientCertificate` と同時には設定できません。両方を使用する場合は、`setSSLContext` で独自の `SSLContext` を設定してください。                                                                                                                                                                                                                                                                                    | -        | `trust_store`        |
+      | `setSSLTrustStorePassword(String password)`  | `password` - シークレット値                                    | `setSSLTrustStore` で指定した SSL トラストストアのロック解除に使用するパスワードを設定します。                                                                                                                                                                                                                                                                                                                                                                                    | -        | `key_store_password` |
+      | `setSSLTrustStoreType(String type)`          | `type` - トラストストアの型名                                     | `setSSLTrustStore` で指定したトラストストアの種類を設定します。                                                                                                                                                                                                                                                                                                                                                                                                      | -        | `key_store_type`     |
+      | `setRootCertificate(String path)`            | `path` - ローカルシステム上のファイルパス、または PEM の内容                   | サーバーホストの検証に使用するルート (CA) 証明書を設定します。                                                                                                                                                                                                                                                                                                                                                                                                             | -        | `sslrootcert`        |
+      | `setClientCertificate(String path)`          | `path` - ローカルシステム上のファイルパス、または PEM の内容                   | クライアント証明書を設定します。クライアントはこれを相互TLSおよび SSL 認証に使用します。                                                                                                                                                                                                                                                                                                                                                                                               | -        | `sslcert`            |
+      | `setClientKey(String path)`                  | `path` - ローカルシステム上のファイルパス、または PEM の内容                   | クライアント証明書 (`setClientCertificate`) の秘密鍵を設定します。クライアントはこれを相互TLSおよび SSL 認証に使用します。秘密鍵は、PKCS#8 PEMフォーマット (`BEGIN PRIVATE KEY`) の暗号化されていない RSA 鍵である必要があります。                                                                                                                                                                                                                                                                                          | -        | `ssl_key`            |
+      | `sslSocketSNI(String sni)`                   | `sni` - サーバー名の文字列                                       | SSL/TLS 接続の SNI (Server Name Indication) に使用するサーバー名を設定します。設定すると、クライアントはこの名前を `Host` ヘッダーでも送信し、`SSLMode.STRICT` の場合でもサーバー証明書のホスト名を検証しません。ただし、証明書チェーンの検証は `SSLMode.TRUST` の場合を除き引き続き行われます。                                                                                                                                                                                                                                                       | -        | `ssl_socket_sni`     |
+      | `setSSLMode(SSLMode sslMode)`                | `sslMode` - `STRICT`、`VERIFY_CA`、`TRUST`、または `DISABLED` | 安全な接続でクライアントがサーバーを検証する方法を設定します。`STRICT` は証明書チェーンとホスト名を検証します。`VERIFY_CA` は証明書チェーンのみを検証します。`TRUST` は任意のサーバー証明書を受け入れるため、テスト用途にのみ使用してください。`DISABLED` は予約済みの値であり、`https://` エンドポイントでは動作しません。                                                                                                                                                                                                                                                        | `STRICT` | `ssl_mode`           |
+      | `setSSLCipherSuites(String... cipherSuites)` | `cipherSuites` - JSSE の暗号スイート名                          | クライアントが使用できる TLS 暗号スイートを設定します (例: `TLS_AES_256_GCM_SHA384`)。設定しない場合、クライアントはトランスポートのデフォルトの暗号スイートを使用します。暗号スイートでは鍵交換グループは選択されず、JVM が選択します。                                                                                                                                                                                                                                                                                                        | -        | `ssl_cipher_suites`  |
+      | `setSSLContext(SSLContext sslContext)`       | `sslContext` - 設定済みの `javax.net.ssl.SSLContext`         | クライアントがそのまま使用する `SSLContext` を設定します。トラストストア (`trust_store`、`key_store_type`、`key_store_password`)、CA 証明書、クライアント証明書、クライアント秘密鍵の各オプションとは同時に設定できません。この場合、`ssl_mode` はホスト名のチェックのみを制御します。`ssl_socket_sni` と `ssl_cipher_suites` は引き続き適用されます。なお、`ssl_socket_sni` を設定すると `SSLMode.STRICT` の場合でもホスト名のチェックが無効化されます。クライアントでは、このメソッドでのみ設定してください。`setOption("ssl_context", ...)` は拒否されます。JDBC では、`Properties.put()` を使用してオブジェクトを接続の `Properties` に格納してください。 | -        | `ssl_context`        |
     </Tab>
 
     <Tab title="プロキシ">
@@ -255,19 +240,20 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="詳細設定">
-      | Method                                                                    | Arguments                                                         | Description                                                                                 | Default  | Key                          |
-      | ------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------- | -------- | ---------------------------- |
-      | `setOption(String key, String value)`                                     | `key` - 設定オプションのキー<br />`value` - オプションの値                         | クライアントオプションの値をそのまま設定します。プロパティファイルから設定を読み込む場合に便利です。                                          | -        | -                            |
-      | `useAsyncRequests(boolean async)`                                         | `async` - 有効/無効を切り替えるフラグ                                          | クライアントがリクエストを別スレッドで実行するかどうかを設定します。マルチスレッドのタスクをどう構成するかはアプリケーション側で判断するのが適切なため、デフォルトでは無効です。    | `false`  | `async`                      |
-      | `setSharedOperationExecutor(ExecutorService executorService)`             | `executorService` - ExecutorService のインスタンス                       | 操作タスク用の ExecutorService を設定します。                                                             | `none`   | `none`                       |
-      | `setQueryIdGenerator(Supplier<String> supplier)`                          | `supplier` - クエリ ID を生成する `Supplier<String>`                      | 操作設定 (`InsertSettings`、`QuerySettings`) でクエリ ID が指定されていない場合に使用する、カスタムのクエリ ID ジェネレーターを設定します。 | -        | -                            |
-      | `setClientNetworkBufferSize(int size)`                                    | `size` - バイト単位のサイズ                                                | ソケットとアプリケーションの間でデータをコピーするために使われる、アプリケーションのメモリ空間内のバッファサイズを設定します。                             | `300000` | `client_network_buffer_size` |
-      | `allowBinaryReaderToReuseBuffers(boolean reuse)`                          | `reuse` - 有効/無効を切り替えるフラグ                                          | 有効にすると、reader は事前確保したバッファを使って数値の変換処理を行います。数値データに対する GC 負荷を軽減します。                            | -        | -                            |
-      | `columnToMethodMatchingStrategy(ColumnToMethodMatchingStrategy strategy)` | `strategy` - マッチング戦略の実装                                           | DTO の登録時に、DTO クラスのフィールドと DB のカラムを対応付けるためのカスタム戦略を設定します。                                      | `none`   | `none`                       |
-      | `setClientName(String clientName)`                                        | `clientName` - アプリケーション名の文字列                                      | 呼び出し元アプリケーションに関する追加情報を設定します。`User-Agent` ヘッダーとして渡されます。                                      | -        | `client_name`                |
-      | `registerClientMetrics(Object registry, String name)`                     | `registry` - Micrometer registry のインスタンス<br />`name` - メトリクスグループ名 | Micrometer (https://micrometer.io/) の registry インスタンスにセンサーを登録します。                           | -        | -                            |
-      | `setServerVersion(String version)`                                        | `version` - サーバーバージョンの文字列                                         | バージョン検出を省略するためにサーバーバージョンを設定します。                                                             | -        | `server_version`             |
-      | `typeHintMapping(Map typeHintMapping)`                                    | `typeHintMapping` - 型ヒントのマップ                                      | ClickHouse の型に対する型ヒントのマッピングを設定します。たとえば、多次元配列を Java のコンテナーとして扱えるようにできます。                     | -        | `type_hint_mapping`          |
+      | Method                                                                    | Arguments                                                         | Description                                                                                                                                                                                                                                                                                                                                                    | Default  | Key                          |
+      | ------------------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ---------------------------- |
+      | `setOption(String key, String value)`                                     | `key` - 設定オプションのキー<br />`value` - オプションの値                         | クライアントオプションの値をそのまま設定します。プロパティファイルから設定を読み込む場合に便利です。                                                                                                                                                                                                                                                                                                             | -        | -                            |
+      | `useAsyncRequests(boolean async)`                                         | `async` - 有効/無効を切り替えるフラグ                                          | クライアントがリクエストを別スレッドで実行するかどうかを設定します。マルチスレッドのタスクをどう構成するかはアプリケーション側で判断するのが適切なため、デフォルトでは無効です。                                                                                                                                                                                                                                                                       | `false`  | `async`                      |
+      | `setSharedOperationExecutor(ExecutorService executorService)`             | `executorService` - ExecutorService のインスタンス                       | 操作タスク用の ExecutorService を設定します。                                                                                                                                                                                                                                                                                                                                | `none`   | `none`                       |
+      | `setQueryIdGenerator(Supplier<String> supplier)`                          | `supplier` - クエリ ID を生成する `Supplier<String>`                      | 操作設定 (`InsertSettings`、`QuerySettings`) でクエリ ID が指定されていない場合に使用する、カスタムのクエリ ID ジェネレーターを設定します。                                                                                                                                                                                                                                                                    | -        | -                            |
+      | `setClientNetworkBufferSize(int size)`                                    | `size` - バイト単位のサイズ                                                | ソケットとアプリケーションの間でデータをコピーするために使われる、アプリケーションのメモリ空間内のバッファサイズを設定します。                                                                                                                                                                                                                                                                                                | `300000` | `client_network_buffer_size` |
+      | `allowBinaryReaderToReuseBuffers(boolean reuse)`                          | `reuse` - 有効/無効を切り替えるフラグ                                          | 有効にすると、reader は事前確保したバッファを使って数値の変換処理を行います。数値データに対する GC 負荷を軽減します。                                                                                                                                                                                                                                                                                               | -        | -                            |
+      | `columnToMethodMatchingStrategy(ColumnToMethodMatchingStrategy strategy)` | `strategy` - マッチング戦略の実装                                           | DTO の登録時に、DTO クラスのフィールドと DB のカラムを対応付けるためのカスタム戦略を設定します。                                                                                                                                                                                                                                                                                                         | `none`   | `none`                       |
+      | `setClientName(String clientName)`                                        | `clientName` - アプリケーション名の文字列                                      | アプリケーションを識別するクライアント名を設定します。`User-Agent` ヘッダーの先頭部分として渡されます。`User-Agent` ヘッダーを直接設定する代わりに、こちらを使用してください。クライアントのメタデータは変更されません。                                                                                                                                                                                                                                      | -        | `client_name`                |
+      | `setClientName(String clientName, Map<String, String> metadata)`          | `clientName` - アプリケーション名の文字列<br />`metadata` - キーと値のペア            | クライアント名とクライアントのメタデータを設定します。メタデータは `User-Agent` ヘッダーのコメントグループにマップの反復順で追加され、続いて、マップでこれらのキーが設定されていない場合は `lv`、`os`、`arch`、`hc` の各エントリが追加されます。キーと値は印字可能な ASCII 文字である必要があります。キーにはスペースおよび `:;(),=` のいずれの文字も、値には `;()` のいずれの文字も含めることはできません。プロパティとして指定する場合、値は `key1=value1,key2=value2` の形式で記述します (値に含まれる `,` または `\` は `\` でエスケープします)。クライアントレベルでのみ有効で、操作設定からは読み込まれません。 | -        | `client_id_metadata`         |
+      | `registerClientMetrics(Object registry, String name)`                     | `registry` - Micrometer registry のインスタンス<br />`name` - メトリクスグループ名 | Micrometer (https://micrometer.io/) の registry インスタンスにセンサーを登録します。                                                                                                                                                                                                                                                                                              | -        | -                            |
+      | `setServerVersion(String version)`                                        | `version` - サーバーバージョンの文字列                                         | バージョン検出を省略するためにサーバーバージョンを設定します。                                                                                                                                                                                                                                                                                                                                | -        | `server_version`             |
+      | `typeHintMapping(Map typeHintMapping)`                                    | `typeHintMapping` - 型ヒントのマップ                                      | ClickHouse の型に対する型ヒントのマッピングを設定します。たとえば、多次元配列を Java のコンテナーとして扱えるようにできます。                                                                                                                                                                                                                                                                                        | -        | `type_hint_mapping`          |
     </Tab>
   </Tabs>
 
@@ -276,22 +262,37 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
   ### クライアントの識別 {#client-identification}
 
   クエリログには、リクエストの送信元アプリケーションを識別する2つのフィールドがあります: `client_name` と `http_user_agent` です。ネイティブTCPプロトコルはアプリケーションの識別に `client_name` を使用し、HTTPプロトコルは `http_user_agent` を使用します。クライアントビルダーには、両プロトコルに対して正しい値を設定するメソッド `setClientName` があります。
-  フィールド `http_user_agent` は、`User-Agent` ヘッダーの一般的なフォーマットに従って設定されます: `application-name[/version] [(operating-system; architecture; ...)]`。
-  この値のセットは、アプリケーション、クライアントライブラリ、HTTPクライアントライブラリという各レイヤーに対して繰り返されます。`setClientName` メソッドで設定された値がリストの先頭に配置されます。
+  フィールド `http_user_agent` は、ClickHouse クライアントの標準フォーマットに従って設定されます: `<application>/<version> clickhouse-java-v2/<version> (<key>:<value>; ...; lv:java/<java version>; os:<operating system>; arch:<CPU architecture>; hc:ahc_<Apache HttpClient version>)`.
+  `setClientName` メソッドで設定された値が先頭に配置されます。`setClientName(String, Map)` で設定されたキー/値ペアはコメントグループに追加され、それらのペアでこれらのキーが設定されていない場合は、続いて `lv`、`os`、`arch`、`hc` が追加されます。
 
   例:
 
   ```java showLineNumbers
-  client.setClientName("my-app-01/1.0");
+  import com.clickhouse.client.api.Client;
+
+  import java.util.LinkedHashMap;
+  import java.util.Map;
+
+  public Client createClientWithMetadata() {
+      Map<String, String> metadata = new LinkedHashMap<>();
+      metadata.put("fv", "flink/2.0.0");
+      metadata.put("api", "table");
+
+      return new Client.Builder()
+              // ...
+              .setClientName("my-app-01/1.0", metadata)
+              .build();
+  }
   ```
 
   結果として、`http_user_agent` の値は次のようになります。
 
   ```
-  my-app-01/1.0 clickhouse-java-v2/0.9.6-SNAPSHOT (Linux; jvm:17.0.17) Apache-HttpClient/5.4.4
+  my-app-01/1.0 clickhouse-java-v2/0.12.0 (fv:flink/2.0.0; api:table; lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)
   ```
 
-  アプリケーションは、自身を識別するために独自の HTTP ヘッダー `User-Agent` を設定できます。ただし、`clickhouse-java-v2/0.9.6-SNAPSHOT` の部分がヘッダーの末尾に追加されます。
+  アプリケーションを識別するには `setClientName` を使用してください。この目的で `User-Agent` ヘッダーを設定しないでください。カスタムの `User-Agent` ヘッダーを設定するとクライアント名が置き換えられてしまううえ、
+  クライアントは引き続き独自の文字列 `clickhouse-java-v2/0.12.0 (...)` をヘッダーの末尾に追記します。
 
   ### オペレーションの識別 {#operation-identification}
 
@@ -310,6 +311,32 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
   QuerySettings querySettings = new QuerySettings();
   querySettings.logComment("some-comment");
   ```
+
+  ### セッション {#sessions}
+
+  ClickHouse の [HTTP セッション](/ja/concepts/features/connect-to-clickhouse/protocols/http) は、そのクエリで行った `SET` による設定と一時テーブルを保持します。 `Client.Builder#setSessionId` は、クライアントのすべての操作にセッション ID を設定します。`QuerySettings#setSessionId` は、単一の操作にのみセッション ID を設定します。サーバーは 1 つのセッション内で一度に 1 つのクエリしか実行しません。同じセッションの別のクエリが実行中に開始されたクエリは、`ServerException` のコード `373` (`SESSION_IS_LOCKED`) で失敗します。
+
+  socket タイムアウト (`Client.Builder#setSocketTimeout`、`Client#setNetworkTimeout`、`QuerySettings#setNetworkTimeout`) および `Client#cancelTransportRequest` は、クライアント側でリクエストを停止するだけです。サーバーは、クエリが完了するまで、または閉じられた接続へのデータ送信に失敗するまで、クエリの実行を続けます。そのため、完了するまでデータを送信しないクエリ (集約など) は最後まで実行されます。それまでの間、その session のクエリはすべて `SESSION_IS_LOCKED` で失敗します。
+
+  `Client.Builder#useAsyncRequests(true)` を使用している場合、返された `CompletableFuture` でタイムアウトが発生してもリクエストは停止しません。リクエストとクエリはそのまま継続し、クエリが終了するまで session はロックされたままになります。`Client.Builder#setExecutionTimeout` によるタイムアウト (`queryAll` などで発生するもの) も、これに該当します。
+
+  サーバーは、`cancel_http_readonly_queries_on_client_close` 設定を `readonly` &gt; 0 のクエリにのみ適用します。クライアントはクエリを `POST` で送信するため、デフォルトの `readonly=0` のままではこの設定は機能しません。
+
+  session を解放するには、`KILL QUERY ... SYNC` でサーバー上のクエリを停止します。このコマンドは session を使用しない操作 (`QuerySettings#clearSession`) で送信してください。session 内で実行した `KILL QUERY` も `SESSION_IS_LOCKED` で失敗するためです。また、対象のクエリには、アプリケーション側で把握しているクエリ ID (`QuerySettings#setQueryId`) が設定されている必要があります。
+
+  ```java showLineNumbers
+  QuerySettings noSession = new QuerySettings().clearSession();
+  try (QueryResponse response = client.query("KILL QUERY WHERE query_id = {id:String} SYNC",
+          Collections.singletonMap("id", queryId), noSession).get()) {
+      // the server stopped the query: the session is free
+  }
+  ```
+
+  * `SYNC` を指定すると、`KILL QUERY` はクエリが停止するまで待機します。指定しない場合、同じ session の次のクエリが失敗することがあります。
+  * クエリがすでに終了している場合、バージョン 26.11 以降のサーバーは `NOTHING_TO_KILL` (コード `785`) を返します。[KILL](/ja/reference/statements/kill) の設定 `kill_throw_if_noop` を参照してください。
+  * `KILL QUERY` が停止するのは、そのコマンドを受け取ったサーバー上のクエリのみです。ロードバランサー経由で接続している場合は、対象の session のサーバーを含むクラスターを指定して `KILL QUERY ON CLUSTER <cluster>` を使用してください。`ON CLUSTER` を使用するには分散DDLが必要です。また、この場合 `NOTHING_TO_KILL` は返されません。
+
+  socket タイムアウトより短い上限をサーバー側で設定することもできます。設定には `QuerySettings#setMaxExecutionTime` (秒単位) を使用します。上限に達すると、サーバーはクエリを `TIMEOUT_EXCEEDED` (コード `159`) で停止し、session は解放されます。
 
   ### サーバー設定 {#server-settings}
 
@@ -529,6 +556,83 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
   | [Markdown](/ja/reference/formats/Markdown)                                                                          |   -  |  raw |
   | [Form](/ja/reference/formats/Form)                                                                                  |  raw |   -  |
 
+  ## データ型 {#data-types}
+
+  データベースのデータ型は、リーダーまたはライターによって Java の型にマッピングされます。このマッピングは、一般にどのフォーマットでも同様のルールに従います (ただし、カスタムのリーダーやライター、またはフォーマット固有のリーダーやライターでは、異なるマッピングが使用される場合があります) 。
+
+  **ClickHouse / Java の型マッピング**
+
+  次の表は、ClickHouseデータベースの型とJavaの型との一般的なマッピングをまとめたものです。変換の可否はデータ
+  フォーマットおよびリーダー/ライターの実装によって異なります。次の表は、`RowBinary` や `Native` などのClickHouseのバイナリ形式を使用する場合に
+  サポートされる変換を示しています。
+
+  リーダーインターフェイス: `com.clickhouse.client.api.data_formats.ClickHouseBinaryFormatReader`
+  ライターインターフェイス: `com.clickhouse.client.api.data_formats.ClickHouseBinaryFormatWriter`
+
+  | ClickHouse の型                        | Java の型 (リーダー)                                                | Java の型 (ライター)                                                                      |
+  | ------------------------------------ | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+  | `Bool`                               | `boolean`                                                     | `boolean`                                                                           |
+  | `Int8`                               | `byte`, `short`, `int`, `long`                                | `byte`, `short`, `int`, `long`                                                      |
+  | `UInt8`                              | `short`, `int`, `long`                                        | `byte`, `short`, `int`, `long`                                                      |
+  | `Int16`                              | `short`, `int`, `long`                                        | `short`, `int`, `long`                                                              |
+  | `UInt16`                             | `int`, `long`                                                 | `short`, `int`, `long`                                                              |
+  | `Int32`                              | `int`, `long`                                                 | `int`, `long`                                                                       |
+  | `UInt32`                             | `long`                                                        | `int`, `long`                                                                       |
+  | `Int64`                              | `long`, `BigInteger`                                          | `long`, `BigInteger`                                                                |
+  | `UInt64`                             | `BigInteger`, `long`                                          | `long`, `BigInteger`                                                                |
+  | `Int128`, `UInt128`                  | `BigInteger`                                                  | `BigInteger`, `long`                                                                |
+  | `Int256`, `UInt256`                  | `BigInteger`                                                  | `BigInteger`, `long`                                                                |
+  | `BFloat16`                           | `float`, `double`                                             | `float`                                                                             |
+  | `Float32`                            | `float`, `double`                                             | `float`, `double`                                                                   |
+  | `Float64`                            | `double`                                                      | `float`, `double`                                                                   |
+  | `Decimal`, `Decimal32`..`Decimal256` | `BigDecimal`                                                  | `BigDecimal`, `String`                                                              |
+  | `String`, `FixedString`              | `String`, `byte[]`                                            | `String`, `byte[]`                                                                  |
+  | `Date`                               | `LocalDate`                                                   | `LocalDate`                                                                         |
+  | `Date32`                             | `LocalDate`                                                   | `LocalDate`                                                                         |
+  | `DateTime`, `DateTime32`             | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime` | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime`, `java.sql.Timestamp` |
+  | `DateTime64`                         | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime` | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime`, `java.sql.Timestamp` |
+  | `Time`, `Time64`                     | `LocalTime`, `LocalDateTime`, `Duration`, `TemporalAmount`    | `int` (`Time`), `long`, `BigInteger`, `Instant` (`Time64`)                          |
+  | `Interval*`                          | `TemporalAmount` (`Period` / `Duration`), `Duration`          | `Period` (日付単位のインターバル), `Duration` (時間単位・日単位のインターバル)                                |
+  | `Enum8`, `Enum16`                    | `String`, `byte` (`Enum8`), `short` (`Enum16`), `int`         | `String`, `byte`, `short`, `int`                                                    |
+  | `UUID`                               | `UUID`, `String`                                              | `UUID`, `String`                                                                    |
+  | `IPv4`, `IPv6`                       | `Inet4Address`, `Inet6Address`, `String`                      | `Inet4Address` (`IPv4`), `Inet6Address` (`IPv6`)                                    |
+  | `Nullable(T)`                        | `T` または `null`                                                | `T` または `null`                                                                      |
+  | `LowCardinality(T)`                  | `T`                                                           | `T`                                                                                 |
+  | `Array(T)`                           | `List<T>`, プリミティブ型の `T[]`, `String[]`, `Object[]`             | `List<T>`, `T[]`                                                                    |
+  | `Tuple`                              | `Object[]`, `List<?>` (POJO)                                  | `Object[]`, `List<?>`                                                               |
+  | `Map(K, V)`                          | `Map<K, V>`                                                   | `Map<K, V>`                                                                         |
+  | `Nested`                             | `List<Object[]>`, `Object[]`                                  | `List<Object[]>`, `Object[][]`                                                      |
+  | `Point`                              | `double[]`                                                    | `double[]`                                                                          |
+  | `Ring`, `LineString`, `MultiPoint`   | `double[][]`                                                  | `double[][]`                                                                        |
+  | `Polygon`, `MultiLineString`         | `double[][][]`                                                | `double[][][]`                                                                      |
+  | `MultiPolygon`                       | `double[][][][]`                                              | `double[][][][]`                                                                    |
+  | `Geometry`                           | `double[]` … `double[][][][]`                                 | `double[]` … `double[][][][]`                                                       |
+  | `QBit(T, N)`                         | `float[]`, `double[]`, `List<T>`                              | `float[]`, `double[]`, `List<T>` (長さ `N`)                                           |
+  | `Variant`, `Dynamic`                 | `Object` (解決済みのランタイム値)                                        | `Object` (サポート対象のスカラー/配列/Map 型)                                                     |
+  | `JSON`                               | `Map<String, Object>`, `String`                               | `String`                                                                            |
+  | `SimpleAggregateFunction(f, T)`      | `T`                                                           | `T`                                                                                 |
+
+  **注記:**
+
+  * **符号付き整数と符号なし整数:** 符号なし型 (`UInt8`、`UInt16`、`UInt32`) は、読み取り時に 1 段階大きい符号付きの Java プリミティブ型 (`short`、`int`、`long`) へ拡張されるため、符号付き型の最大値を超える値でもオーバーフローしません。`UInt64`、`Int128`、`UInt128`、`Int256`、`UInt256` には `BigInteger` が使用されます。より狭い型を返すゲッター (例: `UInt8 > 127` に対する `getByte`、`UInt64 > Long.MAX_VALUE` に対する `getLong`) は `ArithmeticException` をスローします。
+  * **バイナリ文字列 (`String`、`FixedString`) :** デフォルトでは、文字列は読み取り時に UTF-8 の `String` としてデコードされます。UTF-8 への変換を行わずに `getByteArray(...)` (または POJO の `byte[]` フィールド) で生のバイナリのバイト列を読み取るには、`Client.Builder#binaryStringSupport(true)` (またはクエリ単位の `binary_string_support`) を有効にしてください。
+  * **Date (`Date`、`Date32`) :** `java.time.LocalDate` (タイムゾーンに依存しない暦日) を使用してください。なお、`java.sql.Date` は `RowBinary` ライターではサポートされていません。
+  * **タイムスタンプ (`DateTime`、`DateTime64`) :** `LocalDateTime` ではなく、**`ZonedDateTime`、`OffsetDateTime`、または `Instant` を使用することを推奨します**。ClickHouse は `DateTime` / `DateTime64` を UTC のエポック値として保存します。`LocalDateTime` はタイムゾーンオフセットを保持しないため、使用するとタイムゾーンの取り違えが起こりやすくなります:
+    * **書き込み**時、`LocalDateTime` はカラムで宣言されたタイムゾーン (例: `DateTime('Asia/Tokyo')`) で解釈されます。カラムにタイムゾーンパラメータが指定されていない場合は **`UTC`** で解釈されます。JVM のデフォルトタイムゾーンで解釈されるわけでは*ありません*。
+    * **読み取り**時、リーダーはカラムのタイムゾーン (またはクライアントで設定済みのタイムゾーン) を使用してタイムスタンプを `ZonedDateTime` にデコードします。`getLocalDateTime(...)` はそのゾーン情報を取り除くだけ (`toLocalDateTime()`) なので、アプリケーションのローカルの実時刻と一致しない場合があります。
+    * `Instant` または `ZonedDateTime` / `OffsetDateTime` を使用すると、クライアント、サーバー、カラムでタイムゾーンが異なっていても、正確な時点を一意に保てます。
+  * **NULL 許容性:** プリミティブ型のゲッター (`getInt`、`getLong`、`getDouble`、`getBoolean`、`getEnum8` など) で `NULL` 値を読み取ったり、プリミティブ型の POJO フィールドに読み込んだりすると、`NullValueException` がスローされます。事前に `hasValue(...)` で確認するか、ボックス化された型またはオブジェクト型を使用してください。
+  * **`LowCardinality(T)`:** クライアントでは透過的なストレージ修飾子として扱われます。`LowCardinality(T)` (または `LowCardinality(Nullable(T))`) カラムは基になる型 `T` にアンラップされ、読み取り時と書き込み時のいずれも、`T` とまったく同じ Java 型変換ルールが適用されます。
+  * **コンテナ型 (`Array`、`Tuple`、`Map`、`Nested`) :** `getList(...)` は任意の `Array` を `List<T>` として読み取ります。プリミティブ配列用のゲッター (`getIntArray`、`getDoubleArray` など) は 1 次元のプリミティブ配列を、`getObjectArray(...)` は任意の 1 次元配列または多次元配列を `Object[]` として読み取ります。`Tuple` は `getTuple(...)` で `Object[]` として読み取られます (書き込み時および POJO マッピングでは `Object[]` または `List<?>` を受け付けます) 。
+  * **Enum 型:** `Enum8` と `Enum16` は、ラベル (`String`) または数値 (`getEnum8`/`getEnum16`/`getInteger`) で読み書きできます。
+  * **固定小数点数:** `Decimal` および `Decimal32`/`64`/`128`/`256` は、小数点以下の桁数と精度を保持するため `BigDecimal` にマッピングされます。
+  * **`JSON`** (`RowBinary` 系フォーマットの場合。`Native` については [#3526](https://github.com/ClickHouse/clickhouse-java/issues/3526) を参照) : デフォルトでは、リーダーは `JSON` 値を `Map<String, Object>` として返します。JSON テキストを `String` として取得するには、クライアント (`Client.Builder#serverSetting`) または操作単位 (`QuerySettings#serverSetting`) で、サーバー設定 `output_format_binary_write_json_as_string=1` を指定してください。
+    * リーダーは、`JSON` 値 (`Array(JSON)` 内のものも含む) のレイアウトを、クライアントまたは操作のこの設定からのみ判断します。一方、サーバーは `SETTINGS` 句、session 内の `SET`文、あるいはユーザー、そのロール、またはその設定プロファイルの設定から、別の値を取得することがあります。その場合、サーバーはリーダーが想定していないレイアウトで書き込みます。その結果、エラーが出ないまま行が返されなかったり誤った値が返されたりするか、読み取りが失敗します (例: `Failed to read value for column <name>`)  ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)) 。
+    * ユーザー、そのロール、またはそのプロファイルの設定でこの設定が指定されている場合は、クライアントまたは操作にも同じ値を設定してください。`SETTINGS` 句や `SET` でこの設定を変更しないでください。
+    * `readonly=1` のユーザーは、自身の設定で指定された値しか送信できません。それ以外の値を送信すると、`Cannot modify 'output_format_binary_write_json_as_string' setting in readonly mode` で失敗します。別のレイアウトで読み取るには、ユーザー、そのロール、またはそのプロファイルの設定で値を変更し、クライアントにも同じ値を設定してください。または、`changeable_in_readonly` 制約を使用して、ユーザーがこの設定だけを変更できるようにします。例えば、`CREATE USER` または `CREATE SETTINGS PROFILE` で `SETTINGS readonly = 1, output_format_binary_write_json_as_string CHANGEABLE_IN_READONLY` を指定します。この制約を使用するには、サーバー構成で `access_control_improvements.settings_constraints_replace_previous` が必要です。これはデフォルト設定で有効になっています ([設定に対する制約](/ja/concepts/features/configuration/settings/constraints-on-settings)を参照) 。ユーザーに `readonly=2` を付与しないでください。このユーザーは `readonly` 以外のすべての設定を変更でき、`max_execution_time` や `max_memory_usage` など、プロファイルで設定された制限まで変更できてしまいます。
+
+  プログラムからデータの読み取りや書き込みを行う場合は、移植性の観点から、上記の標準の Java 型を使用することを推奨します。
+
   ## Insert API {#insert-api}
 
   ### insert(String tableName, InputStream data, ClickHouseFormat format) {#insertstring-tablename-inputstream-data-clickhouseformat-format}
@@ -571,6 +675,25 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
   }
 
   ```
+
+  #### 再試行と入力ストリーム {#insert-stream-retries}
+
+  再試行のたびに ([クライアント設定](#client-configuration)の `retryOnFailures` および `setMaxRetries` を参照) 、クライアントはその前に `InputStream` の `reset()` を呼び出します。クライアントは `mark()` を呼び出さないため、アプリケーション側でデータの先頭にマークを設定しておく必要があります。`reset()` が失敗すると、挿入は `ClientException: Failed to reset stream before next attempt` で失敗します。
+
+  | ストリーム                                                       | 再試行                                               |
+  | ----------------------------------------------------------- | ------------------------------------------------- |
+  | `ByteArrayInputStream`                                      | 再試行できます。アプリケーションが別の位置にマークを設定するまで、マークはデータの先頭にあります。 |
+  | マークが設定されていない `BufferedInputStream`                          | 失敗します: `IOException: Resetting to invalid mark`   |
+  | `mark(readlimit)` 呼び出し後の `BufferedInputStream`              | データサイズが `readlimit` 以下であれば成功します。                  |
+  | `markSupported()` が `false` を返すストリーム (例: `FileInputStream`) | 失敗します：`IOException: mark/reset not supported`     |
+
+  ```java
+  BufferedInputStream data = new BufferedInputStream(source);
+  data.mark(Integer.MAX_VALUE); // keep all data for a retry
+  client.insert(TABLE_NAME, data, ClickHouseFormat.CSV).get();
+  ```
+
+  リセットできないストリームの場合は、`DataStreamWriter` を指定して `insert` メソッドを使用するか (この場合、クライアントは再試行のたびに `onOutput` を改めて呼び出します) 、`retryOnFailures(ClientFaultCause.None)` で再試行を無効化してください。
 
   ### insert(String tableName, List&lt;?&gt; data, InsertSettings settings) {#insertstring-tablename-listlt-data-insertsettings-settings}
 
@@ -794,27 +917,48 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### killQuery(String queryId) {#killquerystring-queryid}
+
+  サーバー上のクエリを停止します。具体的には、[`KILL QUERY`](/ja/reference/statements/kill#kill-query) `WHERE query_id = '<queryId>'` を送信します。クライアントはこれをセッション ID を付けずに送信します ([セッション](#sessions)を参照) 。クエリと同じセッション内で送信すると、サーバーが `SESSION_IS_LOCKED` で拒否するためです。`KILL QUERY` にはランダムなクエリ ID が割り当てられ、pool 内の接続を使って呼び出し元のスレッドで実行されます (非同期操作の場合も同様です) 。このメソッドは `KILL QUERY` が完了した時点で戻ります。クエリが停止するまでは待機せず (`SYNC` なし) 、クエリが見つかったかどうかも通知しません。クエリが実行中でない場合 (終了済み、または未開始の場合) でも、このメソッドはエラーをスローしません。ClickHouse 26.11 以降が返す `NOTHING_TO_KILL` エラーは無視されます (設定 [`kill_throw_if_noop`](/ja/reference/settings/session-settings/other#kill_throw_if_noop)) 。
+
+  **シグネチャ**
+
+  ```java
+  void killQuery(String queryId)
+  void killQuery(String queryId, String clusterName)
+  ```
+
+  **パラメーター**
+
+  `queryId` - 停止するクエリのID (例: `QueryResponse#getQueryId()`) 。
+
+  `clusterName` - クラスター名、または `null`。クラスター名を指定すると、クライアントは `KILL QUERY ON CLUSTER <clusterName>` を送信します。クラスターの各サーバーが `KILL QUERY` を受け取り、そのクエリを実行しているサーバーがクエリを停止します。クライアントの接続がクラスター内の異なるサーバーに振り分けられる可能性がある場合、たとえばロードバランサー経由や ClickHouse Cloud (クラスター `default`) 上で使用してください。`KILL QUERY` は、それを受け取ったサーバー上のクエリのみを停止するためです。サーバーは `ON CLUSTER` を分散DDLクエリとして実行します。そのため Keeper と、`CLUSTER` および `KILL QUERY` の権限が必要です。このメソッドは、クラスターのサーバーが `KILL QUERY` を実行した時点で戻ります。 [`distributed_ddl_task_timeout`](/ja/reference/settings/session-settings/distributed-ddl#distributed_ddl_task_timeout) 以内に実行されなかった場合、サーバーはエラーを返し (デフォルトの `distributed_ddl_output_mode` ではコード `159`、`TIMEOUT_EXCEEDED`) 、各サーバーは後から `KILL QUERY` を実行します。
+
+  **例**
+
+  [レスポンスを途中でクローズする](#closing-a-response-before-the-end)を参照してください。
+
   ### QuerySettings {#querysettings}
 
   クエリ操作の設定オプション。
 
   **設定方法**
 
-  | メソッド                                              | 説明                                                                                                                          |
-  | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-  | `setQueryId(String queryId)`                      | 操作に割り当てるクエリ ID を設定します。                                                                                                      |
-  | `setFormat(ClickHouseFormat format)`              | レスポンスのフォーマットを設定します。完全な一覧は `RowBinaryWithNamesAndTypes` を参照してください。                                                           |
-  | `setMaxExecutionTime(Integer maxExecutionTime)`   | サーバー上での操作の実行時間を設定します。読み取りタイムアウトには影響しません。                                                                                    |
-  | `waitEndOfQuery(Boolean waitEndOfQuery)`          | レスポンスを送信する前にクエリが終了するまで待機するよう、サーバーに要求します。                                                                                    |
-  | `setUseServerTimeZone(Boolean useServerTimeZone)` | サーバーのタイムゾーン (クライアント設定を参照) を使用して、操作結果の日付/時刻型を解析します。既定値は `false` です。                                                          |
-  | `setUseTimeZone(String timeZone)`                 | サーバーに、時刻変換で `timeZone` を使用するよう要求します。[session&#95;timezone](/ja/reference/settings/session-settings#session_timezone)を参照してください。 |
-  | `serverSetting(String name, String value)`        | 操作に対する個別のサーバー設定を行います。                                                                                                       |
-  | `serverSetting(String name, Collection values)`   | 操作に対して、個別のサーバー設定に複数の値を設定します。コレクションの各項目は `String` 値である必要があります。                                                               |
-  | `httpHeader(String key, String value)`            | クエリにカスタム HTTP ヘッダーを設定します。                                                                                                   |
-  | `httpHeader(String key, Collection values)`       | 複数の値を持つカスタム HTTP ヘッダーを設定します。                                                                                                |
-  | `httpHeaders(Map headers)`                        | 複数のカスタム HTTP ヘッダーを設定します。                                                                                                    |
-  | `setDBRoles(Collection dbRoles)`                  | 操作の実行前に設定する DB ロールを指定します。コレクションの項目は `String` 値である必要があります。                                                                   |
-  | `setOption(String option, Object value)`          | 構成オプションを生の形式で設定します。これはサーバー設定ではありません。                                                                                        |
+  | メソッド                                              | 説明                                                                                                                                                                                                                                                                                                                                   |
+  | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | `setQueryId(String queryId)`                      | 操作に割り当てるクエリ ID を設定します。                                                                                                                                                                                                                                                                                                               |
+  | `setFormat(ClickHouseFormat format)`              | レスポンスのフォーマットを設定します。完全な一覧は `RowBinaryWithNamesAndTypes` を参照してください。                                                                                                                                                                                                                                                                    |
+  | `setMaxExecutionTime(Integer maxExecutionTime)`   | サーバー上での操作の実行時間を設定します。読み取りタイムアウトには影響しません。                                                                                                                                                                                                                                                                                             |
+  | `waitEndOfQuery(Boolean waitEndOfQuery)`          | HTTP パラメータ `wait_end_of_query` を設定します。`true` の場合、サーバーはクエリの終了を待ってからレスポンスを送信します。そのためレスポンスに含まれるサーバーのメトリクスは完全なものになりますが、最初の行はクエリが終了するまで取得できません。`Client#queryRecords` メソッドと、`List<GenericRecord>` を返す `Client#queryAll` メソッドは、常にこの値を `true` に設定します。詳しくは[クエリの終了を待機する](/ja/integrations/language-clients/java/jdbc#wait-end-of-query)を参照してください。 |
+  | `setUseServerTimeZone(Boolean useServerTimeZone)` | サーバーのタイムゾーン (クライアント設定を参照) を使用して、操作結果の日付/時刻型を解析します。既定値は `false` です。                                                                                                                                                                                                                                                                   |
+  | `setUseTimeZone(String timeZone)`                 | サーバーに、時刻変換で `timeZone` を使用するよう要求します。[session&#95;timezone](/ja/reference/settings/session-settings#session_timezone)を参照してください。                                                                                                                                                                                                          |
+  | `serverSetting(String name, String value)`        | 操作に対する個別のサーバー設定を行います。                                                                                                                                                                                                                                                                                                                |
+  | `serverSetting(String name, Collection values)`   | 操作に対して、個別のサーバー設定に複数の値を設定します。コレクションの各項目は `String` 値である必要があります。                                                                                                                                                                                                                                                                        |
+  | `httpHeader(String key, String value)`            | クエリにカスタム HTTP ヘッダーを設定します。                                                                                                                                                                                                                                                                                                            |
+  | `httpHeader(String key, Collection values)`       | 複数の値を持つカスタム HTTP ヘッダーを設定します。                                                                                                                                                                                                                                                                                                         |
+  | `httpHeaders(Map headers)`                        | 複数のカスタム HTTP ヘッダーを設定します。                                                                                                                                                                                                                                                                                                             |
+  | `setDBRoles(Collection dbRoles)`                  | 操作の実行前に設定する DB ロールを指定します。コレクションの項目は `String` 値である必要があります。                                                                                                                                                                                                                                                                            |
+  | `setOption(String option, Object value)`          | 構成オプションを生の形式で設定します。これはサーバー設定ではありません。                                                                                                                                                                                                                                                                                                 |
 
   ### QueryResponse {#queryresponse}
 
@@ -832,10 +976,46 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
   | `String getQueryId()`           | アプリケーションによってその操作に割り当てられたクエリ ID を返します (操作設定または server により割り当て) 。 |
   | `TimeZone getTimeZone()`        | レスポンス内の Date/DateTime types を処理する際に使用するタイムゾーンを返します。             |
 
+  #### 終了前にレスポンスを閉じる {#closing-a-response-before-the-end}
+
+  アプリケーションがすべての行を読み取る前に `QueryResponse` をクローズした場合、クライアントは応答の残りを読み取って破棄し、pool が HTTP 接続を再利用できるようにします。リーダーや応答の `InputStream` の `close()`、および `Records` の `close()` についても同様です。サーバーはクエリを停止せず、結果全体を送信します。そのため、結果が大きい場合は、`close()` にクエリ全体と同程度の時間がかかることがあります。
+
+  この時間を短縮するには、次のようにします。
+
+  * アプリケーションで一部の行しか必要としない場合は、クエリに `LIMIT` を追加します。
+  * サーバー側で上限を設定します。[`max_result_rows`](/ja/reference/settings/session-settings/max-result#max_result_rows) と [`result_overflow_mode`](/ja/reference/settings/session-settings/other#result_overflow_mode) `'break'` を組み合わせて使用する (デフォルトの `'throw'` では、結果が上限に達した時点でクエリが失敗します) か、`QuerySettings#setMaxExecutionTime(seconds)` を使用します。
+  * 実行中のクエリを停止するには、応答をクローズしている間に、そのクエリ ID を指定して [`killQuery`](#killquerystring-queryid) を呼び出します。サーバーがクエリを停止し、`close()` はサーバーが停止前に送信したデータのみを読み取ります。
+
+  ```java
+  try (QueryResponse response = client.query(sql).get()) {
+      ClickHouseBinaryFormatReader reader = client.newBinaryFormatReader(response);
+      while (reader.hasNext()) {
+          reader.next();
+          // process row data
+          if (noMoreRowsNeeded()) {
+              CompletableFuture<Void> kill = CompletableFuture.runAsync(() -> client.killQuery(response.getQueryId()));
+              response.close(); // reads the rest of the response until the server stops the query
+              kill.join();
+              break;
+          }
+      }
+  }
+  ```
+
+  `killQuery` は `close()` より前ではなく、`close()` と同時に呼び出してください。アプリケーションが読み取りを行っていない間、サーバーは次のデータを書き込めるようになるまで待機し、この書き込みの後でなければクエリを停止できません。そのため、`close()` より前に `killQuery` を呼び出すと、最大で `http_send_timeout` (デフォルトは 30 秒) 待機することになり、その結果 `close()` が失敗します。`killQuery` は pool の 2 つ目の接続を使用します。pool のすべての接続が使用中になる可能性がある場合は、別の `Client` で `killQuery` を呼び出してください。
+
+  `KILL QUERY` は、それを受信したサーバー上でのみクエリを停止します。クライアントの接続がクラスター内の複数のサーバーに振り分けられる可能性がある場合 (たとえば、ロードバランサーを経由する場合や、クラスター `default` を使用する ClickHouse Cloud の場合) は、クラスター名を指定してください。これによりクライアントは `KILL QUERY ON CLUSTER` を送信し、クラスター内でそのクエリを実行しているサーバーがクエリを停止します。
+
+  ```java
+  CompletableFuture<Void> kill = CompletableFuture.runAsync(() -> client.killQuery(response.getQueryId(), "my_cluster"));
+  ```
+
+  `wait_end_of_query` (`QuerySettings#waitEndOfQuery`、および `queryRecords` では常に) を使用すると、サーバーは最初の行を送信する前に結果全体を生成します。そのため、`KILL QUERY` を実行しても結果の転送は停止せず、`killQuery` によって `close()` の所要時間が短くなることもありません。`LIMIT` を使用するか、サーバー側で上限を設定してください。
+
   ### 例 {#examples}
 
   * サンプルコードは[リポジトリ](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2)で公開されています
-  * Spring Service のリファレンス [実装](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-service)
+  * Spring Service のリファレンス [実装](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-spring-service)
 
   ## 共通API {#common-api}
 
@@ -908,7 +1088,8 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
   完全なサンプルコードは、リポジトリの &#39;example&#96; [フォルダ](https://github.com/ClickHouse/clickhouse-java/tree/main/examples) に保存されています：
 
   * [client-v2](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2) - 主なサンプル一式。
-  * [demo-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-service) - Spring Boot アプリケーションでクライアントを使用する方法を示す例。
+  * [client-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2-json-processors) - Jackson および Gson を使用して `JSONEachRow` の結果を読み取る方法を示す例 ([JSONEachRow の読み取り](#reading-jsoneachrow)を参照) 。
+  * [demo-spring-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-spring-service) - Spring Boot アプリケーションでクライアントと JDBCドライバーを使用する方法を、オブザーバビリティの設定も含めて示す例。
   * [demo-kotlin-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-kotlin-service) - Ktor (Kotlin) アプリケーションでクライアントを使用する方法を示す例。
 
   ## データの読み取り {#reading-data}
@@ -922,6 +1103,119 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
     (データはメモリに読み込まれません) 、`GenericRecord` を使用してデータにアクセスします。
 
   **注意:** ストリーミング方式では、データがネットワークストリームから直接読み取られるため、読み取りが遅いとサーバーの書き込みタイムアウトが発生する可能性があります。十分な読み取り速度を確保してください。
+
+  ### JSONEachRow の読み取り {#reading-jsoneachrow}
+
+  <Note>
+    `JSONEachRow` リーダーはベータ版です。API や動作は今後のリリースで変更される可能性があります。
+  </Note>
+
+  `JSONEachRowFormatReader` は、[`JSONEachRow`](/ja/reference/formats/JSON/JSONEachRow) 形式のレスポンスを 1 行ずつ読み取ります。`ClickHouseBinaryFormatReader` と `JSONEachRowFormatReader` はどちらも `ClickHouseFormatReader` を実装しているため、同じアクセサーを備えています。
+
+  クライアントには JSON ライブラリは含まれておらず、JSON ライブラリへのインターフェイスのみを提供します。`JsonParserFactory` が `JsonParser` を作成し、そのパーサーがライブラリを使用してレスポンスを読み取ります。クライアントには、Jackson 用の `JacksonJsonParserFactory` と Gson 用の `GsonJsonParserFactory` の 2 つのファクトリーが用意されています。アプリケーション側で Jackson または Gson を依存関係として追加するか ([リーダーのセットアップ](#jsoneachrow-setup)を参照) 、別のライブラリ向けに `JsonParserFactory` を実装してください。
+
+  #### ユースケース {#jsoneachrow-use-cases}
+
+  * **`JSON` の値を JSON ライブラリのオブジェクトとして読み取る。** `readValue(...)` は、`JSON`、`Map`、`Array`、`Tuple` カラムの値を、ライブラリが生成した `Map` オブジェクトおよび `List` オブジェクトとして返します。これらのオブジェクトをすでに扱っているコードでは、文字列を改めてパースする必要がありません。
+  * **値をアプリケーションのクラスに変換する。** ファクトリを拡張し、アプリケーションの設定 (Jackson のモジュールと機能、Gson の型アダプターと数値ポリシー) をライブラリに渡します。そのうえで、同じライブラリを使って値を変換します。たとえば、`mapper.convertValue(payload, Payload.class)` (Jackson) や `gson.fromJson(gson.toJsonTree(payload), Payload.class)` (Gson) を使用します。[例](#jsoneachrow-examples)では、`JSON` カラムを対象にこの変換を行っています。
+  * **アプリケーションで使用中の JSON ライブラリをそのまま使う。** クライアントが 2 つ目の JSON ライブラリをクラスパスに追加することはありません。
+  * **JDBC 経由で `JSON` の値を読み取る。** 接続プロパティ `jdbc_json_parser_factory` と `format=JSONEachRow` を指定すると、`ResultSet.getObject(...)` は `JSON` カラムをライブラリの `Map` として返します ([JSONEachRow 結果セット](/ja/integrations/language-clients/java/jdbc#jsoneachrow)を参照) 。
+
+  サーバーのカラム型が必要な場合、または `JSONEachRow` リーダーがサポートしていないアクセサが必要な場合 ([制限事項](#jsoneachrow-limitations)を参照) は、バイナリ形式と `client.newBinaryFormatReader(response)` を使用してください。
+
+  #### リーダーのセットアップ {#jsoneachrow-setup}
+
+  使用するファクトリに対応する JSON ライブラリをアプリケーションに追加してください。`client-v2` は Jackson と Gson を `provided` スコープの依存関係として宣言しているため、クライアント経由ではビルドに含まれません。ライブラリがない場合、ファクトリのコンストラクタが `NoClassDefFoundError` で失敗します。
+
+  ライブラリの公式リポジトリから、Maven または Gradle 用の依存関係の記述と最新バージョンを確認してください：
+
+  * `JacksonJsonParserFactory`: [Jackson databind 2.x](https://github.com/FasterXML/jackson-databind/tree/2.x) (`com.fasterxml.jackson.core:jackson-databind`)。バージョン 2.11 以降の 2.x 系が必要です。Jackson 3 (`tools.jackson.core`) はパッケージ名が異なるため、動作しません。
+  * `GsonJsonParserFactory`: [Gson](https://github.com/google/gson) (`com.google.code.gson:gson`)。バージョン 2.8.9 以降が必要です。
+
+  次に、クエリ設定でフォーマットを `JSONEachRow` に設定し、応答ごとにファクトリーのパーサーをリーダーに渡します。リーダーとファクトリーは `com.clickhouse.client.api.data_formats` パッケージに、`ClickHouseFormat` は `com.clickhouse.data` に含まれています。
+
+  ```java
+  JsonParserFactory parserFactory = new GsonJsonParserFactory();
+  QuerySettings settings = new QuerySettings().setFormat(ClickHouseFormat.JSONEachRow);
+
+  try (QueryResponse response = client.query("SELECT id, price, payload FROM orders", settings).get();
+       JSONEachRowFormatReader reader = new JSONEachRowFormatReader(
+               parserFactory.createJsonParser(response.getInputStream()))) {
+      while (reader.next() != null) {
+          long id = reader.getLong("id");
+          BigDecimal price = reader.getBigDecimal("price");
+          Map<String, Object> payload = reader.readValue("payload"); // JSON column
+      }
+  }
+  ```
+
+  フォーマットは、設定 `QuerySettings#setFormat(ClickHouseFormat.JSONEachRow)` またはクライアントオプション `format` で指定してください。ClickHouse 26.8以降では、クライアントのフォーマットヘッダーが SQL 内の `FORMAT` 句よりも優先されます。そのため、`FORMAT JSONEachRow` 句だけを指定すると `RowBinaryWithNamesAndTypes` 形式の応答が返され、リーダーの処理が失敗します。`client.newBinaryFormatReader(response)` は `JSONEachRow` の応答を受け付けず、`IllegalArgumentException` 例外をスローします。
+
+  別の JSON ライブラリを使用するには、`JsonParserFactory` を実装します。
+
+  * `createJsonParser(InputStream)` は、1 つの応答につき 1 つの `JsonParser` を返します。
+  * パーサーの `nextRow()` は、次の行を `Map<String, Object>` として返します。ストリームの終端に達した場合は `null` を返します。
+  * Map は、JSONオブジェクト内のキーの順序を保持する必要があります (例: `LinkedHashMap`) 。リーダーは、最初の行のキーからカラムの順序を決定します。
+  * JSON配列は `java.util.List`、JSONオブジェクトは `Map`、JSON の数値は `Number` として表されます。リーダーのアクセサーは、これらのクラスであることを前提としています。
+  * `JsonParser` は `AutoCloseable` です。リーダーの `close()` を呼び出すと、パーサーの `close()` も呼び出されます。
+
+  #### 役割 {#jsoneachrow-responsibilities}
+
+  リーダーは JSON をパースしません。処理は次のように分担されます。
+
+  * **JSON ライブラリがストリームをパースします。** ファクトリはレスポンスごとにパーサーを 1 つ作成し、パーサーは 1 行ずつ読み取ります。
+  * **各値の Java クラスはパーサーが決定します** (例: `Integer`、`Double`、`BigDecimal`) 。リーダーはこれを変更しません。変更するには、ファクトリを拡張して `createMapper()` (Jackson) または `customize(GsonBuilder)` (Gson) をオーバーライドします。
+  * **数値を JSON の数値として返すか文字列として返すかは、サーバー設定によって決まります** ([数値](#jsoneachrow-numbers)を参照) 。
+  * **リーダーは行とアクセサーを提供します。** リーダーが読み取れるのは `JSONEachRow` のみです。カラム名は最初の行のキーから取得し、最小限のスキーマは最初の行の値の Java クラスから導出します。このスキーマにはサーバー側のカラム型は含まれません。最初の値が `null` のカラムには `String` 型が割り当てられます。
+
+  #### 例 {#jsoneachrow-examples}
+
+  リポジトリには、実行可能な例が 2 つ用意されています。各例では、`JSON` カラム `payload` を持つテーブルを作成して行を挿入した後、`JacksonJsonParserFactory`、`GsonJsonParserFactory`、およびそれぞれのファクトリーのサブクラスを使って、テーブルを計 4 回読み取ります。サブクラスでは、ライブラリの設定を変更し、`payload` を `Payload` クラスに変換します。これらの例を実行するには、JDK 17 と、リポジトリからビルドしたクライアントが必要です (各例の README の「Requirements」を参照してください) 。
+
+  * [client-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2-json-processors) ([`ClientV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/client-v2-json-processors/src/main/java/com/clickhouse/examples/client_v2/json_processors/ClientV2JsonProcessorsExample.java)): `QuerySettings#setFormat` と `JSONEachRowFormatReader` を使用したクライアントの例。
+  * [jdbc-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/jdbc-v2-json-processors) ([`JdbcV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/jdbc-v2-json-processors/src/main/java/com/clickhouse/examples/jdbc_v2/json_processors/JdbcV2JsonProcessorsExample.java)): 接続プロパティ `jdbc_json_parser_factory` と `format` を使用したJDBCドライバーの例。
+
+  リーダーの設計については、[client-v2-json-support.md](https://github.com/ClickHouse/clickhouse-java/blob/main/docs/client-v2-json-support.md)を参照してください。
+
+  #### 数値 {#jsoneachrow-numbers}
+
+  数値の Java クラスは、列の型ではなく、パーサーファクトリーと JSON の値によって決まります:
+
+  | JSON 値                             | `JacksonJsonParserFactory`                        | `GsonJsonParserFactory` |
+  | ---------------------------------- | ------------------------------------------------- | ----------------------- |
+  | 整数 (例: `5`、`18446744073709551615`) | `Integer`、`Long`、または `BigInteger`：その値を保持できる最小のクラス | `BigDecimal`            |
+  | 小数部または指数部を含む数値 (例: `0.1`)          | `Double`                                          | `BigDecimal`            |
+  | 文字列 (例: `"18446744073709551615"`)  | `String`                                          | `String`                |
+
+  サーバーは `Decimal` 値の末尾のゼロを削除します ([`output_format_decimal_trailing_zeros`](/ja/reference/settings/formats/output-format#output_format_decimal_trailing_zeros) が `0` に設定されているため)。したがって、`1.00` は JSON の整数 `1` として出力されます。
+
+  **Jackson 使用時の `Decimal` 値。** デフォルトでは、サーバーは `Decimal` 値を JSON の数値として書き込みます ([`output_format_json_quote_decimals`](/ja/reference/settings/formats/output-format#output_format_json_quote_decimals) が `0`) 。`JacksonJsonParserFactory` は、小数部を持つ値をすべて `Double` に変換します。そのため、有効桁数が 15 桁を超える値は、エラーが発生しないまま精度が失われる可能性があります。例えば、`toDecimal128('12345678901234567890.12', 2)` は `1.2345678901234567E19` になります。失われた桁は `getBigDecimal(...)` でも復元できません。正確な値を取得するには、次のいずれかの方法を使用してください。
+
+  * `GsonJsonParserFactory` を使用します。このファクトリはすべての数値を `BigDecimal` として読み取ります。
+  * サーバー設定 `output_format_json_quote_decimals=1` を指定します。これにより、サーバーは `Decimal` 値を文字列として書き込むため、`getBigDecimal(...)` は正確な値を返します。ただし、このようなカラムに対して `getDouble(...)` を呼び出すと `ClassCastException` で失敗します。`json_disable_number_quoting` は `output_format_json_quote_decimals=0` を設定するため、併用しないでください。
+  * `JacksonJsonParserFactory` を拡張し、`DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS` を有効化します。これにより、小数部を持つ数値はすべて `BigDecimal` になります。`Float32` や `Float64` カラムの値も同様です。
+
+  ```java
+  public class BigDecimalJacksonParserFactory extends JacksonJsonParserFactory {
+      @Override
+      protected ObjectMapper createMapper() {
+          return new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+      }
+  }
+  ```
+
+  **64ビット整数。** ClickHouse 25.8以降では、`Int64`、`UInt64` およびそれより大きい整数はデフォルトでJSONの数値として書き込まれます ([`output_format_json_quote_64bit_integers`](/ja/reference/settings/formats/output-format#output_format_json_quote_64bit_integers) が `0`) 。それより前のバージョンでは文字列として書き込まれるため、`getLong(...)` が `ClassCastException` で失敗します。これらのバージョンでは、サーバー設定 `output_format_json_quote_64bit_integers=0` を設定してください。クライアントオプション `json_disable_number_quoting` (`Boolean`: `settings.setOption(ClientConfigProperties.JSON_DISABLE_NUMBER_QUOTING.getKey(), true)`) でも設定できます。`JSONEachRow` リクエストの場合、このオプションは `output_format_json_quote_64bit_integers=0`、`output_format_json_quote_64bit_floats=0`、`output_format_json_quote_decimals=0` を送信します。このオプションが有効になるのは、設定でフォーマットを指定した場合 (`setFormat` またはオプション `format`) のみであり、SQL内の `FORMAT` 句だけでフォーマットを指定した場合は効果がありません。
+
+  **カスタム Gson ファクトリ：** `GsonJsonParserFactory` は `customize(GsonBuilder)` 内で `ToNumberPolicy.BIG_DECIMAL` を設定します。`customize` をオーバーライドすると、このポリシーは置き換えられます。維持するには、最初に `super.customize(builder)` を呼び出してください。数値ポリシーを設定しないオーバーライドでは、Gson はデフォルトのポリシーを使用し、すべての数値を `Double` に変換します。その結果、`Int64` の値 `9007199254740993` は `9.007199254740992E15` になります。
+
+  #### 制限事項 {#jsoneachrow-limitations}
+
+  * 日時値はJSON文字列です。`getLocalDate(...)` は `Date` 値をパースします。`getLocalDateTime(...)` は `DateTime` または `DateTime64` 値のテキスト (デフォルトでは `2026-12-06 01:02:03`) をパースできません。`getOffsetDateTime(...)` も、`date_time_output_format=iso` を指定した場合にのみパースできます。これらの値は `getString(...)` で読み取り、アプリケーション側でパースしてください。
+  * `getByte(...)`、`getShort(...)`、`getInteger(...)`、`getLong(...)` は範囲をチェックしません。たとえば `UInt64` 値 `18446744073709551615` に `getLong(...)` を使用すると `-1` が返され、`Decimal` 値 `1.5` では `1` が返されます。`UInt64` 値は `getBigInteger(...)` で、`Decimal` 値は `getBigDecimal(...)` で読み取るか、`getString(...)` を使用してください。
+  * 次のアクセサーは `UnsupportedOperationException` をスローします: `getInstant`、`getZonedDateTime`、`getDuration`、`getTemporalAmount`、`getInet4Address`、`getInet6Address`、`getGeoPoint`、`getGeoRing`、`getGeoPolygon`、`getGeoMultiPolygon`、`getClickHouseBitmap`。
+  * JSON配列はパーサー上では `List` として扱われます。`getList(...)` はこれをそのまま返し、`getTuple(...)` は `Object[]` として返します。また、型指定された配列アクセサー (`getIntArray(...)`、`getStringArray(...)` など) はその要素を変換します。JSONオブジェクトは `Map` として扱われるため、`readValue(...)` で読み取ってください。名前付き `Tuple` はデフォルトでJSONオブジェクトとして出力されるため、`getTuple(...)` は失敗します。
+  * `Enum` 値はその名前 (`String`) として返されるため、`getEnum8(...)` と `getEnum16(...)` は失敗します。`getString(...)` を使用してください。
+  * デフォルトでは、サーバーは `nan`、`inf`、`-inf` をJSONの `null` として書き込みます ([`output_format_json_quote_denormals`](/ja/reference/settings/formats/output-format#output_format_json_quote_denormals) が `0` のため) 。そのため、リーダーはこれらを `NULL` と区別できません。`output_format_json_quote_denormals=1` を指定すると、これらは文字列 `nan`、`inf`、`-inf` として出力されます。
 
   ### 配列の読み取り {#reading-arrays}
 
@@ -974,6 +1268,48 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
       }
   }
   ```
+
+  ### `WITH TOTALS` クエリの totals の読み取り {#reading-totals}
+
+  サーバーが `GROUP BY ... WITH TOTALS` クエリの totals 行を書き込むのは、一部のフォーマットに限られます ([WITH TOTALS修飾子](/ja/reference/statements/select/group-by#with-totals-modifier)を参照) 。多くのフォーマットには totals 行がありません。例えば、`RowBinary` 系フォーマット、`Native`、`JSONEachRow` などです。フォーマットに totals 行がない場合、結果にはグループの行のみが含まれ、クライアントはエラーを送出しません。
+
+  | 読み取り経路                                                                                                                                   | totals 行                                                                                                            |
+  | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+  | `ClickHouseBinaryFormatReader` (`RowBinary` 系フォーマット、`Native`) 、`queryAll()` および `queryRecords()`                                         | 利用不可                                                                                                                |
+  | `JSONEachRow` フォーマットを使用する `JSONEachRowFormatReader`                                                                                      | 利用不可                                                                                                                |
+  | `JSONEachRowWithProgress` フォーマットでの `JSONEachRowFormatReader`                                                                             | 非対応。リーダーは各行を1つの行として返すため、行データではない行 (たとえば `progress` や、ClickHouse 25.1 以降の `totals`) も行として返されます。また、スキーマは最初の行から取得されます。 |
+  | `JSON`、`JSONCompact`、`JSONEachRowWithProgress` (ClickHouse 25.1 以降) 、`TabSeparated*`、または `CSV*` 形式を使用した `QueryResponse#getInputStream()` | 利用可能。アプリケーション側でストリームをパースします。                                                                                        |
+
+  フォーマットは `QuerySettings#setFormat()` で設定します。ClickHouse 26.8 以降では、クライアントがフォーマットを指定するリクエストヘッダーを送信すると、SQL 内の `FORMAT` 句は無視されます ([クエリ API](#query-api) を参照) 。
+
+  この例では、Jackson を使用して `JSON` レスポンスの `totals` フィールドを読み取ります (アプリケーションに `jackson-databind` 依存関係を追加しています) 。
+
+  ```java
+  QuerySettings settings = new QuerySettings().setFormat(ClickHouseFormat.JSON);
+  String sql = "SELECT greater, sum(number) AS s FROM (SELECT number, number > 5 AS greater FROM numbers(10)) " +
+          "GROUP BY greater WITH TOTALS ORDER BY greater";
+  try (QueryResponse response = client.query(sql, settings).get()) {
+      JsonNode result = new ObjectMapper().readTree(response.getInputStream());
+      JsonNode rows = result.get("data");     // the group rows
+      JsonNode totals = result.get("totals"); // the totals row
+  }
+  ```
+
+  `readTree()` はレスポンス全体をメモリに保持します。大きな結果をストリーミングするには、アプリケーション側でストリームを1行ずつパースしてください。`TabSeparated*` および `CSV*` では、totals 行は空行の後に出力されます。`JSONEachRowWithProgress` (ClickHouse 25.1+) では、`{"totals": {...}}` 行は `{"row": {...}}` 行の後に出力されます。
+
+  各リーダーで totals を読み取るには、`WITH TOTALS` を `WITH ROLLUP` (キーが 1 つの場合) または `GROUPING SETS ((key1, key2), ())` に置き換えます。こうすると、結果では totals が通常の行 (総計行) として返されます。この行のキーカラムにはその型のデフォルト値 (例：`0`) が入りますが、これは実際のキーの値と重なる可能性もあります。この行を特定するには `grouping(...)` を SELECT します。デフォルトの設定では、その値はグループ行では `0`、総計行では `0` 以外になります。
+
+  ```sql
+  SELECT greater, sum(number) AS s, grouping(greater) AS is_total
+  FROM (SELECT number, number > 5 AS greater FROM numbers(10))
+  GROUP BY greater WITH ROLLUP
+  ORDER BY is_total, greater
+  ```
+
+  総計行の動作は totals 行とは異なります:
+
+  * `ORDER BY` は総計行をグループ行と一緒にソートするため、`LIMIT` によって総計行が除外されることがあります。総計行を最後に配置するには、最初のソートキーに `grouping(...)` を指定してください。
+  * `HAVING` は総計行にも適用されますが、総計行にはすべてのグループが含まれます。デフォルトの [`totals_mode`](/ja/reference/settings/session-settings/totals#totals_mode) では、totals 行には `HAVING` の条件を満たすグループのみが含まれます。
 
   ## オブザーバビリティと監視 {#v2-o11y}
 
@@ -1038,6 +1374,33 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### 最適化 {#v2-optimization}
+
+  #### 圧縮モードと対応アルゴリズム {#v2-compression}
+
+  クライアントは、2 種類の wire レベルの圧縮方式と、アプリケーションのパススルーモードをサポートしています。
+
+  | モード                                                                         | 伝送上のバイト表現の仕組み                                                                                                                         | サポートされているアルゴリズム                                                                                                                                                        | 読み取り (サーバー → クライアント)                                                                                               | 書き込み (クライアント → サーバー)                                                                                                  |
+  | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+  | **ClickHouse Native Block 圧縮** *(`useHttpCompression` が `false` の場合のデフォルト)* | クエリパラメータ `compress=1` (読み取り) および `decompress=1` (書き込み) により、`CityHash128` チェックサム付きの ClickHouse ネイティブな 25 バイトのフレーム化されたブロックフォーマットを使用します。 | `LZ4`、`ZSTD` ([`CompressionMethod`](https://github.com/ClickHouse/clickhouse-java/blob/main/client-v2/src/main/java/com/clickhouse/client/api/CompressionMethod.java)) | **デフォルトで有効** (`compress=true`) 。サーバーから返される `LZ4` (`0x82`) ブロックと `ZSTD` (`0x90`) ブロックのいずれも自動的に伸長します。                | **デフォルトでは無効** (`decompress=false`) 。有効にすると、デフォルトで `ZSTD` を使用してブロックを圧縮します (`compressionMethod(...)` で `LZ4` に変更できます) 。 |
+  | **HTTP 圧縮** *(`useHttpCompression(true)`)*                                  | 標準の HTTP ヘッダー (読み取り時は `Accept-Encoding`、書き込み時は `Content-Encoding`) を、クエリパラメータ `enable_http_compression=1` と組み合わせて使用します。               | `lz4`&#x20;*&#x20;(デフォルト)&#x20;*、`zstd`、`gzip`、`deflate`                                                                                                               | デフォルトで `Accept-Encoding: lz4` を送信します。`httpHeader("Accept-Encoding", "<algo>")` を使用して、クライアント単位またはクエリ単位でオーバーライドできます。 | デフォルトで `Content-Encoding: lz4` を送信します。`httpHeader("Content-Encoding", "<algo>")` を使用して、クライアント単位または挿入単位でオーバーライドできます。   |
+  | **アプリケーション側で圧縮済みのデータ** *(`appCompressedData`)*                              | 圧縮済みのペイロードを、クライアント側で再圧縮せずに、`enable_http_compression=1` と `Content-Encoding: <algo>` を指定してサーバーへ直接ストリーミングします。                           | `gzip`, `lz4`, `zstd`, `deflate`, `br`, `xz`, `bz2`, `snappy`&#x20;*&#x20;(ClickHouseサーバーがサポートする任意のフォーマット)&#x20;*&#x20;                                                     | 該当なし                                                                                                               | `InsertSettings.appCompressedData(true, "<algo>")` で有効化します。                                                           |
+
+  #### 設定プロパティリファレンス {#configuration-properties-reference}
+
+  圧縮設定は、`Client.Builder` でグローバルに設定することも、`QuerySettings` および `InsertSettings` を使って操作ごとにオーバーライドすることもできます。
+
+  | プロパティキー (`ClientConfigProperties`)                                                   | `Client.Builder` メソッド                  | 操作レベル (`QuerySettings` / `InsertSettings`)                                                                       | デフォルト値                   | 適用対象            | 説明                                                                                                                                 |
+  | ------------------------------------------------------------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------ | --------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+  | `compress` (`COMPRESS_SERVER_RESPONSE`)                                              | `compressServerResponse(boolean)`      | `QuerySettings.setOption("compress", boolean)`                                                                   | `true`                   | 読み取り            | クエリの応答を圧縮するようサーバーに要求します。                                                                                                           |
+  | `decompress` (`COMPRESS_CLIENT_REQUEST`)                                             | `compressClientRequest(boolean)`       | `InsertSettings.compressClientRequest(boolean)`                                                                  | `false`                  | 書き込み            | クライアントのリクエストペイロードを圧縮してからサーバーに送信します。                                                                                                |
+  | `compression.method` (`COMPRESSION_METHOD`)                                          | `compressionMethod(CompressionMethod)` | `InsertSettings.setOption("compression.method", CompressionMethod)`                                              | `CompressionMethod.ZSTD` | 書き込み (Native)   | クライアントリクエストのネイティブブロック圧縮方式として、`LZ4` または `ZSTD` を選択します。                                                                              |
+  | `client.use_http_compression` (`USE_HTTP_COMPRESSION`)                               | `useHttpCompression(boolean)`          | `InsertSettings.useHttpCompression(boolean)` / `QuerySettings.setOption("client.use_http_compression", boolean)` | `false`                  | 読み取り &amp; 書き込み | ClickHouse のネイティブブロック圧縮の代わりに、標準的な HTTP ヘッダーベースの圧縮 (`enable_http_compression=1`) を使用します。                                            |
+  | `app_compressed_data` (`APP_COMPRESSED_DATA`)                                        | `appCompressedData(boolean)`           | `InsertSettings.appCompressedData(boolean, String)`                                                              | `false`                  | 書き込み            | 挿入ストリームがアプリケーション側で圧縮済みであることを示します。`useHttpCompression(true)` と `Content-Encoding` を設定します。                                           |
+  | `compression.lz4.uncompressed_buffer_size` (`COMPRESSION_LZ4_UNCOMPRESSED_BUF_SIZE`) | `setLZ4UncompressedBufferSize(int)`    | `setOption("compression.lz4.uncompressed_buffer_size", int)`                                                     | `65536` (64 KB)          | 読み取り &amp; 書き込み | ネイティブブロックの圧縮と解凍に使用する非圧縮ブロックのバッファサイズ (バイト単位) 。                                                                                      |
+  | `compression.max_block_size` (`COMPRESSION_MAX_BLOCK_SIZE`)                          | `setMaxCompressionBlockSize(int)`      | `QuerySettings.setOption("compression.max_block_size", int)`                                                     | `67108864` (64 MiB)      | 読み取り (Native)   | ネイティブ形式の圧縮レスポンスブロックを読み取る際に許容される、非圧縮時の最大ブロックサイズ (バイト単位、1 MiB～1 GiB) 。                                                               |
+  | `disable_native_compression` (`DISABLE_NATIVE_COMPRESSION`)                          | `disableNativeCompression(boolean)`    | client-level のみ                                                                                                  | `false`                  | 読み取り &amp; 書き込み | JNI/ネイティブの `lz4-java` バインディング (`LZ4Factory.fastestInstance()`) を無効にし、純粋な Java 実装 (`LZ4Factory.fastestJavaInstance()`) にフォールバックします。 |
+
   ### 報告されるメトリクス {#v2-o11y-metrics}
 
   #### オペレーションメトリクス {#operational-metrics}
@@ -1094,6 +1457,8 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
       }
   }
   ```
+
+  サーバーのメトリクスは `X-ClickHouse-Summary` レスポンスヘッダーから取得されます。結果セットを返すクエリの場合、サーバーはこのヘッダーを最初の行より前に送信します。そのため、これらの値はその時点までの進捗しか反映していません。完全な値を取得するには、`QuerySettings#waitEndOfQuery(true)` を設定してください。`Client#queryRecords` ではこの設定が自動的に行われるため、返される `Records` のメトリクスは完全な値になります。
 
   ### 送信されるスパン {#v2-o11y-spans}
 
@@ -1201,22 +1566,22 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="SSL とセキュリティ">
-      | V1 設定                                                  | V2 ビルダーメソッド                               | コメント                                       |
-      | ------------------------------------------------------ | ----------------------------------------- | ------------------------------------------ |
-      | `ClickHouseDefaults#SSL_CERTIFICATE_TYPE`              | ✗                                         |                                            |
-      | `ClickHouseDefaults#SSL_KEY_ALGORITHM`                 | ✗                                         |                                            |
-      | `ClickHouseDefaults#SSL_PROTOCOL`                      | ✗                                         |                                            |
-      | `ClickHouseClientOption#SSL`                           | ✗                                         | `Client.Builder#addEndpoint` を参照           |
-      | `ClickHouseClientOption#SSL_MODE`                      | ✗                                         |                                            |
-      | `ClickHouseClientOption#SSL_ROOT_CERTIFICATE`          | `Client.Builder#setRootCertificate`       | SSL認証は `useSSLAuthentication` で有効にします      |
-      | `ClickHouseClientOption#SSL_CERTIFICATE`               | `Client.Builder#setClientCertificate`     |                                            |
-      | `ClickHouseClientOption#SSL_KEY`                       | `Client.Builder#setClientKey`             |                                            |
-      | `ClickHouseClientOption#KEY_STORE_TYPE`                | `Client.Builder#setSSLTrustStoreType`     |                                            |
-      | `ClickHouseClientOption#TRUST_STORE`                   | `Client.Builder#setSSLTrustStore`         |                                            |
-      | `ClickHouseClientOption#KEY_STORE_PASSWORD`            | `Client.Builder#setSSLTrustStorePassword` |                                            |
-      | `ClickHouseClientOption#SSL_SOCKET_SNI`                | `Client.Builder#sslSocketSNI`             |                                            |
-      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY`         | ✗                                         |                                            |
-      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY_OPTIONS` | ✗                                         | SNI の設定は `Client.Builder#sslSocketSNI` を参照 |
+      | V1 設定                                                  | V2 ビルダーメソッド                               | コメント                                            |
+      | ------------------------------------------------------ | ----------------------------------------- | ----------------------------------------------- |
+      | `ClickHouseDefaults#SSL_CERTIFICATE_TYPE`              | ✗                                         |                                                 |
+      | `ClickHouseDefaults#SSL_KEY_ALGORITHM`                 | ✗                                         |                                                 |
+      | `ClickHouseDefaults#SSL_PROTOCOL`                      | ✗                                         |                                                 |
+      | `ClickHouseClientOption#SSL`                           | ✗                                         | `Client.Builder#addEndpoint` を参照                |
+      | `ClickHouseClientOption#SSL_MODE`                      | `Client.Builder#setSSLMode`               | V2 での値: `STRICT`、`VERIFY_CA`、`TRUST`、`DISABLED` |
+      | `ClickHouseClientOption#SSL_ROOT_CERTIFICATE`          | `Client.Builder#setRootCertificate`       | クライアントがサーバー証明書の検証に使用する CA 証明書                   |
+      | `ClickHouseClientOption#SSL_CERTIFICATE`               | `Client.Builder#setClientCertificate`     |                                                 |
+      | `ClickHouseClientOption#SSL_KEY`                       | `Client.Builder#setClientKey`             |                                                 |
+      | `ClickHouseClientOption#KEY_STORE_TYPE`                | `Client.Builder#setSSLTrustStoreType`     |                                                 |
+      | `ClickHouseClientOption#TRUST_STORE`                   | `Client.Builder#setSSLTrustStore`         |                                                 |
+      | `ClickHouseClientOption#KEY_STORE_PASSWORD`            | `Client.Builder#setSSLTrustStorePassword` |                                                 |
+      | `ClickHouseClientOption#SSL_SOCKET_SNI`                | `Client.Builder#sslSocketSNI`             |                                                 |
+      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY`         | ✗                                         |                                                 |
+      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY_OPTIONS` | ✗                                         | SNI の設定は `Client.Builder#sslSocketSNI` を参照      |
     </Tab>
 
     <Tab title="socket オプション">
@@ -1254,16 +1619,16 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="タイムアウトと再試行">
-      | V1 設定                                           | V2 Builder メソッド                      | コメント                    |
-      | ----------------------------------------------- | ------------------------------------ | ----------------------- |
-      | `ClickHouseClientOption#MAX_EXECUTION_TIME`     | `Client.Builder#setExecutionTimeout` |                         |
-      | `ClickHouseClientOption#RETRY`                  | `Client.Builder#setMaxRetries`       | 関連項目: `retryOnFailures` |
-      | `ClickHouseHttpOption#AHC_RETRY_ON_FAILURE`     | `Client.Builder#retryOnFailures`     |                         |
-      | `ClickHouseClientOption#FAILOVER`               | ✗                                    |                         |
-      | `ClickHouseClientOption#REPEAT_ON_SESSION_LOCK` | ✗                                    |                         |
-      | `ClickHouseClientOption#SESSION_ID`             | ✗                                    |                         |
-      | `ClickHouseClientOption#SESSION_CHECK`          | ✗                                    |                         |
-      | `ClickHouseClientOption#SESSION_TIMEOUT`        | ✗                                    |                         |
+      | V1 設定                                           | V2 Builder メソッド                      | コメント                                                                     |
+      | ----------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------ |
+      | `ClickHouseClientOption#MAX_EXECUTION_TIME`     | `Client.Builder#setExecutionTimeout` |                                                                          |
+      | `ClickHouseClientOption#RETRY`                  | `Client.Builder#setMaxRetries`       | 関連項目: `retryOnFailures`                                                  |
+      | `ClickHouseHttpOption#AHC_RETRY_ON_FAILURE`     | `Client.Builder#retryOnFailures`     |                                                                          |
+      | `ClickHouseClientOption#FAILOVER`               | ✓                                    | ビルダーメソッドはありません。クライアント V2 は、`addEndpoint` で指定したエンドポイント間でデフォルトでフェイルオーバーします |
+      | `ClickHouseClientOption#REPEAT_ON_SESSION_LOCK` | ✗                                    |                                                                          |
+      | `ClickHouseClientOption#SESSION_ID`             | `Client.Builder#setSessionId`        |                                                                          |
+      | `ClickHouseClientOption#SESSION_CHECK`          | `Client.Builder#setSessionCheck`     |                                                                          |
+      | `ClickHouseClientOption#SESSION_TIMEOUT`        | `Client.Builder#setSessionTimeout`   |                                                                          |
     </Tab>
 
     <Tab title="タイムゾーン">
@@ -1302,7 +1667,7 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
       | `ClickHouseClientOption#MAX_CORE_THREAD_TTL`                   | ✗                                 |                                  |
     </Tab>
 
-    <Tab title="HTTP とヘッダー">
+    <Tab title="HTTP & ヘッダー">
       | V1 設定                                                | V2 Builder メソッド                | コメント                               |
       | ---------------------------------------------------- | ------------------------------ | ---------------------------------- |
       | `ClickHouseHttpOption#CUSTOM_HEADERS`                | `Client.Builder#httpHeaders`   |                                    |
@@ -1323,7 +1688,7 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
       | `ClickHouseClientOption#MAX_RESULT_ROWS`                         | ✗                   | サーバー側の設定です                                                                      |
       | `ClickHouseClientOption#RESULT_OVERFLOW_MODE`                    | ✗                   | サーバー側の設定です                                                                      |
       | `ClickHouseHttpOption#RECEIVE_QUERY_PROGRESS`                    | ✗                   | サーバー側の設定です                                                                      |
-      | `ClickHouseHttpOption#WAIT_END_OF_QUERY`                         | ✗                   | サーバー側の設定です                                                                      |
+      | `ClickHouseHttpOption#WAIT_END_OF_QUERY`                         | ✗                   | HTTP パラメータです。`QuerySettings#waitEndOfQuery` を参照してください                           |
       | `ClickHouseHttpOption#REMEMBER_LAST_SET_ROLES`                   | `Client#setDBRoles` | 現在はランタイム設定です。`QuerySettings#setDBRoles` と `InsertSettings#setDBRoles` も参照してください |
     </Tab>
 
@@ -1343,26 +1708,26 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="その他">
-      | V1 設定                                                                            | V2 Builder メソッド                   | コメント                |
-      | -------------------------------------------------------------------------------- | --------------------------------- | ------------------- |
-      | `ClickHouseDefaults#AUTO_SESSION`                                                | ✗                                 | セッション対応は今後見直される予定です |
-      | `ClickHouseDefaults#BUFFERING`                                                   | ✗                                 |                     |
-      | `ClickHouseDefaults#MAX_REQUESTS`                                                | ✗                                 |                     |
-      | `ClickHouseDefaults#ROUNDING_MODE`                                               |                                   |                     |
-      | `ClickHouseDefaults#SERVER_VERSION`<br />`ClickHouseClientOption#SERVER_VERSION` | `Client.Builder#setServerVersion` |                     |
-      | `ClickHouseDefaults#SRV_RESOLVE`                                                 | ✗                                 |                     |
-      | `ClickHouseClientOption#CUSTOM_SETTINGS`                                         |                                   |                     |
-      | `ClickHouseClientOption#PRODUCT_NAME`                                            | ✗                                 | クライアント名を使用          |
-      | `ClickHouseClientOption#RENAME_RESPONSE_COLUMN`                                  | ✗                                 |                     |
-      | `ClickHouseClientOption#SERVER_REVISION`                                         | ✗                                 |                     |
-      | `ClickHouseClientOption#TRANSACTION_TIMEOUT`                                     | ✗                                 |                     |
-      | `ClickHouseClientOption#WIDEN_UNSIGNED_TYPES`                                    | ✗                                 |                     |
-      | `ClickHouseClientOption#USE_BINARY_STRING`                                       | ✗                                 |                     |
-      | `ClickHouseClientOption#USE_BLOCKING_QUEUE`                                      | ✗                                 |                     |
-      | `ClickHouseClientOption#USE_COMPILATION`                                         | ✗                                 |                     |
-      | `ClickHouseClientOption#USE_OBJECTS_IN_ARRAYS`                                   | ✗                                 |                     |
-      | `ClickHouseClientOption#MAX_MAPPER_CACHE`                                        | ✗                                 |                     |
-      | `ClickHouseClientOption#MEASURE_REQUEST_TIME`                                    | ✗                                 |                     |
+      | V1 設定                                                                            | V2 Builder メソッド                   | コメント                                                          |
+      | -------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------- |
+      | `ClickHouseDefaults#AUTO_SESSION`                                                | ✗                                 | 自動セッションには対応していません。`Client.Builder#setSessionId` で明示的に設定してください |
+      | `ClickHouseDefaults#BUFFERING`                                                   | ✗                                 |                                                               |
+      | `ClickHouseDefaults#MAX_REQUESTS`                                                | ✗                                 |                                                               |
+      | `ClickHouseDefaults#ROUNDING_MODE`                                               |                                   |                                                               |
+      | `ClickHouseDefaults#SERVER_VERSION`<br />`ClickHouseClientOption#SERVER_VERSION` | `Client.Builder#setServerVersion` |                                                               |
+      | `ClickHouseDefaults#SRV_RESOLVE`                                                 | ✗                                 |                                                               |
+      | `ClickHouseClientOption#CUSTOM_SETTINGS`                                         |                                   |                                                               |
+      | `ClickHouseClientOption#PRODUCT_NAME`                                            | ✗                                 | クライアント名を使用                                                    |
+      | `ClickHouseClientOption#RENAME_RESPONSE_COLUMN`                                  | ✗                                 |                                                               |
+      | `ClickHouseClientOption#SERVER_REVISION`                                         | ✗                                 |                                                               |
+      | `ClickHouseClientOption#TRANSACTION_TIMEOUT`                                     | ✗                                 |                                                               |
+      | `ClickHouseClientOption#WIDEN_UNSIGNED_TYPES`                                    | ✗                                 |                                                               |
+      | `ClickHouseClientOption#USE_BINARY_STRING`                                       | ✗                                 |                                                               |
+      | `ClickHouseClientOption#USE_BLOCKING_QUEUE`                                      | ✗                                 |                                                               |
+      | `ClickHouseClientOption#USE_COMPILATION`                                         | ✗                                 |                                                               |
+      | `ClickHouseClientOption#USE_OBJECTS_IN_ARRAYS`                                   | ✗                                 |                                                               |
+      | `ClickHouseClientOption#MAX_MAPPER_CACHE`                                        | ✗                                 |                                                               |
+      | `ClickHouseClientOption#MEASURE_REQUEST_TIME`                                    | ✗                                 |                                                               |
     </Tab>
   </Tabs>
 
@@ -1594,26 +1959,26 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
   <Tabs>
     <Tab title="Maven">
       ```xml
-      <!-- https://mvnrepository.com/artifact/org.lz4/lz4-java -->
+      <!-- https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java -->
       <dependency>
-          <groupId>org.lz4</groupId>
+          <groupId>at.yawk.lz4</groupId>
           <artifactId>lz4-java</artifactId>
-          <version>1.8.0</version>
+          <version>1.12.1</version>
       </dependency>
       ```
     </Tab>
 
     <Tab title="Gradle (Kotlin)">
       ```kotlin
-      // https://mvnrepository.com/artifact/org.lz4/lz4-java
-      implementation("org.lz4:lz4-java:1.8.0")
+      // https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java
+      implementation("at.yawk.lz4:lz4-java:1.12.1")
       ```
     </Tab>
 
     <Tab title="Gradle">
       ```groovy
-      // https://mvnrepository.com/artifact/org.lz4/lz4-java
-      implementation 'org.lz4:lz4-java:1.8.0'
+      // https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java
+      implementation 'at.yawk.lz4:lz4-java:1.12.1'
       ```
     </Tab>
   </Tabs>
@@ -1749,11 +2114,11 @@ import WideTableWrapper from "/snippets/ja/components/WideTableWrapper/WideTable
 
   Java クライアントは、失敗したクエリに対するフェイルオーバーと再試行の動作を設定するための設定オプションを提供します。
 
-  | プロパティ                              | デフォルト  | 説明                                                                                                                                                             |
-  | ---------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | failover                           | `0`    | リクエストでフェイルオーバーが発生する最大回数。0 または負の値は、フェイルオーバーを行わないことを意味します。フェイルオーバーでは、失敗したリクエストを復旧のために別のノード (負荷分散ポリシーに従う) へ送信します。                                                 |
-  | retry                              | `0`    | リクエストに対して再試行を実行できる最大回数です。ゼロまたは負の値は、再試行しないことを意味します。再試行では、ClickHouse server が `NETWORK_ERROR` エラーコードを返した場合にのみ、リクエストが同じノードに送信されます                                 |
-  | repeat&#95;on&#95;session&#95;lock | `true` | セッションがロックされている場合に、タイムアウトするまで (`session_timeout` または `connect_timeout` に従って) 実行を繰り返すかどうか。ClickHouse server が `SESSION_IS_LOCKED` エラーコードを返した場合、失敗したリクエストが再実行されます |
+  | プロパティ                              | デフォルト  | 説明                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+  | ---------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | failover                           | `0`    | リクエストでフェイルオーバーが発生する最大回数。0 または負の値は、フェイルオーバーを行わないことを意味します。フェイルオーバーでは、失敗したリクエストを復旧のために別のノード (負荷分散ポリシーに従う) へ送信します。                                                                                                                                                                                                                                                                                                                                                                 |
+  | retry                              | `0`    | リクエストに対して再試行を実行できる最大回数です。ゼロまたは負の値は、再試行しないことを意味します。再試行では、ClickHouse server が `NETWORK_ERROR` エラーコードを返した場合にのみ、リクエストが同じノードに送信されます                                                                                                                                                                                                                                                                                                                                                 |
+  | repeat&#95;on&#95;session&#95;lock | `true` | セッションがロックされている場合に、タイムアウトするまで (`session_timeout` または `connect_timeout` に従って) 実行を繰り返すかどうか。ClickHouse server が `SESSION_IS_LOCKED` エラーコードを返した場合、失敗したリクエストが再実行されます。`socket_timeout` の経過後もサーバーはクエリの実行を継続し、クエリが終了するまでセッションはロックされたままになります。`session_timeout` が `0` (デフォルト) 以下の場合、クライアントが再実行するのは最大で `connect_timeout` (デフォルトは `5000` ms) の間だけです。クエリの実行がそれより長く続くと、次のクエリは `SESSION_IS_LOCKED` で失敗します。セッションを解放するには、`session_id` を含まないリクエストで、対象のクエリ ID に対して `KILL QUERY ... SYNC` を送信してください |
 
   ### カスタムHTTPヘッダーを追加する {#v1-adding-custom-http-headers}
 

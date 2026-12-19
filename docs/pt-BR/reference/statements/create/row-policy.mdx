@@ -188,6 +188,10 @@ CREATE ROW POLICY filter ON mydb.local_table USING a < 1000 TO john;
 
 Uma tabela [Join](/pt-BR/reference/engines/table-engines/special/join) é uma tabela hash previamente preparada que um `JOIN` ou `joinGet` lê exatamente como está, de modo que suas linhas não podem ser filtradas nesse momento. Uma política aplicada a essa tabela, incluindo uma política `ON db.*` válida para todo o banco de dados, filtra um `SELECT` simples na tabela; porém, enquanto ela estiver em vigor, as consultas `JOIN` e `joinGet` nessa tabela falham com `ACCESS_DENIED`.
 
+## Alterando uma tabela que possui row policies {#altering-a-table-that-has-row-policies}
+
+A partir da versão 27.1, uma coluna lida por uma política de linha da tabela não pode ser removida nem renomeada enquanto a política existir: `ALTER TABLE ... DROP COLUMN` e `ALTER TABLE ... RENAME COLUMN` falham com `ALTER_OF_COLUMN_IS_FORBIDDEN`. Primeiro, altere ou remova a política. Para renomear uma coluna, altere o filtro da política para usar o novo nome e, em seguida, renomeie a coluna. A verificação lê os nomes presentes no filtro fora de subconsultas. Ela não considera outras alterações, como `MODIFY COLUMN`, nem os corpos de funções definidas pelo usuário em SQL, nem as row policies de outras tabelas que leem esta tabela, como uma tabela [Alias](/pt-BR/reference/engines/table-engines/special/alias). A verificação usa as row policies do servidor que executa o `ALTER`; as réplicas de um banco de dados [Replicated](/pt-BR/reference/engines/database-engines/replicated) aplicam a alteração sem realizá-la.
+
 ## Cláusula ON CLUSTER {#on-cluster-clause}
 
 Permite criar políticas de linha em um cluster. Consulte [DDL distribuído](/pt-BR/reference/statements/distributed-ddl). Essa também é uma maneira prática de criar a política nas tabelas locais de cada servidor do cluster.

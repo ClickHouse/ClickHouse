@@ -65,6 +65,17 @@ par les sélecteurs de fusion `Simple`, `StochasticSimple` et `Trivial`, mais ni
 
 Définissez la valeur `0` pour désactiver ce mécanisme et sélectionner les fusions uniquement en fonction de `max_parts_to_merge_at_once`.
 
+## merge_text_indexes_and_projections_on_delete_only_merges {#merge_text_indexes_and_projections_on_delete_only_merges}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre permettant de fusionner les index textuels et les projections à l'aide de la colonne `_part_offset` au lieu de les reconstruire lors des fusions qui ne peuvent que supprimer des lignes"}]}]} />
+
+Lorsque ce paramètre est activé, les fusions qui ne peuvent que supprimer des lignes sources (par exemple les fusions dans `ReplacingMergeTree` et `CollapsingMergeTree`,
+ou les fusions appliquant des suppressions légères ou `TTL ... DELETE`) fusionnent les index textuels et les projections à l&#39;aide de la colonne `_part_offset`
+au lieu de les reconstruire pour la partie de données résultante. L&#39;index de texte d&#39;une colonne reste néanmoins construit pour la partie de données résultante
+lorsqu&#39;une fusion verticale conserve au plus un dixième des lignes sources.
+
 ## merge_total_max_bytes_to_prewarm_cache {#merge_total_max_bytes_to_prewarm_cache}
 
 <SettingsInfoBlock type="UInt64" default_value="16106127360" />

@@ -14,7 +14,8 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 
 ## schema_inference_hints {#schema_inference_hints}
 
-对于没有 schema 的格式，用于在 schema 推断 中作为提示的列名和类型列表。
+用于在 schema 推断 中作为提示的列名和类型列表。
+对于 `Parquet`、`ORC`、`Arrow`、`ArrowStream`、`Avro` 和 `Native`，提示中的类型会替换数据中已存储的类型。
 
 示例：
 

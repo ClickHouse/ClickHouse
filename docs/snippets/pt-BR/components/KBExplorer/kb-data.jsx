@@ -119,6 +119,17 @@ export const kbIndex = {
       ]
     },
     {
+      "id": "cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
+      "title": "Configuração do AWS PrivateLink para MongoDB ClickPipes",
+      "description": "Como conectar o ClickPipes ao MongoDB Atlas, ao Amazon DocumentDB ou ao MongoDB auto-hospedado na AWS por meio de uma conexão privada usando o AWS PrivateLink.",
+      "href": "/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes",
+      "category": "Cloud",
+      "tags": [
+        "Security and Authentication",
+        "Managing Cloud"
+      ]
+    },
+    {
       "id": "cloud-services/aws-privatelink-setup-for-msk-clickpipes",
       "title": "AWS PrivateLink setup to expose MSK for ClickPipes",
       "description": "Setup steps to expose a private MSK via MSK multi-VPC connectivity to ClickPipes.",
@@ -949,6 +960,16 @@ export const kbIndex = {
         "System Tables",
         "Troubleshooting",
         "Managing Data"
+      ]
+    },
+    {
+      "id": "queries-sql/format-number-with-thousands-separator",
+      "title": "Como formatar um número com separador de milhares",
+      "description": "O ClickHouse não tem uma função nativa que adicione um separador de milhares a um número. Saiba como agrupar os dígitos com funções de string, usando qualquer separador e um número fixo de casas decimais.",
+      "href": "/resources/support-center/knowledge-base/queries-sql/format-number-with-thousands-separator",
+      "category": "Queries & SQL",
+      "tags": [
+        "Functions"
       ]
     },
     {

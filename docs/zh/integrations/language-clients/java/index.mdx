@@ -13,19 +13,15 @@ integration:
 * [JDBC 0.8+](/zh/integrations/language-clients/java/jdbc)
 * [R2DBC Driver](/zh/integrations/language-clients/java/r2dbc)
 
-<div id="clickhouse-client">
-  ## ClickHouse client
-</div>
+## ClickHouse client {#clickhouse-client}
 
 Java client 是一个实现了自身 API 的库，用于屏蔽与 ClickHouse server 进行网络通信的底层细节。目前仅支持 HTTP interface。该库还提供了处理不同 ClickHouse formats 以及其他相关功能的实用工具。
 
 Java Client 最早于 2015 年开发。如今，它的代码库已变得非常难以维护，API 也较为混乱，并且很难再继续优化。因此，我们在 2024 年将其重构为一个新组件 `client-v2`。它具有更清晰的 API、更轻量的代码库和更好的性能提升，同时对 ClickHouse formats 的支持也更完善 (主要是 RowBinary 和 Native) 。JDBC 在不久的将来将使用这个客户端。
 
-<div id="supported-data-types">
-  ### 支持的数据类型
-</div>
+### 支持的数据类型 {#supported-data-types}
 
-| **数据类型**                | **Client V2 支持情况** | **Client V1 支持情况** |
+| **数据类型**                | **客户端 V2 支持情况** | **Client V1 支持情况** |
 | ----------------------- | ------------------ | ------------------ |
 | Int8                    | ✔                  | ✔                  |
 | Int16                   | ✔                  | ✔                  |
@@ -77,6 +73,9 @@ Java Client 最早于 2015 年开发。如今，它的代码库已变得非常�
 | Variant                 | ✔                  | ✗                  |
 | Dynamic                 | ✔                  | ✗                  |
 | JSON                    | ✔                  | ✗                  |
+| MultiPoint              | ✔                  | ✗                  |
+| BFloat16                | ✔                  | ✗                  |
+| QBit                    | ✔                  | ✗                  |
 
 [ClickHouse 数据类型](/zh/reference/data-types/index)
 
@@ -92,51 +91,47 @@ Java Client 最早于 2015 年开发。如今，它的代码库已变得非常�
   * **Decimal** — 在 21.9 及以上版本中，设置 `SET output_format_decimal_trailing_zeros=1` 以保持一致性。
   * **Enum** — 可同时按字符串和整数处理。
   * **UInt64** — 在 client-v1 中映射为 `long`。
+  * **JSON** — client-v1 不支持 `JSON`。在 `RowBinary` 格式下 (例如 V1 JDBC 驱动) ，客户端会将 `JSON` 值作为 `String` 读取，而服务端只有在设置了 `output_format_binary_write_json_as_string=1` 时才会将该值写为字符串。在默认设置下，结果中的值会出错，还可能出现多余的行 ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)) 。读取可能会在结果末尾失败，也可能不报任何错误。如需读取 JSON 文本，请在客户端选项 `custom_settings`、查询的 `SETTINGS` 子句或用户设置中设置 `output_format_binary_write_json_as_string=1`。有关 client-v2，请参阅[数据类型](/zh/integrations/language-clients/java/client#data-types)。
 </Info>
 
-<div id="features">
-  ### 功能
-</div>
+### 功能 {#features}
 
 客户端功能表：
 
-| 名称                | Client V2 | Client V1 |            注释           |
-| ----------------- | :-------: | :-------: | :---------------------: |
-| HTTP 连接           |     ✔     |     ✔     |                         |
-| HTTP 压缩 (LZ4)     |     ✔     |     ✔     |                         |
-| 应用程序控制压缩          |     ✔     |     ✗     |                         |
-| 服务器响应压缩 - LZ4     |     ✔     |     ✔     |                         |
-| 客户端请求压缩 - LZ4     |     ✔     |     ✔     |                         |
-| HTTPS             |     ✔     |     ✔     |                         |
-| 客户端 SSL 证书 (mTLS) |     ✔     |     ✔     |                         |
-| HTTP 代理           |     ✔     |     ✔     |                         |
-| POJO SerDe        |     ✔     |     ✗     |                         |
-| 连接池               |     ✔     |     ✔     | 使用 Apache HTTP Client 时 |
-| 命名参数              |     ✔     |     ✔     |                         |
-| 失败时重试             |     ✔     |     ✔     |                         |
-| 故障转移              |     ✗     |     ✔     |                         |
-| 负载均衡              |     ✗     |     ✔     |                         |
-| 服务器自动发现           |     ✗     |     ✔     |                         |
-| 日志注释              |     ✔     |     ✔     |                         |
-| 会话角色              |     ✔     |     ✔     |                         |
-| SSL 客户端身份验证       |     ✔     |     ✔     |                         |
-| SNI 配置            |     ✔     |     ✗     |                         |
-| 会话时区              |     ✔     |     ✔     |                         |
+| 名称                 | 客户端 V2 | Client V1 |            注释           |
+| ------------------ | :-------: | :-------: | :---------------------: |
+| HTTP 连接            |     ✔     |     ✔     |                         |
+| HTTP 压缩            |     ✔     |     ✔     |                         |
+| 应用程序控制压缩           |     ✔     |     ✗     |                         |
+| 服务器响应压缩 - LZ4、ZSTD |     ✔     |     ✗     |                         |
+| 客户端请求压缩 - LZ4、ZSTD |     ✔     |     ✔     |                         |
+| HTTPS              |     ✔     |     ✔     |                         |
+| 客户端 SSL 证书 (mTLS)  |     ✔     |     ✔     |                         |
+| HTTP 代理            |     ✔     |     ✔     |                         |
+| POJO SerDe         |     ✔     |     ✗     |                         |
+| 连接池                |     ✔     |     ✔     | 使用 Apache HTTP Client 时 |
+| 命名参数               |     ✔     |     ✔     |                         |
+| 失败时重试              |     ✔     |     ✔     |                         |
+| 故障转移               |     ✗     |     ✔     |   客户端 V2 会将故障端点隔离 30 秒  |
+| 负载均衡               |     ✗     |     ✔     |                         |
+| 服务器自动发现            |     ✗     |     ✔     |                         |
+| 日志注释               |     ✔     |     ✔     |                         |
+| 会话角色               |     ✔     |     ✔     |                         |
+| SSL 客户端身份验证        |     ✔     |     ✔     |                         |
+| SNI 配置             |     ✔     |     ✗     |                         |
+| 会话                 |     ✔     |     ✔     |                         |
+| 遥测数据 (追踪、指标)       |     ✔     |     ✗     |                         |
 
 JDBC 驱动继承了其底层客户端实现的相同功能。其他 JDBC 功能请参见其[页面](/zh/integrations/language-clients/java/jdbc)。
 
-<div id="compatibility">
-  ### 兼容性
-</div>
+### 兼容性 {#compatibility}
 
 * 此仓库中的所有项目均已针对 ClickHouse 所有[当前活跃的 LTS 版本](https://github.com/ClickHouse/ClickHouse/pulls?q=is%3Aopen+is%3Apr+label%3Arelease)进行了测试。
 * [支持策略](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md#security-change-log-and-support)
 * 我们建议持续升级客户端，以免错过安全修复和新改进
 * 如果你在迁移到 v2 API 时遇到问题，请[创建 issue](https://github.com/ClickHouse/clickhouse-java/issues/new?assignees=\&labels=v2-feedback\&projects=\&template=v2-feedback.md\&title=)，我们会及时回复！
 
-<div id="logging">
-  ### 日志
-</div>
+### 日志 {#logging}
 
 我们的 Java 客户端使用 [SLF4J](https://www.slf4j.org/) 进行日志记录。你可以使用任何兼容 SLF4J 的日志框架，例如 `Logback` 或 `Log4j`。
 例如，如果你使用 Maven，可以将以下依赖添加到 `pom.xml` 文件中：
@@ -166,22 +161,20 @@ JDBC 驱动继承了其底层客户端实现的相同功能。其他 JDBC 功能
 </dependencies>
 ```
 
-<div id="configuring-logging">
-  #### 配置日志
-</div>
+#### 配置日志 {#configuring-logging}
 
 这取决于所使用的日志框架。例如，如果你使用的是 `Logback`，则可以在名为 `logback.xml` 的文件中配置日志：
 
 ```xml title="logback.xml"
 <configuration>
-    <!-- 控制台 Appender -->
+    <!-- Console Appender -->
     <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>[%d{yyyy-MM-dd HH:mm:ss}] [%level] [%thread] %logger{36} - %msg%n</pattern>
         </encoder>
     </appender>
 
-    <!-- 文件 Appender -->
+    <!-- File Appender -->
     <appender name="FILE" class="ch.qos.logback.core.FileAppender">
         <file>logs/app.log</file>
         <append>true</append>
@@ -190,15 +183,51 @@ JDBC 驱动继承了其底层客户端实现的相同功能。其他 JDBC 功能
         </encoder>
     </appender>
 
-    <!-- 根 Logger -->
+    <!-- Root Logger -->
     <root level="info">
         <appender-ref ref="STDOUT" />
         <appender-ref ref="FILE" />
     </root>
 
-    <!-- 特定包的自定义日志级别 -->
+    <!-- Custom Log Levels for Specific Packages -->
     <logger name="com.clickhouse" level="info" />
 </configuration>
 ```
+
+#### HTTP 传输格式日志 {#http-wire-logs}
+
+客户端 (`client-v2`) 和 JDBC 驱动 (`jdbc-v2`) 绝不会将 HTTP 传输格式日志 (即请求和响应的原始字节) 写入 Apache HttpClient 日志记录器 `org.apache.hc.client5.http.wire`，即使该日志记录器或根 logger 被设置为 `DEBUG` 也是如此。传输格式日志中包含凭证、SQL 和数据。如需检查 HTTP 流量，请在测试环境中使用测试凭证进行抓包。
+
+Apache HttpClient 的请求头日志记录器 `org.apache.hc.client5.http.headers` 并未被禁用。在 `DEBUG` 级别下，它会记录所有请求头和响应头，包括 `Authorization` 和 `X-ClickHouse-Key` 中的凭证。在生产环境中，请将其级别保持在 `INFO` 或更高。在 shaded 制品中，日志记录器名称以该制品的重定位前缀开头：对于带有 `all` classifier 的 `client-v2`，前缀为 `com.clickhouse.shaded.` (即 `com.clickhouse.shaded.org.apache.hc.client5.http.headers`) ；对于 `clickhouse-jdbc-all`，前缀为 `com.clickhouse.client.internal.`，且该制品中同样包含未经 shade 的名称。[安全日志配置](#safe-logging-configuration)中的表格列出了全部三个名称。
+
+#### 客户端和驱动程序记录的内容 {#what-the-client-logs}
+
+客户端 (`client-v2`) 和 JDBC 驱动 (`jdbc-v2`) 在任何级别 (包括 `TRACE`) 都不会记录应用程序的数据。它们从不记录：
+
+* SQL 语句、绑定的参数值、行，或请求和响应正文
+* 凭证、令牌或请求头值
+* 完整 URL 或 URL 查询字符串，以及配置值
+* 客户端名称和客户端元数据
+
+查询 ID 不属于敏感信息。发生请求失败和服务端错误时，客户端会记录查询 ID 和服务端地址 (主机和端口) ，以便您在 `system.query_log` 中查找该查询。没有查询 ID 的请求会记录为 `unknown`。记录到日志的失败会附带相应的异常及其堆栈跟踪。服务端错误消息可能会引用部分 SQL，因此失败请求的 `DEBUG` 日志中可能包含这些内容。各日志级别的用法如下：
+
+* `ERROR`：无法报告给应用程序的失败，例如驱动程序注册失败。
+* `WARN`：导致客户端运行状况下降的状态：服务端错误响应 (附带查询 ID 和服务端地址) 、经重试后成功的操作 (附带重试次数和最后一次失败的类型，每个操作记录一次) 、被隔离的端点 (仅附带其主机名，每次因失败导致其被隔离时记录) 、所有端点均不可用 (只记录一次，直到有端点恢复可用) 、被忽略或相互冲突的配置 (仅附带选项名称) ，以及无法读取的服务端错误消息。
+* `DEBUG`：数量有限的诊断信息，例如创建客户端时使用的设置、失败的请求 (附带服务端地址和异常) 以及清理失败 (附带异常) 。`DEBUG` 消息不会按行、按值、按重试或按元数据对象逐条写入。
+* `TRACE`：详细的诊断信息，例如被 SQL 解析器当作函数调用处理的插入操作，或无法映射到 JDBC 类型的列类型。
+
+如需更深入的诊断，请使用客户端指标和 span (参见[可观测性与监控](/zh/integrations/language-clients/java/client#v2-o11y)) ，或在测试环境中使用测试凭证进行抓包。
+
+#### 安全的日志配置 {#safe-logging-configuration}
+
+请在应用程序的日志配置中设置以下日志记录器。即使根 logger 设置为 `DEBUG`，为某个日志记录器显式设置的级别依然有效。如需完全关闭某个日志记录器，请将其设置为 `OFF`。
+
+| 日志记录器                                                                                                                                                                         | 推荐级别                         | 输出内容                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `com.clickhouse`                                                                                                                                                              | `INFO`                       | 所有 ClickHouse Java 模块。对于 `client-v2` 和 `jdbc-v2`，在 `INFO` 级别下会输出：无法传递给应用程序的失败、服务端错误、最终成功的重试、被隔离的端点以及被忽略的配置，不包含应用程序数据 (参见[客户端和驱动程序记录的内容](#what-the-client-logs)) 。 |
+| `com.clickhouse.client.api`                                                                                                                                                   | `INFO`；诊断问题时可短时间使用 `DEBUG`   | 客户端 (`client-v2`) 。在 `DEBUG` 级别下，还会输出新建客户端的设置、失败的请求 (附带服务端地址和异常) ，以及清理失败的信息。                                                                                      |
+| `com.clickhouse.jdbc`                                                                                                                                                         | `INFO`；诊断问题时可短时间使用 `DEBUG`   | JDBC 驱动 (`jdbc-v2`) 。在 `DEBUG` 和 `TRACE` 级别下，还会输出驱动程序诊断信息，例如 SQL 解析器特殊处理的语句，但不包含 SQL 本身。                                                                          |
+| `org.apache.hc.client5.http.headers`<br />`com.clickhouse.shaded.org.apache.hc.client5.http.headers`<br />`com.clickhouse.client.internal.org.apache.hc.client5.http.headers` | `INFO` 或更高；生产环境中切勿使用 `DEBUG` | Apache HttpClient 请求头日志记录器，包括其原始名称以及在 shaded 制品中的名称。在 `DEBUG` 级别下，它会记录所有请求头和响应头，包括 `Authorization` 和 `X-ClickHouse-Key` 中的凭证 (参见[HTTP 传输格式日志](#http-wire-logs)) 。 |
+| `org.apache.hc.client5.http.wire`                                                                                                                                             | 无需设置                         | Apache HttpClient 传输格式日志记录器。无论设置为何种级别，客户端都不会向其写入日志 (参见[HTTP 传输格式日志](#http-wire-logs)) 。                                                                           |
 
 [更新日志](https://github.com/ClickHouse/clickhouse-java/blob/main/CHANGELOG.md)

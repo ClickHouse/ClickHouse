@@ -14,6 +14,14 @@ ClickHouse 利用 AI 为客户提供辅助，并增强平台功能。本文档�
   默认情况下，我们的 AI 功能不会保留客户数据，也不会使用客户数据训练模型。
 </Info>
 
+## 模型托管与处理区域 {#model-hosting-and-processing-regions}
+
+有关 ClickHouse Cloud 中使用的模型及其条款和政策，请参阅[适用的模型开发者条款](/zh/products/cloud/features/ai-ml/model-developer-terms)。
+
+ClickStack 通过 Amazon Bedrock 的全球端点调用 Claude Opus 5.5。借助[全球 cross-region 推理](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html)，Amazon Bedrock 可以在全球任一受支持的商业 AWS 区域中处理模型请求。处理位置不限于您的 ClickHouse Cloud 服务所在的区域或地理范围。
+
+如果您的组织使用[与 Claude Platform 关联计费](/zh/products/cloud/features/ai-ml/linked-billing-claude-platform)，Claude 模型请求将发送至 Anthropic，而非 Amazon Bedrock。上述 Bedrock 处理区域不适用于这些请求。
+
 <div id="ai-support">
   ## AI 支持 {#ai-support}
 </div>

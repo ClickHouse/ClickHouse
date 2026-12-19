@@ -2702,7 +2702,9 @@ SELECT ngramDistanceUTF8('abcde','cde')
 
 導入バージョン: v20.1.0
 
-2 つの文字列間の 4-gram 距離が、指定した閾値以下かどうかを判定します。
+[`ngramDistance`](#ngramDistance) と同様ですが、`needle` 文字列と `haystack` 文字列の間の非対称な差分を計算します。結果は、検索文字列の 4-gram のうち、検索対象文字列にも含まれているものの割合です。
+戻り値が大きいほど、検索文字列が検索対象文字列に含まれている可能性が高くなります。
+この関数は、あいまいな文字列検索に役立ちます。
 
 大文字と小文字を区別しない検索や、UTF8 フォーマットで使用する場合は、関数 `ngramSearchCaseInsensitive`、`ngramSearchUTF8`、`ngramSearchCaseInsensitiveUTF8` を使用してください。
 
@@ -2714,12 +2716,12 @@ ngramSearch(haystack, needle)
 
 **引数**
 
-* `haystack` — 比較対象の文字列。[`String`](/ja/reference/data-types/string)
-* `needle` — 比較対象の文字列。[`String`](/ja/reference/data-types/string)
+* `haystack` — 比較用文字列。[`String`](/ja/reference/data-types/string)
+* `needle` — 比較用文字列。[`String`](/ja/reference/data-types/string)
 
 **戻り値**
 
-文字列間の4-gram距離がしきい値 (デフォルトは`1.0`) 以下の場合は`1`、それ以外の場合は`0`を返します。[`UInt8`](/ja/reference/data-types/int-uint)
+`0` から `1` までの `Float32` 型の数値を返します。戻り値が大きいほど、検索文字列が検索対象文字列に含まれている可能性が高いことを示します。[`Float32`](/ja/reference/data-types/float)
 
 **例**
 
@@ -2740,8 +2742,8 @@ SELECT ngramSearch('ClickHouse', 'Click')
 導入バージョン: v20.1.0
 
 [`ngramSearch`](#ngramSearch) の大文字と小文字を区別しないバリアントを提供します。
-needle 文字列と haystack 文字列の非対称差、つまり needle の N-gram 数から、共通する N-gram 数を needle の N-gram 数で正規化した値を差し引いた数を計算します。
-2 つの文字列間の 4-gram 距離が、指定した閾値以下かどうかを、大文字と小文字を区別せずに判定します。
+検索文字列と検索対象文字列の非対称な差分を、大文字と小文字を区別せずに計算します。結果は、検索文字列の 4-gram のうち検索対象文字列にも含まれるものの割合です。
+戻り値が大きいほど、検索文字列が検索対象文字列に含まれている可能性が高くなります。
 
 **構文**
 
@@ -2751,12 +2753,12 @@ ngramSearchCaseInsensitive(haystack, needle)
 
 **引数**
 
-* `haystack` — 比較する文字列。[`String`](/ja/reference/data-types/string)
-* `needle` — 比較する文字列。[`String`](/ja/reference/data-types/string)
+* `haystack` — 比較用文字列。[`String`](/ja/reference/data-types/string)
+* `needle` — 比較用文字列。[`String`](/ja/reference/data-types/string)
 
 **戻り値**
 
-文字列間の 4-gram 距離がしきい値 (デフォルトは `1.0`) 以下の場合は `1` を返し、それ以外の場合は `0` を返します。[`UInt8`](/ja/reference/data-types/int-uint)
+`0` から `1` の間の `Float32` 型の数値を返します。戻り値が大きいほど、needle が haystack に含まれている可能性が高くなります。[`Float32`](/ja/reference/data-types/float)
 
 **例**
 
@@ -2778,7 +2780,10 @@ SELECT ngramSearchCaseInsensitive('Hello World','hello')
 
 [`ngramSearch`](#ngramSearch) の、大文字と小文字を区別しない UTF-8 バリアントです。
 `haystack` と `needle` は UTF-8文字列であることを前提とし、大文字と小文字を区別せずに処理します。
-2 つの UTF-8文字列間の 3-gram 距離が、指定したしきい値以下かどうかを、大文字と小文字を区別せずに判定します。
+検索文字列の 3-gram のうち、検索対象文字列にも含まれるものの割合を計算します。
+戻り値が大きいほど、検索文字列が検索対象文字列に含まれている可能性が高くなります。
+
+非 ASCII 文字のケースフォールディングは近似的なものです。ほとんどのキリル文字では正しく機能しますが、たとえば `ё` と `Ё` は異なる文字として扱われます。
 
 **構文**
 
@@ -2793,19 +2798,19 @@ ngramSearchCaseInsensitiveUTF8(haystack, needle)
 
 **戻り値**
 
-文字列間の 3-gram 距離がしきい値 (デフォルトは `1.0`) 以下の場合は `1`、それ以外の場合は `0` を返します。[`UInt8`](/ja/reference/data-types/int-uint)
+`0` から `1` の間の `Float32` 型の数値を返します。戻り値が大きいほど、検索文字列が検索対象文字列に含まれている可能性が高くなります。[`Float32`](/ja/reference/data-types/float)
 
 **例**
 
 **3-gram を使用した大文字・小文字を区別しない UTF-8 検索**
 
 ```sql title=Query
-SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')
+SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')
 ```
 
 ```response title=Response
-┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз')─┐
-│                                               0.57142854 │
+┌─ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕёжз')─┐
+│                                                        1 │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -2813,9 +2818,10 @@ SELECT ngramSearchCaseInsensitiveUTF8('абвГДЕёжз', 'АбвгдЕЁжз'
 
 導入バージョン: v20.1.0
 
-`ngramSearch` の UTF-8 対応版です。
+`ngramSearch` の UTF-8 バリアントです。
 `haystack` と `needle` は UTF-8 文字列であることを前提とします。
-2 つの UTF-8 文字列間の 3-gram 距離が、指定されたしきい値以下かどうかを判定します。
+検索文字列の 3-gram のうち、検索対象文字列にも含まれているものの割合を計算します。
+戻り値が大きいほど、検索文字列が検索対象文字列に含まれている可能性が高くなります。
 
 **構文**
 
@@ -2825,12 +2831,12 @@ ngramSearchUTF8(haystack, needle)
 
 **引数**
 
-* `haystack` — 比較対象のUTF-8文字列。[`String`](/ja/reference/data-types/string)
-* `needle` — 比較対象のUTF-8文字列。[`String`](/ja/reference/data-types/string)
+* `haystack` — 比較用のUTF-8文字列。[`String`](/ja/reference/data-types/string)
+* `needle` — 比較用のUTF-8文字列。[`String`](/ja/reference/data-types/string)
 
 **戻り値**
 
-文字列間の3-gram距離がしきい値 (デフォルトは `1.0`) 以下の場合は `1`、それ以外の場合は `0` を返します。[`UInt8`](/ja/reference/data-types/int-uint)
+`0` から `1` の範囲の `Float32` 型の数値を返します。戻り値が大きいほど、検索文字列が検索対象文字列に含まれている可能性が高くなります。[`Float32`](/ja/reference/data-types/float)
 
 **例**
 

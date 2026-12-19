@@ -16,7 +16,7 @@ Este engine permite integrar o ClickHouse ao [NATS](https://nats.io/).
 * Publicar em ou assinar subjects de mensagens.
 * Processar novas mensagens à medida que se tornem disponíveis.
 
-## Criando uma tabela
+## Criando uma tabela {#creating-a-table}
 
 ```sql
 CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
@@ -141,7 +141,7 @@ Mais especificamente, você pode adicionar sua senha para o engine NATS:
 </nats>
 ```
 
-## Descrição
+## Descrição {#description}
 
 `SELECT` não é particularmente útil para ler mensagens (exceto para depuração), porque cada mensagem pode ser lida apenas uma vez. É mais prático criar fluxos em tempo real usando [visões materializadas](/pt-BR/reference/statements/create/view). Para fazer isso:
 
@@ -182,7 +182,7 @@ ATTACH TABLE consumer;
 
 Se quiser alterar a tabela de destino com `ALTER`, recomendamos desabilitar a visão materializada para evitar discrepâncias entre a tabela de destino e os dados da view.
 
-## Colunas virtuais
+## Colunas virtuais {#virtual-columns}
 
 * `_subject` - subject da mensagem no NATS. Tipo de dado: `String`.
 
@@ -193,7 +193,7 @@ Colunas virtuais adicionais quando `nats_handle_error_mode='stream'`:
 
 Observação: as colunas virtuais `_raw_message` e `_error` são preenchidas apenas em caso de exceção durante o processamento; elas são sempre `NULL` quando a mensagem é processada com sucesso.
 
-## Suporte a formatos de dados
+## Suporte a formatos de dados {#data-formats-support}
 
 O engine NATS oferece suporte a todos os [formatos](/pt-BR/reference/formats/index) compatíveis com o ClickHouse.
 O número de linhas em uma mensagem NATS depende de o formato ser baseado em linhas ou em blocos:
@@ -201,7 +201,7 @@ O número de linhas em uma mensagem NATS depende de o formato ser baseado em lin
 * Para formatos baseados em linhas, o número de linhas em uma mensagem NATS pode ser controlado pela configuração `nats_max_rows_per_message`.
 * Para formatos baseados em blocos, não é possível dividir um bloco em partes menores, mas o número de linhas em um bloco pode ser controlado pela configuração geral [max&#95;block&#95;size](/pt-BR/reference/settings/session-settings/max#max_block_size).
 
-## Usando o JetStream
+## Usando o JetStream {#using-jetstream}
 
 Antes de usar o engine NATS com o NATS JetStream, você deve criar um stream NATS e um consumer pull durável. Para isso, você pode usar, por exemplo, o utilitário `nats` do pacote [NATS CLI](https://github.com/nats-io/natscli):
 
@@ -316,7 +316,25 @@ CREATE TABLE nats_jet_stream (
 
 As tabelas JetStream oferecem entrega de pelo menos uma vez: uma mensagem só é confirmada após ser inserida nas visões materializadas dependentes; portanto, uma mensagem cuja inserção falha ou é interrompida permanece sem confirmação e é entregue novamente. O NATS Core (sem JetStream) não oferece confirmação nem reprocessamento; portanto, tem entrega de no máximo uma vez, e uma mensagem interrompida é perdida.
 
-## Durabilidade dos dados
+## Segurança SQL {#sql-security}
+
+A tabela analisa sintaticamente, em segundo plano, os dados que consome com os privilégios do seu definidor, assim como uma [visão materializada](/pt-BR/reference/statements/create/view#sql_security) executa sua consulta. Isso é importante para formatos que avaliam expressões, como `Values`. A cláusula vem depois do motor e de suas configurações:
+
+```sql
+CREATE TABLE t (...) ENGINE = NATS(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — os dados são interpretados com o acesso do definidor. As configurações de formato vêm da tabela e do servidor, e não do perfil de configurações do definidor; assim, os mesmos dados são interpretados da mesma forma com qualquer definidor.
+* `SQL SECURITY INVOKER` — os dados são interpretados sem usuário, porque ninguém invoca o consumo em segundo plano; por isso, as expressões SQL contidas neles, como no formato `Values`, não são interpretadas: apenas literais são aceitos.
+* `SQL SECURITY NONE` não é suportado.
+
+Uma tabela sem a cláusula, como uma criada antes da versão 26.12, interpreta os dados sem usuário, assim como ocorre com `SQL SECURITY INVOKER`. Uma nova tabela recebe a cláusula por padrão somente se a configuração do servidor [`apply_default_sql_security_to_streaming_tables`](/pt-BR/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) estiver habilitada: nesse caso, ela recebe [`default_streaming_table_sql_security`](/pt-BR/reference/settings/session-settings/default#default_streaming_table_sql_security), que é `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+Um `SELECT` direto na tabela interpreta os dados com os privilégios do usuário que o executa. `ALTER TABLE ... MODIFY SQL SECURITY` altera a cláusula. Um usuário não pode ser removido enquanto for o definidor de uma tabela, exceto no caso de uma tabela em um banco de dados `Ordinary`, que então deixa de consumir os dados. Um servidor da versão 26.11 ou anterior não consegue carregar uma tabela com a cláusula.
+
+Uma tabela não pode ter um definidor se obtiver a origem dos dados (como o endereço, o tópico ou o caminho), o formato ou o schema de uma [coleção nomeada](/pt-BR/reference/statements/create/named-collection): defina-os na definição da tabela, para que `ALTER NAMED COLLECTION` não possa alterar o que é interpretado como o definidor. Uma tabela armazenada com um definidor que os obtém da coleção é carregada, mas interpreta os dados sem usuário.
+
+## Durabilidade dos dados {#data-durability}
 
 Esta seção se aplica somente ao JetStream. O NATS Core não tem confirmações e opera no modo de entrega no máximo uma vez, conforme descrito acima. Portanto, não há uma janela em que uma mensagem confirmada possa ser perdida.
 

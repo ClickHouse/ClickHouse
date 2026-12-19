@@ -14,7 +14,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 هذه الإعدادات متاحة في [system.settings](/ar/reference/system-tables/settings)، وهي مُولَّدة تلقائيًا من [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
 <div id="page_cache_block_size">
-  ## page_cache_block_size
+  ## page_cache_block_size {#page_cache_block_size}
 </div>
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
@@ -28,7 +28,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 تكون القيمة الأكبر، مثل 1 MiB، مناسبة للاستعلامات عالية الإنتاجية، بينما تكون القيمة الأصغر، مثل 64 KiB، مناسبة للاستعلامات النقطية منخفضة الكمون.
 
 <div id="page_cache_inject_eviction">
-  ## page_cache_inject_eviction
+  ## page_cache_inject_eviction {#page_cache_inject_eviction}
 </div>
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -38,7 +38,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 قد تُبطِل ذاكرة تخزين الصفحات المؤقتة في فضاء المستخدم بعض الصفحات عشوائيًا من حين لآخر. هذا مخصص للاختبار.
 
 <div id="page_cache_lookahead_blocks">
-  ## page_cache_lookahead_blocks
+  ## page_cache_lookahead_blocks {#page_cache_lookahead_blocks}
 </div>
 
 <SettingsInfoBlock type="UInt64" default_value="16" />
@@ -49,8 +49,16 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 تكون القيمة الأعلى مناسبةً للاستعلامات عالية الإنتاجية، بينما تعمل الاستعلامات النقطية منخفضة الكمون بشكل أفضل من دون القراءة الاستباقية.
 
+## page_cache_max_blocks_per_read {#page_cache_max_blocks_per_read}
+
+<SettingsInfoBlock type="UInt64" default_value="256" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "نُقل هذا التغيير إلى الإصدار الأقدم 26.12 وهو مُسجَّل هناك."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "256"},{"label": "إعداد جديد. تُحمِّل القراءة التسلسلية عبر ذاكرة التخزين المؤقت للصفحات في فضاء المستخدم عدة كتل بعملية قراءة واحدة أو جلب مسبق واحد."}]}]} />
+
+الحد الأقصى لعدد الكتل المتتالية من ذاكرة التخزين المؤقت للصفحات في فضاء المستخدم التي تُحمِّلها عملية قراءة واحدة أو جلب مسبق واحد عند قراءة ملف بالتتابع. تُحمِّل القراءة التي تلي عملية تغيير موضع القراءة مباشرةً كتلة واحدة، ثم تُحمِّل كل قراءة متتابعة لاحقة ضعف ما حمّلته القراءة السابقة، دون أن يتجاوز ذلك هذا العدد ولا حجم مخزن القراءة المؤقت. عند ضبط القيمة على 0 أو 1، تُحمِّل كل عملية قراءة أو جلب مسبق كتلة واحدة فقط.
+
 <div id="page_cache_max_coalesced_bytes">
-  ## page_cache_max_coalesced_bytes
+  ## page_cache_max_coalesced_bytes {#page_cache_max_coalesced_bytes}
 </div>
 
 <SettingsInfoBlock type="UInt64" default_value="16777216" />

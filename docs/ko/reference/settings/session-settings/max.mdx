@@ -103,6 +103,10 @@ ClickHouse에서는 데이터를 블록 단위로 처리하며, 블록은 컬럼
 
 이 제한은 `WITH` 원소(공통 테이블 표현식(common table expression) 및 별칭이 지정된 표현식)를 쿼리에 대입할 때 생성되는 노드 수에도 동일하게 적용됩니다. `SELECT` 쿼리, `CREATE VIEW` 및 `CREATE MATERIALIZED VIEW`, 전체 정의가 포함된 `ATTACH`, `ALTER TABLE ... MODIFY QUERY`, `ALTER TABLE ... UPDATE/DELETE` 및 경량 `UPDATE`의 뮤테이션 표현식, 분산 `INSERT ... SELECT`, 그리고 `UNION`의 모든 파트로 `WITH` 원소를 전파하는 경우 등 `WITH` 원소가 대입되는 모든 곳에 적용됩니다. 제한을 초과하면 쿼리가 `TOO_BIG_AST` 오류와 함께 실패합니다.
 
+이 제한은 SQL 사용자 정의 함수(user-defined function) 호출을 해당 함수의 본문으로 대체할 때 복사되는 노드 수에도 동일하게 적용됩니다. 이러한 대체는 `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE`, `DELETE`처럼 표현식을 저장하는 쿼리에서 이루어집니다. 쿼리의 노드와 함께 본문 또는 인수의 모든 복사본이 집계되며, 이후 대체 과정에서 폐기되는 복사본도 포함됩니다.
+
+쿼리 또는 저장된 표현식을 분석할 때 이 제한은 모든 표현식에 적용됩니다. 쿼리는 서브쿼리를 포함한 전체 쿼리의 노드 수에도 이 제한이 적용됩니다. 또한 분석 과정에서 람다 함수와 SQL 사용자 정의 함수의 호출을 대체하며 만드는 복사본의 전체 노드 수에도 이 제한이 적용되며, 이후 폐기되는 복사본도 집계에 포함됩니다. 이러한 제한 중 하나라도 초과하면 쿼리가 `BAD_ARGUMENTS` 오류와 함께 실패합니다.
+
 ## max_external_merge_fan_in {#max_external_merge_fan_in}
 
 <SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
@@ -144,7 +148,7 @@ ClickHouse에서는 데이터를 블록 단위로 처리하며, 블록은 컬럼
 
 가능한 값:
 
-* 0 또는 `auto` - CPU 코어 수(기본값). `clickhouse-client`와 `clickhouse-local`이 직접 압축하는 `INTO OUTFILE`에서는 클라이언트 머신의 CPU 코어 수입니다.
+* 0 또는 `auto` - CPU 코어 수(기본값). `clickhouse-client`와 `clickhouse-local`이 직접 압축하는 `INTO OUTFILE`에서는 클라이언트 머신의 CPU 코어 수입니다. HTTP를 통해 실행하는 경우에는 서버가 `INTO OUTFILE` 파일을 압축합니다.
 * 1 - single-threaded 압축.
 * 1보다 큰 양의 정수 - 최대 해당 개수의 스레드에서 압축합니다.
 

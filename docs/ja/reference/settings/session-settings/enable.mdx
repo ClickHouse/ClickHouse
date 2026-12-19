@@ -35,6 +35,31 @@ import { PrivatePreviewBadge } from "/snippets/ja/components/PrivatePreviewBadge
 `IN` サブクエリで `DISTINCT` を有効にします。これはトレードオフのある設定です。有効にすると、一意の値だけが送信されるようになるため、分散 `IN` サブクエリで転送される一時テーブルのサイズを大幅に削減でき、分片間のデータ転送を大きく高速化できます。
 ただし、この設定を有効にすると、重複排除 (DISTINCT) を実行する必要があるため、各ノードで追加のマージ処理負荷が発生します。ネットワーク転送がボトルネックになっており、追加のマージコストを許容できる場合にこの設定を使用してください。
 
+## enable_amac_in_hash_join {#enable_amac_in_hash_join}
+
+<SettingsInfoBlock type="HashJoinAmacMode" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "auto"},{"label": "ハッシュ結合のルックアップにおける AMAC を制御する新しい設定。"}]}]} />
+
+ハッシュ結合のルックアップにおける非同期メモリアクセスチェーン (AMAC) を制御します。AMAC は左側の行に対する複数のルックアップを並行して処理中の状態に保ち、各ルックアップで次に参照するハッシュテーブルのセルをプリフェッチすることで、メモリのレイテンシを隠蔽します。
+
+設定可能な値:
+
+* `auto`: ハッシュテーブルが L2 キャッシュサイズを超える場合に AMAC を使用します。
+* `on`: テーブルサイズに関係なく AMAC を使用します。
+* `off`: 通常のルックアップを使用します。
+
+以下には適用されません:
+
+* 1 バイトまたは 2 バイトの単一の数値キー
+* フラット配列テーブル (`enable_join_fixed_hash_table_conversion`)
+* `serial` レイアウトにおける単一の `LowCardinality(String)` または `LowCardinality(FixedString)` キー
+* `Join` エンジンのテーブルおよび `joinGet`
+* 複数の `ON` 選言肢を持つ結合
+
+AMAC は `enable_software_prefetch_in_join` の設定にかかわらず、ハッシュテーブルのセルをプリフェッチします。
+追加の `ON` フィルタを伴う `INNER ANY JOIN` では、フィルタリング後に一致フラグをプリフェッチするかどうかは、引き続き `enable_software_prefetch_in_join` で制御されます。
+
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -120,13 +145,13 @@ import { PrivatePreviewBadge } from "/snippets/ja/components/PrivatePreviewBadge
 
 ## enable_elasticsearch {#enable_elasticsearch}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "実験的な Elasticsearch インテグレーション（`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数）の利用可否を制御する新しい設定。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "実験的な Elasticsearch インテグレーション（`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数）の利用可否を制御する新しい設定。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Elasticsearch インテグレーションがベータに移行しました。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "実験的な Elasticsearch インテグレーション（`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数）の利用可否を制御する新しい設定。"}]}, {"id": "row-3","items": [{"label": "26.10"},{"label": "0"},{"label": "実験的な Elasticsearch インテグレーション（`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数）の利用可否を制御する新しい設定。"}]}]} />
 
-実験的な Elasticsearch インテグレーション (`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数) を有効化します。
+Elasticsearch インテグレーション (`Elasticsearch` テーブルエンジンおよび `elasticsearch` テーブル関数) を有効化します。
 
 ## enable_eval_table_function {#enable_eval_table_function}
 
@@ -359,6 +384,16 @@ SET dialect = 'clickhouse_json';
 この設定を有効にすると、型ヒントの追加または変更のみを行う `ALTER TABLE ... MODIFY COLUMN json JSON(path TypeName)` は
 メタデータのみの操作になります。既存のパーツでは型ヒントがクエリ時に適用され、
 履歴データを書き換える代わりに、データ挿入時およびバックグラウンドマージ時にマテリアライズされます。
+
+## enable_keyed_recursive_cte {#enable_keyed_recursive_cte}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "この設定は 26.12 にバックポートされました。"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "0"},{"label": "再帰 CTE の実験的な `USING KEY` 修飾子の利用可否を制御する新しい設定。"}]}]} />
+
+再帰的な共通テーブル式 (`WITH RECURSIVE name USING KEY (columns) AS (...)`) の実験的な `USING KEY` 修飾子を有効にします。この修飾子を使用すると、再帰の評価方式がキー付き (semi-naive) 評価に切り替わります。
 
 ## enable_kusto_dialect {#enable_kusto_dialect}
 
@@ -824,6 +859,16 @@ WHERE (_part, _part_offset) IN (
 カラムのサブカラム (`Tuple` の要素や `Map` のキーと値など) に対して、`CREATE TABLE` 内の `CODEC name (...)` エントリや `ALTER TABLE ... MODIFY COLUMN name CODEC(...)` を使用して圧縮コーデックを宣言できるようにします。
 こうした宣言がすでに含まれているテーブルは、この設定に関係なく動作します。また、宣言はいつでも削除できます。
 サブカラムのコーデックを持つテーブルは、それより古いバージョンのサーバーではアタッチできません。
+
+## enable_substrait {#enable_substrait}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "実験的な `EXPLAIN SUBSTRAIT` ステートメントを有効にするための新しい設定。"}]}]} />
+
+クエリプランを Substrait フォーマットにシリアル化する、実験的な `EXPLAIN SUBSTRAIT` ステートメントを有効にします。
 
 ## enable_sz3_codec {#enable_sz3_codec}
 

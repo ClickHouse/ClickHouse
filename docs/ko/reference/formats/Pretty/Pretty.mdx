@@ -41,7 +41,12 @@ SELECT * FROM t_null
 └───┴──────┘
 ```
 
-`Pretty` 포맷에서는 행이 어떤 경우에도 이스케이프되지 않습니다. 대신 값과 컬럼명에 포함된 출력 불가능한 제어 문자(C0 제어 문자 `0x00`-`0x1F` 및 `DEL` `0x7F`)는 기본적으로 대응하는 유니코드 &quot;Control Pictures&quot;(`U+2400`-`U+2421`) 문자로 표시됩니다. 따라서 이러한 문자가 화면에 그대로 드러나면서도 테이블 모양이 깨지지 않습니다. 예를 들어 NUL은 `␀`로 표시됩니다:
+`Pretty` 포맷에서는 행이 어떤 경우에도 이스케이프되지 않습니다. 대신 값과 컬럼명에 포함된 제어 문자는 기본적으로 눈에 보이는 문자로 표시됩니다. 따라서 테이블 모양이 깨지거나 제어 문자가 터미널을 조작하는 일이 없습니다:
+
+* C0 제어 문자 `0x00`-`0x1F` 및 `DEL` `0x7F`는 대응하는 유니코드 &quot;Control Pictures&quot;(`U+2400`-`U+2421`) 문자로 표시됩니다.
+* C1 제어 문자(`U+0080`-`U+009F`)와 유효한 UTF-8이 아닌 바이트는 `U+FFFD`(`�`)로 표시됩니다.
+
+예를 들어 NUL은 `␀`로 표시됩니다:
 
 ```sql title="Query"
 SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
@@ -53,7 +58,13 @@ SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
 └───────────────────────────────┘
 ```
 
-`TAB`, 줄 바꿈, `ESC`는 예외입니다. 터미널은 이 문자들을 무시하지 않고 해석하므로 항상 그대로 출력됩니다. 탭은 다음 탭 위치로 이동하며, ANSI 이스케이프 시퀀스는 데이터에 시각화 효과를 담을 수 있게 해 줍니다. 줄 바꿈도 계속 줄을 나눕니다. [`output_format_pretty_multiline_fields`](/ko/reference/settings/formats#output_format_pretty_multiline_fields)가 활성화되어 있으면 테이블 셀 내부에서 줄을 나누고, 그렇지 않으면 그대로 출력됩니다. 단, 컬럼명은 이 예외에서 다시 제외됩니다. 헤더와 푸터는 한 줄로 구성되므로, 컬럼명에 포함된 줄 바꿈은 다른 제어 문자와 마찬가지로 대체됩니다.
+다음 3가지 예외가 있습니다:
+
+* `TAB`은 그대로 출력되며, 다음 탭 위치로 이동합니다.
+* 줄 바꿈은 줄을 나눕니다. [`output_format_pretty_multiline_fields`](/ko/reference/settings/formats#output_format_pretty_multiline_fields)가 활성화되어 있으면 테이블 셀 내부에서 줄을 나누고, 그렇지 않으면 그대로 출력됩니다. 헤더와 바닥글은 한 줄로 구성되므로, 컬럼명에 포함된 줄 바꿈은 대체됩니다.
+* 완전한 SGR 시퀀스(`ESC [` 다음에 숫자, `;` 또는 `:`, 그리고 `m`)는 그대로 출력됩니다. 이 시퀀스는 텍스트의 색상과 스타일만 설정하며, 이를 통해 데이터에 시각화 효과를 담을 수 있습니다. 그 외의 `ESC`는 `␛`로 표시되며, 그 뒤의 바이트는 텍스트로 출력됩니다.
+
+버전 26.12부터는 `ESC`(SGR 시퀀스 내부 제외), C1 제어 문자, 유효한 UTF-8이 아닌 바이트도 대체됩니다. 이전에는 이러한 문자가 그대로 출력되었습니다.
 
 제어 문자를 그대로 출력하려면 [`output_format_pretty_display_control_characters`](/ko/reference/settings/formats#output_format_pretty_display_control_characters)를 비활성화하세요:
 

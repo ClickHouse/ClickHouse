@@ -115,9 +115,9 @@ use_query_cache = true`) ，但需要注意的是，这样一来，所有 `SELEC
 </query_cache>
 ```
 
-也可以使用 [SETTINGS PROFILE](/zh/concepts/features/configuration/settings/settings-profiles) 和 [设置约束](/zh/concepts/features/configuration/settings/constraints-on-settings) 来限制单个用户的缓存使用量。更具体地说，你可以限制用户在内存查询缓存中可
-分配的最大内存量 (以字节为单位) ，以及可存储的查询结果的最大数量 (这些限制不适用于[磁盘上的查询
-缓存](#query-cache-on-disk)) 。为此，首先在 `users.xml` 的用户 SETTINGS PROFILE 中配置
+也可以使用 [profile](/zh/concepts/features/configuration/settings/settings-profiles) 和 [设置约束](/zh/concepts/features/configuration/settings/constraints-on-settings) 来限制单个用户的缓存使用量。更具体地说，你可以限制用户在内存查询缓存中可
+分配的最大内存量 (以字节为单位) ，以及可存储的查询结果的最大数量 (这些限制不适用于[磁盘查询
+缓存](#query-cache-on-disk)) 。为此，首先在 `users.xml` 的用户 profile 中配置
 [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/zh/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) 和
 [query&#95;cache&#95;max&#95;entries](/zh/reference/settings/session-settings/query-cache#query_cache_max_entries)，然后将这两个设置都设为
 只读：
@@ -154,17 +154,26 @@ SETTINGS use_query_cache = true, query_cache_min_query_duration = 5000;
 仅当查询运行时间超过 5 秒时，其结果才会被缓存。还可以指定查询需要运行多少次后，其结果才会被
 缓存——为此请使用设置 [query&#95;cache&#95;min&#95;query&#95;runs](/zh/reference/settings/session-settings/query-cache#query_cache_min_query_runs)。
 
-查询缓存条目会在一定时间后变为过期 (生存时间 (TTL)) 。默认情况下，这个时间为 60 秒，但也可以在会话、SETTINGS PROFILE 或查询级别
+查询缓存条目会在一定时间后变为过时 (生存时间 (TTL)) 。默认情况下，这个时间为 60 秒，但也可以在会话、profile 或查询级别
 使用设置 [query&#95;cache&#95;ttl](/zh/reference/settings/session-settings/query-cache#query_cache_ttl) 指定其他值。查询
-缓存会&quot;惰性&quot;淘汰条目，也就是说，当某个条目过期后，它不会立即从缓存中移除。相反，当一个新条目
+缓存会&quot;惰性&quot;淘汰条目，也就是说，当某个条目过时后，它不会立即从缓存中移除。相反，当一个新条目
 准备插入查询缓存时，数据库会检查缓存是否有足够的可用空间容纳该新条目。如果
-没有，数据库会尝试移除所有已过期的条目。如果查询缓存仍然没有足够的可用空间，则不会插入新条目。
+没有，数据库会移除所有已过时的条目。如果缓存仍然没有足够的可用空间，数据库会从最近最少使用的条目 (即最长时间未被写入或读取的条目) 开始，
+淘汰尚未过时的条目，直到新条目能够放入为止。换言之，生存时间决定条目何时失效，而最近使用情况决定缓存已满时删除哪些有效
+条目。因此，生存时间较长的缓存会保留真正被重复执行的查询的结果，而不再运行的查询的结果最终会被
+淘汰。
 
-如果查询是通过 HTTP 运行的，那么 ClickHouse 会设置 `Age` 和 `Expires` 请求头，其中包含该
-缓存条目的缓存时长 (以秒为单位) 和过期时间戳。
+per-user 限制 [query&#95;cache&#95;max&#95;size&#95;in&#95;bytes](/zh/reference/settings/session-settings/query-cache#query_cache_max_size_in_bytes) 和
+[query&#95;cache&#95;max&#95;entries](/zh/reference/settings/session-settings/query-cache#query_cache_max_entries) 的工作方式相同：如果新条目
+会超出该用户的限制，数据库会先移除所有过时条目，然后淘汰该用户最近最少使用的条目。
+只有当查询缓存整体已满时，才会淘汰其他用户的条目。
 
-查询缓存条目默认会被压缩。这样可以减少总体内存占用，但代价是写入查询缓存 / 从查询缓存读取
-的速度会变慢。要禁用压缩，请使用设置 [query&#95;cache&#95;compress&#95;entries](/zh/reference/settings/session-settings/query-cache#query_cache_compress_entries)。
+永远无法放入缓存的查询结果，即大于查询缓存 (`max_size_in_bytes`) 或大于该用户限制
+(`query_cache_max_size_in_bytes`) 的查询结果，不会被缓存，也不会为其淘汰任何其他条目。
+
+如果查询通过 HTTP 运行，ClickHouse 会设置 `Age` 和 `Expires` 请求头，分别表示已缓存条目的存在时长 (以秒为单位) 和过期时间戳。
+
+查询缓存中的条目默认会被压缩。这样可以降低整体内存消耗，但代价是写入和读取查询缓存的速度会变慢。如需禁用压缩，请使用设置 [query&#95;cache&#95;compress&#95;entries](/zh/reference/settings/session-settings/query-cache#query_cache_compress_entries)。
 
 有时，让同一查询的多个结果同时保留在缓存中会很有用。这可以通过设置
 [query&#95;cache&#95;tag](/zh/reference/settings/session-settings/query-cache#query_cache_tag) 来实现，它充当查询缓存条目的标签 (或命名空间) 。查询缓存

@@ -72,7 +72,7 @@ ALTER TABLE test FREEZE SETTINGS alter_partition_verbose_result = 1;
 Cloud 默认值：`0`。
 
 <Note>
-  `alter_sync` 适用于 `MergeTree` 家族表上的 `ALTER` 查询。仅在 `ReplicatedMergeTree` 和 `SharedMergeTree` 表上，值 `2` 和 `3` 才会等待副本。
+  `alter_sync` 适用于 `MergeTree` 家族表上的 `ALTER` 查询。仅在 `ReplicatedMergeTree` 和 `SharedMergeTree` 表上，值 `2` 和 `3` 才会等待副本。在 `SharedMergeTree` 表上，无论该设置取何值，`REPLACE PARTITION`、`ATTACH PARTITION ... FROM` 和 `MOVE PARTITION ... TO TABLE` 都不会等待其他副本。参见 [`ALTER` 与变更可见性](/zh/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility)。
 </Note>
 
 ## alter_update_mode {#alter_update_mode}

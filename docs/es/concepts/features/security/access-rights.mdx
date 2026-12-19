@@ -53,6 +53,7 @@ Si acaba de empezar a usar ClickHouse, tenga en cuenta el siguiente escenario:
 * Si se elimina una tabla, no se revoca ninguno de los privilegios correspondientes a esa tabla. Esto significa que, incluso si más adelante crea una tabla nueva con el mismo nombre, todos los privilegios siguen siendo válidos. Para revocar los privilegios correspondientes a la tabla eliminada, debe ejecutar, por ejemplo, la consulta `REVOKE ALL PRIVILEGES ON db.table FROM ALL`.
 * No hay ajustes de vigencia para los privilegios.
 * Los cambios en los derechos de acceso, como los privilegios revocados y las políticas de filas nuevas o modificadas, no se aplican a los resultados de la consulta que ya están almacenados en la [caché de consultas](/es/concepts/features/performance/caches/query-cache#changes-of-access-rights). Un usuario puede seguir recibiendo el resultado almacenado en caché de una consulta después de que se hayan revocado los privilegios necesarios para ejecutarla, hasta que la entrada de la caché caduque o se elimine.
+* Una escritura que ClickHouse aplica más tarde, como el vaciado de una tabla [Buffer](/es/reference/engines/table-engines/special/buffer) o de una [inserción asíncrona](/es/concepts/features/operations/insert/asyncinserts), se vuelve a comprobar en el momento de aplicarse, según los privilegios vigentes en ese momento. Si para entonces el usuario que insertó los datos ha perdido algún privilegio necesario, los datos no se escriben.
 
 ### Cuenta de usuario {#user-account-management}
 

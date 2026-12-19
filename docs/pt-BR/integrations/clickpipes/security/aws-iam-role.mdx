@@ -17,7 +17,7 @@ A autenticação por IAM role da AWS permite que o ClickPipes acesse fontes de d
 
 ## Como funciona {#how-it-works}
 
-1. Encontre o **Service role ID (IAM)** do seu serviço do ClickHouse Cloud em **Settings → Network security information**. Esse ARN identifica a função que o ClickPipes usa para solicitar acesso.
+1. Encontre o **Service role ID (IAM)** do seu serviço do ClickHouse Cloud em **Settings → Network security information**. Esse ARN identifica a função que o ClickPipes usa para solicitar acesso. Cada serviço tem sua própria função, portanto esse ARN é diferente para cada serviço.
 2. Crie uma função na sua Conta AWS e configure uma relação de confiança para que a função de serviço do ClickHouse possa assumi-la.
 3. Conceda a essa função as permissões exigidas pela sua fonte de dados, conforme o guia de configuração correspondente abaixo.
 4. Configure o ClickPipe para usar o ARN da função que você criou. O ClickPipes assume essa função ao se conectar à fonte de dados.

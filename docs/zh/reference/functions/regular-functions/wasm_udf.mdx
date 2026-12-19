@@ -500,13 +500,13 @@ pub fn some_udf(data: String) -> HashMap<String, String> {
 
 以下查询级设置用于控制 WebAssembly UDF 的执行：
 
-* `webassembly_udf_max_fuel` — 每个 WebAssembly UDF 实例每次执行的 fuel 上限。每条 WebAssembly 指令都会消耗一定数量的 fuel。在传递给运行时之前，该值会先按 1024 进行缩放，因此 `webassembly_udf_max_fuel = 1` 对应大约 1024 个 fuel 单位。设为 0 表示没有有限上限。仅适用于每函数设置 `webassembly_udf_enable_fuel` 为 true 的函数，默认即为如此。
+* `webassembly_udf_max_fuel` — 每个 WebAssembly UDF 实例每次执行的 fuel 上限。每条 WebAssembly 指令都会消耗一定数量的 fuel。在传递给运行时之前，该值会先按 1024 进行缩放，因此 `webassembly_udf_max_fuel = 1` 对应大约 1024 个 fuel 单位。设为 0 表示没有有限上限。仅适用于函数级设置 `webassembly_udf_enable_fuel` 为 true 的函数，默认即为如此。
 
-* `webassembly_udf_max_memory` — 每个 WebAssembly UDF 实例的内存上限 (以字节为单位) 。
+* `webassembly_udf_max_memory` — 每个 WebAssembly UDF 实例的内存限制 (以字节为单位) 。它限制该实例的每个线性内存，并且自 26.12 版本起，也限制该实例的每个表。
 
 * `webassembly_udf_max_input_block_size` — 对所有 ABI 而言，单个块中传递给 WebAssembly UDF 的最大行数。设为 0 时，`ABI BUFFERED_V1` 函数每次调用的大小由 `webassembly_udf_input_split_memory_ratio` 决定；其他 ABI 则会接收整个管道块。
 
-* `webassembly_udf_input_split_memory_ratio` — 单次调用的输入可占用的线性内存比例，其基准为 module 声明的初始线性内存 (对于初始没有数据页的 module，则以其内存上限为基准) 。当 `webassembly_udf_max_input_block_size` 为 0 时，用于对 `ABI BUFFERED_V1` 函数的块进行 split；其他 ABI 不携带序列化的输入块，因此会忽略该设置。默认值：`0.5`，其余内存留给 guest 自身的 working set — 接近 1 的 ratio 仍可能导致 guest 的 allocator 内部失败。设为 0，或将 `compatibility` 设为 26.9 之前的版本，即可在一次调用中传递整个管道块。取值必须不小于 0 且不大于 1。
+* `webassembly_udf_input_split_memory_ratio` — 单次调用的输入可占用的线性内存比率，其基准为 模块 声明的初始线性内存 (对于初始没有数据页的 模块，则以其内存上限为基准) 。当 `webassembly_udf_max_input_block_size` 为 0 时，用于对 `ABI BUFFERED_V1` 函数的块进行 拆分；其他 ABI 不携带序列化的输入块，因此会忽略该设置。默认值：`0.5`，其余内存留给 guest 自身的 working set — 接近 1 的 比率 仍可能导致 guest 的 分配器 内部失败。设为 0，或将 `compatibility` 设为 26.9 之前的版本，即可在一次调用中传递整个管道块。取值必须不小于 0 且不大于 1。
 
 * `webassembly_udf_max_instances` — 每个函数可并行运行的 WebAssembly UDF 实例最大数量。
 

@@ -129,6 +129,24 @@ SELECT * FROM stats ORDER BY key;
 
 Pour plus d’informations sur les colonnes virtuelles, consultez [ici](/fr/reference/engines/table-engines/index#table_engines-virtual_columns).
 
+## Sécurité SQL {#sql-security}
+
+La table analyse en arrière-plan les données qu&#39;elle consomme avec les droits de son définisseur, de la même manière qu&#39;une [vue matérialisée](/fr/reference/statements/create/view#sql_security) exécute sa requête. Ce point est important pour les formats qui évaluent des expressions, comme `Values`. La clause se place après le moteur et ses paramètres :
+
+```sql
+CREATE TABLE t (...) ENGINE = AzureQueue(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — les données sont analysées avec les droits d&#39;accès du définisseur. Les paramètres de format proviennent de la table et du serveur, et non du settings profile du définisseur : les mêmes données sont donc analysées de la même manière quel que soit le définisseur.
+* `SQL SECURITY INVOKER` — les données sont analysées sans utilisateur, car personne n&#39;invoque la consommation en arrière-plan ; les expressions SQL qu&#39;elles contiennent, par exemple dans le format `Values`, ne sont donc pas interprétées : seuls les littéraux sont acceptés.
+* `SQL SECURITY NONE` n&#39;est pas pris en charge.
+
+Une table sans cette clause, par exemple une table créée avant la version 26.12, analyse les données sans utilisateur, comme avec `SQL SECURITY INVOKER`. Une nouvelle table ne reçoit la clause par défaut que si le paramètre du serveur [`apply_default_sql_security_to_streaming_tables`](/fr/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) est activé : elle reçoit alors [`default_streaming_table_sql_security`](/fr/reference/settings/session-settings/default#default_streaming_table_sql_security), qui vaut `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+Un `SELECT` direct sur la table analyse les données avec les droits de l&#39;utilisateur qui l&#39;exécute. `ALTER TABLE ... MODIFY SQL SECURITY` modifie la clause. Un utilisateur ne peut pas être supprimé tant qu&#39;il est le définisseur d&#39;une table, sauf s&#39;il s&#39;agit d&#39;une table d&#39;une base de données `Ordinary`, qui cesse alors sa consommation. Un serveur en version 26.11 ou antérieure ne peut pas charger une table comportant cette clause.
+
+Une table ne peut pas avoir de définisseur si elle tire la source des données (par exemple l&#39;adresse, le topic ou le chemin), le format ou le schéma d&#39;une [collection nommée](/fr/reference/statements/create/named-collection) : définissez-les dans la définition de table, afin que `ALTER NAMED COLLECTION` ne puisse pas modifier ce qui est analysé sous l&#39;identité du définisseur. Une table stockée dotée d&#39;un définisseur qui les tire de la collection se charge, mais analyse les données sans utilisateur.
+
 ## Introspection {#introspection}
 
 Activez la journalisation pour la table via le paramètre de table `enable_logging_to_queue_log=1`.

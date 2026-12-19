@@ -12,7 +12,7 @@ import SelfManaged from '/snippets/fr/_self_managed_only_no_roadmap.mdx';
 Le serveur HTTP peut être utilisé pour authentifier les utilisateurs de ClickHouse. L’authentification HTTP ne peut être utilisée que comme authentificateur externe pour des utilisateurs existants, définis dans `users.xml` ou dans les chemins locaux de contrôle d’accès. Actuellement, seul le schéma d’authentification [Basic](https://datatracker.ietf.org/doc/html/rfc7617) utilisant la méthode GET est pris en charge.
 
 <div id="http-auth-server-definition">
-  ## Définition du serveur d’authentification HTTP
+  ## Définition du serveur d’authentification HTTP {#http-auth-server-definition}
 </div>
 
 Pour définir un serveur d’authentification HTTP, vous devez ajouter la section `http_authentication_servers` à `config.xml`.
@@ -93,7 +93,7 @@ Exemple (à placer dans `users.xml`) :
 </Note>
 
 <div id="enabling-http-auth-using-sql">
-  ### Activer l&#39;authentification HTTP avec SQL
+  ### Activer l&#39;authentification HTTP avec SQL {#enabling-http-auth-using-sql}
 </div>
 
 Lorsque la fonctionnalité de [contrôle d&#39;accès et de gestion des comptes pilotés par SQL](/fr/concepts/features/security/access-rights#access-control-usage) est activée dans ClickHouse, il est également possible de créer, à l&#39;aide d&#39;instructions SQL, des utilisateurs identifiés par authentification HTTP.
@@ -108,8 +108,12 @@ CREATE USER my_user IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'Basic'
 CREATE USER my_user IDENTIFIED WITH HTTP SERVER 'basic_server'
 ```
 
-<div id="passing-session-settings">
-  ### Transmission des paramètres de session
-</div>
+### Transmission des paramètres de session {#passing-session-settings}
 
-Si le corps de la réponse d&#39;un serveur d&#39;authentification HTTP est au format JSON et contient le sous-objet `settings`, ClickHouse essaiera d&#39;interpréter ses paires clé-valeur comme des valeurs de type chaîne et de les appliquer comme paramètres de session à la session en cours de l&#39;utilisateur authentifié. Si l&#39;analyse échoue, le corps de la réponse du serveur sera ignoré.
+Si le corps de la réponse d&#39;un serveur d&#39;authentification HTTP est au format JSON et contient le sous-objet `settings`, ClickHouse essaiera d&#39;interpréter ses paires clé-valeur comme des valeurs de type chaîne et de les appliquer comme paramètres de session à la session en cours de l&#39;utilisateur authentifié. Si le corps de la réponse n&#39;est pas un JSON valide, il est ignoré.
+
+Une clé `profile` permet de changer de settings profile, comme `SET profile`. Depuis la version 26.12, sa valeur est le nom du profil, par exemple `{"settings": {"profile": "my_profile"}}`. Les versions antérieures n&#39;acceptent que le nom entre guillemets : `{"settings": {"profile": "'my_profile'"}}`.
+
+Le profil est appliqué avant les autres paramètres de la réponse : ses contraintes s&#39;appliquent donc à ces derniers. Si le profil n&#39;existe pas, ou si un paramètre de la réponse enfreint ses contraintes, la connexion échoue.
+
+Depuis la version 26.12, la connexion échoue également si une valeur ne peut pas être convertie dans le type du paramètre correspondant. Un paramètre personnalisé prend sa valeur au format d&#39;export de base de données, par exemple `'text'` ou `UInt64_15`. Les versions antérieures ignorent une telle valeur, ainsi que tous les paramètres qui la suivent dans l&#39;ordre alphabétique.

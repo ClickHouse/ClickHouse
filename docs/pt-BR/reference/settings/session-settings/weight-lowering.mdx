@@ -27,7 +27,7 @@ Para o scheduler de carga de trabalho `fair`: quando a consulta atinge esse núm
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Nova configuração de consulta: limiar de segundos de CPU acumulados a partir do qual o peso de uma consulta é reduzido no scheduler de carga de trabalho `fair`."}]}]} />
 
-Para o scheduler de carga de trabalho `fair`: quando a consulta acumular essa quantidade de segundos de CPU, seu peso é reduzido por `weight_lowering_factor`. Aplica-se a recursos de CPU. `0` (ou qualquer valor negativo) desativa o limiar de CPU. A CPU acumulada corresponde ao serviço concedido pelo scheduler, contabilizado no momento em que uma requisição é concedida, e não à medida que a CPU é efetivamente usada; por isso, ela se adianta ao consumo real em no máximo um quantum (`cpu_slot_quantum_ns`) por slot ativo. Isso só faz sentido com a preempção de CPU slots habilitada (`cpu_slot_preemption = 1`, o padrão); sem preempção, os CPU slots têm um custo fixo por slot, e não o tempo real de CPU, de modo que esse limiar — assim como as demais configurações de CPU do `fair` — deixa de refletir o consumo real de CPU.
+Para o scheduler de carga de trabalho `fair`: quando a consulta acumular essa quantidade de segundos de CPU, seu peso é reduzido por `weight_lowering_factor`. Aplica-se a recursos de CPU. `0` (ou qualquer valor negativo) desabilita o limiar de CPU. A CPU acumulada corresponde ao serviço concedido pelo scheduler, contabilizado no momento em que uma requisição é concedida, e não à medida que a CPU é efetivamente usada; por isso, ela se adianta ao consumo real em no máximo um quantum (`cpu_slot_quantum_ns`) por slot ativo.
 
 ## weight_lowering_factor {#weight_lowering_factor}
 

@@ -10,27 +10,27 @@ doc_type: 'reference'
 
 El motor de base de datos `HDFS` expone los archivos de HDFS como tablas de solo lectura. El nombre de la tabla se resuelve mediante la función de tabla [`hdfs`](/es/reference/functions/table-functions/hdfs).
 
-## Creación de una base de datos
+## Creación de una base de datos {#creating-a-database}
 
 ```sql
 CREATE DATABASE hdfs_data
-ENGINE = HDFS([hdfs_host_and_root_path]);
+ENGINE = HDFS([hdfs_host]);
 ```
 
-`hdfs_host_and_root_path` establece opcionalmente una URL base de HDFS. Cuando está presente, los nombres de las tablas son rutas relativas a esa URL. Sin ella, los nombres de las tablas deben ser URLs `hdfs://` completas.
+`hdfs_host` establece opcionalmente el host de HDFS como `hdfs://<host_name>:<port>`, sin una ruta. Cuando está presente, los nombres de las tablas son rutas en ese host. Sin él, los nombres de las tablas deben ser URLs `hdfs://` completas.
 
-## Uso
+## Uso {#usage}
 
 ```sql
 CREATE DATABASE hdfs_data
-ENGINE = HDFS('hdfs://namenode:9000/data');
+ENGINE = HDFS('hdfs://namenode:9000');
 
-SELECT * FROM hdfs_data.`events.parquet`;
+SELECT * FROM hdfs_data.`data/events.parquet`;
 ```
 
 El esquema y el formato se infieren del mismo modo que en la función de tabla `hdfs`. La base de datos no contiene definiciones de tabla y no admite DDL de tablas ni escrituras.
 
-## Control de acceso
+## Control de acceso {#access-control}
 
 Las URL de HDFS se validan contra el filtro de hosts remotos del servidor. La creación de esta base de datos requiere los grants de source `READ` y `WRITE` sobre `HDFS`, independientemente de [`table_engines_require_grant`](/es/reference/settings/server-settings/settings/other#table_engines_require_grant); por ejemplo:
 
@@ -40,7 +40,7 @@ GRANT READ, WRITE ON HDFS TO user_name;
 
 Consulte los [privilegios `SOURCES`](/es/reference/statements/grant#sources) para obtener detalles sobre la versión y la compatibilidad.
 
-## Véase también
+## Véase también {#see-also}
 
 * [Función de tabla `hdfs`](/es/reference/functions/table-functions/hdfs)
 * [Motor de base de datos Filesystem](/es/reference/engines/database-engines/filesystem)

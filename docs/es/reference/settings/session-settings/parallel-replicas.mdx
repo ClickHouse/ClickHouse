@@ -203,13 +203,11 @@ Tipo de filtro que se utiliza con la clave personalizada para las réplicas para
 
 ## parallel_replicas_plan_based {#parallel_replicas_plan_based}
 
-<ExperimentalBadge />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "Nueva configuración"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "Activa por defecto las réplicas paralelas basadas en el plan."}]}]} />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "0"},{"label": "Nueva configuración"}]}]} />
-
-Decide si se utilizan réplicas paralelas y dónde, mediante el análisis del plan de consulta en lugar del análisis basado en el árbol de consultas. Como resultado, se envía un fragmento del plan a las réplicas remotas en lugar de una consulta SQL. Experimental.
+Decide si se utilizan réplicas paralelas y dónde, mediante el análisis del plan de consulta en lugar del análisis basado en el árbol de consultas. Como resultado, se envía un fragmento del plan a las réplicas remotas en lugar de una consulta SQL.
 
 Las réplicas solo aceptan un fragmento de plan procedente de otro servidor si el cluster indicado en [cluster&#95;for&#95;parallel&#95;replicas](/es/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) tiene un `secret`, idéntico en todos sus servidores, o si tienen habilitado el ajuste del servidor `process_query_plan_packet`. De lo contrario, cualquier consulta que utilice réplicas paralelas falla con `SUPPORT_IS_DISABLED`. En el caso de una tabla `Distributed` o de las funciones de tabla `cluster` y `remote` sobre un cluster con nombre, es ese cluster el que debe tener el `secret`.
 

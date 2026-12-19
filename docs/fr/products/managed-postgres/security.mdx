@@ -75,31 +75,7 @@ Pour plus de détails sur la configuration TLS et les options de connexion, cons
 
 AWS PrivateLink permet une connectivité privée entre votre instance ClickHouse Managed Postgres et votre Virtual Private Cloud (VPC) AWS, sans exposer le trafic à l’Internet public. Cela ajoute une couche supplémentaire d’isolation réseau et de sécurité.
 
-<Info>
-  **Configuration manuelle requise**
-
-  La prise en charge d’AWS PrivateLink est disponible, mais nécessite une configuration manuelle par le support ClickHouse. Cette fonctionnalité est idéale pour les clients Enterprise ayant des exigences strictes en matière d’isolation réseau.
-</Info>
-
-### Demander la configuration d&#39;AWS PrivateLink {#requesting-private-link}
-
-Pour activer AWS PrivateLink pour votre instance ClickHouse Managed Postgres :
-
-1. **Contactez le support ClickHouse** en créant un ticket de support
-
-2. **Fournissez les informations suivantes** :
-   * Votre Organization ID ClickHouse
-   * L&#39;ID/le hostname du service Postgres
-   * Les ID/ARN de compte AWS auxquels vous souhaitez connecter le Private Link
-     * (Facultatif) Toute Region autre que celle de l&#39;instance Postgres depuis laquelle vous souhaitez vous connecter
-
-3. **Le support ClickHouse** :
-   * Provisionnera le endpoint Private Link côté ClickHouse Managed Postgres
-   * Vous fournira les connection details du endpoint, que vous pourrez utiliser pour créer une interface endpoint.
-
-4. **Configurez votre AWS PrivateLink** :
-   * Créez l&#39;AWS PrivateLink en accédant à l&#39;interface endpoint dans les paramètres AWS et en utilisant la configuration fournie par le support ClickHouse.
-   * Une fois votre AWS PrivateLink à l&#39;état « Available », vous pouvez vous y connecter à l&#39;aide du nom DNS privé fourni dans l&#39;UI AWS.
+Vous pouvez configurer vous-même AWS PrivateLink pour votre instance, depuis l’onglet **Paramètres** de la Console ClickHouse Cloud ou via l’API. Consultez [AWS PrivateLink pour ClickHouse Managed Postgres](/fr/products/managed-postgres/aws-privatelink) pour obtenir des instructions détaillées, étape par étape.
 
 ## GCP Private Service Connect {#gcp-private-service-connect}
 

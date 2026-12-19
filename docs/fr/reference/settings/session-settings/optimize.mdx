@@ -173,6 +173,31 @@ Valeurs possibles :
 * 0 — Optimisation désactivée.
 * 1 — Optimisation activée.
 
+## optimize_insert_select_in_order {#optimize_insert_select_in_order}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Nouveau paramètre permettant de lire les lignes d’un INSERT SELECT dans l’ordre de la clé de tri de la table de destination."}]}]} />
+
+Lit les lignes d’un `INSERT ... SELECT` dans l’ordre de la clé de tri de la table de destination [MergeTree](/fr/reference/engines/table-engines/mergetree-family/mergetree), si le `SELECT` peut les renvoyer dans cet ordre sans tri. Par exemple, dans `INSERT INTO dst SELECT * FROM src`, lorsque les deux tables ont le même `ORDER BY`.
+
+Les blocs du `SELECT` arrivent alors déjà triés : ils n’ont donc pas besoin d’être triés avant d’être écrits, et les parties de données créées ne se chevauchent pas sur la clé de tri, ce qui rend leur fusion moins coûteuse.
+
+L’optimisation s’applique lorsque toutes les conditions suivantes sont remplies :
+
+* Le `SELECT` peut lire sa table dans l’ordre de la clé de tri de cette table, de la même manière que [optimize&#95;read&#95;in&#95;order](/fr/reference/settings/session-settings/optimize#optimize_read_in_order) le fait pour `ORDER BY`, et cet ordre couvre l’intégralité de la clé de tri de la table de destination. Cela nécessite que `optimize_read_in_order` soit activé.
+* Le `SELECT` renvoie les colonnes de la table telles quelles, éventuellement renommées, réordonnées, via des sous-requêtes, et filtrées dans `PREWHERE` (une condition de `WHERE` y est généralement déplacée). Les fonctions appliquées aux colonnes, un filtre qui reste dans `WHERE`, `ARRAY JOIN`, `JOIN`, `GROUP BY`, `ORDER BY`, `LIMIT` et `UNION` désactivent l’optimisation : les flux lus dans l’ordre sont fusionnés en un seul, ce qui rendrait les calculs de la requête single-threaded.
+* Les colonnes de la clé de tri de la table de destination figurent dans la liste des colonnes insérées, et le `SELECT` les renvoie avec les mêmes types de données que dans la table.
+* La table de destination n’a pas de clé de partition, ou sa clé de partition est constituée de fonctions monotones de la première expression de la clé de tri, comme dans `PARTITION BY toYYYYMM(time) ORDER BY (time, id)`.
+* Les lignes sont écrites par un seul fil d’exécution : [max&#95;insert&#95;threads](/fr/reference/settings/session-settings/max-insert#max_insert_threads) vaut 1, ou sa valeur automatique est 1 (elle est limitée par le nombre de cœurs CPU et par la quantité d’espace disque libre). Avec plusieurs threads d’insertion, les flux du `SELECT` ne sont pas fusionnés en un seul, afin que les lignes soient lues, triées et écrites en parallèle.
+* Ni la table de destination ni la cible d’une vue matérialisée définie sur celle-ci ne dépendent de l’ordre des lignes insérées ayant des clés de tri égales, comme c’est le cas pour `ReplacingMergeTree` et `CollapsingMergeTree`.
+* Le `SELECT` n’utilise pas de répliques parallèles.
+
+Valeurs possibles :
+
+* 0 — Désactivé.
+* 1 — Activé.
+
 ## optimize_inverse_dictionary_lookup {#optimize_inverse_dictionary_lookup}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

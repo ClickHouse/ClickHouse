@@ -879,6 +879,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد المرات التي قلّص فيها التخزين المؤقت من نوع write-through file segment مغطّيًا بقي خلف الـ offset الذي تجري الكتابة عنده (حيث انتقلت الـ ranges الواقعة بينهما إلى خادم distributed cache آخر)، وذلك لمواصلة التخزين المؤقت في مقطع ملف جديد
 
+### CachedWriteBufferIgnoredBytes {#cachedwritebufferignoredbytes}
+
+البايتات التي لم يكتبها التخزين المؤقت من نوع write-through إلى distributed cache لأنها موجودة مسبقًا في file segment (إذ يكررها الطلب الذي أُعيدت محاولته)
+
 ### CacheWarmerBytesDownloaded {#cachewarmerbytesdownloaded}
 
 حجم البيانات التي جرى جلبها إلى ذاكرة التخزين المؤقت لنظام الملفات بواسطة سلاسل تنفيذ خلفية مخصصة.
@@ -1438,10 +1442,6 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد استدعاءات التحميل القابل للاستئناف (WriteObject) عبر واجهة برمجة تطبيقات GCS لقرص GCS.
 
-### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
-
-الوقت المستغرق في انتظار إزالة الـ blob المعلّق بعد اعتماد معاملة البيانات الوصفية
-
 ### DiskPlainRewritableAzureDirectoryCreated {#diskplainrewritableazuredirectorycreated}
 
 عدد دليل التي أنشأها تخزين البيانات الوصفية &#39;plain&#95;rewritable&#39; الخاص بـ AzureObjectStorage.
@@ -1636,7 +1636,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### DistrCacheBackgroundWrites {#distrcachebackgroundwrites}
 
-حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد عمليات الكتابة في ذاكرة التخزين المؤقت التي نُفّذت على خيط تنفيذ خلفي (أي تم الحصول على slot كتابة خلفية)
+حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد المقاطع المُسلَّمة إلى خيط تنفيذ خلفي لكتابتها في distributed cache
 
 ### DistrCacheConnectAttempts {#distrcacheconnectattempts}
 
@@ -1680,7 +1680,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### DistrCacheInlineWrites {#distrcacheinlinewrites}
 
-حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد عمليات الكتابة إلى ذاكرة التخزين المؤقت التي نُفِّذت inline على خيط التنفيذ المُستدعي (عمليات كتابة البيانات المؤقتة، التي لا ترافقها عملية كتابة إلى تخزين كائني لتتداخل معها)
+حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد المقاطع المكتوبة إلى distributed cache على خيط تنفيذ الاستعلام (عمليات كتابة البيانات المؤقتة، التي لا ترافقها عملية كتابة إلى تخزين كائني لتُنفَّذ بالتوازي معها)
 
 ### DistrCacheKeptConnectionsInflightBytes {#distrcachekeptconnectionsinflightbytes}
 
@@ -2032,7 +2032,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
-حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد الـ مخازن الكتابة المؤقتة التي تخطّت الكتابة عبر write-through cache بسبب عدم توفّر أي slot كتابة في الخلفية (بلوغ الحد المحدّد بواسطة server setting المسمى `distributed_cache_write_pool_size`) أو تعذّر بدء عملية كتابة في الخلفية. ومع ذلك تُكتب البيانات إلى تخزين كائني
+حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد المرات التي تخطّى فيها مخزن الكتابة المؤقت الكتابة عبر write-through cache بسبب عدم توفّر أي slot كتابة في الخلفية (بلوغ الحد المحدّد بواسطة server setting المسمى `distributed_cache_write_pool_size`) أو تعذّر بدء عملية كتابة في الخلفية. ومع ذلك تُكتب البيانات إلى تخزين كائني
 
 ### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
 
@@ -2056,7 +2056,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### DistrCacheSystemTablesErrors {#distrcachesystemtableserrors}
 
-حدث صادر عن عميل Distributed Cache. عدد أخطاء Distributed Cache أثناء طلبات جداول النظام الخاصة بالاستبطان (system.distributed&#95;cache, system.distributed&#95;cache&#95;metrics, system.distributed&#95;cache&#95;events). لا تُعاد محاولة هذه الطلبات، لذا تُحتسب الأخطاء القابلة لإعادة المحاولة وغير القابلة لإعادة المحاولة معًا
+حدث صادر عن عميل Distributed Cache. عدد أخطاء Distributed Cache أثناء طلبات جداول النظام الخاصة بالاستبطان (`system.distributed_cache`, `system.distributed_cache_metrics`, `system.distributed_cache_events`, `system.distributed_cache_usage`). لا تُعاد محاولة هذه الطلبات، لذا تُحتسب الأخطاء القابلة لإعادة المحاولة وغير القابلة لإعادة المحاولة معًا
 
 ### DistrCacheTemporaryDataRegistryCallbackFailures {#distrcachetemporarydataregistrycallbackfailures}
 
@@ -2190,6 +2190,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 إجمالي الوقت الذي ظل فيه الاستعلام في حالة انتظار امتثالًا لآلية تقييد المعدل في &#39;max&#95;distributed&#95;cache&#95;write&#95;bandwidth&#95;for&#95;server&#39;.
 
+### DistrCacheWriteThroughChunksWritten {#distrcachewritethroughchunkswritten}
+
+حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد المقاطع التي كُتبت بالكامل إلى distributed cache، سواء بواسطة خيط تنفيذ خلفي أو على خيط تنفيذ الاستعلام
+
+### DistrCacheWriteThroughSegmentResumes {#distrcachewritethroughsegmentresumes}
+
+حدث مخزن الكتابة المؤقت الخاص بـ Distributed Cache. عدد المرات التي استُؤنف فيها التخزين المؤقت باستخدام file segment لاحق بعد التخلي عن file segment سابق
+
+### DistrCacheWriteThroughSegmentSuspends {#distrcachewritethroughsegmentsuspends}
+
+حدث مخزن الكتابة المؤقت لذاكرة التخزين المؤقت الموزعة. عدد مرات التوقف عن كتابة file segment إلى ذاكرة التخزين المؤقت (عند إرسال خادم ذاكرة التخزين المؤقت `Stop` أو `SlowDown`، أو عند تعيين قيمة غير صفرية لـ `distributed_cache_retry_range` وعدم توفر خانة كتابة في الخلفية أو فشل عملية كتابة على جهة العميل). يُستأنف التخزين المؤقت لاحقًا في موضع تالٍ من الملف
+
 ### حالات فشل الإدراج غير المتزامن في جدول Distributed {#distributedasyncinsertionfailures}
 
 عدد حالات الفشل في الإدراج غير المتزامن في جدول Distributed (مع &#39;distributed&#95;foreground&#95;insert&#39; = 0)
@@ -2246,6 +2258,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الأجزاء المفقودة أثناء تحليل الفهرس الموزع التي سيجري التعامل معها محليًا
 
+### DistributedIndexAnalysisOnWorkersAnalysisThreads {#distributedindexanalysisonworkersanalysisthreads}
+
+عدد خيوط التنفيذ التي يمكن لـ stateless worker أن يحلّل فيها أجزاء البيانات ضمن مهمة تحليل الفهرس: أي القيمة الفعلية لـ `max_threads`، لا عدد خيوط التنفيذ التي استخدمها فعليًا
+
 ### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
 
 عدد أجزاء البيانات التي حلّلها stateless worker ضمن عملية تحليل الفهرس
@@ -2278,9 +2294,33 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 تُضبط على 1 عند تنفيذ استعلام `make_distributed_plan` داخل العملية نفسها عبر المنفّذ المحلي (`distributed_plan_execute_locally`) بدلًا من إرساله إلى العاملين البعيدين.
 
+### DistributedPlanQueryCancelRequests {#distributedplanquerycancelrequests}
+
+عدد طلبات `cancel_query` التي أرسلها استعلام موزّع إلى عُقد stateless worker عند إنهائه، بينما لا تزال لديها مهام لم تكتمل بعد.
+
+### DistributedPlanQueryCleanupRequests {#distributedplanquerycleanuprequests}
+
+عدد طلبات `cleanup_query` التي أرسلها استعلام موزّع إلى عمليات stateless worker التي فُتح عليها.
+
+### DistributedPlanQueryOpenRequests {#distributedplanqueryopenrequests}
+
+عدد الـ stateless worker التي فُتح عليها استعلام موزّع (`open_query`)، وذلك قبل أول استدعاء لـ `start_tasks` عليها.
+
 ### DistributedPlanRemoteTasks {#distributedplanremotetasks}
 
-عدد المهام التي أُرسلت إلى العمّال البعيدين عند تنفيذ استعلام باستخدام make&#95;distributed&#95;plan. وتشير القيمة غير الصفرية إلى أن الاستعلام نُفِّذ فعليًا بشكل موزّع.
+عدد المهام الموضوعة في قائمة الانتظار للعمّال البعيدين، والتي تُرسَل ضمن دفعات `start_tasks`، عند تنفيذ استعلام باستخدام make&#95;distributed&#95;plan. وتشير القيمة غير الصفرية إلى أن الاستعلام نُفِّذ فعليًا بشكل موزّع.
+
+### DistributedPlanRemoteTasksSent {#distributedplanremotetaskssent}
+
+عدد مهام الاستعلام الواردة في دفعات `start_tasks` التي قبلتها stateless worker. تكون هذه القيمة أقل من `DistributedPlanRemoteTasks` إذا انتهى الاستعلام قبل إرسال جميع دفعاته.
+
+### DistributedPlanTaskBatches {#distributedplantaskbatches}
+
+عدد دفعات `start_tasks` الخاصة باستعلام ما والتي قبلها stateless worker، وتحتوي كل دفعة منها على مهام عامل واحد.
+
+### DistributedPlanTaskStatusRequests {#distributedplantaskstatusrequests}
+
+عدد طلبات `get_statuses` التي يرسلها استعلام موزّع إلى stateless worker، ويستطلع كلٌّ منها مهام الاستعلام على عامل واحد.
 
 ### DistributedPlanWorkerPartsPruned {#distributedplanworkerpartspruned}
 
@@ -2293,6 +2333,22 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### DistributedPlanWorkerPartsScanned {#distributedplanworkerpartsscanned}
 
 عدد أجزاء البيانات المُسندة التي يحتفظ بها العامل لقراءتها.
+
+### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
+
+عدد الملفات المؤقتة للاستعلامات الموزّعة التي كانت بانتظار الإزالة عند توقف الخادم.
+
+### DistributedQueryTemporaryFilesRemoved {#distributedquerytemporaryfilesremoved}
+
+عدد الملفات المؤقتة الخاصة بالاستعلامات الموزّعة التي أُزيلت.
+
+### DistributedQueryTemporaryFilesRemovedByQuery {#distributedquerytemporaryfilesremovedbyquery}
+
+عدد الملفات المؤقتة للاستعلامات الموزّعة التي أزالها الاستعلام بنفسه، إما لأن الإزالة في الخلفية كانت معطّلة، أو لأن عدد الملفات المطلوب إزالتها كان كبيرًا جدًا.
+
+### DistributedQueryTemporaryFilesRemoveFailed {#distributedquerytemporaryfilesremovefailed}
+
+عدد الملفات المؤقتة للاستعلامات الموزّعة التي تعذّر حذفها.
 
 ### DistributedRejectedInserts {#distributedrejectedinserts}
 
@@ -3046,6 +3102,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الصفوف التي جُمِّعت على وحدة GPU بواسطة ميزة التجميع التجريبية على GPU.
 
+### GPUDecompressionBytes {#gpudecompressionbytes}
+
+البايتات المضغوطة المُرسَلة إلى وحدة معالجة الرسومات (GPU) ليُفك ضغطها هناك ضمن ميزة التجميع باستخدام وحدة معالجة الرسومات التجريبية.
+
+### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
+
+عدد البايتات التي فكّ المضيف ضغطها لصالح التجميع التجريبي باستخدام وحدة معالجة الرسومات، من كتل مضغوطة بمرمِّز لا تدعم وحدة معالجة الرسومات فك ضغطه، كما هو الحال في جزء مكتوب قبل تنفيذ `ALTER` على مرمِّز أحد الأعمدة.
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 عدد العلامات (حبيبات الفهرس) التي استبعدها مفتاح التقسيم وفهرس الحدين الأدنى والأقصى الخاص به من القراءة في جدول MergeTree أثناء تحليل الفهرس.
@@ -3266,6 +3330,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد ملفات بيانات Iceberg التي جرى تجاهلها لأن حدودها المسجّلة في ملف البيان لا يمكن أن تتضمن أي مفتاح من مفاتيح مرشّح JOIN أثناء التنفيذ
 
+### IcebergTopKPrunedFiles {#icebergtopkprunedfiles}
+
+عدد ملفات بيانات Iceberg التي جرى تجاهلها دون فتحها أثناء قراءة ORDER BY ... LIMIT، لأن حدّ عمود الفرز المسجّل لها في ملف البيان يقع خارج عتبة top-K
+
 ### IcebergTrivialCountOptimizationApplied {#icebergtrivialcountoptimizationapplied}
 
 تم تطبيق تحسين العدّ البسيط عند القراءة من Iceberg
@@ -3466,6 +3534,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد مفاتيح الربط المفردة من النوع `String` التي لا يتجاوز حجمها 15 بايت، والتي أدرجتها عمليات الربط بالتجزئة بشكل مضمّن في جداول التجزئة الخاصة بها (راجع `enable_packed_string_keys_in_hash_join`). يُدرج الربط الذي يتضمن `OR` مفتاحًا لكل شرط. ويُحتسب الصف مرة أخرى عند إدراجه من جديد، وذلك بعد أن يقسّم ربط `grace_hash` حاوياته، أو بعد أن يتحول ربط يكتب البيانات على القرص إلى `grace_hash`.
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+عدد صفوف مرحلة المجسّ (مجسّ) في الربط بالتجزئة التي عالجتها AMAC، بما في ذلك الصفوف المتجاهَلة (راجع `enable_amac_in_hash_join`).
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 إجمالي عدد الصفوف في جدول probe ضمن عملية JOIN.
@@ -3598,6 +3670,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 الوقت المستغرق في انتظار الحصول على قفل سجل التغييرات في Keeper
 
+### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
+
+عدد مرات تدوير سجل التغييرات الخاص بـ Keeper التي احتاجت إلى ملف مُعبّأ مسبقًا ولم تجد أي ملف جاهز
+
+### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
+
+عدد ملفات سجل التغييرات الجديدة في Keeper التي كانت ملفات مُعبّأة مسبقًا عند تدوير السجل
+
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 عدد البايتات الفعلية (قيمة التحقق + header + blob) التي قرأها قارئ من ملفات سجل التغييرات
@@ -3617,6 +3697,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 عدد البايتات المكتوبة في سجل التغييرات في Keeper
+
+### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
+
+عدد البايتات الصفرية التي كتبها خيط تنفيذ Keeper في ملفات سجل التغييرات المُعبّأة مسبقًا
+
+### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
+
+الوقت الذي استغرقه خيط تنفيذ Keeper في تجهيز ملفات سجل التغييرات المُعبَّأة مسبقًا (التخصيص المسبق، والتعبئة بالأصفار، والمزامنة)
+
+### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
+
+عدد ملفات سجل التغييرات الخاصة بـ Keeper التي اقتُطعت عند بدء التشغيل لأنها تنتهي ببايتات صفرية بعد آخر سجل (وهي بقايا انهيار حدث في ملف مُعبّأ مسبقًا، راجع changelog&#95;prefill&#95;next&#95;file)
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -3649,6 +3741,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### KeeperGetRequest {#keepergetrequest}
 
 عدد طلبات get
+
+### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
+
+الطلبات التي قرأها معالج اتصال Keeper من اتصال يعمل بنمط التنفيذ المتتابع (pipelined) دون استطلاع المقبس فيما بينها، لأنها كانت مخزَّنة مؤقتًا مسبقًا
 
 ### KeeperLatency {#keeperlatency}
 
@@ -4102,6 +4198,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 حجم تمثيلات العلامات المحمّلة في الذاكرة.
 
+### LoadedPartStatistics {#loadedpartstatistics}
+
+عدد مرات تحميل الإحصاءات لكل جزء بيانات ولكل عمود
+
+### LoadedPartStatisticsMicroseconds {#loadedpartstatisticsmicroseconds}
+
+الوقت المنقضي في تحميل الإحصاءات لكل جزء بيانات ولكل عمود
+
 ### LoadedPrimaryIndexBytes {#loadedprimaryindexbytes}
 
 عدد صفوف المفتاح الأساسي التي جرى تحميلها.
@@ -4349,6 +4453,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### MergedRows {#mergedrows}
 
 عدد الصفوف التي تمت قراءتها لعمليات الدمج في الخلفية. وهذا هو عدد الصفوف قبل الدمج.
+
+### MergedTextIndexes {#mergedtextindexes}
+
+عدد الفهارس النصية التي دُمجت (دون إعادة بنائها) أثناء عمليات دمج MergeTree.
 
 ### MergedUncompressedBytes {#mergeduncompressedbytes}
 
@@ -4750,6 +4858,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 لم يتم إنشاء إدخال السجل الخاص بتنفيذ mutation على الأجزاء في ReplicatedMergeTree بسبب تحديث متزامن للسجل من نسخة متماثلة أخرى.
 
+### NullableNullMapMaterializations {#nullablenullmapmaterializations}
+
+عدد المرات التي أُنشئت فيها خريطة قيم فارغة مملوءة بالأصفار لعمود `Nullable` لا يحتوي على خريطة قيم فارغة، نظرًا إلى أن العمود عدّلته الشيفرة التي تحتاج إلى خريطة القيم الفارغة.
+
 ### ObjectStorageExclusiveLeasesAcquired {#objectstorageexclusiveleasesacquired}
 
 عدد عقود الاستئجار الحصرية للمفاتيح، مثل عملية دمج جدول Iceberg، التي استحوذ عليها هذا الخادم في التخزين الكائني.
@@ -4761,6 +4873,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 عدد كائنات الاستئجار منتهية الصلاحية والوسوم المحددة للإزالة التي أُزيلت من التخزين الكائني.
+
+### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
+
+الحجم الإجمالي للكائنات التي انتهى منها مصدر التخزين الكائني، سواء قُرئت حتى نهايتها أو جرى تجاهلها دون قراءة (مثلًا بواسطة ذاكرة التخزين المؤقت لشروط الاستعلام). ويمثّل هذا المقياس الحجمَ الكامل للكائنات كما هي مخزَّنة، بصرف النظر عن الجزء الذي قُرئ منها، ولذلك يتزايد حتى يبلغ الحجم الإجمالي لكائنات الاستعلام. قارنه بقيمة `total_bytes_approx` في `system.processes` لمعرفة مدى التقدم في استعلام لا يُعرف العدد الإجمالي لصفوفه.
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -5246,6 +5362,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد مجموعات الصفوف في Parquet التي جرى تخطيها لأن إحصاءات الأعمدة الخاصة بها لا يمكن أن تتضمن أي مفتاح من مفاتيح مرشّح JOIN أثناء التنفيذ
 
+### ParquetTopKPrunedPages {#parquettopkprunedpages}
+
+عدد صفحات Parquet التي جرى تخطيها لأن فهرس العمود أظهر أن قيم عمود الفرز في `ORDER BY ... LIMIT` داخل الصفحة تقع خارج عتبة top-K (راجع `use_top_k_dynamic_filtering`). متاح منذ الإصدار 26.12.
+
 ### ParquetTopKRowGroupsBoundedByDictionary {#parquettopkrowgroupsboundedbydictionary}
 
 عدد مجموعات الصفوف في Parquet التي استُمدّ نطاق عمود الفرز لـ `ORDER BY ... LIMIT` فيها من قيم قاموسها القادرة على اجتياز عامل التصفية، نظرًا لتعذّر تقييده باستخدام إحصائيات القيمة الدنيا/القصوى الخاصة بها (راجع `use_top_k_dynamic_filtering`)
@@ -5590,6 +5710,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 إجمالي زمن جميع الاستعلامات.
 
+### QueryTreeHashedNodes {#querytreehashednodes}
+
+عدد عُقد شجرة الاستعلام التي تتم زيارتها لحساب قيم التجزئة لأشجار الاستعلام أثناء تحليل الاستعلام وتخطيطه. يحسب المحلّل ومخطط الاستعلامات تجزئة التعبيرات لتحديد التعبيرات المتساوية. إذا كانت القيمة أكبر بكثير من حجم شجرة الاستعلام، فهذا يعني أن تجزئة الأجزاء الفرعية نفسها تُحسب مرات عديدة.
+
 ### QuorumFailedInserts {#quorumfailedinserts}
 
 عدد عمليات الإدراج التي فشلت بسبب عدم اكتمال النصاب المطلوب.
@@ -5806,6 +5930,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد الإسقاطات التي أُعيد بناؤها من الصفر أثناء عمليات الدمج في MergeTree.
 
+### RebuiltTextIndexes {#rebuilttextindexes}
+
+عدد الفهارس النصية التي أُعيد بناؤها من الصفر أثناء عمليات دمج MergeTree.
+
 ### RefreshableViewLockTableRetry {#refreshableviewlocktableretry}
 
 عدد المرات التي اضطرت فيها عملية SELECT من عرض مادي قابل للتحديث إلى الانتقال إلى جدول جديد لأن الجدول القديم حُذف
@@ -5933,6 +6061,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### ReplicaPartialShutdown {#replicapartialshutdown}
 
 عدد المرات التي يضطر فيها الجدول Replicated إلى إلغاء تهيئة حالته بسبب انتهاء الجلسة في ZooKeeper. وتُعاد تهيئة الحالة في كل مرة يصبح فيها ZooKeeper متاحًا من جديد.
+
+### ReplicatedColumnsRepeatedRowsSkipped {#replicatedcolumnsrepeatedrowsskipped}
+
+عدد الصفوف التي لم تعالجها `GROUP BY` دون دوال تجميعية، و`DISTINCT`، و`LIMIT BY`، والدوال التجميعية التي تتجاهل القيم المكررة، لأن هذه الصفوف تشير إلى القيم نفسها في الأعمدة المتماثلة التي تشير إليها صفوف أخرى في الكتلة نفسها.
 
 ### ReplicatedCoveredPartsInZooKeeperOnStart {#replicatedcoveredpartsinzookeeperonstart}
 
@@ -6328,7 +6460,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-عدد المرات التي يكون فيها المصدر المطلوب موجودًا في ذاكرة التخزين المؤقت، بينما لا يكون عدد الصفوف مخزنًا فيها عند العد من الملفات
+عدد المرات التي يكون فيها المصدر المطلوب موجودًا في ذاكرة التخزين المؤقت، بينما لا يكون عدد الصفوف مخزنًا فيها أو يكون قد عُدّ باستخدام أسماء أعمدة أخرى عند العد من الملفات
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6377,6 +6509,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### SelectivityEstimatorInSetNotBuilt {#selectivityestimatorinsetnotbuilt}
 
 عدد شروط `IN` التي لم يتمكن مقدِّر الانتقائية من تحليلها لأن المجموعة لم تُبنَ بعد، ولا يجوز له تنفيذ الاستعلام الفرعي لملئها
+
+### SelectivityEstimatorMergedStatistics {#selectivityestimatormergedstatistics}
+
+عدد إحصاءات column الخاصة بجزء بيانات أو بملف بحيرة بيانات، والتي دُمجت في مُقدِّر الانتقائية. متاح منذ الإصدار 26.12.
 
 ### SelectQueriesWithPrimaryKeyUsage {#selectquerieswithprimarykeyusage}
 
@@ -6738,6 +6874,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 الوقت الإجمالي المستغرَق في انتظار قفل أجزاء البيانات المشتركة في جداول MergeTree
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+عدد المرات التي حصل فيها جدول MergeTree على لقطة التخزين نفسها التي سبق أن أخذها الاستعلام له. راجع `enable_shared_storage_snapshot_in_query`.
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 عدد الكتل التي قيّمت فيها الدالة `and` أو `or` وسيطاتها بترتيب مختلف عن ترتيبها في الاستعلام، إمّا بتقديم الوسيطة منخفضة التكلفة على الوسيطة عالية التكلفة، أو وفقًا للإحصاءات المجمّعة من الكتل السابقة (الإعداد `short_circuit_function_evaluation_reorder_arguments`). ولا يُحتسب هنا إعادة ترتيب عناصر سلسلة AND في `WHERE` / `HAVING`، إذ يُحسم هذا الترتيب مرة واحدة عند بناء `FilterStep` لمسار تنفيذ الاستعلام الخاص بها.
@@ -7092,11 +7232,11 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-حزم البيانات المقروءة من عمليات التبادل التدفقية، حزمة لكل مقطع، إضافةً إلى حزمة نهاية دفق واحدة لكل دفق.
+حزم البيانات المقروءة من عمليات التبادل التدفقية، حزمة واحدة أو أكثر لكل مقطع، إضافةً إلى حزمة نهاية دفق واحدة لكل دفق.
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-حزم البيانات (Data packets) التي تُكتب بالكامل إلى مقابس (sockets) عمليات التبادل التدفقية، حزمة لكل مقطع (مقطع) إضافة إلى حزمة نهاية دفق واحدة لكل دفق. تُحتسب الحزم التي تُرسل ضمن ذاكرة مؤقتة واحدة عند اكتمال كتابة آخرها؛ أما حزم الذاكرة المؤقتة التي لا تُكتب كاملة لأن المستقبِل (receiver) لم يعد بحاجة إلى مزيد من البيانات، فلا تُحتسب.
+حزم البيانات (Data packets) التي تُكتب بالكامل إلى مقابس (sockets) عمليات التبادل التدفقية، حزمة واحدة أو أكثر لكل مقطع (مقطع) إضافة إلى حزمة نهاية دفق واحدة لكل دفق. تُحتسب الحزم التي تُرسل ضمن ذاكرة مؤقتة واحدة عند اكتمال كتابة آخرها؛ أما حزم الذاكرة المؤقتة التي لا تُكتب كاملة لأن المستقبِل (receiver) لم يعد بحاجة إلى مزيد من البيانات، فلا تُحتسب.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -7264,7 +7404,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-عدد المرات التي جرى فيها تخطي مسح القاموس الخاص بنمط الفهرس النصي لجزء ما، لأن كتل القاموس المطلوب مسحها تشغل عددًا من البايتات أكبر مما تشغله الصفوف التي لا تزال قابلة للقراءة في الـ column المفهرسة بعد تطبيق المفتاح الأساسي وفهارس تخطي البيانات السابقة.
+عدد المرات التي جرى فيها تخطي مسح القاموس الخاص بنمط الفهرس النصي لجزء ما، أو إيقافه بمجرد أن تتجاوز الرموز المفككة الترميز الميزانية المحددة، لأن كلفة مطابقة رموز كتل القاموس المطلوب مسحها أعلى من كلفة تصفية الصفوف التي لا تزال قابلة للقراءة في الـ column المفهرسة بعد تطبيق المفتاح الأساسي وفهارس تخطي البيانات السابقة.
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 
@@ -7730,6 +7870,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد تقسيمات فحص Vortex التي حُذفت جميع صفوفها بواسطة عامل التصفية المُمرَّر إلى مستوى أدنى (pushed-down). لا يُسلَّم مثل هذا التقسيم، ومن ثَمّ لا يُحتسب، إلا عندما يحافظ الفحص على ترتيب الملف (`input_format_vortex_preserve_order`)، إذ إن هذا هو القارئ الوحيد المعني به.
 
+### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
+
+عدد الحاويات (نطاقات من 65536 صفًا) في ملفات Vortex التي لم يقرأها القارئ، لأن ذاكرة التخزين المؤقت لشروط الاستعلام تُشير إلى أنها لا تحتوي على أي صف يستوفي الشرط
+
 ### VortexScanSplits {#vortexscansplits}
 
 عدد التقسيمات التي توفّرها عمليات الفحص في Vortex
@@ -7837,6 +7981,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### ZooKeeperClose {#zookeeperclose}
 
 عدد المرات التي تم فيها إغلاق الاتصال بـ ZooKeeper طواعيةً.
+
+### ZooKeeperCoalescedRequests {#zookeepercoalescedrequests}
+
+عدد طلبات ZooKeeper التي أُرسلت ضمن عملية تفريغ المقبس نفسها التي أُرسل فيها طلب سابق، وذلك على اتصال يستخدم الطلبات المتتابعة (pipelined).
 
 ### ZooKeeperCreate {#zookeepercreate}
 

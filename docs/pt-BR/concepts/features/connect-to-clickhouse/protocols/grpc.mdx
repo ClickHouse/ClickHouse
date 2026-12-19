@@ -54,6 +54,13 @@ Para usar a interface gRPC, defina `grpc_port` na [configuração do servidor](/
     </grpc>
 ```
 
+## Limites {#grpc-limits}
+
+A partir da versão 26.12, as chamadas gRPC são atendidas da mesma forma que as conexões dos demais protocolos:
+
+* Elas são executadas nas threads que atendem às conexões de clientes, no máximo [`max_connections`](/pt-BR/reference/settings/server-settings/settings/max#max_connections) por vez. Quando todas estão ocupadas, uma nova chamada aguarda e, se [`listen_backlog`](/pt-BR/reference/settings/server-settings/settings/listen#listen_backlog) chamadas já estiverem aguardando, ela é cancelada.
+* Uma chamada de streaming cujo primeiro `QueryInfo` não chegue dentro de [`handshake_timeout_milliseconds`](/pt-BR/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds) é cancelada. Uma chamada que falha antes da autenticação, por exemplo, devido a uma senha incorreta, também é cancelada se o cliente não receber o erro dentro desse tempo.
+
 ## Autenticação {#grpc-authentication}
 
 Uma consulta é autenticada com os campos `user_name` e `password` de `QueryInfo` (o campo `quota` define a chave de cota). O campo `user_name` é opcional: quando está vazio, a consulta é autenticada como o usuário indicado pela [configuração do servidor](/pt-BR/reference/settings/server-settings/settings) `default_session_user` (`default`, salvo configuração em contrário) com a senha fornecida, que pode estar vazia, exatamente como uma requisição HTTP sem o parâmetro `user`. O nome de usuário vazio é apenas um alias para esse usuário: a senha, `networks` e as demais verificações de acesso desse usuário se aplicam normalmente; portanto, é a configuração desse usuário que determina se uma consulta sem credenciais é aceita. Se `default_session_user` for definido como uma string vazia, as consultas sem `user_name` serão rejeitadas e, quando a seção `session_log` estiver habilitada na configuração do servidor, a rejeição será registrada em [`system.session_log`](/pt-BR/reference/system-tables/session_log) como um evento `LoginFailure` com `user` vazio.

@@ -645,14 +645,14 @@ ClickHouse는 테이블의 오래된 레플리카 중에서 가장 적합한 레
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": ""},{"label": "쿼리를 감싸는 WHERE 절을 추가하는 새로운 설정입니다."}]}]} />
 
-쿼리를 감싸는 하위 쿼리에 `WHERE` 절을 추가합니다. 여러 필터는 AND로 결합됩니다. HTTP 인터페이스에서는 여러 `filter` URL 매개변수를 사용할 수 있으며, 이 매개변수들은 순서대로 AND로 결합되고 이 설정값과도 AND로 결합됩니다.
+쿼리를 감싸는 서브쿼리에 `WHERE` 절을 추가합니다. 여러 필터는 AND로 결합됩니다. HTTP 인터페이스에서는 여러 `filter` URL 매개변수를 사용할 수 있으며, 이 매개변수들은 순서대로 AND로 결합되고 이 설정값과도 AND로 결합됩니다.
 
 이는 엔진이 파싱된 쿼리에 적용하는 쿼리 구성 설정으로, 쿼리를 파생 테이블로 감쌉니다. 따라서 기존 쿼리와 함께 사용할 수 있고 모든 프로토콜에서 작동합니다. HTTP URL 매개변수, 쿼리 내 `SETTINGS` 절 또는 사용자 프로필을 통해 지정할 수 있습니다.
 
 결과를 반환하는 `SELECT` / `UNION` 쿼리의 형태를 결정합니다. 쓰기 쿼리(`INSERT … SELECT`, `CREATE … AS SELECT`)에서는 소스 `SELECT`의 자체 `SETTINGS` 절에 이 설정이 지정된 경우에만 적용됩니다. 프로필이나 세션에서 상속된 값 또는 `INSERT` / `CREATE` 문 자체에 설정된 값은 소스 `SELECT`로 전파되지 않습니다. 이는 다른 모든 설정에도 적용되는 동일한 비전파 규칙입니다.
 
 <Danger>
-  `filter`는 **접근 제어 메커니즘이 아니므로**, [행 수준 보안 정책](/ko/concepts/features/security/access-rights#row-policy-management)이나 `additional_table_filters` 설정을 대체하는 용도로 사용해서는 안 됩니다. 이 설정은 감싸는 하위 쿼리에 `WHERE` 절만 추가하므로, 필터가 적용되기 전에 기본 데이터는 여전히 읽히고 처리됩니다. 쿼리는 처리 과정에서 필터링된 행을 확인할 수 있습니다(예: `throwIf`를 사용해 오류 경로를 통해 정보를 유출할 수 있음). 사용자가 접근할 수 있는 행을 제한하려면 행 수준 보안 또는 `additional_table_filters`를 사용하십시오.
+  `filter`는 **접근 제어 메커니즘이 아니므로**, [행 수준 보안 정책](/ko/concepts/features/security/access-rights#row-policy-management)을 대체하는 용도로 사용해서는 안 됩니다. 이 설정은 감싸는 서브쿼리에 `WHERE` 절만 추가하므로, 필터가 적용되기 전에 기본 데이터는 여전히 읽히고 처리됩니다. 쿼리는 처리 과정에서 필터링된 행을 확인할 수 있습니다(예: `throwIf`를 사용해 오류 경로를 통해 정보를 유출할 수 있음). 사용자가 접근할 수 있는 행을 제한하려면 행 수준 보안을 사용하십시오.
 </Danger>
 
 ## final {#final}
@@ -803,6 +803,8 @@ SETTINGS index_granularity = 8192 │
 이와 같은 늦은 설정 감지에 관한 주의 사항은 `send_logs_source_regexp`에도 적용됩니다. 로그 큐는 각 항목을 캡처하는 시점에 소스를 기준으로 필터링하므로, 쿼리 자체의 `SETTINGS` 절에서만 설정한 정규 표현식은 쿼리 실행 이후부터 적용됩니다. 파싱, 계획 및 분석 단계의 `log` 패킷은 세션 또는 URL에 설정된 값으로 필터링됩니다(해당 위치에 설정되지 않은 경우 필터링되지 않음). 따라서 쿼리 수준 정규 표현식과 일치하지 않는 소스가 포함될 수 있습니다. 반대로 더 제한적인 세션 또는 URL 정규 표현식으로 제외된 항목은 더 포괄적인 쿼리 수준 정규 표현식으로 복구되지 않습니다. 전체 쿼리 수명 주기를 필터링하려면 세션 또는 URL에서 `send_logs_source_regexp`를 설정하십시오.
 
 이 설정은 현재 HTTP 프로토콜에 적용되며 다른 인터페이스에서는 무시됩니다.
+
+`INTO OUTFILE`을 사용하는 쿼리는 프레이밍되지 않습니다. 이 경우 응답은 파일 자체입니다.
 
 가능한 값:
 
@@ -1141,7 +1143,7 @@ INTERSECT 쿼리의 기본 모드를 설정합니다. 가능한 값: 빈 문자�
 
 ## make_distributed_plan {#make_distributed_plan}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -1543,7 +1545,7 @@ remerge 후 메모리 사용량이 이 비율만큼 감소하지 않으면 remer
 
 ## reserve_memory {#reserve_memory}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
@@ -1912,18 +1914,45 @@ TCPHandler에서 쿼리를 수신한 후 대기하는 시간입니다.
 
 <SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "새로운 설정"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "26.10 이전과 같은 방식으로 뷰를 읽는 `transparent` 값이 추가되었습니다. 이 설정 자체는 26.10.26 및 26.11.14부터 사용할 수 있습니다."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "opaque"},{"label": "행을 숨기는 `SQL SECURITY DEFINER` 또는 `NONE` 뷰는 26.10부터 봉인됩니다. `compatibility`가 26.10 이전 버전으로 설정되어 있으면 기존 배포의 성능이 유지되도록 이전과 같은 방식으로 읽습니다."}]}]} />
 
-뷰(view)를 읽는 사용자에게 일부 행을 숨기는 `SQL SECURITY DEFINER` 또는 `NONE` 뷰가 해당 사용자의 쿼리에서 무엇을 가져올지 지정합니다.
+쿼리하는 사용자에게 일부 행을 숨기는 `SQL SECURITY DEFINER` 또는 `SQL SECURITY NONE` 뷰(view)를 ClickHouse가 읽는 방식을 제어합니다.
+
+26.10.26, 26.11.14, 26.12부터 사용할 수 있습니다.
 
 가능한 값:
 
-* `opaque` — 아무것도 가져오지 않습니다. 뷰 전체를 읽은 다음, 그 결과에 쿼리의 조건을 적용합니다.
-* `key_lookup` — `column`이 뷰가 읽는 `MergeTree` 테이블의 프라이머리 키 또는 파티션 키(partition key)에 속하는 컬럼이면 `column = constant` 및 `column IN (constants)` 형식의 조건을 가져옵니다. 이 조건은 뷰 내부에서 적용됩니다.
+* `opaque`: ClickHouse가 뷰 전체를 읽은 다음, 그 결과에 쿼리의 조건을 적용합니다.
+* `key_lookup`: `column`이 기반 `MergeTree` 테이블의 프라이머리 키 또는 파티션 키(partition key)에 포함된 경우, ClickHouse가 `column = constant` 또는 `column IN (constants)` 형태의 조건을 뷰 내부로 푸시다운합니다.
+* `transparent`: 26.10 이전과 같은 방식으로 뷰를 읽습니다. 쿼리의 조건, `ORDER BY ... LIMIT` 및 기타 최적화가 뷰 내부까지 적용되며, `EXPLAIN`에 뷰의 실행 계획이 표시됩니다. `compatibility`를 26.10 이전 버전으로 설정하면 이 값이 사용되므로, `compatibility`를 고정한 서버는 업그레이드 이전의 성능을 그대로 유지합니다.
 
-`key_lookup`은 격리성(isolation)을 일부 포기하는 대신 성능을 높입니다. 사용자는 쿼리가 읽는 데이터의 양을 보고 뷰가 숨기는 행에 키 컬럼(Key column)의 특정 값이 포함되어 있는지 알아낼 수 있습니다. 키 컬럼의 값이 기밀이라면 이 값을 사용하지 마십시오.
+<Warning>
+  `transparent`를 사용하면 쿼리 조건의 표현식이 뷰가 숨기는 행에 대해서도 평가될 수 있으며, 예외 메시지 등을 통해 해당 행이 노출될 수 있습니다. 직접 쿼리를 작성할 수 있는 사용자에게 행을 숨기는 뷰에는 사용하지 마십시오.
+</Warning>
 
-뷰를 읽는 사용자가 설정한 값은 무시됩니다. 이 설정은 뷰 정의자(definer)의 설정에서만 적용되며, `SQL SECURITY NONE` 뷰는 기본 프로필(default profile)에서만 적용됩니다.
+`opaque`를 사용하면 `max_rows_to_read`와 `max_bytes_to_read`에 뷰가 읽는 모든 데이터가 집계됩니다. 또한 쿼리에서 필터링될 행에 대해서도 뷰의 표현식(Expressions)이 계산되므로, `NULL`을 `Nullable`이 아닌 타입으로 `CAST`하면 실패할 수 있습니다.
+
+`key_lookup`은 하나의 `MergeTree` 테이블을 읽으면서 `WHERE`, `FINAL`, `CAST` 등으로 행을 필터링하거나 컬럼을 계산하기만 하는 뷰에서만 동작합니다. `GROUP BY`, `DISTINCT`, `ORDER BY`, `LIMIT`, `LIMIT BY`, `ARRAY JOIN`, `JOIN`, `UNION` 또는 윈도우 함수를 사용하는 뷰에서는 동작하지 않습니다. `AND`로 연결된 조건만 푸시다운됩니다. `k = 1 OR k = 2` 대신 `k IN (1, 2)`를 사용하십시오. `key > constant`와 같은 범위 조건은 푸시다운되지 않습니다.
+
+<Warning>
+  `key_lookup`은 격리성(isolation)을 희생하여 성능을 높입니다. 사용자는 자신의 쿼리가 읽는 데이터 양을 비교하여 숨겨진 행에 특정 키 값(Key value)이 포함되어 있는지 알아낼 수 있습니다. 키 값이 기밀인 경우에는 사용하지 마십시오.
+</Warning>
+
+이 설정은 정의자(Definer)의 설정에서 지정하십시오. `SQL SECURITY NONE` 뷰는 기본 프로필(default profile)에서 지정하거나, `system_profile` 서버 설정이 지정되어 있다면 해당 설정이 가리키는 프로필에서 지정하십시오. 리더의 설정값은 무시되며, 리더의 `compatibility`도 무시됩니다. `transparent` 선택 여부는 정의자 설정(`SQL SECURITY NONE` 뷰라면 해당 프로필)의 `compatibility`로만 결정됩니다. 이곳에 명시적으로 지정한 값은 `compatibility`보다 우선합니다. 예를 들어 `compatibility = '26.8'`과 `sql_security_view_isolation = 'opaque'`를 함께 지정하면 뷰는 봉인된 상태로 유지됩니다.
+
+### 행을 숨기는 뷰 {#which-views-hide-rows}
+
+26.10부터 ClickHouse는 모든 일반 `DEFINER` 또는 `NONE` 뷰(view)를 행을 숨기는 뷰로 간주합니다. 단, 다음 조건을 모두 충족하는 뷰는 예외입니다.
+
+* 하나의 `MergeTree` 테이블에서 저장된 컬럼만 단순 이름(`t.k`가 아닌 `k`)으로 조회하거나, 테이블에 `ALIAS` 컬럼이 없는 경우 단독 `*` 또는 `t.*`로 조회합니다.
+* `WHERE`, `FINAL`, `SAMPLE`, `GROUP BY`, `LIMIT` 등 다른 절이 없고, 계산된 컬럼도 없습니다.
+* 테이블에 정의자(Definer)의 행 정책(row policy)이 없고, 뷰에도 리더의 행 정책이 없습니다.
+
+26.10.5부터는 다음 조건을 모두 충족하는 경우에도 `DEFINER` 뷰를 행을 숨기는 뷰로 간주하지 않습니다. 정의자가 정확히 자신의 기본 역할만 가진 상태에서 원본 쿼리(다른 서버에서 전송된 쿼리가 아닌 쿼리)로 뷰를 직접 쿼리하고, 뷰에 행 정책이 없으며, 인증 방식에 따른 `GRANTS` 제한도 없어야 합니다.
+
+`SQL SECURITY INVOKER` 뷰는 이 기준으로 판단하지 않지만, 리더에게 기반 테이블(underlying table)에 대한 `SELECT` 권한이 있어야 합니다.
+
+`transparent`로 설정하면 어떤 뷰도 행을 숨기는 뷰로 간주하지 않습니다.
 
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 

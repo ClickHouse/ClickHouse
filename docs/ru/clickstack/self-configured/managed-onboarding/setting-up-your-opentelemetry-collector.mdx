@@ -27,12 +27,20 @@ import { AgentPrompt } from '/snippets/ru/components/AgentPrompt/AgentPrompt.jsx
 npx skills add clickhouse/agent-skills
 ```
 
+Если у вас уже установлен [`clickhousectl`](/ru/concepts/features/interfaces/cli), можно вместо этого установить те же навыки в агенты для программирования, которые он обнаружит:
+
+```bash
+clickhousectl skills --detected-only
+```
+
+Чтобы выбрать конкретного агента, передайте `--agent` (например, `--agent claude`). Добавьте `--global`, чтобы установить навыки в домашний каталог, а не в текущий проект.
+
 <AgentPrompt
   prompt="Используй навык clickstack-otel-collector, чтобы подключить коллектор OpenTelemetry к моему сервису Самостоятельно управляемый ClickHouse Observability."
   description="Ваш агент сам настроит коллектор ClickStack OpenTelemetry. Работает с Claude Code, Cursor, Codex и другими агентами для программирования."
   repositoryUrl="https://github.com/ClickHouse/agent-skills"
   outline={[
-  "Установит clickhousectl, если он ещё не установлен, и аутентифицирует его (запросит у вас ключ API ClickHouse Cloud — вставьте его в чат или выполните команду входа самостоятельно).",
+  "Установит clickhousectl, если он ещё не установлен, и проверит, что он аутентифицирован с помощью ключа API (вход через браузер даёт доступ только для чтения и не позволяет создать пользователя для ингестии). Если это не так, попросит вас одобрить краткосрочный ключ с ограниченными правами с помощью clickhousectl cloud access request или самостоятельно выполнить clickhousectl cloud auth login --interactive в отдельном терминале из того же каталога проекта (учётные данные сохраняются в .clickhouse/credentials.json). Никогда не вставляйте секрет ключа API в чат.",
   "Запросит у вас ID или имя целевого сервиса ClickHouse Cloud, а затем получит его конечную точку HTTPS.",
   "Создаст в сервисе SQL-пользователя hyperdx_ingest (сгенерирует надёжный пароль или использует указанный вами).",
   "Запустит коллектор ClickStack OpenTelemetry локально в Docker и направит его на ваш сервис.",

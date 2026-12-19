@@ -17,7 +17,7 @@ keywords: ['clickpipes', 'aws', 'iam role', 'role-based access', 'authentication
 
 ## 工作原理 {#how-it-works}
 
-1. 在 **Settings → Network security information** 下找到您的 ClickHouse Cloud 服务的 **Service role ID (IAM)**。该 ARN 用于标识 ClickPipes 在请求访问时所使用的角色。
+1. 在 **Settings → Network security information** 下找到您的 ClickHouse Cloud 服务的 **Service role ID (IAM)**。该 ARN 用于标识 ClickPipes 在请求访问时所使用的角色。每个服务都有各自的角色，因此每个服务的 ARN 都不相同。
 2. 在您的 AWS 账户中创建一个角色，并将 ClickHouse 服务角色设为受信任实体，允许其代入该角色。
 3. 按照下方对应数据源的设置指南，为该角色授予所需的权限。
 4. 将 ClickPipe 配置为使用您所创建角色的 ARN。ClickPipes 在连接数据源时会代入该角色。

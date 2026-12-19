@@ -1241,7 +1241,7 @@ SELECT JSONExtractUIntCaseInsensitive('{"COUNT": 789}', 'count')
 
 ## JSONHas {#JSONHas}
 
-Introduite dans : v20.1.0
+Introduite dans : v20.1.0
 
 Vérifie la présence de la ou des valeurs fournies dans le document JSON.
 
@@ -1272,6 +1272,26 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 ```response title=Response
 1
 1
+```
+
+**Utilisation d&#39;entiers pour accéder à la fois aux tableaux JSON et aux objets JSON**
+
+```sql title=Query
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
+```
+
+```response title=Response
+0
+1
+1
+1
+1
+0
 ```
 
 ## JSONKey {#JSONKey}
@@ -1796,7 +1816,7 @@ SELECT d, isDynamicElementInSharedData(d) FROM test;
 
 ## isValidJSON {#isValidJSON}
 
-Introduit dans : v20.1.0
+Introduit dans : v20.1.0
 
 Vérifie que la chaîne passée en argument est un JSON valide.
 
@@ -1828,29 +1848,9 @@ SELECT isValidJSON('not JSON') = 0;
 1
 ```
 
-**Utiliser des entiers pour accéder à la fois aux tableaux JSON et aux objets JSON**
-
-```sql title=Query
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
-```
-
-```response title=Response
-0
-1
-1
-1
-1
-0
-```
-
 ## prettyPrintJSON {#prettyPrintJSON}
 
-Introduit dans : v26.4.0
+Introduit dans : v26.4.0
 
 Renvoie une version mise en forme d’une chaîne JSON, avec des sauts de ligne et une indentation par espaces.
 
@@ -1863,7 +1863,7 @@ prettyPrintJSON(json [, indent])
 **Arguments**
 
 * `json` — Une chaîne JSON valide à mettre en forme. [`String`](/fr/reference/data-types/string)
-* `indent` — Nombre d&#39;espaces par niveau d&#39;indentation. Par défaut : 4. Max : 32 [`UInt*`](/fr/reference/data-types/int-uint)
+* `indent` — Nombre d&#39;espaces par niveau d&#39;indentation. Par défaut : 4. Max : 32 [`UInt*`](/fr/reference/data-types/int-uint)
 
 **Valeur renvoyée**
 
@@ -1874,21 +1874,26 @@ Une chaîne JSON formatée avec indentation. [`String`](/fr/reference/data-types
 **Objet simple**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1,"b":"hello"}');
+SELECT prettyPrintJSON('{"a":1,"b":"hello"}') FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n    "a": 1,\n    "b": "hello"\n}
+{
+    "a": 1,
+    "b": "hello"
+}
 ```
 
 **Retrait personnalisé**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1}', 8);
+SELECT prettyPrintJSON('{"a":1}', 8) FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n        "a": 1\n}
+{
+        "a": 1
+}
 ```
 
 ## simpleJSONExtractBool {#simpleJSONExtractBool}

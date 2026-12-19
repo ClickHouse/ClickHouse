@@ -54,6 +54,13 @@ Pour utiliser l&#39;interface gRPC, définissez `grpc_port` dans le fichier prin
     </grpc>
 ```
 
+## Limites {#grpc-limits}
+
+Depuis la version 26.12, les appels gRPC sont traités de la même manière que les connexions des autres protocoles :
+
+* Ils s’exécutent dans les fils d’exécution qui servent les connexions client, avec au maximum [`max_connections`](/fr/reference/settings/server-settings/settings/max#max_connections) appels simultanés. Lorsque ces fils sont tous occupés, un nouvel appel est mis en attente ; si [`listen_backlog`](/fr/reference/settings/server-settings/settings/listen#listen_backlog) appels sont déjà en attente, il est annulé.
+* Un appel en streaming dont le premier `QueryInfo` n’arrive pas dans le délai défini par [`handshake_timeout_milliseconds`](/fr/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds) est annulé. Un appel qui échoue avant l’authentification, par exemple à cause d’un mot de passe erroné, est annulé de la même manière si son client ne reçoit pas l’erreur dans ce délai.
+
 ## Authentification {#grpc-authentication}
 
 Une requête est authentifiée à l’aide des champs `user_name` et `password` de `QueryInfo` (le champ `quota` définit la clé de quota). Le champ `user_name` est facultatif : lorsqu’il est vide, la requête est authentifiée en tant qu’utilisateur désigné par le [paramètre du serveur](/fr/reference/settings/server-settings/settings) `default_session_user` (`default`, sauf configuration contraire) avec le mot de passe fourni, éventuellement vide, exactement comme une requête HTTP sans le paramètre `user`. Le nom d’utilisateur vide n’est qu’un alias de cet utilisateur : son mot de passe, ses `networks` et les autres vérifications d’accès s’appliquent normalement. C’est donc la configuration de cet utilisateur qui détermine si une requête sans identifiants est acceptée. Si `default_session_user` est défini sur une chaîne vide, les requêtes sans `user_name` sont rejetées et, lorsque la section `session_log` est activée dans la configuration du serveur, le rejet est consigné dans [`system.session_log`](/fr/reference/system-tables/session_log) sous la forme d’un événement `LoginFailure` avec un `user` vide.

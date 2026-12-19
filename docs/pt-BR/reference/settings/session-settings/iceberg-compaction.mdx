@@ -41,6 +41,9 @@ Funciona da mesma forma que `max_bytes_to_merge_at_max_space_in_pool` para `Merg
 `number_of_free_entries_in_pool_to_lower_max_size_of_merge`, o limite é reduzido para `max_bytes_to_merge_at_min_space_in_pool`
 (ambos definidos na seção `merge_tree` da configuração).
 Os arquivos de uma partição que não couberem no limite são mesclados nas mesclagens seguintes. Não se aplica a mesclagens que aplicam arquivos de exclusão por posição.
+Em uma tabela com ordenação definida, também limita o tamanho total das sequências ordenadas mescladas; essa mesclagem é dividida em partes por
+intervalos da chave de ordenação, cada uma com cerca do dobro de `iceberg_data_file_size_lower_threshold_compaction`; cada parte grava um único arquivo, é executada em
+paralelo e faz commit de forma independente.
 
 ## iceberg_compaction_max_rows_to_merge {#iceberg_compaction_max_rows_to_merge}
 

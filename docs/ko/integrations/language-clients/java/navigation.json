@@ -6,7 +6,8 @@
     "ko/integrations/language-clients/java/client",
     "ko/integrations/language-clients/java/jdbc",
     "ko/integrations/language-clients/java/r2dbc",
-    "ko/integrations/language-clients/java/date-time-guide"
+    "ko/integrations/language-clients/java/date-time-guide",
+    "ko/integrations/language-clients/java/spring-io-integration"
   ],
   "root": "ko/integrations/language-clients/java/index"
 }

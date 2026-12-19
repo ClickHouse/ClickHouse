@@ -54,6 +54,13 @@ gRPC インターフェースを使用するには、メインの[サーバー�
     </grpc>
 ```
 
+## 制限 {#grpc-limits}
+
+バージョン 26.12 以降、gRPC 呼び出しは他のプロトコルの接続と同じ方式で処理されます。
+
+* gRPC 呼び出しはクライアント接続を処理するスレッドで実行され、同時に処理されるのは最大 [`max_connections`](/ja/reference/settings/server-settings/settings/max#max_connections) 件です。すべてのスレッドがビジー状態の場合、新しい呼び出しは待機します。また、すでに [`listen_backlog`](/ja/reference/settings/server-settings/settings/listen#listen_backlog) 件の呼び出しが待機している場合、新しい呼び出しはキャンセルされます。
+* ストリーミング呼び出しで、最初の `QueryInfo` が [`handshake_timeout_milliseconds`](/ja/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds) 以内に到着しない場合、その呼び出しはキャンセルされます。誤ったパスワードなどにより認証前に失敗した呼び出しも、クライアントがこの時間内にエラーを受信しない場合は同様にキャンセルされます。
+
 ## 認証 {#grpc-authentication}
 
 クエリは `QueryInfo` の `user_name` フィールドと `password` フィールドによって認証されます (`quota` フィールドではクォータキーを設定します) 。`user_name` フィールドは任意です。空の場合、クエリは `default_session_user` [サーバー設定](/ja/reference/settings/server-settings/settings)で指定されたユーザー (特に設定していない場合は `default`) として、指定されたパスワード (空の場合もあります) で認証されます。これは `user` パラメータを指定しない HTTPリクエストとまったく同じ動作です。空のユーザー名は、あくまでそのユーザーの別名です。そのユーザーのパスワード、`networks`、その他のアクセスチェックは通常どおり適用されるため、認証情報なしのクエリを受け付けるかどうかは、そのユーザーの設定によって決まります。`default_session_user` が空文字列に設定されている場合、`user_name` を指定しないクエリは拒否されます。さらに、サーバー構成で `session_log` セクションが有効になっていれば、この拒否は `user` が空の `LoginFailure` イベントとして [`system.session_log`](/ja/reference/system-tables/session_log) に記録されます。

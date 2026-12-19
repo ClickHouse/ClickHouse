@@ -24,33 +24,15 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
 
   ### الإعداد {#setup}
 
-  <Tabs>
-    <Tab title="Maven">
-      ```xml
-      {/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
-      <dependency>
-          <groupId>com.clickhouse</groupId>
-          <artifactId>clickhouse-jdbc</artifactId>
-          <version>0.9.8</version>
-          <classifier>all</classifier>
-      </dependency>
-      ```
-    </Tab>
-
-    <Tab title="Gradle (Kotlin)">
-      ```kotlin
-      // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-      implementation("com.clickhouse:clickhouse-jdbc:0.9.8:all")
-      ```
-    </Tab>
-
-    <Tab title="Gradle">
-      ```groovy
-      // https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc
-      implementation 'com.clickhouse:clickhouse-jdbc:0.9.8:all'
-      ```
-    </Tab>
-  </Tabs>
+  ```xml
+  {/* https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc */}
+  <dependency>
+      <groupId>com.clickhouse</groupId>
+      <artifactId>clickhouse-jdbc</artifactId>
+      <version>0.10.0</version>
+      <classifier>all</classifier>
+  </dependency>
+  ```
 
   إذا كنت تستخدم برنامج تشغيل JDBC داخل تطبيق يتطلب إضافة ملف jar إلى classpath، فستحتاج إلى تنزيل ملف jar من:
 
@@ -91,21 +73,27 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
 
   تُعرَّف معاملات التكوين الرئيسية في [عميل Java](/ar/integrations/language-clients/java/client#client-configuration). ينبغي تمريرها
   كما هي إلى برنامج التشغيل. لبرنامج التشغيل بعض الخصائص الخاصة به التي ليست جزءًا من تكوين العميل، وهي مدرجة أدناه.
+  تُعيد `Driver#getPropertyInfo` جميع خصائص العميل وبرنامج التشغيل مع قيمها الافتراضية وأوصافها.
+  بالنسبة إلى الخاصية ذات المجموعة الثابتة من القيم، مثل `ssl_mode` و`compression.method` و`jdbc_sql_parser`، يحتوي `DriverPropertyInfo#choices` على هذه القيم.
+  تتضمن خيارات `ssl_mode` أيضًا `none`، وهو الاسم البديل في برنامج التشغيل لـ `TRUST`. أما بالنسبة إلى الخصائص الأخرى، فتكون قيمة `choices` هي `null`.
+  تتشارك جميع نتائج `Driver#getPropertyInfo` مصفوفات `choices` نفسها، لذا لا تُعدّلها.
 
   **خصائص برنامج التشغيل**:
 
-  | الخاصية                             | القيمة الافتراضية | الوصف                                                                                                                                                                       |
-  | ----------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `disable_frameworks_detection`      | `true`            | تعطيل اكتشاف أطر العمل لـ User-Agent                                                                                                                                        |
-  | `jdbc_ignore_unsupported_values`    | `false`           | يتجاهل `SQLFeatureNotSupportedException` عندما لا يؤثر ذلك في عمل برنامج التشغيل                                                                                            |
-  | `clickhouse.jdbc.v1`                | `false`           | استخدام تطبيق JDBC الأقدم بدلًا من JDBC الجديد                                                                                                                              |
-  | `default_query_settings`            | `null`            | يسمح بتمرير إعدادات الاستعلام الافتراضية مع عمليات الاستعلام                                                                                                                |
-  | `jdbc_resultset_auto_close`         | `true`            | يُغلَق `ResultSet` تلقائيًا عند إغلاق `Statement`                                                                                                                           |
-  | `beta.row_binary_for_simple_insert` | `false`           | استخدم تنفيذ `PreparedStatement` المعتمد على كاتب `RowBinary`. يعمل فقط مع استعلامات `INSERT INTO ... VALUES`.                                                              |
-  | `jdbc_resultset_auto_close`         | `true`            | يُغلَق `ResultSet` تلقائيًا عند إغلاق `Statement`                                                                                                                           |
-  | `jdbc_use_max_result_rows`          | `false`           | يتيح استخدام خاصية الخادم `max_result_rows` للحد من عدد الصفوف التي يُعيدها الاستعلام. عند تفعيله، يتجاوز وضع overflow الذي عيّنه المستخدم. راجع JavaDoc لمزيد من التفاصيل. |
-  | `jdbc_sql_parser`                   | `JAVACC`          | يحدّد محلل SQL الذي سيُستخدم. الخيارات: `ANTLR4`، `ANTLR4_PARAMS_PARSER`، `JAVACC`.                                                                                         |
-  | `remember_last_set_roles`           | `true`            | تذكّر آخر الأدوار المعيّنة للاتصال.                                                                                                                                         |
+  | الخاصية                                     | القيمة الافتراضية | الوصف                                                                                                                                                                                                                                                                             |
+  | ------------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `disable_frameworks_detection`              | `false`           | تعطيل اكتشاف أطر العمل لـ User-Agent                                                                                                                                                                                                                                              |
+  | `jdbc_ignore_unsupported_values`            | `false`           | يتجاهل `SQLFeatureNotSupportedException` عندما لا يؤثر ذلك في عمل برنامج التشغيل                                                                                                                                                                                                  |
+  | `clickhouse.jdbc.v1`                        | `false`           | استخدام تطبيق JDBC الأقدم بدلًا من JDBC الجديد                                                                                                                                                                                                                                    |
+  | `default_query_settings`                    | `null`            | يسمح بتمرير إعدادات الاستعلام الافتراضية مع عمليات الاستعلام                                                                                                                                                                                                                      |
+  | `jdbc_resultset_auto_close`                 | `true`            | يُغلَق `ResultSet` تلقائيًا عند إغلاق `Statement`                                                                                                                                                                                                                                 |
+  | `beta.row_binary_for_simple_insert`         | `false`           | استخدم تنفيذ `PreparedStatement` المعتمد على كاتب `RowBinary`. يعمل فقط مع استعلامات `INSERT INTO ... VALUES`. لا يحوّل الكاتب قيمة `String` إلى نوع آخر: راجع [المكونات الداخلية لـ PreparedStatement](#preparedstatement-internals).                                            |
+  | `jdbc_resultset_auto_close`                 | `true`            | يُغلَق `ResultSet` تلقائيًا عند إغلاق `Statement`                                                                                                                                                                                                                                 |
+  | `jdbc_use_max_result_rows`                  | `false`           | يتيح استخدام خاصية الخادم `max_result_rows` للحد من عدد الصفوف التي يُعيدها الاستعلام. عند تفعيله، يتجاوز وضع overflow الذي عيّنه المستخدم. راجع JavaDoc لمزيد من التفاصيل.                                                                                                       |
+  | `jdbc_sql_parser`                           | `JAVACC`          | يحدّد محلل SQL الذي سيُستخدم. الخيارات: `ANTLR4`، `ANTLR4_PARAMS_PARSER`، `JAVACC`.                                                                                                                                                                                               |
+  | `remember_last_set_roles`                   | `true`            | تذكّر آخر الأدوار المعيّنة للاتصال.                                                                                                                                                                                                                                               |
+  | `jdbc_multi_dimensional_array_element_type` | `true`            | تُعيد الدالتان `Array.getBaseTypeName()` و`Array.getBaseType()` في المصفوفة متعددة الأبعاد نوعَ العنصر، أي المستوى التالي من المصفوفة. اضبط القيمة على `false` لإعادة النوع الأعمق الذي ليس مصفوفة، كما في الإصدارات السابقة. راجع **البيانات الوصفية لنوع عنصر المصفوفة** أدناه. |
+  | `jdbc_json_parser_factory`                  | `null`            | الاسم المؤهَّل بالكامل لصنف `JsonParserFactory` المستخدم مع نتائج `JSONEachRow` (تجريبي). يجب أن يتضمن الصنف مُنشئًا عامًا بلا وسيطات. راجع [مجموعات النتائج بتنسيق JSONEachRow](#jsoneachrow).                                                                                   |
 
   <Info>
     **إعدادات الخادم**
@@ -139,7 +127,7 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
 
   ```sql
   jdbc:ch:http://localhost:8123/?user=default&password=password&client_name=my-app-01
-  // credentials should be passed in `Properties`. Here it is just for example.
+  // credentials shoud be passed in `Properties`. Here it is just for example.
   ```
 
   ملاحظة: لا حاجة إلى ترميز URL لـ JDBC URL أو الخصائص، إذ سيُجرى ترميزها تلقائيًا.
@@ -149,6 +137,67 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   نتجنب عمدًا إضافة الإعدادات الافتراضية إلى خصائص الاتصال لتفادي المشكلات المتعلقة بملفات التعريف للقراءة فقط.
   مع ذلك، يحتاج بعض المستخدمين إلى تمرير إعدادات التنسيق (على سبيل المثال لقراءة JSON كسلسلة نصية)، ونوصي باستخدام ملف التعريف `readonly=2`.
   اطّلع على مزيد من المعلومات حول ملفات التعريف للقراءة فقط [هنا](/ar/concepts/features/configuration/settings/constraints-on-settings#read-only).
+
+  ### انتظار انتهاء الاستعلام {#wait-end-of-query}
+
+  تتحكم مَعلمة HTTP `wait_end_of_query` في توقيت بدء الخادم بإرسال الاستجابة.
+  لا يضبط المشغّل هذه المَعلمة لعبارات التطبيق. ولذلك تُطبَّق القيمة الافتراضية للخادم `0`، فيُرسل الخادم صفوف مجموعة النتائج أثناء تنفيذ الاستعلام.
+  أما مع `wait_end_of_query=1`، فيحتفظ الخادم بالاستجابة كاملة، ولا يُرسلها إلا بعد انتهاء الاستعلام.
+
+  لتمكينه على اتصال معيّن، اضبط الخاصية `clickhouse_setting_wait_end_of_query` على القيمة `1` في خصائص الاتصال، أو أضف `clickhouse_setting_wait_end_of_query=1` إلى عنوان URL الخاص بـ JDBC:
+
+  ```java
+  Properties properties = new Properties();
+  properties.setProperty("user", "default");
+  properties.setProperty("password", getPassword());
+  properties.put(ClientConfigProperties.serverSetting("wait_end_of_query"), "1"); // clickhouse_setting_wait_end_of_query
+
+  Connection conn = Driver.connect("jdbc:ch:http://localhost:8123/", properties);
+  ```
+
+  لتمكينه لعبارة واحدة، استخدم `com.clickhouse.jdbc.StatementImpl#getLocalSettings` (راجع [تحديد هوية العملية](#operation-identification)):
+
+  ```java
+  StatementImpl stmt = (StatementImpl) conn.createStatement();
+  stmt.getLocalSettings().waitEndOfQuery(true);
+  ```
+
+  يرسل المشغّل هذه الخاصية في صورة معلمة URL باسم `wait_end_of_query`. وهذه المعلمة ليست إعدادًا، ويقرؤها الخادم قبل تحليل الاستعلام. لذلك:
+
+  * يقبل ملف التعريف `readonly=1` هذه المَعلمة. لا تستخدم اسم الإعداد `http_wait_end_of_query` في الخاصية، إذ يرفضه ملف التعريف `readonly=1`.
+  * لا يمكن تمكينه عبر عبارة `SETTINGS` في الاستعلام، إذ يرفض الخادم `SETTINGS wait_end_of_query=1` باعتباره إعدادًا غير معروف، في حين لا يؤثر `SETTINGS http_wait_end_of_query=1` في الاستجابة إطلاقًا.
+
+  يحدد إعداد الخادم [`http_wait_end_of_query`](/ar/reference/settings/session-settings#http_wait_end_of_query) القيمة الافتراضية لهذه المَعلمة. ولتمكينها لجميع استعلامات HTTP الخاصة بمستخدم ما، اضبطها في ملف تعريف الإعدادات الخاص بذلك المستخدم.
+
+  | السلوك                                                                                                              | `wait_end_of_query=0` (الافتراضي)                                                                                                                                                                        | `wait_end_of_query=1`                                                                                                                                                                                                                        |
+  | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | الصف الأول من مجموعة النتائج                                                                                        | متاح بمجرد أن يرسل الخادم أول دفعة من البيانات.                                                                                                                                                          | متاح فقط بعد انتهاء الاستعلام.                                                                                                                                                                                                               |
+  | موارد الخادم                                                                                                        | يرسل الخادم البيانات أثناء تنفيذ الاستعلام.                                                                                                                                                              | يحتفظ الخادم بالاستجابة كاملةً. ومع القيمة الافتراضية `0` للإعداد [`http_response_buffer_size`](/ar/reference/settings/session-settings#http_response_buffer_size)، يكتب الخادم كل استجابة إلى ملف مؤقت على قرصه، حتى وإن كانت الاستجابة صغيرة. |
+  | عدد التحديثات الذي تُرجعه `executeUpdate` و`executeBatch`                                                           | لا يتأثر بهذه المَعلمة. إذا كانت العبارة لا تُنتج مجموعة نتائج، يرسل الخادم الملخص بعد انتهاء تنفيذها.                                                                                                   | لا يتأثر بهذه المَعلمة.                                                                                                                                                                                                                      |
+  | إحصاءات استعلام يُرجع مجموعة نتائج، مثل سمات الـ span ‏`db.response.returned_rows` و`clickhouse.response.read_rows` | قد تكون غير مكتملة. يرسل الخادم ترويسة `X-ClickHouse-Summary` قبل الصفوف الأولى، ولذلك لا تتضمن الترويسة سوى التقدم المُحرَز حتى تلك اللحظة، وقد تكون قيمة `result_rows` مساوية لـ `0`.                  | مكتملة.                                                                                                                                                                                                                                      |
+  | حدوث error أثناء تنفيذ استعلام                                                                                      | إذا كان الخادم قد أرسل صفوفًا بالفعل، فقد يُعيد `ResultSet.next()` صفوفًا قبل أن يُطلق الاستثناء. وقد يحتوي آخر هذه الصفوف على قيم غير صحيحة، لأن المشغّل يقرأ جزءًا من رسالة الخطأ على أنه بيانات صفوف. | يُطلق `executeQuery` استثناءً من النوع `SQLException` يتضمن رمز الخطأ الصادر عن الخادم، ولا يتلقى التطبيق أي صفوف.                                                                                                                           |
+
+  التوصيات:
+
+  * أبقِ على الإعداد الافتراضي للاستعلامات التي تُرجع عددًا كبيرًا من الصفوف، إذ يستطيع التطبيق معالجة الصفوف أثناء تنفيذ الاستعلام، ولا يحتفظ الخادم بالنتيجة.
+  * استخدم `wait_end_of_query=1` للاستعلامات ذات النتائج الصغيرة عندما يحتاج التطبيق إلى إحصاءات كاملة، أو عندما يلزمه تلقّي الخطأ (error) قبل معالجة الصفوف.
+  * عند استخدام `wait_end_of_query=1`، لا يتلقى المشغّل أي بيانات حتى ينتهي الاستعلام، لذا اجعل مهلة المقبس أطول من مدة أطول استعلام. تُضبط هذه المهلة عبر الخاصية `socket_timeout` (القيمة الافتراضية `0`، أي بلا مهلة)، ويمكن تغييرها باستخدام `Connection#setNetworkTimeout`.
+
+  ### الجلسات والمهل الزمنية {#sessions}
+
+  تُعيّن الخاصية `clickhouse_setting_session_id` (في خصائص الاتصال أو في عنوان URL الخاص بـ JDBC) قيمة session في ClickHouse للاتصال. ولا يُنفّذ الخادم سوى استعلام واحد في كل مرة ضمن الـ session الواحدة.
+
+  بعد انتهاء مهلة المقبس (عبر الخاصية `socket_timeout` أو `Connection#setNetworkTimeout`)، يواصل الخادم تنفيذ الاستعلام. فالاستعلام الذي لا يرسل أي بيانات قبل انتهائه، كاستعلام التجميع مثلاً، يستمر حتى يكتمل. وإلى أن يكتمل، تفشل كل عبارة تحمل معرّف الجلسة نفسه، ولو في اتصال جديد، بالاستثناء `SQLException` ورمز الخطأ `373` (`SESSION_IS_LOCKED`).
+
+  لإيقاف استعلام طويل التنفيذ ضمن session، استخدم الطرق التالية. وهي توقف الاستعلام افتراضيًا على الخادم:
+
+  * يضبط `Statement#setQueryTimeout` إعداد الخادم `max_execution_time`: إذ يوقف الخادم الاستعلام عند بلوغ الحد، فتصبح الـ session متاحة. أما مع `async=true`، فيطبّق المشغّل مهلة الاستعلام على جانب العميل فقط، وتبقى الـ session مقفلة كما هو الحال بعد انتهاء مهلة المقبس.
+  * يرسل `Statement#cancel()` الأمر `KILL QUERY` لإيقاف استعلام العبارة، وذلك ضمن طلب لا يتضمن الـ session. وعند توقف الاستعلام، تصبح الـ session متاحة. ولأن `KILL QUERY` لا يتضمن الخيار `SYNC`، فقد يعود `cancel()` قبل توقف الاستعلام، وعندها تفشل أي عبارة تبدأ قبل ذلك بالخطأ `SESSION_IS_LOCKED`.
+
+  احرص على أن تكون مهلة المقبس أطول من مهلة الاستعلام. ولتحرير الـ session بعد انتهاء مهلة المقبس:
+
+  * إذا لم تستدعِ أي شيفرة الدالة `Connection#setNetworkTimeout` على الاتصال، فاستدعِ `Statement#cancel()` للعبارة نفسها.
+  * بعد استدعاء `Connection#setNetworkTimeout` مع منفّذ (وقد يستدعيها مجمّع الاتصالات أيضًا)، يُغلق المشغّل الاتصال عند انتهاء مهلة المقبس. بعد ذلك، أرسل `KILL QUERY ... SYNC` لمعرّف الاستعلام (`StatementImpl#getLastQueryId()`) من اتصال لا يستخدم الـ session. وإذا كان الاستعلام قد انتهى بالفعل، فإن الخوادم ذات الإصدار 26.11 وما بعده تُعيد `NOTHING_TO_KILL` (الرمز `785`).
 
   ### تعريف العميل {#client-identification}
 
@@ -168,10 +217,14 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   كلتا الطريقتين ستؤديان إلى القيمة التالية لـ `http_user_agent` في سجل الاستعلام:
 
   ```
-  my-app-01/1.0 jdbc-v2/0.9.7 clickhouse-java-v2/0.9.6 (Linux; jvm:17.0.17) Apache-HttpClient/5.4.4
+  my-app-01/1.0 jdbc-v2/0.12.0 clickhouse-java-v2/0.12.0 (lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)
   ```
 
+  لإضافة أزواج مفتاح/قيمة إلى مجموعة التعليق في الترويسة، اضبط الخاصية `client_id_metadata`. على سبيل المثال،
+  `client_id_metadata=fv=flink/2.0.0,api=table` ينتج عنه `(fv:flink/2.0.0; api:table; lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)`.
+
   **ملاحظة:** نوصي باستخدام تنسيق `app_name/version` للخاصية `client_name` لأنه يُساعد في التعرف على التطبيق في سجل الاستعلامات.
+  استخدم اسم العميل للتعرف على التطبيق، ولا تعيّن لهذا الغرض ترويسة HTTP مخصصة باسم `User-Agent`، إذ إنها تستبدل جزء التطبيق في الترويسة، بما في ذلك `jdbc-v2/<version>`.
 
   ### تحديد العملية {#operation-identification}
 
@@ -233,7 +286,7 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
 
   #### الإعدادات الأولية {#initial-configuration}
 
-  لتهيئة المصادقة الأولية باستخدام JWT في JDBC، مرِّر الخاصية `bearer_token` ضمن خصائص الاتصال أو مباشرةً في عنوان URL الخاص بـ JDBC:
+  لتهيئة المصادقة الأولية باستخدام JWT في JDBC، مرِّر الخاصية `bearer_token` ضمن خصائص الاتصال:
 
   ```java showLineNumbers
   import java.sql.Connection;
@@ -249,11 +302,9 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   }
   ```
 
-  عنوان URL المكافئ:
-
-  ```plaintext
-  jdbc:ch:https://your-service.clickhouse.cloud:8443?bearer_token=<your_jwt_token>
-  ```
+  <Warning>
+    يقرأ المشغّل أيضًا `bearer_token` من عنوان URL الخاص بـ JDBC، لكن تجنّب وضع الرمز المميز في عنوان URL، إذ كثيرًا ما تُدوِّن التطبيقات وتجمّعات الاتصالات والأدوات عناوين URL في السجلات ورسائل الأخطاء. استخدم عنوان URL يبدأ بـ `https://` لضمان تشفير الرمز المميز أثناء انتقاله عبر الشبكة.
+  </Warning>
 
   #### تحديث الرمز المميز أثناء التشغيل {#updating-token-at-runtime}
 
@@ -322,7 +373,8 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
     * يمكن أن يُرجع `rs.getByte(1)` قيمة `Byte` من `Int16` column إذا كانت ضمن نطاق `Byte`.
   * لا يُنصح بالتحويل من نوع أوسع إلى نوع أضيق بسبب خطر تلف البيانات.
   * يتعامل النوع `Bool` أيضًا على أنه عدد.
-  * يمكن قراءة جميع الأنواع العددية على أنها `java.lang.String`.
+  * يمكن قراءة جميع الأنواع العددية على أنها `java.lang.String`. للاطلاع على الصيغة النصية لقيم `Float64`، راجع [قيم Decimal وFloat64 في الاستعلامات](#decimal-and-float64-values-in-queries).
+  * قد تفقد قيمة `BigDecimal` المعيَّنة باستخدام `PreparedStatement#setBigDecimal` دقتها عند استخدامها في شرط استعلام. راجع [قيم Decimal وFloat64 في الاستعلامات](#decimal-and-float64-values-in-queries).
   * توجد مشكلة عند تخزين `Float.MAX_VALUE` في Java بوصفه `Float` (https://github.com/ClickHouse/clickhouse-java/issues/809). ويؤدي حفظ القيمة نفسها بوصفها `Double` إلى حل هذه المشكلة.
 
   **أنواع السلاسل**
@@ -332,8 +384,8 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   | String         | VARCHAR  | java.lang.String |
   | FixedString    | VARCHAR  | java.lang.String |
 
-  * لا يمكن قراءة `String` إلا باعتباره `java.lang.String` أو `byte[]`.
-  * تُقرأ `FixedString` كما هي، وتُحشى بأصفار حتى يصل طولها إلى طول العمود. (على سبيل المثال، ستُقرأ `FixedString(10)` للقيمة `'John'` على أنها `'John\0\0\0\0\0\0\0\0\0'`.)
+  * لا يمكن قراءة `String` إلا بوصفه `java.lang.String` أو `byte[]`.
+  * تُستكمل قيم `FixedString(N)` بالحشو ببايتات صفرية (`\0`) حتى يبلغ طولها `N` بايت. وتقتطع `getString(...)`، وكذلك `getObject(...)` عندما تُعيد `String`، القيمةَ بعد آخر محرف UTF-8 صالح فيها: إذ تُزيل محارف `\0` اللاحقة وأي محرف متعدد البايتات غير مكتمل في النهاية (يُفك ترميزه على أنه `U+FFFD`). على سبيل المثال، تُقرأ القيمة `'John'` المخزنة في `FixedString(10)` على أنها `'John'`. أما `getBytes(...)` و`getBinaryStream(...)` و`getObject(..., byte[].class)` فتُعيد البايتات كاملةً وعددها `N`.
 
   **أنواع Enum**
 
@@ -396,15 +448,16 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   | `Array(<Parameterized Type>(<N>))`         | `<نوع ذو معلمات>(<N>)`                        | `<نوع JDBC للنوع الأساسي>`   |
   | `Array(Nullable(<Type>))`                  | `Nullable(<Type>)`                            | `<نوع JDBC للنوع الداخلي>`   |
   | `Array(LowCardinality(<Type>))`            | `LowCardinality(<Type>)`                      | `<نوع JDBC لـ Type الداخلي>` |
-  | `Array(Array(...(<Type>)))`                | `<Type>` (العنصر الأعمق)                      | `<نوع JDBC للعنصر الأعمق>`   |
+  | `Array(Array(...(<Type>)))`                | `Array(...(<Type>))` (مستوى المصفوفة التالي)  | `ARRAY`                      |
   | `Array(Tuple(...))`                        | `Tuple(...)` (التعريف الكامل)                 | `OTHER`                      |
   | `Array(Enum8(...))` / `Array(Enum16(...))` | `Enum8(...)` / `Enum16(...)` (التعريف كاملاً) | `VARCHAR`                    |
 
   ملاحظات حول القواعد أعلاه:
 
-  * يتم الاحتفاظ بالأنواع المغلِّفة (`Nullable`, `LowCardinality`) في `getBaseTypeName()`، لكن `getBaseType()` يُرجِع رمز JDBC للنوع الداخلي.
-  * تُسطَّح المصفوفات المتداخلة في البيانات الوصفية: يُرجِع `getBaseTypeName()` نوع العنصر الأعمق غير المصفوفي، وليس العنصر الفرعي المباشر.
-  * تحتفظ الأنواع ذات المعلمات (`FixedString(N)`، والتعريفات الكاملة لـ `Enum`/`Tuple`) بمعلماتها في `getBaseTypeName()`.
+  * تُحفَظ أنواع الغلاف (`Nullable`، `LowCardinality`) في `getBaseTypeName()`، بينما يُرجِع `getBaseType()` رمز JDBC الخاص بالنوع الداخلي.
+  * لا تُسطَّح المصفوفات المتداخلة في البيانات الوصفية: إذ تُعيد `getBaseTypeName()` النوع الفرعي المباشر، أي مستوى المصفوفة التالي، وتُعيد `getBaseType()` القيمة `ARRAY`. ويحمل العمود `VALUE` في `getResultSet()` النوع نفسه؛ استدعِ `getArray()` عليه لقراءة المستوى التالي.
+    اضبط خاصية المشغّل `jdbc_multi_dimensional_array_element_type=false` للعودة إلى السلوك السابق، إذ تُعيد `getBaseTypeName()` و`getBaseType()` النوع الأعمق غير المصفوفي (`Int32` و`INTEGER` في حالة `Array(Array(Int32))`) عند كل مستوى من مستويات المصفوفة. أما البيانات الوصفية للعمود `VALUE` في `getResultSet()` فتُشير دائمًا إلى مستوى المصفوفة التالي، ولا تتأثر بهذه الخاصية.
+  * تحتفظ الأنواع ذات المعاملات (`FixedString(N)`، والتعريفات الكاملة لـ `Enum`/`Tuple`) بمعلماتها في `getBaseTypeName()`.
 
   **أمثلة:**
 
@@ -430,8 +483,8 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   | Array(Nullable(String))                                                    | Nullable(String)                                                    | VARCHAR         |
   | Array(LowCardinality(String))                                              | LowCardinality(String)                                              | VARCHAR         |
   | Array(LowCardinality(Nullable(String)))                                    | LowCardinality(Nullable(String))                                    | VARCHAR         |
-  | Array(Array(Int32))                                                        | Int32                                                               | INTEGER         |
-  | Array(Array(Array(String)))                                                | String                                                              | VARCHAR         |
+  | Array(Array(Int32))                                                        | Array(Int32)                                                        | ARRAY           |
+  | Array(Array(Array(String)))                                                | Array(Array(String))                                                | ARRAY           |
   | Array(Tuple(name String, val Int32))                                       | Tuple(name String, val Int32)                                       | OTHER           |
   | Array(Enum8(&#39;alpha&#39; = 1, &#39;beta&#39; = 2, &#39;gamma&#39; = 3)) | Enum8(&#39;alpha&#39; = 1, &#39;beta&#39; = 2, &#39;gamma&#39; = 3) | VARCHAR         |
 
@@ -651,25 +704,25 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   | ----------------------- | ----------------- | --------------------- |
   | UUID                    | OTHER             | java.util.UUID        |
   | IPv4                    | OTHER             | java.net.Inet4Address |
-  | IPv6                    | OTHER             | java.net.Inet6Address |
-  | JSON                    | OTHER             | java.lang.String      |
+  | IPv6                    | OTHER             | java.net.InetAddress  |
+  | JSON                    | OTHER             | java.util.Map         |
   | AggregateFunction       | OTHER             | (التمثيل الثنائي)     |
   | SimpleAggregateFunction | (النوع المُغلَّف) | (الفئة المُغلَّفة)    |
 
   * لا يُعد `UUID` نوعًا قياسيًا في JDBC. لكنه جزء من JDK. بشكل افتراضي، يُعاد `java.util.UUID` من الطريقة `getObject()`.
   * يمكن قراءة `UUID` وكتابته على هيئة `String` باستخدام الطريقة `getObject(columnIndex, String.class)`.
-  * لا يُعد `IPv4` و`IPv6` نوعين قياسيين في JDBC. لكنهما جزء من JDK. بشكل افتراضي، يُعاد `java.net.Inet4Address` و`java.net.Inet6Address` من الطريقة `getObject()`.
+  * لا يُعد `IPv4` و`IPv6` نوعين قياسيين في JDBC. لكنهما جزء من JDK. بشكل افتراضي، يُعاد `java.net.Inet4Address` و`java.net.Inet6Address` من الطريقة `getObject()`. تُعاد قيمة `IPv6` من نوع IPv4-mapped (`::ffff:a.b.c.d`) على هيئة `java.net.Inet4Address`، ولهذا يُرجع `ResultSetMetaData#getColumnClassName` القيمة `java.net.InetAddress` للنوع `IPv6`.
   * يمكن قراءة `IPv4` و`IPv6` وكتابتهما على هيئة `String` باستخدام الطريقة `getObject(columnIndex, String.class)`.
 
   **نوع JSON**
 
-  يُعيَّن JSON type إلى `Map<String, Object>` افتراضيًا، حيث تكون مفاتيح JSON object هي keys وقيم JSON object هي values.
+  يُعيد `getObject()` افتراضيًا قيمة `JSON` على هيئة `Map<String, Object>`. وتكون الخريطة مسطحة: فكل مفتاح يمثّل مسار قيمة داخل كائن JSON، ولا يتحول الكائن المتداخل إلى خريطة متداخلة. أما مصفوفة الكائنات فتُمثَّل بـ`List` من هذه الخرائط المسطحة.
   على سبيل المثال:
 
   ```json
   {
       "key1": "value1",
-      "key2": ["value2", "value3"]
+      "key2": ["value2", "value3"],
       "key3": {
           "key4": "value4",
           "key5": "value5"
@@ -677,32 +730,33 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   }
   ```
 
-  سيتم تعيينه إلى:
+  يُعاد على النحو التالي:
 
   ```java
   Map<String, Object> map = new HashMap<>();
   map.put("key1", "value1");
   map.put("key2", Arrays.asList("value2", "value3"));
-  map.put("key3", new HashMap<String, Object>() {{
-      put("key4", "value4");
-      put("key5", "value5");
-  }});
+  map.put("key3.key4", "value4");
+  map.put("key3.key5", "value5");
   ```
 
-  ثمة خيار أكثر ملاءمةً لقراءة JSON بوصفه سلسلة نصية (String) عبر تمرير إعداد الخادم `jdbc_read_json_as_string=true` إلى خصائص الاتصال.
-  يجعل هذا البرنامج التشغيلي (driver) قيم JSON تُعاد كسلسلة نصية، ويمكن استخدامها للتحليل باستخدام أي مكتبة JSON.
+  لقراءة قيمة `JSON` على هيئة `String`، على سبيل المثال لتحليلها باستخدام مكتبة JSON، اضبط إعداد الخادم `output_format_binary_write_json_as_string=1` في خصائص الاتصال (الخاصية `clickhouse_setting_output_format_binary_write_json_as_string`).
+  عندئذٍ تُرجع `getString()` و`getObject()` نص JSON للقيمة، على سبيل المثال `{"key1":"value1","key2":["value2","value3"],"key3":{"key4":"value4","key5":"value5"}}`.
+  اضبطه في خصائص الاتصال أو في URL، وليس فقط في ملف تعريف الإعدادات أو في عبارة `SETTINGS`؛ إذ يعتمد المشغّل على هذه الخاصية لقراءة العمود، ومن دونها قد تخلو النتيجة من الصفوف أو تحتوي على قيم خاطئة دون ظهور أي error ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)).
+  لا يمكن للمستخدم الذي لديه ملف تعريف `readonly=1` تغيير هذا الإعداد (راجع **ملفات تعريف readonly** ضمن خصائص الاتصال).
+  تُعيد `ResultSetMetaData#getColumnClassName` القيمة `java.lang.Object` لعمود `JSON`، حتى مع تفعيل هذا الإعداد.
 
   ```java
   Properties properties = new Properties();
   properties.setProperty(
                   ClientConfigProperties.serverSetting(ServerSettings.OUTPUT_FORMAT_BINARY_WRITE_JSON_AS_STRING),
                   "1");
-  try (Connection conn = DriverManager.getConnection(url, properties)) {
-       try (ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
-          while (rs.next()) {
-              String json = rs.getString("json");
-              // ...
-          }
+  try (Connection conn = DriverManager.getConnection(url, properties);
+       Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT * FROM test_json ORDER BY order")) {
+      while (rs.next()) {
+          String json = rs.getString("json");
+          // ...
       }
   }
   ```
@@ -715,6 +769,55 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_64bit_floats"), "0");
   properties.put(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "0");
   ```
+
+  ### المكونات الداخلية لـ PreparedStatement {#preparedstatement-internals}
+
+  تعتمد الطريقة التي يُرسل بها `PreparedStatement` قيم المَعلمات على العبارة وعلى خاصية الاتصال `beta.row_binary_for_simple_insert`:
+
+  * لا يرسل المشغّل القيم بصيغة `RowBinary`، بدلًا من تضمينها في نص SQL، إلا عند تحقق جميع الشروط التالية:
+    * قيمة `beta.row_binary_for_simple_insert` هي `true` (القيمة الافتراضية `false`).
+    * العبارة من نوع `INSERT INTO ... VALUES` وتحتوي على قائمة `VALUES` واحدة فقط، وكل قيمة في القائمة هي `?`. على سبيل المثال: `INSERT INTO t VALUES (?, ?)` أو `INSERT INTO t (c1, c2) VALUES (?, ?)`.
+    * الهدف جدول يستطيع المشغّل تحديده من العبارة، وليس دالة جدول (`INSERT INTO FUNCTION ...`).
+  * في جميع الحالات الأخرى، يُدرج المشغّل القيم في نص SQL من جهة العميل، ثم يرسل نص SQL إلى الخادم.
+    ويشمل ذلك كل استعلام `SELECT`، وكل استعلام `INSERT INTO ... SELECT`، وكل استعلام `INSERT` تتضمن قائمة `VALUES` فيه قيمة حرفية أو دالة أو تعبيرًا (`VALUES (1, ?)`، `VALUES (now(), ?)`، `VALUES (? + 1)`)، أو يتضمن أكثر من قائمة `VALUES` واحدة.
+
+  تنطبق القاعدة نفسها على `executeBatch()`.
+
+  يتعامل المساران مع قيمة `String` بشكل مختلف:
+
+  * يعرف الكاتب `RowBinary` أنواع الأعمدة في الجدول، ولا يحوّل قيمة `String` إلى نوع آخر. بدءًا من الإصدار `0.12.0`، لا يقبل قيمة `String` غير `null` من `setString()` و`setNString()` وطرق `setObject()` إلا لعمود من نوع `String` أو `FixedString` أو `Enum8` أو `Enum16` أو `JSON` أو `Dynamic` أو `Variant` (وكذلك داخل `Nullable` و`LowCardinality` و`SimpleAggregateFunction`). أما إذا كان العمود من نوع آخر، بما في ذلك عمود `AggregateFunction`، فإن دالة الضبط تُطلق استثناء `SQLException` بحالة SQL `22000` (أما طريقة `setObject()` التي يكون نوع SQL المستهدف فيها نوع تاريخ أو وقت، فتتحقق من النوع المستهدف أولًا، وتُطلق استثناء `SQLException` خاصًا بها). اربط القيمة باستخدام دالة الضبط المطابقة لنوع Java، مثل `setInt()` أو `setLong()` أو `setBigDecimal()`، أو `setObject()` مع `BigInteger` أو `UUID`.
+  * أما في نص SQL، فلا يعرف المشغّل أنواع الأعمدة، لذا يرسل قيمة `String` كقيمة حرفية محاطة بعلامات اقتباس، ويتولى الخادم تحويلها إلى نوع العمود وفق قواعده الخاصة.
+
+  ### قيم Decimal وFloat64 في الاستعلامات {#decimal-and-float64-values-in-queries}
+
+  في نص SQL ‏([المكونات الداخلية لـ PreparedStatement](#preparedstatement-internals))، تكتب الدالتان `setBigDecimal()` و`setObject()` قيمة `BigDecimal` باستخدام `BigDecimal.toString()` ومن دون علامات اقتباس، على سبيل المثال `123.45` أو `1E+20`.
+  يفسّر ClickHouse الرقم غير المحاط بعلامات اقتباس، إذا تضمّن فاصلة عشرية أو أسًّا أو تجاوز سعة 64 بت، على أنه `Float64` (من 15 إلى 17 رقمًا معنويًا).
+  لذلك، قد يُعيد شرط مثل `WHERE col_decimal < ?` نتيجة خاطئة مع أعمدة `Decimal` عالية الدقة. أما علامة `?` التي تمثّل قيمة كاملة في `INSERT INTO ... VALUES (?, ?)` فتحتفظ بالدقة الكاملة.
+
+  للحفاظ على الدقة، عيّن القيمة باستخدام `setString()` ثم حوّلها إلى نوع العمود. يحتفظ التعبير بنوعه `Decimal` حتى في `SELECT` وفي العمليات الحسابية:
+
+  ```java
+  public List<BigDecimal> findBelowThreshold(Connection conn, BigDecimal threshold) throws SQLException {
+      String sql = "SELECT col_decimal FROM test_table WHERE col_decimal < CAST(? AS Decimal(38, 10))";
+      List<BigDecimal> results = new ArrayList<>();
+      try (PreparedStatement ps = conn.prepareStatement(sql)) {
+          // toPlainString() prevents scientific notation (for example 1E+20)
+          ps.setString(1, threshold.toPlainString());
+          try (ResultSet rs = ps.executeQuery()) {
+              while (rs.next()) {
+                  results.add(rs.getBigDecimal(1));
+              }
+          }
+      }
+      return results;
+  }
+  ```
+
+  * تعمل أيضًا `toDecimal64(?, S)` و`toDecimal128(?, S)` و`toDecimal256(?, S)`، ولكن مع `setString()` فقط.
+  * بدون تحويل النوع، لا تعمل قيمة string إلا عند مقارنتها بعمود من النوع `Decimal`، مثل `WHERE col_decimal < ?`. أما في `? + 1` أو `abs(?)` أو `SELECT ?`، فتكون القيمة من النوع `String`.
+  * مع client-v2، تحافظ [مَعلمة الاستعلام](/ar/integrations/language-clients/java/client#querystring-sqlquery-mapltstring-object-queryparams-querysettings-settings) محددة النوع، مثل `{threshold:Decimal(38, 10)}`، على الدقة الكاملة.
+
+  يستخدم `ResultSet#getString` على عمود من النوع `Float64` الدالة `Double.toString(double)`. ولذلك، قد يختلف النص عن النص الذي يُرجعه الخادم، فعلى سبيل المثال يظهر `1.0E-4` بدلًا من `0.0001`، و`1.0E7` بدلًا من `10000000`.
 
   ### التعامل مع التواريخ والأوقات والمناطق الزمنية {#handling-dates-times-and-timezones}
 
@@ -766,6 +869,55 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### إغلاق `ResultSet` قبل الوصول إلى نهايته {#closing-a-resultset-before-the-end}
+
+  إذا أغلق التطبيق `ResultSet` قبل قراءة جميع الصفوف، يقرأ المشغّل بقية الاستجابة ويتجاهلها، كي يتمكن مجمّع الاتصالات من إعادة استخدام اتصال HTTP. وينطبق الأمر نفسه على `Statement#close()`. فالخادم لا يوقف الاستعلام، بل يرسل النتيجة كاملة. ولذلك، عندما تكون النتيجة كبيرة، قد يستغرق `close()` وقتًا يعادل مدة تنفيذ الاستعلام بالكامل.
+
+  وباختصار هذه المرة:
+
+  * أضِف `LIMIT` إلى الاستعلام عندما لا يحتاج التطبيق إلا إلى جزء من الصفوف.
+  * استخدم `Statement#setMaxRows` مع خاصية الاتصال `jdbc_use_max_result_rows=true`: إذ يرسل المشغّل الإعداد [`max_result_rows`](/ar/reference/settings/session-settings/max-result#max_result_rows) مع `result_overflow_mode = 'break'`. أما بدون هذه الخاصية، فلا يحدّ `setMaxRows` إلا من صفوف `ResultSet`، ويقرأ `close()` النتيجة كاملةً.
+  * استخدم `Statement#setQueryTimeout(seconds)`: إذ يرسل المشغّل الإعداد [`max_execution_time`](/ar/reference/settings/session-settings/max-execution#max_execution_time) (لا ينطبق ذلك عند استخدام `async=true`).
+  * لإيقاف استعلام قيد التنفيذ، استدعِ `Statement#cancel()` أثناء إغلاق `ResultSet`. عندها يرسل المشغّل الأمر [`KILL QUERY`](/ar/reference/statements/kill#kill-query) مع معرّف الاستعلام، فيوقف الخادم الاستعلام:
+
+  ```java
+  try (Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT * FROM events")) {
+      while (rs.next()) {
+          // process row data
+          if (noMoreRowsNeeded()) {
+              CompletableFuture<Void> cancel = CompletableFuture.runAsync(() -> {
+                  try {
+                      stmt.cancel();
+                  } catch (SQLException e) {
+                      throw new CompletionException(e);
+                  }
+              });
+              rs.close(); // reads the rest of the response until the server stops the query
+              cancel.join();
+              break;
+          }
+      }
+  }
+  ```
+
+  استدعِ `cancel()` في الوقت نفسه مع `ResultSet#close()`، وليس قبله، وأبقِ `Statement` مفتوحًا إلى أن يعود `cancel()`: فبعد بدء `Statement#close()` لا يكون لـ `cancel()` أي تأثير. عند ضبط `clickhouse_setting_wait_end_of_query=1`، يُنشئ الخادم النتيجة كاملةً قبل أن يرسل الصف الأول، ولا يُقصّر `cancel()` مدة `close()`. وما دام التطبيق لا يقرأ، ينتظر الخادم حتى يتمكن من كتابة البيانات التالية، ولا يمكنه إيقاف الاستعلام إلا بعد عملية الكتابة هذه. وعندئذٍ ينتظر استدعاء `cancel()` الذي يسبق `close()` مدةً تصل إلى `http_send_timeout` (القيمة الافتراضية 30 ثانية)، ثم يفشل `close()` مُطلقًا `SQLException`.
+
+  يستخدم `cancel()` اتصالًا ثانيًا من مجمّع الاتصالات. يوقف `KILL QUERY` الاستعلام على الخادم الذي يستقبله فقط: فعندما يوزّع موازن الأحمال الاتصالات على أكثر من خادم واحد، اضبط خاصية الاتصال `jdbc_cluster_name`، وعندها يرسل `cancel()` الأمر `KILL QUERY ON CLUSTER`.
+
+  ### الاستعلامات التي تتضمن `WITH TOTALS` {#with-totals}
+
+  لا يتضمن `ResultSet` صف الإجماليات الخاص باستعلام `GROUP BY ... WITH TOTALS`، إذ لا يقرأ `ResultSet` إلا تنسيقًا ثنائيًا (`RowBinaryWithNamesAndTypes` افتراضيًا) أو `JSONEachRow` (`format=JSONEachRow` مع `jdbc_json_parser_factory`)، ولا يكتب الخادم صف الإجماليات بهذه الصيغ. لذا لا يحتوي `ResultSet` إلا على صفوف المجموعات، ولا يُثير المشغّل أي error، ويُعيد `getMoreResults()` القيمة `false`.
+
+  لا يُرجع بند `FORMAT` في استعلام SQL صف الإجماليات، إذ يعتمد ClickHouse 26.8+ صيغة المشغّل بدلًا من الصيغة المحددة في البند. ولا يحدد البند صيغة الاستجابة إلا على الخوادم الأقدم، أو عند استخدام `format=` (بقيمة فارغة). وفي هذه الحالة، تؤدي أي صيغة لا يستطيع `ResultSet` قراءتها (مثل `JSON` أو `TabSeparated`) إلى فشل `executeQuery()` مع إطلاق `SQLException`.
+
+  للحصول على الإجماليات:
+
+  * استبدل `WITH TOTALS` بـ `WITH ROLLUP` (لمفتاح واحد) أو بـ `GROUPING SETS ((key1, key2), ())`. عندها تظهر الإجماليات في النتيجة ضمن صف عادي من صفوف `ResultSet`، هو صف الإجمالي الكلي. وتحمل أعمدة المفتاح في هذا الصف القيمة الافتراضية لنوعها (مثل `0`)، لذا أضف `grouping(...)` إلى الاستعلام لتمييز هذا الصف: مع الإعدادات الافتراضية، تكون قيمته `0` في صفوف المجموعات، وغير `0` في صف الإجمالي الكلي.
+  * أو احصل على العميل باستخدام `conn.unwrap(ConnectionImpl.class).getClient()` واقرأ الاستجابة بصيغة تتضمن صف الإجماليات.
+
+  يتضمن قسم [قراءة الإجماليات](/ar/integrations/language-clients/java/client#reading-totals) مثالًا على كلٍّ منهما، إضافةً إلى الفروق بين صف المجموع الكلي وصف الإجماليات (`ORDER BY`، `LIMIT`، `HAVING`).
+
   ## إدراج {#insert}
 
   ```java showLineNumbers
@@ -777,6 +929,64 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
       ps.executeBatch(); // stream everything on-hand into ClickHouse
   }
   ```
+
+  ## مجموعات النتائج بتنسيق JSONEachRow {#jsoneachrow}
+
+  <Note>
+    لا تزال مجموعات النتائج بتنسيق `JSONEachRow` في مرحلة تجريبية، وقد يتغير سلوكها في إصدار لاحق.
+  </Note>
+
+  يقرأ المشغّل النتائج افتراضيًا بصيغة `RowBinaryWithNamesAndTypes`، ويمكنه أيضًا قراءتها بصيغة `JSONEachRow` باستخدام `JSONEachRowFormatReader` الخاص بالعميل (راجع [قراءة JSONEachRow](/ar/integrations/language-clients/java/client#reading-jsoneachrow)). ومن الحالات التي يُستحسن فيها استخدامه:
+
+  * تستخدم شيفرتك واجهة برمجة تطبيقات JDBC فقط، وتحصل من `getObject(...)` على عمود من نوع `JSON` أو `Map` أو `Array` أو `Tuple` في صورة كائنات `Map` و`List` الخاصة بـ Jackson أو Gson.
+  * يحوّل تطبيقك هذه القيم إلى أصنافه الخاصة باستخدام `ObjectMapper` أو `Gson` (راجع [حالات الاستخدام](/ar/integrations/language-clients/java/client#jsoneachrow-use-cases)).
+
+  ### إعداد JSONEachRow {#jsoneachrow-setup}
+
+  لا يتضمّن المشغّل أي مكتبة JSON، بل يوفّر الواجهة `JsonParserFactory` فقط، إلى جانب دالتَي الإنشاء الخاصتين بالعميل: `JacksonJsonParserFactory` و`GsonJsonParserFactory`. أضف إلى تطبيقك مكتبة JSON المقابلة لدالة الإنشاء التي تستخدمها:
+
+  * عند استخدام Maven أو Gradle، أضف `com.fasterxml.jackson.core:jackson-databind` (التي تجلب معها `jackson-core` و`jackson-annotations`) أو `com.google.code.gson:gson`. انسخ أسطر الاعتمادية وأحدث إصدار من المستودع الرسمي للمكتبة: [Jackson databind 2.x](https://github.com/FasterXML/jackson-databind/tree/2.x) أو [Gson](https://github.com/google/gson). وتجد الإصدارات التي تتطلبها دوال الإنشاء في توثيق العميل (راجع [إعداد القارئ](/ar/integrations/language-clients/java/client#jsoneachrow-setup)).
+  * عندما تضيف ملف jar الخاص بالمشغّل إلى classpath يدويًا، كما في أداة SQL مثلًا، فإنك تضيف عادةً ملف jar ذا المصنِّف `all`. لا يحتوي هذا الملف (ولا ناتج البناء `clickhouse-jdbc-all`) على أي أصناف من Jackson أو Gson. لذا أضف ملفات jar التالية: `jackson-databind` و`jackson-core` و`jackson-annotations` من إصدار Jackson نفسه، أو ملف jar الخاص بـ `gson`. في الإصدار `0.11.3` وما قبله، يفشل `GsonJsonParserFactory` بالخطأ `NoClassDefFoundError` عند استخدام ملف jar ذي المصنِّف `all`، حتى عندما تكون Gson موجودة في classpath؛ لذا استخدم `JacksonJsonParserFactory`، أو `clickhouse-jdbc` بدون المصنِّف `all`.
+
+  ثم اضبط خاصيتين من خصائص الاتصال:
+
+  * `jdbc_json_parser_factory` (`DriverProperties.JSON_PARSER_FACTORY`): الاسم الكامل لصنف `JsonParserFactory`: ‏`com.clickhouse.client.api.data_formats.JacksonJsonParserFactory` أو `com.clickhouse.client.api.data_formats.GsonJsonParserFactory` أو صنف خاص بك. يجب أن يكون الصنف الخاص بك عامًا (وإن كان صنفًا متداخلًا فيجب أن يكون `static`)، وأن يتضمن مُنشئًا عامًا بلا وسيطات. يحمّل المشغّل الصنف عند إنشاء الاتصال، ولذلك يفشل `DriverManager.getConnection(...)` إذا لم تكن مكتبة المصنع موجودة في مسار الأصناف (classpath). وفي غياب هذه الخاصية، تفشل النتيجة بصيغة `JSONEachRow` مع الاستثناء `SQLException`.
+  * `format` (`ClientConfigProperties.INPUT_OUTPUT_FORMAT`): ‏`JSONEachRow`.
+
+  ```java
+  Properties properties = new Properties();
+  properties.setProperty("user", "default");
+  properties.setProperty("password", getPassword());
+  properties.setProperty(DriverProperties.JSON_PARSER_FACTORY.getKey(), JacksonJsonParserFactory.class.getName());
+  properties.setProperty(ClientConfigProperties.INPUT_OUTPUT_FORMAT.getKey(), "JSONEachRow");
+  // Jackson reads a Decimal number as Double: get Decimal values as strings
+  properties.setProperty(ClientConfigProperties.serverSetting("output_format_json_quote_decimals"), "1");
+
+  try (Connection conn = DriverManager.getConnection("jdbc:ch:http://localhost:8123/", properties);
+       Statement stmt = conn.createStatement();
+       ResultSet rs = stmt.executeQuery("SELECT id, price, payload FROM orders")) {
+      while (rs.next()) {
+          long id = rs.getLong("id");
+          BigDecimal price = rs.getBigDecimal("price");
+          Object payload = rs.getObject("payload"); // Map of the parser
+      }
+  }
+  ```
+
+  ### القيم {#jsoneachrow-values}
+
+  يحدد المحلل النحوي صنف Java لكل قيمة، كما في العميل (راجع [الأرقام](/ar/integrations/language-clients/java/client#jsoneachrow-numbers)):
+
+  * عند استخدام `JacksonJsonParserFactory`، تُقرأ قيمة `Decimal` التي تحتوي على جزء كسري بوصفها `Double`، وقد تفقد دقتها دون ظهور أي error، حتى مع إعدادات الخادم الافتراضية. للحصول على قيم دقيقة، اضبط `clickhouse_setting_output_format_json_quote_decimals=1` كما في الشيفرة أعلاه، أو استخدم `GsonJsonParserFactory`، أو استخدم مصنعًا (factory) يفعّل `DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS`. عند ضبط `output_format_json_quote_decimals=1`، تُكتب قيمة `Decimal` على هيئة string: فيُعيد `getBigDecimal(...)` القيمة الدقيقة، ويُعيد `getObject(...)` قيمة من النوع `String`، ويفشل `getDouble(...)`. لا تضبط `json_disable_number_quoting` معه، لأنه يُعيد قيمة `output_format_json_quote_decimals` إلى `0`.
+  * تكتب إصدارات ClickHouse السابقة للإصدار 25.8 الأعداد الصحيحة ذات 64 بت على هيئة سلاسل نصية. للحصول عليها أرقامًا، اضبط `clickhouse_setting_output_format_json_quote_64bit_integers=0`.
+  * يحوّل `getObject(...)` كل قيمة إلى صنف Java المقابل للنوع الذي يستنتجه المشغّل من الصف الأول. ويُرجع `ResultSetMetaData` هذا النوع، لا نوع العمود على الخادم. لذا قد يفشل صف لاحق مع `SQLException`: فمع Jackson مثلًا، يفشل عمود `UInt64` يحتوي على `1` في الصف الأول و`3000000000` في صف لاحق. وإذا كانت القيمة الأولى `null`، فستكون القيم اللاحقة سلاسل نصية. اقرأ الأرقام باستخدام `getBigDecimal(...)` أو `getString(...)`. لا يتحقق `getLong(...)` و`getInt(...)` من النطاق: فاستدعاء `getLong(...)` على قيمة `UInt64` البالغة `18446744073709551615` يُعيد `-1`.
+  * يكتب الخادم افتراضيًا `nan` و`inf` على هيئة `null` في JSON. وفي هذه الحالة يُعيد `getObject(...)` القيمة `null`، ويُعيد `getDouble(...)` القيمة `0.0` مع إرجاع `wasNull()` للقيمة `true` (راجع [القيود](/ar/integrations/language-clients/java/client#jsoneachrow-limitations)).
+  * تُقرأ مصفوفة JSON على هيئة `List`: إذ يفشل `getArray(...)`، لذا اقرأها باستخدام `getObject(...)`.
+  * تُقرأ قيم التاريخ والوقت على هيئة سلاسل نصية: إذ يفشل `getTimestamp(...)`، لذا اقرأها باستخدام `getString(...)`.
+
+  ### مثال {#jsoneachrow-example}
+
+  ينشئ المثال [jdbc-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/jdbc-v2-json-processors) ([`JdbcV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/jdbc-v2-json-processors/src/main/java/com/clickhouse/examples/jdbc_v2/json_processors/JdbcV2JsonProcessorsExample.java)) جدولًا يحتوي على عمود `JSON` باسم `payload` ثم يُدرج فيه صفوفًا. بعد ذلك يقرأ الجدول أربع مرات: باستخدام `JacksonJsonParserFactory`، وباستخدام `GsonJsonParserFactory`، وباستخدام فئة فرعية من كلٍّ من هذين المصنعين. تغيّر الفئات الفرعية إعدادات المكتبة وتحوّل `payload` إلى صنف `Payload`. ولأنها أصناف متداخلة، تأتي أسماؤها الكاملة في `jdbc_json_parser_factory` بالصيغة `package.Outer$Inner`. كما أنها معرّفة بـ `public static` حتى يتمكن المشغّل من إنشائها. يتطلب المثال JDK 17 وإصدارًا من المشغّل مبنيًا من المستودع (راجع قسم &quot;Requirements&quot; في ملف README الخاص به).
 
   ## إمكانية المراقبة &amp; الرصد {#jdbc-v2-o11y}
 
@@ -865,6 +1075,8 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   ### التسجيل {#logging}
 
   يستخدم برنامج التشغيل [slf4j](https://www.slf4j.org/) للتسجيل، وسيستخدم أول تنفيذ متاح على `classpath`.
+  لا يكتب المشغّل سجلات HTTP بصيغة النقل إطلاقًا. راجع [سجلات HTTP بصيغة النقل](/ar/integrations/java#http-wire-logs).
+  لا يسجّل المشغّل استعلامات SQL أو قيم المَعلمات أو بيانات الاعتماد أو أي بيانات أخرى خاصة بالتطبيق على أي مستوى، بما في ذلك `TRACE`. يسجّل العميل معرّفات الاستعلامات وعنوان الخادم عند فشل الطلبات. راجع [ما يسجّله العميل والمشغّل](/ar/integrations/java#what-the-client-logs) و[إعدادات تسجيل السجلات الآمنة](/ar/integrations/java#safe-logging-configuration) للاطلاع على مسجّلات السجلات ومستوياتها الموصى بها.
 
   ### حل مشكلة انتهاء مهلة JDBC عند عمليات الإدراج الكبيرة {#resolving-jdbc-timeout-on-large-inserts}
 
@@ -948,7 +1160,7 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   مثال:
 
   ```java
-  String url = "jdbc:ch://my-server:8443/default?" +
+  String url = "jdbc:ch:https://my-server:8443/default?" +
               "jdbc_ignore_unsupported_values=true&" +
               "socket_rcvbuf=800000";
 
@@ -956,7 +1168,7 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   properties.setProperty("socket_rcvbuf", "900000");
   try (Connection conn = DriverManager.getConnection(url, properties)) {
       // Connection will use socket_rcvbuf=800000 and jdbc_ignore_unsupported_values=true
-      // Endpoints: my-server:8443 protocol: http (not secure)
+      // Endpoints: my-server:8443 protocol: https
       // Database: default
   }
   ```
@@ -996,7 +1208,7 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   | String         | ✅            | VARCHAR        | java.lang.String | VARCHAR        | java.lang.String |
   | FixedString    | ✅            | VARCHAR        | java.lang.String | VARCHAR        | java.lang.String |
 
-  * تتم قراءة `FixedString` كما هي في كلا الإصدارين. على سبيل المثال، ستُقرأ `FixedString(10)` للقيمة `'John'` على أنها `'John\0\0\0\0\0\0\0\0\0'`.
+  * يختلف نص `FixedString`: إذ يقرؤه V1 كما هو، بينما تزيل الدالتان `getString(...)` و`getObject(...)` في V2 (عندما تُعيد `String`) الحشو اللاحق `\0` وأي محرف متعدد البايتات غير مكتمل في النهاية. على سبيل المثال، تُقرأ `FixedString(10)` للقيمة `'John'` على أنها `'John\0\0\0\0\0\0'` في V1 وعلى أنها `'John'` في V2. أما في V2، فتُعيد `getBytes(...)` البايتات كلها وعددها `N`.
   * عند استخدام `PreparedStatement#setBytes`، سيتم تحويله إلى `unhex('<hex_string>')` ثم تُقرأ القيمة كنوع `String`.
   * تُخزَّن السلاسل النصية بترميز UTF-8.
 
@@ -1059,17 +1271,18 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
 
   | نوع ClickHouse          | متوافق مع V1 | نوع JDBC ‏(V2)    | فئة Java ‏(V2)        | نوع JDBC ‏(V1)    | صنف Java (V1)         |
   | ----------------------- | ------------ | ----------------- | --------------------- | ----------------- | --------------------- |
-  | JSON                    | ❌            | OTHER             | java.lang.String      | غير مدعوم         | غير مدعوم             |
+  | JSON                    | ❌            | OTHER             | java.util.Map         | غير مدعوم         | غير مدعوم             |
   | AggregateFunction       | ✅            | OTHER             | (التمثيل الثنائي)     | OTHER             | (التمثيل الثنائي)     |
   | SimpleAggregateFunction | ✅            | (النوع المُغلَّف) | (الفئة المُغلَّفة)    | (النوع المُغلَّف) | (الفئة المُغلَّفة)    |
   | UUID                    | ✅            | OTHER             | java.util.UUID        | VARCHAR           | java.util.UUID        |
   | IPv4                    | ✅            | OTHER             | java.net.Inet4Address | VARCHAR           | java.net.Inet4Address |
-  | IPv6                    | ✅            | OTHER             | java.net.Inet6Address | VARCHAR           | java.net.Inet6Address |
+  | IPv6                    | ❌            | OTHER             | java.net.InetAddress  | VARCHAR           | java.net.Inet6Address |
   | Dynamic                 | ❌            | OTHER             | java.Object           | غير مدعوم         | غير مدعوم             |
   | Variant                 | ❌            | OTHER             | java.Object           | غير مدعوم         | غير مدعوم             |
 
   * يستخدم V1 النوع `VARCHAR` مع `UUID`، لكنه يعيد دائمًا الكائن `java.util.UUID`. ويعالج V2 هذا الأمر من خلال تعيين `UUID` إلى `OTHER`، ثم يعيد الكائن `java.util.UUID`.
   * يستخدم V1 النوع `VARCHAR` مع `IPv4` و`IPv6`، لكنه يعيد دائمًا الكائنين `java.net.Inet4Address` و`java.net.Inet6Address`. ويعالج V2 هذا الأمر من خلال تعيين `IPv4` و`IPv6` إلى `OTHER`، ثم يعيد الكائنين `java.net.Inet4Address` و`java.net.Inet6Address`.
+  * يعيد V2 قيمة `IPv6` من نوع IPv4-mapped (`::ffff:a.b.c.d`) على هيئة `java.net.Inet4Address`، بينما يعيدها V1 على هيئة `java.net.Inet6Address`. استخدم `getObject(columnIndex, Inet6Address.class)` للحصول دائمًا على `java.net.Inet6Address`.
   * `Dynamic` و`Variant` نوعان جديدان في V2. ولا يدعمهما V1.
   * يعتمد `JSON` على النوع `Dynamic`. لذلك فهو مدعوم فقط في V2.
   * يمكن قراءة قيم IPv4 وIPv6 على هيئة `byte[]` باستخدام الدالة `getBytes(columnIndex)`. ومع ذلك، يُوصى باستخدام الفئات المخصّصة لهذه الأنواع.
