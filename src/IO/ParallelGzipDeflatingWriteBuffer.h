@@ -6,8 +6,6 @@
 #include <IO/WriteBufferDecorator.h>
 #include <Common/threadPoolCallbackRunner.h>
 
-#include <zlib.h>
-
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -38,15 +36,16 @@ public:
         size_t num_threads_,
         bool compress_empty_ = true,
         std::string filename_ = "")
-        /// Stage about `num_threads` blocks per pass so a single parallel pass keeps the pool busy
-        /// while bounding the working memory. NOLINT: std::move on a forwarding reference is intentional.
+        /// Staging starts at one block and doubles after every full pass, up to about `num_threads` blocks.
+        /// NOLINT: std::move on a forwarding reference is intentional.
         : WriteBufferWithOwnMemoryDecorator(
               std::move(out_), /// NOLINT(bugprone-move-forwarding-reference)
-              std::min(std::max<size_t>(num_threads_, 1), MAX_STAGING_BLOCKS) * BLOCK_SIZE)
+              BLOCK_SIZE)
         , compression_level(compression_level_)
         , compress_empty(compress_empty_)
         , filename(std::move(filename_))
     {
+        enableAdaptiveBufferGrowth(true, std::min(std::max<size_t>(num_threads_, 1), MAX_STAGING_BLOCKS) * BLOCK_SIZE);
         /// The gzip header is written lazily, on the first byte of output, so that with
         /// `compress_empty = false` a buffer that never receives any data emits nothing at all.
     }
@@ -67,9 +66,7 @@ private:
     void writeHeader();
     void ensureHeaderWritten();
     void writeTrailer();
-    void deflateEngine(z_stream & strm, WriteBuffer & out_buf, int flush);
-    CompressedBuf compressBlock(unsigned char * in_buf, size_t in_len, bool last_block_flag);
-    static size_t calcCheck(const unsigned char * buf, size_t len);
+    CompressedBuf compressBlock(unsigned char * in_buf, size_t in_len, bool last_block_flag) const;
     void compressAndWrite(unsigned char * in_buf, size_t in_len, bool final_compression_flag);
     void compressAndWriteImpl(unsigned char * in_buf, size_t in_len, bool final_compression_flag);
 
@@ -84,7 +81,8 @@ private:
     std::string filename;
     /// Number of compression passes whose output has been written to the nested buffer.
     size_t passes_written = 0;
-    uint64_t check = crc32_z(0L, Z_NULL, 0);
+    /// CRC-32 of the data.
+    UInt32 check = 0;
     uintmax_t ulen = 0;
 
     /// Runs block deflation on the shared IO thread pool (created lazily on first use).

@@ -25,7 +25,11 @@ keywords: ['ClickStack', '演示日']
 
 已跳过的桶让由此产生的积压一目了然。值为 7 表示错过了 7 个已调度的评估窗口，这些窗口随后才得到处理。
 
-**相关 PR：** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 告警评估读取模型及 GET /alerts/:id/evaluations，[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) 在 AlertHistory 中持久化告警评估错误和数据分析信息，[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 带评估历史记录的告警详情页
+<Note>
+  评估历史记录可在告警详情页中查看。`GET /alerts/:id/evaluations` 端点仅供 UI 内部使用，不属于公开的 ClickStack API (`/api/v2`) ，也不会通过 ClickHouse Cloud API 对外提供。你无法使用 API key 通过此端点获取评估历史记录。
+</Note>
+
+**相关 PR：** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 告警评估读取模型及 UI 内部端点，[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) 在 AlertHistory 中持久化告警评估错误和数据分析信息，[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 带评估历史记录的告警详情页
 
 ## 使用评估衡量 MCP 中指标工具的采用情况 {#measuring-metric-tool-adoption-in-the-mcp-with-evals}
 
