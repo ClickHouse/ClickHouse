@@ -65,7 +65,7 @@ static std::pair<FileCachePtr, FileCacheSettings> getCache(
                     "in server configuration file");
             }
             /// Compatibility prefix.
-            cache_path_prefix_if_relative = pathToGenericString(pathFromString(context->getPath()) / "caches");
+            cache_path_prefix_if_relative = pathToGenericString(std::filesystem::absolute(pathFromString(context->getPath())) / "caches");
         }
         else
         {
@@ -78,7 +78,7 @@ static std::pair<FileCachePtr, FileCacheSettings> getCache(
     }
     else
     {
-        cache_path_prefix_if_relative =  pathToGenericString(pathFromString(context->getPath()) / "caches");
+        cache_path_prefix_if_relative =  pathToGenericString(std::filesystem::absolute(pathFromString(context->getPath())) / "caches");
     }
 
     if (predefined_configuration)

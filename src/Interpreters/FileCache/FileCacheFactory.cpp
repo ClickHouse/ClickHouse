@@ -272,7 +272,7 @@ std::string getPathPrefixForRelativeCachePath(ContextPtr context)
     if (!config_fs_caches_dir.empty())
         return config_fs_caches_dir;
 
-    return pathToGenericString(pathFromString(context->getPath()) / "caches");
+    return pathToGenericString(std::filesystem::absolute(pathFromString(context->getPath())) / "caches");
 }
 
 }
