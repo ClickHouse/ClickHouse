@@ -28,6 +28,7 @@ protected:
     void consume(Chunk chunk) override;
     bool canGenerate() override;
     Chunk generate() override;
+    bool passesMarkers() const override { return true; }
 
 private:
     ArrayJoinActionPtr array_join;
