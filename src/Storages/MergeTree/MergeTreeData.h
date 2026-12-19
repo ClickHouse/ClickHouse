@@ -1468,12 +1468,15 @@ public:
     /// A different partition key is an error unless `allow_different_partition_key` is set. A caller that sets it
     /// must check `hasSamePartitionKey`, and find the partition of every part with `getPartitionOfAdoptedParts`
     /// if the partition keys are different.
+    /// `local_context` is the context of the query: a replica that replays a committed DDL of a `Replicated` database
+    /// (`isSecondaryDDLReplay`) does not check the time zones of the columns of the key expressions: the initiator, possibly of an
+    /// older version, already decided.
     MergeTreeData & checkStructureAndGetMergeTreeData(
         const StoragePtr & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
-        bool allow_different_partition_key = false) const;
+        bool allow_different_partition_key = false, const ContextPtr & local_context = nullptr) const;
     MergeTreeData & checkStructureAndGetMergeTreeData(
         IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
-        bool allow_different_partition_key = false) const;
+        bool allow_different_partition_key = false, const ContextPtr & local_context = nullptr) const;
 
     /// Whether the partition keys of two tables have the same definition.
     static bool hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs);
