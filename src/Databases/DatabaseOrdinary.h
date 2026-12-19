@@ -9,6 +9,8 @@
 namespace DB
 {
 
+class StorageMergeTree;
+
 /** Default engine of databases.
   * It stores tables list in filesystem using list of .sql files,
   *  that contain declaration of table represented by SQL ATTACH TABLE query.
@@ -123,6 +125,14 @@ public:
     /// table before their side effects.
     static bool isTableReadonlyAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context);
 
+    bool shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const;
+    StoragePtr createLazyTable(
+        ContextPtr local_context,
+        const QualifiedTableName & name,
+        const ASTPtr & ast,
+        LoadingStrictnessLevel mode,
+        std::shared_ptr<StorageMergeTree> prepared_storage = {}) const;
+
 protected:
     /// Erase pending async load/startup task references for a table. Must hold `mutex`.
     /// Shared by detachTableUnlocked and the Atomic rename detach path (issue #91777).
@@ -166,13 +176,6 @@ protected:
     std::unordered_map<String, ASTPtr> lazy_replicated_create_queries TSA_GUARDED_BY(mutex);
 
 private:
-    bool shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const;
-    void loadTableLazy(
-        ContextMutablePtr local_context,
-        const QualifiedTableName & name,
-        const ASTPtr & ast,
-        LoadingStrictnessLevel mode);
-
     void convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name);
     void restoreMetadataAfterConvertingToReplicated(StoragePtr table, const QualifiedTableName & name);
     /// The flag lives in the table's data directory. Take the create query for a table that is not

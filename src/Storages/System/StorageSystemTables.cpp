@@ -776,7 +776,9 @@ protected:
 
                 if (columns_mask[src_index++])
                 {
-                    if (metadata_snapshot && table->supportsReplication())
+                    const auto * proxy = dynamic_cast<const StorageProxy *>(table.get());
+                    const auto storage = proxy && proxy->isLazyStandIn() ? proxy->tryGetNested() : table;
+                    if (metadata_snapshot && storage && storage->supportsReplication())
                         res_columns[res_index++]->insert(metadata_snapshot->metadata_version);
                     else
                         res_columns[res_index++]->insertDefault();

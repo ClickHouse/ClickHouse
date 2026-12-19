@@ -14,6 +14,7 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/Context.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <base/isSharedPtrUnique.h>
 #include <Common/PoolId.h>
@@ -307,14 +308,15 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
         return table_data_path_saved;
     };
 
-    auto attach = [](DatabaseAtomic & db, const String & table_name_, const String & table_data_path_, const StoragePtr & table_) TSA_REQUIRES(db.mutex)
+    auto attach = [](DatabaseAtomic & db, const String & table_name_, const String & table_data_path_, const StoragePtr & table_,
+                     const String & previous_target) TSA_REQUIRES(db.mutex)
     {
         db.tables.emplace(table_name_, table_);
         if (table_data_path_.empty())
             return;
         db.table_name_to_path.emplace(table_name_, table_data_path_);
         if (table_->storesDataOnDisk())
-            db.tryCreateSymlink(table_);
+            db.tryCreateSymlink(table_, /*if_data_path_exist=*/false, previous_target);
     };
 
     auto assert_can_move_mat_view = [inside_database](const StoragePtr & table_)
@@ -380,6 +382,9 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     if (!inside_database && !exchange)
         other_db.checkTablesLimitUnlocked();
 
+    const auto table_symlink_target = tryReadLazyTableSymlink(table);
+    const auto other_table_symlink_target = exchange ? other_db.tryReadLazyTableSymlink(other_table) : String{};
+
     /// Table renaming actually begins here
     auto txn = local_context->getZooKeeperMetadataTransaction();
     if (txn && !local_context->isInternalSubquery())
@@ -410,9 +415,9 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
             DatabaseCatalog::instance().updateUUIDMapping(other_table->getStorageID().uuid, shared_from_this(), other_table);
     }
 
-    attach(other_db, to_table_name, table_data_path, table);
+    attach(other_db, to_table_name, table_data_path, table, table_symlink_target);
     if (exchange)
-        attach(*this, table_name, other_table_data_path, other_table);
+        attach(*this, table_name, other_table_data_path, other_table, other_table_symlink_target);
 }
 
 void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const StoragePtr & table,
@@ -656,17 +661,41 @@ void DatabaseAtomic::stopLoading()
     DatabaseOrdinary::stopLoading();
 }
 
-void DatabaseAtomic::tryCreateSymlink(const StoragePtr & table, bool if_data_path_exist)
+String DatabaseAtomic::tryReadLazyTableSymlink(const StoragePtr & table) const
+{
+    const auto * proxy = dynamic_cast<const StorageProxy *>(table.get());
+    if (!proxy || !proxy->isLazyStandIn() || proxy->tryGetDataPaths())
+        return {};
+
+    const auto db_disk = getDisk();
+    const auto link = path_to_table_symlinks / escapeForFileName(table->getStorageID().getTableName());
+    if (!db_disk->isSymlinkSupported() || !db_disk->isSymlinkNoThrow(pathToGenericString(link)))
+        return {};
+
+    try
+    {
+        return pathToGenericString(pathFromString(db_disk->getPath()) / link.parent_path() / pathFromString(db_disk->readSymlink(link)));
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log);
+        return {};
+    }
+}
+
+void DatabaseAtomic::tryCreateSymlink(const StoragePtr & table, bool if_data_path_exist, const String & previous_target)
 {
     auto db_disk = getDisk();
 
     if (!db_disk->isSymlinkSupported())
         return;
 
-    if (table->getDataPaths().empty())
+    const auto paths = table->tryGetDataPaths();
+    const auto & target = paths && !paths->empty() ? paths->front() : previous_target;
+    if (target.empty())
         return;
 
-    const auto table_data_path = pathFromString(table->getDataPaths().front()).lexically_normal();
+    const auto table_data_path = pathFromString(target).lexically_normal();
 
     try
     {

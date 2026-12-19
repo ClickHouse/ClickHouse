@@ -1456,7 +1456,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         context,
         date_column_name,
         merging_params,
-        std::move(storage_settings));
+        std::move(storage_settings),
+        args.defer_data_load);
 }
 
 
@@ -1475,6 +1476,7 @@ void registerStorageMergeTree(StorageFactory & factory)
         .stores_data_on_disk = true,
         .supports_temporary = true,
         .supports_quantized_codec = true,
+        .supports_lazy_attach = true,
     };
 
     factory.registerStorage("MergeTree", create, SecretArgumentsSpec{}, features, Documentation{
@@ -4607,6 +4609,7 @@ This is a very inefficient way to select data. Don't use it for large tables.
     features.supports_unique_key = false;
     /// A replicated/shared MergeTree is not a lightweight session object and must not be a temporary table.
     features.supports_temporary = false;
+    features.supports_lazy_attach = false;
 
     factory.registerStorage("ReplicatedMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(
