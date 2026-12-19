@@ -555,7 +555,8 @@ StorageObjectStorageQueue::StreamingTasks StorageObjectStorageQueue::createStrea
     for (size_t i = 0; i < count; ++i)
     {
         auto * task = tasks.emplace_back(std::make_unique<StreamingTask>()).get();
-        task->holder = getContext()->getSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, task, i]{ threadFunc(*task, i); });
+        /// Message-broker streaming loops run on the dedicated MessageBrokerSchedulePool, like RabbitMQ/NATS/Kafka.
+        task->holder = getContext()->getMessageBrokerSchedulePool()->createTask(getStorageID(), "ObjectStorageQueueStreamingTask", [this, task, i]{ threadFunc(*task, i); });
         /// Otherwise `SYSTEM START`/`SYSTEM REFRESH` can schedule the task before the caller is ready.
         task->holder->deactivate();
     }
