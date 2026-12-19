@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 namespace misa77
@@ -123,7 +124,9 @@ namespace misa77
 
         uint64_t miss_run = 0;
 
-        std::vector<std::array<uint16_t, hashtab_wid>> hashtab(hash_siz);
+        // Values below hashtab_wid count the positions inserted so far. Once a row is full,
+        // hashtab_wid plus the next slot keeps the ring position distinct from a partial row.
+        auto hashtab = std::make_unique_for_overwrite<std::array<uint16_t, hashtab_wid>[]>(hash_siz);
         std::vector<uint8_t> hashtab_idx(hash_siz);
 
         // Last remembered below-threshold match
@@ -145,10 +148,10 @@ namespace misa77
                 for (uint64_t i = 0; i < batch; i++)
                 {
                     uint32_t hsh = hash4(loadu4(src + hpos + i));
-                    hashtab[hsh][hashtab_idx[hsh]] = uint16_t(hpos + i); // We just store the lowest 2 bytes
-                    hashtab_idx[hsh] = (hashtab_idx[hsh] == hashtab_wid - 1
-                                            ? uint8_t(0)
-                                            : hashtab_idx[hsh] + 1); // Just cycle the pointer in the ring buffer
+                    const uint8_t index = hashtab_idx[hsh];
+                    const uint8_t slot = index < hashtab_wid ? index : static_cast<uint8_t>(index - hashtab_wid);
+                    hashtab[hsh][slot] = uint16_t(hpos + i);
+                    hashtab_idx[hsh] = index == 2 * hashtab_wid - 1 ? uint8_t(hashtab_wid) : uint8_t(index + 1);
                 }
                 hpos += batch;
             }
@@ -169,11 +172,12 @@ namespace misa77
             }
             else if (pos > hashtab_lag) [[likely]]
             {
-// MLP
-#pragma GCC unroll hashtab_wid
-                for (uint8_t i = 0; i < hashtab_wid; i++)
+                const uint8_t count = hashtab_idx[hsh];
+                for (uint8_t i = 0; i < hashtab_wid and i <= count; i++)
                 {
-                    uint16_t d = uint16_t(pos - hashtab[hsh][i] - hashtab_lag - 1);
+                    // All unused slots in a partial row used to be zero. Try that position once, last.
+                    const uint16_t offset = i == count ? 0 : hashtab[hsh][i];
+                    uint16_t d = uint16_t(pos - offset - hashtab_lag - 1);
 
                     // Guaranteed to lie within `[pos - 2^16 - hashtab_lag, pos - hashtab_lag)`
                     uint64_t ilst = (pos - hashtab_lag - 1 - d);
@@ -210,10 +214,12 @@ namespace misa77
                     uint32_t val = loadu4(src + npos);
                     uint32_t hsh = hash4(val);
                     typename isa_lib::vec reg = isa_lib::loadvec(src + npos);
-#pragma GCC unroll hashtab_wid
-                    for (uint8_t i = 0; i < hashtab_wid; i++)
+                    const uint8_t count = hashtab_idx[hsh];
+                    for (uint8_t i = 0; i < hashtab_wid and i <= count; i++)
                     {
-                        uint16_t d = uint16_t(npos - hashtab[hsh][i] - hashtab_lag - 1);
+                        // All unused slots in a partial row used to be zero. Try that position once, last.
+                        const uint16_t offset = i == count ? 0 : hashtab[hsh][i];
+                        uint16_t d = uint16_t(npos - offset - hashtab_lag - 1);
 
                         // Guaranteed to lie within `[npos - 2^16 - hashtab_lag, npos - hashtab_lag)`
                         uint64_t ilst = (npos - hashtab_lag - 1 - d);
