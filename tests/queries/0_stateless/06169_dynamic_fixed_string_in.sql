@@ -115,3 +115,45 @@ SELECT (tuple('ab'), 1) IN ((tuple(x), 1), (tuple('zz'), 2)), (tuple('zz'), 2) I
 
 WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
 SELECT (('ab', toUInt8(1)), 2) IN (((x, 257), 2)), (('ab', toUInt8(1)), 2) IN (((x, 1), 2));
+
+-- A packed tuple key must keep both spellings accepted by IN.
+DROP TABLE IF EXISTS review_dynamic_tuple_pk;
+CREATE TABLE review_dynamic_tuple_pk (k Tuple(s String, n UInt8))
+ENGINE = MergeTree ORDER BY tuple(k) SETTINGS index_granularity = 1;
+INSERT INTO review_dynamic_tuple_pk VALUES (('ab', 1)), (('ab\0\0', 1)), (('ac', 1));
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT count() FROM review_dynamic_tuple_pk WHERE k IN ((x, 1))
+SETTINGS use_primary_key = 0;
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT count() FROM review_dynamic_tuple_pk WHERE k IN ((x, 1))
+SETTINGS use_primary_key = 1;
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT count() FROM review_dynamic_tuple_pk WHERE k IN (SELECT x, 1)
+SETTINGS use_primary_key = 0;
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT count() FROM review_dynamic_tuple_pk WHERE k IN (SELECT x, 1)
+SETTINGS use_primary_key = 1;
+DROP TABLE review_dynamic_tuple_pk;
+
+-- Keep FixedString widths through nullable tuples, including when NULL participates in the set.
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT toNullable(tuple('ab')) = toNullable(tuple(x)),
+       toNullable(tuple('ab')) IN (toNullable(tuple(x))),
+       toNullable(tuple('ab')) IN (SELECT toNullable(tuple(x))) SETTINGS transform_null_in = 0;
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT toNullable(tuple('ab')) IN (toNullable(tuple(x))),
+       toNullable(tuple('ab')) IN (SELECT toNullable(tuple(x)))
+SETTINGS transform_null_in = 1;
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT toNullable(tuple('ab', 1)) IN (toNullable(tuple(x, 1))),
+       toNullable(tuple('ab', 1)) IN (SELECT toNullable(tuple(x, 1))),
+       toNullable(tuple('ab', 2)) IN (SELECT toNullable(tuple(x, 1)))
+SETTINGS transform_null_in = 1;
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT (toNullable(tuple('ab')), 1) IN ((toNullable(tuple(x)), 1)),
+       (toNullable(tuple('ab')), 1) IN (SELECT toNullable(tuple(x)), 1);
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x,
+     if(number = 0, NULL, tuple(if(number = 1, 'ab', 'ac'))) AS k
+SELECT number, k IN (toNullable(tuple(x))), k IN (SELECT toNullable(tuple(x))),
+       k IN (toNullable(tuple(x)), NULL), k NOT IN (toNullable(tuple(x)), NULL)
+FROM numbers(3) ORDER BY number SETTINGS transform_null_in = 1;

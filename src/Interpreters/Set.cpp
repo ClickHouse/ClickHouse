@@ -625,7 +625,7 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
 
     if (keys_size == 1 && isDynamic(data_types.front()))
         recordDynamicFixedStringWidths(*holder.key_columns.front());
-    else if (keys_size > 1 || isTuple(data_types.front()))
+    else if (keys_size > 1 || isTuple(removeNullable(data_types.front())))
         recordTupleWidths(holder.key_columns);
 
     if (!disk_set_builder && isSpillNeededBeforeInsert(holder.key_columns, rows))
@@ -933,6 +933,8 @@ void Set::recordTupleWidths(const ColumnRawPtrs & keys)
     {
         if (const auto * dynamic = typeid_cast<const ColumnDynamic *>(&field))
             dynamic_keys.push_back(dynamic);
+        else if (const auto * nullable = typeid_cast<const ColumnNullable *>(&field))
+            self(self, nullable->getNestedColumn());
         else if (const auto * tuple = typeid_cast<const ColumnTuple *>(&field))
             for (const auto & child : tuple->getColumns())
                 self(self, *child);
@@ -965,8 +967,13 @@ void Set::matchTupleKeys(
     Columns probes;
     auto collect = [&](auto && self, const IDataType & target, const DataTypePtr & type, const ColumnPtr & probe) -> bool
     {
+        /// A probe can still be nullable after the set has stripped its outer null map.
+        if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&target))
+            return self(self, *nullable->getNestedType(), type, probe);
         if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&target))
         {
+            if (const auto * nullable = typeid_cast<const ColumnNullable *>(probe.get()))
+                return self(self, target, removeNullable(type), nullable->getNestedColumnPtr());
             const auto * source = typeid_cast<const DataTypeTuple *>(type.get());
             if (!source || source->getElements().size() != tuple->getElements().size())
                 return false;
@@ -1032,6 +1039,13 @@ void Set::matchTupleKeys(
             size_t leaf = 0;
             auto build_key = [&](auto && self, const DataTypePtr & target, const IColumn & key) -> ColumnPtr
             {
+                if (const auto * nullable = typeid_cast<const DataTypeNullable *>(target.get()))
+                {
+                    const auto & column = assert_cast<const ColumnNullable &>(key);
+                    auto nested = self(self, nullable->getNestedType(), column.getNestedColumn());
+                    const auto * map = column.tryGetNullMapColumn();
+                    return ColumnNullable::create(std::move(nested), map ? map->index(*selector, 0) : nullptr);
+                }
                 if (const auto * tuple = typeid_cast<const DataTypeTuple *>(target.get()))
                 {
                     const auto & fields = assert_cast<const ColumnTuple &>(key);

@@ -276,7 +276,7 @@ DataTypePtr storageTypeForMember(const DataTypePtr & current, const SetMember & 
     if (isString(removeLowCardinalityAndNullable(current)) && isDynamicFixedStringMember(member))
         return make_intrusive<DataTypeDynamic>();
 
-    const auto * target = typeid_cast<const DataTypeTuple *>(current.get());
+    const auto * target = getTupleType(current);
     if (!target)
         return current;
     const auto * source = getTupleType(member.type);
@@ -290,9 +290,10 @@ DataTypePtr storageTypeForMember(const DataTypePtr & current, const SetMember & 
         types[i] = storageTypeForMember(types[i], {fields.getColumnPtr(i), source->getElements()[i]});
     if (types == target->getElements())
         return current;
-    if (target->hasExplicitNames())
-        return make_intrusive<DataTypeTuple>(types, target->getElementNames());
-    return make_intrusive<DataTypeTuple>(types);
+    DataTypePtr tuple = target->hasExplicitNames()
+        ? make_intrusive<DataTypeTuple>(types, target->getElementNames())
+        : make_intrusive<DataTypeTuple>(types);
+    return current->isNullable() ? makeNullable(tuple) : tuple;
 }
 
 /// Preserve a FixedString alternative without bypassing conversion checks
@@ -304,12 +305,12 @@ std::optional<ColumnPtr> convertSetMember(
     {
         if (isDynamicFixedStringMember(member) && isDynamic(storage))
             return member.column;
-        if (const auto * dest = typeid_cast<const DataTypeTuple *>(storage.get()))
+        if (const auto * dest = getTupleType(storage); dest && !member.column->isNullAt(0))
         {
             const auto * source = getTupleType(member.type);
-            if (!source || source->getElements().size() != dest->getElements().size() || member.column->isNullAt(0))
+            if (!source || source->getElements().size() != dest->getElements().size())
                 return std::nullopt;
-            const auto & probe_types = assert_cast<const DataTypeTuple &>(*probe).getElements();
+            const auto & probe_types = assert_cast<const DataTypeTuple &>(*removeNullable(probe)).getElements();
             ColumnPtr holder;
             const auto & fields = getMemberTuple(member.column, holder);
             Columns converted;
@@ -322,7 +323,8 @@ std::optional<ColumnPtr> convertSetMember(
                     return std::nullopt;
                 converted.push_back(std::move(*field));
             }
-            return ColumnTuple::create(std::move(converted));
+            ColumnPtr tuple = ColumnTuple::create(std::move(converted));
+            return storage->isNullable() ? makeNullable(tuple) : tuple;
         }
     }
 
@@ -379,7 +381,11 @@ ColumnsWithTypeAndName createBlockFromCollection(
         if (lhs_tuple)
         {
             const auto & lhs_tuple_element_types = lhs_tuple->getElements();
-            MutableColumnPtr column = lhs_type->createColumn();
+            auto storage = lhs_type;
+            for (const auto & member : members)
+                storage = storageTypeForMember(storage, member);
+            const auto & storage_types = assert_cast<const DataTypeTuple &>(*removeNullable(storage)).getElements();
+            MutableColumnPtr column = storage->createColumn();
             column->reserve(members.size());
             auto & nullable_column = assert_cast<ColumnNullable &>(*column);
 
@@ -416,11 +422,8 @@ ColumnsWithTypeAndName createBlockFromCollection(
                 bool skip_tuple_value = false;
                 for (size_t i = 0; i < rhs_tuple_element_types.size(); ++i)
                 {
-                    auto converted = convertColumnToTypeCheckEnum(
-                        *member_tuple.getColumnPtr(i),
-                        rhs_tuple_element_types[i],
-                        lhs_tuple_element_types[i],
-                        params.forbid_unknown_enum_values);
+                    auto converted = convertSetMember(
+                        {member_tuple.getColumnPtr(i), rhs_tuple_element_types[i]}, lhs_tuple_element_types[i], storage_types[i], params);
 
                     /// `convertColumnToTypeCheckEnum` reports a value that the field cannot hold,
                     /// including a NULL in a non-nullable field, as not representable.
@@ -449,7 +452,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
             }
 
             ColumnsWithTypeAndName res(1);
-            res[0].type = lhs_type;
+            res[0].type = storage;
             res[0].column = std::move(column);
             return res;
         }

@@ -4588,6 +4588,11 @@ void KeyCondition::prepareSetAtomsForIn(
     if (!prepared_set->hasExplicitSetElements())
         return;
 
+    /// A Dynamic FixedString can match several String spellings, including inside a tuple.
+    /// Converting each set element to a single key point would prune matching rows.
+    if (prepared_set->hasDynamicFixedStringKeys())
+        return;
+
     /** Try to convert set columns to primary key columns.
       * Example: SELECT id FROM test_table WHERE id IN (SELECT 1);
       * In this example table `id` column has type UInt64, Set column has type UInt8. To use index
