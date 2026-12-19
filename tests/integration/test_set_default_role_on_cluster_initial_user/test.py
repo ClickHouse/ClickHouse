@@ -29,6 +29,8 @@ def started_cluster():
 def cleanup():
     yield
     node.query("DROP TABLE IF EXISTS t SYNC")
+    node.query("DROP DATABASE IF EXISTS hint_tenant SYNC")
+    node.query("DROP DATABASE IF EXISTS hint_vault SYNC")
     node.query("DROP USER IF EXISTS u, other ON CLUSTER cluster")
     node.query("DROP ROLE IF EXISTS r ON CLUSTER cluster")
 
@@ -95,3 +97,34 @@ def test_hosts_check_deduplicate_columns_as_the_user():
         settings=ENTRY_VERSION,
     )
     assert rows() == "3"
+
+
+# The hosts run the query as the user, so their error for a missing table or database suggests only the names the
+# user may see. A host that runs it without the user suggests none (06169_on_cluster_table_name_hints_access).
+def test_hosts_filter_name_hints_as_the_user():
+    node.query("CREATE DATABASE hint_tenant ENGINE = Atomic")
+    node.query("CREATE DATABASE hint_vault ENGINE = Atomic")
+    node.query("CREATE TABLE hint_vault.ledger (x UInt8) ENGINE = Memory")
+    node.query("CREATE USER u")
+    node.query("GRANT CLUSTER ON *.* TO u")
+    node.query("GRANT DROP TABLE ON hint_tenant.* TO u")
+    node.query("GRANT DROP TABLE ON hint_vaulq.* TO u")
+
+    missing_table = "DROP TABLE hint_tenant.ledger ON CLUSTER cluster"
+    missing_database = "DROP TABLE hint_vaulq.ledger ON CLUSTER cluster"
+
+    # `hint_vault` is hidden from the user.
+    for query, code in [
+        (missing_table, "UNKNOWN_TABLE"),
+        (missing_database, "UNKNOWN_DATABASE"),
+    ]:
+        error = node.query_and_get_error(query, user="u", settings=ENTRY_VERSION)
+        assert "There was an error on" in error and code in error
+        assert "hint_vault" not in error
+
+    # Once the user may see it, the hosts suggest it.
+    node.query("GRANT SHOW TABLES ON hint_vault.* TO u")
+    error = node.query_and_get_error(missing_table, user="u", settings=ENTRY_VERSION)
+    assert "Maybe you meant hint_vault.ledger?" in error
+    error = node.query_and_get_error(missing_database, user="u", settings=ENTRY_VERSION)
+    assert "Maybe you meant hint_vault?" in error
