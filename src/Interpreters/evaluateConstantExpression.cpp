@@ -783,7 +783,7 @@ namespace
                 {
                     ActionsDAG::Node empty_const;
                     empty_const.type = ActionsDAG::ActionType::COLUMN;
-                    empty_const.result_type = std::make_shared<DataTypeString>();
+                    empty_const.result_type = make_intrusive<DataTypeString>();
                     empty_const.column = empty_const.result_type->createColumnConst(1, Field(String()));
                     if (auto val = analyzeConstant(arg_node, &empty_const, matches))
                         return DisjunctionList{ConjunctionMap{std::move(*val)}};
