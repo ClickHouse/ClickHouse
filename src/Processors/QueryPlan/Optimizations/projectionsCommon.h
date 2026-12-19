@@ -9,7 +9,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 
 #include <expected>
-#include <unordered_map>
+#include <optional>
 
 namespace DB
 {
@@ -74,16 +74,7 @@ struct ProjectionCandidate
     /// Estimated total marks to read (including parent and projection)
     size_t sum_marks = 0;
 
-    /// Number of parts, marks, and ranges selected during projection read
-    size_t selected_parts = 0;
-    size_t selected_marks = 0;
-    size_t selected_ranges = 0;
-    size_t selected_rows = 0;
-
-    /// Number of parent parts fully pruned by this projection
-    size_t filtered_parts = 0;
-
-    /// If applicable, pointing to projection stats for EXPLAIN projections = 1 introspection
+    /// Points to the entry in `EXPLAIN projections = 1` while the candidate is eligible for reading.
     ReadFromMergeTree::ProjectionStat * stat = nullptr;
 
     /// Analysis result, separate for parts with and without projection.
@@ -113,32 +104,52 @@ const ProjectionCandidate * findCandidate(const Candidates & candidates, const P
 void recordHypotheticalOutcome(
     HypotheticalProjection & hypothetical, const UseProjectionsResult & result, const ProjectionCandidate * candidate, bool chosen);
 
-/// Removes parts not in valid_parts from reading_select_result and updates related counters.
-/// Returns the number of parts removed.
-size_t filterPartsByProjection(
-    ReadFromMergeTree::AnalysisResult & reading_select_result, const UnorderedSetWithMemoryTracking<const IMergeTreeDataPart *> & valid_parts);
+/// The projection pass can revisit a parent read. Only its last visit can decide which row filters run.
+void finalizeProjectionFilters(ReadFromMergeTree & reading, UseProjectionsResult & result);
+
+/// Leave the parent its fallback parts and retain the pruning history on a surviving read.
+void splitProjectionRead(
+    ReadFromMergeTree::AnalysisResult & parent, const ProjectionCandidate & candidate, const QueryPlanStepPtr & replacement);
+
+/// Part filtering by another candidate may have removed both fallback parts and already analyzed projection parts.
+using ParentPartsByPtr = UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, const RangesInDataPart *>;
+void refreshProjectionCandidate(ProjectionCandidate & candidate, const ParentPartsByPtr & parent_parts, UseProjectionsResult & result);
+
+template <typename Candidates>
+void refreshProjectionCandidates(Candidates & candidates, const ReadFromMergeTree::AnalysisResult & parent, UseProjectionsResult & result)
+{
+    ParentPartsByPtr parent_parts;
+    for (auto & candidate : candidates)
+    {
+        if (!candidate.stat)
+            continue;
+        if (candidate.parent_parts.empty()
+            && candidate.merge_tree_projection_select_result_ptr->parts_with_ranges.size() == parent.parts_with_ranges.size())
+            continue;
+        if (parent_parts.empty())
+        {
+            parent_parts.reserve(parent.parts_with_ranges.size());
+            for (const auto & part : parent.parts_with_ranges)
+                parent_parts.emplace(part.data_part.get(), &part);
+        }
+        refreshProjectionCandidate(candidate, parent_parts, result);
+    }
+}
 
 /// This function fills ProjectionCandidate structure for specified projection.
 /// It returns false if for some reason we cannot read from projection.
-/// `parent_mutations_snapshot` is the snapshot of the parent read: a part with a pending
-/// `RENAME COLUMN` / `DROP COLUMN` mutation is read from the parent part, not from its projection part.
-/// `top_k_filter_info` is the TopK stamp of the read the projection would replace (if any), so
-/// that the query condition cache consult inside the candidate analysis observes the same TopK
-/// gating and key salting as the read itself.
+/// Consult the parent read for pending mutations, the TopK filter and the query condition cache settings.
 /// `lazily_read_column_names` are the columns a lazy read reads from the projection parts the candidate serves, which
 /// each of those parts must have as well as `required_column_names`; a part without them is read from its parent part.
 bool analyzeProjectionCandidate(
+    ReadFromMergeTree & reading,
+    UseProjectionsResult & result,
     ProjectionCandidate & candidate,
     const MergeTreeDataSelectExecutor & reader,
-    const MergeTreeData::MutationsSnapshotPtr & parent_mutations_snapshot,
     MergeTreeData::MutationsSnapshotPtr empty_mutations_snapshot,
     const Names & required_column_names,
-    const StorageMetadataPtr & parent_metadata,
     ReadFromMergeTree::AnalysisResult & parent_reading_select_result,
     const SelectQueryInfo & projection_query_info,
-    const std::optional<TopKFilterInfo> & top_k_filter_info,
-    bool allow_query_condition_cache,
-    bool allow_top_k_prewhere_query_condition_cache,
     const ContextPtr & context,
     const HypotheticalProjection * hypothetical_projection = nullptr,
     const Names & lazily_read_column_names = {});
@@ -147,6 +158,7 @@ bool analyzeProjectionCandidate(
 /// Also collects projections to build filters that will be applied during MergeTree reading for fine-grained row-level filtering.
 void filterPartsAndCollectProjectionCandidates(
     ReadFromMergeTree & reading,
+    UseProjectionsResult & result,
     const ProjectionDescription & projection,
     const MergeTreeDataSelectExecutor & reader,
     MergeTreeData::MutationsSnapshotPtr empty_mutations_snapshot,

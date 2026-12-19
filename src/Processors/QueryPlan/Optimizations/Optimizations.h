@@ -523,6 +523,8 @@ struct UseProjectionsResult
 {
     std::optional<String> applied_projection;
     UnorderedMapWithMemoryTracking<String, String> projection_reject_reasons;
+    /// Whole-part pruning and row filters on the final parent read.
+    UnorderedSetWithMemoryTracking<String> used_filtering_projections;
 };
 
 UseProjectionsResult optimizeUseAggregateProjections(

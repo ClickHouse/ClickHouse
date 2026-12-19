@@ -32,8 +32,7 @@
 #include <Parsers/IAST.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 
-#include <unordered_map>
-#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <optional>
 
 namespace DB
 {
@@ -622,6 +621,7 @@ UseProjectionsResult optimizeUseNormalProjections(
                 MergeTreeDataSelectExecutor reader(reading->getMergeTreeData(), projection);
                 filterPartsAndCollectProjectionCandidates(
                     *reading,
+                    result,
                     *projection,
                     reader,
                     empty_mutations_snapshot,
@@ -644,111 +644,61 @@ UseProjectionsResult optimizeUseNormalProjections(
 
         MergeTreeDataSelectExecutor reader(reading->getMergeTreeData(), projection);
         bool analyzed = analyzeProjectionCandidate(
+            *reading,
+            result,
             candidate,
             reader,
-            reading->getMutationsSnapshot(),
             empty_mutations_snapshot,
             required_columns,
-            metadata,
             *parent_reading_select_result,
             projection_query_info,
-            reading->getTopKFilterInfo(),
-            reading->isQueryConditionCacheAllowed(),
-            reading->isTopKPrewhereQueryConditionCacheAllowed(),
             context,
             hypothetical.get(),
             lazy_read_from_projection_parts ? reading->getColumnsReadLazily() : Names{});
 
         if (!analyzed)
         {
-            result.projection_reject_reasons.try_emplace(projection->name, "no selected part has the projection materialized, or its analysis exceeded the read limits");
+            result.projection_reject_reasons.try_emplace(
+                projection->name, "no selected part has the projection materialized, or its analysis exceeded the read limits");
             continue;
         }
 
-        auto & stat = parent_reading_select_result->projection_stats.emplace_back();
-        stat.name = candidate.projection->name;
-        for (const auto & index_stat : candidate.merge_tree_projection_select_result_ptr->index_stats)
-        {
-            if (index_stat.type == ReadFromMergeTree::IndexType::PrimaryKey)
-            {
-                stat.condition = index_stat.condition;
-                stat.search_algorithm = index_stat.search_algorithm;
-            }
-        }
-        stat.selected_parts = candidate.selected_parts;
-        stat.selected_marks = candidate.selected_marks;
-        stat.selected_ranges = candidate.selected_ranges;
-        stat.selected_rows = candidate.selected_rows;
-        stat.filtered_parts = candidate.filtered_parts;
-        candidate.stat = &stat;
-
         LOG_DEBUG(logger, "Projection {} analyzed: {} marks, projection condition {}",
-            candidate.projection->name, candidate.sum_marks, stat.condition);
-
-        /// `forced` matters only with `relax_projection_checks`, which disables the skip-index pass below,
-        /// so the primary-key-only parent estimate is the final one here.
-        if (hypothetical && projection == &hypothetical->projection)
-        {
-            const size_t parent_reading_marks = parent_reading_select_result->selected_marks;
-            const bool sort_order_helps = projection_sort_order_useful(projection);
-            const bool worse_by_cost = !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, sort_order_helps);
-            hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || worse_by_cost);
-            hypothetical->outcome.serves_order = sort_order_helps;
-        }
+            candidate.projection->name, candidate.sum_marks, candidate.stat->condition);
     }
-
-    /// `analyzeProjectionCandidate` removes from the parent read the parts whose projection ranges are
-    /// empty, so a candidate analyzed earlier can still count such parts in `sum_marks` when it is not
-    /// materialized on them (`parent_parts`). The chosen projection reads only the surviving parent
-    /// parts (see `filterPartsByProjection` below), so recompute every candidate's parent contribution
-    /// from the surviving ranges before the candidates are compared with each other. Otherwise the
-    /// ranking depends on the declaration order of the projections.
-    auto refresh_candidate_costs = [&]
-    {
-        UnorderedMapWithMemoryTracking<const IMergeTreeDataPart *, size_t> parent_marks_by_part;
-        for (const auto & part : parent_reading_select_result->parts_with_ranges)
-            parent_marks_by_part[part.data_part.get()] = part.getMarksCount();
-
-        for (auto & candidate : candidates)
-        {
-            if (!candidate.stat || candidate.parent_parts.empty())
-                continue;
-
-            candidate.sum_marks = candidate.merge_tree_projection_select_result_ptr->selected_marks;
-            for (const auto * part : candidate.parent_parts)
-            {
-                if (auto it = parent_marks_by_part.find(part); it != parent_marks_by_part.end())
-                    candidate.sum_marks += it->second;
-            }
-        }
-    };
 
     /// Phase 2: pick the candidate with the smallest sum_marks. Break ties by preferring a
     /// candidate whose sort order matches the query's ORDER BY.
     auto choose_best_candidate = [&]
     {
+        refreshProjectionCandidates(candidates, *parent_reading_select_result, result);
         best_candidate = nullptr;
         for (auto & candidate : candidates)
         {
             if (!candidate.stat)
                 continue;
 
-            bool sort_order_helps = projection_sort_order_useful(candidate.projection);
+            const bool sort_order_helps = projection_sort_order_useful(candidate.projection);
+            if (hypothetical && candidate.projection == &hypothetical->projection)
+            {
+                const bool worse_by_cost
+                    = !projectionBeatsParent(candidate.sum_marks, parent_reading_select_result->selected_marks, sort_order_helps);
+                hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || worse_by_cost);
+                hypothetical->outcome.serves_order = sort_order_helps;
+            }
+
             if (best_candidate == nullptr
                 || candidate.sum_marks < best_candidate->sum_marks
                 || (candidate.sum_marks == best_candidate->sum_marks && sort_order_helps && !projection_sort_order_useful(best_candidate->projection)))
                 best_candidate = &candidate;
         }
-    };
-    refresh_candidate_costs();
-    choose_best_candidate();
-
-    if (!best_candidate)
-    {
-        if (hypothetical)
+        if (!best_candidate && hypothetical)
             recordHypotheticalOutcome(*hypothetical, result, findCandidate(candidates, &hypothetical->projection), false);
+        return best_candidate != nullptr;
+    };
+
+    if (!choose_best_candidate())
         return result;
-    }
 
     /// Phase 3: compare the best candidate against the parent's primary-key-only read estimate.
     /// When use_skip_indexes_on_data_read is enabled, the parent's mark count was estimated by
@@ -874,8 +824,8 @@ UseProjectionsResult optimizeUseNormalProjections(
                 /// A partially materialized projection also reads the parts that lack it from the
                 /// parent, and its sum_marks counted them with the primary-key-only estimate.
                 /// Recompute these costs from the refined ranges and choose the best candidate again.
-                refresh_candidate_costs();
-                choose_best_candidate();
+                if (!choose_best_candidate())
+                    return result;
             }
         }
     }
@@ -1125,7 +1075,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     }
 
     /// Filter out parts in parent_ranges that overlap with those already read by the best candidate projection
-    filterPartsByProjection(*parent_reading_select_result, best_candidate->parent_parts);
+    splitProjectionRead(*parent_reading_select_result, *best_candidate, projection_reading_node.step);
 
     if (!query_info.is_internal && context->hasQueryContext())
     {

@@ -7518,76 +7518,82 @@ void ReadFromMergeTree::describeIndexes(FormatSettings & format_settings) const
 {
     const auto & result = getAnalysisResult();
     const auto & index_stats = result.index_stats;
+    const auto & part_level_stats = result.part_level_projection_index_stats;
 
     const std::string & prefix = format_settings.detail_prefix;
-    if (!index_stats.empty())
+    const bool only_placeholder = index_stats.size() == 1 && index_stats.front().type == IndexType::None;
+    if ((index_stats.empty() || only_placeholder) && part_level_stats.empty())
+        return;
+
+    std::string indent(format_settings.base_indent, format_settings.indent_char);
+    format_settings.out << prefix << "Indexes:\n";
+
+    /// `previous` is the preceding funnel stage. Part-level projection stats pass nullptr:
+    /// their counts belong to the replaced parent read and must not form a ratio with this one.
+    auto write_stat = [&](const IndexStat & stat, const IndexStat * previous)
     {
-        /// Do not print anything if no indexes is applied.
-        if (index_stats.size() == 1 && index_stats.front().type == IndexType::None)
+        if (stat.type == IndexType::None)
             return;
 
-        std::string indent(format_settings.base_indent, format_settings.indent_char);
-        format_settings.out << prefix << "Indexes:\n";
+        format_settings.out << prefix << indent << toString(stat.type) << '\n';
 
-        for (size_t i = 0; i < index_stats.size(); ++i)
+        if (!stat.name.empty())
+            format_settings.out << prefix << indent << indent << "Name: " << stat.name << '\n';
+
+        if (!stat.description.empty())
+            format_settings.out << prefix << indent << indent << "Description: " << stat.description << '\n';
+
+        if (!stat.used_keys.empty())
         {
-            const auto & stat = index_stats[i];
-            if (stat.type == IndexType::None)
-                continue;
-
-            format_settings.out << prefix << indent << toString(stat.type) << '\n';
-
-            if (!stat.name.empty())
-                format_settings.out << prefix << indent << indent << "Name: " << stat.name << '\n';
-
-            if (!stat.description.empty())
-                format_settings.out << prefix << indent << indent << "Description: " << stat.description << '\n';
-
-            if (!stat.used_keys.empty())
-            {
-                format_settings.out << prefix << indent << indent << "Keys:" << '\n';
-                for (const auto & used_key : stat.used_keys)
-                    format_settings.out << prefix << indent << indent << indent << used_key << '\n';
-            }
-
-            if (!stat.condition.empty())
-                format_settings.out << prefix << indent << indent << "Condition: " << stat.condition << '\n';
-
-            format_settings.out << prefix << indent << indent << "Parts: " << stat.num_parts_after;
-            if (i)
-                format_settings.out << '/' << index_stats[i - 1].num_parts_after;
-            format_settings.out << '\n';
-
-            format_settings.out << prefix << indent << indent << "Granules: " << stat.num_granules_after;
-            if (i)
-                format_settings.out << '/' << index_stats[i - 1].num_granules_after;
-            format_settings.out << '\n';
-
-            auto search_algorithm = toString(stat.search_algorithm);
-            if (!search_algorithm.empty())
-                format_settings.out << prefix << indent << indent << "Search Algorithm: " << search_algorithm << "\n";
-
-            if (!stat.distributed.empty())
-            {
-                format_settings.out << prefix << indent << indent << "Distributed:" << '\n';
-                for (const auto & node_stat : stat.distributed)
-                {
-                    format_settings.out << prefix << indent << indent << indent << "Address: " << node_stat.address << '\n';
-                    format_settings.out << prefix << indent << indent << indent << "Parts send: " << node_stat.num_parts_send << '\n';
-                    format_settings.out << prefix << indent << indent << indent << "Parts received: " << node_stat.num_parts_received << '\n';
-                    format_settings.out << prefix << indent << indent << indent << "Granules send: " << node_stat.num_granules_send << '\n';
-                    format_settings.out << prefix << indent << indent << indent << "Granules received: " << node_stat.num_granules_received << '\n';
-                }
-            }
+            format_settings.out << prefix << indent << indent << "Keys:" << '\n';
+            for (const auto & used_key : stat.used_keys)
+                format_settings.out << prefix << indent << indent << indent << used_key << '\n';
         }
 
-        format_settings.out << prefix << indent << "Ranges: " << result.selected_ranges << '\n';
-    }
+        if (!stat.condition.empty())
+            format_settings.out << prefix << indent << indent << "Condition: " << stat.condition << '\n';
+
+        format_settings.out << prefix << indent << indent << "Parts: " << stat.num_parts_after;
+        if (previous)
+            format_settings.out << '/' << previous->num_parts_after;
+        format_settings.out << '\n';
+
+        format_settings.out << prefix << indent << indent << "Granules: " << stat.num_granules_after;
+        if (previous)
+            format_settings.out << '/' << previous->num_granules_after;
+        format_settings.out << '\n';
+
+        auto search_algorithm = toString(stat.search_algorithm);
+        if (!search_algorithm.empty())
+            format_settings.out << prefix << indent << indent << "Search Algorithm: " << search_algorithm << "\n";
+
+        if (!stat.distributed.empty())
+        {
+            format_settings.out << prefix << indent << indent << "Distributed:" << '\n';
+            for (const auto & node_stat : stat.distributed)
+            {
+                format_settings.out << prefix << indent << indent << indent << "Address: " << node_stat.address << '\n';
+                format_settings.out << prefix << indent << indent << indent << "Parts send: " << node_stat.num_parts_send << '\n';
+                format_settings.out << prefix << indent << indent << indent << "Parts received: " << node_stat.num_parts_received << '\n';
+                format_settings.out << prefix << indent << indent << indent << "Granules send: " << node_stat.num_granules_send << '\n';
+                format_settings.out << prefix << indent << indent << indent << "Granules received: " << node_stat.num_granules_received << '\n';
+            }
+        }
+    };
+
+    for (size_t i = 0; i < index_stats.size(); ++i)
+        write_stat(index_stats[i], i ? &index_stats[i - 1] : nullptr);
+
+    for (const auto & stat : part_level_stats)
+        write_stat(stat, nullptr);
+
+    format_settings.out << prefix << indent << "Ranges: " << result.selected_ranges << '\n';
 }
 
 void ReadFromMergeTree::describeIndexes(JSONBuilder::JSONMap & map) const
 {
-    if (auto indexes_json = indexStatsToJSON(getIndexStats()))
+    const auto & result = getAnalysisResult();
+    if (auto indexes_json = indexStatsToJSON(result.index_stats, /*with_addresses=*/true, result.part_level_projection_index_stats))
         map.add("Indexes", std::move(indexes_json));
 }
 
