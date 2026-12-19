@@ -105,6 +105,8 @@ private:
 
     PeekableReadBuffer * buf;
     bool ignore_spaces;
+    /// The settings make the text `TabSeparated`, so a row ends at the first unescaped line feed.
+    bool skip_row_to_line_feed = false;
     size_t columns = 0;
     const char default_csv_delimiter;
 };
