@@ -37,6 +37,39 @@ SELECT count() FROM (SELECT -0. AS x) AS a JOIN (SELECT 0. AS x) AS b USING (x) 
 SELECT count() FROM (SELECT -0. AS x) AS a JOIN (SELECT 0. AS x) AS b USING (x) SETTINGS join_algorithm = 'full_sorting_merge';
 SELECT count() FROM (SELECT toNullable(-0.) AS x, 1 AS y) AS a JOIN (SELECT 0. AS x, 1 AS y) AS b USING (x, y) SETTINGS join_algorithm = 'hash';
 
+SELECT 'INTERSECT / EXCEPT';
+SELECT count() FROM (SELECT 0. INTERSECT ALL SELECT -0.);
+SELECT count() FROM (SELECT 0. EXCEPT ALL SELECT -0.);
+SELECT count() FROM (SELECT 0. INTERSECT DISTINCT SELECT -0.) SETTINGS rewrite_intersect_except_distinct_to_join = 0;
+SELECT count() FROM (SELECT 0. EXCEPT DISTINCT SELECT -0.) SETTINGS rewrite_intersect_except_distinct_to_join = 0;
+SELECT count() FROM (SELECT arrayJoin([0., -0., 0.]) INTERSECT ALL SELECT arrayJoin([-0., -0.]));
+SELECT count() FROM (SELECT arrayJoin([0., -0., 0.]) EXCEPT ALL SELECT arrayJoin([-0., -0.]));
+SELECT count() FROM (SELECT materialize(0.) INTERSECT ALL SELECT if(number = 0, 1., -0.) FROM numbers(2)) SETTINGS max_block_size = 1;
+SELECT count() FROM (SELECT toFloat32(0.) INTERSECT ALL SELECT toFloat32(-0.));
+SELECT count() FROM (SELECT toBFloat16(0.) INTERSECT ALL SELECT toBFloat16(-0.));
+SELECT count() FROM (SELECT toNullable(0.) INTERSECT ALL SELECT toNullable(-0.));
+SELECT count() FROM (SELECT 0., 'a' INTERSECT ALL SELECT -0., 'a');
+SELECT count() FROM (SELECT (0., 'a') INTERSECT ALL SELECT (-0., 'a'));
+SELECT count() FROM (SELECT [0.] INTERSECT ALL SELECT [-0.]);
+SELECT count() FROM (SELECT map('a', 0.) INTERSECT ALL SELECT map('a', -0.));
+SELECT count() FROM (SELECT 0.::Variant(Float64, String) INTERSECT ALL SELECT (-0.)::Variant(Float64, String));
+-- A row keeps its own value.
+SELECT groupArray(1 / x) FROM (SELECT materialize(-0.) AS x INTERSECT ALL SELECT 0.);
+SELECT groupArray(1 / x) FROM (SELECT arrayJoin([-0., 1.]) AS x EXCEPT ALL SELECT 0.);
+DROP TABLE IF EXISTS t_negative_zero_set_l;
+DROP TABLE IF EXISTS t_negative_zero_set_r;
+CREATE TABLE t_negative_zero_set_l (a UInt8, x Float64) ENGINE = Memory;
+CREATE TABLE t_negative_zero_set_r (a UInt8, x Float64) ENGINE = Memory;
+INSERT INTO t_negative_zero_set_l VALUES (1, -0.);
+INSERT INTO t_negative_zero_set_r VALUES (1, 0.);
+-- A filter that tells the zeros apart is not pushed into the branches; a filter on another column still is.
+SELECT count() FROM (SELECT a, x FROM (SELECT a, x FROM t_negative_zero_set_l EXCEPT ALL SELECT a, x FROM t_negative_zero_set_r) WHERE 1 / x < 0) SETTINGS query_plan_filter_push_down = 1;
+SELECT count() FROM (SELECT a, x FROM (SELECT a, x FROM t_negative_zero_set_l INTERSECT ALL SELECT a, x FROM t_negative_zero_set_r) WHERE 1 / x < 0) SETTINGS query_plan_filter_push_down = 1;
+SELECT countIf(explain LIKE 'Filter%') FROM (EXPLAIN SELECT a, x FROM (SELECT a, x FROM t_negative_zero_set_l EXCEPT ALL SELECT a, x FROM t_negative_zero_set_r) WHERE 1 / x < 0 SETTINGS query_plan_filter_push_down = 1);
+SELECT countIf(explain LIKE 'Filter%') FROM (EXPLAIN SELECT a, x FROM (SELECT a, x FROM t_negative_zero_set_l EXCEPT ALL SELECT a, x FROM t_negative_zero_set_r) WHERE a = 1 SETTINGS query_plan_filter_push_down = 1);
+DROP TABLE t_negative_zero_set_l;
+DROP TABLE t_negative_zero_set_r;
+
 -- The query found by SQLancer: the projection and the filter have to agree.
 SELECT 'SQLancer';
 DROP TABLE IF EXISTS t_negative_zero_keys;
