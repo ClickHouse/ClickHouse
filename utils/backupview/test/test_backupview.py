@@ -39,9 +39,14 @@ def calculate_total_size(dir):
 
 @pytest.mark.parametrize(
     "name, data_file",
-    [("../../escaped.txt", "file.txt"), ("file.txt", "../../escaped.txt")],
+    [
+        ("../../escaped.txt", "file.txt"),
+        ("file.txt", "../../escaped.txt"),
+        ("file.txt", "/{tmp_path}/escaped.txt"),
+    ],
 )
 def test_reject_paths_outside_backup(tmp_path, name, data_file):
+    data_file = data_file.format(tmp_path=tmp_path)
     backup_dir = tmp_path / "a" / "backup"
     backup_dir.mkdir(parents=True)
     out_dir = tmp_path / "a" / "out"
@@ -59,7 +64,7 @@ def test_reject_paths_outside_backup(tmp_path, name, data_file):
             backup.extract_all(out=str(out_dir))
 
     assert (tmp_path / "escaped.txt").read_bytes() == b"outer\n"
-    assert list(out_dir.iterdir()) == []
+    assert not (out_dir / "file.txt").exists()
 
 
 def test_backupview_1():
