@@ -6,6 +6,7 @@
 
 #include <IO/HTTPCommon.h>  // Add this include at the top
 #include <Common/NetException.h>
+#include <Common/OpenTelemetryTraceContext.h>
 #include <Common/Throttler.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
@@ -151,6 +152,24 @@ private:
         return body->readBig(reinterpret_cast<char *>(buffer), count);
     }
 };
+
+void addOpenTelemetryTraceContextHeaders(Poco::Net::HTTPRequest & request)
+{
+    const auto & current_trace_context = OpenTelemetry::CurrentContext();
+    if (!current_trace_context.isTraceEnabled())
+        return;
+
+    request.set("traceparent", current_trace_context.composeTraceparentHeader());
+
+    /// Client-provided tracestate may be kept for internal span logging even if
+    /// it is not safe as an HTTP header.
+    if (!current_trace_context.tracestate.empty()
+        && current_trace_context.tracestate.find('\r') == String::npos
+        && current_trace_context.tracestate.find('\n') == String::npos)
+        request.set("tracestate", current_trace_context.tracestate);
+    else
+        request.erase("tracestate");
+}
 
 }
 
@@ -457,6 +476,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
             if (const auto * request_body_stream = request.GetBodyStream())
                 poco_request.setContentLength(request_body_stream->Length());
         }
+        addOpenTelemetryTraceContextHeaders(poco_request);
 
         if (method == "GET" || method == "HEAD")
             request_throttler.throttleHTTPGet();
