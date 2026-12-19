@@ -96,7 +96,7 @@
 {"Lo":3}	1	3	str	\N
 1	2	\N	7	\N	UInt32
 {"Lo":3}	1	3	str	\N
-j.Abc	t_ord_types.j.abc	j.^`Up`	j.^`up`	dy.String
+j.Abc	j.abc	j.^`Up`	j.^`up`	dy.String
 1	2	{"Lo":3}	{}	str
 2	3
 {"Abc":1,"Typed":7,"Up":{"Lo":3},"abc":2}	1	2	[1]

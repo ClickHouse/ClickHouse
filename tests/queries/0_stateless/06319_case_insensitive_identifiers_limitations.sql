@@ -90,6 +90,9 @@ SELECT Id FROM (SELECT Id FROM t_lim SETTINGS enable_case_insensitive_identifier
 SELECT id FROM (SELECT Id FROM t_lim SETTINGS enable_case_insensitive_identifiers = 1) ORDER BY id SETTINGS enable_case_insensitive_identifiers = 0; -- inner on lower-cases to id; non-folding outer reaches id
 SELECT Id FROM (SELECT Id FROM t_lim SETTINGS enable_case_insensitive_identifiers = 1) SETTINGS enable_case_insensitive_identifiers = 0; -- { serverError UNKNOWN_IDENTIFIER }
 
+SELECT '-- a subquery that lower-cases its identifiers does not reach a column of an outer query that does not';
+SELECT (SELECT count() FROM numbers(3) WHERE number = t_lim.Id SETTINGS enable_case_insensitive_identifiers = 1) FROM t_lim SETTINGS enable_case_insensitive_identifiers = 0; -- { serverError UNKNOWN_IDENTIFIER }
+
 DROP TABLE t_lim;
 DROP TABLE t_map;
 DROP TABLE t_both;

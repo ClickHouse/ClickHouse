@@ -13,6 +13,25 @@ id	Id
 1	2
 -- and for a subcolumn of such a column
 (1)	(2)
+-- subcolumns that differ only in case are ambiguous too, with no preference for the lower-case one
+5
+5	6
+5	6
+-- the alias of an ARRAY JOIN expression takes the name
+7
+7
+-- a subquery that does not lower-case its identifiers reaches the columns of the outer query
+30
+30
+-- a qualified identifier is named as in the lower-case twin
+id
+1
+id
+1
+id	t_inner.id
+1	1
+k	u2.k	k
+10	10	10
 -- a column that does not collide is not affected
 3	3	3
 -- a qualified matcher over JOIN USING skips them and returns all
@@ -68,3 +87,11 @@ id	k	il.id	il.k
 1	1	100	1
 id	il.id	k
 7	100	1
+id
+100
+id
+100
+id	il.id
+1	100
+k	u2.k	k
+1	1	1

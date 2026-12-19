@@ -1905,11 +1905,13 @@ QueryTreeNodePtr QueryAnalyzer::tryResolveJoinUsingKey(
     std::optional<String> & real_name)
 {
     auto resolved_identifier = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, join_side, scope).resolved_identifier;
-    if (!resolved_identifier || !scope.isCaseInsensitiveIdentifiersEnabled())
+    if (!resolved_identifier)
         return resolved_identifier;
 
+    /// The names are compared first, so that the setting is not looked at for a key that is spelled as its column.
     if (const auto * column_node = resolved_identifier->as<ColumnNode>();
-        column_node && column_node->getColumnName() != identifier_lookup.identifier.getFullName())
+        column_node && column_node->getColumnName() != identifier_lookup.identifier.getFullName()
+        && scope.isCaseInsensitiveIdentifiersEnabled())
         real_name = column_node->getColumnName();
     return resolved_identifier;
 }
@@ -2505,8 +2507,6 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
         if (nearest_query_scope->using_joins_count == 0)
             return;
 
-        const bool lower_case_names = nearest_query_scope->isCaseInsensitiveIdentifiersEnabled();
-
         for (auto & [matched_column_node, _] : result_matched_column_nodes_with_names)
         {
             auto & matched_column_node_typed = matched_column_node->as<ColumnNode &>();
@@ -2516,7 +2516,8 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
             auto explicit_lookup = IdentifierLookup{explicit_identifier, IdentifierLookupContext::EXPRESSION};
 
             /// The column is looked up as an identifier of the query is: lower-cased. One of several that differ only in case is skipped.
-            if (lower_case_names)
+            auto column_source_data_it = nearest_query_scope->table_expression_node_to_data.find(matched_column_node_typed.getColumnSourceOrNull());
+            if (column_source_data_it != nearest_query_scope->table_expression_node_to_data.end() && column_source_data_it->second.lower_case_column_keys)
             {
                 explicit_lookup.identifier.toLowerASCII();
                 explicit_lookup.allow_ambiguous_join_tree_identifier = true;
@@ -6515,17 +6516,9 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     /// Identifiers are lower-cased, so the names they are compared with are too.
     if (table_expression_data.lower_case_column_keys)
     {
-        auto lower_case = [](String & name)
-        {
-            auto lower_cased = toLowerCopyASCII(name);
-            bool changed = lower_cased != name;
-            name = std::move(lower_cased);
-            return changed;
-        };
-
-        table_expression_data.database_name_lower_cased = lower_case(table_expression_data.database_name);
-        table_expression_data.table_name_lower_cased = lower_case(table_expression_data.table_name);
-        lower_case(table_expression_data.table_expression_name);
+        toLowerASCII(table_expression_data.database_name);
+        toLowerASCII(table_expression_data.table_name);
+        toLowerASCII(table_expression_data.table_expression_name);
     }
 
     StorageSnapshotPtr storage_snapshot;

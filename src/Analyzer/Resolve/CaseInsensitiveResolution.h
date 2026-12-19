@@ -52,13 +52,19 @@ struct CaseInsensitiveResolution
     /// Static subcolumn names of `type` equal to `subcolumn_path` ignoring ASCII case. Sorted, unique.
     static Names collectSubcolumnCandidates(const DataTypePtr & type, std::string_view subcolumn_path);
 
-    /// The subcolumn that the lower-cased `name` names ignoring case, for a table expression with lower-cased keys.
-    /// `subcolumn_name` keeps the real name of the subcolumn. Fills `ambiguous_spellings` if there are several.
-    static std::optional<AnalysisTableExpressionData::SubcolumnInfo> tryGetSubcolumnInfo(
-        std::string_view name,
-        const AnalysisTableExpressionData & table_expression_data,
-        String & subcolumn_name,
-        Names & ambiguous_spellings);
+    struct Subcolumn
+    {
+        /// Empty if there is no such subcolumn, or if it is ambiguous.
+        ColumnNodePtr column_node;
+        /// The real name of the subcolumn in the type of the column.
+        String subcolumn_name;
+        DataTypePtr subcolumn_type;
+        /// The names that collide, if several subcolumns or several columns are equal to the looked up one ignoring case.
+        Names ambiguous_spellings;
+    };
+
+    /// The static subcolumn that the lower-cased `name` names ignoring case, for a table expression with lower-cased keys.
+    static Subcolumn tryGetSubcolumn(std::string_view name, const AnalysisTableExpressionData & table_expression_data);
 
     /// The parts of the identifier as the query spells them, if the lookup knows the identifier of the query.
     static const Strings * tryGetWrittenParts(const IdentifierLookup & identifier_lookup);

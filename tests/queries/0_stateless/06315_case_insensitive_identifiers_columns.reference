@@ -38,7 +38,7 @@ doubled	d
 -- JOIN ON
 1
 1	1	left	right
-t_ci_left.id	t_ci_right.id
+id	t_ci_right.id
 1	1
 -- JOIN USING (both sides have the real column Key)
 left	right

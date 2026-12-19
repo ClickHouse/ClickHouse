@@ -60,9 +60,6 @@ struct AnalysisTableExpressionData
     /// The keys of `column_names`, `column_identifier_first_parts` and of the column node map are lower-cased (ASCII).
     /// Needed because these are filled lazily inside this struct, after `initializeTableExpressionData` returned.
     bool lower_case_column_keys = false;
-    /// `table_name` or `database_name` is lower-cased and differs from the real one.
-    bool table_name_lower_cased = false;
-    bool database_name_lower_cased = false;
 
     /// Columns whose names differ only in case, by their common lower-cased name. Such a name has no entry in the node map.
     mutable UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<ColumnNodePtr>, StringTransparentHash, std::equal_to<>> ambiguous_columns;

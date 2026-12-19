@@ -203,8 +203,7 @@ static FunctionNodePtr wrapExpressionNodeInTupleElement(QueryTreeNodePtr express
 QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
     const Identifier & identifier,
     const AnalysisTableExpressionData & table_expression_data,
-    const ContextPtr & context,
-    bool * spelled_differently)
+    const ContextPtr & context)
 {
     QueryTreeNodes nested_column_nodes;
     DataTypes nested_types;
@@ -213,7 +212,6 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
     bool allow_compound = context->getSettingsRef()[Setting::analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested];
 
     const bool lower_case_column_keys = table_expression_data.lower_case_column_keys;
-    bool prefix_spelled_differently = false;
 
     for (const auto & [column_name, column_name_type] : table_expression_data.column_names_and_types)
     {
@@ -224,19 +222,14 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
         IdentifierView suffix(column_identifier);
         size_t prefix_size = identifier.getPartsSize();
 
-        bool column_prefix_spelled_differently = false;
         for (const auto & part : identifier.getParts())
         {
             if (suffix.empty())
                 break;
 
-            if (part != suffix.front())
-            {
-                /// The identifier is lower-cased, and the name of the column is not.
-                if (!lower_case_column_keys || !equalsCaseInsensitive(part, suffix.front()))
-                    break;
-                column_prefix_spelled_differently = true;
-            }
+            /// With lower-cased keys the identifier is lower-cased, and the name of the column is not.
+            if (part != suffix.front() && !(lower_case_column_keys && equalsCaseInsensitive(part, suffix.front())))
+                break;
 
             suffix.popFirst();
         }
@@ -274,7 +267,6 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
         if (!column_node)
             continue;
 
-        prefix_spelled_differently |= column_prefix_spelled_differently;
         nested_column_nodes.push_back(std::move(column_node));
         nested_types.push_back(column_type);
         nested_names_array.push_back(suffix.getFullName());
@@ -282,9 +274,6 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
 
     if (nested_types.empty())
         return nullptr;
-
-    if (spelled_differently)
-        *spelled_differently = prefix_spelled_differently;
 
     auto nested_function_node = std::make_shared<FunctionNode>("nested");
     auto & nested_function_node_arguments = nested_function_node->getArguments().getNodes();
@@ -921,14 +910,14 @@ namespace
 struct ColumnOrSubcolumn
 {
     QueryTreeNodePtr node;
-    /// Columns that differ only in case have this name, and the lookup has `allow_ambiguous_join_tree_identifier`.
+    /// Several names of the table expression are equal to the looked up one ignoring case, and the lookup has `allow_ambiguous_join_tree_identifier`.
     bool ambiguous = false;
-    /// The real name differs from the looked up one in case.
-    bool spelled_differently = false;
 };
 
 QueryTreeNodePtr makeSubcolumnNode(
-    const AnalysisTableExpressionData::SubcolumnInfo & subcolumn_info,
+    const ColumnNodePtr & column_node,
+    std::string_view subcolumn_name,
+    const DataTypePtr & subcolumn_type,
     const String & subcolumn_full_name,
     const AnalysisTableExpressionData & table_expression_data,
     const ContextPtr & context)
@@ -936,10 +925,10 @@ QueryTreeNodePtr makeSubcolumnNode(
     /// Don't read subcolumn of aliases directly, only using getSubcolumn,
     /// because aliases don't have real subcolumns, they should be extracted
     /// after alias expression evaluation.
-    if (table_expression_data.supports_subcolumns && !subcolumn_info.column_node->hasExpression())
-        return std::make_shared<ColumnNode>(NameAndTypePair{subcolumn_full_name, subcolumn_info.subcolumn_type}, subcolumn_info.column_node->getColumnSource());
+    if (table_expression_data.supports_subcolumns && !column_node->hasExpression())
+        return std::make_shared<ColumnNode>(NameAndTypePair{subcolumn_full_name, subcolumn_type}, column_node->getColumnSource());
 
-    return wrapExpressionNodeInSubcolumn(subcolumn_info.column_node, String(subcolumn_info.subcolumn_name), context);
+    return wrapExpressionNodeInSubcolumn(column_node, String(subcolumn_name), context);
 }
 
 /// The column or the subcolumn of the table expression that an identifier names as `name`.
@@ -951,24 +940,35 @@ ColumnOrSubcolumn tryGetColumnOrSubcolumn(
     const IdentifierResolveScope & scope,
     size_t written_path_size = 0)
 {
+    auto make_exact_subcolumn = [&]() -> QueryTreeNodePtr
+    {
+        auto subcolumn_info = table_expression_data.tryGetSubcolumnInfo(name);
+        if (!subcolumn_info)
+            return {};
+
+        if (!table_expression_data.lower_case_column_keys)
+            return makeSubcolumnNode(
+                subcolumn_info->column_node, subcolumn_info->subcolumn_name, subcolumn_info->subcolumn_type, name, table_expression_data, scope.context);
+
+        /// The key of the column is lower-cased, and its node has the real name.
+        auto real_name = subcolumn_info->column_node->getColumnName() + "." + String(subcolumn_info->subcolumn_name);
+        return makeSubcolumnNode(
+            subcolumn_info->column_node, subcolumn_info->subcolumn_name, subcolumn_info->subcolumn_type, real_name, table_expression_data, scope.context);
+    };
+
     if (!table_expression_data.lower_case_column_keys)
     {
         if (auto column_node = table_expression_data.tryGetColumnNode(name))
             return {.node = std::move(column_node)};
-
-        if (auto subcolumn_info = table_expression_data.tryGetSubcolumnInfo(name))
-            return {.node = makeSubcolumnNode(*subcolumn_info, name, table_expression_data, scope.context)};
-
-        return {};
+        return {.node = make_exact_subcolumn()};
     }
 
     /// The keys are lower-cased, as `name` is, and the nodes have the real names.
-    Names ambiguous_spellings;
-    auto report_ambiguous = [&]() -> ColumnOrSubcolumn
+    auto report_ambiguous = [&](Names spellings) -> ColumnOrSubcolumn
     {
         if (identifier_lookup.allow_ambiguous_join_tree_identifier)
             return {.node = nullptr, .ambiguous = true};
-        CaseInsensitiveResolution::throwAmbiguousIdentifier(identifier_lookup.identifier.getFullName(), std::move(ambiguous_spellings), scope);
+        CaseInsensitiveResolution::throwAmbiguousIdentifier(identifier_lookup.identifier.getFullName(), std::move(spellings), scope);
     };
 
     if (written_path_size)
@@ -977,40 +977,57 @@ ColumnOrSubcolumn tryGetColumnOrSubcolumn(
         auto written_path = std::string_view(name).substr(name.size() - written_path_size);
         auto column_node = table_expression_data.tryGetColumnNode(toLowerCopyASCII(name));
         if (column_node && column_node->getColumnName().ends_with(written_path))
-        {
-            bool spelled_differently = column_node->getColumnName() != name;
-            return {.node = std::move(column_node), .spelled_differently = spelled_differently};
-        }
+            return {.node = std::move(column_node)};
+
+        if (auto subcolumn_node = make_exact_subcolumn())
+            return {.node = std::move(subcolumn_node)};
     }
     else
     {
         if (const auto * ambiguous_columns = table_expression_data.tryGetAmbiguousColumns(name))
         {
+            Names spellings;
             for (const auto & column_node : *ambiguous_columns)
-                ambiguous_spellings.push_back(column_node->getColumnName());
-            return report_ambiguous();
+                spellings.push_back(column_node->getColumnName());
+            return report_ambiguous(std::move(spellings));
         }
 
         if (auto column_node = table_expression_data.tryGetColumnNode(name))
-        {
-            bool spelled_differently = column_node->getColumnName() != name;
-            return {.node = std::move(column_node), .spelled_differently = spelled_differently};
-        }
+            return {.node = std::move(column_node)};
     }
 
-    String subcolumn_name;
-    auto subcolumn_info = table_expression_data.tryGetSubcolumnInfo(name);
-    if (!subcolumn_info)
-        subcolumn_info = CaseInsensitiveResolution::tryGetSubcolumnInfo(name, table_expression_data, subcolumn_name, ambiguous_spellings);
+    /// A static subcolumn is found ignoring case, with no preference for the lower-case one.
+    auto subcolumn = CaseInsensitiveResolution::tryGetSubcolumn(name, table_expression_data);
+    if (!subcolumn.ambiguous_spellings.empty())
+        return report_ambiguous(std::move(subcolumn.ambiguous_spellings));
 
-    if (!ambiguous_spellings.empty())
-        return report_ambiguous();
-    if (!subcolumn_info)
-        return {};
+    if (subcolumn.column_node)
+    {
+        auto real_name = subcolumn.column_node->getColumnName() + "." + subcolumn.subcolumn_name;
+        return {.node = makeSubcolumnNode(
+            subcolumn.column_node, subcolumn.subcolumn_name, subcolumn.subcolumn_type, real_name, table_expression_data, scope.context)};
+    }
 
-    auto real_name = subcolumn_info->column_node->getColumnName() + "." + String(subcolumn_info->subcolumn_name);
-    bool spelled_differently = real_name != name;
-    return {.node = makeSubcolumnNode(*subcolumn_info, real_name, table_expression_data, scope.context), .spelled_differently = spelled_differently};
+    /// Not a static one: a path of a `JSON` or `Dynamic` column, which is read as it is spelled.
+    return {.node = make_exact_subcolumn()};
+}
+
+/// The identifier has an upper-case ASCII letter.
+bool hasUpperCaseASCII(const Identifier & identifier)
+{
+    for (const auto & part : identifier.getParts())
+        for (char c : part)
+            if (isUpperAlphaASCII(c))
+                return true;
+    return false;
+}
+
+/// The lookup for a table expression with lower-cased keys: its identifier can come from a scope that does not lower-case identifiers.
+IdentifierLookup lowerCaseLookup(const IdentifierLookup & identifier_lookup)
+{
+    auto result = identifier_lookup;
+    result.identifier.toLowerASCII();
+    return result;
 }
 
 }
@@ -1069,33 +1086,6 @@ size_t numberOfPartsMatchingTableName(const Identifier & identifier, size_t star
     return 0;
 }
 
-/// The first `qualifier_parts` parts of the lower-cased identifier are the name of a table or of a database that is not lower-case.
-bool isQualifierSpelledDifferently(
-    const Identifier & identifier,
-    size_t qualifier_parts,
-    const TableExpressionNodePtr & table_expression_node,
-    const AnalysisTableExpressionData & table_expression_data)
-{
-    if (!table_expression_data.table_name_lower_cased && !table_expression_data.database_name_lower_cased)
-        return false;
-
-    /// An alias and the name of a CTE are lower-cased by the query itself.
-    if (qualifier_parts == 1)
-    {
-        if (table_expression_node->hasAlias() && identifier[0] == table_expression_node->getAlias())
-            return false;
-
-        if (const auto * table_node = table_expression_node->as<TableNode>())
-            if (table_node->isMaterializedCTE() && identifier[0] == table_node->getMaterializedCTE()->cte_name)
-                return false;
-    }
-
-    if (numberOfPartsMatchingTableName(identifier, 0, table_expression_data.table_name, true /*allow_multipart*/) == qualifier_parts)
-        return table_expression_data.table_name_lower_cased;
-
-    return true;
-}
-
 }
 
 bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLookup & identifier_lookup,
@@ -1113,10 +1103,14 @@ bool IdentifierResolver::tryBindIdentifierToTableExpression(const IdentifierLook
         table_expression_node->formatASTForErrorMessage(),
         scope.scope_node->formatASTForErrorMessage());
 
+    const auto & table_expression_data = scope.getTableExpressionDataOrThrow(table_expression_node);
+
+    /// The names of this table expression are lower-cased: so is an identifier written in a scope that does not lower-case them.
+    if (table_expression_data.lower_case_column_keys && hasUpperCaseASCII(identifier_lookup.identifier))
+        return tryBindIdentifierToTableExpression(lowerCaseLookup(identifier_lookup), table_expression_node, scope);
+
     const auto & identifier = identifier_lookup.identifier;
     const auto & path_start = identifier.getParts().front();
-
-    const auto & table_expression_data = scope.getTableExpressionDataOrThrow(table_expression_node);
 
     const auto & table_name = table_expression_data.table_name;
     const auto & database_name = table_expression_data.database_name;
@@ -1276,7 +1270,6 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
         return IdentifierResolveResult::ambiguousInJoinTree();
 
     result_expression = std::move(column_or_subcolumn.node);
-    bool spelled_differently = column_or_subcolumn.spelled_differently;
 
     bool clone_is_needed = true;
 
@@ -1286,7 +1279,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
         /// For the identifier `x` and columns `x.a Array(String)` and `x.b Array(String)`
         /// we resolve `x` into Nested(a String, b String).
         if (auto nested_function_node = tryResolveIdentifierAsNestedPrefix(
-                identifier_without_column_qualifier, table_expression_data, scope.context, &spelled_differently))
+                identifier_without_column_qualifier, table_expression_data, scope.context))
         {
             clone_is_needed = false;
             result_expression = std::move(nested_function_node);
@@ -1305,13 +1298,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
 
     auto qualified_identifier = identifier;
 
-    /// An identifier of the query whose real name differs in case names the result as the query spells it, with its qualifier.
-    bool keep_qualifier = false;
-    if (table_expression_data.lower_case_column_keys && identifier_column_qualifier_parts > 0)
-        keep_qualifier = (spelled_differently || isQualifierSpelledDifferently(identifier, identifier_column_qualifier_parts, table_expression_node, table_expression_data))
-            && CaseInsensitiveResolution::tryGetWrittenParts(identifier_lookup);
-
-    for (size_t i = 0; i < identifier_column_qualifier_parts && !keep_qualifier; ++i)
+    for (size_t i = 0; i < identifier_column_qualifier_parts; ++i)
     {
         auto qualified_identifier_with_removed_part = qualified_identifier;
         qualified_identifier_with_removed_part.popFirst();
@@ -1364,10 +1351,14 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromTableExpress
             table_expression_node->formatASTForErrorMessage(),
             scope.scope_node->formatASTForErrorMessage());
 
+    auto & table_expression_data = scope.getTableExpressionDataOrThrow(table_expression_node);
+
+    /// The names of this table expression are lower-cased: so is an identifier written in a scope that does not lower-case them.
+    if (table_expression_data.lower_case_column_keys && hasUpperCaseASCII(identifier_lookup.identifier))
+        return tryResolveIdentifierFromTableExpression(lowerCaseLookup(identifier_lookup), table_expression_node, scope);
+
     const auto & identifier = identifier_lookup.identifier;
     const auto & path_start = identifier.getParts().front();
-
-    auto & table_expression_data = scope.getTableExpressionDataOrThrow(table_expression_node);
 
     const bool allow_table_paths = scope.context->getSettingsRef()[Setting::enable_table_namespaces];
 
@@ -3084,6 +3075,27 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromArrayJoin(co
     IdentifierResolveScope & scope)
 {
     const auto & from_array_join_node = table_expression_node->as<const ArrayJoinNode &>();
+
+    /// The alias of an ARRAY JOIN expression takes the name of columns that differ only in case, as it takes the name of a column.
+    if (identifier_lookup.isExpressionLookup() && !scope.table_expressions_in_resolve_process.contains(table_expression_node.get()))
+    {
+        for (const auto & [_, table_expression_data] : scope.table_expression_node_to_data)
+        {
+            if (!table_expression_data.lower_case_column_keys)
+                continue;
+
+            for (const auto & array_join_expression : from_array_join_node.getJoinExpressions().getNodes())
+            {
+                const auto & array_join_column = array_join_expression->as<ColumnNode &>();
+                const auto & alias_or_name = array_join_column.hasAlias() ? array_join_column.getAlias() : array_join_column.getColumnName();
+                if (identifier_lookup.identifier.getFullName() == alias_or_name && table_expression_data.tryGetAmbiguousColumns(alias_or_name))
+                    return {
+                        .resolved_identifier = std::make_shared<ColumnNode>(array_join_column.getColumn(), array_join_column.getColumnSource()),
+                        .resolve_place = IdentifierResolvePlace::JOIN_TREE};
+            }
+        }
+    }
+
     auto resolve_result = tryResolveIdentifierFromJoinTreeNode(identifier_lookup, from_array_join_node.getTableExpressionNodeTyped(), scope);
     if (resolve_result.ambiguous_in_join_tree)
         return resolve_result;

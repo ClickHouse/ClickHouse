@@ -36,6 +36,45 @@ INSERT INTO t_both_tuple VALUES ((1), (2));
 SELECT tup.a FROM t_both_tuple; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT * FROM t_both_tuple;
 
+SELECT '-- subcolumns that differ only in case are ambiguous too, with no preference for the lower-case one';
+SELECT Tup.x, tup.X FROM (SELECT CAST((5, 6), 'Tuple(X UInt8, x UInt8)') AS Tup); -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT tup.x FROM (SELECT CAST((5, 6), 'Tuple(X UInt8, x UInt8)') AS Tup); -- { serverError AMBIGUOUS_IDENTIFIER }
+CREATE TABLE t_both_sub_memory (Tup Tuple(X UInt8, x UInt8), Other Tuple(Y UInt8, z UInt8)) ENGINE = Memory;
+CREATE TABLE t_both_sub_merge_tree (Tup Tuple(X UInt8, x UInt8), Other Tuple(Y UInt8, z UInt8)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_both_sub_memory VALUES ((5, 6), (5, 6));
+INSERT INTO t_both_sub_merge_tree VALUES ((5, 6), (5, 6));
+SELECT Tup.x, tup.X FROM t_both_sub_memory; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT tup.x FROM t_both_sub_memory; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT Tup.x, tup.X FROM t_both_sub_merge_tree; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT tup.x FROM t_both_sub_merge_tree; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT tup.y FROM (SELECT CAST((5, 6), 'Tuple(Y UInt8, z UInt8)') AS Tup);
+SELECT other.y, OTHER.Z FROM t_both_sub_memory;
+SELECT other.y, OTHER.Z FROM t_both_sub_merge_tree;
+SELECT x.a FROM (SELECT CAST(tuple(1), 'Tuple(a UInt8)') AS x, 2 AS `X` SETTINGS enable_case_insensitive_identifiers = 0); -- { serverError AMBIGUOUS_IDENTIFIER }
+
+SELECT '-- the alias of an ARRAY JOIN expression takes the name';
+SELECT id FROM t_both ARRAY JOIN [7] AS id;
+SELECT Id FROM t_both ARRAY JOIN [7] AS ID;
+SELECT id FROM t_both ARRAY JOIN [7] AS x; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT t_both.id FROM t_both ARRAY JOIN [7] AS id; -- { serverError AMBIGUOUS_IDENTIFIER }
+
+SELECT '-- a subquery that does not lower-case its identifiers reaches the columns of the outer query';
+CREATE TABLE t_outer (Id UInt32, k UInt32) ENGINE = Memory;
+CREATE TABLE t_outer_both (Id UInt32, id UInt32, k UInt32) ENGINE = Memory;
+CREATE TABLE t_inner (id UInt32, k UInt32) ENGINE = Memory;
+INSERT INTO t_outer VALUES (1, 10);
+INSERT INTO t_outer_both VALUES (1, 1, 10);
+INSERT INTO t_inner VALUES (1, 20), (1, 30), (2, 40);
+SELECT (SELECT max(k) FROM t_inner WHERE t_inner.id = t_outer.Id SETTINGS enable_case_insensitive_identifiers = 0) FROM t_outer;
+SELECT (SELECT max(k) FROM t_inner WHERE t_inner.id = T_Outer.ID SETTINGS enable_case_insensitive_identifiers = 0) FROM t_outer;
+SELECT (SELECT max(k) FROM t_inner WHERE t_inner.id = t_outer_both.Id SETTINGS enable_case_insensitive_identifiers = 0) FROM t_outer_both; -- { serverError AMBIGUOUS_IDENTIFIER }
+
+SELECT '-- a qualified identifier is named as in the lower-case twin';
+SELECT x.Id FROM t_outer AS x FORMAT TSVWithNames;
+SELECT T_Outer.Id FROM t_outer FORMAT TSVWithNames;
+SELECT t_outer.Id, t_inner.ID FROM t_outer JOIN t_inner ON t_outer.id = t_inner.id ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
+SELECT u1.K, u2.K, K FROM t_outer AS u1 JOIN t_outer AS u2 USING (K) FORMAT TSVWithNames;
+
 SELECT '-- a column that does not collide is not affected';
 CREATE TABLE t_both_other (id UInt32, Id UInt32, Val UInt32) ENGINE = Memory;
 INSERT INTO t_both_other VALUES (1, 2, 3);
@@ -86,10 +125,19 @@ SELECT k AS id, id FROM il ORDER BY 2 LIMIT 1 SETTINGS prefer_column_name_to_ali
 SELECT * FROM (SELECT id AS k, name FROM tl) AS s1 FULL JOIN (SELECT id AS k, name AS n2 FROM tl WHERE id = 1) AS s2 USING (k) ORDER BY 1;
 SELECT * FROM ol JOIN il ON ol.k = il.k ORDER BY 1 LIMIT 1 FORMAT TSVWithNames;
 SELECT 7 AS id, * FROM il ORDER BY k LIMIT 1 FORMAT TSVWithNames;
+SELECT x.id FROM il AS x ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
+SELECT il.id FROM il ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
+SELECT ol.id, il.id FROM ol JOIN il ON ol.k = il.k ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
+SELECT u1.k, u2.k, k FROM ol AS u1 JOIN ol AS u2 USING (k) ORDER BY ALL LIMIT 1 FORMAT TSVWithNames;
 
 DROP TABLE t_both;
 DROP TABLE t_both_tuple;
 DROP TABLE t_both_other;
+DROP TABLE t_both_sub_memory;
+DROP TABLE t_both_sub_merge_tree;
+DROP TABLE t_outer;
+DROP TABLE t_outer_both;
+DROP TABLE t_inner;
 DROP TABLE o;
 DROP TABLE i;
 DROP TABLE t;

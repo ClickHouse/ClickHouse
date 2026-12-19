@@ -37,3 +37,4 @@ j.abc
 2
 1
 2
+-- a subquery that lower-cases its identifiers does not reach a column of an outer query that does not

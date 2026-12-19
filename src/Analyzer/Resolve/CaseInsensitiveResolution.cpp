@@ -181,29 +181,29 @@ std::optional<String> CaseInsensitiveResolution::respellDynamicSubcolumnPath(
     return respellDynamicSubcolumnPath(type, joinParts(parts, bind_parts, parts.size()), joinParts(*written_parts, bind_parts, parts.size()));
 }
 
-std::optional<AnalysisTableExpressionData::SubcolumnInfo> CaseInsensitiveResolution::tryGetSubcolumnInfo(
-    std::string_view name,
-    const AnalysisTableExpressionData & table_expression_data,
-    String & subcolumn_name,
-    Names & ambiguous_spellings)
+CaseInsensitiveResolution::Subcolumn CaseInsensitiveResolution::tryGetSubcolumn(
+    std::string_view name, const AnalysisTableExpressionData & table_expression_data)
 {
+    Subcolumn result;
+
     const auto & column_node_map = table_expression_data.getColumnNodeMap();
     for (auto [column_name, subcolumn_path] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
         if (const auto * ambiguous_columns = table_expression_data.tryGetAmbiguousColumns(column_name))
         {
-            for (const auto & column_node : *ambiguous_columns)
+            auto has_subcolumn = [&](const auto & column_node)
             {
                 const auto & column_type = column_node->getResultType();
-                if (column_type->tryGetSubcolumnType(subcolumn_path))
-                    ambiguous_spellings.push_back(column_node->getColumnName() + "." + String(subcolumn_path));
-                for (const auto & candidate : collectSubcolumnCandidates(column_type, subcolumn_path))
-                    if (candidate != subcolumn_path)
-                        ambiguous_spellings.push_back(column_node->getColumnName() + "." + candidate);
-            }
+                return column_type->tryGetSubcolumnType(subcolumn_path) || !collectSubcolumnCandidates(column_type, subcolumn_path).empty();
+            };
 
-            if (!ambiguous_spellings.empty())
-                return {};
+            /// The columns collide, whichever of them has the subcolumn.
+            if (std::ranges::any_of(*ambiguous_columns, has_subcolumn))
+            {
+                for (const auto & column_node : *ambiguous_columns)
+                    result.ambiguous_spellings.push_back(column_node->getColumnName());
+                return result;
+            }
             continue;
         }
 
@@ -219,18 +219,17 @@ std::optional<AnalysisTableExpressionData::SubcolumnInfo> CaseInsensitiveResolut
         if (candidates.size() > 1)
         {
             for (const auto & candidate : candidates)
-                ambiguous_spellings.push_back(column_node_it->second->getColumnName() + "." + candidate);
-            return {};
+                result.ambiguous_spellings.push_back(column_node_it->second->getColumnName() + "." + candidate);
+            return result;
         }
 
-        subcolumn_name = std::move(candidates.front());
-        return AnalysisTableExpressionData::SubcolumnInfo{
-            .column_node = table_expression_data.tryGetColumnNode(column_name),
-            .subcolumn_name = subcolumn_name,
-            .subcolumn_type = column_type->getSubcolumnType(subcolumn_name)};
+        result.subcolumn_name = std::move(candidates.front());
+        result.subcolumn_type = column_type->getSubcolumnType(result.subcolumn_name);
+        result.column_node = table_expression_data.tryGetColumnNode(column_name);
+        return result;
     }
 
-    return {};
+    return result;
 }
 
 std::optional<CaseInsensitiveResolution::DynamicSubcolumn> CaseInsensitiveResolution::tryGetDynamicSubcolumn(
