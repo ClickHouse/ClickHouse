@@ -192,19 +192,22 @@ def test_features_without_table(path, params):
         "ignoring", "negative_offset", "offset", "on", "per_query_lookback_delta",
         "subqueries", "without",
     }
+    # Keep the experimental functions covered by 05995_promql_start_end.sql and
+    # 05233_promql_min_max_of.sql discoverable.
     expected_functions = {
         "abs", "absent", "absent_over_time", "acos", "acosh",
         "asin", "asinh", "atan", "atanh", "avg_over_time",
         "ceil", "changes", "clamp", "clamp_max", "clamp_min",
         "cos", "cosh", "count_over_time", "day_of_month", "day_of_week",
-        "day_of_year", "days_in_month", "deg", "delta", "deriv",
+        "day_of_year", "days_in_month", "deg", "delta", "deriv", "end",
         "exp", "first_over_time", "floor", "hour", "idelta",
         "increase", "irate", "label_join", "label_replace", "last_over_time",
-        "ln", "log10", "log2", "mad_over_time", "max_over_time", "min_over_time",
+        "ln", "log10", "log2", "mad_over_time", "max_of",
+        "max_over_time", "min_of", "min_over_time",
         "minute", "month", "pi", "predict_linear", "present_over_time",
         "rad", "range", "rate", "resets", "round",
         "scalar", "sgn", "sin", "sinh", "sqrt",
-        "stddev_over_time", "stdvar_over_time", "step", "sum_over_time",
+        "start", "stddev_over_time", "stdvar_over_time", "step", "sum_over_time",
         "tan", "tanh", "time", "timestamp", "ts_of_first_over_time",
         "ts_of_last_over_time", "ts_of_max_over_time",
         "ts_of_min_over_time", "vector", "year",
