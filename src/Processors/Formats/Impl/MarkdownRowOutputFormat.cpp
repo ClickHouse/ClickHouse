@@ -20,7 +20,10 @@ void MarkdownRowOutputFormat::writePrefix()
     writeCString("| ", out);
     for (size_t i = 0; i < columns; ++i)
     {
-        writeEscapedString(header.safeGetByPosition(i).name, out);
+        if (format_settings.markdown.escape_special_characters)
+            writeMarkdownEscapedString(header.safeGetByPosition(i).name, out);
+        else
+            writeEscapedString(header.safeGetByPosition(i).name, out);
         if (i == (columns - 1))
             writeCString(" |", out);
         else
