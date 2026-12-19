@@ -37,6 +37,7 @@ using PartitionIdToMaxBlockPtr = std::shared_ptr<const PartitionIdToMaxBlock>;
 class LazilyReadFromMergeTree;
 class RuntimeFilterReadRangesRefiner;
 struct QueryIdHolder;
+struct BM25Params;
 struct QueryConditionCacheReadRanges;
 using QueryConditionCacheReadRangesPtr = std::shared_ptr<const QueryConditionCacheReadRanges>;
 
@@ -107,9 +108,10 @@ struct TopKFilterInfo
     TopKThresholdTrackerPtr threshold_tracker;
 
     /// Deterministic hash over the parameters that describe the TopK filter at planning time:
-    /// `(column_name, type_name, limit_n, direction, num_sort_columns)`. Used as part of the
-    /// query condition cache key so that QCC entries written under a TopK plan are partitioned
-    /// by the TopK parameters and don't bleed across plans with different LIMIT, sort key, etc.
+    /// `(column_name, type_name, limit_n, direction, num_sort_columns)`, and the expression of a sort
+    /// column the read computes (`bm25(k1, b)`). Used as part of the query condition cache key so
+    /// that QCC entries written under a TopK plan are partitioned by the TopK parameters and don't
+    /// bleed across plans with different LIMIT, sort key, etc.
     UInt64 condition_hash = 0;
 
     /// `tryOptimizeTopK` requested the `__topKFilter` PREWHERE condition and `installTopKDynamicFilter` has not run yet.
@@ -582,6 +584,9 @@ public:
     /// Removes physical text columns that were eliminated by direct read from text index.
     void createReadTasksForTextIndex(IndexReadTasks text_index_read_tasks, const Names & removed_columns);
 
+    /// Marks the read task of the text index as computing `bm25()` with the given parameters.
+    void attachTextIndexScoring(const String & index_name, const BM25Params & params);
+
     const std::optional<Indexes> & getIndexes() const { return indexes; }
     struct PartsForPrewhere
     {
@@ -679,6 +684,8 @@ public:
 
     void setTopKColumn(const TopKFilterInfo & top_k_filter_info_);
     bool isSkipIndexAvailableForTopK(const String & sort_column) const;
+    /// Whether the read computes the sort column itself, though it does not read it.
+    bool computesSortColumnForTopK(const ActionsDAG::Node & sort_column_node) const;
 
     /// Gate this read on the seal of a join marked with enableSealGatedProbeReading: nothing
     /// is read until the seal arrives, and the given filters (covering a primary key prefix)
@@ -1019,6 +1026,10 @@ private:
     /// ports is a part of the plan: the JOIN above consumes exactly one port per layer and pairs the
     /// ports of its two sides positionally (see `QueryPipelineBuilder::joinPipelinesYShapedByShards`).
     size_t getNumStreamsWhenNothingToRead(const AnalysisResult & result) const;
+
+    /// Prepares the query-global BM25 state for `bm25()`, if any index read task scores.
+    /// The statistics are collected from the whole part snapshot the step was created with (`prepared_parts`), before any pruning.
+    void prepareBM25State();
 
     Pipe spreadMarkRangesAmongStreams(
         RangesInDataParts && parts_with_ranges,

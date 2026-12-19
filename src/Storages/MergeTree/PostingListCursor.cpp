@@ -8,6 +8,7 @@
 #include <Common/ProfileEvents.h>
 #include <Columns/ColumnsNumber.h>
 #include <IO/ReadHelpers.h>
+#include <IO/VarInt.h>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -37,17 +38,18 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-namespace
-{
-
 /// Posting-list doc IDs are 32-bit, so `row_offset > UInt32::max` cannot legitimately
 /// occur and would underflow `out[v - row_offset]` indexing in `padColumn` / leapfrog
-/// writers. Throw rather than silently emit a zero filter and drop matches.
+/// writers (and the direct-fill path in `MergeTreeReaderTextIndex`). Throw rather than
+/// silently emit a zero filter and drop matches.
 void requireRowOffsetRepresentable(size_t row_offset)
 {
     if (row_offset > std::numeric_limits<uint32_t>::max())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Posting-list cursor doesn't support row_offset larger than UINT32_MAX, got {}", row_offset);
 }
+
+namespace
+{
 
 double computeDensity(const TokenPostingsInfo & info)
 {
@@ -210,7 +212,7 @@ PostingListSegment PostingListCursor::buildPostingSegment(size_t segment_idx)
     {
         readBinaryLittleEndian(segment.min_dl_byte, *data_buffer);
         readBinaryLittleEndian(segment.max_weight_minus_one, *data_buffer);
-        ignoreVarUInt(*data_buffer);
+        readVarUInt(segment.weights_bytes, *data_buffer);
     }
 
     const auto & segment_range = info->ranges[segment_idx];
@@ -348,6 +350,20 @@ PostingListSegment PostingListCursor::buildPostingSegment(size_t segment_idx)
 
     segment.block_count = num_blocks;
     segment.tail_size = segment.doc_count % IPostingListBlockCodec::BLOCK_SIZE;
+
+    /// The weights start after the header, the payload and the Index Section, which are written with the canonical VarUInts.
+    if (has_weights)
+    {
+        UInt64 segment_bytes = getLengthOfVarUInt(codec_type) + getLengthOfVarUInt(payload_bytes) + getLengthOfVarUInt(seg_cardinality)
+            + getLengthOfVarUInt(first_row_id) + sizeof(segment.min_dl_byte) + sizeof(segment.max_weight_minus_one)
+            + getLengthOfVarUInt(segment.weights_bytes) + payload_bytes + getLengthOfVarUInt(num_blocks);
+
+        for (size_t i = 0; i < num_blocks; ++i)
+            segment_bytes += getLengthOfVarUInt(segment.block_last_row_ids[i]) + getLengthOfVarUInt(segment.block_offsets[i]);
+
+        segment.weights_offset_in_file = segment_file_offset + segment_bytes;
+    }
+
     return segment;
 }
 

@@ -34,6 +34,10 @@ struct PostingListSegment
     UInt8 max_weight_minus_one = 0;
     /// Block codec used to compress this segment's packed blocks.
     IPostingListCodec::Type codec_type = IPostingListCodec::Type::Bitpacking;
+    /// With scoring: the offset in the file and the size of the weights that follow the Index Section of the segment.
+    /// The cursor does not read them: `PostingListScoringCursor` does (see `PostingListSegmentWeights`).
+    UInt64 weights_offset_in_file = 0;
+    UInt64 weights_bytes = 0;
 
     [[nodiscard]] size_t bytesAllocated() const
     {
@@ -45,5 +49,31 @@ struct PostingListSegment
 };
 
 using PostingListSegmentPtr = std::shared_ptr<const PostingListSegment>;
+
+/// Immutable weights of one segment of a compressed posting list with scoring, read by `PostingListScoringCursor`.
+struct PostingListSegmentWeights
+{
+    /// The weights of the segment as stored after its Index Section: the weights blocks,
+    /// then the per-block `min_dl_byte[block_count]` and `max_weight_minus_one[block_count]` arrays.
+    PaddedPODArray<uint8_t> buffer;
+    /// Byte offset of the weights block j within `buffer`.
+    PaddedPODArray<UInt64> block_offsets;
+
+    /// End of the weights blocks, where the per-block arrays begin.
+    [[nodiscard]] size_t blocksEnd() const { return buffer.size() - 2 * block_offsets.size(); }
+
+    /// Min `SmallFloat` doc-length byte in the block j.
+    [[nodiscard]] UInt8 blockMinDocumentLengthByte(size_t block_idx) const { return buffer[blocksEnd() + block_idx]; }
+
+    /// Max saturating `(weight - 1)` in the block j (`255` is the "max weight >= 256" sentinel).
+    [[nodiscard]] UInt8 blockMaxWeightMinusOne(size_t block_idx) const { return buffer[blocksEnd() + block_offsets.size() + block_idx]; }
+
+    [[nodiscard]] size_t bytesAllocated() const
+    {
+        return sizeof(*this) + buffer.allocated_bytes() + block_offsets.allocated_bytes();
+    }
+};
+
+using PostingListSegmentWeightsPtr = std::shared_ptr<const PostingListSegmentWeights>;
 
 }

@@ -86,7 +86,13 @@ public:
             }
 
             auto block = MergeTreeIndexGranuleText::readPostingsBlock(
-                postings_stream, state, token_info, block_idx, serialization, index_id);
+                postings_stream,
+                state,
+                token_info,
+                block_idx,
+                serialization,
+                index_id,
+                /*with_term_frequencies=*/ false).postings;
 
             if (block)
                 postings |= *block;

@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <optional>
 #include <span>
 #include <variant>
 #include <vector>
@@ -130,6 +131,25 @@ struct MergeTreeIndexTextParams
 
 using PostingList = roaring::Roaring;
 using PostingListPtr = std::shared_ptr<PostingList>;
+
+/// Flat postings of one posting-list block decoded for BM25 scoring.
+/// Sorted row ids and per-row term frequencies (parallel arrays).
+struct ScoringPostings
+{
+    PaddedPODArray<UInt32> row_ids;
+    PaddedPODArray<UInt32> term_frequencies;
+    UInt8 max_tf_minus_one = 0;
+
+    void calculateMaxTermFrequency()
+    {
+        const UInt32 max_tf = term_frequencies.empty() ? 1u : *std::ranges::max_element(term_frequencies);
+        max_tf_minus_one = static_cast<UInt8>(std::min<UInt32>(255u, max_tf - 1u));
+    }
+};
+
+/// The decoded flat postings are immutable and shared between the postings cache,
+/// the granules and the scoring cursors.
+using ScoringPostingsPtr = std::shared_ptr<const ScoringPostings>;
 
 /// Builds per-row term frequencies of one token during the index build, parallel to the posting-list builder's
 /// buffered row ids. With BM25 scoring the term frequency is the weight, so the builder is created lazily
@@ -533,13 +553,30 @@ public:
     [[nodiscard]] UInt8 getPositionsCodec() const { return positions_codec; }
     [[nodiscard]] TextIndexScoringKind getScoringKind() const { return scoring; }
 
-    static PostingListPtr readPostingsBlock(
+    [[nodiscard]] const TextIndexScoringStats & getTextIndexScoringStats() const { return scoring_stats; }
+
+    struct PostingsBlock
+    {
+        PostingListPtr postings;
+        /// Set only when the block is read with the term frequencies.
+        ScoringPostingsPtr scoring;
+    };
+
+    /// Reads a single posting-list block, through the postings cache. With `with_term_frequencies`, the block
+    /// is decoded to the flat array of row ids with their per-row term frequencies (the input of BM25 scoring)
+    /// and the bitmap is derived from it in the same pass.
+    static PostingsBlock readPostingsBlock(
         MergeTreeIndexReaderStream & stream,
         MergeTreeIndexDeserializationState & state,
         const TokenPostingsInfo & token_info,
         size_t block_idx,
         PostingsSerialization & postings_serialization,
-        const String & index_id_for_caches);
+        const String & index_id_for_caches,
+        bool with_term_frequencies);
+
+    /// Flat postings with term frequencies of the single-block token whose block starts at `offset_in_file`,
+    /// decoded during the analysis of a granule for a query computing `bm25()`. Null if not decoded.
+    [[nodiscard]] ScoringPostingsPtr getScoringPostings(UInt64 offset_in_file) const;
 
 private:
     /// Reads dictionary blocks and analyzes them for tokens.
@@ -570,7 +607,28 @@ private:
     UInt8 positions_codec = 0;
     /// Scoring kind persisted in the header.
     TextIndexScoringKind scoring = TextIndexScoringKind::None;
+    /// Per-part statistics for BM25 scoring, read from the text index header.
+    TextIndexScoringStats scoring_stats;
+    /// Flat postings with term frequencies of the single-block tokens decoded during the analysis
+    /// for the scoring cursors of the query, keyed by the block's offset in the postings file.
+    absl::flat_hash_map<UInt64, ScoringPostingsPtr> scoring_postings_by_offset;
 };
+
+/// The header of the text index of a data part and the infos of the looked up tokens present in its dictionary.
+struct TextIndexTokensLookup
+{
+    std::shared_ptr<TextIndexHeader> header;
+    TokenToPostingsInfosMap token_infos;
+};
+
+/// Reads the header of the text index of a data part and looks up `tokens` in its dictionary, through the caches of `condition_text`.
+/// Unlike the analysis of a granule, which stops looking up the tokens of the search queries that cannot match, it looks up every token.
+TextIndexTokensLookup lookupTextIndexTokens(
+    const IMergeTreeDataPartInfoForReader & part_info,
+    const IMergeTreeIndex & index,
+    const MergeTreeIndexConditionText & condition_text,
+    const std::vector<String> & tokens,
+    const MergeTreeReaderSettings & reader_settings);
 
 /// Text index granule created on writing of the index.
 /// It differs from MergeTreeIndexGranuleText because it

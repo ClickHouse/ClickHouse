@@ -106,6 +106,9 @@ public:
     /// or already-decoded postings). Cardinality, density and the row-id range derive from the array itself.
     explicit PostingListCursor(PaddedPODArrayPtr shared_values_);
 
+    /// Virtual so `PostingListScoringCursor` can extend the cursor polymorphically.
+    virtual ~PostingListCursor() = default;
+
     /// Sets bits in `data` for all doc_ids in [row_offset, row_offset + num_rows).
     /// Returns the range of rows for which bytes were set.
     PostingsApplyWindow linearOr(UInt8 * data, size_t row_offset, size_t num_rows);
@@ -151,10 +154,11 @@ public:
         return {current_segment_idx, current_block * IPostingListBlockCodec::BLOCK_SIZE + index, current_segment->doc_count};
     }
 
-private:
+protected:
     /// Point `current_segment` at the `segment_idx`-th segment (from the cache or `buildPostingSegment`)
     /// without decoding block data yet. No-op for shared-array cursors, which already hold the array.
-    void prepareSegment(size_t segment_idx);
+    /// Virtual so that `PostingListScoringCursor` also prepares the weights of the segment.
+    virtual void prepareSegment(size_t segment_idx);
 
     /// Reads and parses one compressed segment from `stream` into an immutable `PostingListSegment`.
     /// Invoked on a cache miss (or directly when no posting cache is available).
@@ -166,7 +170,8 @@ private:
     bool advanceImpl(uint32_t target);
 
     /// Decode the packed block at `block_idx` into `decoded_values`.
-    void decodeBlock(size_t block_idx);
+    /// Virtual so that `PostingListScoringCursor` also decodes the weights of the block.
+    virtual void decodeBlock(size_t block_idx);
 
     /// Linear scan over an embedded (fully materialized) posting list.
     /// Returns the range of rows written.
@@ -234,6 +239,10 @@ private:
 
 using PostingListCursorPtr = std::shared_ptr<PostingListCursor>;
 using PostingListCursorMap = absl::flat_hash_map<std::string_view, PostingListCursorPtr>;
+
+/// Posting-list doc IDs are 32-bit, so `row_offset > UInt32::max` cannot legitimately occur.
+/// Throw a `LOGICAL_ERROR` rather than wrap the offset and corrupt the output column.
+void requireRowOffsetRepresentable(size_t row_offset);
 
 /// Sorts the cursors for `lazyUnionPostingLists` by descending density, so the densest cursor fills the output first.
 void sortCursorsForUnion(std::vector<PostingListCursor *> & cursors);
