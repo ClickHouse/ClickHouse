@@ -23,3 +23,24 @@ SETTINGS optimize_or_like_chain = 1, optimize_or_like_chain_min_patterns = 1;
 SELECT count() FROM (SELECT materialize('x') AS s)
 WHERE s LIKE '%' OR s LIKE 'a\\'
 SETTINGS optimize_or_like_chain = 1, optimize_or_like_chain_min_patterns = 5;
+
+-- A group that is not rewritten keeps each branch in its own position: the malformed `s` branch still runs only after
+-- the `t` branch that decides the row, while the `t` group is rewritten -> 1.
+SELECT count() FROM (SELECT materialize('x') AS s, materialize('yes') AS t)
+WHERE s LIKE '%no%' OR t LIKE '%yes%' OR s LIKE 'a\\' OR t LIKE '%2%'
+SETTINGS optimize_or_like_chain = 0;
+SELECT count() FROM (SELECT materialize('x') AS s, materialize('yes') AS t)
+WHERE s LIKE '%no%' OR t LIKE '%yes%' OR s LIKE 'a\\' OR t LIKE '%2%'
+SETTINGS optimize_or_like_chain = 1, optimize_or_like_chain_min_substrings = 2;
+
+-- The same for an invalid `match` regexp (a group with a raw regexp is never rewritten).
+SELECT count() FROM (SELECT materialize('x') AS s, materialize('yes') AS t)
+WHERE s LIKE '%no%' OR t LIKE '%yes%' OR match(s, '(') OR t LIKE '%2%'
+SETTINGS optimize_or_like_chain = 1, optimize_or_like_chain_min_substrings = 2;
+
+-- The `t` group is rewritten in that chain.
+SELECT count() FROM (EXPLAIN QUERY TREE run_passes = 1
+    SELECT count() FROM (SELECT materialize('x') AS s, materialize('yes') AS t)
+    WHERE s LIKE '%no%' OR t LIKE '%yes%' OR s LIKE 'a\\' OR t LIKE '%2%')
+WHERE explain LIKE '%function_name: multiSearchAny,%'
+SETTINGS optimize_or_like_chain = 1, optimize_or_like_chain_min_substrings = 2;
