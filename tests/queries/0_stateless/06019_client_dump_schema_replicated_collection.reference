@@ -1,0 +1,1 @@
+Warning: database d_r uses named collection d_auth, which the dump does not create; create it before replaying.

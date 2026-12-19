@@ -1,0 +1,114 @@
+--- order
+dump rc=0
+replay rc=0
+re-dump equal
+SET data_type_default_nullable = 0;
+SET flatten_nested = 0;
+CREATE DATABASE d_a
+CREATE DATABASE d_b
+CREATE TABLE d_a.`.inner.fake`
+CREATE VIEW d_a.bad_merge
+CREATE VIEW d_a.bad_merge_pv
+CREATE DICTIONARY d_a.dict_query
+CREATE TABLE d_a.from_file
+CREATE TABLE d_a.kv
+CREATE TABLE d_a.loop
+CREATE TABLE d_a.nested
+CREATE TABLE d_a.rtgt
+CREATE TABLE d_a.tgt
+CREATE VIEW d_a.throwing_structure
+CREATE TABLE d_a.zzy_join
+CREATE TABLE d_a.zzz_src
+CREATE TABLE d_a.checked
+CREATE DICTIONARY d_a.dict
+CREATE DICTIONARY d_a.dict_where
+CREATE MATERIALIZED VIEW d_a.mv_inner
+CREATE MATERIALIZED VIEW d_a.mv_join
+CREATE MATERIALIZED VIEW d_a.mv_merge
+CREATE VIEW d_a.pv
+CREATE MATERIALIZED VIEW d_a.rmv
+CREATE TABLE d_a.uses_kv
+CREATE VIEW d_a.v1
+CREATE VIEW d_b.v
+CREATE VIEW d_a.over_pv
+CREATE TABLE d_a.uses_dict
+CREATE TABLE d_a.uses_structure
+CREATE VIEW d_a.v0
+CREATE MATERIALIZED VIEW d_a.a_mv
+CREATE MATERIALIZED VIEW d_a.mv_merge_db
+CREATE MATERIALIZED VIEW d_a.mv_merge_re
+Warning: d_a.dict_query may depend on default.v0, which is outside the dumped database(s).
+Warning: d_a.uses_kv may depend on default.kv, which is outside the dumped database(s).
+Warning: d_a.rmv runs as definer user default, which the dump does not create; create it before replaying.
+Warning: d_a.over_pv has credentials masked as [HIDDEN] in its stored CREATE; replaying this dump would create it with that literal instead of the real value.
+Warning: re-run with a session allowed to see secrets to dump those objects faithfully.
+refreshable view dumped with EMPTY: 1
+rows in its target after replay: 0
+--- session settings that shape or limit results leave the dump unchanged
+--limit=1: same
+--format=Null: same
+--additional_result_filter=0: same
+--use_query_cache=1: same
+--max_query_size=250: same
+--- a result limit that the catalog exceeds fails the dump
+rc=140 (TOO_MANY_ROWS_OR_BYTES), bytes written: 0
+--- selectors
+CREATE DATABASE `d_x,y`
+Warning: d_b.v may depend on d_a.zzz_src, which is outside the dumped database(s).
+CREATE DATABASE d_b
+CREATE VIEW d_b.v
+Database(s) d_nope do not exist. (UNKNOWN_DATABASE)
+rc=81
+Database(s) system are predefined and cannot be dumped. (BAD_ARGUMENTS)
+rc=36
+`--dump-schema` with an explicit database list cannot be combined with `--dump-schema-exclude`. (BAD_ARGUMENTS)
+rc=36
+The `--dump-schema` database list ' , ' contains no database names. (BAD_ARGUMENTS)
+rc=36
+Options '--dump-schema-exclude'/'--dump-schema-dir' require '--dump-schema'. (BAD_ARGUMENTS)
+rc=36
+Options '--dump-schema-exclude'/'--dump-schema-dir' require '--dump-schema'. (BAD_ARGUMENTS)
+rc=36
+Option '--dump-schema' cannot be combined with '--query' or '--queries-file'. (BAD_ARGUMENTS)
+rc=36
+Option '--dump-schema-dir' needs a directory. (BAD_ARGUMENTS)
+rc=36
+--- a cycle through remote() is written last, with a warning
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_c
+CREATE TABLE d_c.t
+CREATE VIEW d_c.v1
+CREATE VIEW d_c.a3
+CREATE VIEW d_c.v2
+Warning: cyclic dependencies between dumped objects: d_c.v1, d_c.a3, d_c.v2; they are written last and may fail to replay.
+--- in a cycle, a view stored with its columns is written first
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_m
+CREATE TABLE d_m.aaa_tgt
+CREATE TABLE d_m.zzz_t
+CREATE VIEW d_m.zz_v
+CREATE MATERIALIZED VIEW d_m.aa_mv
+Warning: cyclic dependencies between dumped objects: d_m.zz_v, d_m.aa_mv; they are written last and may fail to replay.
+--- an object naming the UUID-named inner table of a materialized view is refused
+Cannot dump d_u.reads_inner for --dump-schema: it references d_u.`.inner_id.UUID`, the generated inner storage of d_u.mv, and that name embeds a UUID which will not match the object recreated on replay. Reference the owning object instead. (NOT_IMPLEMENTED)
+rc=48
+--- a table named like a TimeSeries helper that its table does not have is dumped
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_t
+CREATE TABLE d_t.`.inner_id.timeranges.UUID`
+CREATE TABLE d_t.ts
+--- a user granted only on its databases
+rc=0
+CREATE DATABASE d_p
+CREATE TABLE d_p.t
+Cannot dump for --dump-schema: the server returned an empty CREATE for d_e.t (missing SHOW grants, or SHOW CREATE fails for it). (NOT_IMPLEMENTED)
+rc=48
+--- a profile result limit that a readonly user, or a constraint, keeps
+ro: rc=0 CREATE DATABASE d_p CREATE TABLE d_p.t
+const: rc=0 CREATE DATABASE d_p CREATE TABLE d_p.t
