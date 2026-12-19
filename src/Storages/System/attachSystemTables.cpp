@@ -3666,6 +3666,8 @@ masked, exactly as in `SHOW CREATE TABLE`.
 .description
 Contains information and status for recent asynchronous jobs (e.g. for tables loading). The table contains a row for every job. There is a tool for visualizing information from this table `utils/async_loader_graph`.
 
+Its rows are shown only to a user with the `SHOW COLUMNS` privilege on all tables, for example `GRANT SHOW ON *.*`, because job names and errors name databases and tables and quote their definitions. Without it, the table appears empty. Before version 27.1, the `SELECT` grant on this table was enough.
+
 .columns_notes
 A pending job might be in one of the following states:
 - `is_executing` (`UInt8`) - The job is currently being executed by a worker.

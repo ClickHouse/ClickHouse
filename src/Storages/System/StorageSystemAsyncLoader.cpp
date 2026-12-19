@@ -2,6 +2,7 @@
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Storages/System/StorageSystemAsyncLoader.h>
 
+#include <Access/ContextAccess.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
@@ -79,6 +80,10 @@ ColumnsDescription StorageSystemAsyncLoader::getColumnsDescription()
 
 void StorageSystemAsyncLoader::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
+    /// Job names and errors name any database and table and quote their definitions.
+    if (!context->getAccess()->isGranted(AccessType::SHOW_COLUMNS))
+        return;
+
     TimePoint now = std::chrono::system_clock::now();
 
     AsyncLoader & async_loader = context->getAsyncLoader();
