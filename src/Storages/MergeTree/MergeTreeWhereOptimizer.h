@@ -194,6 +194,9 @@ private:
 
     [[nodiscard]] bool isDeterministicExpressionOverSortingKey(const RPNBuilderTreeNode & node, const ContextPtr & context) const;
 
+    /// Whether moving the condition before the `FINAL` merge changes neither the result nor the exceptions
+    [[nodiscard]] bool canBeEvaluatedBeforeFinal(const RPNBuilderTreeNode & node, const ContextPtr & context) const;
+
     /// Whether the condition is a substring search on a String column that can be used as
     /// a string value filter during the scan when `apply_string_filters_during_scan` is enabled
     /// (see `extractStringValueFilters`). Such a condition is worth moving to PREWHERE even when
@@ -222,6 +225,7 @@ private:
     const std::optional<NameSet> supported_columns;
     const bool supported_columns_include_subcolumns;
     const NameSet sorting_key_names;
+    const bool final_can_drop_all_rows_of_key;
     const NameToIndexMap primary_key_names_positions;
     StorageMetadataPtr storage_metadata;
     LoggerPtr log;
