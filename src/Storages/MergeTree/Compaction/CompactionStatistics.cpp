@@ -150,6 +150,11 @@ UInt64 getMaxSourcePartsBytesForMerge(
     return std::min(max_size, static_cast<UInt64>(static_cast<double>(max_unreserved_free_space) / DISK_USAGE_COEFFICIENT_TO_SELECT));
 }
 
+UInt64 estimateNeededDiskSpaceForMutation(const MergeTreeDataPartPtr & source_part)
+{
+    return static_cast<UInt64>(static_cast<double>(source_part->getBytesOnDisk()) * DISK_USAGE_COEFFICIENT_TO_RESERVE);
+}
+
 size_t getMaxPartsToMergeAtOnceForMemory(const MergeTreeData & data)
 {
     const size_t bytes_per_source_part_column = (*data.getSettings())[MergeTreeSetting::merge_memory_estimate_per_source_part_column];
