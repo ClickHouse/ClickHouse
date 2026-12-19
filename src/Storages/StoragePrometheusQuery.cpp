@@ -208,6 +208,10 @@ void StoragePrometheusQuery::applySettingsForPrometheusQuery(Context & context)
 
     context.setSetting("empty_result_for_aggregation_by_empty_set", false);
 
+    /// The generated subqueries share per-query state, such as the group numbers of `timeSeriesTagsToGroup`,
+    /// so a cached result of one of them is wrong in another query.
+    context.setSetting("query_cache_for_subqueries", false);
+
     /// The column `histogram` of an instant vector over a table storing native histograms has a `Nullable(Tuple)` type (see
     /// getResultColumns), which `CAST` rejects without the setting.
     context.setSetting("enable_nullable_tuple_type", true);

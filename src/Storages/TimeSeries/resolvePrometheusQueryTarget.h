@@ -1,5 +1,6 @@
 #pragma once
 
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
 #include <base/types.h>
@@ -20,6 +21,10 @@ struct PrometheusQueryDistributedTarget
     /// The table's declared shard-skip settings, restated on the generated cluster() call.
     bool skip_unavailable_shards = false;
     String skip_unavailable_shards_mode;
+    /// The types of the timestamps and the values of the Distributed table. The samples of every shard are cast to them, as a
+    /// SELECT from the table converts them, so the types don't depend on which shard tells the structure of the read.
+    DataTypePtr timestamp_type;
+    DataTypePtr value_type;
 };
 
 /// Checks the SHOW COLUMNS grant (and READ ON REMOTE for a Distributed table) and that the table is a TimeSeries table or a Distributed table over them.

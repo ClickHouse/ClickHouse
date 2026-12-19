@@ -69,6 +69,10 @@ def start_cluster():
         node.query("CREATE TABLE ts_all ENGINE=TimeSeries")
         node.query("CREATE TABLE ts_unreachable AS ts_all ENGINE = Distributed(unreachable_only, default, ts_all)")
         node.query("CREATE TABLE ts_half_unreachable AS ts_all ENGINE = Distributed(one_unreachable, default, ts_all)")
+        node.query(
+            "CREATE TABLE ts_skip_by_default AS ts_all ENGINE = Distributed(one_unreachable, default, ts_all) "
+            "SETTINGS skip_unavailable_shards = 1"
+        )
         node.query(INSERT_TEST_DATA, settings={"distributed_foreground_insert": 1})
         node.query(
             "INSERT INTO ts_all (metric_name, tags, samples) "
@@ -169,3 +173,77 @@ def test_exceeded_shard_skip_limit_is_a_server_error(endpoint):
     )
     assert response.status_code >= 500, response.text
     assert response.json()["errorType"] == "internal"
+
+
+@pytest.mark.parametrize("endpoint", ["query?query=m&time=140", "query_range?query=m&start=100&end=140&step=10"])
+def test_explicit_zero_overrides_table_shard_skipping(endpoint):
+    url = f"http://{node.ip_address}:9093/skip_by_default/api/v1/{endpoint}"
+    assert get_response_to_http_api(url).status_code == 200
+    assert get_response_to_http_api(url + "&partial_response=false").status_code == 500
+    response = get_response_to_http_api(url + "&skip_unavailable_shards=0")
+    assert response.status_code == 500, response.text
+    assert response.json()["errorType"] == "internal"
+
+
+def test_empty_first_shard_preserves_timestamp_precision():
+    # All samples belong to one series on the second shard, just inside (140, 141].
+    for shard, scale in [(0, 3), (1, 6)]:
+        node.query(
+            f"CREATE TABLE shard_{shard}.precise (samples Array(Tuple(DateTime64({scale}), Float64))) "
+            "ENGINE = TimeSeries"
+        )
+    node.query(
+        "INSERT INTO shard_1.precise (metric_name, tags, samples) VALUES ('m', {}, "
+        "[(fromUnixTimestamp64Micro(140000123), 7), (fromUnixTimestamp64Micro(140000456), 8)])"
+    )
+    node.query("CREATE TABLE precise_dist AS shard_1.precise ENGINE = Distributed(two_shards_dist, '', precise)")
+    for source in ["shard_1.precise", "precise_dist"]:
+        assert node.query(f"SELECT value FROM prometheusQuery({source}, 'count_over_time(m[1s])', 141)") == "2\n"
+
+
+def test_empty_first_shard_preserves_float_precision():
+    for shard, value_type in [(0, "Float32"), (1, "Float64")]:
+        node.query(
+            f"CREATE TABLE shard_{shard}.wide (samples Array(Tuple(DateTime64(3), {value_type}))) "
+            "ENGINE = TimeSeries"
+        )
+    node.query(
+        "INSERT INTO shard_1.wide (metric_name, tags, samples) VALUES ('m', {}, [(toDateTime64(140, 3), 16777217)])"
+    )
+    node.query("CREATE TABLE wide_dist AS shard_1.wide ENGINE = Distributed(two_shards_dist, '', wide)")
+    assert node.query("SELECT samples[1].2 FROM wide_dist") == "16777217\n"
+    assert node.query("SELECT value FROM prometheusQuery(wide_dist, 'm', 140)") == "16777217\n"
+
+
+def test_cluster_selector_resolves_with_constants():
+    def count(selector):
+        return node.query(
+            "WITH 'solo' AS metric_expr SELECT count() FROM cluster('two_shards_dist', "
+            f"timeSeriesSelector('default', 'ts_all', {selector}, 0, 140, 'timestamp_and_value')) "
+            "SETTINGS serialize_query_plan = 0"
+        )
+
+    # Both shards read the same five samples of `solo` in `default.ts_all`.
+    expected = count("'solo'")
+    assert expected == "10\n"
+    assert count("metric_expr") == expected
+
+
+def test_cached_selector_keeps_all_series_in_union():
+    params = {
+        "use_query_cache": 1,
+        "query_cache_for_subqueries": 1,
+        "query_cache_nondeterministic_function_handling": "save",
+        "query_cache_system_table_handling": "ignore",
+        "query_cache_tag": "distributed_promql_union",
+    }
+
+    def instant(query, settings):
+        return keyed_result(
+            execute_query_via_http_api(node.ip_address, 9093, f"{DIST}/query", query, 140, params=settings)
+        )
+
+    expected = instant("m or solo", {"use_query_cache": 0})
+    assert len(expected[1]) == 5
+    assert len(instant("solo", params)[1]) == 1
+    assert instant("m or solo", params) == expected

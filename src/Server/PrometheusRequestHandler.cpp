@@ -70,6 +70,7 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int ALL_CONNECTION_TRIES_FAILED;
+    extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_WRITE_TO_OSTREAM;
     extern const int FAULT_INJECTED;
@@ -564,6 +565,14 @@ public:
         SettingsChanges changes;
         if (hasParamValue("nocache", true))
             changes.push_back({"use_query_cache", false});
+        /// A Distributed table's own shard-skip settings apply unless the request sets them, also to the default value,
+        /// which the constraint check drops from the other parameters as a no-op.
+        /// The last value of a repeated parameter wins, as for the other parameters.
+        for (const char * name : {"skip_unavailable_shards", "skip_unavailable_shards_mode"})
+        {
+            if (const auto values = params->getAll(name); !values.empty())
+                changes.push_back({name, values.back()});
+        }
         if (hasParamValue("partial_response", false))
             changes.push_back({"skip_unavailable_shards", false});
         return changes;
@@ -775,9 +784,10 @@ public:
             /// A schema-version rejection (see TimeSeriesVersion.h) is a problem with the server or the table,
             /// not with the query: report it as an internal error so that clients don't attribute it
             /// to the PromQL expression.
-            /// So is a shard that could not be reached or that went away during the query.
+            /// So is a shard that could not be reached or that went away during the query, which ends its stream early.
             bool server_side_error = (e.code() == ErrorCodes::INCOMPATIBLE_SCHEMA || e.code() == ErrorCodes::ALL_CONNECTION_TRIES_FAILED
                 || e.code() == ErrorCodes::NETWORK_ERROR || e.code() == ErrorCodes::SOCKET_TIMEOUT
+                || e.code() == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF
                 || e.code() == ErrorCodes::NO_REMOTE_SHARD_AVAILABLE || e.code() == ErrorCodes::TOO_MANY_UNAVAILABLE_SHARDS);
             /// The error body is JSON, also for endpoints whose success body is not.
             response.setContentType("application/json");

@@ -18,6 +18,7 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Storages/TimeSeries/splitTimeSeriesType.h>
 
 
 namespace DB
@@ -81,6 +82,10 @@ std::optional<PrometheusQueryDistributedTarget> resolvePrometheusQueryTarget(con
     const auto & declared = distributed->getDistributedSettingsRef();
     target.skip_unavailable_shards = declared[DistributedSetting::skip_unavailable_shards].value;
     target.skip_unavailable_shards_mode = declared[DistributedSetting::skip_unavailable_shards_mode].toString();
+
+    const auto metadata = storage.getInMemoryMetadataPtr(context, false);
+    std::tie(target.timestamp_type, target.value_type) = splitTimeSeriesType(
+        metadata->columns.get(TimeSeriesColumnNames::getOuterSamples(outerSamplesVersion(storage, *metadata))).type);
     return target;
 }
 

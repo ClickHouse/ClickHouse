@@ -34,6 +34,13 @@
                     <table>default.ts_half_unreachable</table>
                 </handler>
             </half_unreachable_api>
+            <skip_by_default_api>
+                <url_prefix>/skip_by_default</url_prefix>
+                <handler>
+                    <type>api_v1</type>
+                    <table>default.ts_skip_by_default</table>
+                </handler>
+            </skip_by_default_api>
         </handlers>
     </prometheus>
 </clickhouse>

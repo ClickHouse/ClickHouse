@@ -68,7 +68,24 @@ namespace
         if (filter_stale_markers)
             shard_builder.where = makeASTFunction("not", isStaleMarker(make_intrusive<ASTIdentifier>(ColumnNames::Value)));
 
-        /// SELECT tags, timestamp, value FROM cluster(<cluster>, view(<shard query>))
+        /// SELECT tags, CAST(timestamp, <type>) AS timestamp, CAST(value, <type>) AS value FROM view(<the query above>)
+        /// cluster() takes its structure from the shard that answers first and converts the samples of the others to it:
+        /// so every shard returns the types of the Distributed table, which a SELECT from the table converts to as well.
+        SelectQueryBuilder typed_builder;
+
+        typed_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
+
+        typed_builder.select_list.push_back(makeASTFunction("CAST", make_intrusive<ASTIdentifier>(ColumnNames::Timestamp),
+                                                            make_intrusive<ASTLiteral>(context.distributed->timestamp_type->getName())));
+        typed_builder.select_list.back()->setAlias(ColumnNames::Timestamp);
+
+        typed_builder.select_list.push_back(makeASTFunction("CAST", make_intrusive<ASTIdentifier>(ColumnNames::Value),
+                                                            make_intrusive<ASTLiteral>(context.distributed->value_type->getName())));
+        typed_builder.select_list.back()->setAlias(ColumnNames::Value);
+
+        typed_builder.from_table_function = makeASTFunction("view", shard_builder.getSelectQuery());
+
+        /// SELECT tags, timestamp, value FROM cluster(<cluster>, view(<typed shard query>))
         SelectQueryBuilder cluster_builder;
 
         cluster_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
@@ -84,7 +101,7 @@ namespace
         cluster_builder.from_table_function = makeASTFunction(
             "cluster",
             make_intrusive<ASTLiteral>(context.distributed->cluster_name),
-            makeASTFunction("view", shard_builder.getSelectQuery()),
+            makeASTFunction("view", typed_builder.getSelectQuery()),
             std::move(cluster_settings));
 
         /// Group numbers are node-local, so view() keeps this part on the initiator instead of the shards.

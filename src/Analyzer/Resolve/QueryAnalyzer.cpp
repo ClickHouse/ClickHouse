@@ -6738,6 +6738,17 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     /// on the initiator, because it pattern-matches tables that may only exist
                     /// on the remote server. The same holds for `timeSeriesSelector`, whose table may be remote only.
                     /// For example: SELECT count() FROM remote('host', merge(currentDatabase(), '^test'))
+                    if (table_function_argument_function_name == "timeSeriesSelector")
+                    {
+                        /// Its other arguments are constants, which may use aliases of this query: resolved here, as the arguments
+                        /// of this table function are. The table arguments are left to the shards, like `currentDatabase()` in them.
+                        /// `[database, ] table, selector, min_time, max_time[, return_columns]`.
+                        auto & selector_arguments = table_function_argument_function->getArguments().getNodes();
+                        const size_t table_arguments = selector_arguments.size() >= 6 ? 2 : 1;
+                        for (size_t i = table_arguments; i < selector_arguments.size(); ++i)
+                            resolveExpressionNode(selector_arguments[i], scope, false /*allow_lambda_expression*/,
+                                false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
+                    }
                     skip_analysis_arguments_indexes.push_back(table_function_argument_index);
                 }
                 else
