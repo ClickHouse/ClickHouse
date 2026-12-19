@@ -737,20 +737,20 @@ void StorageObjectStorageQueue::shutdown(bool is_drop)
 
 void StorageObjectStorageQueue::tryRemoveEmptyDatabaseNode() const
 {
-    const auto database_path = zk_path.parent_path();
+    const auto database_path = zkutil::parentZooKeeperPath(zk_path);
     try
     {
         /// Fails with ZNOTEMPTY while other tables of the database still use the node, which is expected.
         /// A table created concurrently under the same node recreates it (see `ObjectStorageQueueMetadata::syncWithKeeper`).
         auto code = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name)->tryRemove(database_path);
         if (code == Coordination::Error::ZOK)
-            LOG_TRACE(log, "Removed empty keeper node {}", database_path.string());
+            LOG_TRACE(log, "Removed empty keeper node {}", database_path);
         else if (code != Coordination::Error::ZNOTEMPTY && code != Coordination::Error::ZNONODE)
-            LOG_WARNING(log, "Cannot remove keeper node {}: {}", database_path.string(), code);
+            LOG_WARNING(log, "Cannot remove keeper node {}: {}", database_path, code);
     }
     catch (...)
     {
-        tryLogCurrentException(log, fmt::format("Cannot remove keeper node {}", database_path.string()));
+        tryLogCurrentException(log, fmt::format("Cannot remove keeper node {}", database_path));
     }
 }
 
