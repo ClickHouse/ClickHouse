@@ -76,6 +76,8 @@ SELECT date_add('day', 5, DATE '2020-01-01');
 SELECT date_trunc('month', DATE '2020-02-15');
 SELECT from_unixtime(0, 'UTC');
 SELECT to_unixtime(from_unixtime(998456645, 'UTC'));
+SELECT to_unixtime(from_unixtime(90.5, 'UTC')), to_unixtime(from_unixtime(-0.5, 'UTC')), to_unixtime(from_unixtime_nanos(-9)), toTypeName(to_unixtime(from_unixtime(0, 'UTC')));
+SELECT to_unixtime(TIMESTAMP '2024-01-01 00:00:00', 'UTC'); -- { clientError BAD_ARGUMENTS }
 SELECT format_datetime(TIMESTAMP '2020-01-02 03:04:05', 'yyyy/MM/dd');
 SELECT date_format(TIMESTAMP '2020-01-02 03:04:05', '%Y/%m/%d');
 SELECT parse_datetime('2020-01-02', 'yyyy-MM-dd');
@@ -165,6 +167,10 @@ SELECT json_query('{"a": [1, 2]}', '$.a'), json_exists('{"a": 1}', '$.a'), json_
 
 SELECT '-- ClickHouse functions remain accessible';
 SELECT toTypeName(1 = 1), arrayStringConcat(ARRAY['x', 'y'], '/');
+
+SELECT '-- to_unixtime of a date is the session-zone midnight';
+SET session_timezone = 'Asia/Tokyo';
+SELECT to_unixtime(DATE '2024-01-01'), to_unixtime(toDate32('1950-01-01')), to_unixtime(toDate32('2290-01-01'));
 
 SELECT '-- switching back';
 SET dialect = 'clickhouse';
