@@ -15321,6 +15321,16 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     if (my_snapshot->getColumns().getAllPhysical().sizeOfDifference(src_snapshot->getColumns().getAllPhysical()))
         throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Tables have different structure");
 
+    const auto & src_columns = src_snapshot->getColumns();
+    for (const auto & column : my_snapshot->getColumns().getAllPhysical())
+    {
+        DataTypePtr src_type = src_columns.getPhysical(column.name).type;
+        if (!haveSameSimpleAggregateFunctions(src_type, column.type))
+            throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "Tables have different structure: column {} is {} in the source table and {} in the destination table",
+                backQuote(column.name), src_type->getName(), column.type->getName());
+    }
+
     /// The definitions are compared as text, so the text must not depend on whether the user has
     /// written redundant parentheses: `PARTITION BY (a)` and `PARTITION BY a` are the same key.
     auto query_to_string = [] (const ASTPtr & ast)
