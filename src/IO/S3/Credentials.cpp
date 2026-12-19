@@ -8,6 +8,7 @@
 #include <Common/NoDumpAllocator.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/EnumReflection.h>
+#include <base/clickhouseGetEnv.h>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <Server/CloudPlacementInfo.h>
@@ -50,6 +51,7 @@ namespace S3
 #    include <aws/core/Version.h>
 #    include <aws/core/platform/OSVersionInfo.h>
 #    include <aws/core/auth/STSCredentialsProvider.h>
+#    include <aws/core/auth/signer/AWSNullSigner.h>
 #    include <aws/core/platform/Environment.h>
 #    include <aws/core/client/SpecifiedRetryableErrorsRetryStrategy.h>
 #    include <aws/core/utils/json/JsonSerializer.h>
@@ -67,6 +69,7 @@ namespace S3
 #    include <Common/Concepts.h>
 #    include <Common/SipHash.h>
 #    include <Common/ProfileEvents.h>
+#    include <Common/re2.h>
 #    include <IO/S3/PocoHTTPClient.h>
 #    include <IO/S3/Client.h>
 #    include <Common/Silk/FiberScheduler.h>
@@ -107,26 +110,6 @@ namespace ErrorCodes
 namespace S3
 {
 
-namespace
-{
-
-bool areCredentialsEmptyOrExpired(const Aws::Auth::AWSCredentials & credentials, uint64_t expiration_window_seconds)
-{
-    if (credentials.IsEmpty())
-        return true;
-
-    const Aws::Utils::DateTime now = Aws::Utils::DateTime::Now();
-    return now >= credentials.GetExpiration() - std::chrono::seconds(expiration_window_seconds);
-}
-
-struct ResolvedWebIdentitySettings
-{
-    Aws::String role_arn;
-    Aws::String token_file;
-    Aws::String session_name;
-    Aws::String tmp_region;
-};
-
 ResolvedWebIdentitySettings resolveWebIdentitySettingsFromEnvironmentAndProfile(std::string_view role_arn_)
 {
     ResolvedWebIdentitySettings resolved;
@@ -156,6 +139,25 @@ ResolvedWebIdentitySettings resolveWebIdentitySettingsFromEnvironmentAndProfile(
     }
 
     return resolved;
+}
+
+namespace
+{
+
+bool areCredentialsEmptyOrExpired(const Aws::Auth::AWSCredentials & credentials, uint64_t expiration_window_seconds)
+{
+    if (credentials.IsEmpty())
+        return true;
+
+    const Aws::Utils::DateTime now = Aws::Utils::DateTime::Now();
+    return now >= credentials.GetExpiration() - std::chrono::seconds(expiration_window_seconds);
+}
+
+/// Whether the string has the form of a name of an AWS region, such as `eu-central-1`, `us-gov-west-1` or `eusc-de-east-1`.
+bool hasFormOfRegionName(std::string_view region)
+{
+    static const RE2 region_name_pattern(R"([a-z]{2,}(?:-[a-z]+)+-[0-9]+)");
+    return RE2::FullMatch(region, region_name_pattern);
 }
 
 const char SSO_CREDENTIALS_PROVIDER_LOG_TAG[] = "SSOCredentialsProvider";
@@ -406,11 +408,11 @@ Aws::String AWSEC2MetadataClient::getCurrentRegion() const
 static String getAWSMetadataEndpoint()
 {
     auto logger = getLogger("AWSEC2InstanceProfileConfigLoader");
-    const char * endpoint_env = std::getenv("AWS_EC2_METADATA_SERVICE_ENDPOINT"); // NOLINT(concurrency-mt-unsafe)
+    const char * endpoint_env = clickhouseGetEnv("AWS_EC2_METADATA_SERVICE_ENDPOINT");
     String ec2_metadata_service_endpoint = endpoint_env ? endpoint_env : "";
     if (ec2_metadata_service_endpoint.empty())
     {
-        const char * mode_env = std::getenv("AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE"); // NOLINT(concurrency-mt-unsafe)
+        const char * mode_env = clickhouseGetEnv("AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE");
         String ec2_metadata_service_endpoint_mode = mode_env ? mode_env : "";
         if (ec2_metadata_service_endpoint_mode.empty())
         {
@@ -709,6 +711,29 @@ void AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::CacheKey::updateHash(Si
     hash.update(std::string_view(role_arn));
     hash.update(std::string_view(token_file));
     hash.update(std::string_view(session_name));
+    hash.update(std::string_view(region));
+    hash.update(reinterpret_cast<std::uintptr_t>(remote_host_filter));
+}
+
+Aws::String AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::resolveStsRegion(std::string_view configured_region, std::string_view client_region)
+{
+    if (!configured_region.empty())
+        return Aws::String(configured_region);
+
+    /// Neither `AWS_DEFAULT_REGION` nor the AWS profile sets a region: call STS in the region of the S3 client,
+    /// so that a server which runs outside of AWS and writes to buckets in several regions does not depend on one of them.
+    ///
+    /// The region becomes a part of the host name of the STS endpoint, which the web identity token is sent to,
+    /// and what an S3 client has as its region is not always a region:
+    /// - `aws-global` for an endpoint without a region;
+    /// - a part of the host name for endpoints such as `s3-accelerate.amazonaws.com` (`accelerate`),
+    ///   see `PocoHTTPClientConfiguration::updateSchemeAndRegion`;
+    /// - any string from the `region` setting, for example, of an S3-compatible storage.
+    /// So only a string in the form of a region name is used, and STS is called in `us-east-1` otherwise, as before.
+    if (hasFormOfRegionName(client_region))
+        return Aws::String(client_region);
+
+    return Aws::Region::US_EAST_1;
 }
 
 bool AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::isWebIdentityConfigured(std::string_view role_arn_)
@@ -748,14 +773,12 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> AwsAuthSTSAssumeRoleWebIdenti
     LOG_DEBUG(logger, "Resolved role_arn from profile_config or environment variable to be {}", role_arn);
 
 
-    if (tmp_region.empty())
-    {
-        tmp_region = Aws::Region::US_EAST_1;
-    }
-    else
-    {
-        LOG_DEBUG(logger, "Resolved region from profile_config or environment variable to be {}", tmp_region);
-    }
+    /// `S3CredentialsProviderChain` puts the region of the S3 client into `force_region`, and leaves it empty if the
+    /// credentials are not for an S3 client. It is not in `region`: `createClientConfiguration` leaves there what
+    /// the AWS SDK picks, such as `AWS_REGION` or the region of the EC2 instance.
+    const bool sts_region_is_from_s3_client = tmp_region.empty();
+    tmp_region = resolveStsRegion(tmp_region, aws_client_configuration.force_region);
+    LOG_DEBUG(logger, "Resolved STS region to be {}", tmp_region);
 
     bool cache_on_session_name = true;
     if (session_name.empty())
@@ -769,7 +792,8 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> AwsAuthSTSAssumeRoleWebIdenti
     }
 
     return CredentialsProviderCache::instance().getOrSet(
-        AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::CacheKey{role_arn, token_file, cache_on_session_name ? session_name : ""},
+        AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::CacheKey{
+            role_arn, token_file, cache_on_session_name ? session_name : "", tmp_region, &aws_client_configuration.remote_host_filter},
         [&]
         {
             return Aws::MakeShared<AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider>("S3Credentials",
@@ -778,7 +802,8 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> AwsAuthSTSAssumeRoleWebIdenti
                 std::move(role_arn),
                 std::move(token_file),
                 std::move(session_name),
-                std::move(tmp_region));
+                std::move(tmp_region),
+                sts_region_is_from_s3_client);
         });
 }
 
@@ -788,7 +813,8 @@ AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::AwsAuthSTSAssumeRoleWebIdent
     Aws::String role_arn_,
     Aws::String token_file_,
     Aws::String session_name_,
-    Aws::String tmp_region)
+    Aws::String tmp_region,
+    bool sts_region_is_from_s3_client)
     : role_arn(std::move(role_arn_))
     , token_file(std::move(token_file_))
     , session_name(std::move(session_name_))
@@ -814,7 +840,34 @@ AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::AwsAuthSTSAssumeRoleWebIdent
     aws_client_configuration.retryStrategy = std::make_shared<Client::RetryStrategy>(credentials_retry_strategy);
 
     client = std::make_unique<Aws::Internal::STSCredentialsClient>(aws_client_configuration);
+
+    /// The STS endpoint of the region of the S3 client is a host which the server did not access before that region
+    /// was taken into account, and `remote_url_allow_hosts` may list only the hosts which it accessed: the S3 endpoint
+    /// and `sts.us-east-1.amazonaws.com`. So this endpoint is used only while it is allowed, see `getClient`.
+    if (sts_region_is_from_s3_client && aws_client_configuration.endpointOverride.empty()
+        && aws_client_configuration.region != Aws::Region::US_EAST_1)
+    {
+        auto configuration_for_default_region = aws_client_configuration;
+        configuration_for_default_region.region = Aws::Region::US_EAST_1;
+        client_for_default_region = std::make_unique<Aws::Internal::STSCredentialsClient>(configuration_for_default_region);
+        remote_host_filter = &aws_client_configuration.remote_host_filter;
+    }
+
     LOG_INFO(logger, "Creating STS AssumeRole with web identity creds provider.");
+}
+
+Aws::Internal::STSCredentialsClient & AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::getClient() const
+{
+    /// It is checked for every request, because the list of the allowed hosts is reloaded with the configuration.
+    /// If the endpoint is not allowed, STS is called in `us-east-1`, as before the region of the S3 client was taken into account.
+    if (client_for_default_region && !remote_host_filter->checkURL(Poco::URI(client->GetEndpoint().c_str()), /* throw_on_error = */ false))
+        return *client_for_default_region;
+    return *client;
+}
+
+Aws::String AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::getStsEndpoint() const
+{
+    return getClient().GetEndpoint();
 }
 
 Aws::Auth::AWSCredentials AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::GetAWSCredentials()
@@ -873,7 +926,11 @@ void AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::Reload()
     }
     Aws::Internal::STSCredentialsClient::STSAssumeRoleWithWebIdentityRequest request{session_name, role_arn, token};
 
-    auto result = client->GetAssumeRoleWithWebIdentityCredentials(request);
+    auto & sts_client = getClient();
+    if (&sts_client != client.get())
+        LOG_INFO(logger, "STS endpoint {} is not allowed by `remote_url_allow_hosts`, using {}", client->GetEndpoint(), sts_client.GetEndpoint());
+
+    auto result = sts_client.GetAssumeRoleWithWebIdentityCredentials(request);
     if (result.creds.IsEmpty() && Silk::isInsideFiber())
     {
         throw_in_fiber_without_usable_credentials("STS returned no credentials");
@@ -1025,7 +1082,8 @@ Aws::String SSOCredentialsProvider::loadAccessTokenFile(const Aws::String & sso_
         expiration_str = token_view.GetString("expiresAt");
         Aws::Utils::DateTime expiration(expiration_str, Aws::Utils::DateFormat::ISO_8601);
 
-        LOG_TEST(logger, "Token cache file contains accessToken [{}], expiration [{}]", tmp_access_token, expiration_str);
+        /// Do not log the value of the access token for security purposes.
+        LOG_TEST(logger, "Token cache file contains an access token with expiration [{}]", expiration_str);
 
         if (tmp_access_token.empty() || !expiration.WasParseSuccessful())
         {
@@ -1114,6 +1172,29 @@ Aws::Auth::AWSCredentials GeneralHTTPCredentialsProvider::GetAWSCredentials()
     return Aws::Auth::GeneralHTTPCredentialsProvider::GetAWSCredentials();
 }
 
+static std::shared_ptr<Aws::Auth::AWSCredentialsProvider> createWebIdentityProvider(
+    const DB::S3::PocoHTTPClientConfiguration & configuration,
+    const CredentialsConfiguration & credentials_configuration,
+    const std::string & role_arn)
+{
+    /// The provider takes the region of the S3 client from here. Not `configuration.region`: the provider chain is also
+    /// used for the Glue and S3 Tables catalogs and for `AWS_MSK_IAM`, and there it is not a region of theirs,
+    /// see `CredentialsConfiguration::s3_client_region`.
+    DB::S3::PocoHTTPClientConfiguration aws_client_configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
+        credentials_configuration.s3_client_region,
+        configuration.remote_host_filter,
+        configuration.s3_max_redirects,
+        configuration.retry_strategy,
+        configuration.s3_slow_all_threads_after_network_error,
+        configuration.s3_slow_all_threads_after_retryable_error,
+        configuration.enable_s3_requests_logging,
+        configuration.group,
+        configuration.opt_disk_name,
+        configuration.request_throttler);
+    return AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::create(
+        aws_client_configuration, credentials_configuration.expiration_window_seconds, role_arn);
+}
+
 S3CredentialsProviderChain::S3CredentialsProviderChain(
         const DB::S3::PocoHTTPClientConfiguration & configuration,
         const Aws::Auth::AWSCredentials & credentials,
@@ -1156,20 +1237,7 @@ S3CredentialsProviderChain::S3CredentialsProviderChain(
         //  additionally, plain EC2/IMDS setups avoid extra warning
         if (AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::isWebIdentityConfigured(credentials_configuration.kms_role_arn))
         {
-            DB::S3::PocoHTTPClientConfiguration aws_client_configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
-                configuration.region,
-                configuration.remote_host_filter,
-                configuration.s3_max_redirects,
-                configuration.retry_strategy,
-                configuration.s3_slow_all_threads_after_network_error,
-                configuration.s3_slow_all_threads_after_retryable_error,
-                configuration.enable_s3_requests_logging,
-                configuration.group,
-                configuration.opt_disk_name,
-                configuration.request_throttler);
-            AddProvider(
-                AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider::create(
-                    aws_client_configuration, credentials_configuration.expiration_window_seconds, credentials_configuration.kms_role_arn));
+            AddProvider(createWebIdentityProvider(configuration, credentials_configuration, credentials_configuration.kms_role_arn));
         }
 
         AddProvider(Aws::MakeShared<Aws::Auth::EnvironmentAWSCredentialsProvider>("S3Credentials"));
@@ -1310,11 +1378,13 @@ void S3CredentialsProviderChain::SetNeedRefresh()
     cached_provider.reset();
 }
 
-AssumeRoleRequest::AssumeRoleRequest(Aws::String role_arn_, Aws::String role_session_name_, Aws::String external_id_, Aws::String policy_)
+AssumeRoleRequest::AssumeRoleRequest(
+    Aws::String role_arn_, Aws::String role_session_name_, Aws::String external_id_, Aws::String policy_, std::optional<Aws::String> web_identity_token_)
     : role_arn(std::move(role_arn_))
     , role_session_name(std::move(role_session_name_))
     , external_id(std::move(external_id_))
     , policy(std::move(policy_))
+    , web_identity_token(std::move(web_identity_token_))
 {
 }
 
@@ -1326,19 +1396,21 @@ Aws::Http::HeaderValueCollection AssumeRoleRequest::GetHeaders() const
 Aws::String AssumeRoleRequest::SerializePayload() const
 {
     Aws::StringStream ss;
-    ss << "Action=AssumeRole&Version=2011-06-15";
+    ss << "Action=" << GetServiceRequestName() << "&Version=2011-06-15";
     ss << "&RoleArn=" << Aws::Utils::StringUtils::URLEncode(role_arn.c_str());
     ss << "&RoleSessionName=" << Aws::Utils::StringUtils::URLEncode(role_session_name.c_str());
     /// ExternalId is optional; STS rejects an empty value, so only send it when configured.
     if (!external_id.empty())
         ss << "&ExternalId=" << Aws::Utils::StringUtils::URLEncode(external_id.c_str());
+    if (usesWebIdentity())
+        ss << "&WebIdentityToken=" << Aws::Utils::StringUtils::URLEncode(web_identity_token->c_str());
     /// Policy is optional.
     if (!policy.empty())
         ss << "&Policy=" << Aws::Utils::StringUtils::URLEncode(policy.c_str());
     return ss.str();
 }
 
-AssumeRoleResult::AssumeRoleResult(Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> result)
+AssumeRoleResult::AssumeRoleResult(Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> result, const std::string & result_node_name)
 {
     using namespace Aws::Utils::Xml;
     const auto & xml_document = result.GetPayload();
@@ -1350,10 +1422,10 @@ AssumeRoleResult::AssumeRoleResult(Aws::AmazonWebServiceResult<Aws::Utils::Xml::
         return;
     }
 
-    auto assume_role_result_node = response_node.FirstChild("AssumeRoleResult");
+    auto assume_role_result_node = response_node.FirstChild(result_node_name.c_str());
     if (assume_role_result_node.IsNull())
     {
-        LOG_WARNING(log, "AssumeRoleResult node is missing");
+        LOG_WARNING(log, "{} node is missing", result_node_name);
         return;
     }
 
@@ -1443,7 +1515,11 @@ std::shared_ptr<AWSAssumeRoleClient> AWSAssumeRoleClient::create(
 
 AssumeRoleOutcome AWSAssumeRoleClient::assumeRole(const AssumeRoleRequest & request) const
 {
-    return AssumeRoleOutcome(MakeRequest(request, endpoint, Aws::Http::HttpMethod::HTTP_POST));
+    const auto * signer = request.usesWebIdentity() ? Aws::Auth::NULL_SIGNER : Aws::Auth::SIGV4_SIGNER;
+    auto outcome = MakeRequest(request, endpoint, Aws::Http::HttpMethod::HTTP_POST, signer);
+    if (!outcome.IsSuccess())
+        return AssumeRoleOutcome(Aws::S3::S3Error(outcome.GetError()));
+    return AssumeRoleOutcome(AssumeRoleResult(outcome.GetResultWithOwnership(), fmt::format("{}Result", request.GetServiceRequestName())));
 }
 
 void AwsAuthSTSAssumeRoleCredentialsProvider::CacheKey::updateHash(SipHash & hash) const
@@ -1515,7 +1591,7 @@ void AwsAuthSTSAssumeRoleCredentialsProvider::Reload()
 {
     LOG_INFO(logger, "Credentials are empty or expired, attempting to renew with AssumeRole");
 
-    AssumeRoleRequest request(role_arn, session_name, external_id, /* policy_ */ "");
+    AssumeRoleRequest request(role_arn, session_name, external_id, /* policy_ */ "", /* web_identity_token_ */ std::nullopt);
     auto outcome = client->assumeRole(request);
     if (!outcome.IsSuccess())
     {
@@ -1561,6 +1637,18 @@ std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(
     const Aws::Auth::AWSCredentials & credentials,
     const CredentialsConfiguration & credentials_configuration_)
 {
+    if (credentials_configuration_.use_server_web_identity)
+    {
+        auto provider = createWebIdentityProvider(configuration, credentials_configuration_, /*role_arn*/ "");
+        /// Provider is the only credential source here. With empty credentials S3 requests are sent anonymously.
+        const auto server_credentials = provider->GetAWSCredentials();
+        if (server_credentials.GetAWSAccessKeyId().empty() || server_credentials.GetAWSSecretKey().empty())
+            throw DB::Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot get credentials of web identity of server from STS. See the server log for the STS error");
+        return provider;
+    }
+
     CredentialsConfiguration credentials_configuration = credentials_configuration_;
 
     /// Set when a refused server-managed request is downgraded to anonymous instead of throwing (only on a

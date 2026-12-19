@@ -190,7 +190,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Performance Comparison (arm_release, master_head, nightly, 4/4)' --workflow "NightlyExtendedPerformance" --ci --timestamp
 
   performance_comparison_arm_release_master_head_nightly_iceberg_local_1_2:
-    runs-on: [self-hosted, arm-medium-storage]
+    runs-on: [self-hosted, arm-medium]
     needs:
     - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, iceberg_local, 1/2)"
@@ -225,7 +225,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Performance Comparison (arm_release, master_head, nightly, iceberg_local, 1/2)' --workflow "NightlyExtendedPerformance" --ci --timestamp
 
   performance_comparison_arm_release_master_head_nightly_iceberg_local_2_2:
-    runs-on: [self-hosted, arm-medium-storage]
+    runs-on: [self-hosted, arm-medium]
     needs:
     - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, iceberg_local, 2/2)"
@@ -260,7 +260,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Performance Comparison (arm_release, master_head, nightly, iceberg_local, 2/2)' --workflow "NightlyExtendedPerformance" --ci --timestamp
 
   performance_comparison_arm_release_master_head_nightly_iceberg_s3_1_2:
-    runs-on: [self-hosted, arm-medium-storage]
+    runs-on: [self-hosted, arm-medium]
     needs:
     - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, iceberg_s3, 1/2)"
@@ -295,7 +295,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Performance Comparison (arm_release, master_head, nightly, iceberg_s3, 1/2)' --workflow "NightlyExtendedPerformance" --ci --timestamp
 
   performance_comparison_arm_release_master_head_nightly_iceberg_s3_2_2:
-    runs-on: [self-hosted, arm-medium-storage]
+    runs-on: [self-hosted, arm-medium]
     needs:
     - config_workflow
     name: "Performance Comparison (arm_release, master_head, nightly, iceberg_s3, 2/2)"
