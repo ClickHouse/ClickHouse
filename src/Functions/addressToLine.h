@@ -67,7 +67,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}",
                 column->getName(), getName());
 
-        const typename ColumnVector<UInt64>::Container & data = column_concrete->getData();
+        typename ColumnVector<UInt64>::ContainerView data = column_concrete->getData();
         const std::function<void()> check_cancellation = makeCancellationCheck(getName());
         return getResultColumn(data, input_rows_count, check_cancellation);
     }

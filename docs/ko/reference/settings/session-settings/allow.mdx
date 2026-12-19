@@ -113,45 +113,33 @@ TYPE 없이 CREATE INDEX 쿼리를 허용합니다. 이 쿼리는 무시됩니�
 
 ## allow_database_glue_catalog {#allow_database_glue_catalog}
 
-<BetaBadge />
-
 **별칭**: `allow_experimental_database_glue_catalog`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "`allow_experimental_database_glue_catalog` 설정에 대한 별칭이 추가되었습니다"}]}, {"id": "row-2","items": [{"label": "25.3"},{"label": "0"},{"label": "catalog_type = 'glue'인 실험적 데이터베이스 엔진 DataLakeCatalog를 허용합니다. 당시 이 설정의 이름은 `allow_experimental_database_glue_catalog`였으며, 현재는 이 설정의 별칭으로 사용됩니다."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Glue 카탈로그를 사용하는 DataLakeCatalog가 이제 일반 제공(GA)됩니다. 별칭인 `allow_experimental_database_glue_catalog`에도 동일하게 적용됩니다."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "`allow_experimental_database_glue_catalog` 설정 별칭이 추가되었습니다"}]}, {"id": "row-3","items": [{"label": "25.3"},{"label": "0"},{"label": "catalog_type = 'glue'인 실험적 데이터베이스 엔진 DataLakeCatalog를 허용합니다. 당시 이 설정의 이름은 `allow_experimental_database_glue_catalog`였으며, 현재는 이 설정의 별칭으로 사용됩니다."}]}]} />
 
 `catalog_type = 'glue'`인 데이터베이스 엔진 `DataLakeCatalog`를 허용합니다
 
-Cloud 기본값: `1`.
-
 ## allow_database_iceberg {#allow_database_iceberg}
-
-<BetaBadge />
 
 **별칭**: `allow_experimental_database_iceberg`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "`allow_experimental_database_iceberg` 설정에 대한 별칭이 추가되었습니다"}]}, {"id": "row-2","items": [{"label": "24.12"},{"label": "0"},{"label": "새 설정입니다. 당시에는 설정 이름이 `allow_experimental_database_iceberg`였으며, 현재는 이 설정의 별칭으로 사용됩니다."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Iceberg 카탈로그를 사용하는 DataLakeCatalog가 이제 일반 제공(GA) 기능입니다. 이는 별칭 `allow_experimental_database_iceberg`에도 적용됩니다."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "`allow_experimental_database_iceberg` 설정 별칭이 추가되었습니다"}]}, {"id": "row-3","items": [{"label": "24.12"},{"label": "0"},{"label": "새 설정입니다. 당시에는 설정 이름이 `allow_experimental_database_iceberg`였으며, 현재는 이 설정의 별칭으로 사용됩니다."}]}]} />
 
 `catalog_type = 'iceberg'`인 데이터베이스 엔진 `DataLakeCatalog`를 허용합니다
 
-Cloud 기본값: `1`.
-
 ## allow_database_unity_catalog {#allow_database_unity_catalog}
-
-<BetaBadge />
 
 **별칭**: `allow_experimental_database_unity_catalog`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "`allow_experimental_database_unity_catalog` 설정에 대한 별칭이 추가되었습니다"}]}, {"id": "row-2","items": [{"label": "25.3"},{"label": "0"},{"label": "catalog_type = 'unity'인 실험적 데이터베이스 엔진 DataLakeCatalog를 허용합니다. 당시 이 설정의 이름은 `allow_experimental_database_unity_catalog`였으며, 현재는 이 설정의 별칭으로 사용됩니다."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Unity catalog를 사용하는 DataLakeCatalog가 이제 일반 제공(GA)됩니다. 이는 별칭 `allow_experimental_database_unity_catalog`에도 적용됩니다."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "`allow_experimental_database_unity_catalog` 설정 별칭이 추가되었습니다"}]}, {"id": "row-3","items": [{"label": "25.3"},{"label": "0"},{"label": "catalog_type = 'unity'인 실험적 데이터베이스 엔진 DataLakeCatalog를 허용합니다. 당시 이 설정의 이름은 `allow_experimental_database_unity_catalog`였으며, 현재는 이 설정의 별칭으로 사용됩니다."}]}]} />
 
 `catalog_type = 'unity'`인 데이터베이스 엔진 `DataLakeCatalog`를 허용합니다
-
-Cloud 기본값: `1`.
 
 ## allow_ddl {#allow_ddl}
 
@@ -225,7 +213,9 @@ JOIN 키에서 Dynamic 타입을 사용할 수 있습니다. 호환성을 위해
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-multiIf 함수를 열 지향으로 실행할 수 있도록 허용합니다
+`multiIf` 함수가 결과를 행 단위가 아닌 컬럼 전체에 대해 한 번에 계산하도록 허용합니다. 이 방식이 더 빠릅니다.
+
+열 지향 실행은 결과 타입이 숫자, `Decimal`, 날짜 또는 날짜-시간 타입, `Enum`, `IPv4`, `IPv6` 중 하나이고 함수의 분기가 255개 이하인 경우에만 사용됩니다. 그 외에는 이 설정과 관계없이 row-by-row 실행이 사용됩니다.
 
 ## allow_expire_snapshots {#allow_expire_snapshots}
 

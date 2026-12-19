@@ -9,7 +9,7 @@ namespace DB
 /// Configuration for AI-based SQL generation
 struct AIConfiguration
 {
-    /// Provider type: "openai", "anthropic" or "google" (the Gemini API)
+    /// Provider type: "openai", "anthropic", "google" (the Gemini API) or "bedrock" (Amazon Bedrock)
     std::string provider;
 
     /// API key for the provider
@@ -29,8 +29,17 @@ struct AIConfiguration
     std::string auth_token_command;
 
     /// Custom API base URL (optional): an OpenAI-compatible service, or a gateway in front of
-    /// the Anthropic API or of the Gemini API
+    /// the Anthropic API or of the Gemini API. For the `bedrock` provider, the endpoint of the
+    /// Bedrock runtime (a VPC endpoint), instead of the one of the Region.
     std::string base_url;
+
+    /// The AWS Region of the `bedrock` provider, such as `us-east-1`. When it is not set, it is
+    /// the one of the `AWS_REGION` or `AWS_DEFAULT_REGION` environment variable, or else of the
+    /// profile of the shared configuration file of AWS. The provider has no credential setting:
+    /// the AWS SDK signs the requests with the credentials it finds (the environment, the shared
+    /// configuration files of AWS, the role of the machine), or sends the API key of Bedrock from
+    /// the `AWS_BEARER_TOKEN_BEDROCK` environment variable.
+    std::string aws_region;
 
     /// Which API of the `openai` provider is spoken: `responses` (the Responses API,
     /// `/v1/responses`) or `chat_completions` (`/v1/chat/completions`). When it is not set, it is

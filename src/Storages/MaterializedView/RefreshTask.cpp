@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <algorithm>
 #include <limits>
 #include <thread>
@@ -17,11 +18,14 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 
 #include <Core/Streaming/CursorTree.h>
+#include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotCoordinator.h>
+#include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotParticipant.h>
+#include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotStore.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterInsertQuery.h>
-#include <Interpreters/InterpreterSystemQuery.h>
+#include <Interpreters/SystemCommands/SystemCommandsReplication.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
@@ -30,6 +34,7 @@
 #include <Parsers/queryNormalization.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <QueryPipeline/ReadProgressCallback.h>
+#include <Storages/MergeTree/StreamFromMergeTreeSnapshot.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <base/EnumReflection.h>
@@ -79,6 +84,7 @@ namespace ServerSetting
 namespace RefreshSetting
 {
     extern const RefreshSettingsBool all_replicas;
+    extern const RefreshSettingsBool allow_refresh;
     extern const RefreshSettingsUInt64 refresh_coordination_jitter_ms;
     extern const RefreshSettingsInt64 refresh_retries;
     extern const RefreshSettingsUInt64 refresh_retry_initial_backoff_ms;
@@ -87,6 +93,7 @@ namespace RefreshSetting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
@@ -196,9 +203,10 @@ std::vector<StorageID> parseRefreshDependencies(const ASTRefreshStrategy & strat
 }
 
 RefreshTask::RefreshTask(
-    StorageMaterializedView * view_, ContextPtr context, const DB::ASTRefreshStrategy & strategy, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup)
+    StorageMaterializedView * view_, ContextPtr context, const DB::ASTRefreshStrategy & strategy, SettingsChanges settings_overrides_, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup)
     : view(view_)
     , refresh_schedule(strategy)
+    , settings_overrides(std::move(settings_overrides_))
     , initial_dependencies(std::move(initial_dependencies_))
     , refresh_mode(strategy.mode)
     , start_paused(start_paused_)
@@ -207,7 +215,9 @@ RefreshTask::RefreshTask(
 
     auto component_guard = Coordination::setCurrentComponent("RefreshTask::RefreshTask");
     if (strategy.settings != nullptr)
-        refresh_settings.applyChanges(strategy.settings->changes);
+        definition_settings = strategy.settings->changes;
+    refresh_settings.applyChanges(definition_settings);
+    refresh_settings.applyChanges(settings_overrides);
 
     /// The first znode write has to carry a random offset for replicas running older versions.
     coordination.root_znode.randomness_obsolete = drawRandomness();
@@ -347,6 +357,7 @@ OwnedRefreshTask RefreshTask::create(
     StorageMaterializedView * view,
     ContextMutablePtr context,
     const DB::ASTRefreshStrategy & strategy,
+    SettingsChanges settings_overrides,
     bool attach,
     bool coordinated,
     bool empty,
@@ -355,7 +366,7 @@ OwnedRefreshTask RefreshTask::create(
 {
     std::vector<StorageID> deps = parseRefreshDependencies(strategy, view->getStorageID().database_name);
 
-    auto task = std::make_shared<RefreshTask>(view, context, strategy, std::move(deps), attach, coordinated, empty, start_paused, is_restore_from_backup);
+    auto task = std::make_shared<RefreshTask>(view, context, strategy, std::move(settings_overrides), std::move(deps), attach, coordinated, empty, start_paused, is_restore_from_backup);
 
     task->scheduling_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshSched",
         [self = task.get()] { self->doScheduling(/*is_shutdown=*/ false); });
@@ -632,9 +643,10 @@ void RefreshTask::alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy
 
         scheduleRefresh(guard);
 
+        definition_settings = new_strategy.settings != nullptr ? new_strategy.settings->changes : SettingsChanges{};
         refresh_settings = {};
-        if (new_strategy.settings != nullptr)
-            refresh_settings.applyChanges(new_strategy.settings->changes);
+        refresh_settings.applyChanges(definition_settings);
+        refresh_settings.applyChanges(settings_overrides);
         /// Redraw a pending `refresh_coordination_jitter_ms` delay with the new settings.
         scheduling.jitter_drawn_for_version = -1;
 
@@ -648,6 +660,21 @@ void RefreshTask::alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy
         const auto & refresh_set = Context::getGlobalContextInstance()->getRefreshSet();
         refresh_set.notifyDependents(view_storage_id);
     }
+}
+
+void RefreshTask::setSettingsOverrides(SettingsChanges overrides, bool apply)
+{
+    std::lock_guard guard(mutex);
+    settings_overrides = std::move(overrides);
+    if (!apply)
+        return;
+
+    refresh_settings = {};
+    refresh_settings.applyChanges(definition_settings);
+    refresh_settings.applyChanges(settings_overrides);
+    /// Redraw a pending `refresh_coordination_jitter_ms` delay with the new settings.
+    scheduling.jitter_drawn_for_version = -1;
+    scheduleRefresh(guard);
 }
 
 RefreshTask::Info RefreshTask::getInfo() const
@@ -839,8 +866,8 @@ void RefreshTask::wait(const ContextPtr & context)
         {
             if (!view || coordination.pending_requests.empty())
                 return true;
-            /// A coordinated view's request is run by any replica, so being Disabled here doesn't rule it out.
-            return state == RefreshState::Disabled
+            /// A coordinated view's request is run by any replica, so being unable to refresh here doesn't rule it out.
+            return (state == RefreshState::Disabled || state == RefreshState::RefreshNotAllowed)
                 && (!coordination.coordinated || coordination.unavailable || coordination.paused_znode_exists);
         });
     /// Wait for currently running refresh to complete.
@@ -1391,6 +1418,13 @@ void RefreshTask::doScheduling(bool is_shutdown)
             return;
         }
 
+        if (!refresh_settings[RefreshSetting::allow_refresh])
+        {
+            /// Bookkeeping above still observes a refresh running on another replica.
+            setState(RefreshState::RefreshNotAllowed, lock);
+            return;
+        }
+
         /// A refresh may be started below, and `mutex` is released on the way: to collect the states of the
         /// dependencies and to write to Keeper. `stop`, `cancel` and `shutdown` which come in between interrupt
         /// the refresh that is being started. So forget the interruption of the previous refresh here, in the
@@ -1664,6 +1698,9 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
     /// Set for a transactional target (e.g. Iceberg) that commits the cursor with its data; the refresh
     /// then resumes from that cursor and does not also persist it in the Keeper znode.
     bool cursor_persisted_by_target = false;
+    std::shared_ptr<LocalQuerySnapshotStore> query_snapshot_store;
+    std::shared_ptr<LocalQuerySnapshotCoordinator> query_snapshot_coordinator;
+    std::shared_ptr<LocalQuerySnapshotParticipant> query_snapshot_participant;
 
     try
     {
@@ -1671,13 +1708,11 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
 
         const bool incremental = isIncremental();
 
-        /// For incremental refresh, resume the source stream from the last persisted cursor and attach a
-        /// holder that the reading source fills with the new cursor (read back after the query succeeds).
+        /// For incremental refresh, resume the source stream from the last persisted cursor.
         CursorTreeNodePtr stream_cursor;
         if (incremental)
         {
-            /// A transactional target (e.g. Iceberg) commits the cursor with its data and is the source of
-            /// truth on resume; otherwise resume from the cursor in the Keeper coordination znode.
+            /// A transactional target commits the cursor with its data and is the source of truth on resume.
             stream_cursor = execution.znode.cursor;
             StoragePtr target_table = view->getTargetTable();
             if (auto * object_storage = castStorage<StorageObjectStorage>(target_table, DeferredTable::Load).get();
@@ -1687,16 +1722,17 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 stream_cursor = object_storage->loadRefreshCursor(refresh_context);
             }
 
-            auto cursor = std::make_shared<StreamingCursor>();
-            cursor->tree = std::make_shared<CursorTreeNode>();
-            refresh_context->setStreamingCursor(std::move(cursor));
+            query_snapshot_store = std::make_shared<LocalQuerySnapshotStore>();
+            query_snapshot_coordinator = std::make_shared<LocalQuerySnapshotCoordinator>(query_snapshot_store);
+            query_snapshot_participant = std::make_shared<LocalQuerySnapshotParticipant>(query_snapshot_coordinator);
+            query_snapshot_coordinator->setParticipant(query_snapshot_participant);
         }
 
         syncDependenciesForRefresh(deps, refresh_context);
 
         if (!isAppend())
         {
-            refresh_context->setParentTable(view_storage_id.uuid);
+            refresh_context->setParentTable(view_storage_id.hasUUID() ? view_storage_id.uuid : UUIDHelpers::generateV4());
             refresh_context->setDDLQueryCancellation(execution.cancel_ddl_queries.get_token());
             if (root_znode_version != -1)
                 refresh_context->setDDLAdditionalChecksOnEnqueue({zkutil::makeCheckRequest(coordination.path, root_znode_version)});
@@ -1750,9 +1786,17 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 /* allow_materialized */ false,
                 /* no_squash */ false,
                 /* no_destination */ false,
-                /* async_isnert */ false);
+                /* async_isnert */ false,
+                /* is_initial_insert */ false,
+                /* positional_arguments_already_resolved */ false,
+                query_snapshot_store,
+                query_snapshot_participant);
             BlockIO block_io = interpreter.execute();
             QueryPipeline & pipeline = block_io.pipeline;
+
+            pipeline.setProcessListElement(process_list_entry->getQueryStatus());
+            if (query_snapshot_coordinator)
+                query_snapshot_coordinator->startSnapshot();
 
             /// We log the refresh as one INSERT SELECT query, but the timespan and exceptions also
             /// cover the surrounding CREATE, EXCHANGE, and DROP queries.
@@ -1792,6 +1836,9 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 ///    (specifically, the assert in ~WriteBuffer()).
                 if (execution.interrupt_execution.load())
                     throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Refresh for view {} cancelled", view_storage_id.getFullTableName());
+
+                if (query_snapshot_store && !query_snapshot_store->getLastCommittedSnapshot())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Refresh for view {} has no query snapshot, because the read of its source did not come to its end", view_storage_id.getFullTableName());
 
                 /// `executor` must be destroyed before `pipeline`!
             }
@@ -1870,11 +1917,9 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
     if (table_to_drop.has_value())
         view->dropTempTable(table_to_drop.value(), refresh_context, out_error_message);
 
-    /// Persist the cursor the streaming source advanced to. A transactional target already committed it
-    /// with its data, so the znode cursor stays empty for it.
-    if (!cursor_persisted_by_target)
-        if (auto cursor = refresh_context->getStreamingCursor())
-            out_cursor = cursor->tree;
+    /// Persist the cursor the streaming source advanced to.
+    if (query_snapshot_store && !cursor_persisted_by_target)
+        out_cursor = getStreamCursor(*query_snapshot_store->getLastCommittedSnapshot());
 
     return new_table_id.uuid;
 }
@@ -2286,7 +2331,7 @@ RefreshTask::LocalStateLocation RefreshTask::resolveLocalStateLocation(const Sto
         return {};
 
     /// Replicas sharing an object-storage database disk hold the same view UUID, yet schedule separately.
-    const String path = DatabaseCatalog::getStoreDirPath(id.uuid) / fmt::format("refresh_state.{}.txt", server_uuid);
+    const String path = pathToGenericString(DatabaseCatalog::getStoreDirPath(id.uuid) / fmt::format("refresh_state.{}.txt", server_uuid));
     return {std::move(disk), path};
 }
 
@@ -2323,7 +2368,7 @@ bool RefreshTask::saveLocalCoordinationState(const ContextPtr & context, const L
     const String tmp_path = location.path + ".tmp";
     try
     {
-        location.disk->createDirectories(fs::path(location.path).parent_path());
+        location.disk->createDirectories(pathToGenericString(pathFromString(location.path).parent_path()));
         writeMetadataFile(location.disk, tmp_path, data, context->getSettingsRef()[Setting::fsync_metadata]);
         try
         {
@@ -2440,7 +2485,7 @@ std::tuple<StoragePtr, TableLockHolder> RefreshTask::getAndLockTargetTable(const
             {
                 try
                 {
-                    InterpreterSystemQuery::trySyncReplica(storage, SyncReplicaMode::DEFAULT, {}, context);
+                    trySyncReplica(storage, SyncReplicaMode::DEFAULT, {}, context);
                     ProfileEvents::increment(ProfileEvents::RefreshableViewSyncReplicaSuccess);
                 }
                 catch (Exception & e)
@@ -2512,7 +2557,7 @@ void RefreshTask::syncForDependentRefresh(const ContextPtr & context)
             /// Useful if there are many dependent views.
             return;
 
-        InterpreterSystemQuery::trySyncReplica(storage, SyncReplicaMode::DEFAULT, {}, context);
+        trySyncReplica(storage, SyncReplicaMode::DEFAULT, {}, context);
         ProfileEvents::increment(ProfileEvents::RefreshableViewSyncReplicaSuccess);
 
         last_synced_refresh_end_time = last_success_end_time;

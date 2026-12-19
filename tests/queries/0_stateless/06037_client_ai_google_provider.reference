@@ -65,6 +65,7 @@ login:
   offered: Anthropic: an API key  <- selected
   offered: OpenAI: an API key
   offered: Google: an API key
+  offered: Amazon Bedrock: the credentials of AWS
   where to get a key: https://aistudio.google.com/apikey
   prompt: Gemini API key:
   echoed: 20 of `●` for 20 typed characters
