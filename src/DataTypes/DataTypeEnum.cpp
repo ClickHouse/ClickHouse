@@ -32,6 +32,7 @@ namespace ErrorCodes
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int UNKNOWN_ELEMENT_OF_ENUM;
 }
 
 template <typename FieldType> struct EnumName;
@@ -153,11 +154,18 @@ bool DataTypeEnum<Type>::textCanContainOnlyValidUTF8() const
     return true;
 }
 
+/// The value of an integer `field` if `Type` can hold it. No element of the enum has any other value.
 template <typename Type>
-static void checkOverflow(Int64 value)
+static Int64 checkOverflow(const Field & field)
 {
-    if (!(std::numeric_limits<Type>::min() <= value && value <= std::numeric_limits<Type>::max()))
-        throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "DataTypeEnum: Unexpected value {}", toString(value));
+    /// `safeGet<Int64>` would read a `UInt64` above the `Int64` range as a negative number.
+    if (field.getType() == Field::Types::UInt64 && field.safeGet<UInt64>() > static_cast<UInt64>(std::numeric_limits<Type>::max()))
+        throw Exception(ErrorCodes::UNKNOWN_ELEMENT_OF_ENUM, "Unexpected value {} in enum", field.safeGet<UInt64>());
+
+    const Int64 value = field.safeGet<Int64>();
+    if (value < std::numeric_limits<Type>::min() || value > std::numeric_limits<Type>::max())
+        throw Exception(ErrorCodes::UNKNOWN_ELEMENT_OF_ENUM, "Unexpected value {} in enum", value);
+    return value;
 }
 
 
@@ -171,8 +179,7 @@ Field DataTypeEnum<Type>::castToName(const Field & value_or_name) const
     }
     if (value_or_name.getType() == Field::Types::Int64)
     {
-        Int64 value = value_or_name.safeGet<Int64>();
-        checkOverflow<Type>(value);
+        Int64 value = checkOverflow<Type>(value_or_name);
         return std::string{this->getNameForValue(static_cast<Type>(value))};
     }
     throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "DataTypeEnum: Unsupported type of field {}", value_or_name.getTypeName());
@@ -187,8 +194,7 @@ Field DataTypeEnum<Type>::castToValue(const Field & value_or_name) const
     }
     if (value_or_name.getType() == Field::Types::Int64 || value_or_name.getType() == Field::Types::UInt64)
     {
-        Int64 value = value_or_name.safeGet<Int64>();
-        checkOverflow<Type>(value);
+        Int64 value = checkOverflow<Type>(value_or_name);
         (void)this->getNameForValue(static_cast<Type>(value)); /// Check correctness
         return value;
     }
@@ -209,7 +215,7 @@ bool DataTypeEnum<Type>::contains(const IDataType & rhs) const
 template <typename Type>
 SerializationPtr DataTypeEnum<Type>::doGetSerialization(const SerializationInfoSettings &) const
 {
-    return SerializationEnum<Type>::create(std::static_pointer_cast<const DataTypeEnum<Type>>(shared_from_this()));
+    return SerializationEnum<Type>::create(boost::static_pointer_cast<const DataTypeEnum<Type>>(getPtr()));
 }
 
 
@@ -375,7 +381,7 @@ static DataTypePtr createExact(const ASTPtr & arguments, bool is_add = false, bo
         values.emplace_back(field_name, value);
     }
 
-    return std::make_shared<DataTypeEnum>(values, is_add, std::move(relative_flags));
+    return make_intrusive<DataTypeEnum>(values, is_add, std::move(relative_flags));
 }
 
 static DataTypePtr create(const ASTPtr & arguments, bool is_add = false)
@@ -464,7 +470,7 @@ DataTypePtr mergeEnumTypes(const DataTypeEnum<TypeBase> & base, const DataTypeEn
         }
     }
 
-    return std::make_shared<DataTypeEnum<TypeBase>>(merged_values);
+    return make_intrusive<DataTypeEnum<TypeBase>>(merged_values);
 }
 
 template DataTypePtr mergeEnumTypes(const DataTypeEnum8 & base, const DataTypeEnum8 & add);

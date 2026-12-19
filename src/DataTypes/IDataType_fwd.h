@@ -1,15 +1,11 @@
 #pragma once
 
-#include <memory>
-#include <vector>
-
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
 
-class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 class ColumnConst;
