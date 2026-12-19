@@ -2865,7 +2865,7 @@ static void finalizeMutatedPart(
     const MergeTreeDataPartPtr & source_part,
     MergeTreeData::MutableDataPartPtr new_data_part,
     const IMergedBlockOutputStream::GatheredData & all_gathered_data,
-    ExecuteTTLType execute_ttl_type,
+    bool write_ttl_infos,
     const CompressionCodecPtr & codec,
     ContextPtr context,
     StorageMetadataPtr metadata_snapshot,
@@ -2885,7 +2885,7 @@ static void finalizeMutatedPart(
         written_files.push_back(std::move(out));
     }
 
-    if (execute_ttl_type != ExecuteTTLType::NONE)
+    if (write_ttl_infos)
     {
         /// Write a file with ttl infos in json format.
         auto out_ttl = new_data_part->getDataPartStorage().writeFile("ttl.txt", 4096, context->getWriteSettings());
@@ -3204,6 +3204,7 @@ struct MutationContext
     bool need_sync{};
     bool changes_storage_type{};
     ExecuteTTLType execute_ttl_type{ExecuteTTLType::NONE};
+    bool write_ttl_infos = false;
     bool recalculate_ttl_only = false;
     /// The mutation removes `_block_number` and `_block_offset` from the source part, see `hasClearOfBlockColumns`.
     bool clears_block_columns = false;
@@ -4137,6 +4138,10 @@ private:
 
         if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
         {
+            /// A full rewrite can move an expired timestamp into the future. The old maximum
+            /// would let `TTLTransform` drop every row or reset an entire column before evaluating it.
+            /// All columns are available here, so recalculate every bound from the mutated block.
+            ctx->new_data_part->ttl_infos.resetBounds();
             auto transform = std::make_shared<TTLTransform>(
                 ctx->context,
                 builder->getSharedHeader(),
@@ -4371,7 +4376,7 @@ private:
                 ctx->statistics_to_build.emplace(stat_name, it->second);
         }
 
-        if (ctx->execute_ttl_type != ExecuteTTLType::NONE)
+        if (ctx->write_ttl_infos)
             ctx->files_to_skip.insert("ttl.txt");
 
         ctx->new_data_part->getDataPartStorage().createDirectories();
@@ -4604,34 +4609,6 @@ private:
             auto builder = std::make_unique<QueryPipelineBuilder>(std::move(ctx->mutating_pipeline_builder));
             PreparedSets::Subqueries subqueries;
 
-            if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
-            {
-                auto transform = std::make_shared<TTLTransform>(
-                    ctx->context,
-                    builder->getSharedHeader(),
-                    *ctx->data,
-                    ctx->metadata_snapshot,
-                    ctx->new_data_part,
-                    NamesAndTypesList{} /*expired_columns*/,
-                    ctx->time_of_mutation,
-                    true /*apply_ttl*/,
-                    true /*force*/);
-                subqueries = transform->getSubqueries();
-                builder->addTransform(std::move(transform));
-            }
-
-            if (ctx->execute_ttl_type == ExecuteTTLType::RECALCULATE)
-            {
-                auto transform = std::make_shared<TTLCalcTransform>(ctx->context, builder->getSharedHeader(), *ctx->data, ctx->metadata_snapshot, ctx->new_data_part, ctx->time_of_mutation, true);
-                subqueries = transform->getSubqueries();
-                builder->addTransform(std::move(transform));
-            }
-
-            if (!subqueries.empty())
-                builder = addCreatingSetsTransform(std::move(builder), std::move(subqueries), ctx->context);
-
-            addIndicesRecalculationTransform(*builder, ctx);
-
             /// Some columns may be present in the interpreter output only for
             /// projection/index recalculation (e.g. CLEAR COLUMN provides a default
             /// value so that dependent projections are rebuilt correctly). Such columns
@@ -4647,6 +4624,42 @@ private:
                     if (auto it = new_part_columns.find(col.name); it != new_part_columns.end())
                         columns_for_writer.push_back(it->second);
             }
+
+            if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
+            {
+                const auto rewritten_columns = columns_for_writer.getNames();
+                NameSet cleared_columns;
+                for (const auto & command : ctx->for_interpreter)
+                    if (command.type == MutationCommand::DROP_COLUMN && command.clear)
+                        cleared_columns.insert(command.column_name);
+                auto transform = std::make_shared<TTLTransform>(
+                    ctx->context,
+                    builder->getSharedHeader(),
+                    *ctx->data,
+                    ctx->metadata_snapshot,
+                    ctx->new_data_part,
+                    NamesAndTypesList{} /*expired_columns*/,
+                    ctx->time_of_mutation,
+                    true /*apply_ttl*/,
+                    true /*force*/,
+                    nullptr /*ttl_skip_flags*/,
+                    NameSet(rewritten_columns.begin(), rewritten_columns.end()),
+                    std::move(cleared_columns));
+                subqueries = transform->getSubqueries();
+                builder->addTransform(std::move(transform));
+            }
+
+            if (ctx->execute_ttl_type == ExecuteTTLType::RECALCULATE)
+            {
+                auto transform = std::make_shared<TTLCalcTransform>(ctx->context, builder->getSharedHeader(), *ctx->data, ctx->metadata_snapshot, ctx->new_data_part, ctx->time_of_mutation, true);
+                subqueries = transform->getSubqueries();
+                builder->addTransform(std::move(transform));
+            }
+
+            if (!subqueries.empty())
+                builder = addCreatingSetsTransform(std::move(builder), std::move(subqueries), ctx->context);
+
+            addIndicesRecalculationTransform(*builder, ctx);
 
             if (!ctx->recalculate_ttl_only)
             {
@@ -4813,7 +4826,7 @@ private:
             ctx->source_part,
             ctx->new_data_part,
             ctx->all_gathered_data,
-            ctx->execute_ttl_type,
+            ctx->write_ttl_infos,
             ctx->compression_codec,
             ctx->context,
             ctx->metadata_snapshot,
@@ -5831,6 +5844,26 @@ bool MutateTask::prepare()
     ctx->new_data_part->is_temp = true;
     ctx->new_data_part->ttl_infos = ctx->source_part->ttl_infos;
 
+    /// A later partial rewrite carries the bounds of untouched columns by name. Move them
+    /// with the columns even for a rename that does not evaluate any TTL expression.
+    /// The rename map is simultaneous, so read the original bounds when names are swapped.
+    const auto & source_bounds = ctx->source_part->ttl_infos.columns_ttl;
+    if (!ctx->recalculate_ttl_only && !source_bounds.empty() && !alter_conversions->getRenameMap().empty())
+    {
+        auto & bounds = ctx->new_data_part->ttl_infos.columns_ttl;
+        for (const auto & [to, from] : alter_conversions->getRenameMap())
+        {
+            bounds.erase(from);
+            bounds.erase(to);
+        }
+        for (const auto & [to, from] : alter_conversions->getRenameMap())
+        {
+            if (auto it = source_bounds.find(from); it != source_bounds.end())
+                bounds.emplace(to, it->second);
+        }
+        ctx->write_ttl_infos = true;
+    }
+
     /// Keep the source granularity properties while the part type survives the mutation (e.g. a
     /// legacy part with non-adaptive granularity must stay non-adaptive). When the mutation
     /// changes the part type, the new part must keep the granularity info of its own type, set by
@@ -5880,9 +5913,12 @@ bool MutateTask::prepare()
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
 
+    if (ctx->execute_ttl_type != ExecuteTTLType::NONE)
+        ctx->write_ttl_infos = true;
+
     /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.
     /// A hardlinked `ttl.txt` keeps them, so the part in memory must keep them too.
-    if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times] && (rewrites_all_columns || ctx->execute_ttl_type != ExecuteTTLType::NONE))
+    if (!(*data_settings)[MergeTreeSetting::persist_ttl_merge_times] && (rewrites_all_columns || ctx->write_ttl_infos))
     {
         ctx->new_data_part->ttl_infos.delete_ttl_applied_at = 0;
         ctx->new_data_part->ttl_infos.group_by_ttl_applied_at = 0;
