@@ -24,7 +24,13 @@ void MergeTreeDataPartTTLInfo::update(time_t time)
     if (time && (!min || time < min))
         min = time;
 
-    max = std::max(time, max);
+    if (!time)
+        has_zero_ttl = true;
+    else if ((!max && !has_zero_ttl) || time > max)
+        max = time;
+
+    if (has_zero_ttl && max < 0)
+        max = 0;
 }
 
 void MergeTreeDataPartTTLInfo::updateZeroAsNever(time_t time)
@@ -40,7 +46,14 @@ void MergeTreeDataPartTTLInfo::update(const MergeTreeDataPartTTLInfo & other_inf
     if (other_info.min && (!min || other_info.min < min))
         min = other_info.min;
 
-    max = std::max(other_info.max, max);
+    has_zero_ttl = has_zero_ttl || other_info.has_zero_ttl;
+
+    if (other_info.max && ((!max && !has_zero_ttl) || other_info.max > max))
+        max = other_info.max;
+
+    if (has_zero_ttl && max < 0)
+        max = 0;
+
     if (ttl_finished.has_value())
         ttl_finished = ttl_finished.value() && other_info.finished();
     else
@@ -63,7 +76,7 @@ void MergeTreeDataPartTTLInfos::update(const MergeTreeDataPartTTLInfos & other_i
 
     for (const auto & [name, ttl_info] : other_infos.group_by_ttl)
     {
-        const MergeTreeDataPartTTLInfo not_finished_ttl_info{ .min = ttl_info.min, .max = ttl_info.max, .ttl_finished = false };
+        const MergeTreeDataPartTTLInfo not_finished_ttl_info{ .min = ttl_info.min, .max = ttl_info.max, .ttl_finished = false, .has_zero_ttl = ttl_info.has_zero_ttl };
         group_by_ttl[name].update(not_finished_ttl_info);
         updatePartMinMaxTTL(not_finished_ttl_info);
     }
