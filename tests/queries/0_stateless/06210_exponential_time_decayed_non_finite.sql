@@ -67,11 +67,13 @@ SELECT
     countIf(NOT isFinite(expected)) AS non_finite
 FROM
 (
+    -- apply_decay keeps the value when value * decay is 0 * inf or inf * 0, as the functions do.
     WITH
         arrayMap(y -> exp((y - rows.2[-1]) / 10), rows.2) AS weights_t,
         arrayMap(y -> exp((y - rows.4[-1]) / 10), rows.4) AS weights_t2,
-        arraySum(arrayMap((x, y) -> x * y, rows.1, weights_t)) AS sum_v_t,
-        arraySum(arrayMap((x, y) -> x * y, rows.3, weights_t2)) AS sum_f_t2
+        (x, y) -> if(isNaN(x * y) AND NOT isNaN(x) AND NOT isNaN(y), x, x * y) AS apply_decay,
+        arraySum(arrayMap(apply_decay, rows.1, weights_t)) AS sum_v_t,
+        arraySum(arrayMap(apply_decay, rows.3, weights_t2)) AS sum_f_t2
     SELECT frame, check.1 AS function, check.2 AS got, check.3 AS expected, check.4 AS had_non_finite
     FROM
     (
