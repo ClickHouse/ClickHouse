@@ -111,7 +111,7 @@ public:
                 && null_check_columns.empty() && not_null_check_columns.empty();
         }
 
-        bool tryToMergeClauses(RPNElement & lhs, RPNElement & rhs);
+        bool tryToMergeClauses(RPNElement & lhs, RPNElement & rhs, const StorageMetadataPtr & metadata);
         void finalize(const ColumnEstimators & column_estimators_, const StorageMetadataPtr & metadata);
     };
     using AtomMap = std::unordered_map<std::string, void(*)(RPNElement & out, const String & column, const Field & value)>;

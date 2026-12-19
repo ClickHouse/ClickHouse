@@ -14,6 +14,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -38,6 +39,7 @@
 #include <Storages/Statistics/StatisticsMinMax.h>
 #include <Storages/StatisticsDescription.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/Statistics/StatisticsTDigest.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Parsers/parseQuery.h>
@@ -59,7 +61,8 @@ namespace
 /// Estimates the row count of a boolean `expression` over `columns` the way the planner feeds the
 /// estimator: the expression is built into an `ActionsDAG` and its output node is analysed.
 template <class Estimator>
-UInt64 estimateRowsFor(const Estimator & estimator, const String & expression, const NamesAndTypesList & columns)
+UInt64 estimateRowsFor(
+    const Estimator & estimator, const String & expression, const NamesAndTypesList & columns, const StorageMetadataPtr & metadata = nullptr)
 {
     ContextPtr context = getContext().context;
     ParserExpressionWithOptionalAlias parser(false);
@@ -67,7 +70,7 @@ UInt64 estimateRowsFor(const Estimator & estimator, const String & expression, c
     auto syntax_result = TreeRewriter(context).analyze(ast, columns);
     ActionsDAG dag = ExpressionAnalyzer(ast, syntax_result, context).getActionsDAG(/*add_aliases=*/ false, /*remove_unused_result=*/ false);
     const auto * node = &dag.findInOutputs(ast->getColumnName());
-    return estimator->estimateRelationProfile(nullptr, node).rows;
+    return estimator->estimateRelationProfile(metadata, node).rows;
 }
 
 }
@@ -652,6 +655,78 @@ TEST(Statistics, NullableEstimatorWithBasic)
     /// Contradictions spanning two columns.
     check("a > 500 AND b > 500 AND b IS NULL", 0.0, 1e-6);  /// b > 500 contradicts b IS NULL
     check("a IS NULL AND a > 500 AND b IS NULL", 0.0, 1e-6); /// a IS NULL contradicts a > 500
+}
+
+TEST(Statistics, DynamicColumnWithConstantsOfDifferentTypes)
+{
+    tryRegisterFunctions();
+
+    const DataTypePtr type = make_intrusive<DataTypeDynamic>();
+    MutableColumnPtr column = type->createColumn();
+    for (size_t i = 0; i < 1000; ++i)
+    {
+        if (i % 10 == 0)
+            column->insertDefault();
+        else
+            column->insert(Field(static_cast<UInt64>(i)));
+    }
+    auto stats = createTestStats({StatisticsType::Basic}, type);
+    stats->build(std::move(column));
+
+    ConditionSelectivityEstimatorBuilder builder(getContext().context);
+    builder.addStatistics("d", stats);
+    builder.incrementRowCount(1000);
+    auto estimator = builder.getEstimator();
+
+    NamesAndTypesList columns{{"d", type}};
+    auto metadata = std::make_shared<StorageInMemoryMetadata>();
+    metadata->setColumns(ColumnsDescription(columns));
+
+    auto rows = [&](const String & expression) { return estimateRowsFor(estimator, expression, columns, metadata); };
+
+    /// Constants that compare are merged as on any other column.
+    EXPECT_EQ(rows("d = 5"), 9u);
+    EXPECT_EQ(rows("d IS NOT NULL AND d = 5"), rows("d = 5"));
+    EXPECT_EQ(rows("d IS NULL AND d = 5"), 0u);
+    EXPECT_EQ(rows("d > 1 AND d < 5"), 297u);
+    EXPECT_EQ(rows("d > toInt64(1) AND d < toUInt64(5)"), 297u);
+    EXPECT_EQ(rows("d > 0.5 AND d < 5"), 297u);
+
+    /// Constants of different types do not compare: they are estimated alone and combined as independent factors.
+    EXPECT_NO_THROW(estimateRowsFor(estimator, "d = toDateTime64('2020-01-01 00:00:00', 3, 'UTC') OR d = '2021-01-01 00:00:00'", columns, metadata));
+    EXPECT_NO_THROW(estimateRowsFor(estimator, "d = toDateTime64('2020-01-01 00:00:00', 3, 'UTC') AND d = '2021-01-01 00:00:00'", columns, metadata));
+    EXPECT_EQ(rows("d = toDateTime64('2020-01-01 00:00:00', 3, 'UTC') OR d = '2021-01-01 00:00:00'"), 18u);
+    EXPECT_EQ(rows("d = toDateTime64('2020-01-01 00:00:00', 3, 'UTC') AND d = '2021-01-01 00:00:00'"), 1u);
+}
+
+TEST(Statistics, VariantColumnWithSetOfDifferentTypes)
+{
+    tryRegisterFunctions();
+
+    const DataTypePtr type = DataTypeFactory::instance().get("Variant(UInt64, UUID)");
+    MutableColumnPtr column = type->createColumn();
+    for (size_t i = 0; i < 1000; ++i)
+    {
+        if (i % 10 == 0)
+            column->insertDefault();
+        else
+            column->insert(Field(static_cast<UInt64>(i)));
+    }
+    auto stats = createTestStats({StatisticsType::Basic}, type);
+    stats->build(std::move(column));
+
+    ConditionSelectivityEstimatorBuilder builder(getContext().context);
+    builder.addStatistics("v", stats);
+    builder.incrementRowCount(1000);
+    auto estimator = builder.getEstimator();
+
+    NamesAndTypesList columns{{"v", type}};
+    auto metadata = std::make_shared<StorageInMemoryMetadata>();
+    metadata->setColumns(ColumnsDescription(columns));
+
+    /// A set of elements that do not compare is estimated per element, like one whose elements compare.
+    EXPECT_EQ(estimateRowsFor(estimator, "v IN (1, 2, 3)", columns, metadata), 27u);
+    EXPECT_EQ(estimateRowsFor(estimator, "v IN ('5', '61f0c404-5cb3-11e7-907b-a6006ad3dba0')", columns, metadata), 18u);
 }
 
 TEST(Statistics, LikeSelectivity)
