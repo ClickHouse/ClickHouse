@@ -66,6 +66,17 @@ To resolve this issue:
 2. Reduce the number of cursors that other workloads keep open. For example, close cursors when the application no longer needs them.
 3. If your workload needs more cursors, scale the instance to a larger instance class.
 
+### How do I handle an initial load progress timeout? {#initial-load-progress-timeout}
+
+The initial load fails with this error if no partition completes within 72 hours.
+
+The MongoDB ClickPipe always partitions a collection by the `_id` field during parallel initial load. By default, ClickPipes samples the collection and splits it into partitions based on the distribution of the sampled `_id` values. If initial load progress times out, check for these causes:
+
+- The source database is slow to return documents. Verify that reads are not throttled.
+- The `_id` field has a type that ClickPipes can't partition, so ClickPipes falls back to a single partition snapshot. Reach out to our support team at [db-integrations-support@clickhouse.com](mailto:db-integrations-support@clickhouse.com).
+
+After you resolve the cause, [resync the ClickPipe](/integrations/clickpipes/mongodb/resync). This will restart the initial load process from the beginning.
+
 ### How is replication managed? {#how-is-replication-managed}
 
 We use MongoDB's native Change Streams API to track changes in the database. Change Streams API provides a resumable stream of database changes by leveraging MongoDB's oplog (operations log). ClickPipe uses MongoDB's resume tokens to track the position in the oplog and ensure every change is replicated to ClickHouse.
