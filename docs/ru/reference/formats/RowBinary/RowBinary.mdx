@@ -53,9 +53,9 @@ import RowBinaryFormatSettings from '/snippets/ru/common-row-binary-format-setti
 
 Кодирование беззнакового целого числа переменной длины в формате **little-endian**, используемое для кодирования длины типов данных переменного размера, таких как `String`, `Array` и `Map`. Пример реализации можно найти на [странице LEB128 в Википедии](https://en.wikipedia.org/wiki/LEB128#Decode_unsigned_integer).
 
-### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256 {#integer-types}
+### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256, (U)Int512 {#integer-types}
 
-Все целочисленные типы кодируются соответствующим количеством байтов в порядке **little-endian**. Знаковые типы (`Int8`–`Int256`) используют представление в **дополнительном коде**. В большинстве языков такие целые числа можно извлекать из массивов байтов либо встроенными средствами, либо с помощью широко известных библиотек. Для `Int128`/`Int256` и `UInt128`/`UInt256`, которые превышают встроенные размеры целых чисел в большинстве языков, может потребоваться собственная десериализация.
+Все целочисленные типы кодируются соответствующим количеством байтов в порядке **little-endian**. Знаковые типы (`Int8`–`Int512`) используют представление в **дополнительном коде**. В большинстве языков такие целые числа можно извлекать из массивов байтов либо встроенными средствами, либо с помощью широко известных библиотек. Для `Int128`/`Int256`/`Int512` и `UInt128`/`UInt256`/`UInt512` (16, 32 и 64 байта), которые превышают Native-размеры целых чисел в большинстве языков, может потребоваться собственная десериализация.
 
 ### Bool {#bool}
 
@@ -101,7 +101,7 @@ SELECT CAST(1.25, 'BFloat16')
 0xA0, 0x3F, // 1.25 в формате BFloat16
 ```
 
-### Decimal32, Decimal64, Decimal128, Decimal256 {#decimal}
+### Decimal32, Decimal64, Decimal128, Decimal256, Decimal512 {#decimal}
 
 Типы Decimal представлены в виде целых чисел **little-endian** с соответствующей битовой разрядностью.
 
@@ -109,12 +109,13 @@ SELECT CAST(1.25, 'BFloat16')
 * `Decimal64` - 8 байт, или `Int64`.
 * `Decimal128` - 16 байт, или `Int128`.
 * `Decimal256` - 32 байта, или `Int256`.
+* `Decimal512` - 64 байта, или `Int512`.
 
 При десериализации значения Decimal целую и дробную части можно определить с помощью следующего псевдокода:
 
 ```text
 let scale_multiplier = 10 ** scale
-let whole_part = trunc(value / scale_multiplier)  // усечение к нулю
+let whole_part = trunc(value / scale_multiplier)  // truncate toward zero
 let fractional_part = value % scale_multiplier
 let result = Decimal(whole_part, fractional_part)
 ```
