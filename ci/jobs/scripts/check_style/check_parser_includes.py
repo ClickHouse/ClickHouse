@@ -7,7 +7,8 @@ included here drags that layer into every user of the parser.
 
 Each file of the library may include only headers of the directories and the single headers in
 `ALLOWED`. The includes that break this today are listed one by one in `EXCEPTIONS`: an entry is
-removed when its include is gone, and no entry is ever added. Only direct includes are checked.
+removed when its include is gone, and no entry is ever added. Only direct includes are checked,
+and they are read as text: an include that is spelled through a macro is not seen.
 Run from the repository root.
 """
 
@@ -22,9 +23,6 @@ SKIPPED_DIRECTORIES = ("tests", "examples", "fuzzers")
 
 # The generated PromQL parser includes only the ANTLR runtime.
 SKIPPED_PATHS = ("src/Parsers/Prometheus/grammar/generated",)
-
-# Everything a compiler may read: sources, headers and the fragments they include.
-SOURCE_SUFFIXES = (".h", ".hpp", ".cpp", ".cc", ".c", ".inc")
 
 # Directories (with a trailing slash) and single headers, as they are written in `#include`.
 ALLOWED = (
@@ -97,7 +95,8 @@ EXCEPTIONS = {
 
 }
 
-INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]')
+# A comment may stand between `include` and the header.
+INCLUDE = re.compile(r'^\s*#\s*include\s*(?:/\*.*?\*/\s*)*[<"]([^>"]+)[>"]')
 
 
 def library_files():
@@ -105,9 +104,9 @@ def library_files():
         subdirectories[:] = sorted(
             d for d in subdirectories if d not in SKIPPED_DIRECTORIES and f"{directory}/{d}" not in SKIPPED_PATHS
         )
+        # Every file, whatever its suffix: a source can include a fragment with any name.
         for name in sorted(names):
-            if name.endswith(SOURCE_SUFFIXES):
-                yield f"{directory}/{name}"
+            yield f"{directory}/{name}"
 
 
 def foreign_includes(path):
