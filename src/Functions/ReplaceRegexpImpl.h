@@ -96,30 +96,22 @@ struct ReplaceRegexpImpl
     }
 
     /// The replacement string references must not contain non-existing capturing groups.
-    /// Validate references and report escapes that require regexp replacement semantics.
-    static bool checkSubstitutions(std::string_view replacement, int num_captures, CancellationBudget & budget)
+    static void checkSubstitutions(std::string_view replacement, int num_captures, CancellationBudget & budget)
     {
-        bool has_escapes = false;
         for (size_t i = 0; i < replacement.size(); ++i)
         {
             budget.charge(1);
-            if (replacement[i] != '\\')
-                continue;
-
-            has_escapes = true;
-            if (i + 1 == replacement.size())
-                continue;
-
-            const char escaped = replacement[++i];
-            budget.charge(1);
-            if (isNumericASCII(escaped))
+            if (replacement[i] == '\\' && i + 1 < replacement.size())
             {
-                int substitution_num = escaped - '0';
-                if (substitution_num >= num_captures)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Substitution '\\{}' in replacement argument is invalid, regexp has only {} capturing groups", substitution_num, num_captures - 1);
+                if (isNumericASCII(replacement[i + 1])) /// substitution
+                {
+                    int substitution_num = replacement[i + 1] - '0';
+                    if (substitution_num >= num_captures)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Substitution '\\{}' in replacement argument is invalid, regexp has only {} capturing groups", substitution_num, num_captures - 1);
+                }
+                ++i; /// The escaped character, as in `createInstructions`.
             }
         }
-        return has_escapes;
     }
 
     static Instructions createInstructions(std::string_view replacement, int num_captures, CancellationBudget & budget)
@@ -162,14 +154,16 @@ struct ReplaceRegexpImpl
 
     /// `budget` is mandatory: this helper scans the whole replacement, and `analyze` the whole needle.
     static bool canFallbackToStringReplacement(
-        const String & needle, const String & replacement, const re2::RE2 & searcher, int num_captures,
-        CancellationBudget & budget)
+        const String & needle, const String & replacement, const re2::RE2 & searcher, CancellationBudget & budget)
     {
         if (searcher.NumberOfCapturingGroups())
             return false;
 
-        if (checkSubstitutions(replacement, num_captures, budget))
+        /// String replacement pastes `replacement` verbatim, so it cannot apply `\0` or `\` escapes.
+        budget.charge(replacement.size());
+        if (replacement.contains('\\'))
             return false;
+
         /// The needle's length is independent of the replacement charged above.
         budget.charge(needle.size());
         RegexpAnalysisResult result = OptimizedRegularExpression::analyze(needle);
@@ -412,7 +406,7 @@ struct ReplaceRegexpImpl
 
         /// Try to use non-regexp string replacement. This shortcut is implemented only for const-needles + const-replacement as
         /// pattern analysis incurs some cost too.
-        if (canFallbackToStringReplacement(needle, replacement, searcher, num_captures, budget))
+        if (canFallbackToStringReplacement(needle, replacement, searcher, budget))
         {
             auto convert_trait = [](ReplaceRegexpTraits first_or_all)
             {
