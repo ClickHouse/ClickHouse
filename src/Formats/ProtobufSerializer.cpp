@@ -943,6 +943,13 @@ namespace
             {
                 while (!str.empty() && str.back() == 0)
                     str.remove_suffix(1);
+
+                /// Like `CAST`, treat an all-zero `FixedString` as zero only for integer targets.
+                if constexpr (is_integer<DestType>)
+                {
+                    if (str.empty())
+                        return 0;
+                }
             }
             return parseFromStr<DestType>(str);
         }
