@@ -30,10 +30,11 @@
         FORMAT Null
     </query>
 
-    <!-- Rows that stay in blocks: 10% invalid rows, and rows with many non-ASCII bytes, alone, grouped or mixed with short rows. -->
+    <!-- Rows that stay in blocks: valid rows after invalid ones, and rows with many non-ASCII bytes, alone, grouped or mixed with short rows. -->
     <query>
-        SELECT sum(length(toValidUTF8(concat(toString(number), if(cityHash64(number) % 10 = 0, '\xFF', ''))))) AS s
+        SELECT sum(length(toValidUTF8(concat(toString(number), if(number % 16640 &lt; 256 AND cityHash64(number) % 5 = 0, '\xFF', ''))))) AS s
         FROM numbers(10000000)
+        SETTINGS max_block_size = 66560
         FORMAT Null
     </query>
     <query>
