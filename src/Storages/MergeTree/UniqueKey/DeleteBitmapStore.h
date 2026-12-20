@@ -60,7 +60,7 @@ public:
 
     /// Forget the index entry and the cached bitmaps of a part that is no longer in
     /// {Active, Outdated}.
-    void dropPart(const IMergeTreeDataPart & part);
+    void dropPart(const IMergeTreeDataPart & part, const DataPartsAnyLock & parts_lock);
 
     /// Forget the index entry of every part outside {Active, Outdated}, and the cached bitmaps of `parts`, which a drop
     /// took out of the part set under `lock`.
@@ -98,7 +98,8 @@ public:
         DeleteBitmapFileOps::BitmapFile file;
     };
 
-    /// Whether removing `part` would take the only copy of some other part's kills with it.
+    /// Whether removing `part` would take the only copy of some other part's kills with it,
+    /// while a reader can still see that part.
     /// Answering resolves parts, and `grabOldParts` asks while holding the parts lock, so the
     /// caller passes the lock it has rather than letting this take a second one.
     bool isPinned(const IMergeTreeDataPart & part, const DataPartsAnyLock & lock) const;
@@ -106,6 +107,7 @@ public:
     /// The bitmaps a merge has to copy into its result: everything its retiring `sources` hold
     /// for a target that is NOT itself being merged. Throws if a source cannot be resolved -- it
     /// may hold kills, and a merge that silently skips them resurrects rows.
+    /// A target no reader can see any more is skipped.
     std::vector<CarriedBitmap> selectCarriedBitmaps(const std::vector<MergeTreePartInfo> & sources) const;
 
     /// Record that `holder` now holds each of `links`, at the version each already had. Both

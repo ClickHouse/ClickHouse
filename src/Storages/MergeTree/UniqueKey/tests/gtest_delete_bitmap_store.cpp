@@ -736,7 +736,7 @@ void retire(TableFixture & tbl, DeleteBitmapStore & store, DataPartPtr & part)
         tbl.table->removePartsFromWorkingSet(
             NO_TRANSACTION_RAW, {part}, /*clear_without_timeout=*/ true, lock);
     }
-    store.dropPart(*part);
+    store.dropPart(*part, tbl.table->readLockParts());
     part.reset();
     tbl.table->grabOldParts(/*force=*/ true);
 }
@@ -1004,4 +1004,67 @@ TEST(DeleteBitmapStoreTest, AnUnpublishedCarrierDoesNotUnpinTheSource)
     store.registerLinks(merged->info, {{target->info, version}});
 
     EXPECT_TRUE(isPinned(store, *tbl.table, *source));
+}
+
+namespace
+{
+
+/// A part that holds the only delete bitmap of `target`.
+DataPartPtr addHolderOf(const TableFixture & tbl, DeleteBitmapStore & store, const IMergeTreeDataPart & target)
+{
+    auto holder = tbl.addPart("all_2_2_0", /*first_id=*/ 100, /*rows=*/ 1);
+    DeleteBitmapFileOps::stageBitmap(
+        partStorage(*holder), {0, target.info.getPartNameV1()}, bitmapWithRow(1));
+    store.loadPart(holder->info, holder->getDataPartStorage());
+    return holder;
+}
+
+}
+
+/// No reader: the target is removed outside a transaction and nothing holds it.
+TEST(DeleteBitmapStoreTest, AnOutdatedTargetNoReaderSeesNeitherPinsItsHolderNorIsCarried)
+{
+    TableFixture tbl;
+    DeleteBitmapStore store{*tbl.table, /*cache=*/nullptr};
+
+    auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
+    const auto holder = addHolderOf(tbl, store, *target);
+    outdate(tbl, target);
+    target.reset();
+
+    EXPECT_FALSE(isPinned(store, *tbl.table, *holder));
+    EXPECT_TRUE(store.selectCarriedBitmaps({holder->info}).empty());
+}
+
+/// A reader by ownership alone: the same removal, but `target` stays held, as by a query that took the part before.
+TEST(DeleteBitmapStoreTest, AnOutdatedTargetAReaderHoldsPinsItsHolderAndIsCarried)
+{
+    TableFixture tbl;
+    DeleteBitmapStore store{*tbl.table, /*cache=*/nullptr};
+
+    const auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
+    const auto holder = addHolderOf(tbl, store, *target);
+    outdate(tbl, target);
+
+    EXPECT_TRUE(isPinned(store, *tbl.table, *holder));
+    EXPECT_EQ(store.selectCarriedBitmaps({holder->info}).size(), 1);
+}
+
+/// A reader by transaction alone: nothing holds the target, and with no removal recorded it counts as visible to
+/// running transactions. A removal that a running transaction predates needs a transaction manager.
+TEST(DeleteBitmapStoreTest, AnOutdatedTargetWithNoRemovalRecordedPinsItsHolderAndIsCarried)
+{
+    TableFixture tbl;
+    DeleteBitmapStore store{*tbl.table, /*cache=*/nullptr};
+
+    auto target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
+    const auto holder = addHolderOf(tbl, store, *target);
+    {
+        auto lock = tbl.table->lockParts();
+        tbl.table->outdateRemovedPartsLocally({target}, lock);
+    }
+    target.reset();
+
+    EXPECT_TRUE(isPinned(store, *tbl.table, *holder));
+    EXPECT_EQ(store.selectCarriedBitmaps({holder->info}).size(), 1);
 }
