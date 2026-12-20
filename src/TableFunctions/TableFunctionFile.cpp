@@ -185,7 +185,6 @@ ASTPtr TableFunctionFile::getTableEngineDefinition(bool columns_inferred_from_th
     if (!columns_inferred_from_this_call || is_array_source || fd >= 0 || format == "Distributed")
         return nullptr;
 
-    /// File(format, path[, compression_method]): the values that `getStorage` gets.
     ASTs arguments{make_intrusive<ASTLiteral>(format), make_intrusive<ASTLiteral>(filename)};
     if (compression_method != "auto")
         arguments.push_back(make_intrusive<ASTLiteral>(compression_method));
