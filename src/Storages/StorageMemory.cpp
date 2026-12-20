@@ -805,6 +805,8 @@ void StorageMemory::readImpl(
     size_t /*max_block_size*/,
     size_t num_streams)
 {
+    storage_snapshot->check(column_names);
+
     if (query_info.isStream())
     {
         const auto & stream_settings = *query_info.table_expression_modifiers->getStreamSettings();
@@ -812,7 +814,6 @@ void StorageMemory::readImpl(
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a table with engine Memory");
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-        storage_snapshot->check(column_names);
         query_plan.addStep(std::make_unique<ReadFromMemoryStream>(
             column_names, query_info, storage_snapshot, context, std::static_pointer_cast<const StorageMemory>(shared_from_this())));
         return;
