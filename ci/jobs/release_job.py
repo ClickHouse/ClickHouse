@@ -13,14 +13,12 @@ import dataclasses
 import json
 import os
 import re
-import shlex
 import shutil
 import tempfile
 from pathlib import Path
 from typing import List, Tuple
 
 from ci.praktika.docker import Docker
-from ci.praktika.git import Git
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.secret import Secret
@@ -33,7 +31,6 @@ from ci.jobs.scripts.buildx import (
     with_timeout,
 )
 from ci.jobs.scripts.create_release import (
-    GITHUB_REPOSITORY,
     PackageDownloader,
     ReleaseContextManager,
     ReleaseInfo,
@@ -208,8 +205,8 @@ def main():
         name="Fetch Repository History (treeless)",
         command=[
             # This job only needs full commit history - for the version tweak
-            # (commit count since the previous tag), changelog.py, and the
-            # all-time contributors `git shortlog` - not the file contents of that
+            # (commit count since the previous tag) and the all-time
+            # contributors `git shortlog` - not the file contents of that
             # history. A treeless partial clone (`--filter=tree:0`) fetches every
             # commit but no trees/blobs, so the unshallow is far cheaper than a
             # full one; any tree/blob a later step actually reads is fetched
@@ -236,7 +233,7 @@ def main():
         command=[
             # The checkout step authenticates `origin` with the default
             # GITHUB_TOKEN through an http extraheader. Release pushes (the tag,
-            # the changelog/version-bump commit) must use the robot token instead
+            # the version-bump commit) must use the robot token instead
             # so they carry the right permissions and trigger downstream workflows
             # such as ReleaseBranchCI. Drop the extraheader and let gh's
             # credential helper supply $GH_TOKEN.
@@ -404,138 +401,16 @@ def main():
         workdir=REPO_PATH,
     )
 
-    # Generate the changelog and push it (with the version bump) to master, but
-    # only when it is not already there so a rerun is idempotent. Detection and
-    # both uses of the result live in this one step, so the state stays a local.
-    def _push_changelog_to_master():
-        if args.dry_run:
-            changelog_absent = not release_info.is_tag_pushed
-        else:
-            changelog_path = f"docs/changelogs/{release_info.release_tag}.md"
-            on_master = bool(
-                Shell.get_output(
-                    f"git ls-tree --name-only origin/master -- {shlex.quote(changelog_path)}"
-                ).strip()
-            )
-            changelog_absent = not on_master
-            print(
-                f"ChangeLog [{changelog_path}] on master: "
-                + ("yes — skipping" if on_master else "no — will push")
-            )
-        if not changelog_absent:
-            return
-
-        uid = os.getuid()
-        gid = os.getgid()
-        # Most pull requests of a release already have an entry in `CHANGELOG.md` on master, and `changelog.py` copies it. Requesting each of them from GitHub exhausts the hourly rate limit of the token: the script then sleeps until the limit is reset, and the job runs out of its time.
-        changelog_on_master = "./ci/tmp/changelog_on_master.md"
-        for cmd in [
-            "echo 'List versions'",
-            "./utils/list-versions/list-versions.sh"
-            " > ./utils/list-versions/version_date.tsv",
-            "echo 'Update docker version'",
-            "./utils/list-versions/update-docker-version.sh",
-            "echo 'Generate ChangeLog'",
-            "docker pull clickhouse/style-test:latest",
-            f"git show origin/master:CHANGELOG.md > {changelog_on_master}",
-            # changelog.py runs in the container (no host gh session): the robot token goes in via -e GH_TOKEN / --gh-user-or-token, and the string carries $GH_TOKEN, not its value.
-            f"CI=1 docker run -u {uid}:{gid} -e PYTHONUNBUFFERED=1 -e CI=1"
-            f" -e GH_TOKEN --network=host --volume='{REPO_PATH}:/wd' --workdir=/wd"
-            f" clickhouse/style-test:latest"
-            f" ./ci/tools/changelog.py -v --debug-helpers"
-            f' --gh-user-or-token "$GH_TOKEN"'
-            f" --jobs=5"
-            # An entry of an AI agent says who merged the pull request, which takes a token that can read the private membership of the organization. Whether the robot token can is not known here, and a release must not fail over a citation: without it these entries are written as before, and changelog.py logs an error.
-            f" --allow-missing-merged-by"
-            f" --reuse-entries-from={changelog_on_master}"
-            f" --output=./docs/changelogs/{release_info.release_tag}.md {release_info.release_tag}",
-            f"git add ./docs/changelogs/{release_info.release_tag}.md",
-            "echo 'Generate Security'",
-            "python3 ./utils/security-generator/generate_security.py"
-            " > SECURITY.md",
-            "git diff HEAD",
-        ]:
-            Shell.check(cmd, strict=True, verbose=True)
-
-        # A dry run generates the changelog but publishes nothing.
-        if args.dry_run:
-            return
-
-        commit_msg = f"Update version_date.tsv and changelogs after {release_info.release_tag}"
-        Shell.check(
-            "git config user.email robot-clickhouse@users.noreply.github.com"
-            " && git config user.name robot-clickhouse",
-            strict=True,
-        )
-        # The exact files the generation above touches; scanned vs HEAD + untracked.
-        pathspec = " ".join(
-            [
-                "utils/list-versions/version_date.tsv",
-                "docs/changelogs/" + shlex.quote(release_info.release_tag) + ".md",
-                "SECURITY.md",
-                "docker/keeper/Dockerfile",
-                "docker/keeper/Dockerfile.scratch",
-                "docker/server/Dockerfile.alpine",
-                "docker/server/Dockerfile.scratch",
-                "docker/server/Dockerfile.ubuntu",
-            ]
-        )
-        changed = Shell.get_output(
-            f"git diff --name-only HEAD -- {pathspec}", strict=True
-        )
-        untracked = Shell.get_output(
-            f"git ls-files --others --exclude-standard -- {pathspec}", strict=True
-        )
-        artifact_files = sorted(
-            {f for f in changed.splitlines() + untracked.splitlines() if f.strip()}
-        )
-        assert artifact_files, "no changelog artifacts were generated"
-        # Back up the generated files; the checkout below discards the worktree.
-        backup_dir = tempfile.mkdtemp(prefix="changelog-artifacts-")
-        for f in artifact_files:
-            dst = os.path.join(backup_dir, f)
-            os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
-            shutil.copy2(f, dst)
-        try:
-            Shell.check(
-                "git fetch --quiet origin master && git checkout -f FETCH_HEAD",
-                strict=True,
-            )
-            for f in artifact_files:
-                os.makedirs(os.path.dirname(f) or ".", exist_ok=True)
-                shutil.copy2(os.path.join(backup_dir, f), f)
-            Shell.check(
-                "git add -- " + " ".join(shlex.quote(f) for f in artifact_files),
-                strict=True,
-            )
-            # Already on master (rerun) — nothing to push.
-            if Shell.check("git diff --cached --quiet"):
-                print("ChangeLog already on master — nothing to push")
-                return
-            Shell.check(f"git commit -m {shlex.quote(commit_msg)}", strict=True)
-            Git.push(
-                "ClickHouse/ClickHouse",
-                "HEAD:refs/heads/master",
-                strict=True,
-                retries=3,
-                rebase_retries=5,
-            )
-        finally:
-            shutil.rmtree(backup_dir, ignore_errors=True)
-
-    # A private repository releases during an embargo; the changelog goes to public master after it.
-    if GITHUB_REPOSITORY == "ClickHouse/ClickHouse":
-        step(
-            name="Bump Changelog and Push to master",
-            command=_push_changelog_to_master,
-            workdir=REPO_PATH,
-        )
+    # The changelog of the release, with the list of versions and the files derived
+    # from it, is not pushed to master here: a push to master makes the merge queue
+    # throw away every merge group it is building, and the releases of a day come one
+    # after another in the afternoon. `ci/jobs/release_changelogs_job.py` pushes one
+    # commit a day for all the releases that have no changelog on master yet.
 
     if not args.skip_repo:
-        # Restore the working tree after the changelog/version-bump steps, which
-        # dirty it. A no-op on recovery / out-of-order runs (they skip the
-        # changelog steps); the always-run "Checkout Back" below is the safety net
-        # if anything between here and there leaves the tree dirty.
+        # Restore the working tree after the steps above, in case they dirty it.
+        # The always-run "Checkout Back" below is the safety net if anything
+        # between here and there leaves the tree dirty.
         step(
             name="Restore Git State",
             command=[
