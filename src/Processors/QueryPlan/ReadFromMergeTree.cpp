@@ -4438,7 +4438,6 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
 
     result.sampling = MergeTreeDataSelectExecutor::getSampling(
         query_info_,
-        metadata_snapshot->getColumns().getAllPhysical(),
         res_parts,
         indexes->key_condition,
         data,
@@ -5746,6 +5745,11 @@ static bool isFilledFromDefaultInSomePart(
         return column_in_table && isNullableOrLowCardinalityNullable(column_in_part->type)
             && !isNullableOrLowCardinalityNullable(column_in_table->type);
     });
+}
+
+bool ReadFromMergeTree::fillsColumnFromDefaultInSomePart(const String & column_name) const
+{
+    return isFilledFromDefaultInSomePart(column_name, getParts(), storage_snapshot->metadata, mutations_snapshot, context);
 }
 
 /// The columns the assignments and the predicate of an `UPDATE` or a `DELETE` read.
