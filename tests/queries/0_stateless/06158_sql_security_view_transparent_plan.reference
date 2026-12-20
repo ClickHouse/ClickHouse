@@ -1,0 +1,42 @@
+--- v
+sealed
+sealed
+sealed
+sealed
+2
+t0	0	0
+t0	0	1
+t0	2	20
+t4	8	89
+t4	8	88
+t4	6	69
+t0	2	20
+t1	2	22
+t0	10	40
+t1	10	40
+t2	10	40
+t3	10	40
+t4	10	40
+10
+10
+--- v_old
+transparent
+transparent
+transparent
+transparent
+2
+t0	0	0
+t0	0	1
+t0	2	20
+t4	8	89
+t4	8	88
+t4	6	69
+t0	2	20
+t1	2	22
+t0	10	40
+t1	10	40
+t2	10	40
+t3	10	40
+t4	10	40
+10
+10

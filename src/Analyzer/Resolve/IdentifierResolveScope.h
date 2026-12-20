@@ -172,6 +172,9 @@ struct IdentifierResolveScope
     /// Valid only during table ALIAS columns resolve.
     AnalysisTableExpressionData * table_expression_data_for_alias_resolution = nullptr;
 
+    /// False inside stored SQL resolved in a scope of the reading query (`ALIAS` expressions): table names are read as written.
+    bool allow_compound_table_identifier_qualification = true;
+
     std::list<std::unordered_map<std::string, ColumnNodePtr> *> join_using_columns;
 
     /// CTE name to its definitions in declaration order (several only with `analyzer_compatibility_allow_cte_redefinition`)
@@ -203,14 +206,17 @@ struct IdentifierResolveScope
       * converted to Nullable (with ancestor types recomputed), and the key converted to Nullable itself.
       * This way the lookup uses exact comparison, including types.
       */
-    QueryTreeNodePtrWithHashIgnoreAliasesMap<QueryTreeNodePtr> nullable_group_by_keys;
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesMap<QueryTreeNodePtr> nullable_group_by_keys;
+
+    /// With `group_by_use_nulls`, the columns that `if`/`multiIf` GROUP BY keys may collapse to; used only for correlated references.
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet nullable_collapsed_group_by_key_columns;
 
     /** It's possible that after a JOIN, a column in the projection has a type different from the column in the source table.
       * (For example, after join_use_nulls or USING column cast to supertype)
       * However, the column in the projection still refers to the table as its source.
       * This map is used to revert these columns back to their original columns in the source table.
       */
-    QueryTreeNodePtrWithHashMap<QueryTreeNodePtr> join_columns_with_changed_types;
+    QueryTreeNodePtrWithLocalHashMap<QueryTreeNodePtr> join_columns_with_changed_types;
 
     /// Apply nullability to aggregation keys
     bool group_by_use_nulls = false;
@@ -221,13 +227,6 @@ struct IdentifierResolveScope
     /// or to the ARRAY JOIN node whose expressions are being resolved (where its input should be accessible).
     /// nullptr when not resolving any JOIN ON or ARRAY JOIN expression
     const IQueryTreeNode * resolving_join_on_expression = nullptr;
-
-    /** True while the `PREWHERE` expression of this query is being resolved.
-      * `PREWHERE` is evaluated by the reading step and cannot contain a correlated subquery,
-      * so the `rewrite_in_to_join` rewrite of `x IN (subquery)` into `exists(...)` must not be
-      * applied there - the plain `IN` is kept instead.
-      */
-    bool in_prewhere = false;
 
     /// JOINs count
     size_t joins_count = 0;
@@ -246,13 +245,13 @@ struct IdentifierResolveScope
     /// Node hash to mask id map
     std::shared_ptr<std::map<IQueryTreeNode::Hash, size_t>> projection_mask_map;
 
-    [[maybe_unused]] const IdentifierResolveScope * getNearestQueryScope() const;
+    [[nodiscard]] [[maybe_unused]] const IdentifierResolveScope * getNearestQueryScope() const;
 
     IdentifierResolveScope * getNearestQueryScope();
 
     AnalysisTableExpressionData & getTableExpressionDataOrThrow(const TableExpressionNodePtr & table_expression_node);
 
-    const AnalysisTableExpressionData & getTableExpressionDataOrThrow(const TableExpressionNodePtr & table_expression_node) const;
+    [[nodiscard]] const AnalysisTableExpressionData & getTableExpressionDataOrThrow(const TableExpressionNodePtr & table_expression_node) const;
 
     void pushExpressionNode(const QueryTreeNodePtr & node);
 
@@ -277,10 +276,10 @@ struct IdentifierResolveScope
     /// Dump identifier resolve scope
     [[maybe_unused]] void dump(WriteBuffer & buffer) const;
 
-    [[maybe_unused]] String dump() const;
+    [[nodiscard]] [[maybe_unused]] String dump() const;
 
 private:
-    bool canCacheIdentifier(
+    [[nodiscard]] bool canCacheIdentifier(
         const IdentifierLookup & lookup,
         const IdentifierResolveContext & resolve_context) const;
 
