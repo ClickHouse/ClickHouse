@@ -230,9 +230,11 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     /// `DEFINER`/`NONE` branch starts from the global context, where the hash would otherwise be 0).
     new_context->setNormalizedQueryHash(context->getNormalizedQueryHash());
     /// The analyze mode must reach every join the report walker can reach, including the joins of
-    /// this view's inner query. So must the mark of the automatic mode's plan with parallel replicas.
+    /// this view's inner query. So must the mark of the automatic mode's plan with parallel replicas,
+    /// and the mark of a scope below a value-changing SETTINGS clause.
     new_context->setJoinAnalyzeMode(context->getJoinAnalyzeMode());
     new_context->setIsAutomaticParallelReplicasProbe(context->isAutomaticParallelReplicasProbe());
+    new_context->setSettingsDifferFromEnclosingScope(context->settingsDifferFromEnclosingScope());
     new_context->setIsExplain(context->isExplain());
 
     if (context->getCurrentTransaction())
@@ -270,6 +272,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         changed_settings.removeSetting("parallel_replicas_count");
         changed_settings.removeSetting("parallel_replica_offset");
     }
+
+    /// Relative sources in the body resolve against the base of the definer, not one that the invoker chooses.
+    changed_settings.removeSettings({"url_base", "s3_base"});
 
     /// Drop the invoker's key even if only the definer's profile activates it.
     const bool drop_custom_key = context->canUseParallelReplicasCustomKey() || changed_settings.tryGet("parallel_replicas_custom_key");
