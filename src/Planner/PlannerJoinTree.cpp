@@ -2653,6 +2653,10 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     ContextPtr inner_context = query_context;
 
                     auto underlying_dist = view->tryGetUnderlyingDistributed(storage_snapshot, query_context);
+                    /// `StorageView::readImpl` refuses `SAMPLE` on a `NONE` view, so such a read is not pushed down.
+                    if (underlying_dist && view_sql_security && *view_sql_security == SQLSecurityType::NONE
+                        && table_expression_query_info.getSampleSizeRatio())
+                        underlying_dist = nullptr;
                     if (underlying_dist)
                     {
                         /// A `DEFINER` view never gets here, and a `NONE` view only when it is not sealed, that is
@@ -3069,6 +3073,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 {
                     auto sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(columns_names));
 
+                    /// The receiver rebuilds the read from these modifiers alone; a storage that re-analyzes
+                    /// a query applies only the table's own modifiers.
+                    auto table_expression_modifiers
+                        = table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{});
+                    if (!storage->readRequiresAnalyzedQuery() && table_expression_query_info.isFinal())
+                        table_expression_modifiers.setHasFinal(true);
+
                     if (table_node)
                     {
                         String table_name;
@@ -3080,7 +3091,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         auto reading_from_table = std::make_unique<ReadFromTableStep>(
                             sample_block,
                             table_name,
-                            table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{}));
+                            table_expression_modifiers);
 
                         query_plan.addStep(std::move(reading_from_table));
                     }
@@ -3103,7 +3114,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         auto reading_from_table_function = std::make_unique<ReadFromTableFunctionStep>(
                             sample_block,
                             std::move(table_function_serialized_ast),
-                            table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{}));
+                            table_expression_modifiers);
 
                         query_plan.addStep(std::move(reading_from_table_function));
                     }
@@ -3891,6 +3902,10 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
         && right_join_tree_query_plan.stage == QueryProcessingStage::FetchColumns
         && right_join_tree_query_plan.useful_sets.empty();
     if (!allow_storage_join)
+        prepared_join = {};
+    /// Only the direct join uses a key-value storage. Without it the right side stays an ordinary plan,
+    /// so that filters are pushed down to it.
+    if (prepared_join.storage_key_value && !TableJoin::isEnabledAlgorithm(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
         prepared_join = {};
     if (prepared_join)
     {
