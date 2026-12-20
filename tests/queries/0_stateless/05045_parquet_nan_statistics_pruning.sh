@@ -170,6 +170,7 @@ echo '-- a monotonic chain must not map the hidden NaN out of the atom range'
 check chain_sign "${NAN_NEG}" 'sign(val) = 1'
 check chain_sign_float32 "${NAN_NEG_F32}" 'sign(val) = 1'
 check chain_nan_bound "${NAN_NEG}" 'sign(val) * inf + inf > 0'
+check chain_in "${NAN_NEG}" 'sign(val) IN (0, 1)'
 check absent_chain_sign "${LEGACY}" 'sign(val) = 1'
 run_checks
 
@@ -178,6 +179,7 @@ check_page_only page_not_equals "${NAN}" 'val != 5.'
 check_page_only page_not_in "${NAN}" 'val NOT IN (5.)'
 check_page_only page_in_nan "${NAN}" 'val IN (nan)'
 check_page_only page_chain_sign "${NAN_NEG}" 'sign(val) = 1'
+check_page_only page_chain_in "${NAN_NEG}" 'sign(val) IN (0, 1)'
 check_page_only page_absent_chain_sign "${LEGACY}" 'sign(val) = 1'
 run_checks
 
@@ -249,8 +251,9 @@ prune chain_integer "${INTEGER}" 'sign(i) = -1'
 prune chain_finite_float "${MANY}" 'sign(val) = -1'
 prune chain_finite_float_pages "${MANY}" 'sign(val) = -1' 0
 prune chain_finite_float_rowgroup "${MANY}" 'sign(val) = -1' 1 0
-# A NaN-bearing row group still prunes an atom without a chain that is false on its bounds and for NaN.
-prune nan_above_max "${NAN}" 'val > 6.'
+# A NaN-bearing row group or page still prunes an atom without a chain that is false on its bounds and for NaN.
+prune nan_above_max_rowgroup "${NAN}" 'val > 6.' 1 0
+prune nan_above_max_pages "${NAN}" 'val > 6.' 0
 prune finite_float_in "${FINITE}" 'val IN (6.)'
 run_prunes
 
