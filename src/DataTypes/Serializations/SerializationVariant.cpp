@@ -1121,8 +1121,16 @@ std::tuple<size_t, size_t, size_t> getTypeTextDeserializePriority(const DataType
         size_t max_priority = 0;
         size_t max_depth = 0;
         size_t max_simple_nested_depth = 0;
-        for (const auto & variant : variant_type->getVariants())
+        /// A `GeometryCollection` alternative is tried after the alternatives that it can hold as members
+        /// (see `getVariantsOrderByPriority`), so it does not contribute to the priority of the `Variant` either:
+        /// otherwise a `Geometry` nested in an `Array`, `Map` or `Tuple` would raise the priority of the enclosing type
+        /// against its sibling alternatives, compared to the `Geometry` without the collection.
+        const auto & variants = variant_type->getVariants();
+        const bool skip_collections = std::any_of(variants.begin(), variants.end(), [](const DataTypePtr & variant) { return !isGeometryCollectionType(*variant); });
+        for (const auto & variant : variants)
         {
+            if (skip_collections && isGeometryCollectionType(*variant))
+                continue;
             auto [variant_max_depth, variant_priority, variant_simple_nested_depth] = getTypeTextDeserializePriority(variant, nested_depth, simple_nested_depth, priority_map);
             max_priority = std::max(variant_priority, max_priority);
             max_depth = std::max(variant_max_depth, max_depth);
