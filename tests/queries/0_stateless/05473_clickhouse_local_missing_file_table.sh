@@ -31,5 +31,14 @@ echo '--- a name that is not written as a path is still an unknown table'
 ${CLICKHOUSE_LOCAL} -q "SELECT * FROM missing_table" 2>&1 | grep -oF -e 'FILE_DOESNT_EXIST' -e 'UNKNOWN_TABLE'
 ${CLICKHOUSE_LOCAL} -q "SELECT * FROM 'missing'" 2>&1 | grep -oF -e 'FILE_DOESNT_EXIST' -e 'UNKNOWN_TABLE'
 
+# With table namespaces, all the parts after the database are the name of the table,
+# so the name of the file can be written with or without quotes.
+echo '--- with table namespaces, both spellings of a qualified name'
+DATABASE=$(${CLICKHOUSE_LOCAL} -q "SELECT currentDatabase()")
+${CLICKHOUSE_LOCAL} -q "SELECT * FROM ${DATABASE}.ns.missing SETTINGS enable_table_namespaces = 1" 2>&1 | grep -oF -e 'FILE_DOESNT_EXIST' -e 'UNKNOWN_TABLE'
+${CLICKHOUSE_LOCAL} -q "SELECT * FROM ${DATABASE}.\`ns.missing\` SETTINGS enable_table_namespaces = 1" 2>&1 | grep -oF -e 'FILE_DOESNT_EXIST' -e 'UNKNOWN_TABLE'
+${CLICKHOUSE_LOCAL} -q "SELECT * FROM ${DATABASE}.ns.missing SETTINGS enable_table_namespaces = 1" 2>&1 | grep -cF "File does not exist: ${DIR_ABS}/ns.missing"
+${CLICKHOUSE_LOCAL} -q "SELECT * FROM ${DATABASE}.\`ns.missing\` SETTINGS enable_table_namespaces = 1" 2>&1 | grep -cF "File does not exist: ${DIR_ABS}/ns.missing"
+
 cd "${CUR_DIR}" || exit 1
 rm -rf "${DIR}"

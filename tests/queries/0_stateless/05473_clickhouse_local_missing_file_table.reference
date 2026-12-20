@@ -11,3 +11,8 @@ FILE_DOESNT_EXIST
 --- a name that is not written as a path is still an unknown table
 UNKNOWN_TABLE
 UNKNOWN_TABLE
+--- with table namespaces, both spellings of a qualified name
+FILE_DOESNT_EXIST
+FILE_DOESNT_EXIST
+1
+1
