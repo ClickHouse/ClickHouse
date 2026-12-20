@@ -66,6 +66,8 @@ public:
     /// Maps already generated condition using provided lambda.
     void addTransformation(Transformer transformer_);
 
+    [[nodiscard]] size_t getNumTransformations() const;
+
 private:
     const std::shared_ptr<ActionsDAGWithInversionPushDown> dag;
     const Factory factory;

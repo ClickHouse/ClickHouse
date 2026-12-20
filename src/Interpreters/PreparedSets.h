@@ -232,7 +232,9 @@ public:
     /// it. The following `build` call must skip the cache: a cached set has no values.
     void prepareForDistributedPlan(const ContextPtr & context);
 
-    void buildSetInplace(const ContextPtr & context);
+    /// `keep_elements_within_limits`: if set, the set keeps its elements, up to these limits: the caller needs them after the set is
+    /// built, see `Set::fillSetElements`.
+    void buildSetInplace(const ContextPtr & context, const std::optional<SizeLimits> & keep_elements_within_limits = {});
 
     [[nodiscard]] const QueryTreeNodePtr & getQueryTree() const { return query_tree; }
     QueryTreeNodePtr detachQueryTree() { return std::move(query_tree); }
@@ -244,6 +246,20 @@ public:
 
     [[nodiscard]] const QueryPlan * getQueryPlan() const { return source.get(); }
     QueryPlan * getQueryPlan() { return source.get(); }
+
+    /// Keeps a copy of the plan of the subquery for a parallel replicas fragment which ships this set as its plan:
+    /// the fragment is serialized when its read starts, and by then the plan itself was consumed to build the set here.
+    /// The copy is only serialized, never optimized or executed (see `QueryPlan::cloneSubtreeForShipping`).
+    /// Returns false if the plan cannot be copied: a step of it can be serialized but not cloned.
+    [[nodiscard]] bool keepQueryPlanForShipping();
+
+    /// The plan that is shipped: the kept copy if there is one, otherwise the plan of the subquery if it was not consumed.
+    [[nodiscard]] const QueryPlan * getQueryPlanForShipping() const { return source_for_shipping ? source_for_shipping.get() : source.get(); }
+
+    /// A parallel replicas fragment ships this set as its values, because the set is already built with them, instead of
+    /// its plan. Set before the fragment is serialized.
+    void markShippedAsValues() { shipped_as_values = true; }
+    [[nodiscard]] bool isShippedAsValues() const { return shipped_as_values; }
 
     /// The set is backed by a `GLOBAL IN` / `GLOBAL JOIN` external table, either through the
     /// set that fills that table or through the table stored next to the set itself.
@@ -258,6 +274,10 @@ private:
     std::shared_ptr<FutureSetFromSubquery> external_table_set;
 
     std::unique_ptr<QueryPlan> source;
+    /// See `keepQueryPlanForShipping`.
+    std::unique_ptr<QueryPlan> source_for_shipping;
+    /// See `markShippedAsValues`.
+    bool shipped_as_values = false;
     QueryTreeNodePtr query_tree;
 
     /// Why the destructive in-place build in `buildOrderedSetInplace` failed after it consumed `source`.
