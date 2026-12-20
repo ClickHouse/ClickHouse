@@ -12,6 +12,8 @@
 #if defined(__linux__)
 #include <sys/syscall.h>
 #include <sys/utsname.h>
+#elif defined(OS_DARWIN)
+#include <sys/random.h>
 #endif
 
 namespace DB
@@ -53,6 +55,12 @@ UInt64 randomSeed()
     while (read_bytes < 0 && errno == EINTR);
     if (read_bytes != static_cast<ssize_t>(sizeof(entropy)))
         throw DB::ErrnoException(DB::ErrorCodes::SYSTEM_ERROR, "Cannot getrandom");
+    hash.update(entropy);
+#elif defined(OS_DARWIN)
+    /// `CLOCK_MONOTONIC` has a resolution of 1 us here, so seeds taken one after another on a thread can repeat.
+    UInt64 entropy = 0;
+    if (getentropy(&entropy, sizeof(entropy)) != 0)
+        throw DB::ErrnoException(DB::ErrorCodes::SYSTEM_ERROR, "Cannot getentropy");
     hash.update(entropy);
 #endif
 
