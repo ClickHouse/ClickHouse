@@ -1,5 +1,3 @@
-#include <Core/Settings.h>
-#include <Interpreters/Context.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
@@ -37,27 +35,23 @@ public:
     FunctionInitializeAggregation(ContextPtr context_, AggregateFunctionPtr aggregate_function_)
         : WithContext(context_), aggregate_function(std::move(aggregate_function_)) {}
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    bool isVariadic() const override { return true; }
+    size_t getNumberOfArguments() const override { return 0; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return aggregate_function->isDeterministic(); }
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForNulls() const override { return false; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
         return aggregate_function->getResultType();
     }
 
-    [[nodiscard]] bool isDeterministic() const override { return aggregate_function->isDeterministic(); }
-    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return aggregate_function->isDeterministic(); }
-    [[nodiscard]] bool isSuitableForConstantFolding() const override { return aggregate_function->isDeterministic(); }
-
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IAggregateFunction & agg_func = *aggregate_function;
         std::unique_ptr<Arena> arena = std::make_unique<Arena>();
@@ -79,23 +73,10 @@ public:
         MutableColumnPtr result_holder = result_type->createColumn();
         IColumn & res_col = *result_holder;
 
-        /// The states of the `-State` combinator itself are created in the arena of the result column and moved into it,
-        /// if the arena holds nothing else than the states.
-        const bool move_states = typeid_cast<const AggregateFunctionState *>(&agg_func) && !agg_func.allocatesMemoryInArena();
-        auto * column_of_states = move_states ? &assert_cast<ColumnAggregateFunction &>(res_col) : nullptr;
-        Arena * states_arena = column_of_states ? &column_of_states->createOrGetArena() : arena.get();
-
         PODArray<AggregateDataPtr> places(input_rows_count);
-        size_t size_of_data = 0;
-        size_t align_of_data = 0;
-        if (input_rows_count != 0)
-        {
-            size_of_data = agg_func.sizeOfData();
-            align_of_data = agg_func.alignOfData();
-        }
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            places[i] = states_arena->alignedAlloc(size_of_data, align_of_data);
+            places[i] = arena->alignedAlloc(agg_func.sizeOfData(), agg_func.alignOfData());
             try
             {
                 agg_func.create(places[i]);
@@ -108,13 +89,9 @@ public:
             }
         }
 
-        bool destroy_states = !agg_func.hasTrivialDestructor();
         SCOPE_EXIT_MEMORY_SAFE({
-            if (destroy_states)
-            {
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    agg_func.destroy(places[i]);
-            }
+            for (size_t i = 0; i < input_rows_count; ++i)
+                agg_func.destroy(places[i]);
         });
 
         {
@@ -122,16 +99,10 @@ public:
             /// Unnest consecutive trailing -State combinators
             while (const auto * func = typeid_cast<const AggregateFunctionState *>(that))
                 that = func->getNestedFunction().get();
-            that->addBatch(0, input_rows_count, places.data(), 0, aggregate_arguments, states_arena);
+            that->addBatch(0, input_rows_count, places.data(), 0, aggregate_arguments, arena.get());
         }
 
-        if (column_of_states)
-        {
-            /// `insertResultIntoBatch` destroys the states that it did not move, also on exception.
-            destroy_states = false;
-            agg_func.insertResultIntoBatch(0, input_rows_count, places.data(), 0, res_col, states_arena);
-        }
-        else if (agg_func.isState())
+        if (agg_func.isState())
         {
             /// We should use insertMergeResultInto to insert result into ColumnAggregateFunction
             /// correctly if result contains AggregateFunction's states
@@ -164,15 +135,6 @@ public:
     size_t getNumberOfArguments() const override { return 0; }
     bool useDefaultImplementationForNulls() const override { return false; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
-
-    /// Documentation-only — the result type is the aggregate function's result
-    /// type, derived dynamically from the const-string first argument and the
-    /// trailing data-column types. The DSL doesn't resolve aggregate functions,
-    /// so the override below is authoritative.
-    String getSignatureString() const override
-    {
-        return "(const String, Any, ...) -> Any";
-    }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
@@ -230,11 +192,7 @@ private:
 
         auto action = NullsAction::EMPTY; /// It is already embedded in the function name itself
         AggregateFunctionProperties properties;
-        auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
-        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
-        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
-            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
-        return aggregate_function;
+        return AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
     }
 };
 

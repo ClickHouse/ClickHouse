@@ -22,15 +22,9 @@ namespace Setting
     extern const SettingsBool delta_lake_accurate_write_cast;
 }
 
-namespace ErrorCodes
-{
-    extern const int FAULT_INJECTED;
-}
-
 namespace FailPoints
 {
     extern const char delta_lake_write_cancel_in_commit_window[];
-    extern const char delta_lake_write_throw_before_commit[];
 }
 
 DeltaLakeSink::DeltaLakeSink(
@@ -129,8 +123,7 @@ void DeltaLakeSink::consume(Chunk & chunk)
 
 void DeltaLakeSink::onFinish()
 {
-    /// A commit with an empty file list is not a no-op: it still appends a version holding only `commitInfo`.
-    if (isCancelled() || data_files.empty())
+    if (isCancelled())
         return;
 
     std::vector<DeltaLake::WriteTransaction::CommitFile> files;
@@ -150,12 +143,6 @@ void DeltaLakeSink::onFinish()
     fiu_do_on(FailPoints::delta_lake_write_cancel_in_commit_window, {
         if (auto query_context = CurrentThread::tryGetQueryContext())
             query_context->killCurrentQuery();
-    });
-
-    /// Test-only hook: fail between the finalized data files and the commit, exercising the
-    /// cleanup of already-uploaded files for a failed commit.
-    fiu_do_on(FailPoints::delta_lake_write_throw_before_commit, {
-        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure before the Delta commit");
     });
 
     try

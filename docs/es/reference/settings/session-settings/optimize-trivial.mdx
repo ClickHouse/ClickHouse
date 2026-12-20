@@ -22,8 +22,8 @@ Usa un valor aproximado para la optimización de recuento trivial en motores de 
 
 Valores posibles:
 
-* 0 — deshabilitado.
-* 1 — habilitado.
+* 0 — Optimización deshabilitada.
+  * 1 — Optimización habilitada.
 
 ## optimize_trivial_count_query {#optimize_trivial_count_query}
 
@@ -33,8 +33,8 @@ Activa o desactiva la optimización de la consulta trivial `SELECT count() FROM 
 
 Valores posibles:
 
-* 0 — deshabilitado.
-* 1 — habilitado.
+* 0 — Optimización desactivada.
+  * 1 — Optimización activada.
 
 Véase también:
 
@@ -64,7 +64,7 @@ Patrones reconocidos:
 * `col > 0`, `col >= 1`, `col < 1`, `col <= 0` en columnas enteras sin signo.
 * `col` / `NOT col` directos en columnas `Int*`, `UInt*`, `Bool` (prueba de veracidad).
 
-Los patrones de igualdad no se aplican a `Float*`, `Enum*`, `Date32`, `Nullable`, `LowCardinality`
+Los patrones de igualdad no se aplican a `Float*`, `Enum*`, `Nullable`, `LowCardinality`
 ni a tipos compuestos (`Tuple`, `Array`, `Map`, ...) — para estos, el conteo se resuelve mediante la
 ruta de escaneo normal.
 
@@ -79,10 +79,10 @@ tener una entrada `num_defaults` en `serialization.json`, lo que solo ocurre cua
 fusión. Con el valor predeterminado `basic`, las columnas `Nullable` no obtienen ninguna entrada por columna, por lo que
 la optimización simplemente no se aplica.
 
-Valores posibles:
+Posibles valores:
 
-* 0 — deshabilitado.
-* 1 — habilitado.
+* 0 — Optimización deshabilitada.
+  * 1 — Optimización habilitada.
 
 Véase también:
 
@@ -94,11 +94,11 @@ Véase también:
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.5"},{"label": "1"},{"label": "Nueva configuración que limita la agregación a un máximo de LIMIT claves distintas para consultas `SELECT key_expr FROM t GROUP BY key_expr LIMIT n`."}]}]} />
 
-Activa o desactiva la optimización de una consulta trivial `SELECT ... FROM table GROUP BY key_expr LIMIT n` (sin cláusulas `HAVING`/`ORDER BY`/`QUALIFY`/`LIMIT BY`/`DISTINCT`/de ventana y sin modificadores de `GROUP BY`), que consiste en limitar la agregación a `n + offset` claves distintas.
+Habilita o deshabilita la optimización de una consulta trivial `SELECT ... FROM table GROUP BY key_expr LIMIT n` (sin cláusulas `HAVING`/`ORDER BY`/`QUALIFY`/`LIMIT BY`/`DISTINCT`/de ventana y sin modificadores de `GROUP BY`), que consiste en limitar la agregación a `n + offset` claves distintas.
 
-Si la proyección no contiene funciones de agregación, la agregación de dicha consulta (y también la de una subconsulta de esa forma, así como la de los fragmentos en las consultas distribuidas) funciona igual que con `max_rows_to_group_by = n + offset` y `group_by_overflow_mode = 'any'`. Los ajustes no se modifican, por lo que no se ven afectadas las agregaciones de las vistas y subconsultas que lee la consulta, salvo que ellas mismas tengan esta forma. Si la proyección contiene funciones de agregación, el límite solo se aplica cuando el servidor realiza toda la agregación localmente: en cuanto cualquier thread de agregación supera el límite, todos los threads pasan a compartir un único conjunto de `n + offset` claves conservadas, de modo que los valores agregados de las claves devueltas siguen siendo exactos.
+Si la proyección no contiene funciones de agregación, el límite se aplica estableciendo `max_rows_to_group_by = n + offset` con `group_by_overflow_mode = 'any'` (esta variante también se aplica en los segmentos de las consultas distribuidas). Si la proyección contiene funciones de agregación, el límite solo se aplica cuando el servidor realiza toda la agregación localmente: en cuanto cualquier thread de agregación supera el límite, todos los threads pasan a compartir un único conjunto de `n + offset` claves conservadas, de modo que los valores agregados de las claves devueltas siguen siendo exactos.
 
-La optimización no se aplica cuando el usuario ha establecido explícitamente `group_by_overflow_mode` en un valor distinto de `any` (para respetar el comportamiento `throw`/`break` que ha elegido de forma explícita), cuando el usuario ya ha establecido un `max_rows_to_group_by` más restrictivo, en una subconsulta correlacionada ni en una consulta con una subconsulta correlacionada en la proyección, cuando se usa [make&#95;distributed&#95;plan](/es/reference/settings/session-settings/other#make_distributed_plan) (también si solo lo habilita una consulta externa), ni cuando se usa [exact&#95;rows&#95;before&#95;limit](/es/reference/settings/session-settings/other#exact_rows_before_limit) (el límite haría que `rows_before_limit_at_least` informara como máximo `n + offset`).
+La optimización no se aplica cuando el usuario ha establecido explícitamente `group_by_overflow_mode` en un valor distinto de `any` (para respetar el comportamiento `throw`/`break` que ha elegido de forma explícita), cuando el usuario ya ha establecido un `max_rows_to_group_by` más restrictivo, ni cuando se usa [exact&#95;rows&#95;before&#95;limit](/es/reference/settings/session-settings/other#exact_rows_before_limit) (el límite haría que `rows_before_limit_at_least` informara como máximo `n + offset`).
 
 La variante con funciones de agregación es incompatible con el heap top-K de `GROUP BY` de [enable&#95;group&#95;by&#95;top&#95;k&#95;optimization](/es/reference/settings/session-settings/enable#enable_group_by_top_k_optimization) en la misma consulta. Como el heap es más rápido, el corte solo se aplica cuando no se puede usar el heap: cuando está deshabilitado, cuando `n + offset` supera [query&#95;plan&#95;max&#95;limit&#95;for&#95;top&#95;k&#95;optimization](/es/reference/settings/session-settings/query-plan#query_plan_max_limit_for_top_k_optimization), cuando `max_rows_to_group_by` está establecido o cuando el plan de consulta está serializado.
 
@@ -117,27 +117,6 @@ Optimiza la consulta trivial &#39;INSERT INTO table SELECT ... FROM TABLES&#39;
 
 Combine esta configuración con un valor explícito de `max_insert_threads`: la optimización limita el `SELECT` a
 `max_insert_threads` threads de lectura, lo que modifica el número de bloques que genera el `SELECT`.
-
-## optimize_trivial_min_max_query {#optimize_trivial_min_max_query}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para responder a `min`, `max` y `count` sobre tablas Iceberg a partir de las estadísticas de los archivos de manifiesto."}]}]} />
-
-Activa o desactiva la resolución de consultas de la forma `SELECT min(c), max(c), count(), count(c) FROM table` (sin `WHERE`, `PREWHERE` ni `GROUP BY`) a partir de la metadata de la tabla, sin leer los datos.
-
-Actualmente es compatible con tablas Iceberg y utiliza los límites de las columnas y los recuentos de valores nulos almacenados en los archivos de manifiesto. La optimización solo se aplica cuando la instantánea no tiene archivos de borrado y todos los archivos de datos incluyen las estadísticas de las columnas solicitadas: los recuentos de valores nulos para `count(c)` y, además, los límites para `min(c)` y `max(c)`. `min` y `max` solo son compatibles con los tipos de Iceberg `int`, `long`, `date`, `time`, `timestamp`, `timestamptz`, `timestamp_ns` y `timestamptz_ns`. Los límites de otros tipos no son exactos en los manifiestos: los de `string` y `binary` pueden estar truncados, los de `decimal` pueden estar redondeados y los de `float` y `double` no tienen en cuenta `NaN`.
-
-La optimización asume que el escritor de la tabla almacenó límites ajustados, es decir, el mínimo y el máximo exactos de cada columna en cada archivo de datos. La especificación de Iceberg admite límites más holgados: si un escritor almacena una cota inferior por debajo del mínimo real o una cota superior por encima del máximo real, `min` y `max` devuelven la cota en lugar del valor real. Desactive este parámetro de configuración para las tablas escritas por este tipo de escritores.
-
-Valores posibles:
-
-* 0 — Optimización deshabilitada.
-* 1 — Optimización habilitada.
-
-Véase también:
-
-* [optimize&#95;trivial&#95;count&#95;query](/es/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)
 
 ## optimize_trivial_view_pushdown_to_distributed {#optimize_trivial_view_pushdown_to_distributed}
 

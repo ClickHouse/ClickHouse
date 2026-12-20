@@ -18,12 +18,12 @@ namespace
 
 DataTypePtr stringType()
 {
-    return DB::make_intrusive<DataTypeString>();
+    return std::make_shared<DataTypeString>();
 }
 
 DataTypePtr lcStringType()
 {
-    return DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+    return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
 }
 
 ColumnPtr constString(const String & value, size_t rows)

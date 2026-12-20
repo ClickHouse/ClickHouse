@@ -1,7 +1,5 @@
 #pragma once
 
-#include <array>
-
 #include <Processors/Chunk.h>
 #include <Processors/Merges/Algorithms/IMergingAlgorithm.h>
 
@@ -27,35 +25,27 @@ public:
 
     void insertRow(const ColumnRawPtrs & raw_columns, size_t row, size_t block_size);
 
-    /// The same as `insertRows` for the columns of the current chunk of a source, but the rows can be inserted
-    /// later, with the next ones, by `flushRows`: then each column inserts them with one call. The columns of the source
-    /// must not change until then: call `flushRows` before the chunk of a source is replaced.
-    void insertRowsDeferred(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
-
-    /// Inserts the rows of `insertRowsDeferred` into the columns.
-    void flushRows();
-
     void insertRows(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
 
     void insertChunk(Chunk && chunk, size_t rows_size);
 
     Chunk pull();
 
-    [[nodiscard]] bool hasEnoughRows() const;
+    bool hasEnoughRows() const;
 
-    [[nodiscard]] size_t rowsToInsertBeforeFlush(
+    size_t rowsToInsertBeforeFlush(
         const ColumnRawPtrs & raw_columns,
         size_t start_index,
         size_t max_rows,
         size_t block_size) const;
 
-    [[nodiscard]] UInt64 mergedRows() const { return merged_rows; }
-    [[nodiscard]] UInt64 totalMergedRows() const { return total_merged_rows; }
-    [[nodiscard]] UInt64 totalChunks() const { return total_chunks; }
-    [[nodiscard]] UInt64 totalAllocatedBytes() const { return total_allocated_bytes; }
-    [[nodiscard]] UInt64 maxBlockSize() const { return max_block_size; }
+    UInt64 mergedRows() const { return merged_rows; }
+    UInt64 totalMergedRows() const { return total_merged_rows; }
+    UInt64 totalChunks() const { return total_chunks; }
+    UInt64 totalAllocatedBytes() const { return total_allocated_bytes; }
+    UInt64 maxBlockSize() const { return max_block_size; }
 
-    [[nodiscard]] IMergingAlgorithm::MergedStats getMergedStats() const { return {.bytes = total_allocated_bytes, .rows = total_merged_rows, .blocks = total_chunks}; }
+    IMergingAlgorithm::MergedStats getMergedStats() const { return {.bytes = total_allocated_bytes, .rows = total_merged_rows, .blocks = total_chunks}; }
 
     /// Hint for the row-by-row insertion fast path. When the merge cannot receive any
     /// `ColumnReplicated` input (no source column is replicated, e.g. a plain sort with no JOIN),
@@ -64,11 +54,7 @@ public:
     /// algorithm that lowers this to `false` MUST raise it back to `true` before any replicated
     /// column can reach `insertRow` (e.g. from a late-arriving chunk in `consume`).
     void setMayHaveReplicatedColumns(bool value) { may_have_replicated_columns = value; }
-    [[nodiscard]] bool mayHaveReplicatedColumns() const { return may_have_replicated_columns; }
-
-    /// Whether some column of the chunk, or of the chunk of some input, is a `ColumnReplicated`.
-    [[nodiscard]] static bool hasReplicatedColumns(const Chunk & chunk);
-    [[nodiscard]] static bool hasReplicatedColumns(const IMergingAlgorithm::Inputs & inputs);
+    bool mayHaveReplicatedColumns() const { return may_have_replicated_columns; }
 
     virtual ~MergedData() = default;
 
@@ -90,21 +76,6 @@ protected:
 
     /// See `setMayHaveReplicatedColumns`. Conservative default keeps the wrapping check.
     bool may_have_replicated_columns = true;
-
-private:
-    static constexpr size_t max_deferred_ranges = 256;
-
-    /// A range of `insertRowsDeferred` that is not inserted yet.
-    struct DeferredRange
-    {
-        const ColumnRawPtrs * columns = nullptr;
-        size_t start = 0;
-        size_t length = 0;
-    };
-    std::array<DeferredRange, max_deferred_ranges> deferred_ranges;
-    size_t num_deferred_ranges = 0;
-    /// The ranges of `deferred_ranges` in one column, for `flushRows`.
-    std::array<IColumn::SourceRange, max_deferred_ranges> column_ranges;
 };
 
 }
