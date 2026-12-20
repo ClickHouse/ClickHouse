@@ -1,5 +1,6 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, no-distributed-cache
 -- no-fasttest: requires the S3 disk (MinIO)
+-- no-distributed-cache: reads served by the distributed cache are not throttled by `max_remote_read_network_bandwidth`
 
 -- Loading a Set or Join table from object storage at ATTACH stops when the query is cancelled
 -- (here by `max_execution_time`), and the table can be attached again with all its rows.
