@@ -16,14 +16,39 @@
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int QUERY_WAS_CANCELLED;
-}
-
 namespace FailPoints
 {
 extern const char hash_output_format_cancel_mid_loop[];
+}
+
+namespace
+{
+
+/// Throws if the query is killed: by `KILL QUERY`, by a closed connection, or by the time limit
+/// with `timeout_overflow_mode = 'throw'`. The exception is the one the query has to fail with.
+/// Its message also tells how far the hashing got: this is what distinguishes a cancellation noticed inside a chunk
+/// from the one that the executor reports by itself after the whole chunk is hashed, and the test relies on it.
+void throwIfQueryIsKilled(size_t hashed_rows, size_t total_rows)
+{
+    auto query_context = CurrentThread::tryGetQueryContext();
+    if (!query_context)
+        return;
+
+    auto process_list_element = query_context->getProcessListElementSafe();
+    if (!process_list_element)
+        return;
+
+    try
+    {
+        process_list_element->throwIfKilled();
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("after hashing {} of {} rows of a block", hashed_rows, total_rows);
+        throw;
+    }
+}
+
 }
 
 HashOutputFormat::HashOutputFormat(WriteBuffer & out_, SharedHeader header_)
@@ -38,18 +63,20 @@ String HashOutputFormat::getName() const
 
 void HashOutputFormat::consume(Chunk chunk)
 {
-    /// Check for cancellation at the beginning of the loop, use throw instead of return.
-    if (isCancelled())
-        throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
-
     for (size_t i = 0, rows = chunk.getNumRows(); i < rows; ++i)
     {
-        /// Check for cancellation periodically, use throw instead of return.
-        /// The message tells how far the loop got. This is what distinguishes a cancellation noticed here
-        /// from the one that the executor reports by itself after `consume` has hashed the whole chunk
-        /// (a plain "Query was cancelled"), and the test relies on it.
+        /// A chunk can be large, so the cancellation is checked at every row, instead of leaving it to the executor,
+        /// which looks at it only after the whole chunk is hashed.
         if (isCancelled())
-            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled after hashing {} of {} rows of a block", i, rows);
+        {
+            /// The executor cancels the processors not only when the query is killed, but also when it stops
+            /// the query by itself. If the time limit is exceeded with `timeout_overflow_mode = 'break'`,
+            /// the partial result is returned as a success; with `throw` the executor reports `TIMEOUT_EXCEEDED`;
+            /// and if another processor has failed, its exception is the one to report.
+            /// So fail here only if the query is killed, and otherwise only stop hashing.
+            throwIfQueryIsKilled(i, rows);
+            return;
+        }
 
         if (i == 5)
         {
