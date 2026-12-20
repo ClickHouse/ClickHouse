@@ -19,6 +19,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseQuery.h>
+#include <Poco/Util/AbstractConfiguration.h>
 
 #include <chrono>
 #include <string_view>
@@ -58,45 +59,45 @@ ColumnsDescription QueryMetricLogElement::getColumnsDescription()
     ParserCodec codec_parser;
 
     result.add({"query_id",
-                std::make_shared<DataTypeString>(),
+                make_intrusive<DataTypeString>(),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Query ID."});
     result.add({"hostname",
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Hostname of the server executing the query."});
     result.add({"clickhouse_version",
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Version of the ClickHouse server that produced the row."});
     result.add({"system_processor",
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "CPU architecture of the ClickHouse server that produced the row."});
     result.add({"event_date",
-                std::make_shared<DataTypeDate>(),
+                make_intrusive<DataTypeDate>(),
                 parseQuery(codec_parser, "(Delta(2), ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Event date."});
     result.add({"event_time",
-                std::make_shared<DataTypeDateTime>(),
+                make_intrusive<DataTypeDateTime>(),
                 parseQuery(codec_parser, "(Delta(4), ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Event time."});
     result.add({"event_time_microseconds",
-                std::make_shared<DataTypeDateTime64>(6),
+                make_intrusive<DataTypeDateTime64>(6),
                 parseQuery(codec_parser, "(Delta(4), ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Event time with microseconds resolution."});
     result.add({"memory_usage",
-                std::make_shared<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
                 "Amount of RAM the query uses. It might not include some types of dedicated memory."});
     result.add({"peak_memory_usage",
-                std::make_shared<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
                 "Maximum amount of RAM the query used."});
 
     for (size_t i = 0, end = ProfileEvents::end(); i < end; ++i)
     {
         auto name = fmt::format("ProfileEvent_{}", ProfileEvents::getName(ProfileEvents::Event(i)));
         std::string_view comment = ProfileEvents::getDocumentation(ProfileEvents::Event(i));
-        result.add({std::move(name), std::make_shared<DataTypeUInt64>(), std::string(comment)});
+        result.add({std::move(name), make_intrusive<DataTypeUInt64>(), std::string(comment)});
     }
 
     return result;
@@ -170,6 +171,11 @@ void QueryMetricLog::collectMetric(const ProcessList & process_list, String quer
 /// If we locked it to make TSA happy, TSAN build would falsely complain about `lock-order-inversion (potential deadlock)`
 /// which is not a real issue since QueryMetricLogStatus's mutex cannot be locked by anything else
 /// until we add it to the queries map.
+UInt64 QueryMetricLog::parseCollectIntervalMilliseconds(const Poco::Util::AbstractConfiguration & config)
+{
+    return config.getUInt64("query_metric_log.collect_interval_milliseconds", 1000);
+}
+
 void QueryMetricLog::startQuery(const String & query_id, TimePoint start_time, UInt64 interval_milliseconds) TSA_NO_THREAD_SAFETY_ANALYSIS
 {
     QueryMetricLogStatus query_status;
