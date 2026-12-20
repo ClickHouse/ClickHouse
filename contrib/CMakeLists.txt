@@ -117,7 +117,6 @@ add_contrib (llvm-project-cmake llvm-project)
 enable_dummy_launchers_if_needed()
 enable_heavy_build_check_if_needed()
 
-add_contrib (miniselect-cmake miniselect)
 add_contrib (pdqsort-cmake pdqsort)
 add_contrib (ipnsort-cmake ipnsort)
 add_contrib (driftsort-cmake driftsort)
@@ -188,7 +187,6 @@ if (ENABLE_FUZZING)
     add_contrib (libprotobuf-mutator-cmake libprotobuf-mutator)
 endif()
 
-add_contrib (wyhash-cmake wyhash)
 add_contrib (cityhash102)
 add_contrib (libfarmhash)
 add_contrib (icu-cmake icu)
@@ -200,7 +198,6 @@ if (ENABLE_TESTS)
 endif()
 
 add_contrib (libfuzzer-cmake llvm-project)
-add_contrib (libxml2-cmake libxml2)
 
 add_contrib (aws-cmake
     aws
@@ -281,11 +278,10 @@ endif ()
 
 option(ENABLE_USEARCH "Enable USearch" ${ENABLE_LIBRARIES})
 if (ENABLE_USEARCH)
-    add_contrib (FP16-cmake FP16)
     if (NOT ENABLE_SIMSIMD)
         add_contrib (SimSIMD-cmake SimSIMD)
     endif()
-    add_contrib (usearch-cmake usearch) # requires: FP16, SimdSIMD
+    add_contrib (usearch-cmake usearch) # requires: SimdSIMD
 else ()
     message(STATUS "Not using USearch")
 endif ()
@@ -295,7 +291,6 @@ add_contrib (xxHash-cmake xxHash)
 if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
     add_contrib (google-benchmark-cmake google-benchmark)
 endif ()
-add_contrib (ulid-c-cmake ulid-c)
 
 add_contrib (libssh-cmake libssh)
 

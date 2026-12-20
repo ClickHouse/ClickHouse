@@ -482,7 +482,8 @@ private:
         static constexpr size_t max_average_bytes_to_copy_raw = 128;
         size_t source_elements = 0;
         for (const auto * array : arrays)
-            source_elements += array->getData().size();
+            if (common::addOverflow(source_elements, array->getData().size(), source_elements))
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested elements to construct an array");
 
         if (out_nested.isFixedAndContiguous()
             && source_elements * out_nested.sizeOfValueIfFixed() <= input_rows_count * arrays.size() * max_average_bytes_to_copy_raw)
