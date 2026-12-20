@@ -2231,7 +2231,7 @@ void AwsAuthSTSAssumeRoleCredentialsProvider::reload()
                 "Failed to get credentials using AssumeRole. Error: {} ({}): {}",
                 error.code, AWS::toString(error.type), error.message);
 
-        LOG_WARNING(logger, "Failed to get credentials using AssumeRule. Error: {}", error.message);
+        LOG_WARNING(logger, "Failed to get credentials using AssumeRole. Error: {}", error.message);
         return;
     }
 

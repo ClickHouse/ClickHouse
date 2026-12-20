@@ -355,6 +355,10 @@ struct ServerSideEncryptionFields
     void addHeaders(AWS::HTTPHeaders & headers) const;
 };
 
+/// The content type of the data of an object when the request does not tell it. It is what the AWS SDK sent,
+/// so the objects keep the content type that they have always been written with.
+static constexpr std::string_view DEFAULT_CONTENT_TYPE_OF_DATA = "binary/octet-stream";
+
 /// Custom object metadata key under which a writer stamps the id identifying itself.
 static constexpr auto IDEMPOTENCY_ID_METADATA_KEY = "clickhouse-idempotency-id";
 

@@ -307,10 +307,6 @@ namespace
 
 constexpr std::string_view XML_NAMESPACE = "http://s3.amazonaws.com/doc/2006-03-01/";
 
-/// The content type of the data of an object when the request does not tell it. It is what the AWS SDK sent,
-/// so the objects keep the content type that they have always been written with.
-constexpr std::string_view DEFAULT_CONTENT_TYPE_OF_DATA = "binary/octet-stream";
-
 void addQuery(AWS::HTTPRequest & http_request, const char * name, const String & value)
 {
     if (!value.empty())

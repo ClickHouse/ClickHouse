@@ -17,6 +17,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/Hex.h>
 #include <Common/MD5.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
 #include <Common/SipHash.h>
@@ -1347,10 +1348,11 @@ Outcome<CreateMultipartUploadResult> Client::createMultipartUpload(CreateMultipa
         request, [this](const CreateMultipartUploadRequest & req) { return createMultipartUploadImpl(req); });
 }
 
-bool Client::isObjectWrittenWithIdempotencyId(
-    const String & bucket, const String & key, const String & idempotency_id, bool warn_if_unproven) const
+bool Client::isWriteAlreadyApplied(
+    const String & bucket, const String & key, const String & idempotency_id, bool warn_if_unproven,
+    const PutObjectRequest * body_only_put) const
 {
-    if (idempotency_id.empty())
+    if (idempotency_id.empty() && !body_only_put)
         return false;
 
     Expect404ResponseScope scope; /// The object is absent whenever the write did not land.
@@ -1379,8 +1381,36 @@ bool Client::isObjectWrittenWithIdempotencyId(
 
     const auto & metadata = head_outcome->metadata;
     auto it = metadata.find(IDEMPOTENCY_ID_METADATA_KEY);
-    if (it != metadata.end() && it->second == idempotency_id)
+    if (!idempotency_id.empty() && it != metadata.end() && it->second == idempotency_id)
         return true;
+
+    if (body_only_put)
+    {
+        /// The bytes the request sends: the first `content_length` bytes of the body.
+        auto & body = *body_only_put->body;
+        body.seek(0, SEEK_SET);
+        MD5Hasher hasher;
+        char chunk[4096];
+        size_t total = 0;
+        while (total < body_only_put->content_length)
+        {
+            const size_t n = body.read(chunk, std::min(sizeof(chunk), body_only_put->content_length - total));
+            if (n == 0)
+                break;
+            hasher.update(chunk, n);
+            total += n;
+        }
+        body.seek(0, SEEK_SET);
+        const auto digest = hasher.finalize();
+        const String md5 = hexString(digest.data(), digest.size());
+        const auto & head = *head_outcome;
+        const std::string_view content_type = body_only_put->content_type.empty()
+            ? DEFAULT_CONTENT_TYPE_OF_DATA : std::string_view(body_only_put->content_type);
+        /// The ETag of an object written by one PUT is the MD5 of its bytes. S3 quotes it.
+        if (total == body_only_put->content_length && (head.etag == md5 || head.etag == "\"" + md5 + "\"")
+            && head.content_type == content_type)
+            return true;
+    }
 
     LOG_IMPL(log, logs_level, priority, "The object at the key is another write's. Key: {}, Bucket: {}", key, bucket);
     return false;
@@ -1404,7 +1434,7 @@ Outcome<CompleteMultipartUploadResult> Client::completeMultipartUpload(CompleteM
         /// A 412 can be an ordinary lost race for the key; an upload id the server no longer has cannot.
         const bool warn_if_unproven = outcome.error().type == ErrorType::NO_SUCH_UPLOAD;
 
-        if (isObjectWrittenWithIdempotencyId(bucket, key, request.getIdempotencyId(), warn_if_unproven))
+        if (isWriteAlreadyApplied(bucket, key, request.getIdempotencyId(), warn_if_unproven))
         {
             LOG_INFO(
                 log,
@@ -1457,12 +1487,22 @@ Outcome<PutObjectResult> Client::putObject(PutObjectRequest & request) const
         });
 
     /// A replayed conditional PUT fails its own condition; only the stamped id tells that from a lost race.
+    /// A store that does not overwrite objects (Amazon S3 Tables) fails a replayed unconditional PUT too.
     if (!outcome && outcome.error().code == "PreconditionFailed")
     {
         const auto & key = request.key;
         const auto & bucket = request.bucket;
 
-        if (isObjectWrittenWithIdempotencyId(bucket, key, request.getIdempotencyId(), /* warn_if_unproven= */ false))
+        /// Anything else sets a property of the object: metadata, a condition, encryption, a checksum...
+        const bool body_only = request.body && client_configuration.extra_headers.empty()
+            && std::ranges::all_of(request.getAdditionalHeaders(), [](const auto & header) { return header.first == "clickhouse-request"; })
+            && request.metadata.empty() && request.storage_class.empty()
+            && request.if_match.empty() && request.if_none_match.empty() && request.server_side_encryption.empty()
+            && request.sse_kms_key_id.empty() && request.sse_kms_encryption_context.empty() && !request.bucket_key_enabled
+            && request.checksum_crc32.empty() && request.checksum_sha256.empty() && !request.hasFlexibleChecksum();
+
+        if (isWriteAlreadyApplied(
+                bucket, key, request.getIdempotencyId(), /* warn_if_unproven= */ false, body_only ? &request : nullptr))
         {
             LOG_INFO(log, "Object was put by an earlier attempt of this write. Key: {}, Bucket: {}", key, bucket);
             outcome = PutObjectResult{};
@@ -2215,7 +2255,7 @@ PocoHTTPClientConfiguration ClientFactory::createClientConfiguration( // NOLINT
 {
     auto context = Context::getGlobalContextInstance();
     chassert(context);
-    auto proxy_configuration_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::protocolFromString(protocol), context->getConfigRef());
+    auto proxy_configuration_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::protocolFromString(protocol), context->getConfigRefSlow());
 
     auto per_request_configuration = [=]{ return proxy_configuration_resolver->resolve(); };
     auto error_report = [=](const ProxyConfiguration & req) { proxy_configuration_resolver->errorReport(req); };
