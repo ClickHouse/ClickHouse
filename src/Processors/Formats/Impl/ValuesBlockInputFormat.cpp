@@ -632,7 +632,7 @@ namespace
         ColumnsWithTypeAndName arguments
         {
             {column, from, ""},
-            {DataTypeString().createColumnConst(column->size(), to->getName()), std::make_shared<DataTypeString>(), ""},
+            {DataTypeString().createColumnConst(column->size(), to->getName()), make_intrusive<DataTypeString>(), ""},
         };
         FunctionBasePtr cast = createInternalCast(arguments[0], to, CastType::nonAccurate, {}, context);
         return cast->execute(arguments, to, column->size(), /*dry_run=*/false)->convertToFullColumnIfConst();

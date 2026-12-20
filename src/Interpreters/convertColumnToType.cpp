@@ -614,7 +614,7 @@ DataTypePtr rewriteNestedAlternativesType(const DataTypePtr & from, const DataTy
         return to;
 
     if (isRenderedFromColumnToString(from, unwrapped_to))
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
 
     if (const auto * array_from = typeid_cast<const DataTypeArray *>(from.get()))
     {
@@ -622,7 +622,7 @@ DataTypePtr rewriteNestedAlternativesType(const DataTypePtr & from, const DataTy
         if (!array_to)
             return from;
         const DataTypePtr nested = rewriteNestedAlternativesType(array_from->getNestedType(), array_to->getNestedType());
-        return nested == array_from->getNestedType() ? from : std::make_shared<DataTypeArray>(nested);
+        return nested == array_from->getNestedType() ? from : make_intrusive<DataTypeArray>(nested);
     }
 
     if (const auto * tuple_from = typeid_cast<const DataTypeTuple *>(from.get()))
@@ -641,8 +641,8 @@ DataTypePtr rewriteNestedAlternativesType(const DataTypePtr & from, const DataTy
         if (!changed)
             return from;
         if (tuple_from->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, tuple_from->getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, tuple_from->getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     }
 
     if (const auto * map_from = typeid_cast<const DataTypeMap *>(from.get()))
@@ -654,7 +654,7 @@ DataTypePtr rewriteNestedAlternativesType(const DataTypePtr & from, const DataTy
         const DataTypePtr value = rewriteNestedAlternativesType(map_from->getValueType(), map_to->getValueType());
         if (key == map_from->getKeyType() && value == map_from->getValueType())
             return from;
-        return std::make_shared<DataTypeMap>(key, value);
+        return make_intrusive<DataTypeMap>(key, value);
     }
 
     return from;
