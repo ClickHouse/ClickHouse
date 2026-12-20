@@ -4,6 +4,7 @@
 #include <utility>
 #include <Common/ErrorCodes.h>
 #include <Common/ErrorCodesList.h>
+#include <Common/PackedStrings.h>
 
 /** Previously, these constants were located in one enum.
   * But in this case there is a problem: when you add a new constant, you need to recompile
@@ -622,7 +623,6 @@
     M(728, UNEXPECTED_DATA_TYPE) \
     M(729, ILLEGAL_TIME_SERIES_TAGS) \
     M(730, REFRESH_FAILED) \
-    M(731, QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE) \
     M(733, TABLE_IS_BEING_RESTARTED) \
     M(734, CANNOT_WRITE_AFTER_BUFFER_CANCELED) \
     M(735, QUERY_WAS_CANCELLED_BY_CLIENT) \
@@ -679,6 +679,7 @@
     M(786, BAD_FUNCTION_SIGNATURE) \
     M(787, UNKNOWN_DISTRIBUTED_ASYNC_INSERT_FORMAT_VERSION) \
     M(788, CANNOT_CONNECT_PULSAR) \
+    M(789, KAFKA_ERROR) \
 \
     M(900, DISTRIBUTED_CACHE_ERROR) \
     M(901, CANNOT_USE_DISTRIBUTED_CACHE) \
@@ -690,6 +691,7 @@
     M(907, DISTRIBUTED_CACHE_UNEXPECTED_SERVER_CERTIFICATE) \
     M(908, DISTRIBUTED_CACHE_SERVER_SLOW_DOWN) \
     M(909, MSSQL_ERROR) \
+    M(910, ORACLE_ERROR) \
 \
     M(999, KEEPER_EXCEPTION) \
     M(1000, POCO_EXCEPTION) \
@@ -723,6 +725,7 @@
     M(1028, ICEBERG_COMMIT_REJECTED) \
     M(1029, ICEBERG_COMMIT_STATE_UNKNOWN) \
     M(1030, PROMETHEUS_REMOTE_WRITE_TIMEOUT) \
+    M(1031, BACKUP_METADATA_MISMATCH) \
     /* Error codes do not have to be contiguous, they only have to be unique - this is checked by a `static_assert` below. */
 
 #ifdef APPLY_FOR_EXTERNAL_ERROR_CODES
@@ -762,11 +765,17 @@ constexpr std::array<ErrorCode, COUNT> declared_codes{
 /** The name of every declared error code, `declared_names[i]` being the name of `declared_codes[i]`.
   * Unlike the error counters, the names are also needed by a standalone build of the parser.
   */
-constexpr std::array<std::string_view, COUNT> declared_names{
-#define M(VALUE, NAME) std::string_view{#NAME},
+constexpr char declared_names_data[] =
+#define M(VALUE, NAME) #NAME "\0"
     APPLY_FOR_ERROR_CODES(M)
 #undef M
-};
+    "";
+
+constexpr PackedStrings<COUNT> declared_names{declared_names_data, {
+#define M(VALUE, NAME) sizeof(#NAME),
+    APPLY_FOR_ERROR_CODES(M)
+#undef M
+}};
 
 /// Pairs of (error code, its position in `declared_codes` and `declared_names`), sorted by the error code, to look codes up.
 constexpr auto sorted_codes = []
@@ -792,9 +801,9 @@ std::span<const ErrorCode> codes()
     return declared_codes;
 }
 
-std::span<const std::string_view> names()
+std::string_view name(size_t index)
 {
-    return declared_names;
+    return declared_names[index];
 }
 
 std::span<const std::pair<ErrorCode, size_t>> sortedCodes()

@@ -39,11 +39,12 @@ macro(set_rust_target)
         message(FATAL_ERROR "Rust target ${Rust_CARGO_TARGET} does not match the glibc C toolchain target ${CMAKE_C_COMPILER_TARGET}")
     endif()
 
-    # FindRust.cmake
-    set(RUST_MODULE_PATH "${ClickHouse_SOURCE_DIR}/contrib/corrosion/cmake")
-    if (NOT "${RUST_MODULE_PATH}" IN_LIST "${CMAKE_MODULE_PATH}")
-        list (APPEND CMAKE_MODULE_PATH "${RUST_MODULE_PATH}")
-    endif()
+    # FindRust.cmake: our wrapper first, it includes the one of Corrosion
+    foreach (RUST_MODULE_PATH "${ClickHouse_SOURCE_DIR}/contrib/corrosion-cmake/cmake" "${ClickHouse_SOURCE_DIR}/contrib/corrosion/cmake")
+        if (NOT RUST_MODULE_PATH IN_LIST CMAKE_MODULE_PATH)
+            list (APPEND CMAKE_MODULE_PATH "${RUST_MODULE_PATH}")
+        endif()
+    endforeach()
 endmacro()
 
 # Keep in sync with toolchain in docker images
@@ -141,6 +142,9 @@ else()
         set(RUST_CXXFLAGS "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELWITHDEBINFO} -isystem ${CXX_INCLUDE_DIR} -nostdinc++")
     endif()
 endif()
+
+set(RUST_CFLAGS "${RUST_CFLAGS} ${TRAP_UNREACHABLE_FLAGS}")
+set(RUST_CXXFLAGS "${RUST_CXXFLAGS} ${TRAP_UNREACHABLE_FLAGS}")
 
 if (CMAKE_OSX_SYSROOT)
     set(RUST_CXXFLAGS "${RUST_CXXFLAGS} -isysroot ${CMAKE_OSX_SYSROOT}")
@@ -424,6 +428,10 @@ if (RUST_BUILD_CACHE_DIR)
     string(SUBSTRING "${_rust_build_key}" 0 16 _rust_build_key)
     set(RUST_BUILD_DIR_CONFIG "[build]\nbuild-dir = \"${RUST_BUILD_CACHE_DIR}/${_rust_build_key}/{workspace-path-hash}\"\n")
     message(STATUS "Cargo build directory: ${RUST_BUILD_CACHE_DIR}/${_rust_build_key}")
+elseif (ENABLE_BUILD_PATH_MAPPING)
+    # The default build directory (corrosion's target directory) ends in a hash of the manifest's absolute path, which trim-paths
+    # passes to every rustc: no sccache entry could be shared with a checkout at another path.
+    set(RUST_BUILD_DIR_CONFIG "[build]\nbuild-dir = \"${CMAKE_BINARY_DIR}/cargo/build-dir\"\n")
 endif()
 
 # We now prepare a custom config.toml with all the flags and add it to cargo via flags
@@ -578,8 +586,8 @@ function(clickhouse_config_crate_env target_name)
        corrosion_set_env_vars(${target_name} "CARGO_BUILD_RUSTC_WRAPPER=${RUSTCWRAPPER}")
        # With SCCACHE_BASEDIRS, a crate that bakes these paths into its code (protoc-bin-vendored) is cached per checkout.
        corrosion_set_env_vars(${target_name} "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH")
-       if (SCCACHE_BASEDIRS)
-           corrosion_set_env_vars(${target_name} "SCCACHE_BASEDIRS=${SCCACHE_BASEDIRS}" "SCCACHE_DIRECT=false")
+       if (SCCACHE_COMPILE_ENV)
+           corrosion_set_env_vars(${target_name} ${SCCACHE_COMPILE_ENV})
        endif()
     endif()
 
