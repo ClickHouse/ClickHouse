@@ -22,3 +22,68 @@ TSVRaw, no line ending at the end of the input
 2	6364
 TSVRawWithNamesAndTypes
 1	6162
+RawWithNames, the last column is found by its name
+ab	1
+TSVRaw, schema inference
+Nullable(String)	Nullable(Int64)	ab	1
+Nullable(String)	Nullable(Int64)	cd	2
+ab	1	Nullable(Int64)
+cd	2	Nullable(Int64)
+TSVRaw, other types in the last column
+1
+\N
+6162
+b
+true
+[1,2]
+(1,'a')
+2017-08-01 01:02:03
+1.5
+\N	None
+ab	String
+1	UInt8
+1	Int64
+\N	None
+ab	String
+TSVRaw, rows that end with CRLF and with LF
+1	6162
+2	6364
+3	6566
+TSVRaw, an empty last field
+1	
+1	0
+TSVRaw, only the carriage return of the line ending is removed
+0D	78
+78	0D
+TSVRaw, a row with fewer columns
+1	
+2	ab
+TSVRaw, an empty representation of NULL
+1	1
+1	1
+1	1
+0	1
+1	1
+1	1
+1	0
+TSVRaw, a custom representation of NULL
+1	1	NULL
+2	0	NULLS
+3	0	NUL
+TSVRaw, a representation of NULL with a tab and with a carriage return at the end
+1	1
+2	0
+1	1
+2	0
+TSVRaw, text after a value
+TSVRaw, a line ending at the end of a read buffer
+1	abcdefghijklm
+2	no
+333	pqrstuvwxyzabcdefghijklmnopqrstuvwxyz
+1	abcdefghijklm
+2	no
+333	pqrstuvwxyzabcdefghijklmnopqrstuvwxyz
+1	abcdefghijklm
+2	no
+333	pqrstuvwxyzabcdefghijklmnopqrstuvwxyz
+TSVRaw, the setting is off

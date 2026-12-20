@@ -105,6 +105,10 @@ private:
     bool is_raw;
     bool first_row = true;
 
+    /// Whether the `\r` of a CRLF line ending (`input_format_tsv_crlf_end_of_line`) is removed from the last field of a row
+    /// of a raw format. The readers of raw fields and values do not stop at it by themselves.
+    bool remove_carriage_return_from_raw_fields = false;
+
     /// Whether a `NULL` is read as the default value of the type (`input_format_null_as_default` for a column that is not
     /// `Nullable`), for every column of the header.
     VectorWithMemoryTracking<UInt8> null_as_default_for_field;
