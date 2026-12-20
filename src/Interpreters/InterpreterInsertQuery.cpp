@@ -736,7 +736,11 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     /// `INSERT ... SELECT` tail directly on the `SELECT` pipeline.
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
     {
-        auto counting = std::make_shared<CountingTransform>(in_header, context->getQuota(), context->getNormalizedQueryHash());
+        auto counting = std::make_shared<CountingTransform>(
+            in_header,
+            context->getInsertSource().value_or(InsertSource::Direct),
+            context->getQuota(),
+            context->getNormalizedQueryHash());
         counting->setProcessListElement(context->getProcessListElement());
         counting->setProgressCallback(context->getProgressCallback());
 
@@ -1276,12 +1280,11 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
             || hidden_views_forward_to_separate_context);
 
     /// A non-parallel quorum insert (`insert_quorum >= 2` or `'auto'`, with `insert_quorum_parallel = 0`)
-    /// permits a single in-flight quorum part per table: every `ReplicatedMergeTreeSink` checks in
-    /// `onStart` that the quorum of all previous writes is already satisfied (`checkQuorumPrecondition`)
-    /// and throws `UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE` otherwise. With a write fan-out every branch
-    /// runs its own sink - including branches that receive no data - so sibling sinks of the same
-    /// `INSERT` race against the not-yet-satisfied quorum node of the part committed by the branch that
-    /// got the data. Keep such inserts single-stream.
+    /// permits a single in-flight quorum part per table: every `ReplicatedMergeTreeSink` checks before
+    /// it writes its first rows that the quorum of all previous writes is already satisfied
+    /// (`checkQuorumPrecondition`) and throws `UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE` otherwise. With a
+    /// write fan-out the blocks of one `INSERT` go to several sinks, so a sink races against the
+    /// not-yet-satisfied quorum node of the part committed by a sibling sink. Keep such inserts single-stream.
     const bool sequential_quorum_insert = !settings[Setting::insert_quorum_parallel]
         && (settings[Setting::insert_quorum].is_auto || settings[Setting::insert_quorum].valueOr(0) >= 2);
 
@@ -1383,7 +1386,11 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
             settings[Setting::shrink_over_allocated_columns_min_waste_bytes]));
 
     {
-        auto counting = std::make_shared<CountingTransform>(insert_header, context_->getQuota(), context_->getNormalizedQueryHash());
+        auto counting = std::make_shared<CountingTransform>(
+            insert_header,
+            context_->getInsertSource().value_or(InsertSource::Direct),
+            context_->getQuota(),
+            context_->getNormalizedQueryHash());
         counting->setProcessListElement(context_->getProcessListElement());
         counting->setProgressCallback(context_->getProgressCallback());
         add_head_transform(std::move(counting));

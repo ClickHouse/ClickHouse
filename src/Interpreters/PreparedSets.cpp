@@ -424,6 +424,28 @@ std::unique_ptr<QueryPlan> FutureSetFromSubquery::build(
     return plan;
 }
 
+bool FutureSetFromSubquery::keepQueryPlanForShipping()
+{
+    std::lock_guard lock(inplace_build_mutex);
+    if (source_for_shipping)
+        return true;
+    if (!source)
+        return false;
+
+    try
+    {
+        source_for_shipping = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeForShipping(source->getRootNode(), *source));
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::NOT_IMPLEMENTED)
+            throw;
+        LOG_TRACE(getLogger("FutureSetFromSubquery"), "Cannot copy the plan of the set for shipping: {}", e.message());
+        return false;
+    }
+    return true;
+}
+
 void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context)
 {
     if (set_and_key->set->isCreated())
@@ -444,7 +466,7 @@ void FutureSetFromSubquery::prepareForDistributedPlan(const ContextPtr & context
         convertSetSourceForDistributedPlan(*source, context);
 }
 
-void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
+void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context, const std::optional<SizeLimits> & keep_elements_within_limits)
 {
     if (external_table_set)
         external_table_set->buildSetInplace(context);
@@ -461,6 +483,13 @@ void FutureSetFromSubquery::buildSetInplace(const ContextPtr & context)
     if (settings[Setting::make_distributed_plan])
     {
         prepareForDistributedPlan(context);
+        prepared_sets_cache = nullptr;
+    }
+    else if (keep_elements_within_limits && !set_and_key->set->isCreated() && !set_and_key->set->hasExplicitSetElements())
+    {
+        /// A cached set has no elements. Unlike `prepareForDistributedPlan`, spilling stays allowed: a spilled set drops its
+        /// elements, and the caller has to do without them.
+        set_and_key->set->fillSetElements(*keep_elements_within_limits);
         prepared_sets_cache = nullptr;
     }
 
