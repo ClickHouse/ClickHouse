@@ -21,6 +21,8 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/OptimizerDefaults.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/StatisticsDerivation.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/StatisticsBundle.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/PlanChoices.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/RollupStep.h>
@@ -97,6 +99,20 @@ static ExpressionStatistics deriveStatisticsOfPassedColumns(const IQueryPlanStep
     return result;
 }
 
+bool StatisticsDerivation::tryImportStatistics(GroupId group_id, bool from_storage)
+{
+    if (!imported || (imported->only_leaves && !from_storage))
+        return false;
+    auto group = memo.getGroup(group_id);
+    auto it = imported->statistics_of_group.find(fingerprints->ofGroup(group_id));
+    if (it == imported->statistics_of_group.end())
+        return false;
+    group->statistics = it->second;
+    imported_groups.insert(group_id);
+    LOG_TEST(log, "Imported statistics for group #{} ({}): {}", group_id, it->first, group->statistics->dump());
+    return true;
+}
+
 void StatisticsDerivation::deriveStatistics(GroupId group_id)
 {
     auto group = memo.getGroup(group_id);
@@ -119,6 +135,10 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
         if (!input_group->statistics.has_value())
             deriveStatistics(input.group_id);
     }
+
+    /// After the inputs: the cost of an expression reads the statistics of its inputs as well.
+    if (tryImportStatistics(group_id, /*from_storage=*/ expression->inputs.empty()))
+        return;
 
     /// Returns the statistics of the expression's input #index; throws if the expression has
     /// fewer inputs than its step type implies.

@@ -11,6 +11,8 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/PlanChoices.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/StatisticsBundle.h>
+#include <Common/ProfileEvents.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -36,6 +38,13 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+namespace ProfileEvents
+{
+    extern const Event CascadesPlansPinned;
+    extern const Event CascadesPlansNotPinned;
+    extern const Event CascadesImportedStatisticsApplied;
+}
 
 namespace DB
 {
@@ -155,6 +164,14 @@ CascadesOptimizer::CascadesOptimizer(QueryPlan & query_plan_, const QueryPlanOpt
 {
     memo.setContext(buildContext(getQueryContextOrThrow(), optimization_settings));
 
+    const auto & query_parameters = getQueryContextOrThrow()->getQueryParameters();
+    if (auto it = query_parameters.find(CascadesParams::STATISTICS); it != query_parameters.end())
+    {
+        imported_statistics = parseImportedStatistics(it->second);
+        group_identities.emplace(memo, optimization_settings.query_folded_constants.get());
+        statistics_derivation.setImportedStatistics(*imported_statistics, *group_identities);
+    }
+
     addRule(createJoinCommutativity());
     addRule(createHashJoinImplementation());
     addRule(createDefaultImplementation());
@@ -244,6 +261,9 @@ std::pair<GroupId, ExpressionProperties> CascadesOptimizer::addGroup(QueryPlan::
     /// Set statistics on the group (shared by all expressions in the group)
     auto group = memo.getGroup(group_id);
     group->statistics = std::move(prepopulated_statistics);
+    /// A read and a filter over a read get their statistics here, before any derivation, so the import applies
+    /// here too.
+    statistics_derivation.tryImportStatistics(group_id, /*from_storage=*/ group->statistics.has_value() || node.children.empty());
 
     return {group_id, {}};
 }
@@ -366,6 +386,11 @@ void CascadesOptimizer::optimize()
             memo.getGroupCount(), tasks.size(), tasks.top()->describe());
 
     auto best_plan = buildBestPlan(root_group_id, root_required_properties);
+    if (imported_statistics)
+    {
+        ProfileEvents::increment(ProfileEvents::CascadesImportedStatisticsApplied, statistics_derivation.getImportedGroups().size());
+        LOG_DEBUG(log, "Imported statistics for {} of {} memo groups", statistics_derivation.getImportedGroups().size(), memo.getGroupCount());
+    }
 
     LOG_TEST(log, "Optimized plan:\n{}", dumpQueryPlanShort(*best_plan));
 
@@ -459,9 +484,15 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
     {
         pins = parsePlanPins(query_parameters.at(CascadesParams::CHOOSE), memo, *labels, *fingerprints, plan_fingerprint);
         if (pins)
+        {
+            ProfileEvents::increment(ProfileEvents::CascadesPlansPinned);
             LOG_DEBUG(log, "Cascades plan with the fingerprint {} has {} pins", plan_fingerprint, pins->alternative_of_key.size());
+        }
         else
+        {
+            ProfileEvents::increment(ProfileEvents::CascadesPlansNotPinned);
             LOG_DEBUG(log, "Cascades plan with the fingerprint {} has no pins in the pins parameter", plan_fingerprint);
+        }
     }
     const bool pins_active = pins.has_value();
     /// With the pins parameter, the trace log has the close calls of every plan of the query, also of the plans that
@@ -653,7 +684,15 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
         const String plan_label = fmt::format("P{}.{}", report.plans, plan_fingerprint);
         if (!report.text.empty())
             report.text += "\n";
-        report.text += formatChoicesReport(memo, cost_config, *labels, *fingerprints, extracted_nodes, plan_label, pins, report_level);
+        if (report_level >= 3)
+        {
+            /// The identities that looked up the imported statistics, so a replay names its groups as the export did.
+            Fingerprints & identities = group_identities ? *group_identities : *fingerprints;
+            report.text += formatStatisticsBundle(
+                memo, identities, plan_label, memo.getContext().cluster_node_count, cost_config, statistics_derivation.getImportedGroups());
+        }
+        else
+            report.text += formatChoicesReport(memo, cost_config, *labels, *fingerprints, extracted_nodes, plan_label, pins, report_level);
     }
 
     return result;

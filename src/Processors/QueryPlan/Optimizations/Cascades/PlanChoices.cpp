@@ -107,7 +107,18 @@ UInt64 Fingerprints::identity(GroupId group_id)
     const auto & expression = group->logical_expressions.empty() ? *group->physical_expressions.front() : *group->logical_expressions.front();
 
     SipHash hash;
-    hash.update(QueryPlanOptimizations::calculateStepContentHash(*expression.getQueryPlanStep(), folded_constants));
+    const auto & step = *expression.getQueryPlanStep();
+    hash.update(QueryPlanOptimizations::calculateStepContentHash(step, folded_constants));
+    /// The columns of the output too: the partial and the final half of a two-stage aggregation have the same step
+    /// content and input, but the partial one outputs the states.
+    if (const auto & header = step.getOutputHeader())
+    {
+        for (const auto & column : *header)
+        {
+            updateWithString(hash, column.name);
+            updateWithString(hash, column.type->getName());
+        }
+    }
     hash.update(expression.inputs.size());
     for (const auto & input : expression.inputs)
         hash.update(identity(input.group_id));
@@ -122,6 +133,11 @@ String Fingerprints::ofKey(const DecisionKey & key)
     hash.update(identity(key.group_id));
     updateWithString(hash, dumpTypedProperties(key.required_properties));
     return formatFingerprint(hash.get64());
+}
+
+String Fingerprints::ofGroup(GroupId group_id)
+{
+    return fmt::format("{:016x}", identity(group_id));
 }
 
 String Fingerprints::ofPlan(GroupId root_group_id)

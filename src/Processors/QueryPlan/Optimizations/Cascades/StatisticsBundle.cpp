@@ -1,0 +1,282 @@
+#include <Processors/QueryPlan/Optimizations/Cascades/StatisticsBundle.h>
+
+#include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/RelationEstimateInfo.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/Cost.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/PlanChoices.h>
+#include <Common/Exception.h>
+#include <Common/typeid_cast.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <Poco/JSON/Array.h>
+#include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
+
+#include <algorithm>
+#include <sstream>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+constexpr int BUNDLE_VERSION = 1;
+
+Poco::JSON::Object::Ptr columnToJSON(const ColumnStats & column)
+{
+    Poco::JSON::Object::Ptr object = new Poco::JSON::Object;
+    object->set("ndv", column.num_distinct_values);
+    object->set("ndv_origin", static_cast<UInt32>(column.ndv_provenance.origin));
+    object->set("ndv_transformations", static_cast<UInt32>(column.ndv_provenance.transformations));
+    object->set("avg_bytes", column.avg_bytes);
+    if (column.min_value)
+        object->set("min", column.min_value->dump());
+    if (column.max_value)
+        object->set("max", column.max_value->dump());
+    if (column.null_fraction)
+        object->set("null_fraction", *column.null_fraction);
+    object->set("range_origin", static_cast<UInt32>(column.range_provenance.origin));
+    object->set("range_transformations", static_cast<UInt32>(column.range_provenance.transformations));
+    return object;
+}
+
+ColumnStats columnFromJSON(const Poco::JSON::Object & object)
+{
+    ColumnStats column;
+    column.num_distinct_values = object.getValue<UInt64>("ndv");
+    column.ndv_provenance.origin = static_cast<ColumnStatsOrigin>(object.getValue<UInt32>("ndv_origin"));
+    column.ndv_provenance.transformations = static_cast<UInt16>(object.getValue<UInt32>("ndv_transformations"));
+    column.avg_bytes = object.getValue<Float64>("avg_bytes");
+    if (object.has("min"))
+        column.min_value = Field::restoreFromDump(object.getValue<String>("min"));
+    if (object.has("max"))
+        column.max_value = Field::restoreFromDump(object.getValue<String>("max"));
+    if (object.has("null_fraction"))
+        column.null_fraction = object.getValue<Float64>("null_fraction");
+    column.range_provenance.origin = static_cast<ColumnStatsOrigin>(object.getValue<UInt32>("range_origin"));
+    column.range_provenance.transformations = static_cast<UInt16>(object.getValue<UInt32>("range_transformations"));
+    return column;
+}
+
+Poco::JSON::Object::Ptr relationToJSON(const RelationEstimateInfo & relation, const String & order)
+{
+    Poco::JSON::Object::Ptr object = new Poco::JSON::Object(Poco::JSON_PRESERVE_KEY_ORDER);
+    object->set("order", order);
+    object->set("name", relation.name);
+    if (relation.estimated_rows)
+        object->set("rows", *relation.estimated_rows);
+    object->set("source", static_cast<UInt32>(relation.source));
+    object->set("imprecise", relation.imprecise_estimate);
+    object->set("rows_exact", relation.rows_exact);
+    object->set("unique_key", relation.estimate_assumes_unique_key);
+    Poco::JSON::Object::Ptr columns = new Poco::JSON::Object;
+    for (const auto & [name, column] : relation.column_stats)
+        columns->set(name, columnToJSON(column));
+    object->set("columns", columns);
+    return object;
+}
+
+RelationStats relationFromJSON(const Poco::JSON::Object & object)
+{
+    RelationStats stats;
+    stats.table_name = object.getValue<String>("name");
+    if (object.has("rows"))
+        stats.estimated_rows = object.getValue<UInt64>("rows");
+    stats.source = static_cast<RowEstimateSource>(object.getValue<UInt32>("source"));
+    stats.imprecise_estimate = object.getValue<bool>("imprecise");
+    stats.rows_exact = object.getValue<bool>("rows_exact");
+    stats.estimate_assumes_unique_key = object.getValue<bool>("unique_key");
+    if (auto columns = object.getObject("columns"))
+        for (const auto & name : columns->getNames())
+            stats.column_stats[name] = columnFromJSON(*columns->getObject(name));
+    return stats;
+}
+
+Poco::JSON::Object::Ptr statisticsToJSON(const ExpressionStatistics & statistics)
+{
+    Poco::JSON::Object::Ptr object = new Poco::JSON::Object;
+    object->set("rows", statistics.estimated_row_count);
+    object->set("min_rows", statistics.min_row_count);
+    object->set("max_rows", statistics.max_row_count);
+    object->set("distinct_bound", statistics.estimated_distinct_bound);
+    object->set("bytes_per_row", statistics.estimated_bytes_per_row);
+    object->set("read_bytes", statistics.physical_read_bytes);
+    object->set("filter_read_bytes", statistics.physical_filter_read_bytes);
+
+    /// Sorted, so the same statistics always give the same text.
+    VectorWithMemoryTracking<const String *> column_names;
+    for (const auto & [name, _] : statistics.column_statistics)
+        column_names.push_back(&name);
+    std::ranges::sort(column_names, [](const String * left, const String * right) { return *left < *right; });
+    Poco::JSON::Object::Ptr columns = new Poco::JSON::Object(Poco::JSON_PRESERVE_KEY_ORDER);
+    for (const auto * name : column_names)
+        columns->set(*name, columnToJSON(statistics.column_statistics.at(*name)));
+    object->set("columns", columns);
+
+    VectorWithMemoryTracking<VectorWithMemoryTracking<String>> classes;
+    UnorderedSetWithMemoryTracking<const void *> seen_classes;
+    for (const auto & [member, equivalence_class] : statistics.equivalences.getMemberToClassMap())
+    {
+        if (!equivalence_class || equivalence_class->size() < 2 || !seen_classes.insert(equivalence_class.get()).second)
+            continue;
+        VectorWithMemoryTracking<String> members(equivalence_class->begin(), equivalence_class->end());
+        std::ranges::sort(members);
+        classes.push_back(std::move(members));
+    }
+    std::ranges::sort(classes);
+    Poco::JSON::Array::Ptr equivalences = new Poco::JSON::Array;
+    for (const auto & members : classes)
+    {
+        Poco::JSON::Array::Ptr array = new Poco::JSON::Array;
+        for (const auto & member : members)
+            array->add(member);
+        equivalences->add(array);
+    }
+    object->set("equivalences", equivalences);
+    return object;
+}
+
+ExpressionStatistics statisticsFromJSON(const Poco::JSON::Object & object)
+{
+    ExpressionStatistics statistics;
+    statistics.estimated_row_count = object.getValue<Float64>("rows");
+    statistics.min_row_count = object.getValue<Float64>("min_rows");
+    statistics.max_row_count = object.getValue<Float64>("max_rows");
+    statistics.estimated_distinct_bound = object.getValue<Float64>("distinct_bound");
+    statistics.estimated_bytes_per_row = object.getValue<Float64>("bytes_per_row");
+    statistics.physical_read_bytes = object.getValue<Float64>("read_bytes");
+    statistics.physical_filter_read_bytes = object.getValue<Float64>("filter_read_bytes");
+    if (auto columns = object.getObject("columns"))
+        for (const auto & name : columns->getNames())
+            statistics.column_statistics[name] = columnFromJSON(*columns->getObject(name));
+    if (auto equivalences = object.getArray("equivalences"))
+    {
+        for (size_t i = 0; i < equivalences->size(); ++i)
+        {
+            auto members = equivalences->getArray(static_cast<unsigned>(i));
+            for (size_t j = 1; members && j < members->size(); ++j)
+                statistics.equivalences.add(members->getElement<String>(0), members->getElement<String>(static_cast<unsigned>(j)));
+        }
+    }
+    return statistics;
+}
+
+String stringify(const Poco::JSON::Object & object)
+{
+    std::ostringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    object.stringify(out);
+    return out.str();
+}
+
+}
+
+String formatStatisticsBundle(
+    const Memo & memo, Fingerprints & fingerprints, const String & plan_label, size_t node_count, const CostConfig & cost_config,
+    const UnorderedSetWithMemoryTracking<GroupId> & imported_groups)
+{
+    Poco::JSON::Object bundle(Poco::JSON_PRESERVE_KEY_ORDER);
+    bundle.set("version", BUNDLE_VERSION);
+    bundle.set("plan", plan_label);
+    bundle.set("node_count", node_count);
+    Poco::JSON::Parser parser;
+    bundle.set("cost_config", parser.parse(cost_config.dump()).extract<Poco::JSON::Object::Ptr>());
+
+    Poco::JSON::Array::Ptr groups = new Poco::JSON::Array;
+    /// The first logical expression of a group is the step of the plan that the optimizer got, so a join there is in
+    /// the order the join order search chose; `_internal_join_order` takes its name to force that order.
+    Poco::JSON::Array::Ptr join_orders = new Poco::JSON::Array;
+    Poco::JSON::Array::Ptr relations = new Poco::JSON::Array;
+    UnorderedMapWithMemoryTracking<String, String> statistics_of_id;
+    for (GroupId group_id = 0; group_id < memo.getGroupCount(); ++group_id)
+    {
+        const auto group = memo.getGroup(group_id);
+        if (group->logical_expressions.empty())
+            continue;
+        if (const auto * join = typeid_cast<const JoinStepLogical *>(group->logical_expressions.front()->getQueryPlanStep()))
+        {
+            const auto order = join->getReadableRelationName();
+            if (!order.empty())
+                join_orders->add(order);
+            for (const auto * relation : {&join->getLeftRelation(), &join->getRightRelation()})
+                if (!relation->composite && !relation->name.empty())
+                    relations->add(relationToJSON(*relation, order));
+        }
+        if (!group->statistics)
+            continue;
+        const String id = fingerprints.ofGroup(group_id);
+        const String statistics_text = stringify(*statisticsToJSON(*group->statistics));
+        if (auto [it, inserted] = statistics_of_id.emplace(id, statistics_text); !inserted && it->second != statistics_text)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Two memo groups with the identity {} have different statistics; the bundle could not name them apart", id);
+        Poco::JSON::Object::Ptr entry = new Poco::JSON::Object(Poco::JSON_PRESERVE_KEY_ORDER);
+        entry->set("id", id);
+        entry->set("step", group->logical_expressions.front()->getQueryPlanStep()->getName());
+        entry->set("imported", imported_groups.contains(group_id));
+        entry->set("statistics", statisticsToJSON(*group->statistics));
+        groups->add(entry);
+    }
+    bundle.set("join_orders", join_orders);
+    bundle.set("relations", relations);
+    bundle.set("groups", groups);
+    return stringify(bundle);
+}
+
+ImportedStatistics parseImportedStatistics(const String & json)
+{
+    try
+    {
+        Poco::JSON::Parser parser;
+        auto root = parser.parse(json).extract<Poco::JSON::Object::Ptr>();
+        if (!root || !root->has("version") || root->getValue<int>("version") != BUNDLE_VERSION)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected \"version\": {}", BUNDLE_VERSION);
+
+        ImportedStatistics result;
+        const String scope = root->has("scope") ? root->getValue<String>("scope") : "all";
+        if (scope == "leaves")
+            result.only_leaves = true;
+        else if (scope != "all")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown \"scope\": '{}', expected 'all' or 'leaves'", scope);
+
+        auto groups = root->getObject("groups");
+        if (!groups)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected an object \"groups\"");
+        for (const auto & id : groups->getNames())
+            result.statistics_of_group[id] = statisticsFromJSON(*groups->getObject(id));
+        if (auto relations = root->getArray("relations"))
+        {
+            for (size_t i = 0; i < relations->size(); ++i)
+            {
+                auto relation = relations->getObject(static_cast<unsigned>(i));
+                ImportedRelation imported;
+                auto graph = relation->getArray("graph");
+                for (size_t j = 0; graph && j < graph->size(); ++j)
+                    imported.graph.push_back(graph->getElement<String>(static_cast<unsigned>(j)));
+                std::ranges::sort(imported.graph);
+                imported.stats = relationFromJSON(*relation);
+                result.relations.push_back(std::move(imported));
+            }
+        }
+        return result;
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("While parsing the query parameter `_internal_cascades_statistics`");
+        throw;
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse the query parameter `_internal_cascades_statistics`: {}", e.displayText());
+    }
+}
+
+}

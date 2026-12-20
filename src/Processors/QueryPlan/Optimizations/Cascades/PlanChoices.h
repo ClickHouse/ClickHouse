@@ -65,6 +65,10 @@ public:
     /// for subqueries that compute different results.
     [[nodiscard]] String ofPlan(GroupId root_group_id);
 
+    /// The logical subtree of the group, in all 64 bits: it names the group in a statistics bundle
+    /// (`StatisticsBundle.h`), where a short label could match another group.
+    [[nodiscard]] String ofGroup(GroupId group_id);
+
 private:
     UInt64 identity(GroupId group_id);
 

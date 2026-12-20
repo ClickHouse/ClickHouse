@@ -5,6 +5,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Core/Joins.h>
 #include <Common/Logger.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -38,6 +39,8 @@ class DistinctStep;
 class RollupStep;
 class CubeStep;
 class UnionStep;
+class Fingerprints;
+struct ImportedStatistics;
 
 /// The count of the distinct values that the `uniqExact` states of an aggregation without keys hold, and the
 /// bytes of these values in the hash sets of the states.
@@ -58,6 +61,21 @@ public:
     /// deriving the input groups' statistics first.
     void deriveStatistics(GroupId group_id);
 
+    /// A group whose identity has statistics in `imported_` gets them instead of derived ones (`StatisticsBundle.h`).
+    void setImportedStatistics(const ImportedStatistics & imported_, Fingerprints & fingerprints_)
+    {
+        imported = &imported_;
+        fingerprints = &fingerprints_;
+    }
+
+    /// Sets the imported statistics of the group, if it has them, also over statistics it already has; returns
+    /// whether it did. `from_storage`: the statistics of the group come from the storage (a read, a filter over a
+    /// read), which is all that the scope `leaves` replaces.
+    bool tryImportStatistics(GroupId group_id, bool from_storage);
+
+    /// The groups that got imported statistics.
+    [[nodiscard]] const UnorderedSetWithMemoryTracking<GroupId> & getImportedGroups() const { return imported_groups; }
+
 private:
     ExpressionStatistics deriveJoinStatistics(const JoinStepLogical & join_step, const ExpressionStatistics & left_statistics, const ExpressionStatistics & right_statistics);
     ExpressionStatistics deriveReadStatistics(const ReadFromMergeTree & read_step);
@@ -77,6 +95,9 @@ private:
 
     Memo & memo;
     const IOptimizerStatistics & statistics_lookup;
+    const ImportedStatistics * imported = nullptr;
+    Fingerprints * fingerprints = nullptr;
+    UnorderedSetWithMemoryTracking<GroupId> imported_groups;
     LoggerPtr log = getLogger("StatisticsDerivation");
 };
 

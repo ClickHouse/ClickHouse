@@ -3,6 +3,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
+#include <Processors/QueryPlan/Optimizations/joinOrderPinned.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <Common/CurrentThread.h>
 
@@ -404,6 +405,9 @@ static String dumpJoinGraph(const QueryGraph & query_graph)
 std::shared_ptr<DPJoinEntry> JoinOrderOptimizer::solve()
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::JoinReorderMicroseconds);
+
+    if (auto pinned = tryBuildPinnedJoinOrder(query_graph))
+        return pinned;
 
     std::shared_ptr<DPJoinEntry> best_plan;
 

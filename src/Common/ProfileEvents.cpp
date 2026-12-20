@@ -607,6 +607,11 @@
     M(JoinRobinHoodHalvedBuckets, "Number of buckets of a hash join's hash tables that were rebuilt in the Robin Hood mode in half their cells when the join reached its spill threshold. See `enable_robin_hood_hash_under_memory_pressure`.", ValueType::Number) \
     M(JoinRobinHoodSwitchesOnMemoryPressure, "Number of times a bucket of a hash join's hash table switched to the Robin Hood mode in place instead of growing, or was sized up front in that mode. It switches when growing would make the join spill or exceed the memory limit, or after the join halved its hash tables. See `enable_robin_hood_hash_under_memory_pressure`.", ValueType::Number) \
     M(JoinReorderMicroseconds, "Total time spent executing JOIN reordering algorithm.", ValueType::Microseconds) \
+    M(JoinOrderImportedRelationsApplied, "Number of relations of join graphs whose estimates came from the `relations` of the `_internal_cascades_statistics` query parameter.", ValueType::Number) \
+    M(JoinOrderPinsApplied, "Number of join graphs whose order came from the `_internal_join_order` query parameter instead of the search.", ValueType::Number) \
+    M(CascadesPlansPinned, "Number of Cascades plans built with pins from the `_internal_cascades_choose` query parameter.", ValueType::Number) \
+    M(CascadesPlansNotPinned, "Number of Cascades plans built while the `_internal_cascades_choose` query parameter was set but had no pins for the plan.", ValueType::Number) \
+    M(CascadesImportedStatisticsApplied, "Number of Cascades memo groups whose statistics came from the `_internal_cascades_statistics` query parameter instead of the derivation.", ValueType::Number) \
     M(JoinOptimizeMicroseconds, "Total time spent executing JOIN plan optimizations.", ValueType::Microseconds) \
     M(QueryPlanOptimizeMicroseconds, "Total time spent executing query plan optimizations.", ValueType::Microseconds) \
     M(QueryParseMicroseconds, "Total time spent parsing the query text into an AST.", ValueType::Microseconds) \

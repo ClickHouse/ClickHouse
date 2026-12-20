@@ -16,6 +16,12 @@ namespace CascadesParams
     constexpr auto COST_CONFIG = "_internal_cascades_cost_config";
     /// Pins of choices of the memo, written from the report of `EXPLAIN cascades_choices = 1` (see `PlanChoices.h`).
     constexpr auto CHOOSE = "_internal_cascades_choose";
+    /// Statistics of memo groups to use instead of the derived ones, from `EXPLAIN cascades_choices = 3` (see
+    /// `StatisticsBundle.h`).
+    constexpr auto STATISTICS = "_internal_cascades_statistics";
+    /// Join orders to use instead of the searched ones, in the notation of the `Join` line of `EXPLAIN` (see
+    /// `joinOrderPinned.h`).
+    constexpr auto JOIN_ORDER = "_internal_join_order";
 }
 
 /// Returns the value of `_internal_cascades_cluster_node_count`, or 0 if not set. Used by the
