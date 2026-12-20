@@ -3,7 +3,7 @@
 # no-fasttest: the Delta Lake kernel (Rust) is not built in the fast test
 # no-msan: the Delta Lake kernel (Rust) is not built with MSan
 
-# The native reader of the transaction log of Delta Lake tables (`allow_experimental_delta_lake_native_metadata_reader`)
+# The native reader of the transaction log of Delta Lake tables (`enable_delta_lake_native_metadata_reader`)
 # does not read a malformed mandatory list of the `metaData` or `protocol` action as an empty one:
 # a list with a NULL element in a commit, a checkpoint in Parquet without `partitionColumns` or `configuration`,
 # and a checkpoint in Parquet without `readerFeatures` or `writerFeatures` with the reader version 3 and the writer version 7.
@@ -46,7 +46,7 @@ function check()
 {
     local description="$1" table="$2" expected="$3"
     echo -n "$description: "
-    $CLICKHOUSE_LOCAL --allow_experimental_delta_lake_native_metadata_reader 1 \
+    $CLICKHOUSE_LOCAL --enable_delta_lake_native_metadata_reader 1 \
         --query "SELECT count() FROM deltaLakeLocal('$BASE/$table') WHERE NOT ignore(*)" 2>&1 \
         | grep -o -m1 -E "$expected" || echo "no $expected"
 }

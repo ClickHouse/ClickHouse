@@ -3,7 +3,7 @@
 # no-fasttest: the Delta Lake kernel (Rust) is not built in the fast test
 # no-msan: the Delta Lake kernel (Rust) is not built with MSan
 
-# The native reader of the transaction log of Delta Lake tables (`allow_experimental_delta_lake_native_metadata_reader`)
+# The native reader of the transaction log of Delta Lake tables (`enable_delta_lake_native_metadata_reader`)
 # rejects an `inCommitTimestamp` of a commit which does not fit into `_commit_timestamp` of the change data feed,
 # instead of returning a wrapped-around timestamp.
 
@@ -33,7 +33,7 @@ function check()
 {
     local description="$1" table="$2" expected="$3"
     echo -n "$description: "
-    $CLICKHOUSE_LOCAL --allow_experimental_delta_lake_native_metadata_reader 1 --delta_lake_snapshot_start_version 0 \
+    $CLICKHOUSE_LOCAL --enable_delta_lake_native_metadata_reader 1 --delta_lake_snapshot_start_version 0 \
         --query "SELECT toUnixTimestamp64Milli(_commit_timestamp), count() FROM deltaLakeLocal('$BASE/$table') GROUP BY ALL" 2>&1 </dev/null \
         | tr '\t' ' ' | grep -o -m1 -E "$expected" || echo "no $expected"
 }

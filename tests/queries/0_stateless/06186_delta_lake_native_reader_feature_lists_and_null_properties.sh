@@ -3,7 +3,7 @@
 # no-fasttest: the Delta Lake kernel (Rust) is not built in the fast test
 # no-msan: the Delta Lake kernel (Rust) is not built with MSan
 
-# The native reader of the transaction log of Delta Lake tables (`allow_experimental_delta_lake_native_metadata_reader`)
+# The native reader of the transaction log of Delta Lake tables (`enable_delta_lake_native_metadata_reader`)
 # rejects a `protocol` action of the reader version 3 or the writer version 7 without the list of the features
 # (otherwise the features of the table, e.g. `catalogManaged`, would be lost), and a `metaData` action with a NULL
 # value of a property (otherwise e.g. `delta.enableInCommitTimestamps` = null would be read as an absent property).
@@ -29,7 +29,7 @@ function check()
 {
     local description="$1" table="$2" expected="$3"
     echo -n "$description: "
-    $CLICKHOUSE_LOCAL --allow_experimental_delta_lake_native_metadata_reader 1 \
+    $CLICKHOUSE_LOCAL --enable_delta_lake_native_metadata_reader 1 \
         --query "SELECT count() FROM deltaLakeLocal('$BASE/$table') WHERE NOT ignore(*)" 2>&1 </dev/null \
         | grep -o -m1 -E "$expected" || echo "no $expected"
 }

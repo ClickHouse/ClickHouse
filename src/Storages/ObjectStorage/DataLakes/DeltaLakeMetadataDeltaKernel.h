@@ -117,7 +117,7 @@ private:
     const std::string format_name;
 
     /// The snapshots which read the log with delta-kernel-rs, and the ones which read it natively
-    /// (see `allow_experimental_delta_lake_native_metadata_reader`).
+    /// (see `enable_delta_lake_native_metadata_reader`).
     mutable TableSnapshotCache snapshots TSA_GUARDED_BY(snapshots_mutex);
     mutable TableSnapshotCache native_snapshots TSA_GUARDED_BY(snapshots_mutex);
     mutable std::mutex snapshots_mutex;

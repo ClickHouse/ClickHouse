@@ -25,7 +25,7 @@ grep -c -F 'sidecar%20with%20space.parquet' "$CHECKPOINT"
 for native in 0 1
 do
     echo "native reader: $native"
-    $CLICKHOUSE_LOCAL --allow_experimental_delta_lake_native_metadata_reader "$native" \
+    $CLICKHOUSE_LOCAL --enable_delta_lake_native_metadata_reader "$native" \
         --query "SELECT count() FROM deltaLakeLocal('$TABLE_PATH')"
 done
 

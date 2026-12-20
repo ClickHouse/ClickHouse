@@ -12621,7 +12621,7 @@ Enable table function `eval`.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_eval_table_function, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_eval_table_function`."}, \
         {"26.7", false, false, "New setting to enable the experimental table function `eval`."}) \
-    DECLARE(Bool, allow_experimental_delta_lake_native_metadata_reader, false, R"(
+    DECLARE(Bool, enable_delta_lake_native_metadata_reader, false, R"(
 Read the metadata of Delta Lake tables (the transaction log in `_delta_log`) with the implementation in ClickHouse instead of the `delta-kernel-rs` library.
 
 The log is then read with the `JSONEachRow` and `Parquet` input formats through the object storage of the table, so the settings and the caches of reading from the storage apply to it. It covers snapshots, time travel by version (`delta_lake_snapshot_version`), column mapping, deletion vectors, classic, multi-part and V2 checkpoints, skipping of data files by statistics and by partition values, and the change data feed (`delta_lake_snapshot_start_version`).

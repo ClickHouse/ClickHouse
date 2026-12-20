@@ -6,7 +6,7 @@
 # An empty string in `partitionValues` of a data file of a Delta Lake table is an empty string for a string partition
 # column and NULL for a partition column of any other type, as with the cast of Spark
 # (https://github.com/delta-io/delta-kernel-rs/pull/2859). NULL and a partition column without a value are NULL.
-# Both readers of the transaction log (`allow_experimental_delta_lake_native_metadata_reader`) read the values
+# Both readers of the transaction log (`enable_delta_lake_native_metadata_reader`) read the values
 # and skip the data files this way.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -40,7 +40,7 @@ function add()
 for native in 0 1
 do
     echo "native reader: $native"
-    $CLICKHOUSE_CLIENT --allow_experimental_delta_lake_native_metadata_reader "$native" --query "
+    $CLICKHOUSE_CLIENT --enable_delta_lake_native_metadata_reader "$native" --query "
         SELECT x, part, n FROM deltaLakeLocal('$TABLE_PATH') ORDER BY x;
         SELECT 'part is an empty string', groupArray(x) FROM (SELECT x FROM deltaLakeLocal('$TABLE_PATH') WHERE part = '' ORDER BY x);
         SELECT 'part is NULL', groupArray(x) FROM (SELECT x FROM deltaLakeLocal('$TABLE_PATH') WHERE part IS NULL ORDER BY x);

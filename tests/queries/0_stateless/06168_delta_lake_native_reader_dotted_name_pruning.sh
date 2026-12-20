@@ -48,7 +48,7 @@ make_table "$DIR" 'flat Int32, st Tuple(leaf Nullable(Int32))' '(1, (100))' '"in
 
 for pruning in 1 0
 do
-    $CLICKHOUSE_LOCAL --allow_experimental_delta_lake_native_metadata_reader 1 --delta_lake_enable_engine_predicate $pruning -q "
+    $CLICKHOUSE_LOCAL --enable_delta_lake_native_metadata_reader 1 --delta_lake_enable_engine_predicate $pruning -q "
         SELECT $pruning, count() FROM deltaLakeLocal('$DIR') WHERE \`a.b\` = 1;
         SELECT $pruning, count() FROM deltaLakeLocal('$DIR') WHERE \`a.b\` = 2;
         SELECT $pruning, count() FROM deltaLakeLocal('$DIR') WHERE a.b = 1;
@@ -64,7 +64,7 @@ make_table "$DIR" 'flat Array(Nullable(Int32)), st Tuple(leaf Nullable(Int32))' 
 
 for pruning in 1 0
 do
-    $CLICKHOUSE_LOCAL --allow_experimental_delta_lake_native_metadata_reader 1 --delta_lake_enable_engine_predicate $pruning -q "
+    $CLICKHOUSE_LOCAL --enable_delta_lake_native_metadata_reader 1 --delta_lake_enable_engine_predicate $pruning -q "
         SELECT 'array', $pruning, count() FROM deltaLakeLocal('$DIR') WHERE toString(\`a.b\`) = '[1]';
         SELECT 'array', $pruning, count() FROM deltaLakeLocal('$DIR') WHERE CAST(\`a.b\` AS String) = '[1]';
         SELECT 'array', $pruning, count() FROM deltaLakeLocal('$DIR') WHERE length(\`a.b\`) = 1;

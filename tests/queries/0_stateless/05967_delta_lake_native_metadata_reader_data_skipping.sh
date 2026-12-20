@@ -4,7 +4,7 @@
 # no-msan: the Delta Lake kernel (Rust) is not built with MSan
 
 # File pruning of Delta Lake tables with the native reader of the transaction log
-# (`allow_experimental_delta_lake_native_metadata_reader`), observed through `DeltaLakeScannedFiles` (the files which
+# (`enable_delta_lake_native_metadata_reader`), observed through `DeltaLakeScannedFiles` (the files which
 # are left after skipping by the statistics and by the partition values in the log) and `DeltaLakePartitionPrunedFiles`
 # (the files of them which the partition pruning of ClickHouse removes after that): by the statistics of the files
 # (also when they come from a V2 checkpoint with sidecars, or from the checkpoint of a table with deletion vectors),
@@ -36,7 +36,7 @@ check()
     local query="SELECT count(), sum(cityHash64(*)) FROM deltaLakeLocal('$BASE/$table') WHERE $condition"
     local output result expected
     output=$(${CLICKHOUSE_CLIENT} --session_timezone UTC --use_query_condition_cache 0 \
-        --allow_experimental_delta_lake_native_metadata_reader 1 --query "
+        --enable_delta_lake_native_metadata_reader 1 --query "
         $query SETTINGS log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_${n}';
         $query SETTINGS delta_lake_enable_engine_predicate = 0;")
     result=$(head -n1 <<< "$output")

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Reads the Delta Lake tables under a directory with the native reader of the transaction log
-# (`allow_experimental_delta_lake_native_metadata_reader`) and with delta-kernel-rs, and compares the results:
+# (`enable_delta_lake_native_metadata_reader`) and with delta-kernel-rs, and compares the results:
 # the schema and the data of the latest version, the data of the first version, and the change data feed.
 #
 # Usage: compare_delta_lake_metadata_readers <directory> [<part> <parts>]
@@ -35,8 +35,8 @@ function compare_delta_lake_metadata_readers()
     # in sanitizer builds, and the two readers run at the same time.
     local kernel_output="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_kernel.tsv"
     local native_output="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_native.tsv"
-    $CLICKHOUSE_LOCAL --ignore-error --allow_experimental_delta_lake_native_metadata_reader 0 > "$kernel_output" 2>/dev/null <<< "$queries" &
-    $CLICKHOUSE_LOCAL --ignore-error --allow_experimental_delta_lake_native_metadata_reader 1 > "$native_output" 2>/dev/null <<< "$queries" &
+    $CLICKHOUSE_LOCAL --ignore-error --enable_delta_lake_native_metadata_reader 0 > "$kernel_output" 2>/dev/null <<< "$queries" &
+    $CLICKHOUSE_LOCAL --ignore-error --enable_delta_lake_native_metadata_reader 1 > "$native_output" 2>/dev/null <<< "$queries" &
     wait
 
     {

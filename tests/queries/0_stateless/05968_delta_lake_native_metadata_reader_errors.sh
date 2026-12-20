@@ -4,7 +4,7 @@
 # no-msan: the Delta Lake kernel (Rust) is not built with MSan
 
 # The errors of the native reader of the transaction log of Delta Lake tables
-# (`allow_experimental_delta_lake_native_metadata_reader`) for the tables and the requests that cannot be read.
+# (`enable_delta_lake_native_metadata_reader`) for the tables and the requests that cannot be read.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -17,7 +17,7 @@ function check()
 {
     local description="$1" table="$2" settings="$3" expected="$4"
     echo -n "$description: "
-    $CLICKHOUSE_LOCAL --allow_experimental_delta_lake_native_metadata_reader 1 \
+    $CLICKHOUSE_LOCAL --enable_delta_lake_native_metadata_reader 1 \
         --query "SELECT count() FROM deltaLakeLocal('$DATA/$table') WHERE NOT ignore(*) $settings FORMAT Null" 2>&1 \
         | grep -o -m1 -F "$expected" || echo "no error $expected"
 }
@@ -70,7 +70,7 @@ function check_log()
 {
     local description="$1" table="$2" settings="$3" expected="$4"
     echo -n "$description: "
-    $CLICKHOUSE_CLIENT --allow_experimental_delta_lake_native_metadata_reader 1 \
+    $CLICKHOUSE_CLIENT --enable_delta_lake_native_metadata_reader 1 \
         --query "SELECT count() FROM deltaLakeLocal('$BASE/$table') WHERE NOT ignore(*) $settings FORMAT Null" 2>&1 \
         | grep -o -m1 -F "$expected" || echo "no error $expected"
 }

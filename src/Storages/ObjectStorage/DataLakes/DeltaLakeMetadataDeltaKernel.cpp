@@ -63,7 +63,7 @@ namespace FailPoints
 
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_delta_lake_native_metadata_reader;
+    extern const SettingsBool enable_delta_lake_native_metadata_reader;
     extern const SettingsBool delta_lake_log_metadata;
     extern const SettingsBool allow_delta_lake_writes;
     extern const SettingsBool allow_delta_lake_create_table;
@@ -192,7 +192,7 @@ static std::optional<DeltaLake::TableChangesVersionRange> getChangeDataFeedVersi
 DeltaLake::ITableSnapshotPtr
 DeltaLakeMetadataDeltaKernel::getTableSnapshot(std::optional<SnapshotVersion> version, const ContextPtr & context) const
 {
-    if (context->getSettingsRef()[Setting::allow_experimental_delta_lake_native_metadata_reader])
+    if (context->getSettingsRef()[Setting::enable_delta_lake_native_metadata_reader])
         return getTableSnapshotImpl(version, context);
     return getTableSnapshotImpl(version, /* context */ nullptr);
 }
@@ -326,7 +326,7 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
     const auto snapshot_version = getSnapshotVersion(context->getSettingsRef());
     if (!snapshot_version.has_value())
     {
-        const bool is_native = context->getSettingsRef()[Setting::allow_experimental_delta_lake_native_metadata_reader];
+        const bool is_native = context->getSettingsRef()[Setting::enable_delta_lake_native_metadata_reader];
 
         std::lock_guard lock(snapshots_mutex);
         size_t version = 0;
@@ -364,7 +364,7 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
 DeltaLake::ITableChangesPtr DeltaLakeMetadataDeltaKernel::getTableChanges(
     const DeltaLake::TableChangesVersionRange & version_range, const ContextPtr & context) const
 {
-    if (context->getSettingsRef()[Setting::allow_experimental_delta_lake_native_metadata_reader])
+    if (context->getSettingsRef()[Setting::enable_delta_lake_native_metadata_reader])
     {
         return std::make_shared<DeltaLake::NativeTableChanges>(
             getNativeTableSnapshot(version_range.first, context),
