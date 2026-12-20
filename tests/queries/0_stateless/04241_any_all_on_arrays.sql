@@ -123,9 +123,11 @@ SELECT (1 IS DISTINCT FROM ALL([NULL])) = arrayAll(_a -> 1 IS DISTINCT FROM _a, 
 -- Lambda names in chains and nested forms, and a long chain, which parses in linear time.
 SELECT formatQuerySingleLine('SELECT x < ALL(y) + x < ALL(y) + x LIKE SOME(z)');
 SELECT formatQuerySingleLine('SELECT (x < ALL(f(x < ALL(y)))) < ALL(z)');
+SELECT formatQuerySingleLine('SELECT (1 < ALL(_a1)) < ALL([2])');
 SELECT formatQuerySingleLine('SELECT ((x < ALL(y)) AS _a1) < SOME(z)');
 SELECT formatQuerySingleLine('SELECT (_a1 < ALL(y)) < SOME(z)');
 SELECT formatQuerySingleLine('SELECT (_a99999999999999999999999 + x) < ALL(y)');
 SELECT formatQuerySingleLine('SELECT f(case + x < ALL(y) + case + x < ALL(y))');
 SELECT (1 < ALL([2])) + (1 < ALL([2])) < ALL([3]);
+SELECT (1 < ALL(_a1)) < ALL([2]) FROM (SELECT [2] AS _a1);
 SELECT formatQuery('SELECT ' || repeat('x<ALL(y)+', 20000) || 'x'); -- { serverError TOO_DEEP_AST }
