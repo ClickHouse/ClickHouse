@@ -645,12 +645,18 @@ private:
     static uintptr_t makeFieldList(void * data, uintptr_t capacity_hint)
     {
         ExpressionVisitorData * state = static_cast<ExpressionVisitorData *>(data);
-        return state->makeNewList(capacity_hint);
+        uintptr_t list_id = 0;
+        visitorImpl(*state, [&]() { list_id = state->makeNewList(capacity_hint); });
+        return list_id;
     }
 
     template <typename Func>
     static void visitorImpl(ExpressionVisitorData & data, Func func)
     {
+        /// After the first exception the node lists are incomplete, and `visit` rethrows that exception.
+        if (data.getException())
+            return;
+
         try
         {
             func();
