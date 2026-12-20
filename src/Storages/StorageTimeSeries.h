@@ -165,6 +165,11 @@ private:
     /// Returns the target of the given kind or null if this table has no such target.
     const Target * tryGetTarget(ViewTarget::Kind target_kind) const;
 
+    /// Add this table to and remove it from the tables found by the UUIDs of their inner targets,
+    /// see `clearCachesOfTablesWritingTo`.
+    void registerInnerTargets();
+    void unregisterInnerTargets();
+
     /// Auxiliary recent samples and time ranges targets do not count as owned data targets.
     bool hasInnerRequiredTables() const;
 

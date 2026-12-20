@@ -41,6 +41,7 @@
 #include <Storages/tryGetOwnerTable.h>
 #include <base/insertAtEnd.h>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <boost/algorithm/string.hpp>
 #include <base/EnumReflection.h>
@@ -93,6 +94,24 @@ namespace ErrorCodes
 
 namespace
 {
+    /// The `TimeSeries` tables of the server by the UUIDs of their inner target tables.
+    /// A `TimeSeries` table finds an inner target by its UUID (in a database which has UUIDs), so the target stays its target
+    /// under any name: it can be renamed, moved to another database or exchanged with another table. The name of a table
+    /// therefore doesn't tell which `TimeSeries` table writes to it, and this is the way back from the table to that table.
+    /// A table adds itself at the end of its constructor and removes itself at the beginning of its destructor, so the tables
+    /// found here stay usable while the mutex is held.
+    struct InnerTargetOwners
+    {
+        std::mutex mutex;
+        std::unordered_multimap<UUID, StorageTimeSeries *> owners TSA_GUARDED_BY(mutex);
+    };
+
+    InnerTargetOwners & getInnerTargetOwners()
+    {
+        [[clang::no_destroy]] static InnerTargetOwners inner_target_owners;
+        return inner_target_owners;
+    }
+
     /// Normalizes the create query.
     boost::intrusive_ptr<const ASTCreateQuery> makeNormalizedCreateQuery(
         const ASTCreateQuery & query, const ContextPtr & local_context, LoadingStrictnessLevel mode, bool is_restore_from_backup)
@@ -287,6 +306,9 @@ StorageTimeSeries::StorageTimeSeries(
         storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
+
+    /// It's the last step: the table is found by other threads from now on, and it must not fail after that.
+    registerInnerTargets();
 }
 
 
@@ -296,7 +318,51 @@ UInt64 StorageTimeSeries::getVersion() const
 }
 
 
-StorageTimeSeries::~StorageTimeSeries() = default;
+StorageTimeSeries::~StorageTimeSeries()
+{
+    unregisterInnerTargets();
+}
+
+
+void StorageTimeSeries::registerInnerTargets()
+{
+    try
+    {
+        auto & inner_target_owners = getInnerTargetOwners();
+        std::lock_guard lock{inner_target_owners.mutex};
+        for (const auto & target : targets)
+        {
+            if (target.is_inner_table && target.table_id.hasUUID())
+                inner_target_owners.owners.emplace(target.table_id.uuid, this);
+        }
+    }
+    catch (...)
+    {
+        /// The destructor isn't called for a table whose constructor failed.
+        unregisterInnerTargets();
+        throw;
+    }
+}
+
+void StorageTimeSeries::unregisterInnerTargets()
+{
+    auto & inner_target_owners = getInnerTargetOwners();
+    std::lock_guard lock{inner_target_owners.mutex};
+    for (const auto & target : targets)
+    {
+        if (!target.is_inner_table || !target.table_id.hasUUID())
+            continue;
+
+        auto [begin, end] = inner_target_owners.owners.equal_range(target.table_id.uuid);
+        for (auto it = begin; it != end;)
+        {
+            if (it->second == this)
+                it = inner_target_owners.owners.erase(it);
+            else
+                ++it;
+        }
+    }
+}
 
 
 const StorageTimeSeries::Target * StorageTimeSeries::tryGetTarget(ViewTarget::Kind target_kind) const
@@ -542,7 +608,21 @@ void StorageTimeSeries::clearCachesOfTablesWritingTo(const StorageID & table_id,
             continue;
         }
 
-        /// An inner target is written to by the table owning it.
+        /// An inner target is written to by the table owning it. The owner knows the target by its UUID, whatever its name is now.
+        if (auto uuid = table->getStorageID().uuid; uuid != UUIDHelpers::Nil)
+        {
+            auto & inner_target_owners = getInnerTargetOwners();
+            std::lock_guard lock{inner_target_owners.mutex};
+            auto [begin, end] = inner_target_owners.owners.equal_range(uuid);
+            for (auto it = begin; it != end; ++it)
+            {
+                if (isTimeSeriesVersionSupported(it->second->getVersion()))
+                    it->second->clearCaches();
+            }
+        }
+
+        /// The owner of an inner table is also found by the name of the table: this is how a `TimeSeries` table knows its
+        /// inner targets in a database without UUIDs. A materialized view found this way is followed too, it can be a target.
         if (auto owner = tryGetOwnerStorage(database, id.table_name, local_context))
             tables_to_visit.push_back(owner->getStorageID());
 
