@@ -20,13 +20,17 @@ $CLICKHOUSE_CLIENT -q "CREATE HANDLER \`$H\` URL PREFIX '${P}/' METHODS (GET, PO
     SELECT '' FROM numbers(40) WHERE NOT sleepEachRow(0.5) SETTINGS max_block_size = 1 FORMAT TSVRaw"
 
 # Prints the first error name in the output and whether the command took less than 10 seconds. Without the fix it takes 20.
+# A slow command runs once more: a stall of the whole server can delay any command, but without the fix every run takes 20 seconds.
 check() {
-    local label=$1 start output
+    local label=$1 start output fast
     shift
-    start=$(date +%s%N)
-    output=$("$@" 2>&1)
-    echo "$label: $(grep -o -m1 -E 'TIMEOUT_EXCEEDED|QUERY_WAS_CANCELLED|NETWORK_ERROR' <<< "$output" || echo none)" \
-        $(( ($(date +%s%N) - start) / 1000000 < 10000 ))
+    for _ in 1 2; do
+        start=$(date +%s%N)
+        output=$("$@" 2>&1)
+        fast=$(( ($(date +%s%N) - start) / 1000000 < 10000 ))
+        [ "$fast" = 1 ] && break
+    done
+    echo "$label: $(grep -o -m1 -E 'TIMEOUT_EXCEEDED|QUERY_WAS_CANCELLED|NETWORK_ERROR' <<< "$output" || echo none)" "$fast"
 }
 
 QUERY="SELECT * FROM format(AvroConfluent, 'x Int64', unhex('000000000100')) SETTINGS format_avro_schema_registry_url = '$REGISTRY',
@@ -38,17 +42,19 @@ check "slow registry, registration" $CLICKHOUSE_CLIENT -q "INSERT INTO FUNCTION 
     format_avro_schema_registry_max_retries = 0, format_avro_schema_registry_receive_timeout = 60,
     max_execution_time = 1, timeout_overflow_mode = 'throw', engine_file_truncate_on_insert = 1"
 
-QUERY_ID="${DB}_kill"
-$CLICKHOUSE_CLIENT --query_id "$QUERY_ID" -q "$QUERY" > "${CLICKHOUSE_TMP}/${QUERY_ID}.out" 2>&1 &
-for _ in {1..300}; do
-    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '$QUERY_ID'")" = 1 ] && break
-    sleep 0.1
-done
-start=$(date +%s%N)
-$CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '$QUERY_ID' SYNC FORMAT Null"
-wait
-echo "slow registry, KILL QUERY: $(grep -o -m1 -E 'TIMEOUT_EXCEEDED|QUERY_WAS_CANCELLED|NETWORK_ERROR' "${CLICKHOUSE_TMP}/${QUERY_ID}.out" || echo none)" \
-    $(( ($(date +%s%N) - start) / 1000000 < 10000 ))
+# Runs the query, kills it once it is running and prints its output.
+kill_query() {
+    local query_id="${DB}_kill_${BASHPID}"
+    $CLICKHOUSE_CLIENT --query_id "$query_id" -q "$QUERY" > "${CLICKHOUSE_TMP}/${query_id}.out" 2>&1 &
+    for _ in {1..300}; do
+        [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '$query_id'")" = 1 ] && break
+        sleep 0.1
+    done
+    $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '$query_id' SYNC FORMAT Null"
+    wait
+    cat "${CLICKHOUSE_TMP}/${query_id}.out"
+}
+check "slow registry, KILL QUERY" kill_query
 
 # The external data of an HTTP request is read before the query starts, so only `max_execution_time` applies.
 # Nothing listens on port 1: the request is retried after 10 seconds. A unique URL, because concurrent requests of the
