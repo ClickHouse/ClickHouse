@@ -7256,6 +7256,19 @@ With `aggregate_functions_null_for_empty = 1` the result would be:
 └───────────────┴──────────────┘
 ```
 )", 0) \
+    DECLARE(Bool, lag_lead_use_nulls, false, R"(
+Changes what the window functions [`lag`](/reference/functions/window-functions/lag) and [`lead`](/reference/functions/window-functions/lead) return for a row outside the partition when they are called without the `default` argument.
+
+Possible values:
+
+- 0 - The default value of the argument type is returned.
+- 1 - The functions behave as the SQL standard says: the result type is converted to [Nullable](/reference/data-types/nullable) and [NULL](/reference/syntax#null) is returned. A type that cannot be inside `Nullable`, such as `Array` or `Map`, keeps the default value of the type.
+
+An explicit `default` argument and the functions `lagInFrame` and `leadInFrame` are not affected.
+
+Available since version 27.1.
+)", IMPORTANT, \
+        {"27.1", false, false, "New setting to make `lag` and `lead` without the `default` argument return `NULL` for a row outside the partition, as the SQL standard requires."}) \
     DECLARE(AggregateFunctionInputFormat, aggregate_function_input_format, "state", R"(
 How the input formats read columns of the `AggregateFunction` type.
 
@@ -10497,7 +10510,7 @@ When the ratio of rows containing NULL values to the total number of rows exceed
     DECLARE(Bool, short_circuit_function_evaluation_reorder_arguments, true, R"(
 Allows changing the order in which the arguments of the [and](/reference/functions/regular-functions/logical-functions#and) and [or](/reference/functions/regular-functions/logical-functions#or) functions are evaluated with [short-circuit evaluation](#short_circuit_function_evaluation), when it does not change the result and does not introduce exceptions.
 
-- If the first argument is computationally heavy and another argument is cheap, the cheap argument is evaluated first, and the heavy one is evaluated only on the rows where the result is not yet decided. For example, in `WHERE JSONExtractString(json, 'a') = 'x' AND id < 100` the JSON is parsed only for the rows with `id < 100`.
+- If the first argument is computationally heavy and another argument is cheap, the cheap argument is evaluated first, and the heavy one is evaluated only on the rows where the result is not yet decided. For example, in `WHERE JSONExtractString(json, 'a') = 'x' AND id < 100` the JSON is parsed only for the rows with `id < 100`. If the heavy argument, or a part of it, is also used elsewhere in the query, for example in several `countIf` conditions, the order is kept when that avoids evaluating it once per use.
 - The arguments that are evaluated lazily and cannot throw an exception are evaluated in the order of increasing time per row they decide, as measured on the previous blocks. The arguments that can throw an exception keep all the arguments that precede them in front of them, so that, for example, `x != 0 AND intDiv(1, x) > 0` never divides by zero.
 )", 0, \
         {"26.10", false, true, "New setting."}) \
@@ -12620,6 +12633,13 @@ Consider pushing partial aggregation below a join (eager aggregation) as a cost-
 Takes effect only together with `enable_cascades_optimizer = 1` and `make_distributed_plan = 1`.
 )", BETA, \
         {"26.9", false, true, "New setting to consider pushing partial aggregation below a join (eager aggregation) in the Cascades optimizer."}) \
+    DECLARE(Bool, cascades_distinct_aggregation_split, true, R"(
+Consider computing a `uniqExact(x)` without `GROUP BY` (so also a `count(DISTINCT x)`) as a count over an aggregation by `x`, as a cost-based alternative in the Cascades optimizer. The nodes then shuffle the distinct values by their hash and each node counts its own, so no single node merges all the values.
+Applies to arguments that are integers, `Date`, `Date32`, `DateTime`, enums, `UUID` or `IPv4`.
+The query can have the aggregate functions `count`, `sum`, `min`, `max` and `avg` of numbers beside the `uniqExact`, also with the `-If` combinator. The aggregation by `x` then computes their states for each value of `x`.
+Takes effect only together with `enable_cascades_optimizer = 1` and `make_distributed_plan = 1`.
+)", BETA, \
+        {"27.1", false, true, "New setting to compute a `uniqExact` without `GROUP BY` as a count over an aggregation by its argument in the Cascades optimizer."}) \
     DECLARE(Bool, enable_join_runtime_filters, true, R"(
 Filter left side by set of JOIN keys collected from the right side at runtime.
 )", 0, \
