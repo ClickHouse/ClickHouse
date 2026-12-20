@@ -7,42 +7,42 @@
       "versionId": "9cbe33c1dbb615c7d8632c847277cf81e8fa71f0376e101f3c1b96ac8c9896e3",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-19T21:03:35.177Z",
+          "updatedAt": "2026-12-20T03:27:41.872Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ja": {
-          "updatedAt": "2026-12-19T21:03:35.319Z",
+          "updatedAt": "2026-12-20T03:27:41.995Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ko": {
-          "updatedAt": "2026-12-19T21:03:35.433Z",
+          "updatedAt": "2026-12-20T03:27:42.101Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-19T21:03:35.538Z",
+          "updatedAt": "2026-12-20T03:27:42.216Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ru": {
-          "updatedAt": "2026-12-19T21:03:35.641Z",
+          "updatedAt": "2026-12-20T03:27:42.320Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "zh": {
-          "updatedAt": "2026-12-19T21:03:35.745Z",
+          "updatedAt": "2026-12-20T03:27:42.423Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ar": {
-          "updatedAt": "2026-12-19T21:03:35.848Z",
+          "updatedAt": "2026-12-20T03:27:42.525Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "fr": {
-          "updatedAt": "2026-12-19T21:03:35.951Z",
+          "updatedAt": "2026-12-20T03:27:42.628Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         }
@@ -149352,47 +149352,47 @@
     },
     {
       "fileId": "c835fff048d7d33cc16922316d70d908bf0979ea2248d9c54374c9a89bb358c4",
-      "versionId": "b3e230653f95035438eafe484fd69af9558fa0d88be626499019a1a3b7c09a16",
+      "versionId": "1a6db69af3b6c578849d8bdc0477d638841d8e00244f7bb0221c057029d3f548",
       "translations": {
-        "zh": {
-          "updatedAt": "2026-12-07T16:21:54.622Z",
-          "fileName": "zh/concepts/features/operations/select/join-algorithms.mdx",
-          "postProcessHash": "76aab9e243b7f1866de1f7ae07dbb62f5a909f258ce2460e05d02397bdc80774"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-07T16:21:54.622Z",
-          "fileName": "pt-BR/concepts/features/operations/select/join-algorithms.mdx",
-          "postProcessHash": "b15317f2a4a0336d1be207f4c129ed83276746b0a3011425c4827923a010ab50"
-        },
-        "es": {
-          "updatedAt": "2026-12-07T16:21:54.622Z",
-          "fileName": "es/concepts/features/operations/select/join-algorithms.mdx",
-          "postProcessHash": "06bca90b311eba3b4f7e5b33721053a70b86d34e1e85ec1a47310280787e1243"
-        },
-        "ru": {
-          "updatedAt": "2026-12-07T16:21:54.623Z",
-          "fileName": "ru/concepts/features/operations/select/join-algorithms.mdx",
-          "postProcessHash": "e3442473277bb77f3a0d056c8e5f0b74faa69a4054d6ef13e1f19f5e5de8fce9"
-        },
         "fr": {
-          "updatedAt": "2026-12-07T16:21:54.623Z",
+          "updatedAt": "2026-12-20T03:27:48.307Z",
           "fileName": "fr/concepts/features/operations/select/join-algorithms.mdx",
-          "postProcessHash": "3a9b840aeb629c08d9cc8a3ad14bb3864503aff850991e0ae90bffe85c20dd4e"
-        },
-        "ja": {
-          "updatedAt": "2026-12-07T16:21:54.623Z",
-          "fileName": "ja/concepts/features/operations/select/join-algorithms.mdx",
-          "postProcessHash": "f8f80cc68f58d070bd87bce50fe6966ecbdfbac4c34ad0f4a979fbdeb8dd26c6"
+          "postProcessHash": "3f9dbefa04172971ba9baaabfcd9546d29e13d1d0a668682dacddd4a84555e32"
         },
         "ko": {
-          "updatedAt": "2026-12-07T16:21:54.624Z",
+          "updatedAt": "2026-12-20T03:27:48.308Z",
           "fileName": "ko/concepts/features/operations/select/join-algorithms.mdx",
-          "postProcessHash": "a49d73ae37dcef7005ab813ee4262da0ed94f189439bff0735bc676b8e8c98de"
+          "postProcessHash": "df8fe605791cc17d51cf4a49a12f8b1b1e2f96a4522bbecbdb448dd8771f33c9"
+        },
+        "zh": {
+          "updatedAt": "2026-12-20T03:27:48.308Z",
+          "fileName": "zh/concepts/features/operations/select/join-algorithms.mdx",
+          "postProcessHash": "03a8442f94d1eed8ab2b8bd0669d339b2e9d7bebb2f8f98f5a63ae14d4a80e82"
         },
         "ar": {
-          "updatedAt": "2026-12-07T16:21:54.624Z",
+          "updatedAt": "2026-12-20T03:27:48.309Z",
           "fileName": "ar/concepts/features/operations/select/join-algorithms.mdx",
-          "postProcessHash": "1e179c58187f87a8543eb248afad6bed1c639ef809af54bef47b764cc54cd66a"
+          "postProcessHash": "bba9d3cf235d0fe417f11f926465b7eab7199eadfad424f3532c9a6970d267b2"
+        },
+        "es": {
+          "updatedAt": "2026-12-20T03:27:48.309Z",
+          "fileName": "es/concepts/features/operations/select/join-algorithms.mdx",
+          "postProcessHash": "e45d68ebea8763b2502f1fa688580feb95d3f66975e1ea6f50909ee66da9ed57"
+        },
+        "ja": {
+          "updatedAt": "2026-12-20T03:27:48.309Z",
+          "fileName": "ja/concepts/features/operations/select/join-algorithms.mdx",
+          "postProcessHash": "20456b393763d181e18e893122d0d5f3ae7df57d24829b0471c7d1d3f31c8edf"
+        },
+        "ru": {
+          "updatedAt": "2026-12-20T03:27:48.310Z",
+          "fileName": "ru/concepts/features/operations/select/join-algorithms.mdx",
+          "postProcessHash": "05697d912d853b5339860209b3d9c06a55d0b2dd7eab01e33a493dc2d83a6b7e"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-20T03:27:48.310Z",
+          "fileName": "pt-BR/concepts/features/operations/select/join-algorithms.mdx",
+          "postProcessHash": "725c66acf1046ceebe0b720c8f87cf9ea8488139c921e99dc3e3992799928c59"
         }
       },
       "fileName": "concepts/features/operations/select/join-algorithms.mdx"

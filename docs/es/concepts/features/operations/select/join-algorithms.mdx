@@ -172,7 +172,7 @@ La siguiente tabla muestra los tipos de unión que admite cada algoritmo para ca
 Además, se aplican las siguientes reglas:
 
 * Los JOIN `ANY FULL` se rechazan antes de seleccionar el algoritmo, sea cual sea.
-* Los JOIN `ASOF` solo son compatibles con `hash` y `full_sorting_merge`. `parallel_full_sorting_merge` ejecuta un JOIN `ASOF` como un único JOIN `full_sorting_merge`.
+* Los JOIN `ASOF` solo son compatibles con `hash` y `full_sorting_merge`. `parallel_full_sorting_merge` ejecuta un JOIN `ASOF` como `full_sorting_merge`. Desde la versión 27.1, `query_plan_join_shard_by_pk_ranges` también divide un JOIN `ASOF`, aunque solo por sus claves de igualdad.
 * `partial_merge` admite JOIN `RIGHT` y `FULL` únicamente con estrictez `ALL`.
 * La alternativa de respaldo de bucle anidado por bloques no admite JOIN `ASOF`, `PASTE` ni `ANY FULL`.
 * Solo `hash` y su alias `parallel_hash` admiten varias claves de join combinadas con `OR` en la cláusula `ON`. El valor `auto` ejecuta estos JOIN con `hash`.

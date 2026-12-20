@@ -172,7 +172,7 @@ doc_type: 'guide'
 此外，还需遵循以下规则：
 
 * 无论使用哪种算法，`ANY FULL` JOIN 都会在选择算法之前被拒绝。
-* 只有 `hash` 和 `full_sorting_merge` 支持 `ASOF` JOIN。`parallel_full_sorting_merge` 会将 `ASOF` JOIN 作为单个 `full_sorting_merge` JOIN 执行。
+* 只有 `hash` 和 `full_sorting_merge` 支持 `ASOF` JOIN。`parallel_full_sorting_merge` 会将 `ASOF` JOIN 作为 `full_sorting_merge` 执行。自 27.1 版本起，`query_plan_join_shard_by_pk_ranges` 也会拆分 `ASOF` JOIN，但仅依据其等值连接键进行拆分。
 * `partial_merge` 仅在 `ALL` 严格性下支持 `RIGHT` 和 `FULL` JOIN。
 * 作为回退方案的块嵌套循环不支持 `ASOF`、`PASTE` 和 `ANY FULL` JOIN。
 * 只有 `hash` 及其别名 `parallel_hash` 支持在 `ON` 子句中用 `OR` 组合多个连接键。取值为 `auto` 时，此类 JOIN 会使用 `hash` 执行。

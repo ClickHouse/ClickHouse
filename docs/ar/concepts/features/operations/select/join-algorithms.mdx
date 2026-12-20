@@ -167,12 +167,12 @@ doc_type: 'guide'
 | `full_sorting_merge`, `parallel_full_sorting_merge` | `INNER`, `LEFT`, `RIGHT`, `FULL` | `INNER`, `LEFT`, `RIGHT` |                 |                 | `INNER`, `LEFT` |
 | `partial_merge`                                     | `INNER`, `LEFT`, `RIGHT`, `FULL` | `INNER`, `LEFT`          | `LEFT`          |                 |                 |
 | `inequality`                                        | `INNER`, `LEFT`, `RIGHT`, `FULL` |                          | `LEFT`, `RIGHT` | `LEFT`, `RIGHT` |                 |
-| الآلية الاحتياطية block nested loop | `INNER`, `LEFT`, `RIGHT`, `FULL` | `INNER`, `LEFT`, `RIGHT` | `LEFT`, `RIGHT` | `LEFT`, `RIGHT` |                 |
+| الآلية الاحتياطية block nested loop                 | `INNER`, `LEFT`, `RIGHT`, `FULL` | `INNER`, `LEFT`, `RIGHT` | `LEFT`, `RIGHT` | `LEFT`, `RIGHT` |                 |
 
 وتنطبق كذلك القواعد التالية:
 
 * تُرفض عمليات `ANY FULL` JOIN قبل اختيار أي خوارزمية، أيًّا كانت الخوارزمية.
-* لا تدعم عمليات `ASOF` JOIN سوى الخوارزميتين `hash` و`full_sorting_merge`. أما `parallel_full_sorting_merge` فتنفّذ عملية `ASOF` JOIN بوصفها عملية `full_sorting_merge` JOIN واحدة.
+* لا تدعم عمليات `ASOF` JOIN سوى الخوارزميتين `hash` و`full_sorting_merge`. أما `parallel_full_sorting_merge` فتنفّذ عملية `ASOF` JOIN بوصفها `full_sorting_merge`. وبدءًا من الإصدار 27.1، يقسّم الإعداد `query_plan_join_shard_by_pk_ranges` أيضًا عملية `ASOF` JOIN، وذلك وفق مفاتيح المساواة الخاصة بها فقط.
 * لا تدعم `partial_merge` عمليات `RIGHT` و`FULL` JOIN إلا مع الصرامة `ALL`.
 * لا تدعم الآلية الاحتياطية block nested loop عمليات `ASOF` أو `PASTE` أو `ANY FULL` JOIN.
 * لا تدعم مفاتيحَ الربط المتعددة المجمّعة باستخدام `OR` في عبارة `ON` سوى الخوارزمية `hash` واسمها البديل `parallel_hash`. وتنفّذ القيمة `auto` عمليات JOIN هذه باستخدام `hash`.
