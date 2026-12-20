@@ -1,3 +1,4 @@
+#include <Common/Exception.h>
 #include <Common/HiddenSecret.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/CurrentThread.h>
@@ -5,12 +6,19 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
+#include <Common/HashTable/HashMap.h>
 
 #include <algorithm>
 #include <array>
+#include <limits>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int TOO_LARGE_STRING_SIZE;
+}
 
 /// Whether `authority` is `host [ ":" port ]` of RFC 3986, sections 3.2.2 and 3.2.3.
 static constexpr bool isURIHostAndPort(std::string_view authority)
@@ -538,25 +546,10 @@ std::optional<String> maskAzureSecretsInText(std::string_view text)
 
 using SecretRange = std::pair<size_t, size_t>;
 
-template <typename Ranges, typename Secrets>
-std::optional<String> maskSecretValues(std::string_view text, const Secrets & secrets, bool whole_words, size_t limit)
+/// `text` with `ranges` replaced by `[HIDDEN]` and cut to `limit`, or nothing when there are no ranges.
+template <typename Ranges>
+std::optional<String> maskRanges(std::string_view text, Ranges & ranges, size_t limit)
 {
-    Ranges ranges;
-    for (std::string_view secret : secrets)
-    {
-        if (secret.empty())
-            continue;
-        for (size_t position = text.find(secret); position < limit; position = text.find(secret, position + 1))
-        {
-            const size_t end = position + secret.size();
-            /// A value that starts or ends with a non-word character, like `\t` escaped, cannot be a part of a longer word on that side.
-            if (whole_words
-                && ((position > 0 && isWordCharASCII(secret.front()) && isWordCharASCII(text[position - 1]))
-                    || (end < text.size() && isWordCharASCII(secret.back()) && isWordCharASCII(text[end]))))
-                continue;
-            ranges.emplace_back(position, end);
-        }
-    }
     if (ranges.empty())
         return std::nullopt;
 
@@ -591,14 +584,223 @@ std::optional<String> maskQuerySecretsInText(std::string_view text)
         return std::nullopt;
 
     /// Not `VectorWithMemoryTracking`: this runs while an exception is constructed, which must not throw another one.
-    return maskSecretValues<std::vector<SecretRange>>(text, *secrets, true, std::string_view::npos);
+    std::vector<SecretRange> ranges;
+    secrets->find(text, ranges);
+    return maskRanges(text, ranges, std::string_view::npos);
 }
 
+}
+
+namespace
+{
+
+/// The values of `values` in `text`, not as part of a longer word. A value that starts or ends with a non-word character,
+/// like `\t` escaped, cannot be a part of a longer word on that side.
+void findOneByOne(const Strings & values, std::string_view text, std::vector<SecretRange> & ranges)
+{
+    for (std::string_view value : values)
+    {
+        if (value.empty())
+            continue;
+        for (size_t begin = text.find(value); begin != std::string_view::npos; begin = text.find(value, begin + 1))
+        {
+            const size_t end = begin + value.size();
+            if ((begin == 0 || !isWordCharASCII(value.front()) || !isWordCharASCII(text[begin - 1]))
+                && (end == text.size() || !isWordCharASCII(value.back()) || !isWordCharASCII(text[end])))
+                ranges.emplace_back(begin, end);
+        }
+    }
+}
+
+}
+
+/// A node is a prefix of some values: the root, 0, is the empty one. The first child of a node is usually created right
+/// after it, as the next byte of the same value: it is the next node, and only the other children are in a hash table.
+struct QuerySecrets::Automaton
+{
+    static constexpr UInt8 HAS_NEXT_CHILD = 1;
+    static constexpr UInt8 HAS_OTHER_CHILDREN = 2;
+    static constexpr UInt8 IS_VALUE = 4;
+
+    std::array<UInt32, 256> root_children{};
+    VectorWithMemoryTracking<UInt8> flags;
+    /// The byte of the child that is the next node.
+    VectorWithMemoryTracking<UInt8> next_child_byte;
+    /// Under `node << 8 | byte`.
+    HashMap<UInt64, UInt32> other_children;
+    VectorWithMemoryTracking<UInt32> depth;
+    /// The node of the longest proper suffix that is a node too.
+    VectorWithMemoryTracking<UInt32> fail;
+    /// The size of the longest value that is a proper suffix of the node and starts with or follows a byte that is not a
+    /// word character, or 0.
+    VectorWithMemoryTracking<UInt32> word_suffix_value_size;
+
+    [[nodiscard]] UInt32 child(UInt32 node, UInt8 byte) const
+    {
+        if (node == 0)
+            return root_children[byte];
+        if ((flags[node] & HAS_NEXT_CHILD) && next_child_byte[node] == byte)
+            return node + 1;
+        if (flags[node] & HAS_OTHER_CHILDREN)
+        {
+            const auto * it = other_children.find(UInt64(node) << 8 | byte);
+            return it ? it->getMapped() : 0;
+        }
+        return 0;
+    }
+
+    explicit Automaton(const Strings & sorted_values)
+    {
+        VectorWithMemoryTracking<UInt32> parent{0};
+        VectorWithMemoryTracking<UInt8> last_byte{0};
+        VectorWithMemoryTracking<UInt8> first_byte{0};
+        flags.push_back(0);
+        next_child_byte.push_back(0);
+        depth.push_back(0);
+        for (const auto & value : sorted_values)
+        {
+            UInt32 node = 0;
+            for (const char c : value)
+            {
+                const auto byte = static_cast<UInt8>(c);
+                if (const UInt32 existing = child(node, byte))
+                {
+                    node = existing;
+                    continue;
+                }
+                const auto created = static_cast<UInt32>(parent.size());
+                if (node == 0)
+                {
+                    root_children[byte] = created;
+                }
+                else if (node + 1 == created && !(flags[node] & HAS_NEXT_CHILD))
+                {
+                    flags[node] |= HAS_NEXT_CHILD;
+                    next_child_byte[node] = byte;
+                }
+                else
+                {
+                    other_children[UInt64(node) << 8 | byte] = created;
+                    flags[node] |= HAS_OTHER_CHILDREN;
+                }
+                parent.push_back(node);
+                last_byte.push_back(byte);
+                first_byte.push_back(node == 0 ? byte : first_byte[node]);
+                flags.push_back(0);
+                next_child_byte.push_back(0);
+                depth.push_back(depth[node] + 1);
+                node = created;
+            }
+            if (node != 0)
+                flags[node] |= IS_VALUE;
+        }
+
+        /// The links of a node come from the links of shorter nodes.
+        VectorWithMemoryTracking<UInt32> depth_begin(sorted_values.empty() ? 2 : std::ranges::max(sorted_values, {}, &String::size).size() + 2, 0);
+        for (const UInt32 node_depth : depth)
+            ++depth_begin[node_depth + 1];
+        for (size_t i = 1; i < depth_begin.size(); ++i)
+            depth_begin[i] += depth_begin[i - 1];
+        VectorWithMemoryTracking<UInt32> by_depth(parent.size());
+        for (UInt32 node = 0; node < parent.size(); ++node)
+            by_depth[depth_begin[depth[node]]++] = node;
+
+        /// The byte of the node before its `fail` suffix.
+        VectorWithMemoryTracking<UInt8> byte_before_fail(parent.size(), 0);
+        fail.assign(parent.size(), 0);
+        word_suffix_value_size.assign(parent.size(), 0);
+        for (const UInt32 node : by_depth)
+        {
+            if (depth[node] <= 1)
+                continue;
+            const UInt32 node_parent = parent[node];
+            UInt32 link_owner = node_parent;
+            UInt32 link = fail[node_parent];
+            while (link != 0 && !child(link, last_byte[node]))
+            {
+                link_owner = link;
+                link = fail[link];
+            }
+            const UInt32 suffix = child(link, last_byte[node]);
+            fail[node] = suffix;
+            if (suffix == 0)
+                continue;
+            /// The suffix of the parent that `suffix` extends follows the byte that it follows in a node it is the `fail` of.
+            const UInt8 before = link == 0 ? last_byte[node_parent] : byte_before_fail[link_owner];
+            byte_before_fail[node] = before;
+            word_suffix_value_size[node] = (flags[suffix] & IS_VALUE)
+                    && (!isWordCharASCII(static_cast<char>(before)) || !isWordCharASCII(static_cast<char>(first_byte[suffix])))
+                ? depth[suffix]
+                : word_suffix_value_size[suffix];
+        }
+    }
+};
+
+QuerySecrets::QuerySecrets(Strings values_)
+    : values(std::move(values_))
+{
+    std::ranges::sort(values);
+    values.erase(std::unique(values.begin(), values.end()), values.end());
+    size_t total_size = 0;
+    for (const auto & value : values)
+        total_size += value.size();
+    /// Small values are looked for one by one, without the memory of the automaton.
+    if (total_size <= MAX_TOTAL_SIZE_TO_FIND_ONE_BY_ONE)
+        return;
+    /// A node for every byte, and its number in `UInt32`.
+    if (total_size >= std::numeric_limits<UInt32>::max())
+        throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "The values that the query hides are too large: {} bytes", total_size);
+    automaton = std::make_unique<const Automaton>(values);
+}
+
+QuerySecrets::~QuerySecrets() = default;
+
+void QuerySecrets::find(std::string_view text, std::vector<std::pair<size_t, size_t>> & ranges) const
+{
+    if (!automaton)
+    {
+        findOneByOne(values, text, ranges);
+        return;
+    }
+
+    const Automaton & a = *automaton;
+    UInt32 node = 0;
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        const auto byte = static_cast<UInt8>(text[i]);
+        UInt32 next = a.child(node, byte);
+        while (!next && node != 0)
+        {
+            node = a.fail[node];
+            next = a.child(node, byte);
+        }
+        node = next;
+
+        /// The longest value that ends here and starts a word covers the shorter ones. They all end with `text[i]`.
+        const size_t end = i + 1;
+        if (node == 0 || (end < text.size() && isWordCharASCII(text[i]) && isWordCharASCII(text[end])))
+            continue;
+        const size_t node_size = a.depth[node];
+        const size_t begin = end - node_size;
+        if ((a.flags[node] & Automaton::IS_VALUE)
+            && (begin == 0 || !isWordCharASCII(text[begin]) || !isWordCharASCII(text[begin - 1])))
+            ranges.emplace_back(end - node_size, end);
+        else if (const size_t size = a.word_suffix_value_size[node])
+            ranges.emplace_back(end - size, end);
+    }
 }
 
 std::optional<String> maskSecretValuesInText(std::string_view text, std::span<const std::string_view> secrets, size_t limit)
 {
-    return maskSecretValues<VectorWithMemoryTracking<SecretRange>>(text, secrets, false, limit);
+    VectorWithMemoryTracking<SecretRange> ranges;
+    for (std::string_view secret : secrets)
+    {
+        if (secret.empty())
+            continue;
+        for (size_t position = text.find(secret); position < limit; position = text.find(secret, position + 1))
+            ranges.emplace_back(position, position + secret.size());
+    }
+    return maskRanges(text, ranges, limit);
 }
 
 std::optional<String> maskCredentialsInText(std::string_view text)
@@ -746,7 +948,18 @@ Strings collectHiddenValues(std::string_view unmasked, std::string_view masked)
         {
             j += HIDDEN_SECRET.size();
             const std::string_view anchor = anchor_at(j);
-            size_t value_end = anchor.empty() ? unmasked.size() : unmasked.find(anchor, i);
+            /// A quoted marker can hide literals and an expression, like `'x', 'k', unhex('...')`: the anchor can follow an inner literal.
+            const size_t marker_begin = j - HIDDEN_SECRET.size();
+            size_t expression_end = std::string_view::npos;
+            if (marker_begin > 0 && masked[marker_begin - 1] == '\'' && anchor.starts_with('\'') && i > 0
+                && unmasked[i - 1] == '\'')
+                expression_end = find_expression_end(i - 1, anchor_at(j + 1));
+            /// With an expression, the value is a literal only if the anchor is right before its end: looking further
+            /// would scan the rest of the query for every marker.
+            const std::string_view searched = expression_end == std::string_view::npos
+                ? unmasked
+                : unmasked.substr(0, expression_end - 1 + anchor.size());
+            size_t value_end = anchor.empty() ? unmasked.size() : searched.find(anchor, i);
             /// A quote escaped with an odd number of backslashes is inside the hidden literal, like the `')` of
             /// `'abc\')def'`, not after it.
             if (anchor.starts_with('\''))
@@ -759,22 +972,15 @@ Strings collectHiddenValues(std::string_view unmasked, std::string_view masked)
                     return backslashes % 2 == 1;
                 };
                 while (value_end != std::string_view::npos && is_escaped(value_end))
-                    value_end = unmasked.find(anchor, value_end + 1);
+                    value_end = searched.find(anchor, value_end + 1);
             }
-            /// A quoted marker can hide literals and an expression, like `'x', 'k', unhex('...')`: the anchor can follow an inner literal.
-            const size_t marker_begin = j - HIDDEN_SECRET.size();
-            if (marker_begin > 0 && masked[marker_begin - 1] == '\'' && anchor.starts_with('\'') && i > 0
-                && unmasked[i - 1] == '\'')
+            if (expression_end != std::string_view::npos
+                && (value_end == std::string_view::npos || expression_end != value_end + 1))
             {
-                const size_t expression_end = find_expression_end(i - 1, anchor_at(j + 1));
-                if (expression_end != std::string_view::npos
-                    && (value_end == std::string_view::npos || expression_end != value_end + 1))
-                {
-                    add_with_literals(unmasked.substr(i - 1, expression_end - (i - 1)), /*in_literal=*/ false);
-                    j += 1;
-                    i = expression_end;
-                    continue;
-                }
+                add_with_literals(unmasked.substr(i - 1, expression_end - (i - 1)), /*in_literal=*/ false);
+                j += 1;
+                i = expression_end;
+                continue;
             }
             if (value_end == std::string_view::npos)
                 break;
