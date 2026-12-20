@@ -268,8 +268,10 @@ String DatabaseURL::getTableURL(const String & name) const
     return resolved;
 }
 
-bool DatabaseURL::checkFileURLExists(const String & url, ContextPtr context_, bool throw_on_error) const
+bool DatabaseURL::checkFileURLExists(const String & url, ContextPtr context_, MissingFile missing_file) const
 {
+    const bool throw_on_error = missing_file != MissingFile::ReturnFalse;
+
     if (classifyURLScheme(url) != URLSchemeTarget::File)
         return true;
 
@@ -331,11 +333,21 @@ bool DatabaseURL::checkFileURLExists(const String & url, ContextPtr context_, bo
     /// does. Answering with the presence of the archive alone would claim a table for a member that
     /// is not there, and its resolution would fail with a schema inference error instead of
     /// reporting the missing table, as this database does for a plain path.
-    if (!path_in_archive.empty() && !archiveContainsFile(path, path_in_archive))
+    if (!path_in_archive.empty())
     {
-        if (throw_on_error)
-            throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "File does not exist inside the archive {}: {}", path, path_in_archive);
-        return false;
+        /// The lookup whose failure is explained has already read the archive and has not found the file
+        /// in it. The archive is not read once more to learn the same: an archive without an index, such
+        /// as a compressed `tar`, is read to its end. A member glob is never looked for, as in the lookup.
+        const bool is_in_archive = missing_file == MissingFile::Explain
+            ? containsGlobs(path_in_archive)
+            : archiveContainsFile(path, path_in_archive);
+
+        if (!is_in_archive)
+        {
+            if (throw_on_error)
+                throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "File does not exist inside the archive {}: {}", path, path_in_archive);
+            return false;
+        }
     }
 
     return true;
@@ -352,7 +364,7 @@ StoragePtr DatabaseURL::getTableImpl(const String & name, ContextPtr context_, b
         return {};
     }
 
-    if (!checkFileURLExists(url, context_, throw_on_error))
+    if (!checkFileURLExists(url, context_, throw_on_error ? MissingFile::Throw : MissingFile::ReturnFalse))
         return {};
 
     /// The delegate of a `file://` table must not be constructed without the read source grant
@@ -377,7 +389,7 @@ bool DatabaseURL::isTableExist(const String & name, ContextPtr context_) const
     /// resource would require a network request, which is too heavy (and has side effects)
     /// for this method. For `file://` URLs the existence of the file is checked.
     const String url = getTableURL(name);
-    return !url.empty() && checkFileURLExists(url, context_, /* throw_on_error */ false);
+    return !url.empty() && checkFileURLExists(url, context_, MissingFile::ReturnFalse);
 }
 
 StoragePtr DatabaseURL::getTable(const String & name, ContextPtr context_) const
@@ -395,13 +407,18 @@ StoragePtr DatabaseURL::tryGetTable(const String & name, ContextPtr context_) co
     return getTableImpl(name, context_, false);
 }
 
-bool DatabaseURL::canExplainMissingTable(const String & name, ContextPtr /*context*/) const
+void DatabaseURL::throwIfCanExplainMissingTable(const String & name, ContextPtr context_) const
 {
     if (name.find_first_of("./") == String::npos)
-        return false;
+        return;
 
     const String url = getTableURL(name);
-    return !url.empty() && classifyURLScheme(url) == URLSchemeTarget::File;
+    if (url.empty() || classifyURLScheme(url) != URLSchemeTarget::File)
+        return;
+
+    /// Nothing is thrown if the file is there now, or if it must not be probed (for example, without the
+    /// read source grant): the caller then reports the table as unknown.
+    checkFileURLExists(url, context_, MissingFile::Explain);
 }
 
 ASTPtr DatabaseURL::getCreateDatabaseQueryImpl() const

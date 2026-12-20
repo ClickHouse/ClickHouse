@@ -40,8 +40,8 @@ public:
 
     /// A name that resolves to a `file://` URL and contains `.` or `/` is written as a path to a file,
     /// for example `'data.json'` or `'dir/data.csv'`: an unquoted identifier contains neither.
-    /// `getTable` then reports the missing file with its resolved path.
-    bool canExplainMissingTable(const String & name, ContextPtr context) const override;
+    /// Such a table is missing because its file is, which is reported with the resolved path of the file.
+    void throwIfCanExplainMissingTable(const String & name, ContextPtr context) const override;
 
     bool shouldBeEmptyOnDetach() const override { return false; }
 
@@ -64,11 +64,22 @@ private:
     /// (it has no scheme, and there is no base URL to resolve it against).
     String getTableURL(const String & name) const;
 
+    /// What `checkFileURLExists` does about a file that is not there.
+    enum class MissingFile : uint8_t
+    {
+        ReturnFalse,
+        Throw,
+        /// The table has just been looked for and not found, and now the reason is asked for. Throws it like
+        /// `Throw`, but takes it from the state of the filesystem alone: an archive that is there is not read
+        /// again to look for the file inside it, because the failed lookup has already not found it there.
+        Explain,
+    };
+
     /// For `file://` URLs the existence of the file can be checked cheaply, so a name is only
     /// claimed as a table of this database when the file exists (like in DatabaseFilesystem).
     /// For remote schemes the check would require a network request, so any name that resolves
     /// to a URL is claimed, and access errors propagate from the delegate engine.
-    bool checkFileURLExists(const String & url, ContextPtr context, bool throw_on_error) const;
+    bool checkFileURLExists(const String & url, ContextPtr context, MissingFile missing_file) const;
 
     StoragePtr getTableImpl(const String & name, ContextPtr context, bool throw_on_error) const;
 

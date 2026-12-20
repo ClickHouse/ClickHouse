@@ -75,28 +75,10 @@ StoragePtr DatabaseOverlay::tryGetTable(const String & table_name, ContextPtr co
     return result;
 }
 
-StoragePtr DatabaseOverlay::getTable(const String & table_name, ContextPtr context_) const
-{
-    if (auto result = tryGetTable(table_name, context_))
-        return result;
-
-    for (const auto & db : databases)
-    {
-        if (db->canExplainMissingTable(table_name, context_))
-            return db->getTable(table_name, context_);
-    }
-
-    return IDatabase::getTable(table_name, context_);
-}
-
-bool DatabaseOverlay::canExplainMissingTable(const String & table_name, ContextPtr context_) const
+void DatabaseOverlay::throwIfCanExplainMissingTable(const String & table_name, ContextPtr context_) const
 {
     for (const auto & db : databases)
-    {
-        if (db->canExplainMissingTable(table_name, context_))
-            return true;
-    }
-    return false;
+        db->throwIfCanExplainMissingTable(table_name, context_);
 }
 
 void DatabaseOverlay::createTable(ContextPtr context_, const String & table_name, const StoragePtr & table, const ASTPtr & query)

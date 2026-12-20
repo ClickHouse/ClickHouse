@@ -330,10 +330,13 @@ public:
 
     virtual StoragePtr getTable(const String & name, ContextPtr context) const;
 
-    /// Whether `getTable` of this database, called for a table `name` that `tryGetTable` did not find,
-    /// throws an exception that tells why the table is missing (for example, that the file the name
-    /// refers to does not exist), which is more precise than the caller's own `UNKNOWN_TABLE`.
-    virtual bool canExplainMissingTable(const String & /*name*/, ContextPtr /*context*/) const { return false; }
+    /// Called for a table `name` that `tryGetTable` of this database has just not found. Throws an exception
+    /// if the database can tell why the table is missing (for example, that the file the name refers to
+    /// does not exist), which is more precise than the caller's own `UNKNOWN_TABLE`. Does nothing otherwise.
+    ///
+    /// The reason is asked for separately, because a lookup that fails is not an error for most callers.
+    /// It must be cheap: the failed lookup is not repeated to find it out.
+    virtual void throwIfCanExplainMissingTable(const String & /*name*/, ContextPtr /*context*/) const {}
 
     virtual UUID tryGetTableUUID(const String & /*table_name*/) const { return UUIDHelpers::Nil; }
 

@@ -36,6 +36,9 @@ allow_archive_path_syntax = 0
 -- A missing archive and a missing file inside an archive
 1
 1
+File does not exist:
+File does not exist inside the archive
+File does not exist inside the archive
 -- A file that is not in the archive is a missing table, not a table that fails to resolve
 URL, the file is in the archive: 1
 URL, the file is not in the archive: 0

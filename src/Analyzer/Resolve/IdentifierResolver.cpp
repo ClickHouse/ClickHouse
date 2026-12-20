@@ -650,13 +650,10 @@ void IdentifierResolver::throwIfDatabaseCanExplainMissingTable(const Identifier 
     String database_name = table_identifier.isCompound() ? table_identifier[0] : context->getCurrentDatabase();
     const String & table_name = table_identifier.isCompound() ? table_identifier[1] : table_identifier[0];
 
-    auto database = DatabaseCatalog::instance().tryGetDatabase(database_name);
-    if (!database || !database->canExplainMissingTable(table_name, context))
-        return;
-
-    /// The database throws the exception that explains why the table is missing. If the table
-    /// appeared since it was looked up, there is nothing to explain, and the caller reports it as unknown.
-    database->getTable(table_name, context);
+    /// The database throws the exception that explains why the table is missing. If it does not,
+    /// there is nothing to explain, and the caller reports the table as unknown.
+    if (auto database = DatabaseCatalog::instance().tryGetDatabase(database_name))
+        database->throwIfCanExplainMissingTable(table_name, context);
 }
 
 /// Resolve identifier from compound expression

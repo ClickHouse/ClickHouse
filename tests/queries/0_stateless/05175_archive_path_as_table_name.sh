@@ -66,6 +66,11 @@ rm "${USER_FILES_PATH}/${AMBIGUOUS}" "${USER_FILES_PATH}/${AMBIGUOUS}::${DATA}"
 echo '-- A missing archive and a missing file inside an archive'
 ${CLICKHOUSE_LOCAL} --query "SELECT * FROM '${ARCHIVE}_nonexistent.tar::${DATA}'" 2>&1 | grep -c 'FILE_DOESNT_EXIST'
 ${CLICKHOUSE_LOCAL} --query "SELECT * FROM '${ARCHIVE}.tar::nonexistent.csv'" 2>&1 | grep -c 'FILE_DOESNT_EXIST'
+# The message tells which of the two is missing.
+for name in "${ARCHIVE}_nonexistent.tar::${DATA}" "${ARCHIVE}.tar::nonexistent.csv" "${ARCHIVE}.tar.zst::nonexistent.csv"
+do
+    ${CLICKHOUSE_LOCAL} --query "SELECT * FROM '${name}'" 2>&1 | grep -o -m1 -e 'File does not exist inside the archive' -e 'File does not exist:'
+done
 
 echo '-- A file that is not in the archive is a missing table, not a table that fails to resolve'
 ${CLICKHOUSE_CLIENT} --query "
