@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
-# no-parallel: the failpoint is server-wide and fires once, in the first query that reaches it.
+# Tags: no-parallel, no-fasttest
+# no-parallel, no-fasttest: the failpoint is server-wide and fires once, in the first query that reaches it,
+# so the test runs alone, and tests that run alone are kept out of the fast test.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -20,6 +21,7 @@ ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "${QUERY}" | grep -c -x -E '[0-9a-
 # and its message tells how many rows were hashed. If the whole chunk were hashed first, the executor
 # would report a plain "Query was cancelled" after `consume` returns, so the row count shows that the
 # loop was left in the middle of the chunk.
+trap '${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT hash_output_format_cancel_mid_loop"' EXIT
 ${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT hash_output_format_cancel_mid_loop"
 
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "${QUERY}" | grep -o -E 'Query was cancelled[^.]*|QUERY_WAS_CANCELLED'
