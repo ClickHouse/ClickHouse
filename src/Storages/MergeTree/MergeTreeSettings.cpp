@@ -926,8 +926,49 @@ Set to `0` to disable this and select merges by `max_parts_to_merge_at_once` alo
         {"26.12", 0, 4096, "New setting. Lowers `max_parts_to_merge_at_once` when merging that many parts of a very wide table would not fit in memory, so that such merges stop failing with `MEMORY_LIMIT_EXCEEDED` on small servers. The previous value disables the estimate, preserving pre-26.12 behavior."}) \
     DECLARE(Bool, materialize_statistics_on_merge, true, R"(When enabled, merges will build and store statistics for new parts.
     Otherwise they can be created/stored by explicit [MATERIALIZE STATISTICS](/reference/statements/alter/statistics)
-    or [during INSERTs](/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert))", 0, \
+    or [during INSERTs](/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert).
+
+Mutations do not use this setting. A mutation that rewrites a column, such as `ALTER TABLE ... UPDATE`, builds statistics
+for it, and one that rewrites a whole part, such as `ALTER TABLE ... DELETE` or a mutation of a compact part, builds
+statistics for all columns.
+
+See also [exclude_materialize_statistics_on_merge](#exclude_materialize_statistics_on_merge) for more fine-grained control.
+)", 0, \
         {"26.1", true, true, "New setting"}) \
+    DECLARE(String, exclude_materialize_statistics_on_merge, "", R"(
+Excludes the listed columns from having their statistics built and stored during merges.
+
+The setting applies to explicitly declared statistics (`STATISTICS` clause) and implicitly created statistics (via setting
+[auto_statistics_types](#auto_statistics_types)).
+
+The value is a comma-separated list of column names. Spaces around the commas are optional: `'a,b'` and `'a, b'` are the same list.
+Write a column name containing a dot, comma, space, or other special character in backquotes or as a string literal.
+Unknown column names are ignored. The list is parsed only when the merge builds statistics.
+
+Example:
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic', exclude_materialize_statistics_on_merge = 'b';
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- setting has no effect on INSERTs
+
+-- statistics for column `b` will be excluded from update during background or explicit merge via OPTIMIZE TABLE FINAL
+
+-- can exclude multiple columns by providing a list
+ALTER TABLE tab MODIFY SETTING exclude_materialize_statistics_on_merge = 'b, c';
+
+-- default setting, no columns excluded from being updated during merge
+ALTER TABLE tab MODIFY SETTING exclude_materialize_statistics_on_merge = '';
+```
+)", 0, \
+        {"27.1", "", "", "New setting. Excludes provided columns from statistics materialization during merges"}) \
     DECLARE(Bool, serialize_statistics_bounds_with_column_type, false, R"(
 When enabled, the minimum and maximum of `minmax` and `basic` statistics are written with the serialization
 of the column type, in statistics file format `V5`, instead of the generic `Field` encoding of `V4`.

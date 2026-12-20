@@ -594,6 +594,9 @@ public:
 
     bool isMergeTree() const override { return true; }
 
+    /// True when parallel replicas are used.
+    bool producesMergeableState(const ContextPtr & query_context) const override;
+
     bool supportsPrewhere() const override { return true; }
 
     /// The contract is std::nullopt here, so this only matters when a wrapper (`Merge`,
@@ -956,7 +959,7 @@ public:
 
     static void validateDetachedPartName(const String & name);
 
-    void dropDetached(const ASTPtr & partition, bool part, ContextPtr context);
+    void dropDetached(const ASTPtr & partition, bool part, bool part_like, ContextPtr context);
 
     /// Execute a merge of the specified parts to a temporary directory without committing.
     /// Used by OPTIMIZE ... DRY RUN PARTS.
@@ -1540,6 +1543,10 @@ public:
     DiskPtr tryGetDiskForDetachedPart(const String & part_name) const;
     DiskPtr getDiskForDetachedPart(const String & part_name) const;
 
+    /// True if detached/<dir_name> exists on one of the disks getDetachedParts() enumerates, i.e. the
+    /// name is already taken in the namespace ATTACH PARTITION resolves against.
+    bool isDetachedNameTakenOnEnumerableDisk(const String & dir_name) const;
+
     bool storesDataOnDisk() const override { return !isStaticStorage(); }
     Strings getDataPaths() const override;
 
@@ -1756,7 +1763,7 @@ public:
     /// For generating names of temporary parts during insertion.
     SimpleIncrement insert_increment;
 
-    bool has_non_adaptive_index_granularity_parts = false;
+    std::atomic_bool has_non_adaptive_index_granularity_parts = false;
 
     /// True if at least one part contains a lightweight delete mask.
     /// Used as a fallback in `supportsTrivialCountOptimization` when

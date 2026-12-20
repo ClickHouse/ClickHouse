@@ -132,7 +132,8 @@ void QueryPlan::serializeSets(SerializedSetsRegistry & registry, WriteBuffer & o
         }
         else if (auto * from_subquery = typeid_cast<FutureSetFromSubquery *>(set.get()))
         {
-            if (flags.sets_must_be_ready)
+            /// A parallel replicas fragment ships a set that is already built as its values, see `FutureSetFromSubquery::markShippedAsValues`.
+            if (flags.sets_must_be_ready || from_subquery->isShippedAsValues())
             {
                 /// A worker task binds a ready set before its own planning; shipping the
                 /// subquery plan instead would make every task re-run the subquery.
