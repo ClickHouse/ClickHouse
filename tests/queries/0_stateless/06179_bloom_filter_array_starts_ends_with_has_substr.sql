@@ -34,6 +34,8 @@ SELECT id FROM t_bf_arr_affix WHERE ends_with(tags, [toFixedString('b', 4), toFi
 SELECT id FROM t_bf_arr_affix WHERE hasSubstr(tags, ['b', 'c']) ORDER BY id SETTINGS force_data_skipping_indices = 'idx_tags';
 
 SELECT '-- Granules pruned via EXPLAIN indexes = 1';
+-- Parallel replicas wrap the plan differently, which changes the `EXPLAIN` output.
+SET enable_parallel_replicas = 0;
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT id FROM t_bf_arr_affix WHERE startsWith(nums, [1, 2])) WHERE explain LIKE '%Name: idx_nums%' OR explain LIKE '%Granules: %/%';
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT id FROM t_bf_arr_affix WHERE endsWith(nums, [2, 3])) WHERE explain LIKE '%Name: idx_nums%' OR explain LIKE '%Granules: %/%';
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT id FROM t_bf_arr_affix WHERE hasSubstr(nums, [2, 3])) WHERE explain LIKE '%Name: idx_nums%' OR explain LIKE '%Granules: %/%';
