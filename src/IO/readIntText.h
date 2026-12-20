@@ -31,7 +31,6 @@ void assertEOF(ReadBuffer & buf);
 template <int base>
 ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline UInt32 digitInBase(char c)
 {
-    /// The characters before '0' wrap around to large values.
     const UInt32 decimal = static_cast<UInt32>(static_cast<UInt8>(c)) - '0';
     if constexpr (base <= 10)
         return decimal;
@@ -63,7 +62,6 @@ ReturnType NO_SANITIZE_UNSIGNED_OVERFLOW readIntTextInBaseImpl(T & x, Input & bu
             return ReturnType(false);
     }
 
-    /// At most one sign, before the digits.
     bool negative = false;
     bool has_sign = false;
     if (*buf.position() == '+' || *buf.position() == '-')
@@ -91,8 +89,7 @@ ReturnType NO_SANITIZE_UNSIGNED_OVERFLOW readIntTextInBaseImpl(T & x, Input & bu
         }
     }
 
-    /// The digits, up to the first other character. 64-byte aligned, so that the code before it cannot make the loop
-    /// span two uop cache windows.
+    /// 64-byte aligned: the speed of this loop depends on where it starts in a cache line.
     bool has_number = false;
     UnsignedT res{};
     [[clang::code_align(64)]]
