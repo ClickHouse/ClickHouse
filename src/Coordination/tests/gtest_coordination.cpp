@@ -3326,8 +3326,7 @@ TEST(KeeperServer, TransferLeadershipToCurrentLeaderIsAccepted)
             <id>1</id><hostname>localhost</hostname><port>0</port>
         </server></raft_configuration>
     </keeper_server></clickhouse>)";
-    std::stringstream stream(xml); // NOLINT(readability-isolate-declaration)
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
 
     auto keeper_context = ::makeKeeperContext(false);
     keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", dir.path));
