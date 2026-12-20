@@ -26,6 +26,8 @@ namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_COLUMN;
+    extern const int DECIMAL_OVERFLOW;
+    extern const int ARGUMENT_OUT_OF_BOUND;
 }
 
 enum class AggregateOperation : uint8_t
@@ -92,6 +94,36 @@ struct ArrayAggregateResultImpl<ArrayElement, AggregateOperation::sum>
 
 template <typename ArrayElement, AggregateOperation operation>
 using ArrayAggregateResult = typename ArrayAggregateResultImpl<ArrayElement, operation>::Result;
+
+/// Whether the big integer fits in the lower half of its bits as a signed number, so that the product
+/// of two such numbers cannot overflow. It looks at the 64-bit items, because comparisons of big integers are slow.
+template <typename T>
+static bool fitsHalfWidth(const T & x)
+{
+    using Impl = typename T::_impl;
+    constexpr unsigned half = Impl::item_count / 2;
+    const UInt64 extension = static_cast<UInt64>(static_cast<Int64>(x.items[Impl::little(half - 1)]) >> 63);
+    for (unsigned i = half; i < Impl::item_count; ++i)
+        if (x.items[Impl::little(i)] != extension)
+            return false;
+    return true;
+}
+
+/// Multiplies the values of decimals and throws `DECIMAL_OVERFLOW` if the product overflows.
+/// `common::mulOverflow` does not detect overflow for big integers, so it is detected by dividing back.
+template <typename T>
+static T multiplyDecimalValues(T x, T y)
+{
+    static_assert(is_big_int_v<T> && is_signed_v<T>);
+
+    const T res = common::mulIgnoreOverflow(x, y);
+    /// The division is slow, and it is not needed for small factors.
+    if (fitsHalfWidth(x) && fitsHalfWidth(y))
+        return res;
+    if ((x == -1 && y == std::numeric_limits<T>::min()) || (x != 0 && res / x != y))
+        throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+    return res;
+}
 
 template<AggregateOperation aggregate_operation>
 struct ArrayAggregateImpl
@@ -310,11 +342,14 @@ struct ArrayAggregateImpl
         res_ptr = std::move(res_column);
     }
 
-    /// The product is computed in `Float64`, the result type, because an integer or `Decimal` product would overflow.
+    /// Integers are multiplied in `Float64`, the result type, because their product could overflow.
+    /// Decimals are multiplied exactly, like with `*`, so that the product is not rounded at each step.
     template <typename Element>
     static bool executeProduct(const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, ColumnPtr & res_ptr)
     {
         using ColVecType = ColumnVectorOrDecimal<Element>;
+        /// The decimal type of the sum, which is wide enough for the product of a few decimals.
+        using DecimalProduct = ArrayAggregateResult<Element, AggregateOperation::sum>;
 
         const ColumnConst * column_const = nullptr;
         const ColVecType * column = checkAndGetColumn<ColVecType>(&*mapped);
@@ -327,30 +362,49 @@ struct ArrayAggregateImpl
         }
 
         const auto & data = column->getData();
-        auto get_value = [&](size_t row) -> Float64
+        auto get_value = [&](size_t row)
         {
             if constexpr (is_decimal<Element>)
-                return DecimalUtils::convertTo<Float64>(data[row], column->getScale());
+                return static_cast<typename DecimalProduct::NativeType>(data[row].value);
             else
                 return static_cast<Float64>(data[row]);
         };
 
-        auto product_of = [](size_t size, auto && get_element) -> Float64
+        auto product_of = [&](size_t size, auto && get_element) -> Float64
         {
-            Float64 product = get_element(0);
+            auto product = get_element(0);
             for (size_t j = 1; j < size; ++j)
-                product *= get_element(j);
+            {
+                if constexpr (is_decimal<Element>)
+                    product = multiplyDecimalValues(product, get_element(j));
+                else
+                    product *= get_element(j);
+            }
 
-            /// A product of integers or decimals is never `-0`, unlike a product of `Float64`.
-            if constexpr (!is_floating_point<Element>)
-                product += 0.0;
-            return product;
+            if constexpr (is_decimal<Element>)
+            {
+                const size_t result_scale = column->getScale() * size;
+                if (unlikely(result_scale > DecimalUtils::max_precision<DecimalProduct>))
+                    throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale {} is out of bounds (max scale: {})",
+                                    result_scale, DecimalUtils::max_precision<DecimalProduct>);
+
+                return DecimalUtils::convertTo<Float64>(DecimalProduct(product), static_cast<UInt32>(result_scale));
+            }
+            else if constexpr (!is_floating_point<Element>)
+            {
+                /// A product of integers is never `-0`, unlike a product of `Float64`.
+                return product + 0.0;
+            }
+            else
+            {
+                return product;
+            }
         };
 
         auto res_column = ColumnFloat64::create(offsets.size());
         auto & res = res_column->getData();
 
-        const Float64 const_value = column_const ? get_value(0) : 0;
+        const auto const_value = column_const ? get_value(0) : decltype(get_value(0)){};
 
         size_t pos = 0;
         for (size_t i = 0; i < offsets.size(); ++i)

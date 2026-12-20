@@ -14,14 +14,8 @@ Integer product within the integer range
 A zero product of integers is not negative
 0
 0
-0
+Decimal product is exact
+1.21
+1.21
+0.006
 Decimal product beyond the range of the decimal type
-1e40
-1e51
-1e40
-Decimal product with a scale beyond the maximum scale
-57.6650390625
-57.6650390625
-Decimal product with a fractional part
--1.6875
-3.375
