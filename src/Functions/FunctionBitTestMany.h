@@ -1,5 +1,7 @@
 #pragma once
 
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnVector.h>
 #include <Functions/IFunction.h>
@@ -29,7 +31,21 @@ public:
     [[nodiscard]] String getName() const override { return name; }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    /// A non-constant bit position out of range throws for some rows only. Wide integers are rejected for every row.
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (arguments.empty() || !isNativeInteger(removeNullable(recursiveRemoveLowCardinality(arguments[0].type))))
+            return false;
+
+        bool has_non_const_position = false;
+        for (size_t i = 1; i < arguments.size(); ++i)
+        {
+            if (!isNativeUInt(removeNullable(recursiveRemoveLowCardinality(arguments[i].type))))
+                return false;
+            has_non_const_position |= !arguments[i].is_const;
+        }
+        return has_non_const_position;
+    }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
     [[nodiscard]] String getSignatureString() const override

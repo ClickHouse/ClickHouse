@@ -32,7 +32,7 @@ node = cluster.add_instance(
 # The stale marker: a NaN with a specific payload, sent by Prometheus in `sum` when a series goes stale.
 STALE_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
 
-TIMESTAMP_MS = 1724112000000  # 2024-08-20 00:00:00 UTC
+TIMESTAMP_MS = 1724112001000  # 2024-08-20 00:00:01 UTC
 
 # The stored shape of a histogram sample: the elements of the `histograms` tuple after `timestamp` (see TimeSeriesHistogramsColumns).
 HISTOGRAMS_QUERY = """

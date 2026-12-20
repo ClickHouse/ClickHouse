@@ -1,0 +1,9 @@
+--- the definer has no compatibility: the view is sealed
+--- the invoker cannot unseal it, neither directly nor with its compatibility
+--- the definer has a compatibility before 26.10: the view is read as before
+2
+2
+--- an explicit value of the definer wins over its compatibility
+2
+--- the rows the view hides stay out of its result
+0
