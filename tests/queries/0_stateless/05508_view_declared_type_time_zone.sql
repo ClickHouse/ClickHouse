@@ -126,7 +126,7 @@ SELECT 'AggregateFunction over a time zone';
 CREATE VIEW v_any_tz (s AggregateFunction(any, DateTime('UTC'))) AS SELECT anyState(toDateTime(1767225600)) AS s;
 SELECT toHour(finalizeAggregation(s)) FROM v_any_tz;
 SELECT toHour(finalizeAggregation(s)) FROM v_any_tz SETTINGS analyzer_inline_views = 1;
-CREATE TABLE t_any_mixed (s AggregateFunction(any, Tuple(DateTime, AggregateFunction(uniq, UInt64)))) ENGINE = Memory;
+CREATE TABLE t_any_mixed (s AggregateFunction(any, Tuple(DateTime, AggregateFunction(uniq, UInt64)))) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_any_mixed SELECT anyState(tuple(toDateTime(1767225600), u)) FROM (SELECT uniqState(number) AS u FROM numbers(10));
 CREATE VIEW v_any_mixed (s AggregateFunction(any, Tuple(DateTime('UTC'), AggregateFunction(uniq, UInt64)))) AS SELECT s FROM t_any_mixed;
 SELECT toHour(finalizeAggregation(s).1) FROM v_any_mixed SETTINGS analyzer_inline_views = 1;
