@@ -41,7 +41,7 @@ public:
         process_elem = elem;
     }
 
-    /// Skip the InsertedRows / InsertedBytes profile-event increments in onConsume.
+    /// Skip the insert profile-event increments in onConsume.
     void disableProfileEventsCounting()
     {
         count_profile_events = false;

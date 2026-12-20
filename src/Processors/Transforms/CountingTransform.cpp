@@ -36,7 +36,7 @@ void CountingTransform::onConsume(Chunk chunk)
         ProfileEvents::increment(ProfileEvents::InsertedBytes, written_bytes);
     }
 
-    if (source)
+    if (count_profile_events && source)
     {
         switch (*source)
         {

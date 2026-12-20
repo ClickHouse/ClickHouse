@@ -88,8 +88,8 @@ public:
     /// Never set this for a user-visible target table.
     void setSkipTargetInsertAccessCheck(bool skip) { skip_target_insert_access_check = skip; }
 
-    /// Suppress this insert's own write accounting: quota `WRITTEN_BYTES`, the `InsertedRows` and
-    /// `InsertedBytes` profile events, and the query's write progress. Set it on the nested insert of
+    /// Suppress this insert's own write accounting: quota `WRITTEN_BYTES`, the `*InsertedRows` and
+    /// `*InsertedBytes` profile events, and the query's write progress. Set it on the nested insert of
     /// a transparent forwarder, whose rows an outer pipeline has already counted for the same query.
     void setSkipWriteAccounting(bool skip) { skip_write_accounting = skip; }
 

@@ -1,5 +1,6 @@
--- Preserve materialized-view attribution through same-query `Alias` forwarding and SQL-security
--- context replacement, but reset it when a local `Distributed` shard starts a separate forwarded `INSERT`.
+-- `DirectInserted*` and `MaterializedViewInserted*` partition `Inserted*` through `Alias` forwarding,
+-- a local `Distributed` shard and SQL-security context replacement. The nested `INSERT` of an `Alias`
+-- table or of a local `Distributed` shard is not counted again.
 
 SET log_queries = 1;
 SET log_queries_min_type = 'QUERY_FINISH';
