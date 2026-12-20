@@ -640,9 +640,8 @@ public:
     /// compileAdd should generate code for updating aggregate function state stored in aggregate_data_ptr
     virtual void compileAdd(llvm::IRBuilderBase & /*builder*/, llvm::Value * /*aggregate_data_ptr*/, const ValuesWithType & /*arguments*/) const;
 
-    /// Whether `compileAddNonNegative` generates cheaper code than `compileAdd`. If so, and the first argument
-    /// is not Nullable, the compiled loop adds rows with `compileAddNonNegative` up to the first row where
-    /// that argument is negative (see `compileAddIntoAggregateStatesFunctions`).
+    /// Whether `compileAddNonNegative` is cheaper than `compileAdd`. If so, and the first argument is not Nullable,
+    /// the compiled loop uses it up to the first row where that argument is negative.
     virtual bool hasCompileAddNonNegative() const { return false; }
 
     /// The same as `compileAdd`, for a row whose first argument, an integer, is not negative.

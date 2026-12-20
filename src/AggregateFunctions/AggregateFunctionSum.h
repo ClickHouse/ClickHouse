@@ -27,16 +27,8 @@ namespace DB
 {
 struct Settings;
 
-/// `sum`, `avg` and `sumCount` add Decimal32 and Decimal64 values to Decimal128 totals.
-///
-/// A 128-bit addition writes both halves of the total, and the write of the high half depends on the carry out of
-/// the low half: two dependent read-modify-writes of the aggregation state per row. A non-negative value is added to
-/// the low half with one 64-bit addition, and the high half is incremented only on a carry, which is rare: the total
-/// crosses a multiple of 2^64, or a negative total becomes non-negative. So the rows of a batch are added this way up
-/// to the first row with a negative value, and that row and the rest of the batch with the 128-bit addition: running
-/// totals of values of both signs cross zero often, so a write of the high half only when it changes would be a branch
-/// that cannot be predicted. The compiled code does the same (see `IAggregateFunction::compileAddNonNegative`).
-/// The total keeps the layout of a Decimal128, so reading, merging, serializing and finalizing it are unchanged.
+/// `sum`, `avg` and `sumCount` add a non-negative Decimal32 or Decimal64 value to a Decimal128 total with one 64-bit
+/// addition, writing the high half only on a carry. A batch is added this way up to its first negative value.
 
 ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline void addNonNegativeToDecimal128Total(Int128 & total, UInt64 value)
 {
@@ -45,11 +37,9 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline void addNonNegativeToDecimal1
         ++total.items[Int128::_impl::little(1)];
 }
 
-/// The loop of `addBatch` (or of `addBatchWithNonNullPlaces`, if `places_are_non_null`) for a column of Decimal32 or
-/// Decimal64 values: calls `add_row(place, value)` for the rows that are added, up to the first of them with a negative
-/// value, and returns the number of that row, or `row_end`. The caller adds the rows from there with the 128-bit addition,
-/// by calling the default loop without inlining it: inlined next to this loop, the default loop gets extra register copies
-/// in every row in builds without LTO, where the 128-bit addition is a function call.
+/// Calls `add_row(place, value)` for the rows of `addBatch` (of `addBatchWithNonNullPlaces` if `places_are_non_null`) up to
+/// the first negative value, and returns that row, or `row_end`. The caller adds the rest with the default loop, not inlined:
+/// inlined next to this loop, it gets extra register copies per row in builds without LTO.
 template <bool places_are_non_null, typename T, typename AddRow>
 ALWAYS_INLINE size_t addDecimalsUntilNegative(
     size_t row_begin,
@@ -90,9 +80,7 @@ ALWAYS_INLINE size_t addDecimalsUntilNegative(
 
 #if USE_EMBEDDED_COMPILER
 
-/// Compiles `addNonNegativeToDecimal128Total` of `value`, a non-negative Decimal32 or Decimal64, to the Decimal128 total
-/// at `total_ptr`. The compiled loop uses it up to the first row with a negative value, and the 128-bit addition of
-/// `compileAdd` after it (see `IAggregateFunction::compileAddNonNegative`).
+/// The compiled `addNonNegativeToDecimal128Total` of `value`, a non-negative Decimal32 or Decimal64, to the total at `total_ptr`.
 inline void compileAddNonNegativeToDecimal128Total(llvm::IRBuilder<> & b, llvm::Value * total_ptr, llvm::Value * value)
 {
     auto * int64_type = b.getInt64Ty();
@@ -670,7 +658,6 @@ public:
     using ResultType = TResult;
     using Base = IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>;
 
-    /// `sum` of Decimal32 and Decimal64 adds the non-negative values before the first negative one in a batch with `addNonNegativeToDecimal128Total`.
     static constexpr bool add_non_negative_rows_narrow = (std::is_same_v<T, Decimal32> || std::is_same_v<T, Decimal64>)
         && std::is_same_v<Data, AggregateFunctionSumData<Decimal128>>;
 

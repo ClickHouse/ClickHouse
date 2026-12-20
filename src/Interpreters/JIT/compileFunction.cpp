@@ -341,12 +341,8 @@ static void compileAddIntoAggregateStatesFunctions(llvm::Module & module,
 
     /// Initialize loops
 
-    /// The functions that add a row whose first argument is not negative with cheaper code (see
-    /// `IAggregateFunction::hasCompileAddNonNegative`). If there are any, the rows are added by two copies of the loop.
-    /// The first one adds them with `compileAddNonNegative` while the first arguments of these functions are not
-    /// negative. At the first row where one of them is negative it passes to the second one, which adds that row and
-    /// the rest of the batch with `compileAdd`. So the rows of a batch with negative values cost one predictable
-    /// branch, and after the first negative value the code is the same as without these functions.
+    /// With functions in `add_non_negative`, the first copy of the loop adds rows with `compileAddNonNegative` and passes
+    /// the first row where one of their first arguments is negative to the second copy, which adds the rest with `compileAdd`.
     std::vector<char> add_non_negative(functions.size());
     bool has_add_non_negative = false;
     for (size_t i = 0; i < functions.size(); ++i)
@@ -366,7 +362,6 @@ static void compileAddIntoAggregateStatesFunctions(llvm::Module & module,
 
     b.CreateCondBr(b.CreateICmpEQ(row_start_arg, row_end_arg), end, has_add_non_negative ? loop_non_negative : loop);
 
-    /// Generates the loop that starts with `loop_block` and returns the phi of its row number.
     auto generate_loop = [&](llvm::BasicBlock * loop_block, bool non_negative_arguments)
     {
         b.SetInsertPoint(loop_block);

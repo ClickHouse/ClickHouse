@@ -489,7 +489,6 @@ public:
     using Fraction = typename Base::Fraction;
     using ColVecType = ColumnVectorOrDecimal<T>;
 
-    /// `avg` of Decimal32 and Decimal64 adds the non-negative values before the first negative one in a batch with `addNonNegativeToDecimal128Total`.
     static constexpr bool add_non_negative_rows_narrow = std::is_same_v<T, Decimal32> || std::is_same_v<T, Decimal64>;
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const final
