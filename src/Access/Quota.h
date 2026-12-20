@@ -3,8 +3,8 @@
 #include <Access/IAccessEntity.h>
 #include <Access/Common/QuotaDefs.h>
 #include <Access/RolesOrUsersSet.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <chrono>
-#include <map>
 #include <optional>
 
 
@@ -33,7 +33,7 @@ struct Quota : public IAccessEntity
         /// Events are kept by name rather than by `ProfileEvents::Event` so that a quota
         /// referencing an event unknown to this build (e.g. after a downgrade) still loads;
         /// such limits are preserved but have no effect.
-        std::map<String, QuotaValue> profile_events_max;
+        MapWithMemoryTracking<String, QuotaValue> profile_events_max;
 
         std::chrono::seconds duration = std::chrono::seconds::zero();
 
@@ -56,19 +56,19 @@ struct Quota : public IAccessEntity
     /// Which roles or users should use this quota.
     RolesOrUsersSet to_roles;
 
-    bool equal(const IAccessEntity & other) const override;
-    std::shared_ptr<IAccessEntity> clone() const override { return cloneImpl<Quota>(); }
+    [[nodiscard]] bool equal(const IAccessEntity & other) const override;
+    [[nodiscard]] std::shared_ptr<IAccessEntity> clone() const override { return cloneImpl<Quota>(); }
     static constexpr const auto TYPE = AccessEntityType::QUOTA;
-    AccessEntityType getType() const override { return TYPE; }
+    [[nodiscard]] AccessEntityType getType() const override { return TYPE; }
 
-    std::vector<UUID> findDependencies() const override;
-    bool hasDependencies(const std::unordered_set<UUID> & ids) const override;
+    [[nodiscard]] std::vector<UUID> findDependencies() const override;
+    [[nodiscard]] bool hasDependencies(const std::unordered_set<UUID> & ids) const override;
     void replaceDependencies(const std::unordered_map<UUID, UUID> & old_to_new_ids) override;
     void copyDependenciesFrom(const IAccessEntity & src, const std::unordered_set<UUID> & ids) override;
     void removeDependencies(const std::unordered_set<UUID> & ids) override;
     void clearAllExceptDependencies() override;
 
-    bool isBackupAllowed() const override { return true; }
+    [[nodiscard]] bool isBackupAllowed() const override { return true; }
 };
 
 using QuotaPtr = std::shared_ptr<const Quota>;

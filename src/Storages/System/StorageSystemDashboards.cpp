@@ -14,9 +14,9 @@ ColumnsDescription StorageSystemDashboards::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"dashboard", std::make_shared<DataTypeString>(), "The dashboard name."},
-        {"title", std::make_shared<DataTypeString>(), "The title of a chart."},
-        {"query", std::make_shared<DataTypeString>(), "The query to obtain data to be displayed."},
+        {"dashboard", make_intrusive<DataTypeString>(), "The dashboard name."},
+        {"title", make_intrusive<DataTypeString>(), "The title of a chart."},
+        {"query", make_intrusive<DataTypeString>(), "The query to obtain data to be displayed."},
     };
 }
 
