@@ -35,7 +35,10 @@ namespace DB
     ONCE(local_directory_sync_fail) \
     ONCE(replicated_merge_tree_insert_quorum_fail_0) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
+    REGULAR(rmt_dedup_conflict_node_missing) \
+    REGULAR(rmt_dedup_cache_keeps_vanished_hash) \
     REGULAR(rmt_dedup_conflict_part_name_missing) \
+    REGULAR(rmt_delay_dedup_conflict_resolution) \
     REGULAR(replicas_status_replica_turns_readonly) \
     REGULAR(parallel_sync_paths_fail_fsync) \
     REGULAR(deduplication_log_fail_durable_drop_sync) \
@@ -479,6 +482,10 @@ namespace DB
     REGULAR(lightweight_show_tables) \
     REGULAR(smt_part_update_duplicated_part) \
     REGULAR(check_database_datalake_negative) \
+    REGULAR(rest_catalog_create_namespace_http_error) \
+    REGULAR(rest_catalog_skip_namespace_existence_check) \
+    ONCE(rest_catalog_lose_request_response) \
+    REGULAR(rest_catalog_update_schema_http_error) \
     REGULAR(restart_replica_fail_after_detach) \
     REGULAR(database_replicated_force_metadata_digest_check) \
     ONCE(oom_canary_force_oom_evidence) \
