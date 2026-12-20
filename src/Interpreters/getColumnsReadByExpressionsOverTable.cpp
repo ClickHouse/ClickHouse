@@ -31,19 +31,20 @@ struct CollectedNames
     /// the subcolumn `s` of a column `tt` when there is one.
     NameSet dotted_names_as_written;
 
-    /// The operands of `IN` that name a table, as a mutation reads them: `x` as `db.x`. The analyzer takes such a name
-    /// for a table first, but when the database exists and the table does not, for the column `x` of a table named
-    /// `db`, or the subcolumn `x` of a column named `db`. So a table named like its database reads the column.
+    /// The identifiers on the right side of `IN`, as a mutation reads them: `x` as the table `db.x`, an alias of the
+    /// expression included, since the mutation does not know the aliases. The analyzer takes such a name for a table
+    /// first, but when the database exists and the table does not, for the column `x` of a table named `db`, or the
+    /// subcolumn `x` of a column named `db`. So a table named like its database reads the column.
     std::vector<QualifiedTableName> in_operands;
 };
 
-/// Collects from `ast` as written: the dotted identifiers, which may be column references, and the tables on the right
-/// side of `IN`, which a mutation qualifies with the database and the analyzer may still read as a column. The other
-/// table identifiers, the names in `dictGet` / `joinGet`, must be constants, and the identifiers of a subquery belong
-/// to its own tables. Without the database, the table's name stands in: the hosts of `ON CLUSTER` qualify with their own.
-/// `lambda_parameters` are the parameters of the enclosing lambdas: in `x -> x.s` the name `x.s` is not a column `x`. The
-/// right side of `IN` is not exempt: a mutation qualifies it with the database whatever the lambda binds, so `'a' IN s`
-/// is `db.s` there, which may be a column.
+/// Collects from `ast` as written: the dotted identifiers, which may be column references, and the identifiers on the
+/// right side of `IN`, which a mutation qualifies with the database and the analyzer may still read as a column. The
+/// other table identifiers, the names in `dictGet` / `joinGet`, must be constants, and the identifiers of a subquery
+/// belong to its own tables. Without the database, the table's name stands in: the hosts of `ON CLUSTER` qualify with
+/// their own. `lambda_parameters` are the parameters of the enclosing lambdas: in `x -> x.s` the name `x.s` is not a
+/// column `x`. The right side of `IN` is not exempt from the qualification, whatever the lambda binds or the expression
+/// defines as an alias: `'a' IN s` is `db.s` there, which may be a column.
 void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const NameSet & lambda_parameters, CollectedNames & collected)
 {
     /// In `WHERE id IN (SELECT k FROM src WHERE v = 'x')` the names `k` and `v` belong to `src`.
@@ -66,12 +67,20 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const
 
     if (function && functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
     {
-        if (const auto * operand = function->arguments->children[1]->as<ASTTableIdentifier>())
+        /// Marked as a table or not: `AddDefaultDatabaseVisitor` turns the operand into a table the same way.
+        const auto & right_side = function->arguments->children[1];
+        const ASTIdentifier * operand = right_side->as<ASTTableIdentifier>();
+        if (!operand)
+            operand = right_side->as<ASTIdentifier>();
+        if (operand)
         {
-            StorageID operand_id = operand->getTableId();
-            if (!operand_id.hasDatabase())
-                operand_id.database_name = table_id.hasDatabase() ? table_id.database_name : table_id.table_name;
-            collected.in_operands.push_back({operand_id.database_name, operand_id.table_name});
+            if (const auto table_identifier = operand->createTable())
+            {
+                StorageID operand_id = table_identifier->getTableId();
+                if (!operand_id.hasDatabase())
+                    operand_id.database_name = table_id.hasDatabase() ? table_id.database_name : table_id.table_name;
+                collected.in_operands.push_back({operand_id.database_name, operand_id.table_name});
+            }
         }
     }
 
@@ -99,7 +108,8 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
         /// before it collects the source columns.
         ASTPtr copy = expression->clone();
 
-        /// The right side of `IN` and the names in `dictGet` / `joinGet` are tables, unless they are aliases of the expression.
+        /// The right side of `IN` and the names in `dictGet` / `joinGet` are tables, unless they are aliases of the expression,
+        /// for the two visitors below. The operands of `IN` are collected whether marked or not.
         Aliases aliases;
         QueryAliasesNoSubqueriesVisitor(aliases).visit(copy);
         MarkTableIdentifiersVisitor::Data mark_tables_data{aliases};

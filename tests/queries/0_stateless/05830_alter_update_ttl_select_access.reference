@@ -19,5 +19,5 @@
 1	public_1	hidden_1
 -- allowed: a lambda parameter named like a column the user cannot read
 1	arr_1
--- denied: a lambda parameter on the right side of IN, qualified with the database
+-- denied: a lambda parameter or an alias on the right side of IN, qualified with the database
 1	arr_1

@@ -104,9 +104,10 @@ GRANT SELECT(arr), ALTER UPDATE ON $db.l TO $user;
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 --query "ALTER TABLE $db.l UPDATE public = arrayStringConcat(arrayMap(x -> x.s, arr)) WHERE 1"
 ${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $db.l"
-echo "-- denied: a lambda parameter on the right side of IN, qualified with the database"
+echo "-- denied: a lambda parameter or an alias on the right side of IN, qualified with the database"
 ${CLICKHOUSE_CLIENT} --user "$user" <<EOF
 ALTER TABLE $db.l UPDATE public = toString(arrayMap(s -> 'hidden' IN s, [1])) WHERE 1; -- { serverError ACCESS_DENIED }
+ALTER TABLE $db.l UPDATE public = toString(tuple((toUInt8(1) AS s), 'hidden' IN s)) WHERE 1; -- { serverError ACCESS_DENIED }
 EOF
 ${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $db.l"
 
