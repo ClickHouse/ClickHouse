@@ -26,6 +26,12 @@ SELECT arrayProduct(materialize([toDecimal32(1.1, 1), toDecimal32(1.1, 1)]));
 SELECT arrayProduct(x -> toDecimal32(1.1, 1), [1, 2]);
 SELECT arrayProduct(materialize([toDecimal64(0.1, 2), toDecimal64(0.2, 2), toDecimal64(0.3, 2)]));
 
+SELECT 'Decimal product of large factors within the range of the decimal type';
+SELECT arrayProduct(materialize([toDecimal128('100000000000000000000', 0), toDecimal128(3, 0)]));
+SELECT arrayProduct(materialize([toDecimal128('-100000000000000000000', 0), toDecimal128(3, 0)]));
+SELECT arrayProduct(x -> toDecimal128('10000000000000000000', 0), [1, 2]);
+SELECT arrayProduct(materialize([toDecimal256('100000000000000000000000000000000000000000', 0), toDecimal256(-7, 0)]));
+
 SELECT 'Decimal product beyond the range of the decimal type';
 SELECT arrayProduct([toDecimal128('100000000000000000000', 0), toDecimal128('100000000000000000000', 0)]); -- { serverError DECIMAL_OVERFLOW }
 SELECT arrayProduct(materialize([toDecimal64('100000000000000000', 0), toDecimal64('100000000000000000', 0), toDecimal64('100000000000000000', 0)])); -- { serverError DECIMAL_OVERFLOW }
