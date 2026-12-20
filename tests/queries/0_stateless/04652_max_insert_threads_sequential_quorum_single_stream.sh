@@ -5,7 +5,7 @@
 # Tag no-async-insert: async inserts are not supported with non-parallel quorum inserts
 
 # A non-parallel quorum insert (insert_quorum >= 2, insert_quorum_parallel = 0) permits a single
-# in-flight quorum part per table: every ReplicatedMergeTreeSink checks in onStart that the quorum
+# in-flight quorum part per table: every ReplicatedMergeTreeSink checks before it writes its first rows that the quorum
 # of all previous writes is satisfied. With a write fan-out under max_insert_threads, sibling sinks
 # of the same INSERT raced against the not-yet-satisfied quorum node of the part committed by the
 # branch that got the data and failed with UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE.
