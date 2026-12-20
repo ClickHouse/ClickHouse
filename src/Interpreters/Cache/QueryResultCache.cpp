@@ -1,12 +1,14 @@
 #include <Interpreters/Cache/QueryResultCache.h>
 
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -92,6 +94,12 @@ struct HasNonDeterministicFunctionsMatcher
         if (data.has_non_deterministic_functions)
             return;
 
+        if (const auto * function = node->as<ASTFunction>(); function && !canBeUserDefinedSQLFunctionCall(*function))
+        {
+            visitFunction(function->name, data, /*can_be_user_defined_sql_function_call=*/ false);
+            return;
+        }
+
         if (const auto * select = node->as<ASTSelectQuery>(); select && select->shuffle)
         {
             data.has_non_deterministic_functions = true;
@@ -100,38 +108,48 @@ struct HasNonDeterministicFunctionsMatcher
 
         if (const auto * function = node->as<ASTFunction>())
         {
-            /// The `eval` table function hides its real query inside an opaque string argument, so the
-            /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
-            /// HasSystemTablesMatcher, as touching a system table) to keep such queries out of the cache,
-            /// e.g. `eval('SELECT now()')` must not be cached as if it were deterministic.
-            if (function->name == "eval")
+            if (!isFunctionComposition(*function))
+                visitFunction(function->name, data);
+        }
+        /// The function of `APPLY(f)` is a name in the transformer, as the name of a function is in `ASTFunction`:
+        /// there is no node of this function among the children. The function of `APPLY(x -> f(x))` is.
+        else if (const auto * apply = node->as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty())
+            visitFunction(apply->func_name, data);
+    }
+
+    static void visitFunction(const String & name, Data & data, bool can_be_user_defined_sql_function_call = true)
+    {
+        /// The `eval` table function hides its real query inside an opaque string argument, so the
+        /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
+        /// HasSystemTablesMatcher, as touching a system table) to keep such queries out of the cache,
+        /// e.g. `eval('SELECT now()')` must not be cached as if it were deterministic.
+        if (name == "eval")
+        {
+            data.has_non_deterministic_functions = true;
+            return;
+        }
+        if (const auto func = FunctionFactory::instance().tryGet(name, data.context))
+        {
+            if (!func->isDeterministic())
+                data.has_non_deterministic_functions = true;
+            return;
+        }
+        if (const auto udf_sql = can_be_user_defined_sql_function_call ? UserDefinedSQLFunctionFactory::instance().tryGet(name) : nullptr)
+        {
+            /// Driver-created executable functions are also persisted in the SQL-object storage,
+            /// but their determinism is described by the generated executable UDF configuration checked below.
+            if (!udf_sql->as<ASTCreateFunctionWithDriverQuery>())
             {
+                /// ClickHouse currently doesn't know if SQL-based UDFs are deterministic or not. We must assume they are non-deterministic.
                 data.has_non_deterministic_functions = true;
                 return;
             }
-            if (const auto func = FunctionFactory::instance().tryGet(function->name, data.context))
-            {
-                if (!func->isDeterministic())
-                    data.has_non_deterministic_functions = true;
-                return;
-            }
-            if (const auto udf_sql = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
-            {
-                /// Driver-created executable functions are also persisted in the SQL-object storage,
-                /// but their determinism is described by the generated executable UDF configuration checked below.
-                if (!udf_sql->as<ASTCreateFunctionWithDriverQuery>())
-                {
-                    /// ClickHouse currently doesn't know if SQL-based UDFs are deterministic or not. We must assume they are non-deterministic.
-                    data.has_non_deterministic_functions = true;
-                    return;
-                }
-            }
-            if (const auto udf_executable = UserDefinedExecutableFunctionFactory::tryGet(function->name, data.context))
-            {
-                if (!udf_executable->isDeterministic())
-                    data.has_non_deterministic_functions = true;
-                return;
-            }
+        }
+        if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(name, data.context))
+        {
+            if (!*is_deterministic)
+                data.has_non_deterministic_functions = true;
+            return;
         }
     }
 };
@@ -224,49 +242,18 @@ using HasSystemTablesVisitor = InDepthNodeVisitor<HasSystemTablesMatcher, true>;
 }
 
 /// Returns the context a (sub)query runs with after its query-level `SETTINGS` clause has been applied
-/// to `context`, as far as `obfuscate_seed` is concerned. Besides `obfuscate_seed` itself, the seed can
-/// be changed by `profile`, which applies all settings of a settings profile, so replay both - in the
-/// same way as `applyQueryLevelSettings` in `QueryTreeBuilder` does when it builds the context of the
-/// nested query: changes one at a time, each clamped to the settings constraints, then the resets.
-/// Returns `context` itself when the clause can not change the seed, to avoid copying the context.
-static ContextPtr applyObfuscateSeedChanges(const ASTPtr & settings_ast, const ContextPtr & context)
+/// to `context`, in the same way as `applyQueryLevelSettings` in `QueryTreeBuilder` does when it builds
+/// the context of the nested query. The whole clause is replayed, not only `obfuscate_seed`: other
+/// settings decide whether the seed assignment is allowed at all - e.g. `readonly = 1` before it makes
+/// the constraints drop it - and `profile` can change the seed too.
+static ContextPtr applyQueryLevelSettings(const ASTPtr & settings_ast, const ContextPtr & context)
 {
     const auto * set_query = settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr;
-    if (!set_query)
-        return context;
-
-    auto affects_seed = [](const String & name) { return name == "obfuscate_seed" || name == "profile"; };
-
-    SettingsChanges changes;
-    for (const auto & change : set_query->changes)
-        if (affects_seed(change.name))
-            changes.push_back(change);
-
-    /// `SETTINGS name = DEFAULT` is stored separately.
-    std::vector<String> resets;
-    for (const auto & name : set_query->default_settings)
-        if (affects_seed(name))
-            resets.push_back(name);
-
-    if (changes.empty() && resets.empty())
+    if (!set_query || (set_query->changes.empty() && set_query->default_settings.empty()))
         return context;
 
     auto updated_context = Context::createCopy(context);
-    for (const auto & change : changes)
-    {
-        SettingsChanges single_change{change};
-        updated_context->clampToSettingsConstraints(single_change, SettingSource::QUERY);
-        updated_context->applySettingsChanges(single_change);
-    }
-
-    if (!resets.empty())
-    {
-        SettingsChanges clamped_resets;
-        updated_context->clampSettingsConstraintsForSettingsReset(resets, clamped_resets, SettingSource::QUERY);
-        updated_context->resetSettingsToDefaultValue(resets);
-        updated_context->applySettingsChanges(clamped_resets);
-    }
-
+    updated_context->applyNestedQuerySettingsClamped(set_query->changes, set_query->default_settings);
     return updated_context;
 }
 
@@ -287,17 +274,17 @@ static bool hasNonDeterministicObfuscate(const ASTPtr & node, ContextPtr context
     ///  - `ASTSelectQuery::settings()` - a plain `SELECT`;
     ///  - the *last* arm of a `UNION` - in every nested position the parser leaves a trailing
     ///    union-level clause there instead of filling `settings_ast`. After
-    ///    `SelectIntersectExceptQueryVisitor` has normalized the arms, the same carrier is the last
-    ///    operand of an `ASTSelectIntersectExceptQuery`.
+    ///    `SelectIntersectExceptQueryVisitor` has normalized the arms, the same carrier can be nested
+    ///    into `ASTSelectIntersectExceptQuery` nodes (see `ASTSelectIntersectExceptQuery::getTrailingSettings`),
+    ///    and it governs every node on the way to it.
     if (const auto * query_with_output = node->as<ASTQueryWithOutput>())
-        context = applyObfuscateSeedChanges(query_with_output->settings_ast, context);
+        context = applyQueryLevelSettings(query_with_output->settings_ast, context);
 
     if (const auto * select_with_union = node->as<ASTSelectWithUnionQuery>())
     {
         const auto & arms = select_with_union->list_of_selects->children;
         if (!arms.empty())
-            if (const auto * last_arm = arms.back()->as<ASTSelectQuery>())
-                context = applyObfuscateSeedChanges(last_arm->settings(), context);
+            context = applyQueryLevelSettings(ASTSelectIntersectExceptQuery::getTrailingSettings(arms.back()), context);
     }
 
     /// Check the intersect/except node before the plain-select check: it inherits `ASTSelectQuery`,
@@ -306,12 +293,11 @@ static bool hasNonDeterministicObfuscate(const ASTPtr & node, ContextPtr context
     {
         const auto & operands = intersect_except->children;
         if (!operands.empty())
-            if (const auto * last_operand = operands.back()->as<ASTSelectQuery>())
-                context = applyObfuscateSeedChanges(last_operand->settings(), context);
+            context = applyQueryLevelSettings(ASTSelectIntersectExceptQuery::getTrailingSettings(operands.back()), context);
     }
 
     if (const auto * select = node->as<ASTSelectQuery>())
-        context = applyObfuscateSeedChanges(select->settings(), context);
+        context = applyQueryLevelSettings(select->settings(), context);
 
     if (const auto * function = node->as<ASTFunction>())
         if (function->name == "obfuscate" && context->getSettingsRef()[Setting::obfuscate_seed].value.empty())
@@ -579,17 +565,51 @@ ASTPtr removeTableAliases(ASTPtr ast)
     return ast;
 }
 
-/// When `pre_cleaned` is true, the caller has already cloned the AST and stripped planner table
-/// aliases (`removeTableAliases`). Skip both steps to avoid mutating the original AST or running
-/// `removeTableAliases` twice (which would over-strip chains like `__table1.__table2.x` -> `x`).
-IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Settings & settings, const bool is_subquery, const bool pre_cleaned = false)
+/// A subquery can override `max_rows_to_read` and `read_overflow_mode` in its own settings,
+/// but `ReadProgressCallback` still checks limits from the enclosing queries. With `break`
+/// the source can finish successfully after a prefix, which is only reusable under the same limits.
+void hashStorageLimits(SipHash & hash, const StorageLimitsList & storage_limits)
 {
-    if (!pre_cleaned)
+    UInt64 count = 0;
+    for (const auto & limits : storage_limits)
     {
-        ast = ast->clone();
-        if (is_subquery)
-            ast = removeTableAliases(ast);
+        const auto & local = limits.local_limits;
+        const auto & speed = local.speed_limits;
+        /// An extra nesting level without limits should not prevent a cache hit.
+        if (!local.size_limits.hasLimits() && !limits.leaf_limits.hasLimits()
+            && !speed.min_execution_rps && !speed.max_execution_rps && !speed.min_execution_bps && !speed.max_execution_bps
+            && speed.max_execution_time == 0 && speed.max_estimated_execution_time == 0)
+            continue;
+
+        ++count;
+        hash.update(local.mode);
+        hash.update(local.size_limits.max_rows);
+        hash.update(local.size_limits.max_bytes);
+        hash.update(local.size_limits.overflow_mode);
+        hash.update(limits.leaf_limits.max_rows);
+        hash.update(limits.leaf_limits.max_bytes);
+        hash.update(limits.leaf_limits.overflow_mode);
+        hash.update(speed.min_execution_rps);
+        hash.update(speed.max_execution_rps);
+        hash.update(speed.min_execution_bps);
+        hash.update(speed.max_execution_bps);
+        hash.update(speed.max_execution_time.totalMicroseconds());
+        hash.update(speed.max_estimated_execution_time.totalMicroseconds());
+        hash.update(speed.timeout_before_checking_execution_speed.totalMicroseconds());
+        hash.update(local.timeout_overflow_mode);
     }
+    /// Include zero too, so an unrestricted lookup cannot reuse an old on-disk entry that omitted limits.
+    hash.update(count);
+}
+
+std::pair<IASTHash, String> calculateASTHashAndQueryString(
+    ASTPtr ast, const String & current_database, const Settings & settings, const StorageLimitsList * subquery_limits)
+{
+    ast = ast->clone();
+    if (subquery_limits)
+        ast = removeTableAliases(ast);
+    /// Keep the cache-related `SETTINGS` in the query displayed by `system.query_cache`.
+    auto query_string = ast->formatForLogging();
     ast = removeQueryResultCacheSettings(ast);
 
     /// Hash the AST, we must consider aliases (issue #56258)
@@ -616,7 +636,7 @@ IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Set
     /// appear in `settings.changes()`. Non-subquery executions of the same AST typically don't have these in their
     /// changed settings. To ensure cache hits between subquery writes and subquery reads, normalize by always
     /// including the default values of these settings for subqueries.
-    if (is_subquery)
+    if (subquery_limits)
     {
         if (!changed_settings.tryGet("extremes"))
             changed_settings_sorted.push_back({"extremes", settings[Setting::extremes].toString()});
@@ -635,30 +655,10 @@ IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Set
         hash.update(setting.second);
     }
 
-    return getSipHash128AsPair(hash);
-}
+    if (subquery_limits)
+        hashStorageLimits(hash, *subquery_limits);
 
-String queryStringFromAST(ASTPtr ast)
-{
-    return ast->formatForLogging();
-}
-
-/// For subqueries, clones the AST once, strips aliases, and returns both hash and query string from the cleaned AST.
-/// For non-subqueries, computes hash (which clones internally) and query string from the original AST.
-std::pair<IASTHash, String> calculateASTHashAndQueryString(
-    ASTPtr ast, const String & current_database, const Settings & settings, bool is_subquery)
-{
-    if (is_subquery)
-    {
-        auto cleaned = removeTableAliases(ast->clone());
-        /// Get the query string before `calculateASTHash` mutates the AST (it strips cache-related SETTINGS).
-        auto qs = queryStringFromAST(cleaned);
-        auto hash = calculateASTHash(cleaned, current_database, settings, is_subquery, /*pre_cleaned=*/ true);
-        return {hash, std::move(qs)};
-    }
-    auto hash = calculateASTHash(ast, current_database, settings, is_subquery);
-    auto qs = queryStringFromAST(ast);
-    return {hash, std::move(qs)};
+    return {getSipHash128AsPair(hash), std::move(query_string)};
 }
 
 }
@@ -675,7 +675,7 @@ QueryResultCache::Key::Key(
     std::chrono::time_point<std::chrono::system_clock> created_at_,
     std::chrono::time_point<std::chrono::system_clock> expires_at_,
     bool is_compressed_,
-    bool is_subquery_)
+    const StorageLimitsList * subquery_limits)
     : header(header_)
     , user_id(user_id_)
     , current_user_roles(current_user_roles_)
@@ -685,11 +685,9 @@ QueryResultCache::Key::Key(
     , is_compressed(is_compressed_)
     , query_id(query_id_)
     , tag(settings[Setting::query_cache_tag])
-    , is_subquery(is_subquery_)
+    , is_subquery(subquery_limits != nullptr)
 {
-    /// For subqueries, both hashing and display need a cloned AST with table aliases stripped.
-    /// Compute both from a single clone via `calculateASTHashAndQueryString`.
-    auto [hash, qs] = calculateASTHashAndQueryString(ast_, current_database, settings, is_subquery_);
+    auto [hash, qs] = calculateASTHashAndQueryString(ast_, current_database, settings, subquery_limits);
     ast_hash = hash;
     query_string = std::move(qs);
 }
@@ -701,7 +699,7 @@ QueryResultCache::Key::Key(
     const String & query_id_,
     std::optional<UUID> user_id_,
     const std::vector<UUID> & current_user_roles_,
-    bool is_subquery_)
+    const StorageLimitsList * subquery_limits)
     : QueryResultCache::Key(
             ast_,
             current_database,
@@ -714,7 +712,7 @@ QueryResultCache::Key::Key(
             std::chrono::system_clock::from_time_t(1),
             std::chrono::system_clock::from_time_t(1),
             false,
-            is_subquery_)
+            subquery_limits)
     /// ^^ dummy values for everything except AST, current database, query_id, user name/roles
 {
 }
@@ -746,6 +744,14 @@ bool QueryResultCache::IsStale::operator()(const Key & key) const
 {
     return (key.expires_at < std::chrono::system_clock::now());
 };
+
+bool QueryResultCache::IsAccessible::operator()(const Key & key, const Key & entry_key) const
+{
+    if (entry_key.is_shared)
+        return true;
+
+    return entry_key.user_id == key.user_id && entry_key.current_user_roles == key.current_user_roles;
+}
 
 QueryResultCacheWriter::QueryResultCacheWriter(
     Cache & cache_,
@@ -787,6 +793,13 @@ QueryResultCacheWriter::QueryResultCacheWriter(const QueryResultCacheWriter & ot
     , key(other.key)
     , max_entry_size_in_bytes(other.max_entry_size_in_bytes)
     , max_entry_size_in_rows(other.max_entry_size_in_rows)
+    /// The copy keeps the original's notion of when the query started, so `min_query_runtime` is still
+    /// measured from the construction of the first writer. A copy is made when the plan holding the writer
+    /// is cloned - e.g. by `FutureSetFromSubquery::buildOrderedSetInplace`, where the copy is the only
+    /// writer that is ever finalized - and restarting the timer there would make cache eligibility depend
+    /// on the plan shape: a subquery would silently stop populating the cache just because its plan became
+    /// clonable.
+    , query_start_time(other.query_start_time)
     , min_query_runtime(other.min_query_runtime)
     , squash_partial_results(other.squash_partial_results)
     , max_block_size(other.max_block_size)
@@ -794,6 +807,12 @@ QueryResultCacheWriter::QueryResultCacheWriter(const QueryResultCacheWriter & ot
     , on_disk_cache(other.on_disk_cache)
     , skip_memory_insert(other.skip_memory_insert)
     , skip_disk_insert(other.skip_disk_insert)
+    /// The copy also inherits the original's early-skip decision. `skip_insert` is set in the
+    /// constructor when the cache already holds a non-stale entry for the key, which happens whenever
+    /// the read probe is not performed (`enable_reads_from_query_cache = 0`) or another query filled the
+    /// key in the meantime. Resetting it to `false` in the copy would make the cloned plan - the only one
+    /// that is ever finalized on the successful in-place build path - buffer the whole result just to
+    /// discard it in `finalizeWrite`.
     , skip_insert(other.skip_insert.load())
 {
 }
@@ -1082,9 +1101,7 @@ QueryResultCacheReader::QueryResultCacheReader(Cache & cache_, const Cache::Key 
     const auto & entry_key = entry->key;
     const auto & entry_mapped = entry->mapped;
 
-    const bool is_same_user_id = ((!entry_key.user_id.has_value() && !key.user_id.has_value()) || (entry_key.user_id.has_value() && key.user_id.has_value() && *entry_key.user_id == *key.user_id));
-    const bool is_same_current_user_roles = (entry_key.current_user_roles == key.current_user_roles);
-    if (!entry_key.is_shared && (!is_same_user_id || !is_same_current_user_roles))
+    if (!QueryResultCache::IsAccessible()(key, entry_key))
     {
         LOG_TRACE(logger, "Inaccessible query result found for query {}", doubleQuoteString(key.query_string));
         return;
@@ -1222,7 +1239,7 @@ std::unique_ptr<SourceFromChunks> QueryResultCacheReader::getSourceExtremes()
 }
 
 QueryResultCache::QueryResultCache(size_t max_size_in_bytes, size_t max_entries, size_t max_entry_size_in_bytes_, size_t max_entry_size_in_rows_)
-    : cache(std::make_unique<TTLCachePolicy<Key, Entry, KeyHasher, EntryWeight, IsStale>>(
+    : cache(std::make_unique<TTLCachePolicy<Key, Entry, KeyHasher, EntryWeight, IsStale, IsAccessible>>(
             CurrentMetrics::QueryCacheBytes, CurrentMetrics::QueryCacheEntries, std::make_unique<PerUserTTLCachePolicyUserQuota>()))
 {
     updateConfiguration(max_size_in_bytes, max_entries, max_entry_size_in_bytes_, max_entry_size_in_rows_);
@@ -1311,6 +1328,17 @@ bool QueryResultCache::entrySizeLimitsAllowEntries() const
 size_t QueryResultCache::maxSizeInBytes() const
 {
     return cache.maxSizeInBytes();
+}
+
+size_t QueryResultCache::maxCount() const
+{
+    return cache.maxCount();
+}
+
+size_t QueryResultCache::maxEntrySizeInBytes() const
+{
+    std::lock_guard lock(mutex);
+    return max_entry_size_in_bytes;
 }
 
 size_t QueryResultCache::sizeInBytes() const

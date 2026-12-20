@@ -1,4 +1,5 @@
 #include <Server/MySQLHandler.h>
+#include <Server/MySQLHandlerFactory.h>
 
 #include <algorithm>
 #include <array>
@@ -9,6 +10,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/User.h>
 #include <Core/MySQL/Authentication.h>
+#include <Core/MySQL/ClientCharsets.h>
 #include <Core/MySQL/PacketsConnection.h>
 #include <Core/MySQL/PacketsGeneric.h>
 #include <Core/MySQL/PacketsPreparedStatements.h>
@@ -48,6 +50,7 @@
 #include <Parsers/TokenIterator.h>
 #include <Server/TCPServer.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
 #include <base/scope_guard.h>
 #include <Common/CurrentThread.h>
 #include <Common/FieldVisitorToString.h>
@@ -110,10 +113,12 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
     extern const int OPENSSL_ERROR;
+    extern const int REQUIRED_SECOND_FACTOR;
     extern const int SOCKET_TIMEOUT;
     extern const int SYNTAX_ERROR;
     extern const int TOO_MANY_COLUMNS;
     extern const int UNKNOWN_PACKET_FROM_CLIENT;
+    extern const int UNSUPPORTED_PARAMETER;
 }
 
 static const size_t PACKET_HEADER_SIZE = 4;
@@ -148,6 +153,62 @@ static bool isFederatedServerSetupSetCommand(const String & query)
         "|(^(SET SESSION TRANSACTION ISOLATION LEVEL(.*)))", regexp_options);
     chassert(expr.ok());
     return re2::RE2::FullMatch(query, expr);
+}
+
+static void validateAndTrimSetupStatement(String & query)
+{
+    Tokens tokens(query.data(), query.data() + query.size());
+    IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    const auto begin = pos;
+    while (pos.isValid() && pos->type != TokenType::Semicolon)
+        ++pos;
+    const auto end = pos;
+
+    ParserToken(TokenType::Semicolon).ignore(pos);
+    if (begin == end || !pos->isEnd())
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "Expected a single MySQL setup statement");
+
+    query = textBetween(begin, end);
+}
+
+/// The character set that a federated `SET` statement declares for the text of the next queries:
+/// `SET NAMES <charset> [COLLATE <collation>]` or `SET @@[SESSION.]character_set_client = <charset>`.
+/// `DEFAULT` is the character set of the server. Returns nothing if the statement declares no character set.
+/// A statement that mentions a declaration in another form (`SET @@autocommit = 1, NAMES gbk`, for example) is refused,
+/// so that each character set of the client is checked (see `ClientCharsets.h`). The search looks for whole words in
+/// the whole text with its comments, so separators do not matter: MySQL runs the text of `/*! ... */`, and reads `/**/`
+/// or a vertical tab as a space.
+static std::optional<String> getDeclaredClientCharset(const String & query)
+{
+    re2::RE2::Options regexp_options;
+    regexp_options.set_case_sensitive(false);
+    static const re2::RE2 set_names(
+        R"(SET\s+NAMES\s*=?\s*['"`]?(\w+)['"`]?(?:\s+COLLATE\s+['"`]?\w+['"`]?)?\s*;?\s*)", regexp_options);
+    static const re2::RE2 set_character_set_client(
+        R"(SET\s+@@(?:SESSION\.|LOCAL\.)?character_set_client\s*=\s*['"`]?(\w+)['"`]?\s*;?\s*)", regexp_options);
+    static const re2::RE2 declares_charset(
+        R"((?s)SET\s+NAMES.*|.*character_set_client.*|.*\b(?:NAMES|CHARACTER|CHARSET)\b.*)", regexp_options);
+    chassert(set_names.ok() && set_character_set_client.ok() && declares_charset.ok());
+
+    String charset;
+    if (re2::RE2::FullMatch(query, set_names, &charset) || re2::RE2::FullMatch(query, set_character_set_client, &charset))
+        return equalsCaseInsensitive(charset, "DEFAULT") ? "utf8mb4" : charset;
+
+    if (re2::RE2::FullMatch(query, declares_charset))
+        throw Exception(
+            ErrorCodes::UNSUPPORTED_PARAMETER,
+            "The MySQL interface accepts the character set of the client only in the forms "
+            "`SET NAMES <charset> [COLLATE <collation>]` and `SET @@character_set_client = <charset>`");
+
+    return {};
+}
+
+static Exception unsupportedClientCharsetException(std::string_view charset)
+{
+    return Exception(
+        ErrorCodes::UNSUPPORTED_PARAMETER,
+        "The MySQL interface does not support the character set '{}' of the client. Use utf8mb4",
+        charset);
 }
 
 /// Always return an empty set with appropriate column definitions for SHOW WARNINGS queries
@@ -619,6 +680,20 @@ void MySQLHandler::run()
         if (secure_required && !secure_connection)
             throw Exception(ErrorCodes::OPENSSL_ERROR, "SSL connection required.");
 
+        /// See `ClientCharsets.h`.
+        if (const std::string_view charset = getCharsetOfCollation(handshake_response.character_set);
+            !isClientCharsetSupported(charset))
+        {
+            auto exception = charset.empty()
+                ? Exception(
+                      ErrorCodes::UNSUPPORTED_PARAMETER,
+                      "The MySQL interface does not support the collation {} of the client. Use utf8mb4",
+                      static_cast<int>(handshake_response.character_set))
+                : unsupportedClientCharsetException(charset);
+            packet_endpoint->sendPacket(ERRPacket(exception.code(), mysql_error_code, exception.message()));
+            return;
+        }
+
         /// An empty user name means the default session user: the `default_session_user`
         /// server setting, possibly overridden for this listener in the `protocols` section.
         /// If the resolved name is empty too (explicitly configured to prohibit connections
@@ -637,6 +712,7 @@ void MySQLHandler::run()
         }
 
         authenticate(handshake_response.username, handshake_response.auth_plugin_name, handshake_response.auth_response);
+        handshake_response.auth_response = {};
 
         in->clearHandshakeTimeout();
 
@@ -659,6 +735,8 @@ void MySQLHandler::run()
         {
             log->log(exc);
             packet_endpoint->sendPacket(ERRPacket(exc.code(), mysql_error_code, exc.message()));
+            /// The session can be incomplete, so close the connection, as MySQL does after an error in the connection phase.
+            return;
         }
 
         OKPacket ok_packet(0, handshake_response.capability_flags, 0, 0, 0);
@@ -728,6 +806,8 @@ void MySQLHandler::run()
             {
                 tryLogCurrentException(log, "MySQLHandler: Cannot read packet: ");
                 packet_endpoint->sendPacket(ERRPacket(getCurrentExceptionCode(), mysql_error_code, getCurrentExceptionMessage(false)));
+                if (!payload.isFullyReceived())
+                    return;
             }
         }
     }
@@ -837,7 +917,9 @@ void MySQLHandler::authenticate(const String & user_name, const String & auth_pl
     catch (const Exception & exc)
     {
         LOG_ERROR(log, "Authentication for user {} failed.", user_name);
-        packet_endpoint->sendPacket(ERRPacket(exc.code(), mysql_error_code, exc.message()));
+        /// Reply as `AccessControl::authenticate` does, whatever failed (e.g. no such user), so the reply does not reveal whether the user exists.
+        const int error_code = exc.code() == ErrorCodes::REQUIRED_SECOND_FACTOR ? ErrorCodes::REQUIRED_SECOND_FACTOR : ErrorCodes::AUTHENTICATION_FAILED;
+        packet_endpoint->sendPacket(ERRPacket(error_code, mysql_error_code, AccessControl::getAuthenticationFailedMessage(user_name)));
         throw;
     }
     LOG_DEBUG(log, "Authentication for user {} succeeded.", user_name);
@@ -868,6 +950,7 @@ void MySQLHandler::comFieldList(ReadBuffer & payload)
     /// Check before getTable() so this command does not become a table-existence oracle.
     session_context->checkAccess(AccessType::SHOW_COLUMNS, database, packet.table);
     StoragePtr table_ptr = DatabaseCatalog::instance().getTable({database, packet.table}, session_context);
+    StorageAlias::checkTargetGrantedIfAlias(table_ptr, session_context, AccessType::SHOW_COLUMNS, StorageID{database, packet.table});
     auto metadata_snapshot = table_ptr->getInMemoryMetadataPtr(session_context, false);
     for (const NameAndTypePair & column : metadata_snapshot->getColumns().getAll())
     {
@@ -894,6 +977,23 @@ void MySQLHandler::comQuery(ReadBuffer & payload, bool binary_protocol)
     // As ClickHouse doesn't support these statements, we just send OK packet in response.
     if (isFederatedServerSetupSetCommand(query))
     {
+        const size_t max_query_size = session->sessionContext()->getSettingsRef()[Setting::max_query_size];
+        LimitReadBuffer setup_payload(payload,
+        {
+            .read_no_more = max_query_size ? max_query_size : std::numeric_limits<size_t>::max(),
+            .expect_eof = true,
+            .excetion_hint = "MySQL setup query exceeds max_query_size"
+        });
+        readStringUntilEOF(query, setup_payload);
+
+        /// The check of the character set reads the comments, which `validateAndTrimSetupStatement` removes at the end.
+        const String setup_statement = query;
+        validateAndTrimSetupStatement(query);
+
+        /// See `ClientCharsets.h`.
+        if (const auto charset = getDeclaredClientCharset(setup_statement); charset && !isClientCharsetSupported(*charset))
+            throw unsupportedClientCharsetException(*charset);
+
         packet_endpoint->sendPacket(OKPacket(0x00, client_capabilities, 0, 0, 0));
     }
     else
@@ -1163,7 +1263,7 @@ MySQLHandlerSSL::MySQLHandlerSSL(
     bool secure_required_,
     uint32_t connection_id_,
     std::optional<String> default_session_user_,
-    KeyPair & private_key_,
+    MySQLKeyPairHolder & private_key_,
     const ProfileEvents::Event & read_event_,
     const ProfileEvents::Event & write_event_)
     : MySQLHandler(server_, tcp_server_, socket_, ssl_enabled, secure_required_, connection_id_, std::move(default_session_user_), read_event_, write_event_)
@@ -1172,7 +1272,7 @@ MySQLHandlerSSL::MySQLHandlerSSL(
 
 void MySQLHandlerSSL::authPluginSSL()
 {
-    auth_plugin = std::make_unique<MySQLProtocol::Authentication::Sha256Password>(private_key, log);
+    auth_plugin = std::make_unique<MySQLProtocol::Authentication::Sha256Password>(private_key.get(), log);
 }
 
 void MySQLHandlerSSL::finishHandshakeSSL(
