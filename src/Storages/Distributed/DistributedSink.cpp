@@ -38,6 +38,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/createHardLink.h>
 #include <Common/logger_useful.h>
+#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
 #include <Core/ProtocolDefines.h>
@@ -213,6 +214,10 @@ DistributedSink::DistributedSink(
     , columns_to_send(columns_to_send_.begin(), columns_to_send_.end())
     , log(getLogger("DistributedSink"))
 {
+    /// A `Distributed` write starts a separate forwarded `INSERT`. Remote shards do not receive
+    /// `insert_source`, so clear it for local shards as well to keep attribution independent of locality.
+    context->setInsertSource(std::nullopt);
+
     const auto & settings = context->getSettingsRef();
     if (settings[Setting::max_distributed_depth] && context->getClientInfo().distributed_depth >= settings[Setting::max_distributed_depth])
         throw Exception(ErrorCodes::TOO_LARGE_DISTRIBUTED_DEPTH, "Maximum distributed depth exceeded");
@@ -1038,7 +1043,7 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             /// query. Kept out of the embedded `ClientInfo` above for the same layout-compatibility reason
             /// as `client_agent`.
             writeStringBinary(context->getClientInfo().http_handler_name, header_buf);
-            writeStringBinary(context->getClientInfo().http_request_url, header_buf);
+            writeStringBinary(maskSensitiveQueryParametersInURI(context->getClientInfo().http_request_url), header_buf);
 
             /// Trailing fields: the `Host` header of the HTTP request and the server name of the TLS SNI
             /// extension of the initiating query. Kept out of the embedded `ClientInfo` above for the same

@@ -1,15 +1,10 @@
 #include <IO/writeValidUTF8.h>
 
-#include "config.h"
-
 #include <IO/WriteBuffer.h>
 #include <Common/UTF8Helpers.h>
+#include <Common/isValidUTF8.h>
 
 #include <base/types.h>
-
-#if USE_SIMDUTF
-#    include <simdutf.h>
-#endif
 
 #include <string_view>
 
@@ -20,24 +15,22 @@ extern const UInt8 length_of_utf8_sequence[256];
 
 void writeValidUTF8(const char * begin, const char * end, WriteBuffer & out)
 {
-#if USE_SIMDUTF
-    /// Avoid runtime dispatch overhead on short strings.
-    static constexpr size_t SIMDUTF_MIN_SIZE = 128;
+    /// The scalar loop below is faster on short strings.
+    static constexpr size_t VECTOR_MIN_SIZE = 128;
     const size_t size = static_cast<size_t>(end - begin);
-    if (size >= SIMDUTF_MIN_SIZE)
+    if (size >= VECTOR_MIN_SIZE)
     {
-        const auto validation = simdutf::validate_utf8_with_errors(begin, size);
-        if (validation.error == simdutf::SUCCESS)
+        const size_t valid = UTF8::validPrefixSize(reinterpret_cast<const UInt8 *>(begin), size);
+        if (valid == size)
         {
             out.write(begin, size);
             return;
         }
 
-        if (validation.count != 0)
-            out.write(begin, validation.count);
-        begin += validation.count;
+        if (valid != 0)
+            out.write(begin, valid);
+        begin += valid;
     }
-#endif
 
     static constexpr std::string_view replacement = "\xEF\xBF\xBD";
 
