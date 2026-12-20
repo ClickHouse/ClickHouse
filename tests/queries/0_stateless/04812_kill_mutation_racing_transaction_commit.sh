@@ -6,8 +6,8 @@
 #
 # `KILL MUTATION` must not destroy the `current_mutations_by_version` entry of a mutation whose
 # transaction is already past its commit point: `MergeTreeTransaction::afterCommit` still has to
-# stamp that mutation's CSN through `setMutationCSN`, which throws `LOGICAL_ERROR` from inside a
-# `noexcept` function and aborts the server when the entry is gone.
+# stamp that mutation's CSN through `setMutationCSN`, and without the entry the committed mutation
+# loses its record.
 #
 # Arm 1 (witness) parks the commit past its commit point, immediately before the mutation-CSN loop:
 # the kill must refuse with `cant_cancel` and leave the entry intact.
@@ -16,7 +16,7 @@
 # the claim, not the bug.
 # Arm 3 interleaves the two: the killer is parked after resolving the transaction and before its
 # claim, and the commit passes its commit point while the killer waits. Only claiming through the
-# CAS refuses here; reading the CSN and then erasing is a TOCTOU that aborts the server.
+# CAS refuses here; reading the CSN and then erasing is a TOCTOU that loses the record.
 # Arm 4 loses the Keeper response of the commit, so `runUpdatingThread` finalizes it later; the
 # kill lands while that finalization is parked before the mutation-CSN loop and must also refuse.
 

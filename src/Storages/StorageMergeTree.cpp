@@ -1999,6 +1999,16 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
 
     std::optional<MergeTreeMutationEntry> to_kill;
     {
+        /// A won claim is always followed by the rollback, also when the erase throws. It runs after
+        /// the erase and the unlock, so the rollback's re-entrant `killMutation` has nothing to remove.
+        SCOPE_EXIT({
+            if (claimed_transaction)
+            {
+                LOG_TRACE(log, "Cancelling transaction {} which had started mutation {}", txn->tid, mutation_id);
+                TransactionManager::instance().rollbackTransaction(txn, /* already_claimed */ true);
+            }
+        });
+
         std::lock_guard lock(currently_processing_in_background_mutex);
 
         auto it = current_mutations_by_version.find(mutation_version);
@@ -2016,13 +2026,6 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
     }
 
     mutation_backoff_policy.resetMutationFailures();
-
-    /// After the erase, so the rollback's re-entrant `killMutation` has nothing to remove.
-    if (claimed_transaction)
-    {
-        LOG_TRACE(log, "Cancelling transaction {} which had started mutation {}", txn->tid, mutation_id);
-        TransactionManager::instance().rollbackTransaction(txn, /* already_claimed */ true);
-    }
 
     /// A concurrent eraser may have taken the entry after our claim, which already cancelled it.
     if (!to_kill)
