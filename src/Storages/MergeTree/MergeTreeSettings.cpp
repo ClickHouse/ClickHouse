@@ -572,8 +572,8 @@ Ignored when `map_buckets_strategy` is `constant`.
 Sort top-level `Map(String, V)` columns by ascending raw UTF-8 key bytes and drop duplicate keys (keeping the first value) on insert, mutation, and legacy part merge.
 Orthogonal to `map_serialization_version` (`basic` and `with_buckets`): normalized parts record the flag in `serialization.json`, enabling ordered key lookups (`lower_bound` binary search) without re-scanning already-normalized parts on merge.
 Requires `serialization_info_version` `'with_types'` or newer. Table keys, skip indices, projections, TTLs, `MATERIALIZED` columns, and constraints may reference normalized `Map` columns only through invariant key lookup (`m[k]`) or presence (`mapContains`/`mapContainsKey`/`has`/`notHas`).
-)", 0, \
-        {"27.1", false, false, "New setting to sort and deduplicate keys of top-level Map(String, V) columns"}) \
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New experimental setting to sort and deduplicate keys of top-level Map(String, V) columns"}) \
     DECLARE(UInt64, map_buckets_min_avg_size, 32, R"(
 The minimum average map size (number of keys per row) required to apply `with_buckets` serialization.
 If the average map size is less than this value, a single bucket is used regardless of other bucket settings.

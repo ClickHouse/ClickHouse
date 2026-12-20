@@ -232,6 +232,8 @@ DROP TABLE t_ttl;
 
 SELECT '=== 6. DDL guardrails ===';
 
+SELECT tier FROM system.merge_tree_settings WHERE name = 'map_normalize_keys';
+
 -- 6a. Requires serialization_info_version = 'with_types'
 CREATE TABLE t_ddl_bad_ver (id UInt64, m Map(String, Int64))
 ENGINE = MergeTree ORDER BY id
