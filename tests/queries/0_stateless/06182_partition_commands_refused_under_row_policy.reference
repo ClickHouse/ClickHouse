@@ -1,0 +1,25 @@
+--- the user reads a part of the rows
+2
+--- and does not take the parts of the table to another table
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+0
+4
+--- on a cluster
+(ACCESS_DENIED)
+does not exist on the initiator
+does not exist on the initiator
+0
+--- a table without a row policy
+5	c
+--- a user whom no row policy restricts
+1	a
+2	b
+2	b
+3	a
+4	b
+4	b
+1	a
+3	a
