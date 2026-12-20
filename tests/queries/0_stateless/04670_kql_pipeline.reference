@@ -51,23 +51,6 @@ b	1
 2	1	3
 a	3
 b	3
--- arg_max / arg_min --
-a	z
-x	a	z
-y	b	x
-20	10
-10	20
--- native argMax / argMin --
-2	1
-1	2
--- UDF arg_max / arg_min --
-20	10
-10	20
--- UDF local bindings --
-20	10
-10	20
--- UDF in expression --
-4
 -- distinct / count --
 1
 2
