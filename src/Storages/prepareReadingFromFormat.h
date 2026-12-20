@@ -153,6 +153,7 @@ namespace DB
     ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, const PrewhereInfoPtr & prewhere_info);
 
     /// Removes the PREWHERE inputs at `unneeded_output_positions` from the output. The format still reads them for PREWHERE.
+    /// Only for a source that gives PREWHERE to the format of every file unchanged.
     /// Returns the removed positions, or nullopt if nothing is removed.
     std::optional<VectorWithMemoryTracking<size_t>> removeUnusedPrewhereInputsFromFormatInfo(
         ReadFromFormatInfo & info, const FilterDAGInfoPtr & row_level_filter, const VectorWithMemoryTracking<size_t> & unneeded_output_positions);

@@ -1,5 +1,10 @@
 <!-- Reading a Parquet file with a PREWHERE whose input columns are used only by the PREWHERE. -->
 <test>
+    <!-- `u` is never empty: the statistics would prove the filter, and `u` would not be read. -->
+    <settings>
+        <input_format_parquet_skip_prewhere_for_matching_row_groups>0</input_format_parquet_skip_prewhere_for_matching_row_groups>
+    </settings>
+
     <fill_query><![CDATA[
         INSERT INTO FUNCTION file('test_parquet_prewhere_only_columns.parquet', Parquet)
         SELECT

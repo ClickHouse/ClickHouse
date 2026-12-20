@@ -62,6 +62,8 @@ SELECT id % 10 AS k, count(), sum(w) FROM file(currentDatabase() || '_05327.parq
 SELECT count() FROM file(currentDatabase() || '_05327.parquet') PREWHERE u != '';
 SELECT count() FROM file(currentDatabase() || '_05327.parquet') PREWHERE u != '' SETTINGS max_block_size = 1000;
 SELECT count() FROM file(currentDatabase() || '_05327.parquet') PREWHERE u = 'none';
+-- A row-dependent function leaves the read without a filter, the format still reads `s` for PREWHERE.
+SELECT count(), sum(w) FROM file(currentDatabase() || '_05327.parquet') PREWHERE s != '' AND rowNumberInAllBlocks() >= 0;
 SELECT count(), sum(w) FROM file(currentDatabase() || '_05327_glob_{1,2}.parquet') WHERE s != '';
 SELECT count(), sum(length(s)) FROM file(currentDatabase() || '_05327.parquet') WHERE s != '';
 SELECT count(), sum(w) FROM file(currentDatabase() || '_05327.parquet') WHERE n = '2';
