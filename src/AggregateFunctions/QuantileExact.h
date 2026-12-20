@@ -96,27 +96,41 @@ void quantileExactSelectGreatest(T * first, T * nth, T * last, Less & less)
     };
 
     size_t least = find_least();
-    T * threshold = candidates[least];
+    T threshold = *candidates[least];
     bool replaced = false;
     auto visit = [&](T * it)
     {
-        if (less(*threshold, *it))
+        if (unlikely(less(threshold, *it)))
         {
             candidates[least] = it;
             least = find_least();
-            threshold = candidates[least];
+            threshold = *candidates[least];
             replaced = true;
         }
     };
 
+    /// 4 values per iteration: with one, the speed of this loop on x86 depended on its code alignment.
+    static constexpr size_t unroll = 4;
     if (first != nth)
     {
         if (less(*first, nth[-1]))
-            for (T * it = nth; it != first;)
+        {
+            T * it = nth;
+            for (; static_cast<size_t>(it - first) >= unroll; it -= unroll)
+                for (size_t i = 1; i <= unroll; ++i)
+                    visit(it - i);
+            while (it != first)
                 visit(--it);
+        }
         else
-            for (T * it = first; it != nth; ++it)
+        {
+            T * it = first;
+            for (; static_cast<size_t>(nth - it) >= unroll; it += unroll)
+                for (size_t i = 0; i < unroll; ++i)
+                    visit(it + i);
+            for (; it != nth; ++it)
                 visit(it);
+        }
     }
 
     if (replaced)
@@ -161,27 +175,40 @@ void quantileExactSelectLeast(T * first, T * nth, T * last, Less & less)
     };
 
     size_t greatest = find_greatest();
-    T * threshold = candidates[greatest];
+    T threshold = *candidates[greatest];
     bool replaced = false;
     auto visit = [&](T * it)
     {
-        if (less(*it, *threshold))
+        if (unlikely(less(*it, threshold)))
         {
             candidates[greatest] = it;
             greatest = find_greatest();
-            threshold = candidates[greatest];
+            threshold = *candidates[greatest];
             replaced = true;
         }
     };
 
+    static constexpr size_t unroll = 4;
     if (nth + 1 != last)
     {
         if (less(nth[1], last[-1]))
-            for (T * it = nth + 1; it != last; ++it)
+        {
+            T * it = nth + 1;
+            for (; static_cast<size_t>(last - it) >= unroll; it += unroll)
+                for (size_t i = 0; i < unroll; ++i)
+                    visit(it + i);
+            for (; it != last; ++it)
                 visit(it);
+        }
         else
-            for (T * it = last; it != nth + 1;)
+        {
+            T * it = last;
+            for (; static_cast<size_t>(it - (nth + 1)) >= unroll; it -= unroll)
+                for (size_t i = 1; i <= unroll; ++i)
+                    visit(it - i);
+            while (it != nth + 1)
                 visit(--it);
+        }
     }
 
     if (replaced)
