@@ -541,6 +541,14 @@ bool parseComplexEscapeSequence(String & s, ReadBuffer & buf)
     return parseComplexEscapeSequence<String, bool>(s, buf);
 }
 
+template <typename Vector>
+void parseComplexEscapeSequenceInto(Vector & s, ReadBuffer & buf)
+{
+    parseComplexEscapeSequence<Vector, void>(s, buf);
+}
+
+template void parseComplexEscapeSequenceInto<PaddedPODArray<UInt8>>(PaddedPODArray<UInt8> & s, ReadBuffer & buf);
+
 template <typename Vector, typename ReturnType>
 static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool keep_bad_sequences)
 {

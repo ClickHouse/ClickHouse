@@ -1,13 +1,25 @@
 #pragma once
 
+#include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/BlockNameMap.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Formats/FormatSettings.h>
 
+#include <optional>
+
 namespace DB
 {
+
+/// The character set of `SET NAMES` in a dump, if the byte `\` can be the second byte of one of its two-byte characters.
+enum class MySQLDumpCharset : uint8_t
+{
+    Other,
+    SJIS, /// sjis, cp932
+    Big5,
+    GBK, /// gbk, gb18030
+};
 
 class MySQLDumpRowInputFormat final : public IRowInputFormat
 {
@@ -20,6 +32,7 @@ public:
 private:
     bool readRow(MutableColumns & columns, RowReadExtension &) override;
     bool readField(IColumn & column, size_t column_idx);
+    void readQuotedString(IColumn & column, size_t fixed_string_size);
     void skipField();
 
     bool supportsCountRows() const override { return true; }
@@ -29,6 +42,10 @@ private:
     DataTypes types;
     BlockNameMap column_indexes_by_names;
     VectorWithMemoryTracking<bool> is_bit_column;
+    /// 0 for a String column, N for a FixedString(N) column, under any Nullable / LowCardinality wrapper; empty otherwise.
+    VectorWithMemoryTracking<std::optional<size_t>> string_column_sizes;
+    PaddedPODArray<UInt8> quoted_value;
+    MySQLDumpCharset charset = MySQLDumpCharset::Other;
     const FormatSettings format_settings;
 };
 
@@ -43,6 +60,7 @@ private:
     void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
 
     String table_name;
+    MySQLDumpCharset charset = MySQLDumpCharset::Other;
 };
 
 }
