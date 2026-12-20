@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <Columns/ColumnObject.h>
 #include <Columns/IColumn.h>
 #include <Columns/IColumn_fwd.h>
@@ -49,6 +50,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Macros.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/Documentation.h>
 #include <Common/JSONBuilder.h>
@@ -75,6 +77,21 @@ namespace ErrorCodes
 
 namespace
 {
+
+bool isPlainKeyCharacter(char c)
+{
+    return isWordCharASCII(c) || c == '-' || c == '@' || c == '%';
+}
+
+bool isPlainKey(std::string_view key)
+{
+    return !key.empty() && std::ranges::all_of(key, isPlainKeyCharacter);
+}
+
+bool hasOnlyPlainKeys(std::string_view path)
+{
+    return std::ranges::all_of(std::views::split(path, '.'), [](auto && key) { return isPlainKey(std::string_view(key.begin(), key.end())); });
+}
 
 std::optional<String> tryGetSourcePath(const NameAndTypePair & column, bool escape_dots_in_keys)
 {
@@ -103,6 +120,9 @@ std::optional<String> tryGetSourcePath(const NameAndTypePair & column, bool esca
         return std::nullopt;
 
     if (escape_dots_in_keys && path.contains("%2E"))
+        return std::nullopt;
+
+    if (!hasOnlyPlainKeys(path))
         return std::nullopt;
 
     const auto & typed_paths = assert_cast<const DataTypeObject &>(*column.getTypeInStorage()).getTypedPaths();
@@ -436,7 +456,7 @@ The `Elasticsearch` engine allows reading documents from an index in [Elasticsea
 
 The engine is read-only. Documents are fetched with the `_search` API in pages, using a [point in time](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after) so that a query sees a consistent snapshot of the index even while it is being modified.
 
-Elasticsearch 7.12 or later is required: the engine relies on the point in time API and on the `_shard_doc` sort field. OpenSearch is not supported, because it has no `_shard_doc` field. An older server rejects the first request with an error.
+Elasticsearch 7.12 or later is required: the engine relies on the point in time API and on the `_shard_doc` sort field. OpenSearch is not supported, because it has no `_shard_doc` field. An older server rejects the first request with an error. Each read gets the Elasticsearch version with a `GET /` request, which requires the corresponding cluster privilege: without it, reading a large index from Elasticsearch 8.2 or later can be very slow. See the [limitations of the `elasticsearch` table function](/reference/functions/table-functions/elasticsearch#limitations).
 
 ## Creating a table {#creating-a-table}
 
