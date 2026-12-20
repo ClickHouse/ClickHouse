@@ -39,8 +39,9 @@ def started_cluster():
 )
 def test_filesystem_cache(started_cluster, source, file_format):
     test_id = uuid.uuid4().hex
-    table_name = f"filesystem_cache_{test_id}"
-    paths = [f"/filesystem_cache_{test_id}_{i}" for i in range(2)]
+    table_name = f"hdfs_fs_cache_{test_id}"
+    # Not under `/file*`: `test_virtual_columns` reads that glob as TSV.
+    paths = [f"/hdfs_fs_cache_{test_id}_{i}" for i in range(2)]
     for i, path in enumerate(paths):
         node1.query(
             f"INSERT INTO FUNCTION hdfs('hdfs://hdfs1:9000{path}', '{file_format}', 'x UInt64') "
@@ -69,11 +70,12 @@ def test_filesystem_cache(started_cluster, source, file_format):
             query_id=query_id,
         ) == f"{expected}\n"
         node1.query("SYSTEM FLUSH LOGS")
+        # `hdfsCluster` reads in secondary queries, whose profile events are not in the initial one.
         events = node1.query(
-            "SELECT ProfileEvents['CachedReadBufferCacheWriteBytes'], "
-            "ProfileEvents['CachedReadBufferReadFromCacheBytes'], "
-            "ProfileEvents['CachedReadBufferReadFromSourceBytes'] "
-            f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+            "SELECT sum(ProfileEvents['CachedReadBufferCacheWriteBytes']), "
+            "sum(ProfileEvents['CachedReadBufferReadFromCacheBytes']), "
+            "sum(ProfileEvents['CachedReadBufferReadFromSourceBytes']) "
+            f"FROM system.query_log WHERE initial_query_id = '{query_id}' AND type = 'QueryFinish'"
         )
         return tuple(map(int, events.strip().split("\t")))
 
@@ -94,10 +96,13 @@ def test_filesystem_cache(started_cluster, source, file_format):
         if source == "HDFS":
             for i in range(len(paths)):
                 node1.query(f"DROP TABLE IF EXISTS {table_name}_{i} SYNC")
+        fs = HdfsClient(hosts=started_cluster.hdfs_ip, user_name="root")
+        for path in paths:
+            fs.delete(path)
 
 
 def test_filesystem_cache_read_permission(started_cluster):
-    path = f"/filesystem_cache_permission_{uuid.uuid4().hex}"
+    path = f"/hdfs_fs_cache_permission_{uuid.uuid4().hex}"
     started_cluster.hdfs_api.write_data(path, "42\n")
     fs = HdfsClient(hosts=started_cluster.hdfs_ip, user_name="root")
     fs.set_permission(path, permission="444")
