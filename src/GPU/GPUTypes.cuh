@@ -4,6 +4,7 @@
 #include <tuple>
 #include <utility>
 
+#include <cuda/stream>
 #include <cuda/stream_ref>
 
 #include <cuda_runtime_api.h>
@@ -15,6 +16,33 @@
 namespace DB::GPU
 {
 
+/// Resets the last error of the CUDA runtime, so that it is not taken for the error of a later call.
+__host__ inline void clearDeviceError()
+{
+    cudaGetLastError();
+}
+
+/// Runs `body`, which queues work on `stream`. If it throws, waits for what it queued before the exception goes on, as
+/// that work may still read or write memory that the unwinding frees, and that the pools give to other queries.
+template <typename Body>
+__host__ void waitOnFailure(cuda::stream_ref stream, Body && body)
+{
+    try
+    {
+        body();
+    }
+    catch (...)
+    {
+        cudaStreamSynchronize(stream.get());
+        clearDeviceError();
+        throw;
+    }
+}
+
+/// The most rows of a batch on the device: cuDF takes at most this many rows in a column, and the kernels index the
+/// rows with 32 bits.
+constexpr size_t max_batch_rows = (1UL << 31) - 1;
+
 [[noreturn]] __host__ void throwGPUError(const char * message);
 
 [[noreturn]] __host__ void throwCudaError(cudaError_t status, const char * message);
@@ -25,15 +53,30 @@ __host__ inline void checkCuda(cudaError_t status, const char * message)
         throwCudaError(status, message);
 }
 
-/// Makes `waiting` wait for what is queued on `stream` so far, without the host waiting.
-__host__ inline void waitFor(cuda::stream_ref waiting, cuda::stream_ref stream)
+/// Runs `body`, a call of the `cuda::` library of CCCL, which throws `cuda::cuda_error`, as one of `checkCuda`.
+template <typename Body>
+__host__ decltype(auto) checkCudaCall(const char * message, Body && body)
 {
-    cudaEvent_t event = nullptr;
-    checkCuda(cudaEventCreateWithFlags(&event, cudaEventDisableTiming), "Cannot create a CUDA event");
-    const cudaError_t recorded = cudaEventRecord(event, stream.get());
-    const cudaError_t waited = recorded == cudaSuccess ? cudaStreamWaitEvent(waiting.get(), event, 0) : recorded;
-    cudaEventDestroy(event);
-    checkCuda(waited, "Cannot make a stream wait for another");
+    try
+    {
+        return body();
+    }
+    catch (const cuda::cuda_error & error)
+    {
+        throwCudaError(static_cast<cudaError_t>(error.status()), message);
+    }
+}
+
+/// Makes the work queued on `waiter` from now on wait on the device for the work queued on `producer` until now.
+__host__ inline void waitFor(cuda::stream_ref waiter, cuda::stream_ref producer)
+{
+    checkCudaCall("Cannot make a stream of the device wait for another", [&] { waiter.wait(producer); });
+}
+
+/// The legacy default stream, which every other blocking stream waits for, and the per-thread default one.
+__host__ inline bool isDefaultStream(cuda::stream_ref stream)
+{
+    return stream.get() == cudaStreamLegacy || stream.get() == nullptr;
 }
 
 __host__ bool isClickHouseException(const std::exception & exception);
@@ -104,6 +147,10 @@ enum class GPUCodec : int
 {
     LZ4 = 0,
     ZSTD = 1,
+    /// Expanded by chunks, each a call of nvcomp, see `CompressedHostColumn::append`.
+    GDEFLATE = 2,
+    /// A block the host expanded, of a codec the device does not, which the device copies as it is.
+    NONE = 3,
 };
 
 enum class GPUColumnKind : int
@@ -124,7 +171,8 @@ struct DeviceFixedColumn
     const size_t rows = 0;
 };
 
-/// `offsets` holds `rows + 1` values, and may be null when `rows` is 0.
+/// `offsets` holds `rows + 1` values, and may be null when `rows` is 0. `chars_bytes` is at least where the last row ends:
+/// the bytes may go on after it.
 struct DeviceVariableColumn
 {
     const uint64_t * const offsets = nullptr;
