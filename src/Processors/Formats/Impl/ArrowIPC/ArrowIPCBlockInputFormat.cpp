@@ -1134,7 +1134,7 @@ std::pair<ColumnPtr, DataTypePtr> dropVisibilityOnlyNulls(
             return {std::move(nested), std::move(nested_type)};
         if (nested.get() == nullable->getNestedColumnPtr().get())
             return {column, type};
-        return {ColumnNullable::create(nested, nullable->getNullMapColumnPtr()), make_intrusive<DataTypeNullable>(nested_type)};
+        return {ColumnNullable::create(nested, nullable->tryGetNullMapColumnPtr()), make_intrusive<DataTypeNullable>(nested_type)};
     }
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
     {
@@ -1209,7 +1209,7 @@ std::pair<ColumnPtr, DataTypePtr> restoreOwnNulls(
             own_nullable->getNestedColumnPtr(), own_nullable_type->getNestedType());
         if (!nested->canBeInsideNullable())
             return {std::move(nested), std::move(nested_type)};
-        return {ColumnNullable::create(nested, own_nullable->getNullMapColumnPtr()), make_intrusive<DataTypeNullable>(nested_type)};
+        return {ColumnNullable::create(nested, own_nullable->tryGetNullMapColumnPtr()), make_intrusive<DataTypeNullable>(nested_type)};
     }
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
     {
@@ -1269,10 +1269,15 @@ std::pair<ColumnPtr, DataTypePtr> restoreOwnNulls(
 }
 
 /// The union of two null maps of the same size.
-ColumnPtr unionNullMapColumns(const IColumn & a, const IColumn & b)
+ColumnPtr unionNullMapColumns(const ColumnPtr & a, const ColumnPtr & b)
 {
-    const auto & a_data = assert_cast<const ColumnUInt8 &>(a).getData();
-    const auto & b_data = assert_cast<const ColumnUInt8 &>(b).getData();
+    /// A missing null map means no nulls.
+    if (!a)
+        return b;
+    if (!b)
+        return a;
+    const auto & a_data = assert_cast<const ColumnUInt8 &>(*a).getData();
+    const auto & b_data = assert_cast<const ColumnUInt8 &>(*b).getData();
     auto result = ColumnUInt8::create(a_data.size());
     auto & data = result->getData();
     for (size_t i = 0; i < data.size(); ++i)
@@ -1301,7 +1306,7 @@ std::pair<ColumnPtr, DataTypePtr> pushDownVisibilityOnlyNulls(
         if (isTuple(nested_type) && visibility_only.contains(position))
             return pushDownVisibilityOnlyNulls(
                 nullable->getNestedColumnPtr(), nested_type, position, visibility_only,
-                hidden ? unionNullMapColumns(*hidden, nullable->getNullMapColumn()) : nullable->getNullMapColumnPtr());
+                unionNullMapColumns(hidden, nullable->tryGetNullMapColumnPtr()));
         auto [nested, new_nested_type] = pushDownVisibilityOnlyNulls(
             nullable->getNestedColumnPtr(), nested_type, position, visibility_only, hidden);
         if (nested.get() == nullable->getNestedColumnPtr().get())
@@ -1310,9 +1315,9 @@ std::pair<ColumnPtr, DataTypePtr> pushDownVisibilityOnlyNulls(
         if (const auto * nested_nullable = typeid_cast<const ColumnNullable *>(nested.get()))
             return {ColumnNullable::create(
                         nested_nullable->getNestedColumnPtr(),
-                        unionNullMapColumns(nested_nullable->getNullMapColumn(), nullable->getNullMapColumn())),
+                        unionNullMapColumns(nested_nullable->tryGetNullMapColumnPtr(), nullable->tryGetNullMapColumnPtr())),
                     new_nested_type};
-        return {ColumnNullable::create(nested, nullable->getNullMapColumnPtr()), make_intrusive<DataTypeNullable>(new_nested_type)};
+        return {ColumnNullable::create(nested, nullable->tryGetNullMapColumnPtr()), make_intrusive<DataTypeNullable>(new_nested_type)};
     }
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
     {
@@ -1371,7 +1376,7 @@ std::pair<ColumnPtr, DataTypePtr> pushDownVisibilityOnlyNulls(
         leaf_type = low_cardinality_type->getDictionaryType();
     }
     if (const auto * leaf_nullable = typeid_cast<const ColumnNullable *>(leaf.get()))
-        return {ColumnNullable::create(leaf_nullable->getNestedColumnPtr(), unionNullMapColumns(leaf_nullable->getNullMapColumn(), *hidden)),
+        return {ColumnNullable::create(leaf_nullable->getNestedColumnPtr(), unionNullMapColumns(leaf_nullable->tryGetNullMapColumnPtr(), hidden)),
                 leaf_type};
     if (!leaf->canBeInsideNullable())
         return {column, type};
@@ -1427,7 +1432,7 @@ std::pair<ColumnPtr, DataTypePtr> dropUnrequestedStructNulls(
         auto [nested, new_nested_type] = dropUnrequestedStructNulls(nullable->getNestedColumnPtr(), nested_type, to_stripped, case_insensitive);
         if (nested.get() == nullable->getNestedColumnPtr().get())
             return {column, type};
-        return {ColumnNullable::create(nested, nullable->getNullMapColumnPtr()), make_intrusive<DataTypeNullable>(new_nested_type)};
+        return {ColumnNullable::create(nested, nullable->tryGetNullMapColumnPtr()), make_intrusive<DataTypeNullable>(new_nested_type)};
     }
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
     {
@@ -1578,15 +1583,14 @@ DataTypePtr keyLookupSourceHint(
     {
         /// The name of an element can contain dots (`u.m`), and the elements of an unnamed tuple are named by
         /// their positions (`1`), as the subcolumns of a tuple are. Several elements can be a prefix of the name
-        /// (`u` with a field `m`, and `u.m`): `IDataType::getSubcolumnInfo` takes the lookup from the last element
-        /// that resolves the rest of the name, so the elements are tried from the last one, and the one that
-        /// resolves it is the only one converted. The prefix is compared as it is spelled: a name that is not
+        /// (`u` with a field `m`, and `u.m`): `IDataType::getSubcolumnInfo` takes the lookup from the first element
+        /// that resolves the rest of the name (see `SubcolumnResolution::findSubcolumn`), so the elements are tried
+        /// from the first one, and the one that resolves it is the only one converted. The prefix is compared as it is spelled: a name that is not
         /// declared is not matched case-insensitively (see `NestedColumnExtractHelper::resolveSubcolumn`).
         const DataTypes element_hints = ArrowIPC::tupleElementHints(
             requested_stripped, tuple->getElementNames(), /*by_position=*/!tuple->hasExplicitNames(), case_insensitive);
-        for (size_t position = tuple->getElements().size(); position > 0; --position)
+        for (size_t i = 0; i < tuple->getElements().size(); ++i)
         {
-            const size_t i = position - 1;
             const String element_name = tuple->getNameByPosition(i + 1);
             if (subcolumn.size() <= element_name.size() + 1 || subcolumn[element_name.size()] != '.'
                 || !subcolumn.starts_with(element_name))

@@ -256,11 +256,12 @@ SELECT * FROM file('data.arrows', 'ArrowStream', 't Tuple(`u.m` Map(UInt8, IPv6)
 SELECT * FROM file('data.arrows', 'ArrowStream', '`t.u.m.key_1` IPv6, t Tuple(`u.m` Map(UInt8, IPv6))');
 
 SELECT 'map lookup below struct fields with overlapping names';
--- The lookup is taken from the last field that resolves it, and only that map is converted: the other one has values of another length.
-SELECT CAST(tuple(tuple(map(1, 'short')), map(toUInt8(number + 1), 'abcdefghijklmnop')) AS Tuple(u Tuple(m Map(UInt8, String)), `u.m` Map(UInt8, String))) AS t FROM numbers(2) INTO OUTFILE 'data.arrows' TRUNCATE FORMAT ArrowStream;
+-- The lookup is taken from the first field that resolves it, as `t.u.m` in a `SELECT`, and only that map is converted:
+-- the other one has values of another length.
+SELECT CAST(tuple(tuple(map(toUInt8(number + 1), 'abcdefghijklmnop')), map(1, 'short')) AS Tuple(u Tuple(m Map(UInt8, String)), `u.m` Map(UInt8, String))) AS t FROM numbers(2) INTO OUTFILE 'data.arrows' TRUNCATE FORMAT ArrowStream;
 SELECT * FROM file('data.arrows', 'ArrowStream', '`t.u.m.key_1` IPv6');
-SELECT * FROM file('data.arrows', 'ArrowStream', '`t.u.m.key_1` IPv6, t Tuple(`u.m` Map(UInt8, IPv6))');
-SELECT CAST(tuple(map(1, 'short'), tuple(map(toUInt8(number + 1), 'abcdefghijklmnop'))) AS Tuple(`u.m` Map(UInt8, String), u Tuple(m Map(UInt8, String)))) AS t FROM numbers(2) INTO OUTFILE 'data.arrows' TRUNCATE FORMAT ArrowStream;
+SELECT * FROM file('data.arrows', 'ArrowStream', '`t.u.m.key_1` IPv6, t Tuple(u Tuple(m Map(UInt8, IPv6)))');
+SELECT CAST(tuple(map(toUInt8(number + 1), 'abcdefghijklmnop'), tuple(map(1, 'short'))) AS Tuple(`u.m` Map(UInt8, String), u Tuple(m Map(UInt8, String)))) AS t FROM numbers(2) INTO OUTFILE 'data.arrows' TRUNCATE FORMAT ArrowStream;
 SELECT * FROM file('data.arrows', 'ArrowStream', '`t.u.m.key_1` IPv6');
 -- A field with the whole name is taken instead of a key lookup.
 SELECT CAST(tuple(tuple(map(1, 'short')), 'abcdefghijklmnop') AS Tuple(u Tuple(m Map(UInt8, String)), `u.m.key_1` String)) AS t FROM numbers(2) INTO OUTFILE 'data.arrows' TRUNCATE FORMAT ArrowStream;
@@ -348,10 +349,10 @@ SELECT * FROM file('data.arrow', 'Arrow', '`t.key_` String, t Map(String, IPv6)'
 SELECT 'map lookup below struct fields with overlapping names and different key types';
 -- The field `u` cannot resolve the key `foo` with its `UInt8` keys, so its values, which are too short for the
 -- requested type, are not converted, and the lookup is taken from the field `u.m`.
-SELECT CAST(tuple(map('foo', 'abcdefghijklmnop'), tuple(map(toUInt8(1), toFixedString('x', 1)))) AS Tuple(`u.m` Map(String, String), u Tuple(m Map(UInt8, FixedString(1))))) AS t INTO OUTFILE 'data.arrows' TRUNCATE FORMAT ArrowStream SETTINGS output_format_arrow_fixed_string_as_fixed_byte_array = 1;
+SELECT CAST(tuple(tuple(map(toUInt8(1), toFixedString('x', 1))), map('foo', 'abcdefghijklmnop')) AS Tuple(u Tuple(m Map(UInt8, FixedString(1))), `u.m` Map(String, String))) AS t INTO OUTFILE 'data.arrows' TRUNCATE FORMAT ArrowStream SETTINGS output_format_arrow_fixed_string_as_fixed_byte_array = 1;
 SELECT * FROM file('data.arrows', 'ArrowStream', '`t.u.m.key_foo` IPv6');
 SELECT * FROM file('data.arrows', 'ArrowStream', '`t.u.m.key_foo` String');
--- The field that resolves the lookup is converted, and its width is checked then.
+-- The field `u`, which comes first, resolves the key `1`, so it is converted, and its width is checked then.
 SELECT * FROM file('data.arrows', 'ArrowStream', '`t.u.m.key_1` IPv6'); -- { serverError INCORRECT_DATA }
 
 SELECT 'null struct row below a struct requested whole as a string';
