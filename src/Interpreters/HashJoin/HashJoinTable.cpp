@@ -631,7 +631,11 @@ HashJoinTable::KeyHashesWritten HashJoinTable::writeRuntimeBloomFilterHashesType
         auto walk = [&](auto && hash_of_key) ALWAYS_INLINE
         {
             size_t count = 0;
-            auto write_cell = [&](const auto & cell) ALWAYS_INLINE { hashes[count++] = hash_of_key(cell.getKey()); };
+            auto write_cell = [&](const auto & cell) ALWAYS_INLINE
+            {
+                hashes[count] = hash_of_key(cell.getKey());
+                ++count;
+            };
 
             size_t bucket_begin = 0;
             for (const auto & impl : map.impls)
