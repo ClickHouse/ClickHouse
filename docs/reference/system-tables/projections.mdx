@@ -14,6 +14,8 @@ Contains information about existing projections in all tables.
 
 The `total_rows`, `data_compressed_bytes` and `data_uncompressed_bytes` columns are summed over the active parts of the table that contain the projection, so they are zero until the projection is built, for example by inserts made after it was added or by `ALTER TABLE ... MATERIALIZE PROJECTION`. For the size of each projection part, see [system.projection_parts](/operations/system-tables/projection_parts).
 
+The `sorting_key` and `query` columns are empty unless you have the `SHOW COLUMNS` privilege on the table, the privilege that `DESCRIBE` and `SHOW CREATE TABLE` require. Before version 27.1, `SHOW TABLES` was enough.
+
 ## Columns {#columns}
 
 - `database` ([String](/reference/data-types/string)) — Database name.
