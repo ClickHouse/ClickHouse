@@ -3309,7 +3309,7 @@ bool TCPHandler::skipDataPacket(QueryState & state)
     std::shared_ptr<ReadBuffer> maybe_compressed_in;
     if (state.compression == Protocol::Compression::Enable)
     {
-        auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+        auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ !is_interserver_authenticated);
         /// For every query kind: `query_kind` is declared by the client.
         if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
             compressed_in->refuseGatedCodecs();
@@ -3340,7 +3340,7 @@ void TCPHandler::initBlockInput(QueryState & state)
 
         if (state.compression == Protocol::Compression::Enable)
         {
-            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ !is_interserver_authenticated);
             /// For every query kind: `query_kind` is declared by the client. Other servers send only generally available codecs.
             if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
                 compressed_in->refuseGatedCodecs();
