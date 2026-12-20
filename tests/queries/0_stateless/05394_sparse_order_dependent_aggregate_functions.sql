@@ -5,6 +5,7 @@
 SET optimize_read_in_order = 1;
 SET max_threads = 1;
 SET allow_experimental_parallel_reading_from_replicas = 0;
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_sparse_order;
 
