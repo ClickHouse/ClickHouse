@@ -10,21 +10,20 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh
 
 $CLICKHOUSE_CLIENT -q "
-    SET enable_json_type = 1;
     DROP TABLE IF EXISTS t_read_buffer_log;
-    CREATE TABLE t_read_buffer_log (json JSON(max_dynamic_paths = 0))
+    CREATE TABLE t_read_buffer_log (s String)
     ENGINE = MergeTree ORDER BY tuple()
     SETTINGS max_compress_block_size = 128, marks_compress_block_size = 128,
              min_rows_for_wide_part = 1, min_bytes_for_wide_part = 1,
-             replace_long_file_name_to_hash = 1, default_compression_codec = 'LZ4';
-    INSERT INTO t_read_buffer_log
-    SELECT toJSONString(map(repeat('a' || number, 5000), 42)) FROM numbers(300);
+             default_compression_codec = 'LZ4';
+    INSERT INTO t_read_buffer_log SELECT repeat('a', 5000) FROM numbers(300);
 "
 
 query_id="read_buffer_log_${CLICKHOUSE_DATABASE}_$$"
 
-# First read of the part -> the block-size predictor deserializes the whole column structure
-# prefix -> many tiny compressed blocks are decompressed. send_logs_level=test makes the
+# The column is a single stream of ~1.5 MB in blocks of at most 128 bytes -> its read
+# decompresses many tiny blocks through one buffer. A single stream keeps the TEST logs of
+# other read buffers (e.g. the filesystem cache) to a few lines. send_logs_level=test makes the
 # server evaluate the `CompressedReadBufferFromFile` TEST logs (and hence the ProfileEvent
 # LogTest counter) regardless of the server's own log level.
 # use_uncompressed_cache=0: with the cache on, reads go through CachedCompressedReadBuffer
@@ -32,8 +31,8 @@ query_id="read_buffer_log_${CLICKHOUSE_DATABASE}_$$"
 # enable_parallel_replicas=0: with parallel replicas another replica may do the read, and its
 # ProfileEvents never reach this query's query_log row.
 $CLICKHOUSE_CLIENT --send_logs_level=test --query_id="$query_id" -q "
-    SET enable_json_type = 1, use_uncompressed_cache = 0, enable_parallel_replicas = 0;
-    SELECT json.a FROM t_read_buffer_log FORMAT Null;
+    SET use_uncompressed_cache = 0, enable_parallel_replicas = 0;
+    SELECT s FROM t_read_buffer_log FORMAT Null;
 " 2>/dev/null
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
