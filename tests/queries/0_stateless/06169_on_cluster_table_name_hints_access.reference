@@ -1,0 +1,18 @@
+-- ON CLUSTER, a missing table
+(UNKNOWN_TABLE)
+does not name the hidden database
+suggests no name
+-- ON CLUSTER, a missing database
+(UNKNOWN_DATABASE)
+does not name the hidden database
+suggests no name
+-- the same statements without ON CLUSTER, by the same user
+(UNKNOWN_TABLE)
+does not name the hidden database
+(UNKNOWN_DATABASE)
+does not name the hidden database
+-- the same statements without ON CLUSTER, by a user who can see the hidden database
+(UNKNOWN_TABLE)
+names the hidden database
+(UNKNOWN_DATABASE)
+names the hidden database
