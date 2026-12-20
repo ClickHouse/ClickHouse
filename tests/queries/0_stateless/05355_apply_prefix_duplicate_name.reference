@@ -50,6 +50,10 @@ arrayMap(lambda(tuple(y), (f_a)), [1])	arrayMap(lambda(tuple(y), (f_a)), [1])_1
 (1)	(1)
 (f_number)	(f_number)
 (0)	(0)
+toString(f_a)	toString(f_a)_1
+1	other
+toString(f_a)	toString(f_a)
+1	1
 (f_a)	(f_a)_1
 ('UInt8')	('1')
 f_a

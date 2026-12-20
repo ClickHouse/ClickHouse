@@ -52,6 +52,9 @@ SELECT * FROM (SELECT arrayMap(y -> tuple(* APPLY (x -> (toTypeName(x) AS f_a)))
 SELECT * FROM (SELECT tuple(l.* APPLY (x -> l.number, 'f_')), tuple(l.* APPLY (x -> r.number, 'f_')) FROM numbers(2) AS l CROSS JOIN numbers(2) AS r) ORDER BY ALL FORMAT TSVWithNames;
 SELECT * FROM (SELECT tuple(l.number AS x), tuple(r.number AS x) FROM numbers(2) AS l CROSS JOIN numbers(2) AS r) ORDER BY ALL FORMAT TSVWithNames;
 SELECT tuple(l.* APPLY (x -> r.number, 'f_')), tuple(l.* APPLY (x -> r.number, 'f_')) FROM numbers(1) AS l CROSS JOIN numbers(1) AS r FORMAT TSVWithNames;
+SELECT * FROM (SELECT * APPLY (x -> x, 'f_') APPLY toString, 'other' AS `toString(f_a)` FROM (SELECT materialize('1') AS a)) FORMAT TSVWithNames;
+SELECT * FROM (SELECT * APPLY (x -> x, 'f_') APPLY toString, * APPLY (x -> x, 'f_') APPLY toString FROM (SELECT materialize('1') AS a)) FORMAT TSVWithNames;
+WITH 3 AS "1" SELECT 1, "1", * APPLY (toString, 'f_') APPLY upper FROM (SELECT 1 AS a); -- { serverError AMBIGUOUS_COLUMN_NAME }
 SELECT tuple(toTypeName(a) AS f_a), tuple(toString(a) AS f_a) FROM (SELECT 1 AS a) FORMAT TSVWithNames;
 
 SELECT * APPLY (x -> x, 'f_') FROM (SELECT 1 AS a) GROUP BY ALL WITH ROLLUP ORDER BY ALL SETTINGS group_by_use_nulls = 1 FORMAT TSVWithNames;

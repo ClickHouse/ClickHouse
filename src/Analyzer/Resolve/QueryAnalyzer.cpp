@@ -3825,9 +3825,15 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 }
                 else
                 {
+                    if (projection_name_from_prefix && natural_projection_name != projection_name_before_transformer)
+                    {
+                        /// The prefixed name is now nested (`toString(f_a)`), as in `toString(* APPLY (x -> x, 'f_'))`.
+                        if (query_scope && projectionNameMayContainColumnName(natural_projection_name, projection_name_before_transformer))
+                            query_scope->apply_prefixed_names.push_back({projection_name_before_transformer, node});
+                        projection_name_from_prefix = false;
+                    }
                     result_projection_names.back() = natural_projection_name;
                     apply_prefixed_projection_name = natural_projection_name;
-                    projection_name_from_prefix = projection_name_from_prefix && natural_projection_name == projection_name_before_transformer;
                 }
                 /// Whether the transformer resolved back to the very node it started from
                 /// (an identity lambda `x -> x`). A function/lambda that wraps the input is a
