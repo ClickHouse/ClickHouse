@@ -1,5 +1,6 @@
 #include <Common/AsyncLoader.h>
 
+#include <algorithm>
 #include <optional>
 
 #include <base/EnumReflection.h>
@@ -786,6 +787,14 @@ bool static detectWaitDependentDeadlock(const LoadJobPtr & waited)
             return true;
     }
     return false;
+}
+
+bool dependsOnCurrentLoadJob(const LoadTaskPtr & task)
+{
+    return current_load_job && std::ranges::any_of(task->goals(), [](const LoadJobPtr & job)
+    {
+        return job->status() == LoadStatus::PENDING && detectWaitDependentDeadlock(job);
+    });
 }
 
 void AsyncLoader::wait(std::unique_lock<std::mutex> & job_lock, const LoadJobPtr & job, bool run_waiter_callbacks)
