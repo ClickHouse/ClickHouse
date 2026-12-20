@@ -26,6 +26,7 @@
 
 #include <base/defines.h>
 #include <base/sanitizer_defs.h>
+#include <base/simd.h>
 #include <base/types.h>
 #include <base/unaligned.h>
 
@@ -110,7 +111,18 @@ constexpr size_t SHORT_MATCH_MIN_DISTANCE = 512;
 ALWAYS_INLINE UInt32 load32(const UInt8 * p) { return unalignedLoadLittleEndian<UInt32>(p); }
 ALWAYS_INLINE UInt64 load64(const UInt8 * p) { return unalignedLoadLittleEndian<UInt64>(p); }
 ALWAYS_INLINE void store16(UInt8 * p, size_t value) { unalignedStoreLittleEndian<UInt16>(p, static_cast<UInt16>(value)); }
+
+#if defined(ADDRESS_SANITIZER) || defined(MEMORY_SANITIZER) || defined(THREAD_SANITIZER)
+/// Through a vector register: a sanitizer replaces a `memcpy` from memory to memory with a call into its runtime.
+ALWAYS_INLINE void copy16(UInt8 * dst, const UInt8 * src)
+{
+    UInt8x16 block;
+    SIMD::load(block, src);
+    SIMD::store(dst, block);
+}
+#else
 ALWAYS_INLINE void copy16(UInt8 * dst, const UInt8 * src) { memcpy(dst, src, 16); }
+#endif
 
 /// The hash of the lowest five bytes of `value`: the highest `64 - shift` bits of the product.
 /// The multiplication wraps around on purpose.
