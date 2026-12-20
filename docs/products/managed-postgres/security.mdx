@@ -13,7 +13,7 @@ ClickHouse Managed Postgres is built with enterprise-grade security features to 
 
 IP filters control which source IP addresses are permitted to connect to your ClickHouse Managed Postgres instance, providing network-level access control to protect your database from unauthorized connections.
 
-{/* TODO: ip-filters.webp is probably out of date. Replace it with a screenshot of the new "IP Access List" flyout. */}
+{/* TODO: retake ip-filters.webp. It shows the "IP Access List" flyout before the "Import IP list (.json)" button was added. */}
 <div className="ch-image-md">
 
 <Frame>
@@ -50,11 +50,11 @@ If no IP filters are configured, connections from all IP addresses are permitted
 
 ### Adding entries manually {#adding-entries-manually}
 
-With **Specific locations** selected, click **Add new IP** to add a row. Each row has the following fields:
+The entry controls are shown only while **Specific locations** is selected. Click **Add new IP** to add a row. Each row has the following fields:
 
 | Field | Required | Description |
 |---|---|---|
-| **IP address or CIDR** | Yes | An individual IP address (for example, `203.0.113.5`) or a CIDR range (for example, `192.168.1.0/24`). |
+| **IP address or CIDR** | Yes | An individual IPv4 address (for example, `203.0.113.5`) or an IPv4 CIDR range (for example, `192.168.1.0/24`). IPv6 addresses and ranges aren't accepted. |
 | **Port range** | Yes | A single port (for example, `5432`) or a range written as `start..end` (for example, `5432..6432`). Ports must be between 1 and 65535, and the start must be less than or equal to the end. |
 | **Description** | No | A free-text note, such as "Office VPN". |
 
@@ -62,12 +62,9 @@ With **Specific locations** selected, click **Add new IP** to add a row. Each ro
 
 Click **Use current IP** to add a row with your current IP address and the port range `5432..6432`.
 
-{/* TODO (Amogh): Is there a maximum number of entries? The client enforces no limit, but the backend might. */}
-{/* TODO (Amogh): Are IPv6 addresses supported? A code comment in getInvalidSources says "Only accept IPv4 addresses". If IPv4 only, state it here and in the JSON section. */}
-
 ### Importing an IP list from JSON {#importing-ip-list-json}
 
-To add many entries at once, click **Import IP list (.json)** in the **IP Access List** flyout and select a file.
+To add many entries at once, select **Specific locations** in the **IP Access List** flyout, click **Import IP list (.json)**, and select a file. The button isn't shown while **Anywhere** or **Nowhere** is selected.
 
 The file must be a JSON array of objects:
 
@@ -83,22 +80,17 @@ Each object supports the following fields:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `source` | string | Yes | An IP address or CIDR range. |
+| `source` | string | Yes | An IPv4 address or an IPv4 CIDR range. IPv6 addresses and ranges aren't accepted. |
 | `port` | string or number | Yes | A single port, or a range written as the string `"start..end"`. There is no default, so every entry must specify a port. |
-| `description` | string | No | A note for the entry. Descriptions longer than the maximum length are truncated. |
-
-{/* TODO (Amogh): Confirm the maximum description length and state it above. */}
+| `description` | string | No | A note for the entry. Descriptions longer than 100 characters are truncated to the first 100. |
 
 Imports behave as follows:
 
 - Imported entries are appended to the existing list. They don't replace it. Empty rows are dropped.
-- An entry is a duplicate when both its `source` and its `port` match an existing entry. Duplicates are skipped. The same IP address with a different port is kept.
+- An entry is a duplicate when both its `source` and its `port` match an entry that is already in the list or that appears earlier in the file. Duplicates are skipped. The same IP address with a different port is kept.
 - If any entry is invalid, nothing is imported and the first error is shown, for example `Missing or invalid "port" field.` or `Invalid IP address or CIDR: <value>.`
-- Leading and trailing whitespace is trimmed from `source` and `port`.
-- If **Anywhere** or **Nowhere** is selected when you import, the option switches to **Specific locations**.
+- Leading and trailing whitespace is trimmed from `source`, `port`, and `description`.
 - Imported entries aren't applied until you click **Save**.
-
-{/* TODO (Amogh): Confirm the JSON format, the port handling (range must be a string), and append vs. replace behavior. */}
 
 ## Encryption {#encryption}
 
