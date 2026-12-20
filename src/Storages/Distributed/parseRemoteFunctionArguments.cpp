@@ -7,7 +7,7 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageDistributed.h>
-#include <Parsers/ASTIdentifier_fwd.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
@@ -150,6 +150,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
      */
     size_t max_args = is_cluster_function ? 4 : 6;
     NamedCollectionPtr named_collection;
+    ASTPtr sharding_key_identifier;
     VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> complex_args;
     /// A `key = value` second argument occurs only in the named-collection form: no positional
     /// signature accepts one there. So a missing collection must be reported rather than let the
@@ -173,6 +174,12 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
                 key_name = checkAndGetLiteralArgument<String>(evaluateConstantExpressionOrIdentifierAsLiteral(key, context), "key");
             if (key_name == "database" || key_name == "db")
                 throwIfUnknownTableFunction(equals->arguments->children[1], context);
+            else if (key_name == "sharding_key")
+            {
+                /// The collection stores an identifier as its bare name, so reparsing `user-id` would produce subtraction.
+                const auto & value = equals->arguments->children[1];
+                sharding_key_identifier = value->as<ASTIdentifier>() ? value : nullptr;
+            }
         }
         named_collection = tryGetNamedCollectionWithOverrides(args, context, remoteSecretArguments(), throw_unknown_collection, &complex_args, dependent_table_id);
     }
@@ -184,6 +191,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
         /// `complex_args`. Load the collection's own values first and apply the complex overrides on
         /// top, so that e.g. remote(nc, sharding_key = rand()) keeps the collection's database.
         database = named_collection->getAnyOrDefault<String>({"db", "database"}, "default");
+        sharding_key = sharding_key_identifier;
 
         for (const auto & [arg_name, arg_ast] : complex_args)
         {
