@@ -32,3 +32,4 @@ SET compatibility = '';
 SELECT toInt32(result_a) FROM tz_legacy ORDER BY dt LIMIT 1; -- { serverError ILLEGAL_COLUMN }
 -- Stored values of the MATERIALIZED column are unaffected:
 SELECT toInt32(result_m) FROM tz_legacy ORDER BY dt;
+DROP TABLE tz_legacy;
