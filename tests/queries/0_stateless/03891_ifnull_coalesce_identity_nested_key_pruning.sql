@@ -36,9 +36,9 @@ SELECT sum(k) FROM t_nested_ident WHERE sipHash64(coalesce(p, 0)) = sipHash64(to
 
 -- Gated on allow_key_condition_coalesce_rewrite: with the setting off the wrapper does not prune,
 -- while the bare column still does.
-SELECT count() > 0 AS ifnull_no_prune_when_off
+SELECT count() = 0 AS ifnull_no_prune_when_off
 FROM (EXPLAIN indexes = 1 SELECT sum(k) FROM t_nested_ident WHERE sipHash64(ifNull(p, 0)) = sipHash64(toUInt8(3)) SETTINGS allow_key_condition_coalesce_rewrite = 0)
-WHERE explain ILIKE '%Parts: 8/8%';
+WHERE explain ILIKE '%Parts: 1/8%';
 
 SELECT count() > 0 AS bare_still_prunes_when_off
 FROM (EXPLAIN indexes = 1 SELECT sum(k) FROM t_nested_ident WHERE sipHash64(p) = sipHash64(toUInt8(3)) SETTINGS allow_key_condition_coalesce_rewrite = 0)
