@@ -72,6 +72,8 @@ log int "${PROTOCOL}" "$(metadata int i integer true)" \
 log date "${PROTOCOL}" "$(metadata date d date true)" \
     "$(add date mixed '{"numRecords":2,"minValues":{"d":"2026-01-01"},"maxValues":{"d":"2026-01-01"},"nullCount":{"d":1}}')" \
     "$(add date feb '{"numRecords":1,"minValues":{"d":"2026-02-01"},"maxValues":{"d":"2026-02-01"},"nullCount":{"d":0}}')"
+# delta-kernel keeps no min/max of a `boolean` column, so `NOT b` cannot skip `t` (both files are scanned).
+# The `null` file is skipped by its `nullCount` unless the predicate leaves its NULLs Unknown.
 log bool "${PROTOCOL}" "$(metadata bool b boolean true)" \
     "$(add bool null '{"numRecords":1,"nullCount":{"b":1}}')" \
     "$(add bool t '{"numRecords":1,"minValues":{"b":true},"maxValues":{"b":true},"nullCount":{"b":0}}')"
