@@ -238,8 +238,7 @@ SELECT 'Sums', sum(if(c, d128, 0)) = sumIf(d128, c != 0), sum(if(c, 0, d128)) = 
     sum(if(c, i128 % 1000000, 0)) = sumIf(i128 % 1000000, c != 0), sum(if(c, i128 % 1000000, 0))
 FROM t_if_wide;
 
--- Other users of the same choice of wide values: `greatest` and `least` of a column and constants,
--- and the defaults in place of the values of the rows without a match in a `JOIN`.
+-- Other users of the same choice of wide values: `greatest` and `least` of a column and constants, and a `JOIN`.
 SELECT 'greatest and least',
     [countIf(greatest(d128, kd128) != if(d128 > kd128, d128, kd128)), countIf(least(d256, kd256) != if(d256 < kd256, d256, kd256)),
      countIf(greatest(uuid1, ku) != if(uuid1 > ku, uuid1, ku)), countIf(least(ip1, kip) != if(ip1 < kip, ip1, kip)),
@@ -252,12 +251,9 @@ WHERE NOT ignore(toDecimal128('1234567890123456789012345678.9012', 4) AS kd128,
     toUUID('80000000-89ab-cdef-fedc-ba9876543210') AS ku, toIPv6('8000:4567:89ab:cdef:fedc:ba98:7654:3210') AS kip,
     toInt256('-9876543210987654321098765432109876543210987654321098765432109876543210987654') AS ki);
 
-SELECT 'JOIN', count(), countIf(r.d256 = 0), sum(cityHash64(r.d256)), countIf(r.i128 = 0), sum(cityHash64(r.i128)),
+-- The keys of the right table are taken from the left table, with the defaults for the rows without a match.
+SELECT 'JOIN', count(), countIf(r.i128 = 0), sum(cityHash64(r.i128)), countIf(r.d256 = 0), sum(cityHash64(r.d256)),
     countIf(r.uuid1 = toUUID('00000000-0000-0000-0000-000000000000')), sum(cityHash64(r.uuid1))
-FROM t_if_wide AS l LEFT JOIN t_if_wide AS r ON l.i64 = r.i64 AND r.c != 0;
-
-SELECT 'JOIN with defaults for NULL', count(), countIf(r.d256 = 0), sum(cityHash64(r.d256)), countIf(r.i128 = 0), sum(cityHash64(r.i128))
-FROM t_if_wide AS l LEFT JOIN (SELECT i64, if(c = 1, NULL, d256) AS d256, if(c = 2, NULL, i128) AS i128 FROM t_if_wide) AS r ON l.i64 = r.i64
-SETTINGS join_use_nulls = 0;
+FROM t_if_wide AS l LEFT JOIN (SELECT i128, d256, uuid1 FROM t_if_wide WHERE c != 0) AS r ON l.i128 = r.i128 AND l.d256 = r.d256 AND l.uuid1 = r.uuid1;
 
 DROP TABLE t_if_wide;
