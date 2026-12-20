@@ -31,33 +31,26 @@ public:
     explicit PackedFilesReader(PackedFilesIO::Index index_);
 
     /// Common read operations which return data from index.
-    [[nodiscard]] bool exists(const std::string & file_name) const;
-    [[nodiscard]] size_t getFileSize(const String & file_name) const;
+    bool exists(const std::string & file_name) const;
+    size_t getFileSize(const String & file_name) const;
     /// Recorded uncompressed size, or nullopt if not recorded (v0). Throws if file is absent.
-    [[nodiscard]] std::optional<UInt64> getFileUncompressedSize(const String & file_name) const;
-    [[nodiscard]] PackedFilesIO::FileOffset getFileOffsetAndSize(const String & file_name) const;
-    [[nodiscard]] Names getFileNames() const;
+    std::optional<UInt64> getFileUncompressedSize(const String & file_name) const;
+    PackedFilesIO::FileOffset getFileOffsetAndSize(const String & file_name) const;
+    Names getFileNames() const;
 
     /// Returns read buffer to read requested file as a part of the archive file. The archive's
     /// current location (disk + path) is supplied by the caller, so a relocated part reads from
     /// the right place without the reader caching a path.
-    [[nodiscard]] std::unique_ptr<ReadBufferFromFileBase> readFile(
+    std::unique_ptr<ReadBufferFromFileBase> readFile(
         const DiskPtr & disk,
         const String & data_file_name,
         const String & file_name,
         const ReadSettings & settings,
         std::optional<size_t> read_hint) const;
 
-    [[nodiscard]] const PackedFilesIO::Index & getIndex() const { return index; }
+    const PackedFilesIO::Index & getIndex() const { return index; }
 
     static PackedFilesIO::Index readIndex(ReadBuffer & in);
-
-    /// Turns off O_DIRECT and switches mmap to pread, which ReadBufferFromFileView needs under it.
-    static ReadSettings disableDirectIOAndMmap(ReadSettings settings);
-
-    /// Wraps an already opened archive buffer as a view over one member's [offset, offset + size) range.
-    static std::unique_ptr<ReadBufferFromFileBase> viewMember(
-        std::unique_ptr<ReadBufferFromFileBase> archive_buffer, const String & member_name, size_t offset, size_t size);
 
 private:
     /// Index of archive: immutable and path-independent.

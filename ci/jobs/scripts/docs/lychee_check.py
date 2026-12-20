@@ -64,43 +64,9 @@ HEADING_ANCHOR = re.compile(
     r"^([ \t]{0,3}#{1,6}[ \t].*?)[ \t]*\{#([A-Za-z0-9_-]+)\}[ \t]*$", re.MULTILINE
 )
 
-FRONTMATTER = re.compile(
-    r"\A---[ \t]*\r?\n(?P<body>.*?)^---[ \t]*\r?$", re.DOTALL | re.MULTILINE
-)
-FRONTMATTER_SLUG = re.compile(
-    r"^slug:\s*(?:['\"])?(?P<slug>/[^'\"\s#]+)(?:['\"])?\s*$", re.MULTILINE
-)
-
 
 def transform_anchors(text):
     return HEADING_ANCHOR.sub(r'\1 <a id="\2"></a>', text)
-
-
-def materialize_locale_slug_alias(rel, raw, dest):
-    """Expose a localized page's frontmatter `slug` in the offline mirror."""
-    parts = rel.split(os.sep)
-    if len(parts) < 2 or parts[0] not in LOCALE_DIRS:
-        return
-
-    frontmatter = FRONTMATTER.match(raw)
-    if not frontmatter:
-        return
-    slug_match = FRONTMATTER_SLUG.search(frontmatter.group("body"))
-    if not slug_match:
-        return
-
-    route_parts = slug_match.group("slug").lstrip("/").split("/")
-    if not route_parts or any(part in {"", ".", ".."} for part in route_parts):
-        return
-
-    # Mintlify publishes a localized page under `/<locale><slug>` even when its
-    # source file lives elsewhere. Locale links intentionally skip fragments, so
-    # an empty placeholder is enough for lychee's offline route resolution.
-    alias = os.path.join(dest, parts[0], *route_parts) + ".mdx"
-    if os.path.exists(alias):
-        return
-    os.makedirs(os.path.dirname(alias), exist_ok=True)
-    open(alias, "w").close()
 
 
 # MDX comments `{/* ... */}` are not rendered, so any links inside them (e.g. a
@@ -349,7 +315,6 @@ def build_tree(docs_root, dest):
     # tests that the target file exists, not its contents. This also avoids
     # copying the hundreds of MB of images and generated translations.
     checked = set(dump_inputs(docs_root))
-    index_pages = []
     for root, _dirs, files in os.walk(docs_root):
         rel_dir = os.path.relpath(root, docs_root)
         out_dir = dest if rel_dir == "." else os.path.join(dest, rel_dir)
@@ -357,11 +322,10 @@ def build_tree(docs_root, dest):
         for name in files:
             rel = name if rel_dir == "." else os.path.join(rel_dir, name)
             dst = os.path.join(out_dir, name)
-            if name.endswith((".md", ".mdx")):
+            if rel in checked and name.endswith((".md", ".mdx")):
                 with open(os.path.join(root, name), "r",
                           encoding="utf-8", errors="replace") as f:
                     raw = f.read()
-            if rel in checked and name.endswith((".md", ".mdx")):
                 text = strip_mdx_comments(transform_anchors(raw))
                 # Append anchors the page inherits from imported snippets, which
                 # Mintlify renders inline but lychee cannot see across the import.
@@ -387,7 +351,6 @@ def build_tree(docs_root, dest):
                     )
                 with open(dst, "w", encoding="utf-8") as f:
                     f.write(text)
-                materialize_locale_slug_alias(rel, raw, dest)
             elif name.endswith((".md", ".mdx")):
                 # Locale/legacy content. It is a link/redirect *target* for the
                 # English pass (so expose heading anchors via transform_anchors),
@@ -400,33 +363,9 @@ def build_tree(docs_root, dest):
                     out = strip_mdx_comments(transform_anchors(f.read()))
                 with open(dst, "w", encoding="utf-8") as f:
                     f.write(out)
-                materialize_locale_slug_alias(rel, raw, dest)
             else:
                 # Empty placeholder: only its existence matters to lychee.
                 open(dst, "w").close()
-            if (
-                name in ("index.md", "index.mdx")
-                and rel_dir != "."
-                and rel.split(os.sep)[0] not in LOCALE_DIRS
-            ):
-                index_pages.append((rel_dir, dst))
-    # Mintlify publishes a nested `index.mdx` at its directory route. Lychee
-    # only sees its on-disk `.../index.mdx` path, so materialize a matching
-    # anchor-only alias from the actual page route rather than frontmatter.
-    for rel_dir, page in index_pages:
-        alias = os.path.join(dest, rel_dir + ".mdx")
-        if os.path.normpath(alias) == os.path.normpath(page) or os.path.exists(alias):
-            continue
-        with open(page, encoding="utf-8", errors="replace") as f:
-            anchors = {
-                match.group(1) or match.group(2)
-                for match in ANCHOR_ID_RE.finditer(f.read())
-            }
-        os.makedirs(os.path.dirname(alias) or ".", exist_ok=True)
-        with open(alias, "w", encoding="utf-8") as f:
-            f.write(
-                "".join(f'<a id="{anchor}"></a>\n' for anchor in sorted(anchors))
-            )
     # Placeholders for redirect sources so links to redirected paths resolve.
     materialize_redirects(docs_root, dest)
     # lychee reads its configuration from the working directory.
