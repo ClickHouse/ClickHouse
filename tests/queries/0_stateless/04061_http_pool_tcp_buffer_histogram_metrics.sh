@@ -17,7 +17,9 @@ for _ in $(seq 1 5); do
 done
 
 # Force an async metrics update while keep-alive connections are in the pool.
-${CLICKHOUSE_CLIENT} -q "SYSTEM RELOAD ASYNCHRONOUS METRICS"
+# SYSTEM RELOAD ASYNCHRONOUS METRICS updates the metrics in this query's thread, so its warnings
+# about the server's state (e.g. high CPU usage) would reach stderr.
+${CLICKHOUSE_CLIENT} --send_logs_level=error -q "SYSTEM RELOAD ASYNCHRONOUS METRICS"
 
 # The +Inf bucket of the histogram is the cumulative count of all observations.
 # After the metrics scrape above, every live storage-pool socket should have been

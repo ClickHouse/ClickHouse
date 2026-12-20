@@ -25,22 +25,22 @@ ColumnsDescription StorageSystemKeeperStorage::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"path", std::make_shared<DataTypeString>(), "Absolute path of the node."},
-        {"data", std::make_shared<DataTypeString>(), "Data stored in the node."},
-        {"czxid", std::make_shared<DataTypeInt64>(), "ID of the transaction that created the node."},
-        {"mzxid", std::make_shared<DataTypeInt64>(), "ID of the transaction that last modified the node."},
-        {"ctime", std::make_shared<DataTypeDateTime64>(3), "Time when the node was created."},
-        {"mtime", std::make_shared<DataTypeDateTime64>(3), "Time when the node was last modified."},
-        {"version", std::make_shared<DataTypeInt32>(), "Number of modifications of the node data."},
-        {"cversion", std::make_shared<DataTypeInt32>(), "Number of modifications of the node children."},
-        {"aversion", std::make_shared<DataTypeInt32>(), "Number of modifications of the node ACL."},
-        {"ephemeral_owner", std::make_shared<DataTypeInt64>(), "ID of the session that owns the node if it is ephemeral, 0 otherwise."},
-        {"data_length", std::make_shared<DataTypeUInt32>(), "Size of the node data in bytes."},
-        {"num_children", std::make_shared<DataTypeInt32>(), "Number of children of the node."},
-        {"pzxid", std::make_shared<DataTypeInt64>(), "ID of the transaction that last added or removed children of the node."},
-        {"seq_num", std::make_shared<DataTypeInt64>(), "Counter used to generate names of sequential children of the node."},
-        {"ttl", std::make_shared<DataTypeInt64>(), "TTL of the node in milliseconds if it is a TTL node, 0 otherwise."},
-        {"acl_id", std::make_shared<DataTypeUInt32>(), "Internal ID of the node ACL, 0 if the node has no ACL."},
+        {"path", make_intrusive<DataTypeString>(), "Absolute path of the node."},
+        {"data", make_intrusive<DataTypeString>(), "Data stored in the node."},
+        {"czxid", make_intrusive<DataTypeInt64>(), "ID of the transaction that created the node."},
+        {"mzxid", make_intrusive<DataTypeInt64>(), "ID of the transaction that last modified the node."},
+        {"ctime", make_intrusive<DataTypeDateTime64>(3), "Time when the node was created."},
+        {"mtime", make_intrusive<DataTypeDateTime64>(3), "Time when the node was last modified."},
+        {"version", make_intrusive<DataTypeInt32>(), "Number of modifications of the node data."},
+        {"cversion", make_intrusive<DataTypeInt32>(), "Number of modifications of the node children."},
+        {"aversion", make_intrusive<DataTypeInt32>(), "Number of modifications of the node ACL."},
+        {"ephemeral_owner", make_intrusive<DataTypeInt64>(), "ID of the session that owns the node if it is ephemeral, 0 otherwise."},
+        {"data_length", make_intrusive<DataTypeUInt32>(), "Size of the node data in bytes."},
+        {"num_children", make_intrusive<DataTypeInt32>(), "Number of children of the node."},
+        {"pzxid", make_intrusive<DataTypeInt64>(), "ID of the transaction that last added or removed children of the node."},
+        {"seq_num", make_intrusive<DataTypeInt64>(), "Counter used to generate names of sequential children of the node."},
+        {"ttl", make_intrusive<DataTypeInt64>(), "TTL of the node in milliseconds if it is a TTL node, 0 otherwise."},
+        {"acl_id", make_intrusive<DataTypeUInt32>(), "Internal ID of the node ACL, 0 if the node has no ACL."},
     };
 }
 
@@ -139,8 +139,8 @@ StorageSystemKeeperStorage::StorageSystemKeeperStorage(const StorageID & table_i
 VirtualColumnsDescription StorageSystemKeeperStorage::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 

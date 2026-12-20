@@ -1,3 +1,6 @@
+#include <base/clickhouseGetEnv.h>
+#include <base/safeExit.h>
+#include <base/pathToString.h>
 #include <Client.h>
 #include <base/defines.h>
 #include <Client/ConnectionString.h>
@@ -19,6 +22,7 @@
 #include <Common/Config/ConfigHelper.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/getClientConfigPath.h>
+#include <Common/getUserHomePath.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
@@ -32,9 +36,10 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/SharedThreadPools.h>
-#include <IO/WriteBufferFromOStream.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/SecretArgumentsRegistry.h>
+#include <Parsers/SecretArguments.h>
 
 #include <Client/JWTProvider.h>
 #include <Client/ClientBaseHelpers.h>
@@ -43,9 +48,14 @@
 #include <Core/Defines.h>
 
 #include <AggregateFunctions/registerAggregateFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
+#include <Databases/registerDatabases.h>
+#include <Dictionaries/registerDictionaries.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/registerFormats.h>
 #include <Functions/registerFunctions.h>
+#include <Storages/registerStorages.h>
+#include <TableFunctions/registerTableFunctions.h>
 
 #include <Storages/MergeTree/MergeTreeSettings.h>
 
@@ -53,6 +63,7 @@
 #include <Poco/URI.h>
 
 #include <filesystem>
+#include <iostream> /// For the streams of the query fuzzer.
 
 #include "config.h"
 
@@ -69,7 +80,6 @@ namespace DB
 {
 namespace Setting
 {
-extern const SettingsDialect dialect;
 extern const SettingsBool use_client_time_zone;
 }
 
@@ -97,6 +107,10 @@ Client::~Client() = default;
 
 void Client::processError(std::string_view query) const
 {
+    /// The reader of the output went away, e.g. `clickhouse-client -q '...' | head -1`: stop quietly.
+    if (stdout_is_broken)
+        return;
+
     if (server_exception)
     {
         fmt::print(
@@ -147,10 +161,10 @@ void Client::showWarnings()
         std::vector<String> messages = loadWarningMessages();
         if (!messages.empty())
         {
-            output_stream << "Warnings:" << std::endl;
+            output_stream << "Warnings:\n" << flush;
             for (const auto & message : messages)
-                output_stream << " * " << message << std::endl;
-            output_stream << std::endl;
+                output_stream << " * " << message << "\n" << flush;
+            output_stream << "\n" << flush;
         }
     }
     catch (const std::exception &) // NOLINT(bugprone-empty-catch)
@@ -168,12 +182,33 @@ std::vector<String> Client::loadWarningMessages()
         return {};
 
     std::vector<String> messages;
+
+    /// Unlike `\h`, autocomplete and the AI metadata query, this probe is not settings-agnostic: it
+    /// reads `system.warnings`, and part of that table is derived from the settings the server sees for
+    /// this query - a changed obsolete setting produces a warning of its own. So send what an ordinary
+    /// query sends (which also keeps a compatibility-derived value from being serialized as an explicit
+    /// change, and thus from tripping a profile that pins it read-only), rather than only the
+    /// compression knobs of `networkCompressionSettings`.
+    ///
+    /// The one setting that has to be overridden is `dialect`: the probe below is ClickHouse SQL, so a
+    /// session that switched to another dialect could not parse it. `showWarnings` swallows any
+    /// exception from here, so that failure would not be an error the user sees, but server warnings
+    /// silently never being displayed.
+    ///
+    /// The override is unconditional: only changed settings are serialized, so leaving `dialect` alone
+    /// when the local value is already `clickhouse` would let the server take the parser from the
+    /// effective `dialect` of the authenticated user, which a profile may default to Kusto or PRQL.
+    /// Sending the value a user already has is a no-op for setting constraints, so this does not trip a
+    /// profile that pins `dialect` as read-only to `clickhouse`.
+    Settings probe_settings = settingsWithoutCompatibilityDerived().value_or(client_context->getSettingsRef());
+    probe_settings.set("dialect", String("clickhouse"));
+
     connection->sendQuery(connection_parameters.timeouts,
                           "SELECT * FROM viewIfPermitted(SELECT message FROM system.warnings ELSE null('message String'))",
                           {} /* query_parameters */,
                           "" /* query_id */,
                           QueryProcessingStage::Complete,
-                          &client_context->getSettingsRef(),
+                          &probe_settings,
                           &client_context->getClientInfo(), false, {}, {});
     while (true)
     {
@@ -225,17 +260,17 @@ void Client::initialize(Poco::Util::Application & self)
 {
     Poco::Util::Application::initialize(self);
 
-    const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
-    if (home_path_cstr)
-        home_path = home_path_cstr;
+    /// Not plain `$HOME`: a native Windows shell spells the home directory `%USERPROFILE%`
+    /// (see getUserHomePath), and without it the default config lookup below never fires there.
+    home_path = pathFromString(getUserHomePath());
 
-    const char * env_host = getenv("CLICKHOUSE_HOST"); // NOLINT(concurrency-mt-unsafe)
+    const char * env_host = clickhouseGetEnv("CLICKHOUSE_HOST");
 
     std::optional<std::string> config_path;
     if (config().has("config-file"))
         config_path.emplace(config().getString("config-file"));
     else
-        config_path = getClientConfigPath(home_path);
+        config_path = getClientConfigPath(pathToGenericString(home_path));
     if (config_path.has_value())
     {
         ConfigProcessor config_processor(*config_path);
@@ -281,7 +316,7 @@ void Client::initialize(Poco::Util::Application & self)
         {
             auto history_file = overrides.history_file.value();
             if (history_file.starts_with("~/") && !home_path.empty())
-                history_file = home_path / history_file.substr(2);
+                history_file = pathToGenericString(home_path / pathFromString(history_file.substr(2)));
             configuration.setString("history_file", history_file);
         }
         if (overrides.history_max_entries.has_value())
@@ -325,11 +360,11 @@ void Client::initialize(Poco::Util::Application & self)
       * may be statically allocated, and can be modified by a subsequent call to getenv(), putenv(3), setenv(3), or unsetenv(3).
       */
 
-    const char * env_user = getenv("CLICKHOUSE_USER"); // NOLINT(concurrency-mt-unsafe)
+    const char * env_user = clickhouseGetEnv("CLICKHOUSE_USER");
     if (env_user && !config().has("user"))
         config().setString("user", env_user);
 
-    const char * env_password = getenv("CLICKHOUSE_PASSWORD"); // NOLINT(concurrency-mt-unsafe)
+    const char * env_password = clickhouseGetEnv("CLICKHOUSE_PASSWORD");
     if (env_password && !config().has("password"))
         config().setString("password", env_password);
 
@@ -340,17 +375,24 @@ void Client::initialize(Poco::Util::Application & self)
     for (const auto & setting : client_context->getSettingsRef().getUnchangedNames())
     {
         String name{setting};
+        /// The `format` config key is owned by the client-side `--format` option, which in
+        /// `clickhouse-client` is output-only: it is mirrored into the `output_format` setting by
+        /// `setDefaultFormatsAndCompressionFromConfiguration` (see `mappedFormatOptionSetting`).
+        /// Feeding it into the bidirectional `format` setting here would make `--format` override
+        /// the `FORMAT` clause of `INSERT` queries on the input side.
+        if (name == "format")
+            continue;
         if (config().has(name))
             client_context->setSetting(name, config().getString(name));
     }
 
     /// Set path for format schema files
     if (config().has("format_schema_path"))
-        client_context->setFormatSchemaPath(fs::weakly_canonical(config().getString("format_schema_path")));
+        client_context->setFormatSchemaPath(pathToGenericString(fs::weakly_canonical(pathFromString(config().getString("format_schema_path")))));
 
     /// Set the path for google proto files
     if (config().has("google_protos_path"))
-        client_context->setGoogleProtosPath(fs::weakly_canonical(config().getString("google_protos_path")));
+        client_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(pathFromString(config().getString("google_protos_path")))));
 
     /// Use <server_client_version_message/> unless --server-client-version-message is specified
     if (!config().has("no-server-client-version-message") && !config().getBool("server_client_version_message", true))
@@ -377,12 +419,16 @@ try
 {
     setupSignalHandler();
 
-    output_stream << std::fixed << std::setprecision(3);
-    error_stream << std::fixed << std::setprecision(3);
-
     registerFormats();
     registerFunctions();
     registerAggregateFunctions();
+    registerWindowFunctions();
+    /// Hiding the secrets of engine arguments needs the engines, which declare them.
+    registerTableFunctions();
+    registerDatabases();
+    registerStorages();
+    registerDictionaries();
+    setSecretArgumentsFinder(&SecretArgumentsRegistry::instance());
 
     processConfig();
     adjustSettings(client_context);
@@ -427,6 +473,7 @@ try
             {
                 asked_password = true;
                 config().setBool("ask-password", true);
+                preserve_announced_endpoint_for_retry = true;
                 continue;
             }
 
@@ -435,11 +482,23 @@ try
 
             if (should_ask_2fa)
             {
+                /// The server asks for the second factor before it checks the password, so the first attempt
+                /// without any password ends here too. Ask for the password alone first: it may already contain
+                /// the code (`password+code`); otherwise the server asks again and the code is prompted.
+                if (!asked_password && !config().has("password") && !config().getBool("ask-password", false))
+                {
+                    asked_password = true;
+                    config().setBool("ask-password", true);
+                    preserve_announced_endpoint_for_retry = true;
+                    continue;
+                }
+
                 asked_2fa = true;
                 if (!connection_parameters.password.empty())
                     config().setString("password", connection_parameters.password);
                 config().setBool("ask-password", false);
                 config().setBool("ask-password-2fa", true);
+                preserve_announced_endpoint_for_retry = true;
                 continue;
             }
 
@@ -465,20 +524,34 @@ try
 
         runNonInteractive();
 
-        // If exception code isn't zero, we should return non-zero return
-        // code anyway.
-        const auto * exception = server_exception ? server_exception.get() : client_exception.get();
-
-        if (exception)
+        /// `--ignore-error` has already reported every failed statement and elected to carry on,
+        /// so the run is not a failure. Reporting one here would mean reporting whichever error
+        /// the final statement happened to hit, which says nothing about the rest of the batch;
+        /// `clickhouse-local --ignore-error` returns success in the same situation.
+        ///
+        /// Only a user asking for `--ignore-error` gets that, though, and `ignore_error` alone
+        /// does not say who asked: the fuzzing modes turn it on themselves, in `processOptions`,
+        /// to tolerate unparseable input. They keep the error code. BuzzHouse stops the run on an
+        /// error, and the AST fuzzer reports an early stop - losing the server, say - only
+        /// through this exit code, so granting it success would end a truncated fuzzer run with
+        /// `Fuzzer exited with success`.
+        if ((buzz_house || query_fuzzer_runs || create_query_fuzzer_runs || !ignore_error) && !stdout_is_broken)
         {
-            return static_cast<UInt8>(exception->code()) ? exception->code() : -1;
-        }
+            // If exception code isn't zero, we should return non-zero return
+            // code anyway.
+            const auto * exception = server_exception ? server_exception.get() : client_exception.get();
 
-        if (have_error)
-        {
-            // Shouldn't be set without an exception, but check it just in
-            // case so that at least we don't lose an error.
-            return -1;
+            if (exception)
+            {
+                return static_cast<UInt8>(exception->code()) ? exception->code() : -1;
+            }
+
+            if (have_error)
+            {
+                // Shouldn't be set without an exception, but check it just in
+                // case so that at least we don't lose an error.
+                return -1;
+            }
         }
 
         if (delayed_interactive)
@@ -489,14 +562,20 @@ try
 }
 catch (Exception & e)
 {
+    if (stdout_is_broken)
+        return 0;
+
     bool need_print_stack_trace = config().getBool("stacktrace", false) && e.code() != ErrorCodes::NETWORK_ERROR;
-    std::cerr << getExceptionMessageForLogging(e, need_print_stack_trace, true) << std::endl << std::endl;
+    error_stream << getExceptionMessageForLogging(e, need_print_stack_trace, true) << "\n\n" << flush;
     /// If exception code isn't zero, we should return non-zero return code anyway.
     return static_cast<UInt8>(e.code()) ? e.code() : -1;
 }
 catch (...)
 {
-    std::cerr << getCurrentExceptionMessage(false) << std::endl;
+    if (stdout_is_broken)
+        return 0;
+
+    error_stream << getCurrentExceptionMessage(false) << "\n" << flush;
     return getCurrentExceptionCode();
 }
 
@@ -509,20 +588,17 @@ void Client::login()
     std::string host = hosts_and_ports.empty()
         ? getClientConfiguration().getString("host", "localhost")
         : hosts_and_ports.front().host;
-    std::string auth_url = getClientConfiguration().getString("oauth-url", "");
-    std::string client_id = getClientConfiguration().getString("oauth-client-id", "");
-    std::string audience = getClientConfiguration().getString("oauth-audience", "");
+    JWTProviderOptions options;
+    options.auth_url = getClientConfiguration().getString("oauth-url", "");
+    options.client_id = getClientConfiguration().getString("oauth-client-id", "");
+    options.client_secret = getClientConfiguration().getString("oauth-client-secret", "");
+    options.audience = getClientConfiguration().getString("oauth-audience", "");
+    options.scope = getClientConfiguration().getString("oauth-scope", "");
+    options.device_authorization_endpoint = getClientConfiguration().getString("oauth-device-uri", "");
+    options.token_endpoint = getClientConfiguration().getString("oauth-token-uri", "");
+    options.client_auth_method = getClientConfiguration().getString("oauth-client-auth", "");
 
-    if ((auth_url.empty() || client_id.empty()) && !isCloudEndpoint(host))
-    {
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Could not retrieve authentication endpoints for host '{}'. Please specify --oauth-url and --oauth-client-id if you are "
-            "not using ClickHouse Cloud.",
-            host);
-    }
-
-    jwt_provider = createJwtProvider(auth_url, client_id, audience, host, output_stream, error_stream);
+    jwt_provider = createJwtProvider(std::move(options), host, output_stream, error_stream);
     if (jwt_provider)
     {
         std::string jwt = jwt_provider->getJWT();
@@ -540,6 +616,12 @@ void Client::login()
 
 void Client::connect()
 {
+    /// Only the immediate password or 2FA retry may reuse the previous announcement. Any later
+    /// reconnect is a separate attempt and must announce its endpoint, even if an earlier reconnect failed.
+    if (!preserve_announced_endpoint_for_retry)
+        announced_endpoint.clear();
+    preserve_announced_endpoint_for_retry = false;
+
     String server_name;
     UInt64 server_version_major = 0;
     UInt64 server_version_minor = 0;
@@ -740,13 +822,28 @@ void Client::connect()
                 const bool secure_auto_detected = secure_unspecified && candidate.security == Protocol::Secure::Enable;
 
                 if (is_interactive)
-                    output_stream << "Connecting to "
-                              << (!connection_parameters.default_database.empty()
-                                      ? "database " + connection_parameters.default_database + " at "
-                                      : "")
-                              << connection_parameters.host << ":" << connection_parameters.port
-                              << (secure_auto_detected ? " (secure)" : "")
-                              << (!connection_parameters.user.empty() ? " as user " + connection_parameters.user : "") << "." << std::endl;
+                {
+                    const auto announcement = fmt::format(
+                        "Connecting to {}{}:{}{}{}.",
+                        connection_parameters.default_database.empty()
+                            ? ""
+                            : "database " + connection_parameters.default_database + " at ",
+                        connection_parameters.host,
+                        connection_parameters.port,
+                        secure_auto_detected ? " (secure)" : "",
+                        connection_parameters.user.empty() ? "" : " as user " + connection_parameters.user);
+
+                    /// The same endpoint can be attempted more than once before the connection is
+                    /// established: a server that requires a password rejects the first attempt, and the
+                    /// client prompts for the password and attempts the very same endpoint again. Repeating
+                    /// the announcement tells the user nothing and reads as if the client had connected
+                    /// twice, so announce an endpoint only when it differs from the one announced last.
+                    if (announcement != announced_endpoint)
+                    {
+                        announced_endpoint = announcement;
+                        output_stream << announcement << "\n" << flush;
+                    }
+                }
 
                 try
                 {
@@ -798,8 +895,8 @@ void Client::connect()
                         first_error = std::current_exception();
                         first_error_index = candidate_index;
                         if (is_interactive)
-                            std::cerr << "Connection to " << describe(candidate) << " failed, trying "
-                                      << describe(candidates[candidate_index + 1]) << "." << std::endl;
+                            error_stream << "Connection to " << describe(candidate) << " failed, trying "
+                                      << describe(candidates[candidate_index + 1]) << ".\n" << flush;
                         continue;
                     }
 
@@ -893,7 +990,8 @@ void Client::connect()
             }
 
             /// This problem can't be fixed with reconnection so it is not attempted
-            if (e.code() == ErrorCodes::AUTHENTICATION_FAILED || e.code() == ErrorCodes::REQUIRED_PASSWORD)
+            if (e.code() == ErrorCodes::AUTHENTICATION_FAILED || e.code() == ErrorCodes::REQUIRED_PASSWORD
+                || e.code() == ErrorCodes::REQUIRED_SECOND_FACTOR)
                 throw;
 
             if (attempted_address_index == hosts_and_ports.size() - 1)
@@ -901,10 +999,10 @@ void Client::connect()
 
             if (is_interactive)
             {
-                std::cerr << "Connection attempt to database at " << connection_parameters.host << ":" << connection_parameters.port
-                          << " resulted in failure" << std::endl
-                          << getExceptionMessageForLogging(e, false) << std::endl
-                          << "Attempting connection to the next provided address" << std::endl;
+                error_stream << "Connection attempt to database at " << connection_parameters.host << ":" << connection_parameters.port
+                          << " resulted in failure\n"
+                          << getExceptionMessageForLogging(e, false) << "\n"
+                          << "Attempting connection to the next provided address\n" << flush;
             }
         }
     }
@@ -922,9 +1020,12 @@ void Client::connect()
     if (server_display_name.empty())
         server_display_name = config().getString("host", "localhost");
 
+    /// This is a new session, possibly on another server, so nothing learned about the previous one applies.
+    resetServerSessionCaches();
+
     if (is_interactive)
     {
-        output_stream << "Connected to " << server_name << " server version " << server_version << "." << std::endl << std::endl;
+        output_stream << "Connected to " << server_name << " server version " << server_version << ".\n\n" << flush;
 
 #if not CLICKHOUSE_CLOUD
         if (!config().has("no-server-client-version-message"))
@@ -935,14 +1036,12 @@ void Client::connect()
             if (client_version_tuple < server_version_tuple)
             {
                 output_stream << "ClickHouse client version is older than ClickHouse server. "
-                          << "It may lack support for new features." << std::endl
-                          << std::endl;
+                          << "It may lack support for new features.\n\n" << flush;
             }
             else if (client_version_tuple > server_version_tuple && server_display_name != "clickhouse-cloud")
             {
                 output_stream << "ClickHouse server version is older than ClickHouse client. "
-                          << "It may indicate that the server is out of date and can be upgraded." << std::endl
-                          << std::endl;
+                          << "It may indicate that the server is out of date and can be upgraded.\n\n" << flush;
             }
         }
 #endif
@@ -959,17 +1058,15 @@ void Client::connect()
             }
             catch (...)
             {
-                std::cerr << "Warning: could not switch to server time zone: " << time_zone
-                          << ", reason: " << getCurrentExceptionMessage(/* with_stacktrace = */ false) << std::endl
-                          << "Proceeding with local time zone." << std::endl
-                          << std::endl;
+                error_stream << "Warning: could not switch to server time zone: " << time_zone
+                          << ", reason: " << getCurrentExceptionMessage(/* with_stacktrace = */ false) << "\n"
+                          << "Proceeding with local time zone.\n\n" << flush;
             }
         }
         else
         {
-            std::cerr << "Warning: could not determine server time zone. "
-                      << "Proceeding with local time zone." << std::endl
-                      << std::endl;
+            error_stream << "Warning: could not determine server time zone. "
+                      << "Proceeding with local time zone.\n\n" << flush;
         }
     }
 
@@ -981,7 +1078,7 @@ void Client::connect()
     else if (config().has("prompt_by_server_display_name"))
     {
         if (config().has("prompt_by_server_display_name.default"))
-            prompt = config().getRawString("prompt_by_server_display_name.default");
+            prompt = config().getString("prompt_by_server_display_name.default");
 
         Strings keys;
         config().keys("prompt_by_server_display_name", keys);
@@ -989,7 +1086,7 @@ void Client::connect()
         {
             if (key != "default" && server_display_name.contains(key))
             {
-                prompt = config().getRawString("prompt_by_server_display_name." + key);
+                prompt = config().getString("prompt_by_server_display_name." + key);
                 break;
             }
         }
@@ -1007,18 +1104,17 @@ void Client::connect()
         prompt = prompt_escaped;
     }
 
-    /// Substitute placeholders in the form of {name}:
+    /// Substitute placeholders in the form of {name}.
+    /// The {display_name} placeholder is kept: it is substituted in getPrompt on every
+    /// call, because the current dialect is rendered next to the display name.
     const std::map<String, String> prompt_substitutions{
         {"host", connection_parameters.host},
         {"port", toString(connection_parameters.port)},
         {"user", connection_parameters.user},
-        {"display_name", server_display_name},
     };
 
     for (const auto & [key, value] : prompt_substitutions)
         boost::replace_all(prompt, "{" + key + "}", value);
-
-    prompt = appendSmileyIfNeeded(prompt);
 }
 
 // Prints changed settings to stderr. Useful for debugging fuzzing failures.
@@ -1089,16 +1185,16 @@ void Client::printHelpMessage(const OptionsDescription & options_description)
 {
     output_stream << getHelpHeader() << "\n";
     if (options_description.main_description.has_value())
-        output_stream << options_description.main_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.main_description.value()) << "\n";
     if (options_description.external_description.has_value())
-        output_stream << options_description.external_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.external_description.value()) << "\n";
     if (options_description.hosts_and_ports_description.has_value())
-        output_stream << options_description.hosts_and_ports_description.value() << "\n";
+        output_stream << formatOptionsDescription(options_description.hosts_and_ports_description.value()) << "\n";
 
     output_stream << "All settings are documented at https://clickhouse.com/docs/operations/settings/settings.\n";
     output_stream << getHelpFooter() << "\n";
     output_stream << "In addition, --param_name=value can be specified for substitution of parameters for parameterized queries.\n";
-    output_stream << "\nSee also: https://clickhouse.com/docs/en/integrations/sql-clients/cli\n";
+    output_stream << "\nSee also: https://clickhouse.com/docs/en/integrations/sql-clients/cli\n" << flush;
 }
 
 
@@ -1114,16 +1210,24 @@ void Client::addExtraOptions(OptionsDescription & options_description)
         ("user,u", po::value<std::string>()->default_value("default"), "user")
         ("password", po::value<std::string>(), "password")
         ("ask-password", "ask-password")
-        ("ssh-key-file", po::value<std::string>(), "File containing the SSH private key for authenticate with the server.")
+        ("ssh-key-file", po::value<std::string>(), "File containing the SSH private key to authenticate with the server. "
+            "If the file name is omitted, the key is looked up using SSH configuration: "
+            "the identity files configured for this host in `~/.ssh/config`, the default identity files, such as `~/.ssh/id_ed25519`, "
+            "and the keys held by the ssh-agent.")
         ("ssh-key-passphrase", po::value<std::string>(), "Passphrase for the SSH private key specified by --ssh-key-file.")
         ("quota_key", po::value<std::string>(), "A string to differentiate quotas when the user have keyed quotas configured on server")
         ("jwt", po::value<std::string>(), "Use JWT for authentication")
         ("one-time-password", po::value<std::string>(), "Time-based one-time password (TOTP) for two-factor authentication")
 #if USE_JWT_CPP && USE_SSL
-        ("login", po::bool_switch(), "Use OAuth 2.0 to login")
-        ("oauth-url", po::value<std::string>(), "The base URL for the OAuth 2.0 authorization server")
+        ("login", po::bool_switch(), "Use OAuth 2.0 device authorization grant to login")
+        ("oauth-url", po::value<std::string>(), "OAuth / OIDC issuer base URL (used for endpoint discovery)")
         ("oauth-client-id", po::value<std::string>(), "The client ID for the OAuth 2.0 application")
-        ("oauth-audience", po::value<std::string>(), "The audience for the OAuth 2.0 token")
+        ("oauth-client-secret", po::value<std::string>(), "Optional client secret for confidential OAuth clients")
+        ("oauth-client-auth", po::value<std::string>(), "Confidential client auth method: basic (default) or post")
+        ("oauth-audience", po::value<std::string>(), "Optional audience parameter for the device authorization request (Auth0-style)")
+        ("oauth-scope", po::value<std::string>(), "OAuth scope for the device authorization request")
+        ("oauth-device-uri", po::value<std::string>(), "Explicit device authorization endpoint (skips discovery when set with --oauth-token-uri)")
+        ("oauth-token-uri", po::value<std::string>(), "Explicit token endpoint (skips discovery when set with --oauth-device-uri)")
 #endif
         ("max_client_network_bandwidth",
             po::value<int>(),
@@ -1174,9 +1278,9 @@ void Client::addExtraOptions(OptionsDescription & options_description)
     options_description.hosts_and_ports_description.emplace(createOptionsDescription("Hosts and ports options", terminal_width));
     options_description.hosts_and_ports_description->add_options()
         ("host,h", po::value<String>()->default_value("localhost"),
-            "Server hostname. Multiple hosts can be passed via multiple arguments"
-            "Example of usage: '--host host1 --host host2 --port port2 --host host3 ...'"
-            "Each '--port port' will be attached to the last seen host that doesn't have a port yet,"
+            "Server hostname. Multiple hosts can be passed via multiple arguments. "
+            "Example of usage: '--host host1 --host host2 --port port2 --host host3 ...'. "
+            "Each '--port port' will be attached to the last seen host that doesn't have a port yet, "
             "if there is no such host, the port will be attached to the next first host or to default host.")
         ("port", po::value<UInt16>(), "server ports");
 }
@@ -1210,13 +1314,14 @@ void Client::processOptions(
         }
         catch (Exception & e)
         {
-            std::cerr << getExceptionMessageForLogging(e, false) << std::endl;
-            std::cerr << "Table №" << i << std::endl << std::endl;
+            error_stream << getExceptionMessageForLogging(e, false) << "\n";
+            error_stream << "Table №" << i << "\n\n" << flush;
             /// Avoid the case when error exit code can possibly overflow to normal (zero).
             auto exit_code = e.code() % 256;
             if (exit_code == 0)
                 exit_code = 255;
-            _exit(exit_code);
+            /// Not `_exit`: `safeExit` also gives back the state of the Windows console.
+            safeExit(exit_code, LeakCheck::SkipQuietly);
         }
     }
 
@@ -1240,6 +1345,9 @@ void Client::processOptions(
     global_context->makeGlobalContext();
     global_context->setApplicationType(Context::ApplicationType::CLIENT);
     global_context->setSettings(*cmd_settings);
+    /// The client evaluates expressions in the data it parses (inserted data, external tables) but does not spill.
+    global_context->setTemporaryStorageDisabled(
+        "the client does not spill to disk. Disable spilling for the expressions it evaluates in the inserted or external data");
 
     /// Copy settings-related program options to config.
     /// TODO: Is this code necessary?
@@ -1307,8 +1415,18 @@ void Client::processOptions(
         config().setString("oauth-url", options["oauth-url"].as<std::string>());
     if (options.contains("oauth-client-id"))
         config().setString("oauth-client-id", options["oauth-client-id"].as<std::string>());
+    if (options.contains("oauth-client-secret"))
+        config().setString("oauth-client-secret", options["oauth-client-secret"].as<std::string>());
+    if (options.contains("oauth-client-auth"))
+        config().setString("oauth-client-auth", options["oauth-client-auth"].as<std::string>());
     if (options.contains("oauth-audience"))
         config().setString("oauth-audience", options["oauth-audience"].as<std::string>());
+    if (options.contains("oauth-scope"))
+        config().setString("oauth-scope", options["oauth-scope"].as<std::string>());
+    if (options.contains("oauth-device-uri"))
+        config().setString("oauth-device-uri", options["oauth-device-uri"].as<std::string>());
+    if (options.contains("oauth-token-uri"))
+        config().setString("oauth-token-uri", options["oauth-token-uri"].as<std::string>());
 #endif
     if (options.contains("accept-invalid-certificate"))
     {
@@ -1344,7 +1462,8 @@ void Client::processOptions(
         }
     }
 
-    if ((create_query_fuzzer_runs = options["create-query-fuzzer-runs"].as<int>()))
+    create_query_fuzzer_runs = options["create-query-fuzzer-runs"].as<int>();
+    if (create_query_fuzzer_runs)
     {
         // Ignore errors in parsing queries.
         config().setBool("ignore-error", true);
@@ -1394,23 +1513,26 @@ void Client::processConfig()
     }
     else
     {
-        ignore_error = config().getBool("ignore-error", false);
-
         query_id = config().getString("query_id", "");
         if (!query_id.empty())
             client_context->setCurrentQueryId(query_id);
     }
+
+    /// A delayed-interactive run executes the given queries through `runNonInteractive` before it
+    /// enters the prompt, so that prelude is a batch and follows the batch contract of
+    /// `--ignore-error`, the same as in `clickhouse-local` and in the embedded client. Taken from
+    /// the branch above, the option would be dropped for a delayed-interactive run on a terminal:
+    /// the prelude would stop at its first failing statement and the exit code of that statement
+    /// would end the run before the prompt.
+    if (!is_interactive || delayed_interactive)
+        ignore_error = config().getBool("ignore-error", false);
 
     setupEchoAndHighlightSettings();
 
     if (is_interactive || delayed_interactive)
     {
         if (home_path.empty())
-        {
-            const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
-            if (home_path_cstr)
-                home_path = home_path_cstr;
-        }
+            home_path = pathFromString(getUserHomePath());
 
         /// Load command history if present.
         if (config().has("history_file"))
@@ -1420,11 +1542,28 @@ void Client::processConfig()
     }
 
     pager = config().getString("pager", "");
+    checkPagerIsSupported(pager);
     enable_highlight = ConfigHelper::getBool(config(), "highlight", true);
     multiline = config().has("multiline");
     rainbow_parentheses = config().getBool("rainbow_parentheses", true);
     print_stack_trace = config().getBool("stacktrace", false);
     default_database = config().getString("database", "");
+    /// `default_database` may have come from a config file (or a named connection in that file)
+    /// rather than the `--database` CLI option. The `database` setting needs to know either
+    /// way, so it ships with every query the client runs.
+    if (!default_database.empty() && !cmd_settings->isChanged("database"))
+    {
+        cmd_settings->set("database", default_database);
+        /// `processConfig` runs after `processOptions` already copied `cmd_settings` into `global_context`
+        /// and `client_context`, and the later TCP sends read `client_context->getSettingsRef()[database]`,
+        /// not `cmd_settings`. Apply the mirrored value to the live contexts too (mirroring what
+        /// `setDefaultFormatsAndCompressionFromConfiguration` now does for the format settings), so a
+        /// config / named-connection `database` is not overridden by a stale profile value in `executeQuery`.
+        if (global_context)
+            global_context->setSetting("database", default_database);
+        if (client_context)
+            client_context->setSetting("database", default_database);
+    }
     inline_insert_data = config().getBool("inline-insert-data", false);
 
     if (inline_insert_data)
@@ -1678,6 +1817,12 @@ void Client::readArguments(
                 /// connection start
                 common_arguments.emplace_back(ConnectionParameters::ASK_PASSWORD);
             }
+            else if (arg == "--ssh-key-file" && ((arg_num + 1) >= argc || std::string_view(argv[arg_num + 1]).starts_with('-')))
+            {
+                common_arguments.emplace_back(arg);
+                /// If the file name is omitted, the key is looked up in `~/.ssh` and in the ssh-agent.
+                common_arguments.emplace_back();
+            }
             else
                 common_arguments.emplace_back(arg); /// anything else, eg --hilite
         }
@@ -1704,6 +1849,10 @@ int mainEntryClickHouseClient(int argc, char ** argv)
         GlobalThreadPool::shutdown();
     });
 
+    /// The client is destroyed by the time its exception is caught here, with its buffers:
+    /// the message about the exception is written to this one.
+    DB::MessageWriteBuffer error_stream(STDERR_FILENO);
+
     try
     {
         DB::Client client;
@@ -1713,18 +1862,18 @@ int mainEntryClickHouseClient(int argc, char ** argv)
     }
     catch (DB::Exception & e)
     {
-        std::cerr << DB::getExceptionMessageForLogging(e, false) << std::endl;
+        error_stream << DB::getExceptionMessageForLogging(e, false) << "\n" << DB::flush;
         auto code = DB::getCurrentExceptionCode();
         return static_cast<UInt8>(code) ? code : 1;
     }
     catch (const boost::program_options::error & e)
     {
-        std::cerr << "Bad arguments: " << e.what() << std::endl;
+        error_stream << "Bad arguments: " << e.what() << "\n" << DB::flush;
         return DB::ErrorCodes::BAD_ARGUMENTS;
     }
     catch (...)
     {
-        std::cerr << DB::getCurrentExceptionMessage(true) << '\n';
+        error_stream << DB::getCurrentExceptionMessage(true) << '\n' << DB::flush;
         auto code = DB::getCurrentExceptionCode();
         return static_cast<UInt8>(code) ? code : 1;
     }
