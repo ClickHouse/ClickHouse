@@ -94,6 +94,8 @@ struct BackupFileInfo
     /// Empty outside a plain backup, and there for every file that is not the target of a reference.
     [[nodiscard]] const Strings & dataFileCopies() const;
     void addDataFileCopy(String copy_file_name);
+    /// Allocates nothing: a group that is not there already holds no copies.
+    void clearDataFileCopies();
 
     /// Empty for a file whose data the backup stores itself. Reading it allocates nothing.
     [[nodiscard]] const String & objectKey() const;

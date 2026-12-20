@@ -132,6 +132,12 @@ void BackupFileInfo::addDataFileCopy(String copy_file_name)
     getOrCreate(reference_extras).data_file_copies.push_back(std::move(copy_file_name));
 }
 
+void BackupFileInfo::clearDataFileCopies()
+{
+    if (reference_extras)
+        reference_extras->data_file_copies.clear();
+}
+
 const String & BackupFileInfo::objectKey() const
 {
     return getOrEmpty(snapshot_extras).object_key;
