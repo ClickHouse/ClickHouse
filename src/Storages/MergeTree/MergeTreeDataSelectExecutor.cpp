@@ -3433,7 +3433,9 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             while (searched_left + 1 < searched_right)
             {
                 const size_t middle = (searched_left + searched_right) / 2;
-                MarkRange range(0, middle);
+                /// Probe from the start of this range, not of the part: when the ranges were already split, a
+                /// probe from mark 0 covers a matching key in an earlier range and keeps a mark of this one.
+                MarkRange range(part_range.begin, middle);
                 if (check_in_range(range, BoolMask::consider_only_can_be_true).can_be_true)
                     searched_right = middle;
                 else
