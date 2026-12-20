@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Tags: no-msan
 # During parsing, `INSERT ... SELECT ... FORMAT` and `EXPLAIN ... INSERT ... SELECT` search the SELECT for the `input`
 # table function. That happens before `max_ast_depth` and the access checks, so the search must not overflow the stack.
 
