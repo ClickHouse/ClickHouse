@@ -534,6 +534,9 @@ ln -s ../data "$TEST_DIR_ABS/dotdotmatch/root/w"
 
 trap 'rm -rf "$TEST_DIR_ABS"' EXIT
 
+# Over HTTP: a clickhouse-client process per query costs far more than the query itself on sanitizer builds.
+http_query() { ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "$1"; }
+
 # Linux sometimes fails a lookup through more than 20 symlinks with ELOOP: an abandoned lock-free walk is repeated with
 # its links still counted. So each query over the 37- to 40-link chains below prints what two runs in a row agree on.
 stable() {
@@ -556,13 +559,13 @@ write_to_copy() {
     local copy
     copy="$1_$(random_str 8)"
     cp -a "$TEST_DIR_ABS/$1" "$TEST_DIR_ABS/$copy"
-    $CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/$copy/$2', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+    http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/$copy/$2', 'TSV', 'val String') VALUES ('written')" 2>&1 \
         | grep -qF "readonly mode because of globs" && echo "$3"
-    $CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/$copy/$4', 'TSV', 'val String')"
+    http_query "SELECT count() FROM file('$TEST_DIR_NAME/$copy/$4', 'TSV', 'val String')"
 }
 
 fails_on_symlink_limit() {
-    $CLICKHOUSE_CLIENT --query "$1" 2>&1 \
+    http_query "$1" 2>&1 \
         | grep -qE "Cannot expand the glob: (Too many levels of symbolic links|Symbolic link loop)" && echo "fails"
 }
 
@@ -576,61 +579,61 @@ ln -s ../../dir1 "$TEST_DIR_ABS/loop/dir1/dir2/loop_to_root"
 # With visited-frame tracking the loop is broken and the real `file.txt` is
 # read.
 echo "ancestor-loop"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/loop/dir1/**/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/loop/dir1/**/*.txt', 'TSV', 'val String')"
 
 # Brace expansion: `{txt,csv}` expands into two separate walks. Both walks must
 # enter `subdir` and report their respective files. With a global visited-path
 # set the second walk would silently skip `subdir`; with per-pattern visited-frame
 # tracking both files are returned.
 echo "brace-expansion"
-$CLICKHOUSE_CLIENT --query "SELECT _file FROM file('$TEST_DIR_NAME/brace/d/**/*.{txt,csv}', 'TSV', 'val String') ORDER BY _file"
+http_query "SELECT _file FROM file('$TEST_DIR_NAME/brace/d/**/*.{txt,csv}', 'TSV', 'val String') ORDER BY _file"
 
 # Independent symlinks pointing at the same target through brace alternatives.
 # Each branch is its own descent and must succeed independently.
 echo "independent-aliases"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/aliases/{parentA,parentB}/**/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/aliases/{parentA,parentB}/**/*.txt', 'TSV', 'val String')"
 
 # Descendant-to-root: must return exactly 1 row (not 2). The visited-frame
 # guard inserts the initial glob root on entry, so a descendant `back` symlink
 # whose canonical is the root is rejected as a cycle and the sibling `b/file.txt`
 # is read only once via the top-level walk.
 echo "descendant-to-root"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/descroot/**/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/descroot/**/*.txt', 'TSV', 'val String')"
 
 # Finite glob through ancestor symlink: must return exactly 1 row. The finite
 # pattern `*/*/*.txt` reaches `finite/file.txt` via `finite/a/back/file.txt`.
 # The cycle guard is not active for finite globs (no `**`) so the inner walk
 # is allowed to reach the file via the symlink path.
 echo "finite-glob-through-ancestor-link"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/finite/*/*/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/finite/*/*/*.txt', 'TSV', 'val String')"
 
 # Mutual symlink cycle: must return 1 (the real file). Without the `std::error_code`
 # overload of `is_directory` the throwing overload aborts the directory walk with
 # `Too many levels of symbolic links` and the query fails. With the fix the two
 # unresolvable entries are skipped and the real file is returned.
 echo "mutual-symlink-cycle"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/mutual/**/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/mutual/**/*.txt', 'TSV', 'val String')"
 
 # Pre-asterisk ancestor seed: must return 1 (no duplicate row). The pattern uses
 # a finite `*` before `**`, and a deeper symlink resolves to the initial glob
 # root. Without seeding bounded ancestors when the expansion contains `**` the
 # guard only protects the `**` recursion and the same file is read twice.
 echo "pre-asterisk-ancestor-seed"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/preast/root/*/**/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/preast/root/*/**/*.txt', 'TSV', 'val String')"
 
 # The expected answer is two rows: the file is reported through `a1/back` and through
 # `a2/back`, with `via` values `a1` and `a2`. One row would mean the guard activated on
 # this finite expansion, or that deduplication collapsed the two names.
 echo "finite-glob-with-adjacent-asterisks"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/adj/root/a**/back/*.txt', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "SELECT splitByChar('/', _path)[-3] AS via FROM file('$TEST_DIR_NAME/adj/root/a**/back/*.txt', 'TSV', 'val String') ORDER BY via"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/adj/root/a**/back/*.txt', 'TSV', 'val String')"
+http_query "SELECT splitByChar('/', _path)[-3] AS via FROM file('$TEST_DIR_NAME/adj/root/a**/back/*.txt', 'TSV', 'val String') ORDER BY via"
 
 # Bounded finite tail after the last `**`: must return 1. The `**` matches `deep`, then
 # the bounded suffix `mid/*/*.txt` reaches `f.txt` via the `back -> ../..` symlink. No
 # `**` remains in the suffix, so no unbounded recursion is possible and the guard must
 # not prune the match even though canonical(`.../mid/back`) equals the on-stack root.
 echo "bounded-finite-tail-after-last-globstar"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/overprune/root/**/mid/*/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/overprune/root/**/mid/*/*.txt', 'TSV', 'val String')"
 
 # Adjacent globstars over a symlink loop, exercising the zero-level re-application
 # while the remaining suffix still has another whole-segment `**`: must return 1
@@ -638,7 +641,7 @@ $CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/overprune/r
 # reachable only through the zero-level re-application chain that re-enters the
 # on-stack root; the `back -> ..` loop is broken during the recursive descent.
 echo "adjacent-globstars-through-symlink-loop"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/globstarloop/root/**/**/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/globstarloop/root/**/**/*.txt', 'TSV', 'val String')"
 
 # Re-entry with a different remaining pattern: both spellings must return 1. The
 # only route to `top.txt` re-enters the on-stack root carrying a shorter remaining
@@ -646,14 +649,14 @@ $CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/globstarloo
 # literally. Keying the visited-frame set on the canonical directory alone prunes
 # that re-entry and both return 0.
 echo "reenter-same-dir-different-remaining-pattern"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/reenter/root/*/**/top.txt', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/reenter/root/*/back/**/top.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/reenter/root/*/**/top.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/reenter/root/*/back/**/top.txt', 'TSV', 'val String')"
 
 # Canonical deduplication: must return 1, not 2. Inside the bounded tail both aliases
 # legitimately reach the one real file, so it is named under two different lexical
 # paths; only a canonical deduplication key collapses them.
 echo "canonical-dedup-through-ancestor-symlink"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/dedup/root/**/mid/*/f.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/dedup/root/**/mid/*/f.txt', 'TSV', 'val String')"
 
 # Traversal pruning under several sibling ancestor loops: must return 4 and must
 # finish. Unpruned, the three `up -> ../..` links let the walk re-descend every
@@ -663,7 +666,7 @@ $CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/dedup/root/
 # that fails if the visited-frame pruning is removed while every other scenario
 # here still passes.
 echo "branching-ancestor-loops-are-pruned"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/branching/root/**/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/branching/root/**/*.txt', 'TSV', 'val String')"
 
 # Dense alias graph without any ancestor cycle: must return 10 and must finish. Every
 # directory is reachable under many names, so pruning only the frames still being
@@ -672,25 +675,25 @@ $CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/branching/r
 # Measured on this shape, forgetting them costs 0.5s at six aliases, 30s at eight and
 # over 700s at ten, while keeping them stays at about 0.1s throughout.
 echo "dense-alias-graph-is-bounded"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/aliasgraph/root/**/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/aliasgraph/root/**/*.txt', 'TSV', 'val String')"
 
 # Finite `*` components BEFORE the `**`, over a chain of aliased directories: must return 1
 # and must finish. The nine `*` levels are walked before any `**` is reached, so this is the
 # assertion that fails if frame tracking is narrowed to the `**` segment itself while every
 # other scenario here still passes, including the two above, which both begin at a `**`.
 echo "finite-prefix-before-globstar-is-pruned"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/prefixchain/root/*/*/*/*/*/*/*/*/*/**/f.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/prefixchain/root/*/*/*/*/*/*/*/*/*/**/f.txt', 'TSV', 'val String')"
 
 # A file symlink beside its target: both names must still be reported, by a plain `*`,
 # by a recursive `**`, and by an implicit directory listing. The `**` spelling is the one
 # that uses the canonical key, so it is what fails if the key resolves the final path
 # component instead of only its parent.
 echo "file-symlink-keeps-both-names"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/filelink/root/*.txt', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "SELECT _file FROM file('$TEST_DIR_NAME/filelink/root/*.txt', 'TSV', 'val String') ORDER BY _file"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/filelink/root', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/filelink/root/**/*.txt', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "SELECT _file FROM file('$TEST_DIR_NAME/filelink/root/**/*.txt', 'TSV', 'val String') ORDER BY _file"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/filelink/root/*.txt', 'TSV', 'val String')"
+http_query "SELECT _file FROM file('$TEST_DIR_NAME/filelink/root/*.txt', 'TSV', 'val String') ORDER BY _file"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/filelink/root', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/filelink/root/**/*.txt', 'TSV', 'val String')"
+http_query "SELECT _file FROM file('$TEST_DIR_NAME/filelink/root/**/*.txt', 'TSV', 'val String') ORDER BY _file"
 
 # `_path` for an aliased directory under `**` must not depend on which alias the filesystem
 # enumerates first. The walk collapses the alias spellings of one directory to the first one it
@@ -700,152 +703,149 @@ $CLICKHOUSE_CLIENT --query "SELECT _file FROM file('$TEST_DIR_NAME/filelink/root
 # surviving spelling `aliasA` on every filesystem: the row survives the `aliasA` predicate and
 # neither of the other two, and `_path` names `aliasA` however the directory is laid out.
 echo "aliased-dir-path-is-order-independent"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/pathalias/root/**/f.txt', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/pathalias/root/**/f.txt', 'TSV', 'val String') WHERE _path LIKE '%/aliasA/%'"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/pathalias/root/**/f.txt', 'TSV', 'val String') WHERE _path LIKE '%/aliasB/%'"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/pathalias/root/**/f.txt', 'TSV', 'val String') WHERE _path LIKE '%/target/%'"
-$CLICKHOUSE_CLIENT --query "SELECT splitByChar('/', _path)[-2] FROM file('$TEST_DIR_NAME/pathalias/root/**/f.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/pathalias/root/**/f.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/pathalias/root/**/f.txt', 'TSV', 'val String') WHERE _path LIKE '%/aliasA/%'"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/pathalias/root/**/f.txt', 'TSV', 'val String') WHERE _path LIKE '%/aliasB/%'"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/pathalias/root/**/f.txt', 'TSV', 'val String') WHERE _path LIKE '%/target/%'"
+http_query "SELECT splitByChar('/', _path)[-2] FROM file('$TEST_DIR_NAME/pathalias/root/**/f.txt', 'TSV', 'val String')"
 
 # Writes through a glob stay refused even when deduplication leaves one path. The
 # pattern below matches one file under two names, so a read-only test based on the
 # number of surviving paths would let the write through and modify the target.
-# `</dev/null` is required: an `INSERT ... VALUES` makes the client read the data from
-# standard input, so with the runner's standard input still open it would block until
-# the test times out instead of reporting the refusal.
 echo "glob-insert-stays-readonly"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/dedup/root/**/mid/*/f.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/dedup/root/**/mid/*/f.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "refused"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/dedup/root/f.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/dedup/root/f.txt', 'TSV', 'val String')"
 
 # The same refusal when the collapse comes from traversal pruning rather than from a
 # dropped matched path: one directory under two alias names. The row count afterwards is
 # what shows the write did not land.
 echo "aliased-dir-insert-stays-readonly"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/aliaswrite/root/**/f.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/aliaswrite/root/**/f.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "refused"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/aliaswrite/root/target/f.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/aliaswrite/root/target/f.txt', 'TSV', 'val String')"
 
 # A finite glob matching one file stays WRITABLE. Without this assertion, a read-only
 # guard widened to any source containing glob syntax passes every other check here,
 # because the finite scenarios only read and the write scenarios all expect refusal.
 echo "single-match-glob-insert-is-allowed"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/onematch/*.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/onematch/*.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "unexpectedly refused"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/onematch/only.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/onematch/only.txt', 'TSV', 'val String')"
 
 # Pruning an aliased frame that matched nothing is not a collapse, so this write is allowed
 # too. The row count afterwards shows it landed.
 echo "empty-alias-insert-is-allowed"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/emptyalias/root/**/only.tsv', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/emptyalias/root/**/only.tsv', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "unexpectedly refused"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/emptyalias/root/only.tsv', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/emptyalias/root/only.tsv', 'TSV', 'val String')"
 
 # Reaching the one selected path twice is not a second name for it. The row counts show the writes landed.
 echo "same-path-reached-twice-insert-is-allowed"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/samepath/root/**/**/*.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/samepath/root/**/**/*.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "unexpectedly refused"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/samepath/root/sub/f.txt', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/dotdotwrite/root/*/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/samepath/root/sub/f.txt', 'TSV', 'val String')"
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/dotdotwrite/root/*/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "unexpectedly refused"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/dotdotwrite/root/**/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/dotdotwrite/root/**/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "unexpectedly refused"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/dotdotwrite/root/f.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/dotdotwrite/root/f.txt', 'TSV', 'val String')"
 
 echo "aliases-folded-to-one-path-insert-is-allowed"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/aliasdotdot/root/*/**/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/aliasdotdot/root/*/**/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "unexpectedly refused"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/aliasdotdot/root/**/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/aliasdotdot/root/**/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "unexpectedly refused"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/aliasdotdot/root/f.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/aliasdotdot/root/f.txt', 'TSV', 'val String')"
 stable write_to_copy aliasdotdotretry 'root/*/**/{..}/f.txt' "unexpectedly refused" root/f.txt
 echo "aliases-folded-to-two-paths-insert-stays-readonly"
 stable write_to_copy aliasdotdotretrybelow 'root/*/**/{..}/f.txt' refused root/g.txt
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/aliasdotdotbelow/root/*/**/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/aliasdotdotbelow/root/*/**/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "refused"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/aliasdotdotparents/root/*/a/**/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/aliasdotdotparents/root/*/a/**/{..}/f.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "refused"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/aliasdotdotbelow/data/D/f.txt', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/aliasdotdotparents/root/x/f.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/aliasdotdotbelow/data/D/f.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/aliasdotdotparents/root/x/f.txt', 'TSV', 'val String')"
 
 # The refusal must also hold when the match is emitted below the aliased directory rather
 # than inside it, which is the case a per-frame count reaching only the innermost frame
 # misses. The row count afterwards shows the write did not land.
 echo "nested-alias-insert-stays-readonly"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/nestedalias/root/**/f.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/nestedalias/root/**/f.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "refused"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/nestedalias/root/target/inner/f.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/nestedalias/root/target/inner/f.txt', 'TSV', 'val String')"
 
 # The refusal must hold when the alias collides before the claiming frame has matched anything,
 # which is what deciding after the walk rather than at the collision is for. The finite
 # spellings show the two names the recursive pattern reaches, and each staying at one row shows
 # that no write leaked through.
 echo "late-match-alias-insert-stays-readonly"
-$CLICKHOUSE_CLIENT --query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/latematch/root/**/*.txt', 'TSV', 'val String') VALUES ('written')" </dev/null 2>&1 \
+http_query "INSERT INTO TABLE FUNCTION file('$TEST_DIR_NAME/latematch/root/**/*.txt', 'TSV', 'val String') VALUES ('written')" 2>&1 \
     | grep -qF "readonly mode because of globs" && echo "refused"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/latematch/root/*/*.txt', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "SELECT count() FROM file('$TEST_DIR_NAME/latematch/root/*/*/*/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/latematch/root/*/*.txt', 'TSV', 'val String')"
+http_query "SELECT count() FROM file('$TEST_DIR_NAME/latematch/root/*/*/*/*.txt', 'TSV', 'val String')"
 
 # A walk that skipped an entry on `ELOOP` must not prune a name with fewer symlinks, even after a
 # second name that fails the same way: both files are found.
 echo "shorter-alias-after-symlink-budget-skip"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/budget/root/**/*.txt', 'TSV', 'val String') ORDER BY val"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/budget/root/**/child/missing.txt', 'TSV', 'val String')"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/budget/root/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/budget/root/**/child/missing.txt', 'TSV', 'val String')"
 # Only `root/z` reaches `missing.txt`, so the two names that cannot are not second names for it and
 # the write is allowed, as through `root/z` alone. The row count afterwards shows it landed.
 stable write_to_copy budget 'root/**/missing.txt' "unexpectedly refused" data/B/missing.txt
 
 echo "further-alias-after-incomplete-retry"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/budget2/root/**/*.txt', 'TSV', 'val String') ORDER BY val"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/budget2/root/z/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/budget2/root/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/budget2/root/z/**/*.txt', 'TSV', 'val String') ORDER BY val"
 
 echo "further-alias-after-skip-into-incomplete-frame"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/budget3/root/**/*.txt', 'TSV', 'val String') ORDER BY val"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/budget3/root/z/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/budget3/root/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/budget3/root/z/**/*.txt', 'TSV', 'val String') ORDER BY val"
 
 echo "shorter-alias-after-path-max-size-lookup"
-$CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/longname/root/**/*.txt', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/longname/root/z/**/*.txt', 'TSV', 'val String')"
+http_query "SELECT val FROM file('$TEST_DIR_NAME/longname/root/**/*.txt', 'TSV', 'val String')"
+http_query "SELECT val FROM file('$TEST_DIR_NAME/longname/root/z/**/*.txt', 'TSV', 'val String')"
 
 echo "shorter-alias-after-path-max-literal"
-$CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/longliteral/root/**/f.txt', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/longliteral/root/z/**/f.txt', 'TSV', 'val String')"
-$CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/longliteral_lone/root/**/f.txt', 'TSV', 'val String')" 2>&1 \
+http_query "SELECT val FROM file('$TEST_DIR_NAME/longliteral/root/**/f.txt', 'TSV', 'val String')"
+http_query "SELECT val FROM file('$TEST_DIR_NAME/longliteral/root/z/**/f.txt', 'TSV', 'val String')"
+http_query "SELECT val FROM file('$TEST_DIR_NAME/longliteral_lone/root/**/f.txt', 'TSV', 'val String')" 2>&1 \
     | grep -qE "Cannot expand the glob: (File name too long|Filename too long)" && echo "fails"
 
 echo "alias-resolving-a-later-skip"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/siblings/root/**/*.txt', 'TSV', 'val String') ORDER BY val"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/siblings/root/b/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/siblings/root/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/siblings/root/b/**/*.txt', 'TSV', 'val String') ORDER BY val"
 
 # A file only names over the symlink limit reach fails the glob, as any other unreadable path does.
 echo "skip-no-name-returns"
 stable fails_on_symlink_limit "SELECT val FROM file('$TEST_DIR_NAME/unreachable/root/**/*.txt', 'TSV', 'val String')"
 
 echo "skip-below-finite-glob-returned-through-another-parent"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/*/*/**/*.txt', 'TSV', 'val String') ORDER BY val"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/z/*/**/*.txt', 'TSV', 'val String') ORDER BY val"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/*/*/x/**/*.txt', 'TSV', 'val String')"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/parents_swapped/root/*/*/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/*/*/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/z/*/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/*/*/x/**/*.txt', 'TSV', 'val String')"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/parents_swapped/root/*/*/**/*.txt', 'TSV', 'val String') ORDER BY val"
 
 echo "skip-in-bounded-tail-returned-through-another-parent"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/**/child/*.txt', 'TSV', 'val String')"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/**/child/*/*.txt', 'TSV', 'val String')"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/**/*/f.txt', 'TSV', 'val String')"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/parents_swapped/root/**/child/*.txt', 'TSV', 'val String')"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/**/child/*.txt', 'TSV', 'val String')"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/**/child/*/*.txt', 'TSV', 'val String')"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/parents/root/**/*/f.txt', 'TSV', 'val String')"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/parents_swapped/root/**/child/*.txt', 'TSV', 'val String')"
 stable fails_on_symlink_limit "SELECT val FROM file('$TEST_DIR_NAME/parents_lone/root/**/child/*.txt', 'TSV', 'val String')"
 
 echo "skip-into-incomplete-frame-returned-through-a-shorter-alias"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/incomplete/root/**/*.txt', 'TSV', 'val String') ORDER BY val"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/incomplete/root/c/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/incomplete/root/**/*.txt', 'TSV', 'val String') ORDER BY val"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/incomplete/root/c/**/*.txt', 'TSV', 'val String') ORDER BY val"
 
 echo "brace-expanded-dotdot-folded-against-each-alias"
-$CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/dotdot/root/*/alias/**/{..}/f.txt', 'TSV', 'val String') ORDER BY val"
-$CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/dotdot/root/*/alias/{..}/**/f.txt', 'TSV', 'val String') ORDER BY val"
-$CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/dotdotloop/root/**/{..}/f.txt', 'TSV', 'val String') ORDER BY val"
+http_query "SELECT val FROM file('$TEST_DIR_NAME/dotdot/root/*/alias/**/{..}/f.txt', 'TSV', 'val String') ORDER BY val"
+http_query "SELECT val FROM file('$TEST_DIR_NAME/dotdot/root/*/alias/{..}/**/f.txt', 'TSV', 'val String') ORDER BY val"
+http_query "SELECT val FROM file('$TEST_DIR_NAME/dotdotloop/root/**/{..}/f.txt', 'TSV', 'val String') ORDER BY val"
 echo "skip-folded-against-another-spelling-fails"
 stable fails_on_symlink_limit "SELECT val FROM file('$TEST_DIR_NAME/dotdotskip/root/**/child/*/{..}/{..}/f.txt', 'TSV', 'val String')"
 stable fails_on_symlink_limit "SELECT val FROM file('$TEST_DIR_NAME/dotdotmatch/root/*/alias/{..}/**/l', 'TSV', 'val String')"
 echo "skip-whose-fold-stays-below-the-directory-returned-through-another-parent"
-stable $CLICKHOUSE_CLIENT --query "SELECT val FROM file('$TEST_DIR_NAME/dotdotskip/root/**/child/*/{..}/f.txt', 'TSV', 'val String')"
+stable http_query "SELECT val FROM file('$TEST_DIR_NAME/dotdotskip/root/**/child/*/{..}/f.txt', 'TSV', 'val String')"
 
 # Server alive afterwards.
-$CLICKHOUSE_CLIENT --query "SELECT 'alive'"
+http_query "SELECT 'alive'"

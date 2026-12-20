@@ -1020,8 +1020,9 @@ SELECT currentQueryID();
 
 Introduced in: v26.8.0
 
-Returns the HTTP request URL (path and query string) that invoked the query.
+Returns the HTTP request URL (path and query string) that invoked the query, as the client sent it.
 Returns an empty string if the query was not invoked through HTTP.
+Credentials passed in the URL, such as the `password` parameter, are returned as well.
 
 Useful, in combination with SQL-defined HTTP handlers (`CREATE HANDLER`), to extract parameters
 embedded in the request path.
@@ -2684,7 +2685,7 @@ Returns the value of a macro from the server configuration file.
 Macros are defined in the [`<macros>`](/reference/settings/server-settings/settings/other#macros) section of the configuration file and can be used to distinguish servers by convenient names even if they have complicated hostnames.
 If the function is executed in the context of a distributed table, it generates a normal column with values relevant to each shard.
 
-Requires the `SELECT` privilege on `system.macros`, just like reading that table.
+Every user can read the macros listed in the server setting [`public_macros`](/reference/settings/server-settings/settings/other#public_macros) (by default `replica`, `shard` and `cluster`). The other macros require the `SELECT` privilege on `system.macros`, which shows them only to the users who have it.
 Requires either no row policy on `system.macros` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 
 <Note>
@@ -2759,7 +2760,7 @@ Introduced in: v25.6.0
 
 Returns the current value of a MergeTree setting.
 
-Requires the `SELECT` privilege on `system.merge_tree_settings`, just like reading that table.
+Every user can call it, just as every user can read `system.merge_tree_settings`.
 Requires either no row policy on `system.merge_tree_settings` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
 
 <Note>
@@ -2877,7 +2878,7 @@ Introduced in: v25.6.0
 
 Returns the currently set value, given a server setting name.
 
-Requires the `SELECT` privilege on `system.server_settings`, just like reading that table.
+Every user can call it, just as every user can read `system.server_settings`.
 Requires either no row policy on `system.server_settings` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
     
 
@@ -5218,7 +5219,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
+## planToString {#planToString}
 
 Introduced in: v26.12.0
 
@@ -5232,7 +5233,7 @@ An empty plan, such as the one of a `QueryStart` row, renders as an empty string
 **Syntax**
 
 ```sql
-planToASCII(query_plan)
+planToString(query_plan)
 ```
 
 **Arguments**
@@ -5251,7 +5252,7 @@ The query plan as a text tree. [`String`](/reference/data-types/string)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC
