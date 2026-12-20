@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
+# Random settings limits: output_format_parquet_write_page_index=(1, 1)
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -22,10 +23,7 @@ MANY="${PREFIX}_many.parquet"
 
 # A float column holding a NaN next to finite values advertises min = max = 5, because Parquet
 # statistics are computed from non-NaN values only.
-# The test runner randomizes the writer settings, and the page checks below need a page index.
 ${CLICKHOUSE_CLIENT} --query "
-    SET output_format_parquet_write_page_index = 1;
-
     INSERT INTO FUNCTION file('${NAN}', Parquet, 'val Float64')
     SELECT arrayJoin([toFloat64(5), toFloat64(5), nan]) SETTINGS engine_file_truncate_on_insert = 1;
 
@@ -246,10 +244,13 @@ prune integer_not_equals "${INTEGER}" 'i != 5'
 prune integer_not_in "${INTEGER}" 'i NOT IN (5, 6)'
 prune chain_integer "${INTEGER}" 'sign(i) = -1'
 # A float column that declares no NaNs keeps chain-based pruning, because the count says the bounds
-# describe every row: sign maps them to 0, 1 and the atom asks for -1. The second check has row group
-# pushdown off, so it reads the same count from the page index instead of the column chunk.
+# describe every row: sign maps them to 0, 1 and the atom asks for -1. The second check reads that
+# count from the page index alone, the third from the column chunk alone.
 prune chain_finite_float "${MANY}" 'sign(val) = -1'
 prune chain_finite_float_pages "${MANY}" 'sign(val) = -1' 0
+prune chain_finite_float_rowgroup "${MANY}" 'sign(val) = -1' 1 0
+# A NaN-bearing row group still prunes an atom without a chain that is false on its bounds and for NaN.
+prune nan_above_max "${NAN}" 'val > 6.'
 prune finite_float_in "${FINITE}" 'val IN (6.)'
 run_prunes
 
