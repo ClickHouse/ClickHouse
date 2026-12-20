@@ -51,6 +51,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/Serializations/SerializationBool.h>
 #include <DataTypes/Serializations/SerializationDecimal.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -167,7 +168,7 @@ struct FunctionConvertSettings
         , json_use_optimized_type_conversion(!context || context->getSettingsRef()[Setting::json_use_optimized_type_conversion])
         , cast_string_to_date_time_mode(context ? context->getSettingsRef()[Setting::cast_string_to_date_time_mode] : FormatSettings::DateTimeInputFormat::Basic)
         , format_settings(context ? getFormatSettings(context) : FormatSettings{})
-        , format_settings_hash(context ? getFormatSettingsHash(context->getSettingsRef()) : 0)
+        , format_settings_hash(format_settings.source_settings_hash.value_or(0))
         , tuple_elements_matching(internal_settings.tuple_elements_matching)
     {
     }
@@ -4108,10 +4109,11 @@ llvm::Value * convertCompileImpl(llvm::IRBuilderBase & builder, const ValuesWith
 /// - a `DateTime64`, saturated to `0000-01-01`..`9999-12-31` when formatted;
 /// - a type-erased type such as `Variant`, `Dynamic` or `Object`, whose alternatives render into a
 ///   common text space: `toString(1::Variant(Int64, String))` equals `toString('1'::Variant(Int64, String))`;
-/// - a `Bool` when `bool_true_representation` and `bool_false_representation` coincide in `format_settings`.
+/// - a `Bool`, also as the storage type of `SimpleAggregateFunction(f, Bool)`: it can hold bytes other than
+///   0 and 1, and every non-zero byte is rendered as `true`.
 ///
 /// An unknown type is assumed to collapse, so that an undecidable case is never claimed to be injective.
-inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const FormatSettings & format_settings)
+inline bool renderingCollapsesDistinctValues(const DataTypePtr & type)
 {
     if (!type)
         return true;
@@ -4126,8 +4128,8 @@ inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const For
             collapses = true;
         else if (const auto * qbit = typeid_cast<const DataTypeQBit *>(&nested))
             collapses = collapses || isFloat(qbit->getElementType());
-        else if (isUInt8(nested) && nested.getName() == "Bool")
-            collapses = collapses || format_settings.bool_true_representation == format_settings.bool_false_representation;
+        else if (typeid_cast<const SerializationBool *>(nested.getCustomSerialization()))
+            collapses = true;
     };
 
     forEachInTypeTree(*type, check);
@@ -4187,7 +4189,7 @@ public:
             if (sample_columns.size() != 1)
                 return false;
 
-            return !renderingCollapsesDistinctValues(sample_columns.front().type, settings.format_settings);
+            return !renderingCollapsesDistinctValues(sample_columns.front().type);
         }
         else
             return false;
