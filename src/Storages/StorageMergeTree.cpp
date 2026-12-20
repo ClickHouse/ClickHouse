@@ -1129,9 +1129,12 @@ void StorageMergeTree::alter(
             /// sanityCheck must work event without storage.
             if ((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window] != 0 && format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Deduplication for non-replicated MergeTree in old syntax is not supported");
-
-            deduplication_log->setDeduplicationWindowSize((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window]);
         }
+
+        /// Called even if the setting did not change: the settings are committed before this call, so after a failed
+        /// call the retried `ALTER` has to apply the window to the log again. It does nothing if the window is the same.
+        if (deduplication_log)
+            deduplication_log->setDeduplicationWindowSize((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window]);
     }
 }
 
@@ -5058,6 +5061,8 @@ void StorageMergeTree::attachRestoredParts(MutableDataPartsVector && parts, cons
         MergeTreeData::Transaction transaction(*this, NO_TRANSACTION_RAW);
         {
             auto lock = lockParts();
+            /// Mutation versions are numbered per table, so a carried-over one would name a version this table never reached.
+            part->info.mutation = 0;
             auto block_holder = fillNewPartName(part, lock);
             renameTempPartAndAdd(part, transaction, lock, /*rename_in_transaction=*/ false);
             transaction.commit(lock);
@@ -5328,8 +5333,10 @@ std::unique_ptr<PlainCommittingBlockHolder> StorageMergeTree::fillNewPartNameAnd
     part->info.max_block = block_holder->block.number;
     part->info.mutation = 0;
 
-    bool keep_non_zero_level = merging_params.mode != MergeTreeData::MergingParams::Ordinary;
-    part->info.level = (keep_non_zero_level && part->info.level > 0) ? 1 : 0;
+    /// A part adopted from detached/ may have been merged under other semantics, so a non-zero
+    /// level would wrongly mark its ORDER BY keys as collapsed and let FINAL skip collapsing them.
+    part->info.level = 0;
+    part->info.use_legacy_max_level = false;
     part->setName(part->getNewName(part->info));
 
     return block_holder;

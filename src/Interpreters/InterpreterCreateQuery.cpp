@@ -691,8 +691,9 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         column_type = makeNullable(column_type);
     }
     else if (auto default_expr = col_decl.getDefaultExpression();
-        !hasNullable(column_type) && col_decl.default_specifier == ColumnDefaultSpecifier::Default && default_expr
-        && default_expr->as<ASTLiteral>() && default_expr->as<ASTLiteral>()->value.isNull())
+        col_decl.default_specifier == ColumnDefaultSpecifier::Default && default_expr
+        && default_expr->as<ASTLiteral>() && default_expr->as<ASTLiteral>()->value.isNull()
+        && !canContainNull(*column_type) && !hasNullable(column_type))
     {
         if (column_type->lowCardinality())
         {
@@ -906,7 +907,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
             {
                 column.type = defaults_sample_block.getByName(column.name).type;
                 /// set nullability for case of column declaration w/o type but with default expression
-                if ((col_decl.null_modifier && *col_decl.null_modifier) || make_columns_nullable)
+                if (col_decl.null_modifier.value_or(make_columns_nullable))
                     column.type = makeNullable(column.type);
             }
 
@@ -3069,6 +3070,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (create.refresh_strategy)
     {
         AddDefaultDatabaseVisitor visitor(getContext(), current_database);
+        if (!isFreshDefinition(mode))
+            visitor.allowTemporaryTableRefreshDependencies();
         visitor.visit(*create.refresh_strategy);
     }
 
@@ -5123,6 +5126,19 @@ void InterpreterCreateQuery::addColumnsDescriptionToCreateQueryIfNecessary(ASTCr
         || storage->getName() == "Alias"
         || (create.columns_list && create.columns_list->columns && !create.columns_list->columns->children.empty()))
         return;
+
+    if (storage->isMergeTree() && storage->supportsReplication())
+    {
+        /// A replica took these columns from ZooKeeper, which compares them (codecs included) with the local ones on every load.
+        auto metadata = storage->getInMemoryMetadataPtr(getContext(), false);
+        if (!create.columns_list)
+            create.set(create.columns_list, make_intrusive<ASTColumns>());
+        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(metadata->columns));
+        auto codec_declarations = formatCodecDeclarations(metadata->columns);
+        if (!codec_declarations->children.empty())
+            create.columns_list->setOrReplace(create.columns_list->codec_declarations, codec_declarations);
+        return;
+    }
 
     auto ast_storage = make_intrusive<ASTStorage>();
     unsigned max_parser_depth_v = static_cast<unsigned>(getContext()->getSettingsRef()[Setting::max_parser_depth]);

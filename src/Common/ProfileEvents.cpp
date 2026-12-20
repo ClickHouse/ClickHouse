@@ -177,6 +177,7 @@
     M(VectorSimilarityIndexCacheMisses, "Number of times an index granule has not been found in the vector index cache and had to be read from disk.", ValueType::Number) \
     M(VectorSimilarityIndexCacheWeightLost, "Approximate number of bytes evicted from the vector index cache.", ValueType::Number) \
     M(TextIndexReadDictionaryBlocks, "Number of times a text index dictionary block has been read from disk.", ValueType::Number) \
+    M(TextIndexDictionaryBytesRead, "Compressed bytes of the text index dictionary blocks read to look up tokens or to scan the dictionary for search patterns.", ValueType::Bytes) \
     M(TextIndexTokensCacheHits, "Number of times a text index token info has been found in the cache.", ValueType::Number) \
     M(TextIndexTokensCacheMisses, "Number of times a text index token info has not been found in the cache.", ValueType::Number) \
     M(TextIndexTokensCacheNegativeHits, "Number of times an absent text index token has been found in the cache.", ValueType::Number) \
@@ -415,6 +416,10 @@
     \
     M(InsertedRows, "Number of rows INSERTed to all tables.", ValueType::Number) \
     M(InsertedBytes, "Number of bytes (uncompressed; for columns as they stored in memory) INSERTed to all tables.", ValueType::Bytes) \
+    M(DirectInsertedRows, "Number of rows counted at `INSERT` pipeline hops classified with the `Direct` source. This includes top-level and internal `INSERT` pipelines and fresh forwarded `INSERT` pipelines, such as `Distributed` shard writes. Rows are counted once per pipeline hop, so the same logical row can be counted more than once when an insert is forwarded.", ValueType::Number) \
+    M(DirectInsertedBytes, "Number of uncompressed bytes counted at `INSERT` pipeline hops classified with the `Direct` source. This includes top-level and internal `INSERT` pipelines and fresh forwarded `INSERT` pipelines, such as `Distributed` shard writes. Bytes are counted once per pipeline hop, so the same logical bytes can be counted more than once when an insert is forwarded.", ValueType::Bytes) \
+    M(MaterializedViewInsertedRows, "Number of rows counted at `INSERT` pipeline hops classified with the `MaterializedView` source. This includes dependent materialized-view output and same-query forwarding hops, such as `Alias`, that preserve this source. Rows are counted once per pipeline hop, so the same logical row can be counted more than once when an insert is forwarded.", ValueType::Number) \
+    M(MaterializedViewInsertedBytes, "Number of uncompressed bytes counted at `INSERT` pipeline hops classified with the `MaterializedView` source. This includes dependent materialized-view output and same-query forwarding hops, such as `Alias`, that preserve this source. Bytes are counted once per pipeline hop, so the same logical bytes can be counted more than once when an insert is forwarded.", ValueType::Bytes) \
     M(DelayedInserts, "Number of times the INSERT of a block to a MergeTree table was throttled due to high number of active data parts for partition.", ValueType::Number) \
     M(RejectedInserts, "Number of times the INSERT of a block to a MergeTree table was rejected with 'Too many parts' exception due to high number of active data parts for partition.", ValueType::Number) \
     M(DelayedInsertsMilliseconds, "Total number of milliseconds spent while the INSERT of a block to a MergeTree table was throttled due to high number of active data parts for partition.", ValueType::Milliseconds) \
@@ -2091,6 +2096,7 @@ The server successfully detected this situation and will download merged part fr
     \
     M(SetsBuiltFromSubquery, "Number of `IN`/`JOIN` sets filled by running their subquery. A set taken from the prepared sets cache, or already built and reused, is not counted.", ValueType::Number) \
     M(SetsSpilledToDisk, "Number of `IN` sets that spilled to disk, while they were built from their subquery or while the query used them.", ValueType::Number) \
+    M(SetsElementsDropped, "Number of `IN` sets that stopped keeping their elements in explicit form while they were built, because there were more of them than `use_index_for_in_with_subqueries_max_values` or than the limits of the caller, such as `max_rows_to_transfer` and `max_bytes_to_transfer` for plan-based parallel replicas. Index analysis cannot use such a set, and plan-based parallel replicas cannot ship it as its values.", ValueType::Number) \
     \
     M(LoadedStatisticsMicroseconds, "Elapsed time of loading statistics from parts", ValueType::Microseconds) \
     M(LoadedStatistics, "Number of data parts whose column statistics were collected for the selectivity estimator, either from the statistics cache or from the part itself", ValueType::Number) \
