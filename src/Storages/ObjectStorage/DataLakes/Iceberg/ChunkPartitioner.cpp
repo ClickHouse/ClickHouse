@@ -105,6 +105,7 @@ ChunkPartitioner::ChunkPartitioner(
         functions.push_back(function);
         function_params.push_back(transform_and_argument->argument);
         columns_to_apply.push_back(column_name);
+        partition_field_names.push_back(partition_specification_field->getValue<String>(Iceberg::f_name));
     }
 }
 
