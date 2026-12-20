@@ -1925,8 +1925,8 @@ void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
     optimizeJoinLogicalImpl(join_step, node, nodes, optimization_settings);
 }
 
-/// The planner casts the second arm of `INTERSECT` to the types of the first arm only if `IDataType::equals` says that
-/// they are different, and `equals` ignores the time zone of `DateTime`, `Bool` vs `UInt8` and the parameters of
+/// The planner casts the second arm of `INTERSECT` to the types of the first arm only if `needsConvertingCast` says so,
+/// which it does not for some differences that `IDataType::equals` ignores: `Bool` vs `UInt8` and the parameters of
 /// aggregate functions. A swapped join returns the columns of the second arm, so with such keys it keeps its sides.
 static bool keysHaveSameTypes(const JoinOperator & join_operator)
 {
