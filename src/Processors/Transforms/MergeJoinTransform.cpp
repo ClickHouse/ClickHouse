@@ -200,18 +200,69 @@ int ALWAYS_INLINE totallyCompare(FullMergeJoinCursor & lhs, FullMergeJoinCursor 
 
 ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, PaddedSpan<const UInt64> indices)
 {
+    /// Runs of at least this many rows are inserted with one call, shorter runs row by row.
+    static constexpr size_t min_run = 8;
+
+    /// Repeated and consecutive rows of columns with `LowCardinality` inside are inserted row by row.
+    bool has_low_cardinality = column->lowCardinality();
+    column->forEachSubcolumnRecursively([&](const IColumn & subcolumn) { has_low_cardinality |= subcolumn.lowCardinality(); });
+    const size_t min_run_of_rows = has_low_cardinality ? std::numeric_limits<size_t>::max() : min_run;
+
     auto new_col = column->cloneEmpty();
     new_col->reserve(indices.size());
-    for (size_t idx : indices)
+    const size_t rows = column->size();
+    const size_t count = indices.size();
+    for (size_t i = 0; i < count;)
     {
+        const UInt64 idx = indices[i];
+        size_t j = i + 1;
         /// Rows where a default should be inserted have index == size. Fill them through the
         /// data type: types whose default is not all-zero (e.g. Enum, whose default is the
         /// first member) must not get a raw zero. Every non-joined-row fill in this file goes
         /// through the data type for the same reason.
-        if (idx < column->size())
-            new_col->insertFrom(*column, idx);
+        if (idx >= rows)
+        {
+            while (j < count && indices[j] >= rows)
+                ++j;
+            if (j - i >= min_run)
+            {
+                type->insertManyDefaultsInto(*new_col, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    type->insertDefaultInto(*new_col);
+            }
+        }
+        else if (j < count && indices[j] == idx)
+        {
+            while (j < count && indices[j] == idx)
+                ++j;
+            if (j - i >= min_run_of_rows)
+            {
+                new_col->insertManyFrom(*column, idx, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    new_col->insertFrom(*column, idx);
+            }
+        }
         else
-            type->insertDefaultInto(*new_col);
+        {
+            while (j < count && indices[j] == indices[j - 1] + 1 && indices[j] < rows)
+                ++j;
+            if (j - i >= min_run_of_rows)
+            {
+                new_col->insertRangeFrom(*column, idx, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    new_col->insertFrom(*column, indices[k]);
+            }
+        }
+        i = j;
     }
     return new_col;
 }
@@ -481,7 +532,7 @@ void FullMergeJoinCursor::setChunk(Chunk && chunk)
         ColumnPtr null_map = nullptr;
         if (const auto * column_nullable = checkAndGetColumn<ColumnNullable>(column.get()))
         {
-            null_map = column_nullable->getNullMapColumnPtr();
+            null_map = column_nullable->tryGetNullMapColumnPtr();
             column = column_nullable->getNestedColumnPtr();
         }
         null_maps.push_back(std::move(null_map));
