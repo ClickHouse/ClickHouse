@@ -99,7 +99,6 @@ namespace Poco {
 namespace Net {
 
 
-/// A program can verify a certificate before it creates its first Poco context, e.g. `clickhouse local` running `postgresql()`.
 static void seedDistrustedPublicKeys()
 {
 	{
@@ -108,7 +107,6 @@ static void seedDistrustedPublicKeys()
 			return;
 	}
 
-	/// Without an application (library use) only an explicit load applies.
 	if (Poco::Util::Application * application = Poco::Util::Application::instanceRawPtr())
 		loadDistrustedPublicKeys(application->config(), /* only_if_not_loaded = */ true);
 }
@@ -116,7 +114,7 @@ static void seedDistrustedPublicKeys()
 
 int checkDistrustedCertificate(const X509 * certificate) noexcept
 {
-	/// An invalid configured list rejects every certificate. A Poco context reports the configuration error itself.
+	/// An invalid configured list rejects every certificate.
 	try
 	{
 		seedDistrustedPublicKeys();
@@ -196,7 +194,6 @@ static std::vector<SPKIHash> parseDistrustedPublicKeys(const Poco::Util::Abstrac
 }
 
 
-/// The elements of `openSSL.distrustedPublicKeys` with their values, in order.
 static std::vector<std::pair<std::string, std::string>> distrustedPublicKeysElements(const Poco::Util::AbstractConfiguration & config)
 {
 	const std::string prefix = "openSSL.distrustedPublicKeys";

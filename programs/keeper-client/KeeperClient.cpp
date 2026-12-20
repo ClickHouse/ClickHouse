@@ -711,7 +711,6 @@ void KeeperClient::connectToKeeper()
     auto clickhouse_config = config_processor.loadConfig();
 
 #if USE_SSL
-    /// The distrusted public keys of this file apply to the connection below.
     Poco::Net::loadDistrustedPublicKeys(*clickhouse_config.configuration);
 #endif
 
