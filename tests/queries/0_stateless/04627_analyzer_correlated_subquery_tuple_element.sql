@@ -20,11 +20,18 @@ SELECT count() FROM t_tuple AS o WHERE EXISTS (SELECT 1 FROM t_tuple AS i WHERE 
 
 -- The same outer table's other, non-correlated column must still be optimized to a subcolumn:
 -- `tupleElement(o.q, 1)` in the outer `WHERE` is rewritten to `o.q.a` while `o.p.1` inside `EXISTS` is left
--- alone. Result must match the reference (the fix must not over-suppress).
+-- alone.
 DROP TABLE IF EXISTS t_two_tuples;
 CREATE TABLE t_two_tuples (p Tuple(a Int32, b String), q Tuple(a Int32, b String)) ENGINE = Memory;
 INSERT INTO t_two_tuples VALUES ((1, 'x'), (5, 'y')), ((2, 'z'), (9, 'w'));
 SELECT count() FROM t_two_tuples AS o WHERE tupleElement(o.q, 1) = 5 AND EXISTS (SELECT 1 FROM t_two_tuples AS i WHERE i.p.a = o.p.1);
+SELECT
+    countIf(explain ILIKE '%column_name: q.a%') > 0 AS outer_other_column_optimized,
+    countIf(explain ILIKE '%function_name: tupleElement%') > 0 AS correlated_kept_as_function
+FROM (
+    EXPLAIN QUERY TREE run_passes = 1
+    SELECT count() FROM t_two_tuples AS o WHERE tupleElement(o.q, 1) = 5 AND EXISTS (SELECT 1 FROM t_two_tuples AS i WHERE i.p.a = o.p.1)
+);
 
 -- Prove the scope selectivity, not just the result: only the correlated column is skipped, every
 -- other subcolumn rewrite (including columns of the SAME name inside the correlated subquery) still
@@ -68,7 +75,9 @@ CREATE TABLE t_variant (v Variant(Int32, String), k Int32) ENGINE = Memory;
 INSERT INTO t_variant VALUES (7, 7), (3, 8);
 SELECT count() FROM t_variant AS o WHERE EXISTS (SELECT 1 FROM t_variant AS i WHERE i.k = variantElement(o.v, 'Int32'));
 -- Scope selectivity for `Variant`: the inner-local `variantElement(i.v, 'Int32')` IS rewritten to the
--- `v.Int32` subcolumn while the correlated `variantElement(o.v, 'Int32')` is kept as a function.
+-- `v.Int32` subcolumn while the correlated `variantElement(o.v, 'Int32')` is kept as a function. The counts
+-- do not say which call is which, so the query also runs: a rewritten correlated call fails it.
+SELECT count() FROM t_variant AS o WHERE EXISTS (SELECT 1 FROM t_variant AS i WHERE variantElement(i.v, 'Int32') = i.k AND i.k = variantElement(o.v, 'Int32'));
 SELECT
     countIf(explain ILIKE '%column_name: v.Int32%') AS inner_local_rewritten,
     countIf(explain ILIKE '%function_name: variantElement%') AS correlated_kept_as_function
@@ -77,13 +86,16 @@ FROM (
     SELECT count() FROM t_variant AS o WHERE EXISTS (SELECT 1 FROM t_variant AS i WHERE variantElement(i.v, 'Int32') = i.k AND i.k = variantElement(o.v, 'Int32'))
 );
 
--- `Map` key access (`arrayElement`) on the outer column.
+-- `Map` key access (`arrayElement`) on the outer column. `m['x']` is rewritten to a key subcolumn only
+-- for bucketed `Map` serialization, and clickhouse-test randomizes both settings, so pin them.
 DROP TABLE IF EXISTS t_map;
-CREATE TABLE t_map (m Map(String, Int32), k Int32) ENGINE = Memory;
+CREATE TABLE t_map (m Map(String, Int32), k Int32) ENGINE = MergeTree ORDER BY k
+SETTINGS map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets';
 INSERT INTO t_map VALUES ({'x': 9}, 9), ({'x': 4}, 8);
 SELECT count() FROM t_map AS o WHERE EXISTS (SELECT 1 FROM t_map AS i WHERE i.k = o.m['x']);
 -- Scope selectivity for `Map`: the inner-local `i.m['x']` IS rewritten to the `m.key_x` subcolumn while
--- the correlated `o.m['x']` is kept as `arrayElement`.
+-- the correlated `o.m['x']` is kept as `arrayElement`. As for `Variant`, the query also runs.
+SELECT count() FROM t_map AS o WHERE EXISTS (SELECT 1 FROM t_map AS i WHERE i.m['x'] = i.k AND i.k = o.m['x']);
 SELECT
     countIf(explain ILIKE '%m.key_x%') AS inner_local_rewritten,
     countIf(explain ILIKE '%function_name: arrayElement%') AS correlated_kept_as_function
