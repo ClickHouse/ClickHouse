@@ -68,8 +68,6 @@ constexpr Float64 TITLE_HEIGHT = 22;
 constexpr Float64 CHARACTER_WIDTH = 7;
 constexpr Float64 KEY_SIZE = 10;
 constexpr Float64 TICK_LENGTH = 4;
-/// The radius of the rounded corners at the tip of a bar. The base of a bar is square.
-constexpr Float64 BAR_CORNER_RADIUS = 4;
 /// The radius of the invisible area around a point of a line that shows its tooltip.
 constexpr Float64 HIT_RADIUS = 8;
 
@@ -212,30 +210,20 @@ void writeRamp(const ChartScene::Ramp & ramp, WriteBuffer & out)
     out << "</g>\n";
 }
 
-/// The outline of a bar: a rectangle from the base to the tip, with rounded corners at the tip.
+/// The outline of a bar: a rectangle from the base to the tip.
 void writeBarPath(const ChartScene::Bar & bar, WriteBuffer & out)
 {
-    Float64 begin = bar.band_begin;
-    Float64 end = bar.band_end;
-    Float64 direction = bar.tip >= bar.base ? 1 : -1;
-    Float64 radius = std::min({BAR_CORNER_RADIUS, (end - begin) / 2, std::abs(bar.tip - bar.base)});
-    Float64 shoulder = bar.tip - direction * radius;
-
     auto x = [](Float64 value) { return Coordinate{value}; };
 
     if (bar.horizontal)
-        out << "M" << x(bar.base) << " " << x(begin)
-            << "H" << x(shoulder)
-            << "Q" << x(bar.tip) << " " << x(begin) << " " << x(bar.tip) << " " << x(begin + radius)
-            << "V" << x(end - radius)
-            << "Q" << x(bar.tip) << " " << x(end) << " " << x(shoulder) << " " << x(end)
+        out << "M" << x(bar.base) << " " << x(bar.band_begin)
+            << "H" << x(bar.tip)
+            << "V" << x(bar.band_end)
             << "H" << x(bar.base) << "Z";
     else
-        out << "M" << x(begin) << " " << x(bar.base)
-            << "V" << x(shoulder)
-            << "Q" << x(begin) << " " << x(bar.tip) << " " << x(begin + radius) << " " << x(bar.tip)
-            << "H" << x(end - radius)
-            << "Q" << x(end) << " " << x(bar.tip) << " " << x(end) << " " << x(shoulder)
+        out << "M" << x(bar.band_begin) << " " << x(bar.base)
+            << "V" << x(bar.tip)
+            << "H" << x(bar.band_end)
             << "V" << x(bar.base) << "Z";
 }
 
@@ -275,11 +263,13 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
         dot_ring = 1;
     }
 
+    /// The picture has no rounded corners: the bars and the keys of the legend are plain rectangles,
+    /// and the lines have the joins and the caps that are the default ones (`miter` and `butt`).
     out << "<style>"
         << "text{font:" << static_cast<UInt64>(FONT_SIZE) << R"(px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums})"
         << ".title{font-size:" << static_cast<UInt64>(TITLE_FONT_SIZE) << "px;font-weight:600}"
         << ".grid,.axis{fill:none;shape-rendering:crispEdges}"
-        << ".line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}"
+        << ".line{fill:none;stroke-width:2}"
         << ".dot{stroke-width:" << x(dot_ring) << "}"
         << ".hit{fill:transparent}"
         << ".bar:hover,.dot:hover{opacity:.75}";
@@ -395,7 +385,7 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
 
     for (const auto & key : scene.keys)
         out << R"(<rect class="s)" << key.series % NUM_COLORS << " k" << key.series << R"(" x=")" << x(key.x) << R"(" y=")" << x(key.y + (LINE_HEIGHT - KEY_SIZE) / 2)
-            << R"(" width=")" << x(KEY_SIZE) << R"(" height=")" << x(KEY_SIZE) << R"(" rx="2"/>)" "\n";
+            << R"(" width=")" << x(KEY_SIZE) << R"(" height=")" << x(KEY_SIZE) << R"("/>)" "\n";
 
     for (const auto & text : scene.texts)
     {

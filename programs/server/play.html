@@ -11045,7 +11045,7 @@ const SVG_PICTURE_ELEMENTS = new Map(Object.entries({
     svg: ['width', 'height', 'viewBox', 'role', 'aria-label'],
     style: [],
     g: ['class'],
-    rect: ['class', 'x', 'y', 'width', 'height', 'rx'],
+    rect: ['class', 'x', 'y', 'width', 'height'],
     path: ['class', 'd', 'fill', 'fill-opacity'],
     polyline: ['class', 'points'],
     circle: ['class', 'cx', 'cy', 'r'],
@@ -11059,7 +11059,7 @@ const SVG_PICTURE_VALUE = /^[\w\s.,#%+-]*$/;
 const SVG_PICTURE_MAX_DEPTH = 8;
 /// The properties that a style rule of the picture can set: how its elements are painted, and the
 /// font of its texts. Nothing that places an element, so a picture cannot cover the page.
-const SVG_PICTURE_CSS_PROPERTY = /^(fill|stroke|stroke-width|stroke-linejoin|stroke-linecap|opacity|shape-rendering|line-height|font-[a-z-]+)$/;
+const SVG_PICTURE_CSS_PROPERTY = /^(fill|stroke|stroke-width|opacity|shape-rendering|line-height|font-[a-z-]+)$/;
 
 /// The style sheet of the picture is created again as well. Its text is parsed into a sheet that
 /// no document uses, and the rules are checked as the browser has understood them, so what is
