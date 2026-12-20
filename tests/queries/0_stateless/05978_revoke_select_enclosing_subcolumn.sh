@@ -110,6 +110,8 @@ check "GRANT table, REVOKE(v.Tuple(a UInt64))"
 # `j.c.d` is a separate JSON path, not a subcolumn of the path `j.c`.
 reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $t TO $user; REVOKE SELECT(\`j.c\`) ON $t FROM $user"
 check "GRANT table, REVOKE(j.c)"
+reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $t TO $user; REVOKE SELECT(\`j.c.:\\\`Int64\\\`\`) ON $t FROM $user"
+check "GRANT table, REVOKE(j.c.:Int64)"
 
 # `k.a.:Tuple(b UInt64)` names the same typed path as `k.a`.
 reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $t TO $user; REVOKE SELECT(\`k.a\`) ON $t FROM $user"
@@ -188,6 +190,19 @@ reset; run_grant "GRANT SELECT(a, \`a.c.d\`) ON $db.t_dot TO $user"
 run_grant "REVOKE SELECT(\`a.c.d\`) ON $db.t_dot FROM $user"
 reset; run_grant "GRANT SELECT(\`a.c\`) ON $db.t_dot TO $user"
 run_grant "REVOKE SELECT(\`a.c.d\`) ON $db.t_dot FROM $user"
+reset; run_grant "GRANT SELECT(\`j.c\`, \`j.c.d\`) ON $t TO $user"
+run_grant "REVOKE SELECT(\`j.c.d\`) ON $t FROM $user"
+reset; run_grant "GRANT SELECT(\`j.^\\\`c\\\`\`) ON $t TO $user"
+probe "GRANT(j.^c)" "j.^c|SELECT j.^c FROM t"
+run_grant "REVOKE SELECT(\`j.c.d\`) ON $t FROM $user"
+reset; run_grant "GRANT SELECT(\`j.c\`) ON $t TO $user"
+run_grant "REVOKE SELECT(\`j.c.:\\\`Int64\\\`\`) ON $t FROM $user"
+reset; run_grant "GRANT SELECT(\`k.a.:\\\`Tuple(b UInt64)\\\`\`) ON $t TO $user"
+run_grant "REVOKE SELECT(\`k.a.b\`) ON $t FROM $user"
+reset; run_grant "GRANT SELECT(\`n.x\`) ON $t TO $user"
+run_grant "REVOKE SELECT(\`n.y\`) ON $t FROM $user"
+reset; run_grant "GRANT SELECT(\`p.a.visible\`) ON $t TO $user"
+run_grant "REVOKE SELECT(\`p.a.secret\`) ON $t FROM $user"
 
 $CLICKHOUSE_CLIENT -q "
 DROP USER $user;

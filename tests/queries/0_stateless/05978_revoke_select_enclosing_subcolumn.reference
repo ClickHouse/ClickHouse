@@ -3,6 +3,7 @@ GRANT table, REVOKE(p.a.secret): toJSONString- p.*- untuple- positional- getSubc
 GRANT table, REVOKE(p.a): p- p.a- p.a.secret- p.a.visible- p.outside+ v+ v.`Tuple(a UInt64)`+ v.`Tuple(a UInt64)`.a+ v.String+ j+ j.c+ j.c.:Int64+ j.c.d+ j.^c+ k+ k.a+ k.a.b+ k.a.:`Tuple(b UInt64)`+ k.a.:`Tuple(b UInt64)`.b+ m+ m.keys+ m.values+ n+ n.x+ n.y+ n.size0+ x+ x.null+
 GRANT table, REVOKE(v.Tuple(a UInt64)): p+ p.a+ p.a.secret+ p.a.visible+ p.outside+ v- v.`Tuple(a UInt64)`- v.`Tuple(a UInt64)`.a- v.String- j+ j.c+ j.c.:Int64+ j.c.d+ j.^c+ k+ k.a+ k.a.b+ k.a.:`Tuple(b UInt64)`+ k.a.:`Tuple(b UInt64)`.b+ m+ m.keys+ m.values+ n+ n.x+ n.y+ n.size0+ x+ x.null+
 GRANT table, REVOKE(j.c): p+ p.a+ p.a.secret+ p.a.visible+ p.outside+ v+ v.`Tuple(a UInt64)`+ v.`Tuple(a UInt64)`.a+ v.String+ j- j.c- j.c.:Int64- j.c.d+ j.^c- k+ k.a+ k.a.b+ k.a.:`Tuple(b UInt64)`+ k.a.:`Tuple(b UInt64)`.b+ m+ m.keys+ m.values+ n+ n.x+ n.y+ n.size0+ x+ x.null+
+GRANT table, REVOKE(j.c.:Int64): p+ p.a+ p.a.secret+ p.a.visible+ p.outside+ v+ v.`Tuple(a UInt64)`+ v.`Tuple(a UInt64)`.a+ v.String+ j- j.c- j.c.:Int64- j.c.d+ j.^c- k+ k.a+ k.a.b+ k.a.:`Tuple(b UInt64)`+ k.a.:`Tuple(b UInt64)`.b+ m+ m.keys+ m.values+ n+ n.x+ n.y+ n.size0+ x+ x.null+
 GRANT table, REVOKE(k.a): p+ p.a+ p.a.secret+ p.a.visible+ p.outside+ v+ v.`Tuple(a UInt64)`+ v.`Tuple(a UInt64)`.a+ v.String+ j+ j.c+ j.c.:Int64+ j.c.d+ j.^c+ k- k.a- k.a.b- k.a.:`Tuple(b UInt64)`- k.a.:`Tuple(b UInt64)`.b- m+ m.keys+ m.values+ n+ n.x+ n.y+ n.size0+ x+ x.null+
 GRANT table, REVOKE(k.a.:Tuple(b UInt64)): p+ p.a+ p.a.secret+ p.a.visible+ p.outside+ v+ v.`Tuple(a UInt64)`+ v.`Tuple(a UInt64)`.a+ v.String+ j+ j.c+ j.c.:Int64+ j.c.d+ j.^c+ k- k.a- k.a.b- k.a.:`Tuple(b UInt64)`- k.a.:`Tuple(b UInt64)`.b- m+ m.keys+ m.values+ n+ n.x+ n.y+ n.size0+ x+ x.null+
 GRANT table, REVOKE(m.values): p+ p.a+ p.a.secret+ p.a.visible+ p.outside+ v+ v.`Tuple(a UInt64)`+ v.`Tuple(a UInt64)`.a+ v.String+ j+ j.c+ j.c.:Int64+ j.c.d+ j.^c+ k+ k.a+ k.a.b+ k.a.:`Tuple(b UInt64)`+ k.a.:`Tuple(b UInt64)`.b+ m- m.keys- m.values- n+ n.x+ n.y+ n.size0+ x+ x.null+
@@ -49,3 +50,29 @@ GRANT SELECT(`a.c`) ON t_dot TO u: OK
 "SELECT","a.c",0
 REVOKE SELECT(`a.c.d`) ON t_dot FROM u: INVALID_GRANT
 "SELECT","a.c",0
+GRANT SELECT(`j.c`, `j.c.d`) ON t TO u: OK
+"SELECT","j.c",0
+"SELECT","j.c.d",0
+REVOKE SELECT(`j.c.d`) ON t FROM u: OK
+"SELECT","j.c",0
+GRANT SELECT(`j.^\`c\``) ON t TO u: OK
+"SELECT","j.^`c`",0
+GRANT(j.^c): j.^c+
+REVOKE SELECT(`j.c.d`) ON t FROM u: INVALID_GRANT
+"SELECT","j.^`c`",0
+GRANT SELECT(`j.c`) ON t TO u: OK
+"SELECT","j.c",0
+REVOKE SELECT(`j.c.:\`Int64\``) ON t FROM u: INVALID_GRANT
+"SELECT","j.c",0
+GRANT SELECT(`k.a.:\`Tuple(b UInt64)\``) ON t TO u: OK
+"SELECT","k.a.:`Tuple(b UInt64)`",0
+REVOKE SELECT(`k.a.b`) ON t FROM u: INVALID_GRANT
+"SELECT","k.a.:`Tuple(b UInt64)`",0
+GRANT SELECT(`n.x`) ON t TO u: OK
+"SELECT","n.x",0
+REVOKE SELECT(`n.y`) ON t FROM u: INVALID_GRANT
+"SELECT","n.x",0
+GRANT SELECT(`p.a.visible`) ON t TO u: OK
+"SELECT","p.a.visible",0
+REVOKE SELECT(`p.a.secret`) ON t FROM u: OK
+"SELECT","p.a.visible",0

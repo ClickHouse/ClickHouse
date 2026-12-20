@@ -423,4 +423,8 @@ class IStorage;
 /// their children's types, so every column must be in the PREWHERE contract.
 bool canPushDownRowPolicyFilter(const IStorage & storage, const ColumnsDescription & columns, const Names & required_columns);
 
+/// Whether reads of `lhs` and `rhs`, each a column or a subcolumn of the same column, may return the same data: the rule
+/// by which `ColumnsDescription::getColumnNamesForSelectAccessCheck` applies a revoked subcolumn to other reads.
+bool subcolumnsMayReadSameData(const NameAndTypePair & lhs, const NameAndTypePair & rhs);
+
 }

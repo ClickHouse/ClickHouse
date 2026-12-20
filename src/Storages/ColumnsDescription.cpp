@@ -997,6 +997,23 @@ private:
 
 }
 
+bool subcolumnsMayReadSameData(const NameAndTypePair & lhs, const NameAndTypePair & rhs)
+{
+    auto path = [](const NameAndTypePair & column) -> std::optional<ISerialization::SubstreamPath>
+    {
+        if (!column.isSubcolumn())
+            return ISerialization::SubstreamPath{};
+        auto info = column.getTypeInStorage()->tryGetSubcolumnInfo(column.getSubcolumnName());
+        if (!info)
+            return std::nullopt;
+        return std::move(info->substreams_path);
+    };
+    auto lhs_path = path(lhs);
+    auto rhs_path = path(rhs);
+    /// A path that cannot be computed may be any part of the column.
+    return !lhs_path || !rhs_path || mayReadSameData(*lhs_path, *rhs_path);
+}
+
 Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
     const Names & column_names, const ContextPtr & context, const StorageID & table_id) const
 {

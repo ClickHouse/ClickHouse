@@ -400,7 +400,8 @@ namespace
 
     /// A revoke of `SELECT` on a subcolumn (e.g. `c.x`) is stored only if the subcolumn inherits `SELECT` from the table
     /// or above. After `GRANT SELECT(c)` it does not, so the revoke would be dropped while `c` still reads `c.x`: such a
-    /// revoke is refused. A granted column that does not contain the subcolumn does not block the revoke.
+    /// revoke is refused. A granted name blocks it only if a read of that name may return data of the subcolumn, by the
+    /// rule of `ColumnsDescription::getColumnNamesForSelectAccessCheck`.
     /// `revoked_elements` are the elements as the query names them.
     void checkRevokedSubcolumnsAreStored(const IAccessEntity & grantee, const AccessRightsElements & revoked_elements, const ContextPtr & context)
     {
@@ -418,6 +419,8 @@ namespace
                 || !element.access_flags.contains(AccessType::SELECT))
                 continue;
 
+            StorageMetadataHandle metadata;
+            bool looked_up = false;
             for (const auto & column : element.columns)
             {
                 /// A stored revoke makes the name differ from what it inherits.
@@ -425,49 +428,69 @@ namespace
                     != access->isGrantedInherited(AccessType::SELECT, element.database, element.table, column))
                     continue;
 
-                StorageMetadataHandle metadata;
-                std::optional<std::optional<NameAndTypePair>> resolved;
-                for (size_t pos = column.find('.', 1); pos != String::npos; pos = column.find('.', pos + 1))
+                if (column.find('.', 1) == String::npos)
+                    continue;
+
+                if (!looked_up)
                 {
-                    std::string_view granted_column(column.data(), pos);
-                    if (!access->isGranted(AccessType::SELECT, element.database, element.table, granted_column))
-                        continue;
+                    looked_up = true;
+                    if (auto table = DatabaseCatalog::instance().tryGetTable({element.database, element.table}, context))
+                        metadata = table->getInMemoryMetadataPtr(context, false);
+                }
 
-                    if (!resolved)
+                std::optional<NameAndTypePair> resolved;
+                if (metadata)
+                    resolved = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+
+                std::optional<String> reader;
+                if (!resolved)
+                {
+                    for (size_t pos = column.find('.', 1); pos != String::npos; pos = column.find('.', pos + 1))
                     {
-                        resolved.emplace();
-                        if (auto table = DatabaseCatalog::instance().tryGetTable({element.database, element.table}, context))
+                        String prefix = column.substr(0, pos);
+                        if (access->isGranted(AccessType::SELECT, element.database, element.table, prefix))
                         {
-                            metadata = table->getInMemoryMetadataPtr(context, false);
-                            *resolved = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
-                        }
-                    }
-
-                    if (*resolved)
-                    {
-                        /// A real column with a dot in its name is not a part of another column.
-                        if (!(*resolved)->isSubcolumn())
+                            reader = std::move(prefix);
                             break;
-
-                        const String storage_column = (*resolved)->getNameInStorage();
-                        bool reads_column = granted_column == storage_column;
-                        if (!reads_column)
-                        {
-                            auto granted = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, String(granted_column));
-                            reads_column = granted && granted->isSubcolumn() && granted->getNameInStorage() == storage_column;
                         }
-                        if (!reads_column)
-                            continue;
                     }
+                }
+                else if (!resolved->isSubcolumn())
+                {
+                    /// A real column with a dot in its name is not a part of another column.
+                    continue;
+                }
+                else
+                {
+                    const String storage_column = resolved->getNameInStorage();
+                    if (access->isGranted(AccessType::SELECT, element.database, element.table, storage_column))
+                    {
+                        reader = storage_column;
+                    }
+                    else
+                    {
+                        for (const auto & granted : access->getColumnsWithExplicitGrantAndPrefix(
+                                 AccessType::SELECT, element.database, element.table, storage_column + '.'))
+                        {
+                            auto other = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, granted);
+                            if (other && other->isSubcolumn() && other->getNameInStorage() == storage_column
+                                && subcolumnsMayReadSameData(*other, *resolved))
+                            {
+                                reader = granted;
+                                break;
+                            }
+                        }
+                    }
+                }
 
+                if (reader)
                     throw Exception(ErrorCodes::INVALID_GRANT,
-                        "Cannot revoke {} from {}: it has {}, which also reads this subcolumn, and the revoke would not be "
-                        "stored. Grant SELECT on the table and revoke the subcolumn, or grant SELECT only on the subcolumns "
+                        "Cannot revoke {} from {}: it has {}, which may read data of this subcolumn, and the revoke would not "
+                        "be stored. Grant SELECT on the table and revoke the subcolumn, or grant SELECT only on the subcolumns "
                         "that stay readable",
                         AccessRightsElement(AccessType::SELECT, element.database, element.table, column).toStringWithoutOptions(),
                         grantee.formatTypeWithName(),
-                        AccessRightsElement(AccessType::SELECT, element.database, element.table, granted_column).toStringWithoutOptions());
-                }
+                        AccessRightsElement(AccessType::SELECT, element.database, element.table, *reader).toStringWithoutOptions());
             }
         }
     }
