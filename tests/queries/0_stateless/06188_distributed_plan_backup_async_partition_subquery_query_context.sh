@@ -62,3 +62,9 @@ $CLICKHOUSE_CLIENT -q "
     ORDER BY kind"
 
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND startsWith(name, 't_restored_')"
+
+$CLICKHOUSE_CLIENT -m -q "
+    DROP TABLE t;
+    DROP TABLE t_restored_0_1; DROP TABLE t_restored_0_2; DROP TABLE t_restored_0_3;
+    DROP TABLE t_restored_1_1; DROP TABLE t_restored_1_2; DROP TABLE t_restored_1_3;
+"
