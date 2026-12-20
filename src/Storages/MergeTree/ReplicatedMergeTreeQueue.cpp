@@ -872,12 +872,6 @@ std::pair<int32_t, int32_t> ReplicatedMergeTreeQueue::pullLogsToQueue(zkutil::Zo
     String index_str = log_pointer_future.get().data;
     UInt64 index = 0;
 
-    /// We update mutations after we have loaded the list of log entries, but before we insert them
-    /// in the queue.
-    /// With this we ensure that if you read the log state L1 and then the state of mutations M1,
-    /// then L1 "happened-before" M1.
-    int32_t mutations_version = updateMutations(zookeeper);
-
     if (index_str.empty())
     {
         /// If we do not already have a pointer to the log, put a pointer to the first entry in it.
@@ -895,11 +889,21 @@ std::pair<int32_t, int32_t> ReplicatedMergeTreeQueue::pullLogsToQueue(zkutil::Zo
     /// Multiple log entries that must be copied to the queue.
 
     std::erase_if(log_entries, [&min_log_entry](const String & entry) { return entry < min_log_entry; });
+    ::sort(log_entries.begin(), log_entries.end());
+
+    Strings first_batch_paths;
+    for (size_t i = 0; i < std::min(log_entries.size(), current_multi_batch_size); ++i)
+        first_batch_paths.emplace_back(zkutil::joinZooKeeperPath(zookeeper_path, "log", log_entries[i]));
+    auto first_batch = zookeeper->asyncTryGet(first_batch_paths);
+
+    /// We update mutations after we have loaded the list of log entries, but before we insert them
+    /// in the queue.
+    /// With this we ensure that if you read the log state L1 and then the state of mutations M1,
+    /// then L1 "happened-before" M1.
+    int32_t mutations_version = updateMutations(zookeeper);
 
     if (!log_entries.empty())
     {
-        ::sort(log_entries.begin(), log_entries.end());
-
         for (size_t entry_idx = 0, num_entries = log_entries.size(); entry_idx < num_entries;)
         {
             auto begin = log_entries.begin() + entry_idx;
@@ -938,11 +942,14 @@ std::pair<int32_t, int32_t> ReplicatedMergeTreeQueue::pullLogsToQueue(zkutil::Zo
 
             std::optional<time_t> min_unprocessed_insert_time_changed;
 
-            auto get_results = zookeeper->get(get_paths);
+            auto get_results = begin == log_entries.begin() ? std::move(first_batch) : zookeeper->tryGet(get_paths);
             auto get_num = get_results.size();
+            chassert(get_num == get_paths.size());
             for (size_t i = 0; i < get_num; ++i)
             {
                 auto res = get_results[i];
+                if (res.error != Coordination::Error::ZOK)
+                    throw zkutil::KeeperException::fromPath(res.error, get_paths[i]);
 
                 copied_entries.emplace_back(LogEntry::parse(res.data, res.stat, format_version));
 
