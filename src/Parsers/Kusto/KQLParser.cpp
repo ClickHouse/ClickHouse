@@ -50,6 +50,20 @@ ASTPtr makeIdentifier(const String & name)
     return make_intrusive<ASTIdentifier>(name);
 }
 
+/// Aliases that describe scalar UDF results must not leak into nested SQL expressions.
+void clearScalarFunctionAliases(const ASTPtr & expression)
+{
+    const auto * function = expression->as<ASTFunction>();
+    if (!function)
+        return;
+
+    checkStackSize();
+    expression->setAlias({});
+    if (function->arguments)
+        for (const auto & argument : function->arguments->children)
+            clearScalarFunctionAliases(argument);
+}
+
 bool isLiteralWrapper(const String & name)
 {
     static const SetWithMemoryTracking<String> literal_wrappers{
@@ -1108,7 +1122,17 @@ void KQLParser::parseLetStatement()
     if (expressionLooksTabular(index, statementEnd(index, tokens.size()), scopeTabularNames(), scopeScalarNames()))
         scope.tabulars[name] = parseTabularExpression();
     else
-        scope.scalars[name] = parseExpression();
+    {
+        const size_t expression_start = index;
+        ASTPtr value = parseExpression();
+        if (in_aggregation && value->tryGetAlias().empty())
+        {
+            const String alias = defaultAggregateAlias(value, expression_start);
+            if (!alias.empty())
+                value->setAlias(alias);
+        }
+        scope.scalars[name] = std::move(value);
+    }
 }
 
 KQLTabularExpressionPtr KQLParser::parseTabularExpression()
@@ -1701,9 +1725,19 @@ KQLNamedExpression KQLParser::parseNamedExpression()
     size_t expression_start = index;
     named.expression = parseExpression();
 
-    /// Name KQL aggregates at their call sites, before lowering loses their spelling.
-    if (in_aggregation && named.alias.empty())
-        named.alias = defaultAggregateAlias(named.expression, expression_start);
+    /// A scalar UDF can carry the name of an aggregate returned through a local binding.
+    if (in_aggregation)
+    {
+        if (named.alias.empty())
+        {
+            named.alias = named.expression->tryGetAlias();
+            if (named.alias.empty())
+                named.alias = defaultAggregateAlias(named.expression, expression_start);
+        }
+
+        /// Keep the result name on the select item, not on an aggregate nested inside it.
+        clearScalarFunctionAliases(named.expression);
+    }
     return named;
 }
 
