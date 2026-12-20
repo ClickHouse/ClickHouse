@@ -215,13 +215,13 @@ TEST(MemoryPressureKiller, ProcessListCancelTopMemoryQueriesOrderingAndSparing)
         auto q_insert_huge = make_entry("q_insert_huge", &insert_ast, 0, 400 * MiB);
 
         SCOPE_EXIT({
-            q_small_select->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-8 * MiB);
-            q_kill->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-500 * MiB);
-            q_system->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-500 * MiB);
-            q_low_prio_insert->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-100 * MiB);
-            q_select_large->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-300 * MiB);
-            q_select_medium->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-150 * MiB);
-            q_insert_huge->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-400 * MiB);
+            q_small_select->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-static_cast<Int64>(8 * MiB));
+            q_kill->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-static_cast<Int64>(500 * MiB));
+            q_system->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-static_cast<Int64>(500 * MiB));
+            q_low_prio_insert->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-static_cast<Int64>(100 * MiB));
+            q_select_large->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-static_cast<Int64>(300 * MiB));
+            q_select_medium->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-static_cast<Int64>(150 * MiB));
+            q_insert_huge->getQueryStatus()->getMemoryTracker()->adjustWithUntrackedMemory(-static_cast<Int64>(400 * MiB));
         });
 
         /// Round 1: shed 350 MiB -> must cancel `q_low_prio_insert` (priority 10, 100 MiB) first,
@@ -292,9 +292,9 @@ TEST(MemoryPressureKiller, MergeListCancelLargestPicksSingleLargestAboveThreshol
         auto [m_large, tg_large] = make_merge("all_5_6_1", 5, 6, 250 * MiB);
 
         SCOPE_EXIT({
-            tg_small->memory_tracker.adjustWithUntrackedMemory(-10 * MiB);
-            tg_medium->memory_tracker.adjustWithUntrackedMemory(-80 * MiB);
-            tg_large->memory_tracker.adjustWithUntrackedMemory(-250 * MiB);
+            tg_small->memory_tracker.adjustWithUntrackedMemory(-static_cast<Int64>(10 * MiB));
+            tg_medium->memory_tracker.adjustWithUntrackedMemory(-static_cast<Int64>(80 * MiB));
+            tg_large->memory_tracker.adjustWithUntrackedMemory(-static_cast<Int64>(250 * MiB));
         });
 
         /// First call cancels ONLY the single largest merge (`250 MiB`).
