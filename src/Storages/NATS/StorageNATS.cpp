@@ -665,10 +665,37 @@ static void addMaterializedColumns(Pipe & pipe, const Block & header, const Colu
             "with the rights of the definer",
             backQuote(*missing_with_expression));
 
-    auto adding_missing_defaults_dag = addMissingDefaults(pipe_header, header.getNamesAndTypesList(), columns, context);
-    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(pipe_header, adding_missing_defaults_dag.getRequiredColumnsNames(), context, &columns);
-    auto actions = std::make_shared<ExpressionActions>(
-        ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(adding_missing_defaults_dag)));
+    /// A virtual column that an ALIAS column overrides is not an input of the expressions: they read the ALIAS.
+    Block input;
+    Block overridden;
+    for (const auto & column : pipe_header)
+    {
+        if (columns.has(column.name) && !columns.tryGetColumn(GetColumnsOptions::Ordinary, column.name))
+            overridden.insert(column);
+        else
+            input.insert(column);
+    }
+    NamesAndTypesList computed;
+    for (const auto & column : header)
+        if (!overridden.has(column.name))
+            computed.emplace_back(column.name, column.type);
+
+    auto adding_missing_defaults_dag = addMissingDefaults(input, computed, columns, context);
+    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(input, adding_missing_defaults_dag.getRequiredColumnsNames(), context, &columns);
+    auto dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(adding_missing_defaults_dag));
+
+    std::unordered_map<String, const ActionsDAG::Node *> overridden_inputs;
+    for (const auto & column : overridden)
+        overridden_inputs.emplace(column.name, &dag.addInput(column.name, column.type));
+    ActionsDAG::NodeRawConstPtrs outputs;
+    for (const auto & column : header)
+    {
+        auto it = overridden_inputs.find(column.name);
+        outputs.push_back(it != overridden_inputs.end() ? it->second : &dag.findInOutputs(column.name));
+    }
+    dag.getOutputs() = std::move(outputs);
+
+    auto actions = std::make_shared<ExpressionActions>(std::move(dag));
     pipe.addSimpleTransform(
         [&](const SharedHeader & stream_header) { return std::make_shared<ExpressionTransform>(stream_header, actions); });
 }

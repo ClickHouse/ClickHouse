@@ -428,6 +428,36 @@ def test_nats_materialized_column_shadowed_subcolumn(nats_cluster):
     nats_helpers.check_query_result(instance, "SELECT * FROM test.view ORDER BY key")
 
 
+def test_nats_materialized_column_from_alias(nats_cluster):
+    # The expressions read the ALIAS columns `_subject` and `_table`, not the virtual columns that they override.
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, _subject String ALIAS concat('computed-', toString(key)), value String MATERIALIZED _subject,
+                                _table UInt64 ALIAS key + 100, value2 UInt64 MATERIALIZED _table + 1)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_subjects = 'mvalias',
+                     nats_format = 'JSONEachRow',
+                     nats_row_delimiter = '\\n'
+            SQL SECURITY DEFINER;
+        CREATE TABLE test.view (key UInt64, value String, value2 UInt64, subject String)
+            ENGINE = MergeTree()
+            ORDER BY key;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    instance.query("CREATE MATERIALIZED VIEW test.consumer TO test.view AS SELECT key, value, value2, _subject AS subject FROM test.nats")
+    nats_helpers.wait_for_mv_attached_to_table(instance, "test.nats")
+
+    messages = [json.dumps({"key": i}) for i in range(50)]
+    asyncio.run(publish_messages(nats_cluster, "mvalias", messages))
+
+    expected = "value = concat('computed-', toString(key)) AND value2 = key + 101 AND subject = value"
+    nats_helpers.wait_query_result(instance, f"SELECT count() FROM test.view WHERE {expected}", 50)
+    assert int(instance.query("SELECT count() FROM test.view")) == 50
+
+
 def wait_for_log_count_above(fragment, count, timeout=60):
     deadline = time.monotonic() + timeout
     while (current := int(instance.count_in_log(fragment))) <= count:
