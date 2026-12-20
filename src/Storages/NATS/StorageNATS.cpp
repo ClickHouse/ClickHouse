@@ -1474,9 +1474,8 @@ void registerStorageNATS(StorageFactory & factory)
         if (!(*nats_settings)[NATSSetting::nats_subjects].changed)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "You must specify `nats_subjects` setting");
 
-        /// The credentials of the `<nats>` section of the server configuration authenticate only a server that the server
-        /// configuration names too: the destination of a named collection defined there, compared by value, so that no
-        /// spelling of an override changes the server unseen.
+        /// The `<nats>` credentials go only to a server that a named collection of the server configuration names,
+        /// compared by value so that no spelling of an override changes the server unseen.
         bool destination_from_server_config = false;
         if (named_collection && collection_defined_in_config)
         {
