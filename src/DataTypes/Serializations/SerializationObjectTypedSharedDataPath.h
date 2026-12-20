@@ -10,7 +10,8 @@ namespace DB
 /// part. The prefix registers the path in the structure state shared by the readers of the column; the data call
 /// takes the call's rows of the path from the substreams cache or, as the first reader of the call, decodes every
 /// requested path (SerializationObjectTypedSharedData::deserializeRequestedPaths). A subcolumn is extracted from the
-/// decoded path.
+/// decoded path. In a part with the layout SEPARATE the nested serialization reads the path, or its subcolumn, from
+/// the path's own streams.
 class SerializationObjectTypedSharedDataPath final : public SerializationWrapper
 {
 private:
