@@ -85,6 +85,11 @@ echo '--- t10, t11: index hints'
 run t10 "SELECT count() FROM ice AS a JOIN mt AS m ON a.k = m.k WHERE indexHint(a.k = 1)"
 run t11 "SELECT count() FROM ice AS a JOIN mt AS m ON a.k = m.k WHERE indexHint(a.k = 2)"
 
+echo '--- t12, t13, t14: the same filter with another column read, then the first query again'
+run t12 "SELECT count() FROM ice AS a JOIN mt AS m ON a.k = m.k WHERE a.k < 50"
+run t13 "SELECT count(), max(a.w) FROM ice AS a JOIN mt AS m ON a.k = m.k WHERE a.k < 50"
+run t14 "SELECT count() FROM ice AS a JOIN mt AS m ON a.k = m.k WHERE a.k < 50"
+
 echo '--- hits, misses'
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CLIENT} --query "

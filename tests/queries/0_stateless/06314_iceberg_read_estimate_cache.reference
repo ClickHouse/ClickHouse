@@ -16,6 +16,7 @@ Join: a[no_stats~499] ⋈ m[100]
 ResultRows: ~~499
 --- t09: a renamed column
 --- t10, t11: index hints
+--- t12, t13, t14: the same filter with another column read, then the first query again
 --- hits, misses
 t01	0	1
 t02	1	0
@@ -28,5 +29,8 @@ t08	0	1
 t09	0	1
 t10	0	0
 t11	0	0
+t12	0	1
+t13	0	1
+t14	1	0
 --- the cache size is changeable without a restart
 iceberg_read_estimate_cache_size	Yes
