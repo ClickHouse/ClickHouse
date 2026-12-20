@@ -66,3 +66,15 @@
 1	Nullable(UInt64)	3
 
 \N	Nullable(UInt64)	6
+[0]	Array(UInt64)	1
+[1]	Array(UInt64)	1
+
+[]	Array(UInt64)	2
+{0:0}	Map(UInt64, UInt64)	1
+{1:1}	Map(UInt64, UInt64)	1
+
+{}	Map(UInt64, UInt64)	2
+0	LowCardinality(Nullable(String))	0	1
+1	LowCardinality(Nullable(String))	0	1
+
+\N	LowCardinality(Nullable(String))	1	2

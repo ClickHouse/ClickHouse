@@ -13,6 +13,11 @@
 2	UInt64	0	1
 
 0	UInt64	0	3
+0	UInt64	0	1
+1	UInt64	0	1
+2	UInt64	0	1
+
+0	UInt64	0	3
 0	2
 1	2
 \N	4

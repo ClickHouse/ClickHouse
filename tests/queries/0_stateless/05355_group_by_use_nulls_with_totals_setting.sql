@@ -23,6 +23,13 @@ GROUP BY k
 ORDER BY k
 SETTINGS group_by_use_nulls = 1, compatibility = '26.9';
 
+SELECT number AS k, toTypeName(k), k IS NULL, count()
+FROM numbers(3)
+GROUP BY k
+    WITH TOTALS
+ORDER BY k
+SETTINGS group_by_use_nulls = 1, compatibility = '26.12';
+
 -- With ROLLUP, the keys are Nullable regardless, but the totals row is NULL only with the new setting.
 SELECT number % 2 AS k, count()
 FROM numbers(4)

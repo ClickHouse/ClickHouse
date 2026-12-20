@@ -160,3 +160,25 @@ ORDER BY k
 SETTINGS group_by_use_nulls = 1, optimize_functions_to_subcolumns = 1;
 
 DROP TABLE t_totals_subcolumns;
+
+-- Keys whose types cannot be inside Nullable keep their types and default values in the TOTALS row.
+SELECT [number] AS k, toTypeName(k), count()
+FROM numbers(2)
+GROUP BY k
+    WITH TOTALS
+ORDER BY k
+SETTINGS group_by_use_nulls = 1;
+
+SELECT map(number, number) AS k, toTypeName(k), count()
+FROM numbers(2)
+GROUP BY k
+    WITH TOTALS
+ORDER BY k
+SETTINGS group_by_use_nulls = 1;
+
+SELECT toLowCardinality(toString(number)) AS k, toTypeName(k), k IS NULL, count()
+FROM numbers(2)
+GROUP BY k
+    WITH TOTALS
+ORDER BY k
+SETTINGS group_by_use_nulls = 1;
