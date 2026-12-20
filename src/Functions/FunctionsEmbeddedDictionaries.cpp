@@ -262,23 +262,23 @@ If the population is not recorded for the region, it returns `0`. In the geobase
         FunctionDocumentation::Examples examples = {
             {
                 "Usage example",
-                "SELECT regionToName(number::UInt32, 'en'), regionToPopulation(number::UInt32) AS id, regionToName(id, 'en') FROM numbers(13);",
+                "SELECT regionToName(number::UInt32, 'en'), regionToPopulation(number::UInt32) AS population FROM numbers(13);",
                 R"(
-┌─regionToName(CAST(number, 'UInt32'), 'en')─┬─────────id─┬─regionToName(id, 'en')─┐
-│                                            │          0 │                        │
-│ World                                      │ 4294967295 │                        │
-│ USA                                        │  330000000 │                        │
-│ Colorado                                   │    5700000 │                        │
-│ Boulder County                             │     330000 │                        │
-│ Boulder                                    │     100000 │                        │
-│ China                                      │ 1500000000 │                        │
-│ Sichuan                                    │   83000000 │                        │
-│ Chengdu                                    │   20000000 │                        │
-│ America                                    │ 1000000000 │                        │
-│ North America                              │  600000000 │                        │
-│ Eurasia                                    │ 4294967295 │                        │
-│ Asia                                       │ 4294967295 │                        │
-└────────────────────────────────────────────┴────────────┴────────────────────────┘
+┌─regionToName(CAST(number, 'UInt32'), 'en')─┬─population─┐
+│                                            │          0 │
+│ World                                      │ 4294967295 │
+│ USA                                        │  330000000 │
+│ Colorado                                   │    5700000 │
+│ Boulder County                             │     330000 │
+│ Boulder                                    │     100000 │
+│ China                                      │ 1500000000 │
+│ Sichuan                                    │   83000000 │
+│ Chengdu                                    │   20000000 │
+│ America                                    │ 1000000000 │
+│ North America                              │  600000000 │
+│ Eurasia                                    │ 4294967295 │
+│ Asia                                       │ 4294967295 │
+└────────────────────────────────────────────┴────────────┘
             )"
             }
         };
