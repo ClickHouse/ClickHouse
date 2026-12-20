@@ -1,17 +1,20 @@
 -- https://github.com/ClickHouse/ClickHouse/issues/120936
--- GROUP BY on a JSON column with a nested array of objects must not split equal values
--- when only some blocks went through a filter.
-
-DROP TABLE IF EXISTS t_json_group_by_path_order;
-CREATE TABLE t_json_group_by_path_order (id UInt64, data JSON) ENGINE = Memory;
-
-INSERT INTO t_json_group_by_path_order VALUES (0, '{"images":[{"url":"a","width":100}]}'), (1, '{"images":[{"url":"a","width":100}]}'), (2, '{"images":[{"url":"a","width":100}]}');
-INSERT INTO t_json_group_by_path_order VALUES (3, '{"images":[{"url":"a","width":100}]}'), (4, '{"images":[{"url":"a","width":100}]}'), (5, '{"images":[{"url":"a","width":100}]}');
-
-SELECT toString(data), count() FROM t_json_group_by_path_order WHERE id != 0 GROUP BY data SETTINGS max_threads = 1;
-SELECT uniqExact(data), count(DISTINCT data), count() FROM t_json_group_by_path_order WHERE id != 0 SETTINGS max_threads = 1;
-
--- RowBinary representation of equal values must not depend on the column layout either.
-SELECT uniqExact(formatRow('RowBinary', data)) FROM t_json_group_by_path_order WHERE id != 0 SETTINGS max_threads = 1;
-
-DROP TABLE t_json_group_by_path_order;
+-- Only the first block loses a row. Equal nested objects must still form one group.
+-- The totals row checks that both blocks use the same RowBinary encoding.
+SELECT
+    toString(data),
+    count(),
+    uniqExact(data),
+    count(DISTINCT data),
+    uniqExact(formatRow('RowBinary', data))
+FROM
+(
+    WITH '{"images":[{"url":"a.jpg","width":100,"height":80,"alt":"cat","size":1200,"type":"jpg"}]}' AS img
+    SELECT * FROM values('id UInt64, data JSON', (0, img), (1, img), (2, img))
+    UNION ALL
+    WITH '{"images":[{"url":"a.jpg","width":100,"height":80,"alt":"cat","size":1200,"type":"jpg"}]}' AS img
+    SELECT * FROM values('id UInt64, data JSON', (3, img), (4, img), (5, img))
+)
+WHERE id != 0
+GROUP BY data WITH TOTALS
+SETTINGS max_threads = 1, max_block_size = 3;
