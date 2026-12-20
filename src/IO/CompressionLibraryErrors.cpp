@@ -2,33 +2,21 @@
 
 #include <fmt/format.h>
 
-#include "config.h"
-
-#if USE_BZIP2
-#    include <bzlib.h>
-#endif
-
 namespace DB
 {
 
-#if USE_BZIP2
-std::string bzip2ErrorToString(int code)
+std::string bzip2ErrorToString(Bzip2::Status status)
 {
-    switch (code)
+    switch (status)
     {
-        case BZ_SEQUENCE_ERROR: return "Functions called in a wrong order (BZ_SEQUENCE_ERROR)";
-        case BZ_PARAM_ERROR: return "Invalid parameter (BZ_PARAM_ERROR)";
-        case BZ_MEM_ERROR: return "Cannot allocate memory (BZ_MEM_ERROR)";
-        case BZ_DATA_ERROR: return "Compressed data is corrupt (BZ_DATA_ERROR)";
-        case BZ_DATA_ERROR_MAGIC: return "Not a bzip2 stream (BZ_DATA_ERROR_MAGIC)";
-        case BZ_IO_ERROR: return "I/O error (BZ_IO_ERROR)";
-        case BZ_UNEXPECTED_EOF: return "Unexpected end of input (BZ_UNEXPECTED_EOF)";
-        case BZ_OUTBUFF_FULL: return "Output buffer is full (BZ_OUTBUFF_FULL)";
-        case BZ_CONFIG_ERROR: return "Library is miscompiled for this platform (BZ_CONFIG_ERROR)";
-        default: return fmt::format("Unknown error code {}", code);
+        case Bzip2::Status::Ok: return "No error (BZ_OK)";
+        case Bzip2::Status::StreamEnd: return "End of stream (BZ_STREAM_END)";
+        case Bzip2::Status::DataError: return "Compressed data is corrupt (BZ_DATA_ERROR)";
+        case Bzip2::Status::MagicError: return "Not a bzip2 stream (BZ_DATA_ERROR_MAGIC)";
+        case Bzip2::Status::SequenceError: return "Functions called in a wrong order (BZ_SEQUENCE_ERROR)";
     }
+    return fmt::format("Unknown error code {}", static_cast<int>(status));
 }
-#endif
 
 std::string lzmaErrorToString(LZMA::Status status, bool is_encoder)
 {
