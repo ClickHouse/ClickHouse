@@ -888,6 +888,28 @@ std::shared_ptr<DB::S3::Client> makeServerSideCopyTestClient(const DB::S3::URI &
 
 }
 
+/// The empty segments of the source of a copy are dropped, as in the path of a request: the object `bucket//a//b`
+/// is written as `bucket/a/b`, and so it is copied from there.
+TEST(IOTestAwsS3Client, CopySourceDropsEmptySegments)
+{
+    {
+        DB::S3::CopyObjectRequest request;
+        request.copy_source = "bucket//backup//a b+c/";
+        DB::AWS::HTTPRequest http_request;
+        request.toHTTPRequest(http_request);
+        EXPECT_EQ(http_request.getHeader("x-amz-copy-source"), "bucket/backup/a%20b%2Bc/");
+    }
+    {
+        DB::S3::UploadPartCopyRequest request;
+        request.copy_source = "/bucket//key";
+        request.part_number = 1;
+        request.upload_id = "id";
+        DB::AWS::HTTPRequest http_request;
+        request.toHTTPRequest(http_request);
+        EXPECT_EQ(http_request.getHeader("x-amz-copy-source"), "/bucket/key");
+    }
+}
+
 TEST(IOTestAwsS3Client, UploadPartCopyIsNotRetriedAfterTheAdaptiveTimeout)
 {
     ServerSideCopyStubServer server(server_side_copy_delay);

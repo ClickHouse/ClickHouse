@@ -313,6 +313,35 @@ void addQuery(AWS::HTTPRequest & http_request, const char * name, const String &
         http_request.query[name] = value;
 }
 
+/// The source of a copy, `bucket/key`, is the path of a URL, so it is percent-encoded, with its slashes kept.
+/// The empty segments are dropped, as in the path of a request (see `Client::prepareHTTPRequest`): the object `a//b`
+/// is written as `a/b`, so it is copied from there. This is what the AWS SDK did. A slash at the beginning and at the end is kept.
+String encodeCopySource(std::string_view copy_source)
+{
+    String res;
+    if (copy_source.starts_with('/'))
+        res += '/';
+    bool first = true;
+    for (std::string_view rest = copy_source; !rest.empty();)
+    {
+        size_t slash = rest.find('/');
+        std::string_view segment = rest.substr(0, slash);
+        if (!segment.empty())
+        {
+            if (!first)
+                res += '/';
+            res += AWS::encodeURIComponent(segment);
+            first = false;
+        }
+        if (slash == std::string_view::npos)
+            break;
+        rest.remove_prefix(slash + 1);
+    }
+    if (copy_source.ends_with('/') && !res.ends_with('/'))
+        res += '/';
+    return res;
+}
+
 void addHeader(AWS::HTTPRequest & http_request, const char * name, const String & value)
 {
     if (!value.empty())
@@ -758,8 +787,7 @@ void UploadPartCopyRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
     http_request.method = AWS::HTTPMethod::Put;
     http_request.query["partNumber"] = std::to_string(part_number);
     http_request.query["uploadId"] = upload_id;
-    /// The source is the path of a URL, so it is percent-encoded, with its slashes kept.
-    addHeader(http_request, "x-amz-copy-source", AWS::encodePath(copy_source));
+    addHeader(http_request, "x-amz-copy-source", encodeCopySource(copy_source));
     addHeader(http_request, "x-amz-copy-source-range", copy_source_range);
 }
 
@@ -825,8 +853,7 @@ void AbortMultipartUploadRequest::toHTTPRequest(AWS::HTTPRequest & http_request)
 void CopyObjectRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
 {
     http_request.method = AWS::HTTPMethod::Put;
-    /// The source is the path of a URL, so it is percent-encoded, with its slashes kept.
-    addHeader(http_request, "x-amz-copy-source", AWS::encodePath(copy_source));
+    addHeader(http_request, "x-amz-copy-source", encodeCopySource(copy_source));
     addHeader(http_request, "x-amz-metadata-directive", metadata_directive);
     addHeader(http_request, "content-type", content_type);
     addMetadata(http_request, metadata);
