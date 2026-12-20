@@ -1,0 +1,31 @@
+LIKE, empty haystack
+1
+1
+ILIKE, empty haystack
+1
+1
+multiSearchAny, constant needles
+1
+1
+1
+0
+multiSearchAny, needles from a column
+1
+1
+1
+0
+multiSearchAnyCaseInsensitiveUTF8
+1
+1
+multiSearchFirstIndex
+1
+2
+1
+multiSearchFirstPosition
+1
+1
+1
+multiSearchAllPositions
+[1]
+[0,1]
+[1]

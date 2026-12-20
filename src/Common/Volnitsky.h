@@ -538,6 +538,19 @@ private:
     /// limit for adding to hashtable. In worst case with case insensitive search, the table will be filled at most as half
     static constexpr size_t small_limit = VolnitskyTraits::hash_size / 8;
 
+    /// Finds the needle `ind` with the plain `FallbackSearcher`, not with the n-gram hash table, which cannot index every needle
+    /// (for example, one shorter than 4 bytes). Returns its first position in the haystack, or `nullptr` if it does not occur.
+    /// An empty needle occurs at the start of every haystack, including an empty one. There the start equals `haystack_end`,
+    /// which `search` also returns for "not found", so the empty needle has to be handled before calling it.
+    const UInt8 * findNeedleInFallbackSearchers(size_t ind, const UInt8 * haystack, const UInt8 * haystack_end) const
+    {
+        if (needles[ind].empty())
+            return haystack;
+
+        const UInt8 * pos = fallback_searchers[ind].search(haystack, haystack_end);
+        return pos != haystack_end ? pos : nullptr;
+    }
+
 public:
     explicit MultiVolnitskyBase(const VectorWithMemoryTracking<std::string_view> & needles_) : needles{needles_}, step{0}, last{0}
     {
@@ -629,7 +642,7 @@ public:
     {
         const size_t fallback_size = fallback_needles.size();
         for (size_t i = 0; i < fallback_size; ++i)
-            if (fallback_searchers[fallback_needles[i]].search(haystack, haystack_end) != haystack_end)
+            if (findNeedleInFallbackSearchers(fallback_needles[i], haystack, haystack_end) != nullptr)
                 return true;
 
         /// check if we have one non empty volnitsky searcher
@@ -662,7 +675,7 @@ public:
         size_t answer = std::numeric_limits<size_t>::max();
 
         for (size_t i = 0; i < fallback_size; ++i)
-            if (fallback_searchers[fallback_needles[i]].search(haystack, haystack_end) != haystack_end)
+            if (findNeedleInFallbackSearchers(fallback_needles[i], haystack, haystack_end) != nullptr)
                 answer = std::min(answer, fallback_needles[i]);
 
         /// check if we have one non empty volnitsky searcher
@@ -700,7 +713,7 @@ public:
         UInt64 answer = std::numeric_limits<UInt64>::max();
 
         for (size_t i = 0; i < fallback_size; ++i)
-            if (auto pos = fallback_searchers[fallback_needles[i]].search(haystack, haystack_end); pos != haystack_end)
+            if (const UInt8 * pos = findNeedleInFallbackSearchers(fallback_needles[i], haystack, haystack_end); pos != nullptr)
                 answer = std::min<UInt64>(answer, pos - haystack);
 
         /// check if we have one non empty volnitsky searcher
@@ -733,9 +746,9 @@ public:
         const size_t fallback_size = fallback_needles.size();
         for (size_t i = 0; i < fallback_size; ++i)
         {
-            const UInt8 * ptr = fallback_searchers[fallback_needles[i]].search(haystack, haystack_end);
-            if (ptr != haystack_end)
-                answer[fallback_needles[i]] = count_chars(haystack, ptr);
+            const size_t ind = fallback_needles[i];
+            if (const UInt8 * pos = findNeedleInFallbackSearchers(ind, haystack, haystack_end); pos != nullptr)
+                answer[ind] = count_chars(haystack, pos);
         }
 
         /// check if we have one non empty volnitsky searcher
