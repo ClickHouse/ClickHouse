@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <Common/DateLUT.h>
 #include <Formats/FormatSettings.h>
+#include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/Context.h>
@@ -246,6 +247,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.json.json_type_escape_dots_in_keys = settings[Setting::json_type_escape_dots_in_keys];
     format_settings.json.max_row_size_for_json_each_row = settings[Setting::input_format_json_max_object_size];
     format_settings.null_as_default = settings[Setting::input_format_null_as_default];
+    format_settings.text_batch_parsing = settings[Setting::input_format_text_batch_parsing];
     format_settings.force_null_for_omitted_fields = settings[Setting::input_format_force_null_for_omitted_fields];
     format_settings.decimal_trailing_zeros = settings[Setting::output_format_decimal_trailing_zeros];
     format_settings.always_write_decimal_point_in_float_and_decimal = settings[Setting::output_format_always_write_decimal_point_in_float_and_decimal];
@@ -554,6 +556,23 @@ FormatSettings getNativeWireFormatSettings(const ContextPtr & context)
     return format_settings;
 }
 
+namespace
+{
+
+/// Not inlined, so that the checks of the unchanged settings in `getFormatSettingsHash` stay compact.
+template <typename Field>
+NO_INLINE void hashFormatSettingIfNotDefault(SipHash & hash, std::string_view name, const Field & field, const Field & default_value)
+{
+    String value = field.toString();
+    if (value != default_value.toString())
+    {
+        hash.update(name);
+        hash.update(value);
+    }
+}
+
+}
+
 UInt64 getFormatSettingsHash(const Settings & settings)
 {
     /// The settings `getFormatSettings` reads: every one of `FORMAT_FACTORY_SETTINGS`, so that a setting
@@ -567,15 +586,8 @@ UInt64 getFormatSettingsHash(const Settings & settings)
     /// hash does not depend on the order the session set them in.
     SipHash hash;
 #define HASH_FORMAT_SETTING_IF_NOT_DEFAULT(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, ...) \
-    if (const auto & field = settings[Setting::NAME]; field.changed) \
-    { \
-        String value = field.toString(); \
-        if (value != SettingField##TYPE{DEFAULT}.toString()) \
-        { \
-            hash.update(std::string_view(#NAME)); \
-            hash.update(value); \
-        } \
-    }
+    if (const auto & field = settings[Setting::NAME]; field.changed) [[unlikely]] \
+        hashFormatSettingIfNotDefault(hash, #NAME, field, SettingField##TYPE{DEFAULT});
     /// No format setting has an alias, so the alias macro is never expanded (an alias names the same
     /// field as its setting anyway).
     FORMAT_FACTORY_SETTINGS(HASH_FORMAT_SETTING_IF_NOT_DEFAULT, HASH_FORMAT_SETTING_IF_NOT_DEFAULT)
@@ -920,14 +932,15 @@ OutputFormatPtr FormatFactory::getOutputFormatParallelIfPossible(
     const std::optional<FormatSettings> & _format_settings,
     FormatFilterInfoPtr format_filter_info) const
 {
-    const auto & output_getter = getCreators(name).output_creator;
-    if (!output_getter)
+    const auto & creators = getCreators(name);
+    const auto & output_getter = creators.output_creator;
+    if (!output_getter && !creators.output_creator_with_encoding_runner)
         throw Exception(ErrorCodes::FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT, "Format {} is not suitable for output", name);
 
     auto format_settings = _format_settings ? *_format_settings : getFormatSettings(context);
     const Settings & settings = context->getSettingsRef();
 
-    if (settings[Setting::output_format_parallel_formatting] && getCreators(name).supports_parallel_formatting
+    if (output_getter && settings[Setting::output_format_parallel_formatting] && creators.supports_parallel_formatting
         && !settings[Setting::output_format_json_array_of_rows])
     {
         auto formatter_creator = [output_getter, sample, format_settings, format_filter_info] (WriteBuffer & output) -> OutputFormatPtr
@@ -957,8 +970,8 @@ OutputFormatPtr FormatFactory::getOutputFormat(
     const std::optional<FormatSettings> & _format_settings,
     FormatFilterInfoPtr format_filter_info) const
 {
-    const auto & output_getter = getCreators(name).output_creator;
-    if (!output_getter)
+    const auto & creators = getCreators(name);
+    if (!creators.output_creator && !creators.output_creator_with_encoding_runner)
         throw Exception(ErrorCodes::FORMAT_IS_NOT_SUITABLE_FOR_OUTPUT, "Format {} is not suitable for output", name);
 
     if (context->hasQueryContext() && context->getSettingsRef()[Setting::log_queries])
@@ -967,7 +980,17 @@ OutputFormatPtr FormatFactory::getOutputFormat(
     auto format_settings = _format_settings ? *_format_settings : getFormatSettings(context);
     format_settings.max_threads = context->getSettingsRef()[Setting::max_threads];
 
-    auto format = output_getter(buf, sample, format_settings, format_filter_info);
+    OutputFormatPtr format;
+    if (creators.output_creator_with_encoding_runner)
+    {
+        /// All the output formats of a query share one runner.
+        auto encoding_runner = context->hasQueryContext()
+            ? context->getFormatEncodingRunner()
+            : std::make_shared<FormatEncodingRunner>(context->getSettingsRef());
+        format = creators.output_creator_with_encoding_runner(buf, sample, format_settings, format_filter_info, std::move(encoding_runner));
+    }
+    else
+        format = creators.output_creator(buf, sample, format_settings, format_filter_info);
 
     /// It's a kludge. Because I cannot remove context from MySQL format.
     if (auto * mysql = typeid_cast<MySQLOutputFormat *>(format.get()))
@@ -1116,6 +1139,16 @@ void FormatFactory::registerOutputFormat(const String & name, OutputCreator outp
     if (target)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Output format {} is already registered", name);
     target = std::move(output_creator);
+    registerFileExtension(name, name);
+    KnownFormatNames::instance().add(name, /* case_insensitive = */ true);
+}
+
+void FormatFactory::registerOutputFormatWithEncodingRunner(const String & name, OutputCreatorWithEncodingRunner output_creator)
+{
+    auto & creators = getOrCreateCreators(name);
+    if (creators.output_creator || creators.output_creator_with_encoding_runner)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Output format {} is already registered", name);
+    creators.output_creator_with_encoding_runner = std::move(output_creator);
     registerFileExtension(name, name);
     KnownFormatNames::instance().add(name, /* case_insensitive = */ true);
 }
@@ -1438,7 +1471,7 @@ bool FormatFactory::isInputFormat(const String & name) const
 bool FormatFactory::isOutputFormat(const String & name) const
 {
     auto it = dict.find(boost::to_lower_copy(name));
-    return it != dict.end() && it->second.output_creator;
+    return it != dict.end() && (it->second.output_creator || it->second.output_creator_with_encoding_runner);
 }
 
 bool FormatFactory::checkIfFormatHasSchemaReader(const String & name) const

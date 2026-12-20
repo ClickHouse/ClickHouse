@@ -256,10 +256,13 @@ add_headers_and_sources(dbms Core/MSSQL)
 add_headers_and_sources(dbms Storages/MSSQL)
 
 add_headers_and_sources(dbms Core/Streaming)
+add_headers_and_sources(dbms Core/Streaming/QuerySnapshots)
+add_headers_and_sources(dbms Core/Streaming/QuerySnapshots/Local)
 add_headers_and_sources(dbms Storages/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Cursors)
-add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadingPlan)
+add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadRound)
+add_headers_and_sources(dbms Storages/MergeTree/Streaming/ReadRound/Plan)
 add_headers_and_sources(dbms Storages/MergeTree/Streaming/Subscription)
 
 if (USE_RABBITMQ)
@@ -820,8 +823,7 @@ target_link_libraries(
     dbms
     PUBLIC
         boost::circular_buffer
-        boost::heap
-        boost::iostreams)
+        boost::heap)
 
 target_link_libraries(clickhouse_common_io PUBLIC
     ch_contrib::pdqsort
@@ -926,7 +928,7 @@ if (TARGET ch_contrib::aws_s3)
 endif()
 
 if (TARGET ch_contrib::azure_sdk)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::azure_sdk)
+    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::azure_sdk PRIVATE clickhouse_xml Poco::XML)
     target_link_libraries(dbms PRIVATE ch_contrib::azure_sdk)
 endif()
 
@@ -988,10 +990,6 @@ target_link_libraries(dbms PUBLIC boost::context)
 
 if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
-endif()
-
-if (TARGET ch_contrib::ulid)
-    target_link_libraries(dbms PUBLIC ch_contrib::ulid)
 endif()
 
 if (TARGET ch_contrib::bzip2)
