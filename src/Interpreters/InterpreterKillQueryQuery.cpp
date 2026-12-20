@@ -158,9 +158,9 @@ ownRunningQueryBlock(ProcessList & process_list, const SelfKillTarget & target, 
     return {
         outcome,
         Block{
-            {std::move(query_id_column), std::make_shared<DataTypeString>(), "query_id"},
-            {std::move(user_column), std::make_shared<DataTypeString>(), "user"},
-            {std::move(query_column), std::make_shared<DataTypeString>(), "query"}}};
+            {std::move(query_id_column), make_intrusive<DataTypeString>(), "query_id"},
+            {std::move(user_column), make_intrusive<DataTypeString>(), "user"},
+            {std::move(query_column), make_intrusive<DataTypeString>(), "query"}}};
 }
 
 
@@ -369,7 +369,7 @@ BlockIO InterpreterKillQueryQuery::execute()
             throw Exception(ErrorCodes::NOTHING_TO_KILL, "No query to kill");
 
         auto header = processes_block.cloneEmpty();
-        header.insert(0, {ColumnString::create(), std::make_shared<DataTypeString>(), "kill_status"});
+        header.insert(0, {ColumnString::create(), make_intrusive<DataTypeString>(), "kill_status"});
 
         if (!query.sync || query.test)
         {
@@ -412,7 +412,7 @@ BlockIO InterpreterKillQueryQuery::execute()
         const ColumnString & command_col = typeid_cast<const ColumnString &>(*mutations_block.getByName("command").column);
 
         auto header = mutations_block.cloneEmpty();
-        header.insert(0, {ColumnString::create(), std::make_shared<DataTypeString>(), "kill_status"});
+        header.insert(0, {ColumnString::create(), make_intrusive<DataTypeString>(), "kill_status"});
 
         MutableColumns res_columns = header.cloneEmptyColumns();
         auto table_id = StorageID::createEmpty();
@@ -482,7 +482,7 @@ BlockIO InterpreterKillQueryQuery::execute()
         const ColumnUUID & task_uuid_col = typeid_cast<const ColumnUUID &>(*moves_block.getByName("task_uuid").column);
 
         auto header = moves_block.cloneEmpty();
-        header.insert(0, {ColumnString::create(), std::make_shared<DataTypeString>(), "kill_status"});
+        header.insert(0, {ColumnString::create(), make_intrusive<DataTypeString>(), "kill_status"});
 
         MutableColumns res_columns = header.cloneEmptyColumns();
         auto table_id = StorageID::createEmpty();
@@ -542,7 +542,7 @@ BlockIO InterpreterKillQueryQuery::execute()
         const ColumnUInt64 & tid_hash_col = typeid_cast<const ColumnUInt64 &>(*transactions_block.getByName("tid_hash").column);
 
         auto header = transactions_block.cloneEmpty();
-        header.insert(0, {ColumnString::create(), std::make_shared<DataTypeString>(), "kill_status"});
+        header.insert(0, {ColumnString::create(), make_intrusive<DataTypeString>(), "kill_status"});
         MutableColumns res_columns = header.cloneEmptyColumns();
 
         for (size_t i = 0; i < transactions_block.rows(); ++i)
