@@ -865,6 +865,88 @@ SELECT * FROM s3_table1;
   </Frame>
 </div>
 
+## S3 磁盘最佳实践 {#s3-disk-best-practices}
+
+位于 `s3` 磁盘上的 `MergeTree` 表将数据保存在桶中，而记录每个对象与数据分片中各文件对应关系的元数据，则保存在服务器的本地磁盘上。
+只有该服务器知道自己使用了哪些对象。
+下文所列的桶设置要么会破坏这种对应关系，要么会导致桶中残留无人使用的数据。
+
+### 中止未完成的分段上传 {#s3-abort-incomplete-multipart-uploads}
+
+ClickHouse 使用分段上传来写入大文件。
+上传失败时，ClickHouse 会中止该上传；但如果服务端在上传过程中崩溃或被强制终止，已上传的分片会遗留在桶中，且服务端重启后也不会清理这些分片。
+未完成的上传并不是对象，因此不会出现在对象列表中，但其占用的存储仍会产生费用。
+建议添加一条生命周期规则，在若干天后自动中止未完成的分段上传。
+对于亚马逊 S3，请参阅 [Configuring a bucket lifecycle configuration to delete incomplete multipart uploads](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html)。
+
+### 不要在 ClickHouse 之外让对象过期或删除对象 {#s3-do-not-delete-objects}
+
+当某个数据分片不再需要时 (例如在合并、变更或 `DROP TABLE` 之后) ，ClickHouse 会自行删除该数据分片对应的对象。
+不要为该磁盘路径下的对象添加过期类生命周期规则，也不要手动删除这些对象。
+读取缺失对象的查询会失败并报错 `The specified key does not exist`，同时 [`DiskS3NoSuchKeyErrors`](/zh/reference/system-tables/metrics#disks3nosuchkeyerrors) 指标会随之增长。
+`ReplicatedMergeTree` 表可以从其他副本重新拉取该数据分片，但 `MergeTree` 表没有其他副本可用。
+如需限定数据的保留时长，请改用[表生存时间 (TTL)](/zh/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl)。
+
+### 不要启用版本控制 {#s3-do-not-enable-versioning}
+
+ClickHouse 删除对象时不指定版本 ID。
+在启用了版本控制的桶中，删除操作只会添加一个删除标记，因此因合并、变更或 `DROP TABLE` 而被移除的每个数据分片，其数据都会以非当前版本的形式保留在桶中。
+由于合并会持续重写数据，这些版本的规模会随写入的数据总量增长，而非随表的大小增长。
+如果必须保持启用版本控制，请添加一条生命周期规则，使非当前版本过期。
+
+### 不要使用桶复制 {#s3-do-not-use-bucket-replication}
+
+`s3` 磁盘中的对象无法单独还原为表：哪个对象属于哪个文件，仅记录在服务端的本地元数据中。
+因此，启用了复制的桶会使存储成本翻倍，却无法为您提供一份可用于恢复的副本。
+如需在另一个桶或区域中保留数据副本，请使用 [`BACKUP`](/zh/concepts/features/backup-restore/overview)，或使用拥有独立磁盘的 `ReplicatedMergeTree` 表副本。
+
+### 不要将基于 S3 的 FUSE 用作本地磁盘 {#s3-do-not-use-fuse}
+
+s3fs、Mountpoint for Amazon S3 等工具可将桶挂载为文件系统，但它们既不支持硬链接，也不支持目录的原子重命名。
+而本地磁盘上的 `MergeTree` 表恰恰同时依赖这两项功能：变更、`ALTER TABLE ... FREEZE` 和备份需要硬链接，提交 parts 则需要目录重命名。
+请改为配置 `s3` 磁盘。
+
+### 为每个服务端分配独立的路径 {#s3-one-path-per-server}
+
+对象键是随机生成的，且每个服务端只记录自己写入的对象，因此当多个服务端写入同一路径时，任一服务端都无法跟踪或清理其他服务端写入的对象。
+使用 [`plain_rewritable` 元数据](/zh/concepts/features/configuration/server-config/storing-data#s3-plain-rewritable-storage) 的磁盘会将元数据保存在桶中，并在启动时通过列出其路径来构建元数据。
+共享此类路径的服务端能看到彼此的文件，一个服务端可能会删除另一个服务端仍在读取的数据。
+
+请为每个执行写入的服务端分配独立的路径。
+只有 `readonly` 设置为 `true` 的磁盘才能指向执行写入的磁盘的路径，详见 [元数据快照](/zh/concepts/features/configuration/server-config/storing-data#plain-rewritable-metadata-snapshot)。
+`endpoint` 和 `endpoint_subpath` 参数支持展开 [宏](/zh/reference/settings/server-settings/settings/other#macros)，因此所有服务端可共用同一个配置文件：
+
+```xml
+<endpoint>https://my-bucket.s3.amazonaws.com/clickhouse/{shard}/{replica}/</endpoint>
+```
+
+### 为 ClickHouse 使用单独的桶 {#s3-separate-bucket}
+
+生命周期规则、版本控制、复制和访问策略均在整个桶级别设置。
+如果桶与其他工作负载共享，适用于这些工作负载的设置 (例如过期规则) 也可能会作用于 ClickHouse 的对象。
+
+### 检查孤立对象 {#s3-check-orphaned-objects}
+
+未被任何服务端引用的对象会一直保留在桶中并持续计费，例如服务端丢失本地元数据后就会出现这种情况。
+要找出这些对象，请比较该磁盘在桶中对应路径的总大小与 ClickHouse 所引用文件的总大小，后者可从 [`system.remote_data_paths`](/zh/reference/system-tables/remote_data_paths) 获取：
+
+```sql
+SELECT formatReadableSize(sum(size)) AS referenced
+FROM
+(
+    SELECT DISTINCT remote_path, size
+    FROM system.remote_data_paths
+    WHERE disk_name = 's3_disk'
+)
+SETTINGS traverse_shadow_remote_data_paths = 1
+```
+
+设置 [`traverse_shadow_remote_data_paths`](/zh/reference/settings/session-settings/other#traverse_shadow_remote_data_paths) 还会将通过 [`ALTER TABLE ... FREEZE`](/zh/reference/statements/alter/partition#freeze-partition) 冻结的 parts 计算在内。这些 parts 在解冻之前会一直保留在桶中，即使其所属的表已被删除也是如此。
+该查询不会计入通过 `BACKUP ... TO Disk('s3_disk', ...)` 写入的备份：这些备份是 parts 的副本，在同一路径下拥有各自独立的对象。
+请按照 [BACKUP / RESTORE 到磁盘](/zh/concepts/features/backup-restore/local-disk#backuprestore-using-an-s3-disk) 中的建议，将备份存放在专用磁盘上。
+如果某个路径远大于 `referenced`，则其中可能包含孤立对象，或写入同一磁盘的备份。
+如果某个路径小于 `referenced`，则说明有对象在 ClickHouse 之外被删除，导致该路径下缺少这些对象。
+
 <div id="s3-multi-region">
   ## 使用 S3 对象存储在两个 AWS 区域之间复制单个分片 {#s3-multi-region}
 </div>
