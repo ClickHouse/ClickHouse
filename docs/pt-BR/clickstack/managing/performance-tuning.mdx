@@ -852,13 +852,11 @@ Esse processo pode ser adaptado caso sejam necessárias novas alterações nas c
   Se houver políticas de TTL em vigor, o que é recomendado, as tabelas com chaves primárias antigas que não estiverem mais recebendo gravações serão esvaziadas gradualmente à medida que os dados expirarem. Elas devem ser monitoradas e limpas periodicamente quando não contiverem mais dados. No momento, esse processo de limpeza é manual.
 </Info>
 
-<div id="row-lookup-block-columns">
-  ### Aceleração da busca de linhas com colunas de bloco {#row-lookup-block-columns}
-</div>
+### Aceleração da busca de linhas com colunas de bloco {#row-lookup-block-columns}
 
-O esquema padrão de logs do ClickStack habilita duas configurações do MergeTree que não
+O schema padrão de logs do ClickStack habilita duas configurações do MergeTree que não
 afetam diretamente o desempenho das consultas, mas aceleram significativamente as buscas
-de detalhes de linhas na UI do ClickStack:
+de detalhes de linhas na Interface do ClickStack:
 
 ```sql
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
@@ -866,7 +864,7 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
 
 Com essas configurações, cada linha da tabela carrega um par implícito
 `(_block_number, _block_offset)` que a identifica de forma única dentro de uma
-part. Quando você clica em uma linha de log na ClickStack UI para abrir o painel de detalhes, o ClickStack
+parte. Quando você clica em uma linha de log na Interface do ClickStack para abrir o painel de detalhes, o ClickStack
 executa uma consulta complementar para buscar essa linha específica. Sem colunas de bloco, a
 cláusula `WHERE` da linha precisa incluir colunas suficientes — normalmente a chave primária
 mais `Body` e `SeverityText` — para distinguir a linha. Com colunas de bloco,
@@ -877,15 +875,13 @@ O ClickStack detecta essa configuração a partir da instrução `CREATE` da tab
 automaticamente a cláusula `WHERE` mais enxuta quando ambas as colunas estão habilitadas. Nenhuma
 alteração na configuração da aplicação é necessária.
 
-Para ativar a otimização em uma tabela existente de logs ou traces:
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-As configurações se aplicam aos dados gravados após o `ALTER`. As partes existentes continuam
-a usar a consulta antiga por linha até serem reescritas por uma operação de merge.
+As duas configurações só podem ser definidas no momento da criação da tabela. Não é possível
+alterá-las em uma tabela existente com `ALTER TABLE ... MODIFY SETTING`: as partes
+existentes mantêm as colunas com as quais foram gravadas, de modo que os pares
+`(_block_number, _block_offset)` nelas não seriam únicos. Para ativar
+a otimização em uma tabela existente de logs ou traces, crie uma nova tabela com
+ambas as configurações habilitadas e copie os dados para ela com `INSERT ... SELECT`.
+A única alteração permitida em uma tabela existente é desabilitar as duas configurações ao mesmo tempo.
 
 <div id="exploiting-materialized-views">
   ## Otimização 5. Aproveitando visões materializadas {#exploiting-materialized-views}
