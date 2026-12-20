@@ -92,7 +92,7 @@ INSERT INTO dst SELECT 'centroid_ident', 'centroids_dict' AS d, assignCentroid([
 FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
 SETTINGS parallel_distributed_insert_select = 2, log_comment = '05951_2o';
 
--- A name to bind in the lambda or the parameters of `APPLY` is not bound: these queries are not forwarded.
+-- A name in the lambda of `APPLY` is bound as anywhere else. An aggregate, as with `APPLY quantileExact(...)`, is not forwarded.
 INSERT INTO dst SELECT 'apply', * APPLY (v -> currentDatabase()), x
 FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_05951_*.tsv', 'TSV', 'x UInt64')
 SETTINGS parallel_distributed_insert_select = 2, log_comment = '05951_2l';
