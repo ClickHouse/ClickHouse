@@ -845,6 +845,7 @@ endif()
 
 target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::zstd)
 target_link_libraries(clickhouse_common_io PUBLIC clickhouse_lzma)
+target_link_libraries(clickhouse_common_io PUBLIC clickhouse_bzip2)
 
 if (TARGET ch_contrib::pocketfft)
     target_link_libraries(clickhouse_common_io PUBLIC ch_contrib::pocketfft)
@@ -925,7 +926,7 @@ endif()
 
 
 if (TARGET ch_contrib::azure_sdk)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::azure_sdk)
+    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::azure_sdk PRIVATE clickhouse_xml Poco::XML)
     target_link_libraries(dbms PRIVATE ch_contrib::azure_sdk)
 endif()
 
@@ -987,10 +988,6 @@ target_link_libraries(dbms PUBLIC boost::context)
 
 if (TARGET ch_contrib::stemmer)
     target_link_libraries(dbms PUBLIC ch_contrib::stemmer)
-endif()
-
-if (TARGET ch_contrib::bzip2)
-    target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::bzip2)
 endif()
 
 if (TARGET ch_contrib::libarchive)
