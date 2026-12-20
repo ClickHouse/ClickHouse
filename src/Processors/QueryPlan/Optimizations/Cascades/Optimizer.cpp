@@ -167,7 +167,8 @@ CascadesOptimizer::CascadesOptimizer(QueryPlan & query_plan_, const QueryPlanOpt
     const auto & query_parameters = getQueryContextOrThrow()->getQueryParameters();
     if (auto it = query_parameters.find(CascadesParams::STATISTICS); it != query_parameters.end())
     {
-        imported_statistics = parseImportedStatistics(it->second);
+        const auto scope = query_parameters.find(CascadesParams::STATISTICS_SCOPE);
+        imported_statistics = parseImportedStatistics(it->second, scope == query_parameters.end() ? "all" : scope->second);
         group_identities.emplace(memo, optimization_settings.query_folded_constants.get());
         statistics_derivation.setImportedStatistics(*imported_statistics, *group_identities);
     }
@@ -471,13 +472,15 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
     const bool has_pins_parameter = query_parameters.contains(CascadesParams::CHOOSE);
     const DecisionKey root_key{subtree_root_group_id, required_properties};
     std::optional<DecisionLabels> labels;
-    std::optional<Fingerprints> fingerprints;
+    Fingerprints * fingerprints = nullptr;
     String plan_fingerprint;
     std::optional<PlanPins> pins;
     if (report_level > 0 || has_pins_parameter)
     {
         labels.emplace(memo, root_key);
-        fingerprints.emplace(memo, optimization_settings.query_folded_constants.get());
+        if (!group_identities)
+            group_identities.emplace(memo, optimization_settings.query_folded_constants.get());
+        fingerprints = &*group_identities;
         plan_fingerprint = fingerprints->ofPlan(subtree_root_group_id);
     }
     if (has_pins_parameter)
@@ -686,10 +689,8 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
             report.text += "\n";
         if (report_level >= 3)
         {
-            /// The identities that looked up the imported statistics, so a replay names its groups as the export did.
-            Fingerprints & identities = group_identities ? *group_identities : *fingerprints;
             report.text += formatStatisticsBundle(
-                memo, identities, plan_label, memo.getContext().cluster_node_count, cost_config, statistics_derivation.getImportedGroups());
+                memo, *fingerprints, plan_label, memo.getContext().cluster_node_count, cost_config, statistics_derivation.getImportedGroups());
         }
         else
             report.text += formatChoicesReport(memo, cost_config, *labels, *fingerprints, extracted_nodes, plan_label, pins, report_level);

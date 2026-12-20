@@ -1,0 +1,38 @@
+A cross join first: pe_a and pe_c have no join condition
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──JoinLogical
+   │  Join: pe_a[no_stats~100] × pe_c[no_stats~5] ⋈ pe_b[no_stats~100]
+   │  ResultRows: ~~500
+   │  Type: INNER
+   │  Strictness: ALL
+   │  Locality: UNSPECIFIED
+   │  Expression: equals(__table1.x, __table2.x) AND equals(__table2.y, __table3.y)
+   ├──JoinLogical
+   │  │  Join: pe_a[no_stats~100] × pe_c[no_stats~5]
+   │  │  ResultRows: ~~500
+   │  │  Type: CROSS
+   │  │  Strictness: ALL
+   │  │  Locality: UNSPECIFIED
+   │  │  Expression: 
+   │  ├──ReadFromMergeTree (default.pe_a)
+   │  │     Read type: Default
+   │  │     Parts: 1 | Granules: 1
+   │  │     Output: x
+   │  └──ReadFromMergeTree (default.pe_c)
+   │        Read type: Default
+   │        Parts: 1 | Granules: 1
+   │        Output: y
+   └──ReadFromMergeTree (default.pe_b)
+         Read type: Default
+         Parts: 1 | Granules: 1
+         Output: x, y
+50
+1	0
+An order that cannot be read
+Without a pin
+50

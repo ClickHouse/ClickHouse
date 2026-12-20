@@ -4,6 +4,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/StatisticsBundle.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderBitSet.h>
+#include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderDP.h>
 #include <Processors/QueryPlan/Optimizations/calculateStepContentHash.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -382,14 +383,33 @@ void nameRelations(VectorWithMemoryTracking<RelationStats> & relation_stats, con
             stats.table_name = fmt::format("{}#{}", stats.table_name, ++position_of_name[stats.table_name]);
 }
 
-UInt64 relationContentHash(const QueryPlan::Node & node)
+namespace
+{
+
+UInt64 relationContentHash(const QueryPlan::Node & node, const QueryFoldedConstantsCache * folded_constants)
 {
     SipHash hash;
-    hash.update(QueryPlanOptimizations::calculateStepContentHash(*node.step, /*folded_constants=*/ nullptr));
+    hash.update(QueryPlanOptimizations::calculateStepContentHash(*node.step, folded_constants));
     hash.update(node.children.size());
     for (const auto * child : node.children)
-        hash.update(relationContentHash(*child));
+        hash.update(relationContentHash(*child, folded_constants));
     return hash.get64();
+}
+
+}
+
+VectorWithMemoryTracking<UInt64> relationContentHashes(
+    const VectorWithMemoryTracking<QueryPlan::Node *> & inputs, const QueryPlanOptimizationSettings & optimization_settings)
+{
+    VectorWithMemoryTracking<UInt64> result;
+    const auto context = CurrentThread::tryGetQueryContext();
+    const bool exported = optimization_settings.cascades_choices_report && optimization_settings.cascades_choices_level >= 3;
+    const bool imported = context && context->getQueryParameters().contains(CascadesParams::STATISTICS);
+    if (!exported && !imported)
+        return result;
+    for (const auto * input : inputs)
+        result.push_back(relationContentHash(*input, optimization_settings.query_folded_constants.get()));
+    return result;
 }
 
 void applyImportedRelationStatistics(QueryGraph & query_graph, const VectorWithMemoryTracking<UInt64> & relation_hashes)
@@ -401,28 +421,16 @@ void applyImportedRelationStatistics(QueryGraph & query_graph, const VectorWithM
     const auto parameter = query_parameters.find(CascadesParams::STATISTICS);
     if (parameter == query_parameters.end())
         return;
-    const auto imported = parseImportedStatistics(parameter->second);
-    if (imported.relations.empty())
-        return;
+    const auto imported = parseImportedStatistics(parameter->second, "all");
 
-    VectorWithMemoryTracking<String> graph_leaves;
-    for (size_t relation = 0; relation < query_graph.relation_stats.size(); ++relation)
-        std::ranges::move(leafNames(query_graph, relation), std::back_inserter(graph_leaves));
-    std::ranges::sort(graph_leaves);
-
-    /// An estimate applies to a plain relation of its name in a graph whose tables all are in its exported graph: the
-    /// exported graph is the whole join, and the query can split it into several graphs.
     size_t applied = 0;
     for (const auto & relation : imported.relations)
     {
-        if (!relation.hash && !std::ranges::includes(relation.graph, graph_leaves))
-            continue;
         for (size_t index = 0; index < query_graph.relation_stats.size(); ++index)
         {
             auto & stats = query_graph.relation_stats[index];
-            if (stats.composite || relationName(query_graph, index) != relation.stats.table_name)
-                continue;
-            if (relation.hash && (index >= relation_hashes.size() || relation_hashes[index] != relation.hash))
+            if (stats.composite || index >= relation_hashes.size() || relation_hashes[index] != relation.hash
+                || relationName(query_graph, index) != relation.stats.table_name)
                 continue;
             stats.estimated_rows = relation.stats.estimated_rows;
             stats.column_stats = toLocalColumnNames(relation.stats.column_stats, stats.column_stats);
@@ -496,17 +504,18 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
     if (parameter == query_parameters.end())
         return nullptr;
 
+    /// An order names a relation by its tables, so two relations with the same tables cannot be told apart. A table can
+    /// still be both a relation and a table inside another relation that a lower graph joined.
     UnorderedMapWithMemoryTracking<String, size_t> relation_of_leaves;
     VectorWithMemoryTracking<String> graph_leaves;
-    bool names_repeat = false;
+    bool relations_repeat = false;
     for (size_t relation = 0; relation < query_graph.relation_stats.size(); ++relation)
     {
         auto leaves = leafNames(query_graph, relation);
-        names_repeat |= !relation_of_leaves.emplace(leafKey(leaves), relation).second;
+        relations_repeat |= !relation_of_leaves.emplace(leafKey(leaves), relation).second;
         std::ranges::move(leaves, std::back_inserter(graph_leaves));
     }
     std::ranges::sort(graph_leaves);
-    names_repeat |= std::ranges::adjacent_find(graph_leaves) != graph_leaves.end();
 
     /// Whether an order names all tables of the graph: then it was meant for the graph, and the graph without an order is
     /// worth a warning.
@@ -528,9 +537,9 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
         if (!subtree || !hasRelationsAsSubtrees(*subtree, relation_of_leaves))
             continue;
 
-        if (names_repeat)
+        if (relations_repeat)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Cannot force the join order '{}' of `{}`: relations of the join graph have the same name; give them aliases",
+                "Cannot force the join order '{}' of `{}`: two relations of the join graph have the same tables; give them aliases",
                 order_text, CascadesParams::JOIN_ORDER);
         if (query_graph.requires_conflict_detector)
         {

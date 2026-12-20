@@ -6,29 +6,28 @@
 namespace DB
 {
 
+struct QueryPlanOptimizationSettings;
+
 /// A join order given by the query parameter `_internal_join_order` instead of the search, so the order of a query can
 /// be forced without a change of its text.
 ///
-/// The value has one order for each join graph to force, separated by `;` or a new line, in the notation of the
-/// `Join` line of `EXPLAIN`: `R0 ⋈ (partsupp ⋈ part ⋈ (supplier ⋈ (nation ⋈ region)))`. A join is left-associative,
-/// parentheses group, and the left operand is the left (probe) side. Any join symbol of `EXPLAIN` (`⋈`, `⟕`, `×`,
-/// ...) separates the operands: the kind of each join comes from the query, not from the symbol. A relation is named
-/// as in `EXPLAIN` (see `nameRelations`); an estimate in square brackets after a name (`part[132000]`) is
-/// ignored, so a line of `EXPLAIN` can be copied as it is. An order applies to the graph whose relations it names,
-/// all of them, each once.
+/// The value has one order per line (or separated by `;`) in the notation of the `Join` line of `EXPLAIN`, which can be
+/// copied as it is: `{partsupp, supplier} ⋈ (part ⋈ (nation ⋈ region))`. A join is left-associative and parentheses
+/// group; any join symbol separates two operands, and the kind of each join comes from the query; an estimate in square
+/// brackets after a name is ignored. Relations are named as `nameRelations` names them. An order applies to a graph when
+/// a part of it has exactly the tables of the graph and keeps each relation of the graph together. The order fixes which
+/// relations each join joins; the sides of each join are chosen as without an order. Two operands without a join
+/// condition between them become a cross join, except in a graph with outer, semi or anti joins.
 ///
-/// Returns null when the parameter has no order for this graph. Throws `BAD_ARGUMENTS` when the order cannot be built:
-/// a graph whose relation names repeat, or a join that the kinds of the query forbid in this order. In a graph that needs
-/// the conflict detector (some outer, semi or anti joins) DPsub builds the joins of the order, and the conflict detector
-/// decides whether the order is allowed and the kind of each join. Two operands without a join condition between them become
-/// a cross join.
+/// Returns null when no order applies; `JoinOrderPinsNotApplied` counts a graph whose tables an order names all the same.
+/// Throws `BAD_ARGUMENTS` when an order applies but the query does not allow it: two relations with the same tables, a
+/// join that the outer, semi or anti joins forbid (decided by the conflict detector of DPsub where the graph needs it), or
+/// a join that leaves a condition unapplied.
 DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph);
 
 /// Replaces the estimates of the relations of the graph with the ones in the `relations` of the query parameter
-/// `_internal_cascades_statistics` (`StatisticsBundle.h`) for a graph with the same relation names, so the join order
-/// search and the decisions after it see the estimates of the service that exported them.
-/// `relation_hashes` are `relationContentHash` of the relations: an estimate with a hash applies to the relation with
-/// that hash, one without a hash to a relation of its name.
+/// `_internal_cascades_statistics` (`StatisticsBundle.h`) with the same name and hash (`relationContentHashes`), so
+/// the join order search and the decisions after it see the estimates of the service that exported them.
 void applyImportedRelationStatistics(QueryGraph & query_graph, const VectorWithMemoryTracking<UInt64> & relation_hashes);
 
 /// Names the relations of a join graph so that a join order can address each of them, the same in every planning of the
@@ -36,7 +35,9 @@ void applyImportedRelationStatistics(QueryGraph & query_graph, const VectorWithM
 /// or `R<n>` if it reads no table, and relations with the same name get their position among them, `{customer, date_dim}#2`.
 void nameRelations(VectorWithMemoryTracking<RelationStats> & relation_stats, const VectorWithMemoryTracking<QueryPlan::Node *> & inputs);
 
-/// A hash of the content of the steps of the plan of a relation, the same in every planning of the query.
-UInt64 relationContentHash(const QueryPlan::Node & node);
+/// For each relation, a hash of the content of the steps of its plan, the same in every planning of the query; they tell
+/// the copies of a table or a subquery apart in a statistics bundle. Empty when no bundle is exported or imported.
+VectorWithMemoryTracking<UInt64> relationContentHashes(
+    const VectorWithMemoryTracking<QueryPlan::Node *> & inputs, const QueryPlanOptimizationSettings & optimization_settings);
 
 }

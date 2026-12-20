@@ -136,7 +136,8 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
             deriveStatistics(input.group_id);
     }
 
-    /// After the inputs: the cost of an expression reads the statistics of its inputs as well.
+    /// The inputs get their statistics first also when this group imports its own: the cost of an expression of this
+    /// group reads them.
     if (tryImportStatistics(group_id, /*from_storage=*/ expression->inputs.empty()))
         return;
 

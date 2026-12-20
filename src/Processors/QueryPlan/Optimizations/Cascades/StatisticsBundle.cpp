@@ -4,14 +4,17 @@
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/RelationEstimateInfo.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Cost.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/PlanChoices.h>
 #include <Common/Exception.h>
+#include <Common/config_version.h>
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <base/EnumReflection.h>
 #include <re2/re2.h>
 
 #include <Poco/JSON/Array.h>
@@ -19,6 +22,7 @@
 #include <Poco/JSON/Parser.h>
 
 #include <algorithm>
+#include <charconv>
 #include <sstream>
 
 namespace DB
@@ -27,13 +31,23 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
 {
 
 constexpr int BUNDLE_VERSION = 1;
+
+template <typename Enum>
+Enum enumFromJSON(const Poco::JSON::Object & object, const String & key)
+{
+    const auto value = object.getValue<UInt32>(key);
+    const auto result = magic_enum::enum_cast<Enum>(static_cast<std::underlying_type_t<Enum>>(value));
+    if (!result)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown value {} of \"{}\"", value, key);
+    return *result;
+}
 
 Poco::JSON::Object::Ptr columnToJSON(const ColumnStats & column)
 {
@@ -57,7 +71,7 @@ ColumnStats columnFromJSON(const Poco::JSON::Object & object)
 {
     ColumnStats column;
     column.num_distinct_values = object.getValue<UInt64>("ndv");
-    column.ndv_provenance.origin = static_cast<ColumnStatsOrigin>(object.getValue<UInt32>("ndv_origin"));
+    column.ndv_provenance.origin = enumFromJSON<ColumnStatsOrigin>(object, "ndv_origin");
     column.ndv_provenance.transformations = static_cast<UInt16>(object.getValue<UInt32>("ndv_transformations"));
     column.avg_bytes = object.getValue<Float64>("avg_bytes");
     if (object.has("min"))
@@ -66,7 +80,7 @@ ColumnStats columnFromJSON(const Poco::JSON::Object & object)
         column.max_value = Field::restoreFromDump(object.getValue<String>("max"));
     if (object.has("null_fraction"))
         column.null_fraction = object.getValue<Float64>("null_fraction");
-    column.range_provenance.origin = static_cast<ColumnStatsOrigin>(object.getValue<UInt32>("range_origin"));
+    column.range_provenance.origin = enumFromJSON<ColumnStatsOrigin>(object, "range_origin");
     column.range_provenance.transformations = static_cast<UInt16>(object.getValue<UInt32>("range_transformations"));
     return column;
 }
@@ -106,8 +120,7 @@ Poco::JSON::Object::Ptr relationToJSON(const RelationEstimateInfo & relation, co
     Poco::JSON::Object::Ptr object = new Poco::JSON::Object(Poco::JSON_PRESERVE_KEY_ORDER);
     object->set("order", order);
     object->set("name", relation.name);
-    if (relation.content_hash)
-        object->set("hash", fmt::format("{:016x}", relation.content_hash));
+    object->set("hash", fmt::format("{:016x}", relation.content_hash));
     if (relation.estimated_rows)
         object->set("rows", *relation.estimated_rows);
     object->set("source", static_cast<UInt32>(relation.source));
@@ -127,7 +140,7 @@ RelationStats relationFromJSON(const Poco::JSON::Object & object)
     stats.table_name = object.getValue<String>("name");
     if (object.has("rows"))
         stats.estimated_rows = object.getValue<UInt64>("rows");
-    stats.source = static_cast<RowEstimateSource>(object.getValue<UInt32>("source"));
+    stats.source = enumFromJSON<RowEstimateSource>(object, "source");
     stats.imprecise_estimate = object.getValue<bool>("imprecise");
     stats.rows_exact = object.getValue<bool>("rows_exact");
     stats.estimate_assumes_unique_key = object.getValue<bool>("unique_key");
@@ -221,6 +234,9 @@ String formatStatisticsBundle(
 {
     Poco::JSON::Object bundle(Poco::JSON_PRESERVE_KEY_ORDER);
     bundle.set("version", BUNDLE_VERSION);
+    /// The identities and the estimates depend on the code, so a bundle replays exactly only on the same build.
+    bundle.set("server_version", VERSION_STRING);
+    bundle.set("git_hash", VERSION_GITHASH);
     bundle.set("plan", plan_label);
     bundle.set("node_count", node_count);
     Poco::JSON::Parser parser;
@@ -244,8 +260,9 @@ String formatStatisticsBundle(
             const auto order = join->getReadableRelationName();
             if (!order.empty())
                 join_orders->add(order);
+            /// Without a hash (the join order search did not plan this join) the import could not find the relation.
             for (const auto * relation : {&join->getLeftRelation(), &join->getRightRelation()})
-                if (!relation->composite && !relation->name.empty())
+                if (!relation->composite && relation->content_hash)
                     relations->add(relationToJSON(*relation, order));
         }
         if (const auto * read = typeid_cast<const ReadFromMergeTree *>(group->logical_expressions.front()->getQueryPlanStep()))
@@ -254,15 +271,16 @@ String formatStatisticsBundle(
         if (!group->statistics)
             continue;
         const String id = fingerprints.ofGroup(group_id);
-        const String statistics_text = stringify(*statisticsToJSON(*group->statistics));
+        const auto statistics = statisticsToJSON(*group->statistics);
+        const String statistics_text = stringify(*statistics);
         if (auto [it, inserted] = statistics_of_id.emplace(id, statistics_text); !inserted && it->second != statistics_text)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Two memo groups with the identity {} have different statistics; the bundle could not name them apart", id);
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Two memo groups with the identity {} have different statistics, so a bundle cannot name them apart", id);
         Poco::JSON::Object::Ptr entry = new Poco::JSON::Object(Poco::JSON_PRESERVE_KEY_ORDER);
         entry->set("id", id);
         entry->set("step", group->logical_expressions.front()->getQueryPlanStep()->getName());
         entry->set("imported", imported_groups.contains(group_id));
-        entry->set("statistics", statisticsToJSON(*group->statistics));
+        entry->set("statistics", statistics);
         groups->add(entry);
     }
     bundle.set("join_orders", join_orders);
@@ -272,53 +290,56 @@ String formatStatisticsBundle(
     return stringify(bundle);
 }
 
-ImportedStatistics parseImportedStatistics(const String & json)
+ImportedStatistics parseImportedStatistics(const String & bundle, std::string_view scope)
 {
+    ImportedStatistics result;
+    if (scope == "leaves")
+        result.only_leaves = true;
+    else if (scope != "all")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown value '{}' of `{}`, expected 'all' or 'leaves'", scope,
+            CascadesParams::STATISTICS_SCOPE);
     try
     {
-        Poco::JSON::Parser parser;
-        auto root = parser.parse(json).extract<Poco::JSON::Object::Ptr>();
-        if (!root || !root->has("version") || root->getValue<int>("version") != BUNDLE_VERSION)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected \"version\": {}", BUNDLE_VERSION);
-
-        ImportedStatistics result;
-        const String scope = root->has("scope") ? root->getValue<String>("scope") : "all";
-        if (scope == "leaves")
-            result.only_leaves = true;
-        else if (scope != "all")
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown \"scope\": '{}', expected 'all' or 'leaves'", scope);
-
-        auto groups = root->getObject("groups");
-        if (!groups)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected an object \"groups\"");
-        for (const auto & id : groups->getNames())
-            result.statistics_of_group[id] = statisticsFromJSON(*groups->getObject(id));
-        if (auto relations = root->getArray("relations"))
+        std::string_view rest = bundle;
+        while (!rest.empty())
         {
-            for (size_t i = 0; i < relations->size(); ++i)
+            const size_t end = rest.find('\n');
+            const std::string_view line = rest.substr(0, end);
+            rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
+            if (line.find_first_not_of(" \t\r") == std::string_view::npos)
+                continue;
+
+            Poco::JSON::Parser parser;
+            auto root = parser.parse(String(line)).extract<Poco::JSON::Object::Ptr>();
+            if (!root || !root->has("version") || root->getValue<int>("version") != BUNDLE_VERSION)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected \"version\": {} in each line", BUNDLE_VERSION);
+            auto groups = root->getArray("groups");
+            for (size_t i = 0; groups && i < groups->size(); ++i)
+            {
+                auto group = groups->getObject(static_cast<unsigned>(i));
+                result.statistics_of_group[group->getValue<String>("id")] = statisticsFromJSON(*group->getObject("statistics"));
+            }
+            auto relations = root->getArray("relations");
+            for (size_t i = 0; relations && i < relations->size(); ++i)
             {
                 auto relation = relations->getObject(static_cast<unsigned>(i));
-                ImportedRelation imported;
-                auto graph = relation->getArray("graph");
-                for (size_t j = 0; graph && j < graph->size(); ++j)
-                    imported.graph.push_back(graph->getElement<String>(static_cast<unsigned>(j)));
-                std::ranges::sort(imported.graph);
+                auto & imported = result.relations.emplace_back();
                 imported.stats = relationFromJSON(*relation);
-                if (relation->has("hash"))
-                    imported.hash = std::stoull(relation->getValue<String>("hash"), nullptr, 16);
-                result.relations.push_back(std::move(imported));
+                const auto hash = relation->getValue<String>("hash");
+                if (std::from_chars(hash.data(), hash.data() + hash.size(), imported.hash, 16).ptr != hash.data() + hash.size())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse the relation hash '{}'", hash);
             }
         }
         return result;
     }
     catch (Exception & e)
     {
-        e.addMessage("While parsing the query parameter `_internal_cascades_statistics`");
+        e.addMessage("While parsing the query parameter `{}`", CascadesParams::STATISTICS);
         throw;
     }
     catch (const Poco::Exception & e)
     {
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse the query parameter `_internal_cascades_statistics`: {}", e.displayText());
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse the query parameter `{}`: {}", CascadesParams::STATISTICS, e.displayText());
     }
 }
 

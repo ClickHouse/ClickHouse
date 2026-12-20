@@ -79,8 +79,8 @@ private:
     StackWithMemoryTracking<OptimizationTaskPtr> tasks;
     CostEstimator cost_estimator;
     StatisticsDerivation statistics_derivation;
-    /// The statistics of `_internal_cascades_statistics`, and the identities of the groups that look them up. The
-    /// export of `EXPLAIN cascades_choices = 3` uses the same identities.
+    /// The statistics of `_internal_cascades_statistics`, and the identities of the groups, which name the groups for the
+    /// import, the export of `EXPLAIN cascades_choices = 3` and the pins.
     std::optional<ImportedStatistics> imported_statistics;
     std::optional<Fingerprints> group_identities;
 };
