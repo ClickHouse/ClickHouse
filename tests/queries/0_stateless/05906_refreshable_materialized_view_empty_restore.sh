@@ -36,3 +36,4 @@ ${CLICKHOUSE_CLIENT} -q "SELECT countSubstrings(create_table_query, ' EMPTY') FR
 
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE mv_restored SYNC"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE mv SYNC"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE src SYNC"

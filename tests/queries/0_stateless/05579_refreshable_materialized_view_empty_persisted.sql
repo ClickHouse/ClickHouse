@@ -48,3 +48,7 @@ WHERE database = currentDatabase() AND name = 'plain_empty';
 
 DROP TABLE mv_empty SYNC;
 DROP TABLE mv_not_empty SYNC;
+DROP TABLE dst_empty SYNC;
+DROP TABLE dst_not_empty SYNC;
+DROP TABLE plain_empty SYNC;
+DROP TABLE src SYNC;
