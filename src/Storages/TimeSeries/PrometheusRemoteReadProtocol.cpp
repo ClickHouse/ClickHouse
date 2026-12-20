@@ -88,7 +88,8 @@ namespace
 
     /// The function builds a SELECT query for reading time series:
     /// SELECT timeSeriesGroupToTags(group) AS tags, timeSeriesGroupArray(samples) AS samples [, timeSeriesGroupArray(histograms) AS histograms]
-    /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time, max_time, 'samples')
+    /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time = ..., max_time = ...,
+    ///                         return_columns = 'samples', store_tags_in_context = true)
     /// GROUP BY timeSeriesIdToGroup(id) AS group
     /// The table function returns the columns `timestamp` and `value` instead of `samples` for a table storing one sample per row
     /// (see `TimeSeriesSettings::hasBucketedSamples`), then the samples are merged with timeSeriesGroupArray(timestamp, value).
@@ -139,9 +140,8 @@ namespace
         }
 
         {
-            /// FROM timeSeriesSelector(time_series_storage_id, "label_matchers", min_time, max_time, return_columns, true):
-            /// the query reads the tags of the time series with timeSeriesGroupToTags, so the selector registers them:
-            /// store_tags_in_context = true, the 7th positional argument.
+            /// The query reads the tags of the time series with `timeSeriesGroupToTags`, so the selector registers them
+            /// (`store_tags_in_context = true`).
             auto table_exp = make_intrusive<ASTTableExpression>();
             table_exp->table_function = makeASTFunction(
                 "timeSeriesSelector",

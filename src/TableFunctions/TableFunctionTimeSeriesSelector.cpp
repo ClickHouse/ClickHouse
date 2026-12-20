@@ -1,6 +1,5 @@
 #include <TableFunctions/TableFunctionTimeSeriesSelector.h>
 
-#include <Analyzer/TableFunctionNode.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <Parsers/ASTFunction.h>
@@ -30,8 +29,7 @@ void TableFunctionTimeSeriesSelector::parseArguments(const ASTPtr & ast_function
 
 VectorWithMemoryTracking<size_t> TableFunctionTimeSeriesSelector::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
 {
-    /// getConfiguration reads the named arguments (`name = value`) unresolved from the AST of the call itself; the positional
-    /// database, table and selector go through the ordinary analysis, which keeps them as they are written unless they resolve to a constant.
+    /// The name in `name = value` is the name of an argument, not a column or an alias.
     VectorWithMemoryTracking<size_t> result;
     appendNamedArgumentIndexes(query_node_table_function, result);
     return result;

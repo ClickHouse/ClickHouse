@@ -60,9 +60,11 @@ ts_old m [1000, 3000]	1	0	0	0
 -- store_tags_in_context = true returns the same samples as the default
 1
 1
--- store_tags_in_context = true by name
-1
 -- the default does not register the tags
+-- tags with store_tags_in_context = true registers the tags too
+1
+1
+1
 -- join tags with samples by id
 {'__name__':'http_requests','instance':'host1:8080','job':'crawler','region':'eu'}	3
 {'__name__':'http_requests','instance':'host2:8080','job':'crawler'}	7
@@ -79,16 +81,11 @@ samples	Array(Tuple(DateTime64(3), Float64))
 {'__name__':'h','kind':'mixed'}
 ts_hist h [0, 1000]	3	3	0	0
 1	3	0
--- wrong return_columns
--- wrong store_tags_in_context
--- an argument given both positionally and by name
--- an unknown argument by name
--- an argument by name given more than once
--- min_time greater than max_time
--- too few arguments
--- the table by name is required
--- the selector by name is required
+-- wrong arguments
 -- a table of version 14 with bucketed tags
 3
 {'__name__':'m','host':'h1'}
-ts_bucketed m	1	1	0	0
+1
+0
+1
+ts_bucketed m [0, 300000]	1	1	0	0

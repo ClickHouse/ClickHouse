@@ -64,8 +64,8 @@ public:
         };
         ReturnColumns return_columns = ReturnColumns::Tags;
 
-        /// Whether the tags of the time series are registered for timeSeriesIdToTags() (the argument `store_tags_in_context`
-        /// of the table function); the returned samples don't depend on it.
+        /// Whether the tags of the time series are registered for `timeSeriesIdToTags` (the argument `store_tags_in_context`
+        /// of the table function); the returned rows don't depend on it.
         bool store_tags_in_context = false;
     };
 
