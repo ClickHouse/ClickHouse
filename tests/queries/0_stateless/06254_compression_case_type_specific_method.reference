@@ -1,0 +1,63 @@
+-- T64 case that first matches on a merge
+all_1_1_0	LZ4
+all_2_2_0	LZ4
+all_3_3_0	LZ4
+all_1_3_1	FirstApplicable(T64, LZ4)
+f	f	['LZ4']
+i	i	['T64']
+s	s	['LZ4']
+s	s.size	['LZ4']
+30	435
+1
+all_1_3_1	FirstApplicable(T64, LZ4)
+f	0.	7.25	30
+i	0	29	30
+s	\N	\N	30
+1
+CODEC(LZ4)
+CODEC(LZ4)
+-- T64 case that first matches on a merge, only columns of a type T64 applies to
+all_1_1_0	LZ4
+all_2_2_0	LZ4
+all_3_3_0	LZ4
+all_1_3_1	FirstApplicable(T64, LZ4)
+i	i	['T64']
+30	435
+1
+all_1_3_1	FirstApplicable(T64, LZ4)
+i	0	29	30
+1
+CODEC(LZ4)
+CODEC(LZ4)
+-- FPC case
+test
+compact	FirstApplicable(FPC, LZ4)
+wide	FirstApplicable(FPC, LZ4)
+f	f	['FPC']
+s	s	['LZ4']
+s	s.size	['LZ4']
+10	11.25	10
+-- FPC case after a zstd case: the other columns use the codec of the zstd case
+FirstApplicable(FPC, ZSTD(1))
+f	f	['FPC']
+s	s	['ZSTD']
+s	s.size	['ZSTD']
+10	11.25	10
+-- T64 case then FPC case: each column uses the last matching case that applies to its type
+FirstApplicable(FPC, T64, LZ4)
+f	f	['FPC']
+i	i	['T64']
+s	s	['LZ4']
+s	s.size	['LZ4']
+FirstApplicable(FPC, T64, LZ4)
+10	45	11.25	10
+-- FPC case then zstd case: the zstd case is used for every column
+ZSTD(1)
+f	f	['ZSTD']
+s	s	['ZSTD']
+s	s.size	['ZSTD']
+-- 512 matching Delta cases: one FirstApplicable, and the part is loaded after a restart
+1	512	1
+1	1
+0
+146	8
