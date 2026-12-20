@@ -1,0 +1,276 @@
+---
+slug: /data-compression/adaptive-codec-selection
+title: 'الاختيار التكيفي لمرمّز الضغط'
+sidebarTitle: 'الاختيار التكيفي لمرمّز الضغط'
+description: 'كيف يختار ClickHouse تلقائيًا مرمّز ضغط لكل كتلة من كتل العمود'
+keywords: ['compression', 'codec', 'adaptive', 'T64', 'ALP']
+doc_type: 'guide'
+---
+
+بدءًا من ClickHouse 26.12، يُفعَّل الاختيار التكيفي لمرمّز الضغط (ACS) افتراضيًا (ويتحكم فيه الإعداد [`enable_adaptive_codec_selection`](/ar/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection)). يختار ClickHouse تلقائيًا مرمّز ضغط لكل كتلة من كتل العمود، دون الحاجة إلى إجراء أي تغييرات على جداولك.
+
+يمكن للمرمّزات الخفيفة التي تراعي نوع البيانات، مثل `T64` و`ALP`، تقليص حجم الأعمدة الملائمة لها عدة أضعاف. ويتطلب اختيارها يدويًا معرفة مسبقة ببياناتك، وغالبًا ما يفقد المرمّز الثابت أفضليته مع تغيّر البيانات. يجرّب الاختيار التكيفي لمرمّز الضغط هذه المرمّزات على بياناتك، كتلة تلو الأخرى. وفيما يلي أبرز المزايا:
+
+* يصغر حجم الأعمدة حين يكون المرمّز الخفيف مفيدًا، ويبقى كما هو خلاف ذلك. ينخفض حجم [جدول أبراج الاتصالات الخلوية أدناه](#worked-example) بنسبة 15.7%.
+* تصبح الاستعلامات أسرع في كثير من الأحيان. فالكتلة الأصغر تعني بيانات أقل للقراءة، وعادةً ما يتطلب فك الترميز باستخدام المرمّزات الخفيفة موارد أقل مقارنةً بالمرمّز الافتراضي `LZ4` أو `ZSTD`.
+* تحافظ عمليات الإدراج على سرعتها السابقة.
+* يمكنك تعطيله في أي وقت، وتظل جميع البيانات قابلة للقراءة.
+
+## شاهد كيف يعمل {#see-it-work}
+
+أنشئ جدولًا دون أي عبارة `CODEC`، ثم أدرج دفعتين وادمجهما:
+
+```sql
+CREATE TABLE adaptive
+(
+    time DateTime,
+    user_id UInt64
+)
+ENGINE = MergeTree
+ORDER BY time
+SETTINGS min_bytes_for_wide_part = 0;
+
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 1000000 + number, cityHash64(1000000 + number) FROM numbers(1000000);
+
+OPTIMIZE TABLE adaptive;
+```
+
+تُظهر دالة الجدول [`mergeTreeCodecBlockCounts`](/ar/reference/functions/table-functions/mergeTreeCodecBlockCounts) المرمِّز الذي تستخدمه كتل كل عمود. ولا تُعيد أعداد مرات الظهور لأجزاء البيانات `Compact`، ولهذا يُضبط الإعداد `min_bytes_for_wide_part = 0` في الجدول، فتُكتب أجزاء البيانات الصغيرة بصيغة `Wide` أيضًا. أما ACS نفسه فيعمل بكلتا الصيغتين.
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
+```
+
+```text
+   ┌─column──┬─codec_block_counts─┐
+1. │ time    │ {'T64, LZ4':123}   │
+2. │ user_id │ {'NONE':245}       │
+   └─────────┴────────────────────┘
+```
+
+`codec_block_counts` خريطة تربط كل مرمِّز بعدد الكتل المضغوطة المكتوبة باستخدامه. ويشير المفتاح الذي يتضمن عدة أسماء، مثل `'T64, LZ4'`، إلى سلسلة من المرمِّزات تُطبَّق بهذا الترتيب. لذا فإن `{'T64, LZ4':123}` يعني أن جميع كتل `time` البالغ عددها 123 رُمِّزت باستخدام `T64` ثم ضُغطت باستخدام `LZ4`، ويعني `{'NONE':245}` أن جميع كتل `user_id` البالغ عددها 245 مخزَّنة دون ضغط.
+
+تزداد قيم `time` باطّراد، لذا لا يتغير داخل الكتلة سوى عدد قليل من البتات. ويخزِّن `T64` تلك البتات فقط، ثم يضغطها `LZ4` أكثر، وهو برنامج الترميز `Default` لجزء بيانات بهذا الحجم الصغير. ويحققان معًا ضغطًا أفضل من `LZ4` وحده في كل كتلة. أما `user_id` فيحتوي على قيم تجزئة لا يستطيع أي مرمِّز تقليص حجمها، لذا تُخزَّن كتله بصورتها الخام.
+
+## آلية العمل {#how-it-works}
+
+ينطبق ACS على column التي تستخدم برنامج الترميز `Default`، أي تلك التي لا تتضمن عبارة `CODEC` أو تتضمن `CODEC(Default)`. ويُتجاهَل أي column يستخدم مرمِّزًا محددًا صراحةً، مثل `CODEC(ZSTD(3))` أو `CODEC(Delta, Default)`.
+
+لكل كتلة من column تنطبق عليه هذه الشروط، يجرّب ClickHouse ما يصل إلى ثلاثة مرمِّزات ويحتفظ بأصغر نتيجة:
+
+1. برنامج الترميز `Default` للجدول، مثل `LZ4` أو `ZSTD(3)`.
+2. المرمِّز الخفيف المناسب لنوع العمود.
+3. المرمِّز الخفيف متبوعًا ببرنامج الترميز `Default`.
+
+تُخزَّن الكتلة بصورتها الخام إذا لم يُقلِّل أيٌّ منها حجمها، ويظهر ذلك بالقيمة `NONE`.
+
+يعتمد المرمِّز الخفيف على نوع العمود:
+
+| نوع العمود                                                                                   | المرمِّز الخفيف                                                                                     |
+| -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| الأعداد الصحيحة حتى 64 بت، والتعدادات، والتواريخ والأوقات، و`Decimal32` و`Decimal64` و`IPv4` | `T64`                                                                                               |
+| `Float32` و`Float64`                                                                         | `ALP`                                                                                               |
+| الأنواع الأخرى، مثل `String`                                                                 | لا يوجد. يُجرَّب برنامج الترميز `Default` فقط. وتشملها أيضًا آلية احتياطية تتمثل في استخدام `NONE`. |
+
+يسرد [المرجع الخاص بـ`CODEC`](/ar/reference/statements/create/table/codec#specialized-codecs) المرمِّزَين `T64` و`ALP` ضمن برامج الترميز المتخصصة.
+
+للحفاظ على سرعة عمليات الدمج، لا تُجرَّب كل كتلة مع كل مرمِّز. في كل مجموعة من الكتل يحدد عددَها الإعداد [`adaptive_codec_selection_period`](/ar/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period)، وقيمته الافتراضية 8، تُختار كتلة واحدة بوصفها عينة، ويُحتفَظ بالمرمِّز الذي يحقق أصغر نتيجة لها لاستخدامه مع الكتل الأخرى. وتُختار أيضًا بوصفها عينة أي كتلة يتراجع معها أداء المرمِّز المختار. عند ضبط الدورة الزمنية على 1، تُجرَّب كل كتلة مع كل مرمِّز. وعندئذ تحصل كل كتلة على أصغر نتيجة، لكن عمليات الدمج تستغرق وقتًا أطول.
+
+<Tip>
+  يعمل ACS أثناء عمليات الدمج والتعديل، التي تُعاد فيها كتابة البيانات على أي حال. لذا فهو لا يُبطئ عمليات الإدراج.
+</Tip>
+
+تكتب عمليات الإدراج دائمًا باستخدام برنامج الترميز `Default`. ولذلك لا يُظهر جزء البيانات المُدرَج حديثًا سوى برنامج الترميز `Default`. وتُخصَّص لكل كتلة فيه مرمِّزاتها عند دمجه. وتبدأ عبارة [`OPTIMIZE TABLE`](/ar/reference/statements/optimize) عملية دمج فورًا، كما في المثال أعلاه.
+
+تُسجِّل كل كتلة المرمِّز الذي كُتبت باستخدامه، لذا لا تتطلب القراءة أي إعداد.
+
+يظل من الضروري ضبط المرمِّزات التي لا يجرّبها ACS، مثل `Delta`، يدويًا. راجع [اختيار مرمّز الضغط المناسب للعمود](/ar/guides/clickhouse/data-modelling/compression/compression-in-clickhouse#choosing-the-right-column-compression-codec).
+
+## إمكانية المراقبة {#observability}
+
+لمتابعة ACS أثناء عمله، أدرج دفعة ثالثة في الجدول المذكور أعلاه. ستبقى هذه الدفعة جزء بيانات منفصلًا حتى عملية الدمج التالية:
+
+```sql
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 2000000 + number, cityHash64(2000000 + number) FROM numbers(1000000);
+```
+
+تعرض [`mergeTreeCodecBlockCounts`](/ar/reference/functions/table-functions/mergeTreeCodecBlockCounts) المرمِّزات وحجم كل عمود في كل جزء بيانات:
+
+```sql
+SELECT part_name, column, codec_block_counts,
+    formatReadableSize(data_compressed_bytes) AS compressed_size,
+    formatReadableSize(data_uncompressed_bytes) AS uncompressed_size
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive')
+ORDER BY part_name, column;
+```
+
+```text
+   ┌─part_name─┬─column──┬─codec_block_counts─┬─compressed_size─┬─uncompressed_size─┐
+1. │ all_1_2_1 │ time    │ {'T64, LZ4':123}   │ 392.12 KiB      │ 7.63 MiB          │
+2. │ all_1_2_1 │ user_id │ {'NONE':245}       │ 15.26 MiB       │ 15.26 MiB         │
+3. │ all_3_3_0 │ time    │ {'LZ4':62}         │ 3.83 MiB        │ 3.81 MiB          │
+4. │ all_3_3_0 │ user_id │ {'LZ4':123}        │ 7.66 MiB        │ 7.63 MiB          │
+   └───────────┴─────────┴────────────────────┴─────────────────┴───────────────────┘
+```
+
+لجزء البيانات المدمج `all_1_2_1` مرمِّزات خاصة به. ولا يزال جزء البيانات الجديد `all_3_3_0` يستخدم المرمِّز الافتراضي `LZ4` لكل كتلة. في جزء البيانات المدمج، تشغل مليونا قيمة من قيم `time` مساحة 392 KiB. أما في جزء البيانات الجديد، فيشغل مليون منها مساحة 3.83 MiB، إلى أن تُعاد كتابتها أثناء عملية دمج.
+
+### قيود `mergeTreeCodecBlockCounts` {#limitations-of-mergetreecodecblockcounts}
+
+هذه قيود دالة الجدول [`mergeTreeCodecBlockCounts`](/ar/reference/functions/table-functions/mergeTreeCodecBlockCounts)، وليست قيودًا على ACS نفسه:
+
+* تُعيد صفًا واحدًا لكل تدفق من تدفقات column في كل جزء بيانات. يحتوي column من النوع `Nullable` أو `String` على أكثر من تدفق واحد. للحصول على صف واحد لكل column، جمِّع حسب `column` واستخدم `sumMap(codec_block_counts)`.
+* تُسمّي المرمِّزات بحسب العائلة، دون وسائط مثل المستوى، لذا يظهر `ZSTD(3)` بالشكل `ZSTD`. وفي الإصدارات الأقدم من 27.1، يظهر بالشكل `ZSTD(1)`.
+* لا تُعيد أي أعداد لأجزاء البيانات ذات الصيغة `Compact`.
+* لا تسرد الإسقاطات، مع أن ACS يعمل داخلها أيضًا. وتتوفر أحجام column الخاصة بها في [`system.projection_parts_columns`](/ar/reference/system-tables/projection_parts_columns) (لأجزاء البيانات ذات الصيغة `Wide` فقط).
+* يؤدي اختيار `codec_block_counts` إلى قراءة ملفات البيانات، لذا تستغرق العملية وقتًا إذا كان الجدول كبيرًا.
+
+## مثال تطبيقي: أبراج الاتصالات الخلوية {#worked-example}
+
+يستخدم هذا المثال مجموعة بيانات [أبراج الاتصالات الخلوية](/ar/get-started/sample-datasets/cell-towers)، التي تضم 43 مليون صف تحتوي على أعداد صحيحة وتواريخ وإحداثيات. حمّل الجدول من الملف المتاح للعامة:
+
+```sql
+CREATE TABLE cell_towers
+(
+    radio Enum8('' = 0, 'CDMA' = 1, 'GSM' = 2, 'LTE' = 3, 'NR' = 4, 'UMTS' = 5),
+    mcc UInt16,
+    net UInt16,
+    area UInt16,
+    cell UInt64,
+    unit Int16,
+    lon Float64,
+    lat Float64,
+    range UInt32,
+    samples UInt32,
+    changeable UInt8,
+    created DateTime,
+    updated DateTime,
+    averageSignal UInt8
+)
+ENGINE = MergeTree
+ORDER BY (radio, mcc, net, created);
+
+INSERT INTO cell_towers SELECT * FROM s3('https://datasets-documentation.s3.amazonaws.com/cell_towers/cell_towers.csv.xz', NOSIGN, 'CSVWithNames');
+```
+
+لمعرفة أثر ACS، أنشئ نسخة مع تعطيل ACS. ثم ادمج بيانات كل جدول من الجدولين في جزء بيانات واحد، لضمان مرور كل كتلة بعملية دمج:
+
+```sql
+CREATE TABLE cell_towers_off AS cell_towers SETTINGS enable_adaptive_codec_selection = 0;
+INSERT INTO cell_towers_off SELECT * FROM cell_towers;
+
+OPTIMIZE TABLE cell_towers FINAL;
+OPTIMIZE TABLE cell_towers_off FINAL;
+```
+
+قارن بين حجمي الجدولين:
+
+```sql
+SELECT name, formatReadableSize(total_bytes) AS size
+FROM system.tables
+WHERE database = currentDatabase() AND name IN ('cell_towers', 'cell_towers_off')
+ORDER BY name;
+```
+
+```text
+   ┌─name────────────┬─size───────┐
+1. │ cell_towers     │ 696.74 MiB │
+2. │ cell_towers_off │ 826.07 MiB │
+   └─────────────────┴────────────┘
+```
+
+باستخدام ACS، ينخفض حجم الجدول بنسبة 15.7%، ويعود معظم هذا الانخفاض إلى أربعة column:
+
+```sql
+SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
+FROM system.columns
+WHERE database = currentDatabase() AND table IN ('cell_towers', 'cell_towers_off') AND name IN ('lat', 'lon', 'created', 'samples')
+ORDER BY name, table;
+```
+
+```text
+   ┌─name────┬─table───────────┬─compressed_size─┐
+1. │ created │ cell_towers     │ 54.73 MiB       │
+2. │ created │ cell_towers_off │ 70.20 MiB       │
+3. │ lat     │ cell_towers     │ 164.29 MiB      │
+4. │ lat     │ cell_towers_off │ 210.36 MiB      │
+5. │ lon     │ cell_towers     │ 169.26 MiB      │
+6. │ lon     │ cell_towers_off │ 214.56 MiB      │
+7. │ samples │ cell_towers     │ 21.88 MiB       │
+8. │ samples │ cell_towers_off │ 31.16 MiB       │
+   └─────────┴─────────────────┴─────────────────┘
+```
+
+حجم `samples` أصغر بنسبة 30%. وحجم كل من `created` و`lat` و`lon` أصغر بنحو 20%. تعرض `mergeTreeCodecBlockCounts` المرمِّزات التي اختيرت لها. وتُظهر `ZSTD(3)` بصيغة `ZSTD`، كما هو موضح في [قيودها](#limitations-of-mergetreecodecblockcounts).
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'cell_towers')
+WHERE column IN ('lat', 'lon', 'created', 'samples')
+ORDER BY column;
+```
+
+```text
+   ┌─column──┬─codec_block_counts───────────────────────┐
+1. │ created │ {'T64, ZSTD':2131,'ZSTD':511}            │
+2. │ lat     │ {'ALP':721,'ALP, ZSTD':2230,'ZSTD':2332} │
+3. │ lon     │ {'ALP':771,'ALP, ZSTD':2146,'ZSTD':2366} │
+4. │ samples │ {'T64':1,'T64, ZSTD':2627,'ZSTD':14}     │
+   └─────────┴──────────────────────────────────────────┘
+```
+
+* يحتوي `samples` على أعداد صغيرة، ويشكّل `created` جزءًا من مفتاح الترتيب. لا تحتاج القيم داخل الكتلة إلا إلى عدد قليل من البتات، وهذا ما يخزّنه `T64`.
+* يخزّن `ALP` قيمة فاصلة عائمة تمثّل في الواقع عددًا عشريًا على هيئة عدد صحيح. ويتفوّق في كتل `lat` و`lon` التي تتألف إحداثياتها جميعًا تقريبًا من ست منازل عشرية أو أقل.
+* يتغيّر المرمِّز المختار على امتداد `lat` أكثر من ألف مرة. ولا يمكن لمرمِّز واحد يُحدَّد لكامل column أن يتكيّف مع البيانات بهذه الطريقة:
+
+<Frame>
+  ![مرمِّز كل كتلة مضغوطة من column المسمّى lat، مع إظهار الكتل التي لا يحقق مرمِّزها أصغر حجم باللون الأسود](/images/data-compression/adaptive_codec_selection_lat_vs_smallest.svg)
+</Frame>
+
+يمثّل كل مربع كتلة مضغوطة واحدة، وتُقرأ المربعات من اليسار إلى اليمين ومن الأعلى إلى الأسفل. يأخذ ACS عينة من كتلة واحدة من كل ثماني كتل، لذا لا يكتب دائمًا أصغر نتيجة. والكتل السوداء البالغ عددها 447، والتي تمثّل 8.5% من column، هي الكتل التي كان سيُختار لها مرمِّز مختلف لو كانت الدورة الزمنية تساوي 1. وهي تجعل حجم `lat` أكبر بنسبة 1.4% من أصغر حجم ممكن له. وعلى مستوى جميع column، يجعل أخذ العينات حجم الجدول بأكمله أكبر بنسبة 1.2% مما لو كانت الدورة الزمنية تساوي 1. ويحقق الإعداد الافتراضي 94% من التوفير الممكن، فيما تتحقق بقية التوفير عند ضبط الدورة الزمنية على 1. لكن عملية دمج هذا الجدول تستغرق عندئذٍ نحو مرة ونصف المدة الأصلية.
+
+## الأسئلة الشائعة {#faq}
+
+### هل يؤدي ذلك إلى إبطاء عمليات الإدراج؟ {#does-it-slow-down-inserts}
+
+لا. تُكتب البيانات عند الإدراج باستخدام برنامج الترميز `Default`. ويعمل ACS لاحقًا، أثناء عمليات الدمج والتعديل.
+
+### هل يغيّر ذلك نتائج الاستعلام؟ {#does-it-change-query-results}
+
+لا. تظل البيانات المقروءة كما هي، وغالبًا ما تكون قراءتها أسرع.
+
+### ماذا يحدث إذا عطّلته؟ {#what-happens-if-i-turn-it-off}
+
+تظل جميع البيانات قابلة للقراءة. وتحتفظ الكتل بالمرمِّز الذي كُتبت به إلى أن تُعيد عملية دمج أو تعديل لاحقة كتابتها باستخدام برنامج الترميز `Default`. لتعطيله على مستوى جدول:
+
+```sql
+ALTER TABLE adaptive MODIFY SETTING enable_adaptive_codec_selection = 0;
+```
+
+### كيف أستثني column واحدًا من ذلك؟ {#how-do-i-keep-one-column-out-of-it}
+
+عيّن مرمِّزًا بشكل صريح للـ column، مثل `CODEC(LZ4)`. لا يُغيَّر أي column عُيِّن له مرمِّز بشكل صريح.
+
+### ما برنامج الترميز `Default` الذي يستخدمه ACS؟ {#what-is-the-default-codec}
+
+افتراضيًا، يُستخدم `LZ4` لأجزاء البيانات التي يقل حجمها عن 100 MiB، و`ZSTD(3)` لأجزاء البيانات الأكبر حجمًا. يمكنك تغييره لجدول معيّن باستخدام الإعداد [`default_compression_codec`](/ar/reference/settings/merge-tree-settings/other#default_compression_codec)، أو للخادم بأكمله ضمن تهيئة [`compression`](/ar/reference/settings/server-settings/settings/other#compression).
+
+### هل تعمل مع `TTL ... RECOMPRESS`؟ {#does-it-work-with-ttl-recompress}
+
+نعم. تكون الأولوية لقاعدة [`RECOMPRESS CODEC(...)`](/ar/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl) تُحدِّد مرمِّزًا صراحةً، مثل `ZSTD(17)`. وتستخدم أجزاء البيانات التي أُعيدت كتابتها بموجب هذه القاعدة ذلك المرمِّز تحديدًا. أما مع `RECOMPRESS CODEC(Default)`، فيظل ACS ساريًا.
+
+### هل يعمل مع مرمِّزات التشفير؟ {#does-it-work-with-encryption-codecs}
+
+لا. إذا تضمّن برنامج الترميز `Default` للجدول مرمِّز تشفير، مثل `AES_128_GCM_SIV`، فإن ClickHouse يتجاوز آلية ACS، فتبقى جميع الكتل مشفَّرة.
+
+### هل يمكن أن يجعل الاستعلام أبطأ؟ {#can-it-make-a-query-slower}
+
+نادرًا. تصبح معظم column أصغر حجمًا وأسرع قراءةً في الوقت نفسه. تُخزَّن البيانات التي لا يمكن ضغطها بأي وسيلة بصورتها الخام، وهي أسرع صيغة للقراءة. والاستثناء الوحيد هو column غير قابل للضغط تقريبًا، لا يوفّر استخدام مرمِّز خفيف معه سوى بضعة بالمئة من الحجم. إذ تتطلب قراءته حينئذٍ خطوة لفك الترميز لا تلزم عند نسخ البيانات مباشرةً. إذا كانت سرعة الاستعلام على هذا column أهم من توفير تلك النسبة الضئيلة من الحجم، فاضبطه على `CODEC(NONE)`.
+
+## محتوى ذو صلة {#related-content}
+
+* [مرجع `CODEC`](/ar/reference/statements/create/table/codec#adaptive-codec-selection)
+* الإعدادان [`enable_adaptive_codec_selection`](/ar/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) و[`adaptive_codec_selection_period`](/ar/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period)
+* دالة الجدول [`mergeTreeCodecBlockCounts`](/ar/reference/functions/table-functions/mergeTreeCodecBlockCounts)

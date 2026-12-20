@@ -8,7 +8,7 @@ doc_type: 'reference'
 
 Um dos segredos do desempenho das consultas no ClickHouse é a compressão.
 
-Menos dados em disco significam menos I/O e consultas e inserções mais rápidas. Na maioria dos casos, a sobrecarga de CPU de qualquer algoritmo de compressão é compensada pela redução de I/O. Portanto, melhorar a compressão dos dados deve ser a primeira prioridade ao trabalhar para garantir consultas rápidas no ClickHouse.
+Menos dados em disco significam menos I/O e consultas e inserts mais rápidos. Na maioria dos casos, a sobrecarga de CPU de qualquer algoritmo de compressão é compensensada pela redução de I/O. Portanto, melhorar a compressão dos dados deve ser a primeira prioridade ao trabalhar para garantir consultas rápidas no ClickHouse.
 
 > Para entender por que o ClickHouse comprime dados tão bem, recomendamos a leitura [deste artigo](https://clickhouse.com/blog/optimize-clickhouse-codecs-compression-schema). Em resumo, nosso banco de dados orientado a colunas grava os valores por coluna. Quando esses valores são ordenados, valores idênticos ficam adjacentes uns aos outros, e os algoritmos de compressão aproveitam padrões contíguos nos dados. Além disso, o ClickHouse tem codecs e tipos de dados granulares que permitem ajustar ainda mais a compressão com facilidade.
 
@@ -16,211 +16,159 @@ A compressão no ClickHouse será impactada por 3 fatores principais:
 
 * A chave de ordenação
 * Os tipos de dados
-* Quais codecs são usados
+* Quais codecs são usados. O ClickHouse os escolhe para você, a menos que você os defina.
 
-Todos eles são configurados por meio do esquema.
+Todos eles são configurados por meio do schema.
 
-## Escolha o tipo de dado certo para otimizar a compressão {#choose-the-right-data-type-to-optimize-compression}
+## Escolha o tipo de dados certo para otimizar a compressão {#choose-the-right-data-type-to-optimize-compression}
 
-Vamos usar o conjunto de dados do Stack Overflow como exemplo. Vamos comparar as estatísticas de compressão dos seguintes esquemas da tabela `posts`:
+Vamos usar o conjunto de dados do Stack Overflow como exemplo e comparar as estatísticas de compressão dos seguintes esquemas da tabela `posts`:
 
-* `posts` - Um esquema sem otimização de tipos e sem chave de ordenação.
-* `posts_v3` -  Um esquema com tipos otimizados, com o tipo e o tamanho em bits adequados para cada coluna, com chave de ordenação `(PostTypeId, toDate(CreationDate), CommentCount)`.
+* [`posts`](/pt-BR/guides/clickhouse/data-modelling/schema-design#establish-initial-schema) - Um schema sem otimização de tipos e sem chave de ordenação.
+* [`posts_v3`](/pt-BR/guides/clickhouse/data-modelling/schema-design#example) -  Um schema com tipos otimizados, com o tipo e o tamanho em bits adequados para cada coluna e com a chave de ordenação `(PostTypeId, toDate(CreationDate), CommentCount)`.
 
-Usando as consultas a seguir, podemos medir o tamanho atual comprimido e não comprimido de cada coluna. Vamos examinar o tamanho do esquema inicial otimizado `posts`, sem chave de ordenação.
+Com a consulta a seguir, podemos medir o tamanho comprimido e o tamanho não comprimido de cada coluna. Vamos examinar as maiores colunas do esquema inicial `posts`, que não tem tipos otimizados nem chave de ordenação.
 
 ```sql
 SELECT name,
+   formatReadableSize(data_compressed_bytes) AS compressed_size,
+   formatReadableSize(data_uncompressed_bytes) AS uncompressed_size,
+   round(data_uncompressed_bytes / data_compressed_bytes, 2) AS ratio
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'posts'
+ORDER BY data_compressed_bytes DESC
+LIMIT 10
+```
+
+```response
+    ┌─name─────────────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
+ 1. │ Body             │ 20.25 GiB       │ 64.28 GiB         │  3.18 │
+ 2. │ Title            │ 546.12 MiB      │ 1.68 GiB          │  3.15 │
+ 3. │ LastActivityDate │ 223.81 MiB      │ 456.38 MiB        │  2.04 │
+ 4. │ Tags             │ 215.06 MiB      │ 1.07 GiB          │  5.08 │
+ 5. │ CreationDate     │ 168.61 MiB      │ 456.38 MiB        │  2.71 │
+ 6. │ OwnerUserId      │ 167.20 MiB      │ 456.38 MiB        │  2.73 │
+ 7. │ LastEditDate     │ 128.75 MiB      │ 456.38 MiB        │  3.54 │
+ 8. │ ParentId         │ 108.04 MiB      │ 720.91 MiB        │  6.67 │
+ 9. │ LastEditorUserId │ 88.14 MiB       │ 456.38 MiB        │  5.18 │
+10. │ Id               │ 75.01 MiB       │ 456.38 MiB        │  6.08 │
+    └──────────────────┴─────────────────┴───────────────────┴───────┘
+```
+
+<Note>
+  Partes compactas não informam tamanhos per-column, portanto `compressed_size` e `uncompressed_size` são `0` para elas (veja `part_type` em [`system.parts`](/pt-BR/reference/system-tables/parts)). Uma parte permanece compacta enquanto estiver abaixo de [`min_bytes_for_wide_part`](/pt-BR/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part) ou [`min_rows_for_wide_part`](/pt-BR/reference/settings/merge-tree-settings/min-rows#min_rows_for_wide_part).
+</Note>
+
+Mostramos aqui tanto o tamanho comprimido quanto o não comprimido. Ambos são importantes. O tamanho comprimido corresponde ao que precisaremos ler do disco — algo que queremos minimizar em prol do desempenho de consultas (e do custo de armazenamento). Esses dados precisarão ser descomprimidos antes da leitura. O tamanho não comprimido, neste caso, dependerá do tipo de dado utilizado. Minimizar esse tamanho reduz a sobrecarga de memória das consultas e a quantidade de dados que a consulta precisa processar, melhorando a utilização dos caches e, em última instância, os tempos de consulta.
+
+Para comparar o tamanho total de `posts` com o de `posts_v3`, a tabela com tipos otimizados e uma chave de ordenação, podemos somar as colunas de cada tabela:
+
+```sql
+SELECT table,
    formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
 FROM system.columns
-WHERE table = 'posts'
-GROUP BY name
+WHERE database = currentDatabase() AND table IN ('posts', 'posts_v3')
+GROUP BY table
+ORDER BY table
 ```
 
 ```response
-┌─name──────────────────┬─compressed_size─┬─uncompressed_size─┬───ratio────┐
-│ Body                  │ 46.14 GiB       │ 127.31 GiB        │ 2.76       │
-│ Title                 │ 1.20 GiB        │ 2.63 GiB          │ 2.19       │
-│ Score                 │ 84.77 MiB       │ 736.45 MiB        │ 8.69       │
-│ Tags                  │ 475.56 MiB      │ 1.40 GiB          │ 3.02       │
-│ ParentId              │ 210.91 MiB      │ 696.20 MiB        │ 3.3        │
-│ Id                    │ 111.17 MiB      │ 736.45 MiB        │ 6.62       │
-│ AcceptedAnswerId      │ 81.55 MiB       │ 736.45 MiB        │ 9.03       │
-│ ClosedDate            │ 13.99 MiB       │ 517.82 MiB        │ 37.02      │
-│ LastActivityDate      │ 489.84 MiB      │ 964.64 MiB        │ 1.97       │
-│ CommentCount          │ 37.62 MiB       │ 565.30 MiB        │ 15.03      │
-│ OwnerUserId           │ 368.98 MiB      │ 736.45 MiB        │ 2          │
-│ AnswerCount           │ 21.82 MiB       │ 622.35 MiB        │ 28.53      │
-│ FavoriteCount         │ 280.95 KiB      │ 508.40 MiB        │ 1853.02    │
-│ ViewCount             │ 95.77 MiB       │ 736.45 MiB        │ 7.69       │
-│ LastEditorUserId      │ 179.47 MiB      │ 736.45 MiB        │ 4.1        │
-│ ContentLicense        │ 5.45 MiB        │ 847.92 MiB        │ 155.5      │
-│ OwnerDisplayName      │ 14.30 MiB       │ 142.58 MiB        │ 9.97       │
-│ PostTypeId            │ 20.93 MiB       │ 565.30 MiB        │ 27         │
-│ CreationDate          │ 314.17 MiB      │ 964.64 MiB        │ 3.07       │
-│ LastEditDate          │ 346.32 MiB      │ 964.64 MiB        │ 2.79       │
-│ LastEditorDisplayName │ 5.46 MiB        │ 124.25 MiB        │ 22.75      │
-│ CommunityOwnedDate    │ 2.21 MiB        │ 509.60 MiB        │ 230.94     │
-└───────────────────────┴─────────────────┴───────────────────┴────────────┘
+   ┌─table────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
+1. │ posts    │ 22.06 GiB       │ 74.24 GiB         │  3.37 │
+2. │ posts_v3 │ 21.84 GiB       │ 70.06 GiB         │  3.21 │
+   └──────────┴─────────────────┴───────────────────┴───────┘
 ```
 
-<Accordion title="Uma observação sobre partes `compact` versus `wide`">
-  Se você estiver vendo valores de `compressed_size` ou `uncompressed_size` iguais a `0`, isso pode acontecer porque o tipo das
-  partes é `compact`, e não `wide` (veja a descrição de `part_type` em [`system.parts`](/pt-BR/reference/system-tables/parts)).
-  O formato da parte é controlado pelas configurações [`min_bytes_for_wide_part`](/pt-BR/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part)
-  e [`min_rows_for_wide_part`](/pt-BR/reference/settings/merge-tree-settings/min-rows#min_rows_for_wide_part), o que significa que, se os dados inseridos
-  resultarem em uma parte que não ultrapasse os valores das configurações mencionadas acima, a parte será `compact` em vez de
-  `wide`, e você não verá os valores de `compressed_size` ou `uncompressed_size`.
-
-  Para demonstrar:
-
-  ```sql title="Consulta"
-  -- Crie uma tabela com partes compact
-  CREATE TABLE compact (
-    number UInt32
-  )
-  ENGINE = MergeTree()
-  ORDER BY number 
-  AS SELECT * FROM numbers(100000); -- Não é grande o suficiente para exceder o valor padrão de min_bytes_for_wide_part = 10485760
-
-  -- Verifique o tipo das partes
-  SELECT table, name, part_type from system.parts where table = 'compact';
-
-  -- Obtenha os tamanhos comprimido e não comprimido das colunas da tabela compact
-  SELECT name,
-     formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-     formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-     round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
-  FROM system.columns
-  WHERE table = 'compact'
-  GROUP BY name;
-
-  -- Crie uma tabela com partes wide 
-  CREATE TABLE wide (
-    number UInt32
-  )
-  ENGINE = MergeTree()
-  ORDER BY number
-  SETTINGS min_bytes_for_wide_part=0
-  AS SELECT * FROM numbers(100000);
-
-  -- Verifique o tipo das partes
-  SELECT table, name, part_type from system.parts where table = 'wide';
-
-  -- Obtenha os tamanhos comprimido e não comprimido da tabela wide
-  SELECT name,
-     formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-     formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-     round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
-  FROM system.columns
-  WHERE table = 'wide'
-  GROUP BY name;
-  ```
-
-  ```response title="Resposta"
-     ┌─table───┬─name──────┬─part_type─┐
-  1. │ compact │ all_1_1_0 │ Compact   │
-     └─────────┴───────────┴───────────┘
-     ┌─name───┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
-  1. │ number │ 0.00 B          │ 0.00 B            │   nan │
-     └────────┴─────────────────┴───────────────────┴───────┘
-     ┌─table─┬─name──────┬─part_type─┐
-  1. │ wide  │ all_1_1_0 │ Wide      │
-     └───────┴───────────┴───────────┘
-     ┌─name───┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
-  1. │ number │ 392.31 KiB      │ 390.63 KiB        │     1 │
-     └────────┴─────────────────┴───────────────────┴───────┘
-  ```
-</Accordion>
-
-Mostramos aqui tanto o tamanho comprimido quanto o não comprimido. Ambos são importantes. O tamanho comprimido corresponde ao que precisaremos ler do disco — algo que queremos minimizar para melhorar o desempenho da consulta (e reduzir o custo de armazenamento). Esses dados precisarão ser descomprimidos antes da leitura. Já o tamanho não comprimido dependerá, neste caso, do tipo de dado usado. Minimizar esse tamanho reduz a sobrecarga de memória das consultas e a quantidade de dados que precisa ser processada pela consulta, melhorando o uso de cache e, em última análise, o tempo de execução das consultas.
-
-> A consulta acima depende da tabela `columns` no banco de dados do sistema. Esse banco de dados é gerenciado pelo ClickHouse e é uma verdadeira mina de informações úteis, desde métricas de desempenho de consultas até logs de cluster em segundo plano. Recomendamos [&quot;System Tables and a Window into the Internals of ClickHouse&quot;](https://clickhouse.com/blog/clickhouse-debugging-issues-with-system-tables) e os artigos complementares[[1]](https://clickhouse.com/blog/monitoring-troubleshooting-insert-queries-clickhouse)[[2]](https://clickhouse.com/blog/monitoring-troubleshooting-select-queries-clickhouse) para quem quiser se aprofundar.
-
-Para resumir o tamanho total da tabela, podemos simplificar a consulta acima:
+O tamanho não comprimido diminui 4 GiB, enquanto o tamanho comprimido quase não se altera. `Body`, o texto das publicações, corresponde a 92% da tabela e é igual nos dois casos. O efeito dos tipos e da chave de ordenação aparece nas demais colunas:
 
 ```sql
-SELECT formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
+SELECT table, name,
+   formatReadableSize(data_compressed_bytes) AS compressed_size,
+   formatReadableSize(data_uncompressed_bytes) AS uncompressed_size,
+   round(data_uncompressed_bytes / data_compressed_bytes, 2) AS ratio
 FROM system.columns
-WHERE table = 'posts'
+WHERE database = currentDatabase() AND table IN ('posts', 'posts_v3') AND name IN ('CreationDate', 'LastActivityDate', 'PostTypeId', 'ContentLicense')
+ORDER BY name, table
 ```
 
 ```response
-┌─compressed_size─┬─uncompressed_size─┬─ratio─┐
-│ 50.16 GiB       │ 143.47 GiB        │  2.86 │
-└─────────────────┴───────────────────┴───────┘
+   ┌─table────┬─name─────────────┬─compressed_size─┬─uncompressed_size─┬───ratio─┐
+1. │ posts    │ ContentLicense   │ 3.34 MiB        │ 1.11 GiB          │   341.7 │
+2. │ posts_v3 │ ContentLicense   │ 2.15 MiB        │ 57.26 MiB         │    26.6 │
+3. │ posts    │ CreationDate     │ 168.61 MiB      │ 456.38 MiB        │    2.71 │
+4. │ posts_v3 │ CreationDate     │ 90.83 MiB       │ 228.19 MiB        │    2.51 │
+5. │ posts    │ LastActivityDate │ 223.81 MiB      │ 456.38 MiB        │    2.04 │
+6. │ posts_v3 │ LastActivityDate │ 155.83 MiB      │ 228.19 MiB        │    1.46 │
+7. │ posts    │ PostTypeId       │ 278.91 KiB      │ 456.38 MiB        │ 1675.58 │
+8. │ posts_v3 │ PostTypeId       │ 33.76 KiB       │ 57.05 MiB         │ 1730.52 │
+   └──────────┴──────────────────┴─────────────────┴───────────────────┴─────────┘
 ```
 
-Repetindo esta consulta para `posts_v3`, a tabela com um tipo e uma chave de ordenação otimizados, podemos observar uma redução significativa nos tamanhos não comprimido e comprimido.
-
-```sql
-SELECT
-    formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
-FROM system.columns
-WHERE `table` = 'posts_v3'
-```
-
-```response
-┌─compressed_size─┬─uncompressed_size─┬─ratio─┐
-│ 25.15 GiB       │ 68.87 GiB         │  2.74 │
-└─────────────────┴───────────────────┴───────┘
-```
-
-A análise completa por coluna mostra uma economia considerável nas colunas `Body`, `Title`, `Tags` e `CreationDate`, obtida ao ordenar os dados antes da compressão e usar os tipos adequados.
-
-```sql
-SELECT
-    name,
-    formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
-FROM system.columns
-WHERE `table` = 'posts_v3'
-GROUP BY name
-```
-
-```response
-┌─name──────────────────┬─compressed_size─┬─uncompressed_size─┬───ratio─┐
-│ Body                  │ 23.10 GiB       │ 63.63 GiB         │    2.75 │
-│ Title                 │ 614.65 MiB      │ 1.28 GiB          │    2.14 │
-│ Score                 │ 40.28 MiB       │ 227.38 MiB        │    5.65 │
-│ Tags                  │ 234.05 MiB      │ 688.49 MiB        │    2.94 │
-│ ParentId              │ 107.78 MiB      │ 321.33 MiB        │    2.98 │
-│ Id                    │ 159.70 MiB      │ 227.38 MiB        │    1.42 │
-│ AcceptedAnswerId      │ 40.34 MiB       │ 227.38 MiB        │    5.64 │
-│ ClosedDate            │ 5.93 MiB        │ 9.49 MiB          │     1.6 │
-│ LastActivityDate      │ 246.55 MiB      │ 454.76 MiB        │    1.84 │
-│ CommentCount          │ 635.78 KiB      │ 56.84 MiB         │   91.55 │
-│ OwnerUserId           │ 183.86 MiB      │ 227.38 MiB        │    1.24 │
-│ AnswerCount           │ 9.67 MiB        │ 113.69 MiB        │   11.76 │
-│ FavoriteCount         │ 19.77 KiB       │ 147.32 KiB        │    7.45 │
-│ ViewCount             │ 45.04 MiB       │ 227.38 MiB        │    5.05 │
-│ LastEditorUserId      │ 86.25 MiB       │ 227.38 MiB        │    2.64 │
-│ ContentLicense        │ 2.17 MiB        │ 57.10 MiB         │   26.37 │
-│ OwnerDisplayName      │ 5.95 MiB        │ 16.19 MiB         │    2.72 │
-│ PostTypeId            │ 39.49 KiB       │ 56.84 MiB         │ 1474.01 │
-│ CreationDate          │ 181.23 MiB      │ 454.76 MiB        │    2.51 │
-│ LastEditDate          │ 134.07 MiB      │ 454.76 MiB        │    3.39 │
-│ LastEditorDisplayName │ 2.15 MiB        │ 6.25 MiB          │    2.91 │
-│ CommunityOwnedDate    │ 824.60 KiB      │ 1.34 MiB          │    1.66 │
-└───────────────────────┴─────────────────┴───────────────────┴─────────┘
-```
+O tipo certo reduz o tamanho de uma coluna antes mesmo de qualquer compressão. `DateTime` ocupa metade do espaço de `DateTime64`. `Enum` e `LowCardinality(String)` ocupam muito menos espaço do que o inteiro e a string que substituem. Mesmo após a compressão, as colunas de data continuam pelo menos 30% menores.
 
 ## Escolhendo o codec de compressão de coluna adequado {#choosing-the-right-column-compression-codec}
 
-Com codecs de compressão de coluna, podemos alterar o algoritmo (e suas configurações) usado para codificar e comprimir cada coluna.
+Na maioria dos casos, você não precisa escolher. Uma coluna sem uma cláusula `CODEC` recebe o codec padrão. Durante as mesclagens, a [seleção adaptativa de codecs](/pt-BR/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) atribui aos blocos um codec leve sempre que isso os torna menores. Os inserts não ficam mais lentos.
 
-Codificação e compressão funcionam de maneiras ligeiramente diferentes, mas com o mesmo objetivo: reduzir o tamanho dos dados. As codificações aplicam um mapeamento aos dados, transformando os valores com base em uma função que explora propriedades do tipo de dado. Já a compressão usa um algoritmo genérico para comprimir os dados no nível de bytes.
+Codecs de uso geral, como `LZ4` e `ZSTD`, comprimem quaisquer bytes. Codecs leves, como `Delta`, `T64` e `ALP`, exploram propriedades do tipo de dado e geralmente são seguidos por um codec de uso geral. A [referência de `CODEC`](/pt-BR/reference/statements/create/table/codec#specialized-codecs) lista esses codecs, junto com outros, como codecs especializados.
 
-Normalmente, as codificações são aplicadas primeiro, antes da compressão. Como diferentes codificações e algoritmos de compressão são eficazes para diferentes distribuições de valores, precisamos entender nossos dados.
+As recomendações a seguir estão em ordem de importância. Elas se aplicam ao ClickHouse 26.12 e versões posteriores. Para versões anteriores, consulte as [recomendações anteriores à 26.12](#pre-26-12-recommendations).
 
-O ClickHouse oferece suporte a um grande número de codecs e algoritmos de compressão. A seguir, algumas recomendações em ordem de importância:
+| Recomendação                                    | Justificativa                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Não defina o codec**                          | Por padrão, o ClickHouse usa `LZ4` para partes menores que 100 MiB e `ZSTD(3)` para partes maiores. Além disso, a seleção adaptativa de codecs testa `T64` em inteiros, datas e decimais e `ALP` em números de ponto flutuante, então não é necessário defini-los manualmente.                                                                                                                                                                                                                                                                |
+| **Altere o codec padrão da tabela**             | A compressão `ZSTD` oferece as melhores taxas de compressão. Para usar `ZSTD(3)` em partes de qualquer tamanho, defina `default_compression_codec = 'ZSTD(3)'` no nível da tabela. Raramente observamos, em níveis acima de 3, benefícios que compensem o custo maior de compressão. `LZ4` oferece descompressão mais rápida e exige menos CPU, portanto prefira-o quando a taxa de compressão for semelhante. Um codec explícito em uma coluna, como `CODEC(ZSTD(3))`, exclui essa coluna da seleção adaptativa de codecs.                   |
+| **`Delta` para sequências com passo constante** | A seleção adaptativa de codecs já reduz sequências crescentes com `T64`. O `Delta`, que ela não testa, só gera resultados muito menores quando valores consecutivos diferem por um passo constante ou quase constante, como timestamps coletados em intervalos fixos. Nos demais casos, costuma gerar resultados maiores do que o codec escolhido pela seleção. O `Delta` apenas transforma os valores, então aplique o codec padrão em seguida: `CODEC(Delta, Default)`. Meça os resultados antes de mantê-lo, como mostra o exemplo abaixo. |
+
+Consulte a [referência de `CODEC`](/pt-BR/reference/statements/create/table/codec) para ver todos os codecs.
+
+A seguir, especificamos o codec `Delta` para as colunas `Id`, `ViewCount` e `AnswerCount`, supondo que elas estejam linearmente correlacionadas com a chave de ordenação e, portanto, devam se beneficiar da codificação Delta. A nova tabela é uma cópia de `posts_v3` em que apenas esses três codecs foram alterados:
+
+```sql
+CREATE TABLE posts_v4 AS posts_v3;
+
+ALTER TABLE posts_v4
+    MODIFY COLUMN Id Int32 CODEC(Delta, Default),
+    MODIFY COLUMN ViewCount UInt32 CODEC(Delta, Default),
+    MODIFY COLUMN AnswerCount UInt16 CODEC(Delta, Default);
+
+INSERT INTO posts_v4 SELECT * FROM posts_v3;
+```
+
+A seleção adaptativa de codecs ocorre durante as mesclagens, não nos inserts. Faça a mesclagem das duas tabelas antes de medir, para que todos os blocos tenham passado por uma mesclagem:
+
+```sql
+OPTIMIZE TABLE posts_v3 FINAL;
+OPTIMIZE TABLE posts_v4 FINAL;
+```
+
+O tamanho dessas colunas nas duas tabelas:
+
+```sql
+SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
+FROM system.columns
+WHERE database = currentDatabase() AND table IN ('posts_v3', 'posts_v4') AND name IN ('Id', 'ViewCount', 'AnswerCount')
+ORDER BY name, table
+```
+
+```response
+   ┌─name────────┬─table────┬─compressed_size─┐
+1. │ AnswerCount │ posts_v3 │ 7.72 MiB        │
+2. │ AnswerCount │ posts_v4 │ 10.17 MiB       │
+3. │ Id          │ posts_v3 │ 73.42 MiB       │
+4. │ Id          │ posts_v4 │ 65.99 MiB       │
+5. │ ViewCount   │ posts_v3 │ 39.10 MiB       │
+6. │ ViewCount   │ posts_v4 │ 52.87 MiB       │
+   └─────────────┴──────────┴─────────────────┘
+```
+
+A hipótese se confirma apenas para `Id`, que fica 10% menor com `Delta`. `ViewCount` e `AnswerCount` ficam cerca de um terço maiores do que em `posts_v3`, onde a [seleção adaptativa de codecs](/pt-BR/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) escolheu os codecs dessas colunas. Portanto, só vale a pena manter `Delta` em `Id`. Apenas uma medição poderia revelar isso.
+
+### Recomendações anteriores à versão 26.12 {#pre-26-12-recommendations}
+
+Antes do ClickHouse 26.12, a seleção adaptativa de codecs não está habilitada por padrão, portanto codecs como `T64` só são usados onde você os define explicitamente. As recomendações a seguir, em ordem de importância, se aplicam a essas versões:
 
 | Recomendação                                         | Justificativa                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -231,72 +179,6 @@ O ClickHouse oferece suporte a um grande número de codecs e algoritmos de compr
 | **`T64` para dados esparsos ou intervalos pequenos** | `T64` pode ser eficaz em dados esparsos ou quando o intervalo em um bloco é pequeno. Evite `T64` para números aleatórios.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **`Gorilla` e `T64` para padrões desconhecidos?**    | Se os dados tiverem um padrão desconhecido, talvez valha a pena testar `Gorilla` e `T64`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **`Gorilla` para dados de gauge**                    | `Gorilla` pode ser eficaz em dados de ponto flutuante, especificamente aqueles que representam leituras de gauge, ou seja, picos aleatórios.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-
-Veja [aqui](/pt-BR/reference/statements/create/table/codec) outras opções.
-
-Abaixo, especificamos o codec `Delta` para `Id`, `ViewCount` e `AnswerCount`, partindo da hipótese de que eles terão correlação linear com a chave de ordenação e, portanto, devem se beneficiar da codificação `Delta`.
-
-```sql
-CREATE TABLE posts_v4
-(
-        `Id` Int32 CODEC(Delta, ZSTD),
-        `PostTypeId` Enum('Question' = 1, 'Answer' = 2, 'Wiki' = 3, 'TagWikiExcerpt' = 4, 'TagWiki' = 5, 'ModeratorNomination' = 6, 'WikiPlaceholder' = 7, 'PrivilegeWiki' = 8),
-        `AcceptedAnswerId` UInt32,
-        `CreationDate` DateTime64(3, 'UTC'),
-        `Score` Int32,
-        `ViewCount` UInt32 CODEC(Delta, ZSTD),
-        `Body` String,
-        `OwnerUserId` Int32,
-        `OwnerDisplayName` String,
-        `LastEditorUserId` Int32,
-        `LastEditorDisplayName` String,
-        `LastEditDate` DateTime64(3, 'UTC'),
-        `LastActivityDate` DateTime64(3, 'UTC'),
-        `Title` String,
-        `Tags` String,
-        `AnswerCount` UInt16 CODEC(Delta, ZSTD),
-        `CommentCount` UInt8,
-        `FavoriteCount` UInt8,
-        `ContentLicense` LowCardinality(String),
-        `ParentId` String,
-        `CommunityOwnedDate` DateTime64(3, 'UTC'),
-        `ClosedDate` DateTime64(3, 'UTC')
-)
-ENGINE = MergeTree
-ORDER BY (PostTypeId, toDate(CreationDate), CommentCount)
-```
-
-As melhorias de compressão dessas colunas são mostradas abaixo:
-
-```sql
-SELECT
-    `table`,
-    name,
-    formatReadableSize(sum(data_compressed_bytes)) AS compressed_size,
-    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed_size,
-    round(sum(data_uncompressed_bytes) / sum(data_compressed_bytes), 2) AS ratio
-FROM system.columns
-WHERE (name IN ('Id', 'ViewCount', 'AnswerCount')) AND (`table` IN ('posts_v3', 'posts_v4'))
-GROUP BY
-    `table`,
-    name
-ORDER BY
-    name ASC,
-    `table` ASC
-```
-
-```response
-┌─table────┬─name────────┬─compressed_size─┬─uncompressed_size─┬─ratio─┐
-│ posts_v3 │ AnswerCount │ 9.67 MiB        │ 113.69 MiB        │ 11.76 │
-│ posts_v4 │ AnswerCount │ 10.39 MiB       │ 111.31 MiB        │ 10.71 │
-│ posts_v3 │ Id          │ 159.70 MiB      │ 227.38 MiB        │  1.42 │
-│ posts_v4 │ Id          │ 64.91 MiB       │ 222.63 MiB        │  3.43 │
-│ posts_v3 │ ViewCount   │ 45.04 MiB       │ 227.38 MiB        │  5.05 │
-│ posts_v4 │ ViewCount   │ 52.72 MiB       │ 222.63 MiB        │  4.22 │
-└──────────┴─────────────┴─────────────────┴───────────────────┴───────┘
-
-6 rows in set. Elapsed: 0.008 sec
-```
 
 ### Compressão no ClickHouse Cloud {#compression-in-clickhouse-cloud}
 
