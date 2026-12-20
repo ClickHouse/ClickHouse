@@ -1493,7 +1493,7 @@ reduce memory usage
 Allow to use adaptive write buffers when writing skip index streams to
 reduce memory usage
 )", 0, \
-        {"26.12", false, true, "New setting. Adaptive write buffers for skip index streams"}) \
+        {"27.1", false, true, "New setting. Adaptive write buffers for skip index streams"}) \
     DECLARE(Bool, optimize_row_order_if_no_order_by, false, R"(
 Controls whether row order optimization (see `optimize_row_order`) is applied
 automatically on insert for tables with an empty sorting key, i.e. tables
