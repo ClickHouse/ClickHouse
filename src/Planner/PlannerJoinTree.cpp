@@ -1551,12 +1551,6 @@ void pushOrderByIntoView(
     if (view && view->isQueryTableFunctionArgument())
         return;
 
-    /// A sealed view not read by its definer hides rows from the outer query. The pushed-down `ORDER BY ... LIMIT` would run
-    /// below that boundary, so the amount of data read would depend on the rows the view hides.
-    if (view && view->isSealed(*storage_snapshot->metadata, query_context)
-        && !view->isReadByDefiner(*storage_snapshot->metadata, query_context))
-        return;
-
     /// `SAMPLE` / `FINAL` applied to the view in the outer query (e.g.
     /// `SELECT id FROM v FINAL ORDER BY ts DESC LIMIT 10`) select which rows the
     /// view exposes: `SAMPLE` restricts it to a pseudo-random subset and `FINAL`
@@ -1801,6 +1795,14 @@ void pushOrderByIntoView(
     try
     {
         auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
+
+        /// A sealed view not read by its definer hides rows from the outer query. The pushed-down `ORDER BY ... LIMIT` would run
+        /// below that boundary, so the amount of data read would depend on the rows the view hides.
+        /// Checked here and not earlier, to build the context of the view once: all the checks above are cheap.
+        if (view && view->isSealed(*storage_snapshot->metadata, query_context, view_context)
+            && !view->isReadByDefiner(*storage_snapshot->metadata, query_context))
+            return;
+
         /// As in `getViewContext`: only the query of a table function such as `view` is not a stored definition.
         view_context->setAllowCompoundTableIdentifierQualification(view && view->isQueryTableFunctionArgument());
 
@@ -2605,6 +2607,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 /// legacy unset case it is just a copy of query_context. Stays equal to
                 /// query_context whenever the pushdown does not apply.
                 ContextPtr effective_context = query_context;
+                /// The context of a `SQL SECURITY NONE` view that the pushdown reads with. It is the query context of
+                /// `effective_context`, which is a copy of it and refers to it only weakly, so the plan has to own it.
+                ContextPtr none_view_context;
                 /// Only push down when the view is the sole table expression of the outer query.
                 /// The pushdown ships the whole outer query to shards (replacing the view with the
                 /// inlined body over the shard-local table), which is only meaningful when "the outer
@@ -2650,10 +2655,23 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     ContextPtr inner_context = query_context;
 
                     auto underlying_dist = view->tryGetUnderlyingDistributed(storage_snapshot, query_context);
+                    /// `StorageView::readImpl` refuses `SAMPLE` on a `NONE` view, so such a read is not pushed down.
+                    if (underlying_dist && view_sql_security && *view_sql_security == SQLSecurityType::NONE
+                        && table_expression_query_info.getSampleSizeRatio())
+                        underlying_dist = nullptr;
                     if (underlying_dist)
                     {
-                        /// Only an `INVOKER` view gets here: a `DEFINER` or `NONE` view is sealed and
-                        /// `tryGetUnderlyingDistributed` rejects it, so the pushdown runs as the invoker.
+                        /// A `DEFINER` view never gets here, and a `NONE` view only when it is not sealed, that is
+                        /// with `sql_security_view_isolation = 'transparent'` (see `tryGetUnderlyingDistributed`).
+                        /// The query of a `NONE` view runs with a context without a user, built by
+                        /// `getSQLSecurityOverriddenContext`, so the invoker's row policies do not apply to the
+                        /// underlying `Distributed` table. Use the same context here to match `StorageView::readImpl`,
+                        /// which uses it for both the inner interpreter and the inner storage read.
+                        if (view_sql_security && *view_sql_security == SQLSecurityType::NONE)
+                        {
+                            none_view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(query_context);
+                            inner_context = none_view_context;
+                        }
 
                         /// Suppress the pushdown when it would move an expression from the coordinator
                         /// onto the shards that is unsafe to evaluate per-shard:
@@ -3057,6 +3075,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 {
                     auto sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(columns_names));
 
+                    /// The receiver rebuilds the read from these modifiers alone; a storage that re-analyzes
+                    /// a query applies only the table's own modifiers.
+                    auto table_expression_modifiers
+                        = table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{});
+                    if (!storage->readRequiresAnalyzedQuery() && table_expression_query_info.isFinal())
+                        table_expression_modifiers.setHasFinal(true);
+
                     if (table_node)
                     {
                         String table_name;
@@ -3068,7 +3093,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         auto reading_from_table = std::make_unique<ReadFromTableStep>(
                             sample_block,
                             table_name,
-                            table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{}));
+                            table_expression_modifiers);
 
                         query_plan.addStep(std::move(reading_from_table));
                     }
@@ -3091,7 +3116,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         auto reading_from_table_function = std::make_unique<ReadFromTableFunctionStep>(
                             sample_block,
                             std::move(table_function_serialized_ast),
-                            table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{}));
+                            table_expression_modifiers);
 
                         query_plan.addStep(std::move(reading_from_table_function));
                     }
@@ -3159,6 +3184,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             max_block_size,
                             max_streams);
                     }
+
+                    if (none_view_context)
+                        query_plan.addInterpreterContext(none_view_context);
                 }
 
                 /// query_plan can be empty if there is nothing to read
@@ -3199,6 +3227,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                 "Disabling parallel replicas with a custom key to execute a query with additional_table_filters");
                             use_custom_key = false;
                         }
+
+                        /// The query is split between the replicas and this server, so the time series tags would be split
+                        /// between their tags collectors. This is not decided in `canUseParallelReplicasCustomKeyForCluster`:
+                        /// for a `remote` or `Distributed` table the replicas execute the whole query with a custom key, while
+                        /// without it each of them would read everything.
+                        if (use_custom_key && ClusterProxy::queryUsesTimeSeriesTags(query_context))
+                            use_custom_key = false;
 
                         if (use_custom_key)
                         {
@@ -3388,7 +3423,10 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 }
 
                 /// A logical plan keeps the `PREWHERE` of a view as a filter step, like for any other storage.
-                bool move_prewhere_into_view = is_prewhere_on_view && !select_query_options.build_logical_plan;
+                /// So does the plan of a view sealed only for `EXPLAIN`: it has no read to move the condition into.
+                const auto * prewhere_view = is_prewhere_on_view ? typeid_cast<const StorageView *>(storage.get()) : nullptr;
+                bool move_prewhere_into_view = is_prewhere_on_view && !select_query_options.build_logical_plan
+                    && !prewhere_view->isSealedOnlyForExplain(*storage_snapshot->metadata, query_context);
                 for (auto && [filter_info, description] : where_filters)
                 {
                     if (query_plan.isInitialized() &&
@@ -3871,6 +3909,10 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
         && right_join_tree_query_plan.useful_sets.empty();
     if (!allow_storage_join)
         prepared_join = {};
+    /// Only the direct join uses a key-value storage. Without it the right side stays an ordinary plan,
+    /// so that filters are pushed down to it.
+    if (prepared_join.storage_key_value && !TableJoin::isEnabledAlgorithm(settings[Setting::join_algorithm].value, JoinAlgorithm::DIRECT))
+        prepared_join = {};
     if (prepared_join)
     {
         bool use_nulls = settings[Setting::join_use_nulls] && isLeftOrFull(join_node.getKind());
@@ -3906,7 +3948,7 @@ JoinTreeQueryPlan buildQueryPlanForArrayJoinNode(const QueryTreeNodePtr & array_
     auto plan_output_columns = plan.getCurrentHeader()->getColumnsWithTypeAndName();
 
     ActionsDAG array_join_action_dag(plan_output_columns);
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set);
     std::unordered_set<std::string> array_join_expressions_output_nodes;
 

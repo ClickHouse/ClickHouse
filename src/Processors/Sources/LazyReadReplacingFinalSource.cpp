@@ -29,7 +29,7 @@ namespace Setting
 extern const SettingsUInt64 adaptive_aggregator_freeze_threshold;
 extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
 extern const SettingsBool adaptive_aggregator_disable_thaw;
-extern const SettingsBool adaptive_aggregator_combine_arg_min_max;
+extern const SettingsBool adaptive_aggregator_combine_rows;
 extern const SettingsUInt64 aggregation_in_order_max_block_bytes;
 extern const SettingsBool use_aggregation_memory_tracker;
 extern const SettingsUInt64 aggregation_memory_efficient_merge_threads;
@@ -290,7 +290,6 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             /*min_hit_rate_to_use_consecutive_keys_optimization_=*/settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
             stats_collecting_params,
             /*enable_producing_buckets_out_of_order_in_aggregation_=*/false,
-            /*serialize_string_with_zero_byte_=*/false,
             /*enable_parallel_single_level_merge_=*/settings[Setting::enable_parallel_single_level_merge],
             /*enable_parallel_single_level_merge_by_index_=*/settings[Setting::enable_parallel_single_level_merge_by_index],
             /*enable_packed_string_keys_=*/settings[Setting::enable_packed_string_keys_in_aggregation],
@@ -299,7 +298,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             /*adaptive_aggregator_freeze_threshold_=*/settings[Setting::adaptive_aggregator_freeze_threshold],
             /*adaptive_aggregator_freeze_threshold_bytes_=*/settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
             /*adaptive_aggregator_disable_thaw_=*/settings[Setting::adaptive_aggregator_disable_thaw],
-            /*adaptive_aggregator_combine_arg_min_max_=*/settings[Setting::adaptive_aggregator_combine_arg_min_max],
+            /*adaptive_aggregator_combine_rows_=*/settings[Setting::adaptive_aggregator_combine_rows],
             /*use_aggregation_memory_tracker_=*/settings[Setting::use_aggregation_memory_tracker]);
 
         auto merge_threads = settings[Setting::max_threads];

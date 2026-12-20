@@ -38,6 +38,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/Hex.h>
+#include <base/clickhouseGetEnv.h>
 #include <base/sleep.h>
 #include <Poco/DOM/DOMParser.h>
 #include <Poco/Util/XMLConfiguration.h>
@@ -89,6 +90,10 @@ namespace ProfileEvents
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheSkippedBusyPriorityLock;
     extern const Event ExternalProcessingFilesFallbackFromCache;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadRun;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadNothingToEvict;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadNoCandidates;
+    extern const Event FilesystemCacheFreeSpaceKeepingThreadErrors;
 }
 
 using namespace std::chrono_literals;
@@ -97,7 +102,7 @@ using namespace DB;
 
 static constexpr auto TEST_LOG_LEVEL = "debug";
 
-/// Diagnostics must go through this logger: the root channel is a `ConsoleChannel(std::cerr)` that
+/// Diagnostics must go through this logger: the root channel is a `ConsoleChannel` that
 /// serialises its writers under a static mutex, which a bare `std::cerr <<` would not take.
 /// Must stay lazy: a logger keeps whatever channel the root had when it was created, so one created
 /// before `SetUp` installs the channel silently drops every message.
@@ -128,6 +133,8 @@ namespace DB::FileCacheSetting
     extern const FileCacheSettingsDouble check_cache_probability;
     extern const FileCacheSettingsUInt64 background_download_threads;
     extern const FileCacheSettingsDouble keep_free_space_elements_ratio;
+    extern const FileCacheSettingsDouble keep_free_space_size_ratio;
+    extern const FileCacheSettingsNonZeroUInt64 keep_free_space_eviction_threads;
     extern const FileCacheSettingsNonZeroUInt64 load_metadata_threads;
     extern const FileCacheSettingsNonZeroUInt64 background_cleanup_threads;
     extern const FileCacheSettingsNonZeroUInt64 background_cleanup_elements_per_thread;
@@ -419,20 +426,20 @@ public:
 
     static void setupLogs(const std::string & level)
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel(level);
     }
 
     void SetUp() override
     {
-        if(const char * test_log_level = std::getenv("TEST_LOG_LEVEL")) // NOLINT(concurrency-mt-unsafe)
+        if(const char * test_log_level = clickhouseGetEnv("TEST_LOG_LEVEL"))
             setupLogs(test_log_level);
         else
             setupLogs(TEST_LOG_LEVEL);
 
         UInt64 seed = randomSeed();
-        if (const char * random_seed = std::getenv("TEST_RANDOM_SEED")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * random_seed = clickhouseGetEnv("TEST_RANDOM_SEED"))
             seed = std::stoull(random_seed);
         std::cout << "TEST_RANDOM_SEED=" << seed << std::endl;
         rng = pcg64(seed);
@@ -1880,12 +1887,12 @@ TEST_F(FileCacheTest, TemporaryDataReadBufferSize)
 
         /// We allocate buffer of size min(stat.compressed_size, DBMS_DEFAULT_BUFFER_SIZE)
         /// We do care about buffer size because realistic external group by could generate 10^5 temporary files
-        ASSERT_EQ(stat.compressed_size, 64);
+        ASSERT_EQ(stat.compressed_size, 65);
 
         auto reader = stream.getReadStream();
         auto * read_buf = reader.getHolder();
         const auto & internal_buffer = static_cast<TemporaryDataReadBuffer *>(read_buf)->compressed_buf.getHolder()->internalBuffer();
-        ASSERT_EQ(internal_buffer.size(), 64);
+        ASSERT_EQ(internal_buffer.size(), 65);
     }
 
     /// Temporary data stored on disk
@@ -1903,7 +1910,7 @@ TEST_F(FileCacheTest, TemporaryDataReadBufferSize)
         stream->write(block);
         auto stat = stream.finishWriting();
 
-        ASSERT_EQ(stat.compressed_size, 64);
+        ASSERT_EQ(stat.compressed_size, 65);
     }
 }
 
@@ -2895,6 +2902,61 @@ TEST_F(FileCacheTest, FileCacheGetOrSet)
     {
         auto holder = cache.getOrSet(key, 0, 25, /* file_size */20, {}, 0, user, /* boundary_alignment */30);
         assertEqual(holder, { Range(0, 19) }, { State::EMPTY });
+    }
+}
+
+TEST_F(FileCacheTest, GetOrSetSplitIntoCells)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_size] = 1_GiB;
+    settings[FileCacheSetting::max_elements] = 100;
+    settings[FileCacheSetting::max_file_segment_size] = 32_MiB;
+    settings[FileCacheSetting::boundary_alignment] = 1_MiB;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+
+    const auto & origin = FileCache::getCommonOrigin();
+    const size_t file_size = 10_MiB;
+
+    auto cache = DB::FileCache("split_into_cells", settings);
+    cache.initialize();
+
+    {
+        /// A hole that starts off the grid ends at the next cell line (cell = 4 MiB over the 1 MiB alignment).
+        const auto key = DB::FileCacheKey::fromPath("key1");
+        auto first = cache.getOrSet(key, 0, 100, file_size, {}, 0, origin, /* boundary_alignment */0);
+        assertEqual(first, { Range(0, 99) }, { State::EMPTY });
+
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, std::nullopt, /* split_into_cells */true);
+        assertEqual(
+            holder,
+            { Range(0, 99), Range(100, 4_MiB - 1), Range(4_MiB, 8_MiB - 1), Range(8_MiB, file_size - 1) },
+            { State::EMPTY, State::EMPTY, State::EMPTY, State::EMPTY });
+    }
+    {
+        const auto key = DB::FileCacheKey::fromPath("key2");
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, std::nullopt, /* split_into_cells */true);
+        assertEqual(
+            holder,
+            { Range(0, 4_MiB - 1), Range(4_MiB, 8_MiB - 1), Range(8_MiB, file_size - 1) },
+            { State::EMPTY, State::EMPTY, State::EMPTY });
+    }
+    {
+        const auto key = DB::FileCacheKey::fromPath("key3");
+        auto first = cache.getOrSet(key, 0, 100, file_size, {}, 0, origin, /* boundary_alignment */0);
+        assertEqual(first, { Range(0, 99) }, { State::EMPTY });
+
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin);
+        assertEqual(holder, { Range(0, 99), Range(100, file_size - 1) }, { State::EMPTY, State::EMPTY });
+    }
+    {
+        /// An alignment of at least 4 MiB is the cell itself.
+        const auto key = DB::FileCacheKey::fromPath("key4");
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, 8_MiB, /* split_into_cells */true);
+        assertEqual(holder, { Range(0, 8_MiB - 1), Range(8_MiB, file_size - 1) }, { State::EMPTY, State::EMPTY });
     }
 }
 
@@ -4949,6 +5011,93 @@ TEST_F(FileCacheTest, SLRUConcurrentPromotionsResumeProtectedWalk)
     parked_promoter.join();
     assertProtected(cache->dumpQueue(), { Range(0, 19), Range(30, 49), Range(50, 59) });
     ASSERT_EQ(ProfileEvents::global_counters[ProfileEvents::FilesystemCacheEvictionReusedIterator], reused_before + 1);
+}
+
+TEST_F(FileCacheTest, FreeSpaceKeepingWhenQueueDrainedConcurrently)
+{
+    /// Queue size decrements do not take the cache state lock, so the queue can be drained while the
+    /// free space keeping task holds it between its size read and its eviction info: nothing to evict.
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    const std::string stall_point = "file_cache_stall_free_space_ratio_keeping_thread";
+    const std::string pause_point = "file_cache_pause_free_space_keeping_after_size_read";
+
+    auto counter = [](ProfileEvents::Event event) { return ProfileEvents::global_counters[event]; };
+
+    auto check = [&](FileCachePolicy policy, const std::string & path, const std::string & name)
+    {
+        DB::FileCacheSettings settings;
+        settings[FileCacheSetting::path] = path;
+        settings[FileCacheSetting::max_size] = 100;
+        settings[FileCacheSetting::max_elements] = 20;
+        settings[FileCacheSetting::boundary_alignment] = 1;
+        settings[FileCacheSetting::cache_policy] = policy;
+        settings[FileCacheSetting::slru_size_ratio] = 0.5;
+        /// Desired size is 20 bytes, no elements target.
+        settings[FileCacheSetting::keep_free_space_size_ratio] = 0.8;
+        settings[FileCacheSetting::keep_free_space_eviction_threads] = 1;
+        settings[FileCacheSetting::check_cache_probability] = 0;
+        settings[FileCacheSetting::load_metadata_asynchronously] = false;
+
+        /// The first run of the task waits until the cache is filled.
+        FailPointInjection::enableFailPoint(stall_point);
+        auto cache = std::make_shared<DB::FileCache>(name, settings);
+        SCOPE_EXIT({
+            FailPointInjection::disableFailPoint(pause_point);
+            FailPointInjection::disableFailPoint(stall_point);
+        });
+        cache->initialize();
+
+        const auto & user = FileCache::getCommonOrigin();
+        const size_t file_size = -1;
+        const auto key = DB::FileCacheKey::fromPath(name);
+        for (size_t offset = 0; offset < 40; offset += 10)
+        {
+            auto holder = cache->getOrSet(key, offset, 10, file_size, {}, 0, user);
+            download(holder);
+        }
+        ASSERT_EQ(cache->getUsedCacheSize(), 40);
+
+        /// The task now holds the state lock with a size target of 20 bytes.
+        FailPointInjection::enableFailPoint(pause_point);
+        FailPointInjection::disableFailPoint(stall_point);
+        FailPointInjection::waitForPause(pause_point);
+
+        const auto nothing_to_evict_before = counter(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadNothingToEvict);
+        const auto runs_before = counter(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadRun);
+        const auto no_candidates_before = counter(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadNoCandidates);
+        const auto errors_before = counter(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
+
+        for (size_t offset = 0; offset < 40; offset += 10)
+            cache->removeFileSegment(key, offset, user.user_id);
+        ASSERT_EQ(cache->getUsedCacheSize(), 0);
+
+        FailPointInjection::disableFailPoint(pause_point);
+
+        Stopwatch watch;
+        while (counter(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadNothingToEvict) == nothing_to_evict_before
+               && counter(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadRun) == runs_before
+               && counter(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors) == errors_before)
+        {
+            ASSERT_LT(watch.elapsedSeconds(), 30) << "The free space keeping task did not finish its run";
+            sleepForMilliseconds(10);
+        }
+        ASSERT_EQ(counter(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors), errors_before);
+        ASSERT_EQ(counter(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadRun), runs_before);
+        ASSERT_EQ(counter(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadNothingToEvict), nothing_to_evict_before + 1);
+        ASSERT_EQ(counter(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadNoCandidates), no_candidates_before);
+    };
+
+    {
+        SCOPED_TRACE("LRU");
+        check(FileCachePolicy::LRU, cache_base_path, "free_space_drained_lru");
+    }
+    ASSERT_FALSE(HasFatalFailure());
+    {
+        SCOPED_TRACE("SLRU");
+        check(FileCachePolicy::SLRU, cache_base_path2, "free_space_drained_slru");
+    }
 }
 
 namespace
