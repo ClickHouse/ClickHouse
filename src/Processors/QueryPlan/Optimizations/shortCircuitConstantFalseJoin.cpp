@@ -81,6 +81,9 @@ size_t tryShortCircuitConstantFalseJoin(QueryPlan::Node * parent_node, QueryPlan
         /// The join builds its totals row from the totals of its inputs.
         if (canProduceTotals(*side_node))
             return 0;
+        /// The producers of an exchange wait for this side to read it.
+        if (readsExchange(*side_node))
+            return 0;
 
         auto & empty_node = nodes.emplace_back();
         empty_node.step = std::make_unique<ReadNothingStep>(side_node->step->getOutputHeader());

@@ -4226,7 +4226,22 @@ FunctionCast::WrapperType FunctionCast::createColumnToVariantWrapper(const DataT
         return createStringToVariantWrapper();
 
     if (!variant_discr_opt)
+    {
+        /// As for any other target type, a `LowCardinality` source converts as its dictionary type.
+        const auto * from_low_cardinality = typeid_cast<const DataTypeLowCardinality *>(from_type.get());
+        if (from_low_cardinality && to_variant.tryGetVariantDiscriminator(removeNullable(from_low_cardinality->getDictionaryType())->getName()))
+        {
+            DataTypePtr dictionary_type = from_low_cardinality->getDictionaryType();
+            auto dictionary_wrapper = createColumnToVariantWrapper(dictionary_type, to_variant);
+            return [dictionary_wrapper, dictionary_type]
+                   (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
+            {
+                ColumnsWithTypeAndName args{{arguments.front().column->convertToFullColumnIfLowCardinality(), dictionary_type, arguments.front().name}};
+                return dictionary_wrapper(args, result_type, nullable_source, input_rows_count);
+            };
+        }
         throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Cannot convert type {} to {}. Conversion to Variant allowed only for types from this Variant", from_type->getName(), to_variant.getName());
+    }
 
     return [variant_discr = *variant_discr_opt]
            (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t) -> ColumnPtr
