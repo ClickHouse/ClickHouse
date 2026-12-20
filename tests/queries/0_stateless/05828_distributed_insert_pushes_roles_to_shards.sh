@@ -72,6 +72,7 @@ ${CLICKHOUSE_CLIENT} -q "SELECT x FROM target ORDER BY x"
 ${CLICKHOUSE_CLIENT} -m -q "
     DROP TABLE dist;
     DROP TABLE dist_batch;
+    DROP TABLE target;
     DROP USER ${USER_NAME};
     DROP ROLE ${ROLE_DIST}, ${ROLE_TARGET};
 "
