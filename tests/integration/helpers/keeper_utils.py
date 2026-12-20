@@ -168,19 +168,20 @@ class KeeperClient(object):
                     raise ValueError(f"Failed to read from pipe. Flag {event}")
 
             for fd_num, event in events:
-                if event & (select.EPOLLIN | select.EPOLLPRI):
-                    file = self._fd_nums[fd_num]
-                    if file == self.proc.stdout:
-                        while True:
-                            chunk = file.readline()
-                            if chunk.endswith(self.SEPARATOR):
-                                if error:
-                                    raise KeeperException(
-                                        error.strip().decode()
-                                    )
-                                return output.getvalue().strip().decode()
-
-                            output.write(chunk)
+                if self._fd_nums[fd_num] != self.proc.stdout:
+                    continue
+                # Without the separator, the reads end at EOF: keeper-client exited.
+                while chunk := self.proc.stdout.readline():
+                    if chunk.endswith(self.SEPARATOR):
+                        if error:
+                            raise KeeperException(error.strip().decode())
+                        return output.getvalue().strip().decode()
+                    output.write(chunk)
+                code = self.proc.wait(timeout=10)
+                error += self.proc.stderr.read()
+                raise KeeperException(
+                    f"keeper-client exited with code {code}: {error.strip().decode()}"
+                )
 
     def cd(self, path: str, timeout: float = 60.0):
         self.execute_query(f"cd '{path}'", timeout)
