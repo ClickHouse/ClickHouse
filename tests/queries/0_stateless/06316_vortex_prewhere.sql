@@ -37,6 +37,18 @@ SELECT lower(s) AS l, count(), sum(id) FROM t_06316 WHERE id < 300 AND l = 'b8' 
 SELECT id, id < 5 AS c FROM t_06316 PREWHERE c ORDER BY id;
 SELECT id, id < 5 AS c FROM t_06316 WHERE c ORDER BY id SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
 
+-- A step evaluates its functions with the settings of the query.
+SELECT count() FROM t_06316 PREWHERE if(id = 0, 0, intDiv(10, id)) > 1 SETTINGS short_circuit_function_evaluation = 'enable';
+SELECT count() FROM t_06316 WHERE if(id = 0, 0, intDiv(10, id)) > 1
+SETTINGS short_circuit_function_evaluation = 'enable', optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+
+-- The scan drops no row before a function that depends on the rows it sees.
+DROP TABLE IF EXISTS t_06316_rows;
+CREATE TABLE t_06316_rows (id UInt64) ENGINE = File(Vortex);
+INSERT INTO t_06316_rows VALUES (0), (1), (2), (3);
+SELECT groupArray(id) FROM t_06316_rows PREWHERE rowNumberInBlock() = 0 AND id > 0;
+DROP TABLE t_06316_rows;
+
 -- The rows the filter removes are removed from the marks of the omitted values too, which fill the default column.
 SET engine_file_truncate_on_insert = 1;
 INSERT INTO FUNCTION file(currentDatabase() || '_06316.vortex') SELECT id, s FROM t_06316;

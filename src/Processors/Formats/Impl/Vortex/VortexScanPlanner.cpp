@@ -11,6 +11,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/Formats/Impl/Vortex/VortexExpressionConverter.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Common/Exception.h>
@@ -217,7 +218,8 @@ void planFilterSteps(
             if (!filter && std::ranges::all_of(outputs, [](const auto * output) { return output->type == ActionsDAG::ActionType::INPUT; }))
                 return;
         }
-        plan.filter_steps.push_back({std::make_shared<ExpressionActions>(std::move(step_dag)), std::move(step_column), filter});
+        auto actions = std::make_shared<ExpressionActions>(std::move(step_dag), ExpressionActionsSettings(converter.context));
+        plan.filter_steps.push_back({std::move(actions), std::move(step_column), filter});
     };
 
     if (const auto & row_level_filter = filter_info.row_level_filter)
@@ -298,7 +300,12 @@ VortexScanPlan planVortexScan(
     if (has_steps || (filter_info && filter_info->filter_actions_dag))
         converter.emplace(header, file_schema, *filter_info, format_settings);
 
-    const bool push_down = format_settings.vortex.filter_push_down && filter_info;
+    /// A step that depends on the set of rows it sees gets all of them, as in `hasRowDependentFilters`.
+    using QueryPlanOptimizations::hasRowDependentFunctions;
+    const bool steps_depend_on_rows = filter_info
+        && ((filter_info->row_level_filter && hasRowDependentFunctions(filter_info->row_level_filter->actions))
+            || (filter_info->prewhere_info && hasRowDependentFunctions(filter_info->prewhere_info->prewhere_actions)));
+    const bool push_down = format_settings.vortex.filter_push_down && filter_info && !steps_depend_on_rows;
     UnorderedSetWithMemoryTracking<String> exact_conjuncts;
     if (has_steps)
         planFilterSteps(*converter, header, *filter_info, push_down, exact_conjuncts, plan);
