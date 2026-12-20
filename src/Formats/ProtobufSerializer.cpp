@@ -494,6 +494,12 @@ namespace
                 if (isNaN(value))
                     cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
             }
+            if constexpr (is_floating_point<SrcType> && is_floating_point<DestType>)
+            {
+                /// `boost::numeric_cast` rejects an infinity as an overflow, but every floating-point type has it.
+                if (!isFinite(value))
+                    return static_cast<DestType>(value);
+            }
             DestType result{};
             try
             {
@@ -4068,6 +4074,7 @@ namespace
             };
 
             VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> field_descriptors_with_suffixes;
+            VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> other_field_descriptors_with_suffixes;
 
             /// We're going through all the passed columns.
             for (size_t column_idx : collections::range(num_columns))
@@ -4126,6 +4133,11 @@ namespace
                         std::string_view other_suffix;
                         if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix)
                             || otherFieldMatchesWithSameCase(column_names[j], *field_descriptor, message_descriptor))
+                            continue;
+                        /// Skip a column which exactly matches another field, it's read from that field.
+                        findFieldsByColumnName(column_names[j], message_descriptor, other_field_descriptors_with_suffixes, google_wrappers_special_treatment);
+                        if (std::none_of(other_field_descriptors_with_suffixes.begin(), other_field_descriptors_with_suffixes.end(),
+                                [&](const auto & other) { return other.first == field_descriptor; }))
                             continue;
                         nested_column_indices.push_back(j);
                         nested_column_names.push_back(other_suffix);

@@ -519,6 +519,7 @@ namespace ErrorCodes
     extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
     extern const int INCORRECT_QUERY;
     extern const int INVALID_SETTING_VALUE;
+    extern const int INVALID_TRANSACTION;
     extern const int CANNOT_RESTORE_TABLE;
     extern const int NOT_INITIALIZED;
     extern const int SERIALIZATION_ERROR;
@@ -6104,8 +6105,8 @@ void MergeTreeData::removePartsFinally(const MergeTreeData::DataPartsVector & pa
     }
 
     /// The parts are out of the set now, so nothing can resolve them and nothing will consult what
-    /// the unique-key bitmap store still has indexed under their names. Outside the lock above,
-    /// because the store must not be entered under the exclusive side of `data_parts_mutex`.
+    /// the unique-key bitmap store still has indexed under their names. Outside the lock above:
+    /// the reclaim takes a parts lock for each part.
     dropUniqueKeyBitmaps(parts);
 
     LOG_DEBUG(log, "Removing {} parts from memory: Parts: [{}]", parts.size(), fmt::join(parts, ", "));
@@ -6495,7 +6496,17 @@ DeleteBitmapSnapshotPtr MergeTreeData::makeDeleteBitmapSnapshot(const ContextPtr
 {
     /// An explicit transaction, or `implicit_transaction=1`, is already the pin.
     if (auto txn = local_context->getCurrentTransaction())
-        return makeDeleteBitmapSnapshot(txn);
+    {
+        /// Delete bitmaps are kept for the snapshot a transaction registers when it begins, until it ends:
+        /// `SET TRANSACTION SNAPSHOT` registers nothing.
+        const auto state = txn->getState();
+        const CSN snapshot_csn = txn->getSnapshot();
+        if (state != MergeTreeTransaction::RUNNING || snapshot_csn < txn->tid.start_csn)
+            throw Exception(ErrorCodes::INVALID_TRANSACTION,
+                "Transaction {} cannot read UNIQUE KEY table {}: it is not running, or its snapshot is below its start",
+                txn->tid, getStorageID().getNameForLogs());
+        return std::make_shared<const DeleteBitmapSnapshot>(uniqueKeyTxnManager().deleteBitmapStore(), snapshot_csn, txn->tid);
+    }
 
     /// Otherwise this read pins its own snapshot for as long as the returned value lives. Not
     /// autocommit: nothing is written, and the holder's destructor rolls it back, which for a
@@ -6552,6 +6563,17 @@ bool MergeTreeData::isPinnedByDeleteBitmap(const IMergeTreeDataPart & part, cons
     return uniqueKeyTxnManager().deleteBitmapStore().isPinned(part, lock);
 }
 
+bool MergeTreeData::isVisibleToAnyReader(const MergeTreePartInfo & info, const DataPartsAnyLock & lock) const
+{
+    constexpr Int64 OWNERS_OF_AN_UNUSED_PART = 2;
+
+    const auto part = getPartIfExistsUnlocked(info, {DataPartState::Active, DataPartState::Outdated}, lock);
+    return part
+        && (part->getState() == DataPartState::Active
+            || !part->version->canBeRemoved()
+            || part.use_count() > OWNERS_OF_AN_UNUSED_PART);
+}
+
 void MergeTreeData::loadUniqueKeyBitmaps(const DataPartPtr & part)
 {
     if (!unique_key_txn_manager)
@@ -6565,11 +6587,18 @@ void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
     if (parts.empty() || !unique_key_txn_manager)
         return;
 
+    /// A lock per part: one held over a whole removal pass keeps every commit waiting behind it.
     for (const auto & part : parts)
-    {
-        uniqueKeyTxnManager().deleteBitmapStore().dropPart(*part);
-        LOG_TRACE(log, "Dropped the delete bitmaps of part {}", part->name);
-    }
+        dropUniqueKeyBitmaps(part, readLockParts());
+}
+
+void MergeTreeData::dropUniqueKeyBitmaps(const DataPartPtr & part, const DataPartsAnyLock & lock)
+{
+    if (!unique_key_txn_manager)
+        return;
+
+    uniqueKeyTxnManager().deleteBitmapStore().dropPart(*part, lock);
+    LOG_TRACE(log, "Dropped the delete bitmaps of part {}", part->name);
 }
 
 size_t MergeTreeData::clearEmptyParts()
@@ -10517,9 +10546,8 @@ void MergeTreeData::forcefullyMovePartToDetachedAndRemoveFromMemory(const MergeT
     LOG_TEST(log, "forcefullyMovePartToDetachedAndRemoveFromMemory: removing {} from data_parts_indexes", part->getNameWithState());
     data_parts_indexes.erase(it_part);
 
-    /// This path skips `removePartsFinally`, so it owes the reclaim itself. Safe under the parts
-    /// lock: forgetting an index entry resolves no part.
-    dropUniqueKeyBitmaps({part});
+    /// This path skips `removePartsFinally`, so it owes the reclaim itself.
+    dropUniqueKeyBitmaps(part, lock);
 }
 
 bool MergeTreeData::tryRemovePartImmediately(DataPartPtr && part)
@@ -12557,8 +12585,9 @@ public:
         const std::shared_ptr<MergeTreeData> & storage_,
         const BackupPtr & backup_,
         const ContextPtr & query_context_,
-        const ZooKeeperRetriesInfo & zookeeper_retries_info_)
-        : storage(storage_), backup(backup_), query_context(query_context_), zookeeper_retries_info(zookeeper_retries_info_)
+        const ZooKeeperRetriesInfo & zookeeper_retries_info_,
+        bool reset_level_)
+        : storage(storage_), backup(backup_), query_context(query_context_), zookeeper_retries_info(zookeeper_retries_info_), reset_level(reset_level_)
     {
     }
 
@@ -12615,6 +12644,15 @@ private:
             parts.end(),
             [](const MutableDataPartPtr & lhs, const MutableDataPartPtr & rhs) { return lhs->info.min_block < rhs->info.min_block; });
 
+        if (reset_level)
+        {
+            for (const auto & part : parts)
+            {
+                part->info.level = 0;
+                part->info.use_legacy_max_level = false;
+            }
+        }
+
         storage->attachRestoredParts(std::move(parts), query_context, zookeeper_retries_info);
         parts.clear();
         temp_part_dirs.clear();
@@ -12625,6 +12663,7 @@ private:
     const BackupPtr backup;
     const ContextPtr query_context;
     const ZooKeeperRetriesInfo zookeeper_retries_info;
+    const bool reset_level;
     size_t num_parts = 0;
     size_t num_broken_parts = 0;
     MutableDataPartsVector parts;
@@ -12644,8 +12683,17 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
 
     bool restore_broken_parts_as_detached = restorer.getRestoreSettings().restore_broken_parts_as_detached;
 
+    /// FINAL treats a part with a non-zero level as already collapsed, which holds only if the part was merged
+    /// with the same merge semantics. Graphite rollup rules come from the server config, not the table definition.
+    bool reset_level = merging_params.mode != MergingParams::Ordinary
+        && (merging_params.mode == MergingParams::Graphite || !restorer.isTableDefinitionSameAsInBackup(*this));
+
     auto restored_parts_holder = std::make_shared<RestoredPartsHolder>(
-        std::static_pointer_cast<MergeTreeData>(shared_from_this()), backup, restorer.getContext(), restorer.getZooKeeperRetriesInfo());
+        std::static_pointer_cast<MergeTreeData>(shared_from_this()),
+        backup,
+        restorer.getContext(),
+        restorer.getZooKeeperRetriesInfo(),
+        reset_level);
 
     size_t num_parts = 0;
 

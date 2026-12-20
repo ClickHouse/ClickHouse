@@ -684,10 +684,6 @@ bool ReplicatedMergeTreeSink::writeExistingPart(MergeTreeData::MutableDataPartPt
         }
     };
 
-    /// It differs from the plain `level > 0 ? 1 : 0` only in a table that was converted to a replicated one after
-    /// `ALTER TABLE ... MODIFY ENGINE`: the level of a part of a previous engine is not kept, because other replicas
-    /// do not know which levels these are.
-    part->info.level = storage.getLevelForAttachedPart(part->info.level);
     part->info.mutation = 0;
     part->version->setAndStoreCreationTID(Tx::NonTransactionalTID, nullptr);
     std::vector<DeduplicationHash> deduplication_hashes;
