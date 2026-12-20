@@ -1644,6 +1644,18 @@ void AlterCommand::apply(
                 if (!metadata.columns.hasAlias(rename_to))
                     index.column_names = {rename_to};
             }
+            else if (index.type == "vector_similarity")
+            {
+                /// vector_similarity positional arguments (method, distance function,
+                /// dimensions, and the optional quantization / HNSW tuning) are constants
+                /// that the parser accepts as bare identifiers but which
+                /// getFieldFromIndexArgumentAST interprets as string literals. Visiting
+                /// them would rewrite e.g. `hnsw` to the new column name when a column
+                /// sharing that name is renamed. Only rename inside the indexed expression.
+                const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
+                if (ASTPtr expression = declaration.getExpression())
+                    rename_in(expression, rename_data);
+            }
             else
             {
                 const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
