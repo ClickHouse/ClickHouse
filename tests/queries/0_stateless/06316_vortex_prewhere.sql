@@ -70,11 +70,13 @@ WHERE id >= 100 AND lower(s) = 'a3';
 SELECT count(), sum(d) FROM file(currentDatabase() || '_06316.vortex', Vortex, 'id UInt32, s String, d UInt32 DEFAULT id * 2')
 WHERE id >= 100 AND lower(s) = 'a3' SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
 
--- The condition the scan applies exactly is not evaluated again.
-SELECT count() FROM t_06316 WHERE id < 100 AND s = 'a1' SETTINGS log_comment = '06316_exact' FORMAT Null;
+-- The conditions the scan applies exactly are not evaluated again; `lower(s) = 'a1'` is, on the 100 rows with `id < 100`.
+SELECT count() FROM t_06316 PREWHERE id < 100 AND s = 'a1' SETTINGS log_comment = '06316_exact' FORMAT Null;
+SELECT count() FROM t_06316 PREWHERE id < 100 AND lower(s) = 'a1' SETTINGS log_comment = '06316_residual' FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
-SELECT ProfileEvents['VortexPrewhereConjunctsPushed'] FROM system.query_log
-WHERE current_database = currentDatabase() AND log_comment = '06316_exact' AND type = 'QueryFinish';
+SELECT log_comment, ProfileEvents['VortexPrewhereConjunctsPushed'], ProfileEvents['VortexPrewhereStepRows'] FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment IN ('06316_exact', '06316_residual') AND type = 'QueryFinish'
+ORDER BY log_comment;
 
 DROP ROW POLICY IF EXISTS p_06316 ON t_06316;
 CREATE ROW POLICY p_06316 ON t_06316 USING id % 3 != 0 AND lower(s) != 'a5' TO ALL;

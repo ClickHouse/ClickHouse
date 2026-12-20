@@ -53,6 +53,7 @@
 namespace ProfileEvents
 {
 extern const Event VortexScanSplits;
+extern const Event VortexPrewhereStepRows;
 extern const Event VortexScanEmptySplits;
 extern const Event VortexConvertMicroseconds;
 extern const Event VortexReadWaitMicroseconds;
@@ -360,6 +361,7 @@ bool VortexBlockInputFormat::applyFilterSteps(DeliveredPiece & piece) const
         if (!step.filter)
             continue;
 
+        ProfileEvents::increment(ProfileEvents::VortexPrewhereStepRows, rows);
         const ColumnPtr mask_column = FilterDescription::preprocessFilterColumn(step_block.getByName(step.column_name).column);
         const auto & mask = assert_cast<const ColumnUInt8 &>(*mask_column).getData();
         const size_t passed = countBytesInFilter(mask);
