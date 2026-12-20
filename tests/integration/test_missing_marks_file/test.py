@@ -124,18 +124,18 @@ def drop_table(table):
 def logged_diagnostic(table):
     # `reason` in `system.detached_parts` is `broken-on-start` whether the load failed with the
     # typed diagnostic or with the opaque `std::filesystem` error, so it cannot tell the two apart.
-    # A load path reports through the log rather than to a client, so the log is where the two are
-    # separable. The logger is `default.<table> (<uuid>)` under Atomic and `default.<table>` under
-    # Ordinary; the pattern matches both.
-    # The load failure is logged twice: once as the diagnostic itself and once wrapped in the
-    # broken-part report. Which one carries the full payload is an implementation detail, so join
-    # every matching row and assert against that.
+    # A load path reports through the log rather than to a client, and the broken-part report
+    # quotes the exception that failed the load, so that report is where the two are separable.
+    # The logger is `default.<table> (<uuid>)` under Atomic and `default.<table>` under Ordinary;
+    # the pattern matches both.
     node.query("SYSTEM FLUSH LOGS text_log")
-    return node.query(f"""SELECT arrayStringConcat(groupArray(message), ' | ')
+    return node.query(f"""SELECT message
             FROM system.text_log
             WHERE event_time > now() - INTERVAL 5 MINUTE
               AND logger_name LIKE '%default.{table}%'
-              AND message LIKE '%does not exist on disk in part%'""")
+              AND message LIKE '%is broken and needs manual correction. Reason: %'
+            ORDER BY event_time_microseconds DESC
+            LIMIT 1""")
 
 
 def test_query_read_path(started_cluster):
@@ -149,20 +149,22 @@ def test_query_read_path(started_cluster):
         node.query("SYSTEM DROP MARK CACHE")
 
         # The query reads only b, so the loader is asked for b's marks. The part's column statistics
-        # would answer `sum` without reading b at all, so they are not used here. The client also
-        # asks for the server's error log lines, which it receives along with the error.
-        error = node.query_and_get_error(
-            f"SELECT sum(b) FROM {table}",
-            settings={
-                "use_statistics_for_sum_avg_aggregation": 0,
-                "send_logs_level": "error",
-            },
-        )
+        # would answer `sum` without reading b at all, so they are not used here.
+        query = f"SELECT sum(b) FROM {table}"
+        settings = {"use_statistics_for_sum_avg_aggregation": 0}
+        # With the default `send_logs_level` the client receives no log line, only the exception.
+        error = node.query_and_get_error(query, settings=settings)
+        assert "<Error>" not in error, error
         assert_reports_missing_marks(error, part_name, removed, "b")
-        assert "<Error>" in error, error
-        # The client may be allowed to see only b, so nothing it receives may name a.
+
+        # A client may also ask for the server's error log lines, and it may be allowed to see only
+        # b, so nothing it receives may name a.
+        with_logs = node.query_and_get_error(
+            query, settings={**settings, "send_logs_level": "error"}
+        )
+        assert "<Error>" in with_logs, with_logs
         for hidden in ("`a`", "a.bin", "a.cmrk2"):
-            assert hidden not in error, error
+            assert hidden not in with_logs, with_logs
     finally:
         drop_table(table)
 
