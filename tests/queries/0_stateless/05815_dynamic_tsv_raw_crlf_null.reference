@@ -4,8 +4,8 @@ Dynamic null detection
 Nullable(String) oracle
 1	1
 2	0
-Non-null value keeps the carriage return
-68656C6C6F0D
+Non-null value does not keep the carriage return of the line ending
+68656C6C6F
 Dynamic, custom null representation
 1	1	None
 2	0	String
