@@ -21,6 +21,7 @@ oidc="<security_protocol>sasl_plaintext</security_protocol><sasl_mechanism>OAUTH
     <sasl_oauthbearer_token_endpoint_url>http://127.0.0.1:1/token</sasl_oauthbearer_token_endpoint_url>"
 table_sasl=", kafka_security_protocol = 'sasl_plaintext', kafka_sasl_mechanism = 'PLAIN'"
 insert="INSERT INTO t VALUES ('a');"
+select="SELECT * FROM t SETTINGS stream_like_engine_allow_direct_select = 1, max_execution_time = 5;"
 
 # $1: the properties of the `<kafka>` section, $2: more settings of the table, $3: the query.
 function run_case()
@@ -34,16 +35,21 @@ function run_case()
     </kafka>
 </clickhouse>
 EOF
-    ${CLICKHOUSE_LOCAL} --config-file "${work_dir}/config.xml" -m -q "
+    local out
+    out=$(${CLICKHOUSE_LOCAL} --config-file "${work_dir}/config.xml" -m -q "
 CREATE TABLE t (s String) ENGINE = Kafka SETTINGS kafka_broker_list = '127.0.0.1:1', kafka_topic_list = 'x',
     kafka_group_name = 'g', kafka_format = 'LineAsString'$2;
-$3" 2>&1 | grep -cF 'are used only for the brokers that the server configuration sets' || :
+$3" 2>&1)
+    local refused=0 built=0
+    grep -qF 'are used only for the brokers that the server configuration sets' <<< "${out}" && refused=1
+    grep -qE 'Failed to deliver messages to Kafka topic|TIMEOUT_EXCEEDED' <<< "${out}" && built=1
+    echo "refused ${refused}, built ${built}"
 }
 
 echo "PLAIN, producer"
 run_case "${credentials}" "${table_sasl}" "${insert}"
 echo "PLAIN, consumer"
-run_case "${credentials}" "${table_sasl}" "SELECT * FROM t SETTINGS stream_like_engine_allow_direct_select = 1, max_execution_time = 5;"
+run_case "${credentials}" "${table_sasl}" "${select}"
 echo "SCRAM from the configuration"
 run_case "<security_protocol>sasl_plaintext</security_protocol><sasl_mechanism>SCRAM-SHA-256</sasl_mechanism>${credentials}" "" "${insert}"
 echo "only the password in the table"
@@ -56,5 +62,16 @@ echo "OAUTHBEARER"
 run_case "${oidc}" "" "${insert}"
 echo "OAUTHBEARER, brokers in the configuration"
 run_case "${oidc}${pinned}" "" "${insert}"
+
+consumer_pinned="<consumer><bootstrap_servers>127.0.0.1:1</bootstrap_servers></consumer>"
+producer_pinned="<producer><bootstrap_servers>127.0.0.1:1</bootstrap_servers></producer>"
+echo "brokers only for the consumer, producer"
+run_case "${credentials}${consumer_pinned}" "${table_sasl}" "${insert}"
+echo "brokers only for the consumer, consumer"
+run_case "${credentials}${consumer_pinned}" "${table_sasl}" "${select}"
+echo "brokers only for the producer, producer"
+run_case "${credentials}${producer_pinned}" "${table_sasl}" "${insert}"
+echo "brokers only for the producer, consumer"
+run_case "${credentials}${producer_pinned}" "${table_sasl}" "${select}"
 
 rm -rf "${work_dir}"
