@@ -1,6 +1,8 @@
 -- A normal projection that does not store `_part_offset`, `_part_granule_offset`, `_block_number` or `_block_offset`
 -- must not serve them: its rows are in another order (#120719, #121599).
 
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order of the parts
+SET force_primary_key_reverse_order = 0;
 SET optimize_use_projections = 1;
 
 DROP TABLE IF EXISTS t_proj_offset;
