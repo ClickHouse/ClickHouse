@@ -1,0 +1,15 @@
+-- on a function argument
+rejected
+-- on the ON expression of a join
+rejected
+-- the same with a column list
+rejected
+-- on an argument that the definition rewrites
+rejected
+-- on a function argument and, with the same name, on an element of a subquery
+rejected
+-- on an element of the select list
+created
+v_json_alias_select	[('a','Identifier')]
+y
+7

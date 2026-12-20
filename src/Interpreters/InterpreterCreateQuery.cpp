@@ -58,8 +58,13 @@
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTQueryParameter.h>
+#include <Parsers/ASTWithAlias.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/parseQuery.h>
+#include <IO/WriteBufferFromString.h>
+#include <Common/checkStackSize.h>
 
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MaterializedView/RefreshTask.h>
@@ -1401,6 +1406,46 @@ void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & cre
 
     add_if_enabled_and_absent("enable_block_number_column", server_settings[MergeTreeSetting::enable_block_number_column]);
     add_if_enabled_and_absent("enable_block_offset_column", server_settings[MergeTreeSetting::enable_block_offset_column]);
+}
+
+static void collectAliasParameterNames(const IAST & ast, std::vector<String> & names)
+{
+    checkStackSize();
+    if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(&ast); with_alias && with_alias->parametrised_alias)
+        names.push_back(with_alias->parametrised_alias->name);
+    for (const auto & child : ast.children)
+        collectAliasParameterNames(*child, names);
+}
+
+[[noreturn]] static void throwAliasParametersLost(const ASTCreateQuery & create)
+{
+    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+        "Cannot create the parameterized view {}: its definition would be stored without some of its alias parameters "
+        "(`expr AS {{name:Identifier}}`), which the SQL grammar does not allow at their positions",
+        create.getTable());
+}
+
+/// A view is stored as text, and the SQL grammar keeps `AS {name:Identifier}` only where `ParserWithAlias` parses an alias,
+/// while an AST from the `clickhouse_json` dialect can have it anywhere. `names` are those of the definition as received, sorted.
+static void checkAliasParametersSurviveParsingBack(const ASTCreateQuery & create, const std::vector<String> & names, const Settings & settings)
+{
+    WriteBufferFromOwnString buf;
+    create.select->format(buf, IAST::FormatSettings(/*one_line=*/false));
+    const String & text = buf.str();
+    const char * pos = text.data();
+    String error_message;
+    ParserSelectWithUnionQuery parser;
+    ASTPtr parsed_back = tryParseQuery(parser, pos, text.data() + text.size(), error_message, /*hilite=*/false, "view definition",
+        /*allow_multi_statements=*/false, /*max_query_size=*/0, settings[Setting::max_parser_depth],
+        settings[Setting::max_parser_backtracks], /*skip_insignificant=*/true);
+    if (!parsed_back)
+        throwAliasParametersLost(create);
+
+    std::vector<String> names_parsed_back;
+    collectAliasParameterNames(*parsed_back, names_parsed_back);
+    std::ranges::sort(names_parsed_back);
+    if (names != names_parsed_back)
+        throwAliasParametersLost(create);
 }
 
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
@@ -2835,6 +2880,15 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (isFreshDefinition(mode))
         checkXGBoostLayoutIsAllowed(create, getContext());
 
+    std::vector<String> alias_parameter_names;
+    if (isFreshDefinition(mode) && create.is_ordinary_view && create.select)
+    {
+        collectAliasParameterNames(*create.select, alias_parameter_names);
+        std::ranges::sort(alias_parameter_names);
+        if (!alias_parameter_names.empty())
+            checkAliasParametersSurviveParsingBack(create, alias_parameter_names, getContext()->getSettingsRef());
+    }
+
     if (!create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
         create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
 
@@ -3085,6 +3139,16 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);
     rewriteTableFunctionToTableEngine(create, properties, mode);
+
+    /// The rewrites above may repeat an alias (an inlined CTE) but must not drop one.
+    if (!alias_parameter_names.empty())
+    {
+        std::vector<String> names_after_rewrites;
+        collectAliasParameterNames(*create.select, names_after_rewrites);
+        std::ranges::sort(names_after_rewrites);
+        if (!std::ranges::includes(names_after_rewrites, alias_parameter_names))
+            throwAliasParametersLost(create);
+    }
 
     /// Only here is an engine inherited through `AS` known. A table of a streaming engine defined by a user, with `CREATE`
     /// or with a full `ATTACH`, and without the clause, gets `default_streaming_table_sql_security` only with

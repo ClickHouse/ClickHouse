@@ -68,6 +68,13 @@ SELECT * FROM v_alias_cte(a = 't');
 DROP VIEW v_alias_cte;
 DROP VIEW v_alias_table;
 
+-- CREATE replaces `currentDatabase()` in the database argument of `merge` with a literal, keeping its alias.
+DROP VIEW IF EXISTS v_alias_merge;
+CREATE VIEW v_alias_merge AS SELECT 1 AS {a:Identifier} FROM merge((SELECT currentDatabase() AS {b:Identifier}), '^src_alias$');
+SELECT parameterized_view_parameters, position(create_table_query, 'AS {b:Identifier}') > 0
+FROM system.tables WHERE database = currentDatabase() AND name = 'v_alias_merge';
+DROP VIEW v_alias_merge;
+
 -- CREATE qualifies an operand of IN with the database, as in any parameterized view, so it names the table even if the call names the alias after it.
 DROP TABLE IF EXISTS vals;
 DROP VIEW IF EXISTS v_alias_in;

@@ -457,7 +457,9 @@ private:
             /// The `updatePointerToChild` function replaces the old address with the new one without access, so it is safe to invalidate it in place.
             /// However, just for safety, let's store the old node for a little longer.
             ASTPtr old_ast = ast;
-            ast = make_intrusive<ASTLiteral>(database_name);
+            auto literal = make_intrusive<ASTLiteral>(database_name);
+            literal->copyAliasesFrom(*function);
+            ast = literal;
             parent.updatePointerToChild(old_ast.get(), ast);
             return;
         }
