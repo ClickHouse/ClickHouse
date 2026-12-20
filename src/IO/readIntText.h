@@ -27,6 +27,24 @@ void assertEOF(ReadBuffer & buf);
 [[noreturn]] void throwNumberWithoutDigits();
 [[noreturn]] void throwIntegerTextOverflow();
 
+/// The value of the character `c` as a digit in `base`, or a value not less than `base` for any other character.
+template <int base>
+ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline UInt32 digitInBase(char c)
+{
+    /// The characters before '0' wrap around to large values.
+    const UInt32 decimal = static_cast<UInt32>(static_cast<UInt8>(c)) - '0';
+    if constexpr (base <= 10)
+        return decimal;
+    else
+    {
+        if (decimal < 10)
+            return decimal;
+        /// Setting bit 5 maps 'A'..'F' to 'a'..'f', and no other character there.
+        const UInt32 letter = (static_cast<UInt32>(static_cast<UInt8>(c)) | 0x20) - 'a';
+        return letter < 6 ? letter + 10 : base;
+    }
+}
+
 /// Without `CHECK_OVERFLOW` the accumulation of the digits, and the negation of the result for a
 /// negative number, are meant to wrap around - that is what "do not check overflow" means here.
 /// `Input` is a `ReadBuffer`, or anything with its `eof` and `position`.
@@ -37,8 +55,6 @@ ReturnType NO_SANITIZE_UNSIGNED_OVERFLOW readIntTextInBaseImpl(T & x, Input & bu
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
     static_assert(2 <= base && base <= 16);
 
-    bool negative = false;
-    UnsignedT res{};
     if (buf.eof()) [[unlikely]]
     {
         if constexpr (throw_exception)
@@ -47,141 +63,70 @@ ReturnType NO_SANITIZE_UNSIGNED_OVERFLOW readIntTextInBaseImpl(T & x, Input & bu
             return ReturnType(false);
     }
 
+    /// At most one sign, before the digits.
+    bool negative = false;
     bool has_sign = false;
-    bool has_number = false;
-    for (; !buf.eof(); ++buf.position())
+    if (*buf.position() == '+' || *buf.position() == '-')
     {
-        char c = *buf.position();
-        char digit = 0;
-        switch (c)
+        if (*buf.position() == '-')
         {
-            case '+':
+            if constexpr (is_signed_v<T>)
+                negative = true;
+            else
             {
-                /// 123+ or +123+, just stop after 123 or +123.
-                if (has_number)
-                    goto end;
-
-                /// No digits read yet, but we already read sign, like ++, -+.
-                if (has_sign)
-                {
-                    if constexpr (throw_exception)
-                        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse number with multiple sign (+/-) characters");
-                    else
-                        return ReturnType(false);
-                }
-
-                has_sign = true;
-                continue;
-            }
-            case '-':
-            {
-                if (has_number)
-                    goto end;
-
-                if (has_sign)
-                {
-                    if constexpr (throw_exception)
-                        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse number with multiple sign (+/-) characters");
-                    else
-                        return ReturnType(false);
-                }
-
-                if constexpr (is_signed_v<T>)
-                    negative = true;
+                if constexpr (throw_exception)
+                    throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unsigned type must not contain '-' symbol");
                 else
-                {
-                    if constexpr (throw_exception)
-                        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unsigned type must not contain '-' symbol");
-                    else
-                        return ReturnType(false);
-                }
-                has_sign = true;
-                continue;
+                    return ReturnType(false);
             }
-            case '0': [[fallthrough]];
-            case '1': [[fallthrough]];
-            case '2': [[fallthrough]];
-            case '3': [[fallthrough]];
-            case '4': [[fallthrough]];
-            case '5': [[fallthrough]];
-            case '6': [[fallthrough]];
-            case '7': [[fallthrough]];
-            case '8': [[fallthrough]];
-            case '9':
-            {
-                digit = c - '0';
-                goto handle_digit;
-            }
-            case 'A': [[fallthrough]];
-            case 'B': [[fallthrough]];
-            case 'C': [[fallthrough]];
-            case 'D': [[fallthrough]];
-            case 'E': [[fallthrough]];
-            case 'F':
-            {
-                if constexpr (base > 10)
-                {
-                    digit = c - ('A' - 10);
-                    goto handle_digit;
-                }
-                else
-                    goto end;
-            }
-            case 'a': [[fallthrough]];
-            case 'b': [[fallthrough]];
-            case 'c': [[fallthrough]];
-            case 'd': [[fallthrough]];
-            case 'e': [[fallthrough]];
-            case 'f':
-            {
-                if constexpr (base > 10)
-                {
-                    digit = c - ('a' - 10);
-                    goto handle_digit;
-                }
-                else
-                    goto end;
-            }
-            default:
-            {
-                goto end;
-            }
-
-handle_digit:
-            if constexpr (base != 10)
-            {
-                if (digit >= base)
-                    goto end;
-            }
-            has_number = true;
-            if constexpr (check_overflow == ReadIntTextCheckOverflow::CHECK_OVERFLOW)
-            {
-                /// `res * base + digit` must not exceed `max`, or `-min` (that is `max + 1`) for a negative number.
-                constexpr UnsignedT max_abs = static_cast<UnsignedT>(std::numeric_limits<T>::max());
-                constexpr UnsignedT min_abs = static_cast<UnsignedT>(max_abs + 1);
-                constexpr UnsignedT max_abs_div = max_abs / base;
-                constexpr UnsignedT max_abs_mod = max_abs % base;
-                constexpr UnsignedT min_abs_div = min_abs / base;
-                constexpr UnsignedT min_abs_mod = min_abs % base;
-                const UnsignedT bound_div = negative ? min_abs_div : max_abs_div;
-                if (res >= bound_div) [[unlikely]]
-                {
-                    const UnsignedT bound_mod = negative ? min_abs_mod : max_abs_mod;
-                    if (res > bound_div || static_cast<UnsignedT>(digit) > bound_mod)
-                    {
-                        if constexpr (throw_exception)
-                            throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Overflow while parsing a number");
-                        else
-                            return ReturnType(false);
-                    }
-                }
-            }
-            res *= base;
-            res += digit;
+        }
+        has_sign = true;
+        ++buf.position();
+        if (!buf.eof() && (*buf.position() == '+' || *buf.position() == '-'))
+        {
+            if constexpr (throw_exception)
+                throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse number with multiple sign (+/-) characters");
+            else
+                return ReturnType(false);
         }
     }
 
-end:
+    /// The digits, up to the first other character. 64-byte aligned, so that the code before it cannot make the loop
+    /// span two uop cache windows.
+    bool has_number = false;
+    UnsignedT res{};
+    [[clang::code_align(64)]]
+    for (; !buf.eof(); ++buf.position())
+    {
+        const UInt32 digit = digitInBase<base>(*buf.position());
+        if (digit >= base)
+            break;
+        has_number = true;
+        if constexpr (check_overflow == ReadIntTextCheckOverflow::CHECK_OVERFLOW)
+        {
+            /// `res * base + digit` must not exceed `max`, or `-min` (that is `max + 1`) for a negative number.
+            constexpr UnsignedT max_abs = static_cast<UnsignedT>(std::numeric_limits<T>::max());
+            constexpr UnsignedT min_abs = static_cast<UnsignedT>(max_abs + 1);
+            constexpr UnsignedT max_abs_div = max_abs / base;
+            constexpr UnsignedT max_abs_mod = max_abs % base;
+            constexpr UnsignedT min_abs_div = min_abs / base;
+            constexpr UnsignedT min_abs_mod = min_abs % base;
+            const UnsignedT bound_div = negative ? min_abs_div : max_abs_div;
+            if (res >= bound_div) [[unlikely]]
+            {
+                const UnsignedT bound_mod = negative ? min_abs_mod : max_abs_mod;
+                if (res > bound_div || static_cast<UnsignedT>(digit) > bound_mod)
+                {
+                    if constexpr (throw_exception)
+                        throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Overflow while parsing a number");
+                    else
+                        return ReturnType(false);
+                }
+            }
+        }
+        res = static_cast<UnsignedT>(res * base + digit);
+    }
+
     if (has_sign && !has_number)
     {
         if constexpr (throw_exception)
