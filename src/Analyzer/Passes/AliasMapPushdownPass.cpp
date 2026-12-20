@@ -792,9 +792,13 @@ QueryTreeNodePtr tryPushMapAccess(
 
     auto map_key_type = getMapKeyTypeOrNull(map_expr);
     auto value_type = getMapValueTypeOrNull(map_expr);
-    /// A cast can change lookup and membership semantics even when the value fits.
-    /// For example, converting `String` to `FixedString` pads a short lookup key with zeros.
-    if (!map_key_type || !value_type || !key_expr->getResultType()->equals(*map_key_type))
+    if (!map_key_type || !value_type)
+        return nullptr;
+
+    /// A `String` literal probes `LowCardinality(String)` by the same bytes. Keep the
+    /// original probe type. Casting to other key types can introduce padding or change membership.
+    const auto & probe_type = key_expr->getResultType();
+    if (!probe_type->equals(*map_key_type) && !(isString(probe_type) && isString(removeLowCardinality(map_key_type))))
         return nullptr;
 
     /// A map with `Nullable(Nothing)` values can still contain keys.
