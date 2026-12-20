@@ -157,3 +157,15 @@ WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x,
 SELECT number, k IN (toNullable(tuple(x))), k IN (SELECT toNullable(tuple(x))),
        k IN (toNullable(tuple(x)), NULL), k NOT IN (toNullable(tuple(x)), NULL)
 FROM numbers(3) ORDER BY number SETTINGS transform_null_in = 1;
+
+-- Rejecting the out-of-range second field must not change NULL membership.
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x,
+     CAST(NULL AS Nullable(String)) AS s,
+     toUInt8(number + 1) AS n
+SELECT (s, n) IN ((x, 257), (NULL, 1)),
+       (s, n) IN ((NULL, 1)),
+       (s, toUInt8(1)) IN ((x, 257), (NULL, 1))
+FROM numbers(2) ORDER BY number SETTINGS transform_null_in = 1;
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT (toNullable('ab'), toUInt8(1)) IN ((x, 257), ('ab', 1)), (toNullable('ab'), toUInt8(1)) IN ((x, 257), ('ab\0', 1))
+SETTINGS transform_null_in = 1;

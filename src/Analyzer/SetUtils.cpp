@@ -484,8 +484,24 @@ ColumnsWithTypeAndName createBlockFromCollection(
         return res;
     }
 
-    /// Retain Dynamic alternatives only in positions that require mixed string comparison.
+    Columns converted_row(num_elements);
+    auto convert_row = [&](const ColumnTuple & fields, const DataTypes & types, const DataTypes & storage)
+    {
+        for (size_t i = 0; i < num_elements; ++i)
+        {
+            auto converted = convertSetMember(
+                {fields.getColumnPtr(i), types[i]}, lhs_unpacked_types[i], storage[i], params);
+            if (!converted || ((*converted)->isNullAt(0) && !(params.transform_null_in && canContainNull(*lhs_unpacked_types[i]))))
+                return false;
+            converted_row[i] = std::move(*converted);
+        }
+        return true;
+    };
+
+    /// A discarded member must not promote a Nullable(String) key to Dynamic:
+    /// that would change NULL matching for the remaining members.
     DataTypes storage_types = lhs_unpacked_types;
+    DataTypes candidate_types(num_elements);
     for (const auto & member : members)
     {
         const auto * tuple = getTupleType(member.type);
@@ -493,8 +509,11 @@ ColumnsWithTypeAndName createBlockFromCollection(
             continue;
         ColumnPtr holder;
         const auto & fields = getMemberTuple(member.column, holder);
+        const auto & types = tuple->getElements();
         for (size_t i = 0; i < num_elements; ++i)
-            storage_types[i] = storageTypeForMember(storage_types[i], {fields.getColumnPtr(i), tuple->getElements()[i]});
+            candidate_types[i] = storageTypeForMember(storage_types[i], {fields.getColumnPtr(i), types[i]});
+        if (candidate_types != storage_types && convert_row(fields, types, candidate_types))
+            storage_types.swap(candidate_types);
     }
 
     MutableColumns columns(num_elements);
@@ -503,8 +522,6 @@ ColumnsWithTypeAndName createBlockFromCollection(
         columns[i] = storage_types[i]->createColumn();
         columns[i]->reserve(members.size());
     }
-
-    Columns converted_row(num_elements);
 
     for (const auto & member : members)
     {
@@ -526,24 +543,9 @@ ColumnsWithTypeAndName createBlockFromCollection(
         ColumnPtr member_holder;
         const ColumnTuple & member_tuple = getMemberTuple(member.column, member_holder);
 
-        size_t i = 0;
-        for (; i < num_elements; ++i)
+        if (convert_row(member_tuple, rhs_element_unpacked_types, storage_types))
         {
-            auto converted = convertSetMember(
-                {member_tuple.getColumnPtr(i), rhs_element_unpacked_types[i]}, lhs_unpacked_types[i], storage_types[i], params);
-            if (!converted)
-                break;
-
-            bool need_insert_null = params.transform_null_in && canContainNull(*lhs_unpacked_types[i]);
-            if ((*converted)->isNullAt(0) && !need_insert_null)
-                break;
-
-            converted_row[i] = std::move(*converted);
-        }
-
-        if (i == num_elements)
-        {
-            for (i = 0; i < num_elements; ++i)
+            for (size_t i = 0; i < num_elements; ++i)
                 columns[i]->insertRangeFrom(*converted_row[i], 0, 1);
         }
     }
