@@ -469,7 +469,8 @@ namespace
     /// or above. After `GRANT SELECT(c)` it does not, so the revoke would be dropped while `c` still reads `c.x`: such a
     /// revoke is refused. A granted name blocks it only if a read of that name may return data of the subcolumn, by the
     /// rule of `ColumnsDescription::getColumnNamesForSelectAccessCheck`.
-    /// `revoked_elements` are the elements as the query names them.
+    /// `revoked_elements` are the elements left by `checkGrantOption`: without the grant option a caller revokes only what
+    /// the grantee has, so nothing about the grantee's other grants is checked or reported.
     /// The tables are resolved before the access storages are locked, by resolveTablesOfRevokedSubcolumns.
     void checkRevokedSubcolumnsAreStored(const IAccessEntity & grantee, const AccessRightsElements & revoked_elements, const RevokedSubcolumnTables & tables)
     {
@@ -708,7 +709,7 @@ BlockIO InterpreterGrantQuery::execute()
                 continue;
             auto updated = entity->clone();
             apply_update(*updated);
-            resolveTablesOfRevokedSubcolumns(*updated, query.access_rights_elements, getContext(), revoked_subcolumn_tables);
+            resolveTablesOfRevokedSubcolumns(*updated, elements_to_revoke, getContext(), revoked_subcolumn_tables);
         }
     }
 
@@ -718,7 +719,7 @@ BlockIO InterpreterGrantQuery::execute()
         auto clone = entity->clone();
         apply_update(*clone);
         if (query.is_revoke)
-            checkRevokedSubcolumnsAreStored(*clone, query.access_rights_elements, revoked_subcolumn_tables);
+            checkRevokedSubcolumnsAreStored(*clone, elements_to_revoke, revoked_subcolumn_tables);
         return clone;
     };
 

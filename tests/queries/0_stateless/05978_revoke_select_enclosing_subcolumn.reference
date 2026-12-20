@@ -76,3 +76,15 @@ GRANT SELECT(`p.a.visible`) ON t TO u: OK
 "SELECT","p.a.visible",0
 REVOKE SELECT(`p.a.secret`) ON t FROM u: OK
 "SELECT","p.a.visible",0
+GRANT SELECT(p) ON t TO u: OK
+"SELECT","p",0
+observer: REVOKE SELECT(`p.a.secret`) ON t FROM u: OK
+"SELECT","p",0
+GRANT SELECT(`n.x`) ON t TO u: OK
+"SELECT","n.x",0
+observer: REVOKE SELECT(`n.y`) ON t FROM u: OK
+"SELECT","n.x",0
+GRANT SELECT(`p.a.secret`) ON t TO u: OK
+"SELECT","p.a.secret",0
+observer: REVOKE SELECT(`p.a.secret`) ON t FROM u: ACCESS_DENIED
+"SELECT","p.a.secret",0

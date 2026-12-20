@@ -10,11 +10,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 user="u_05978_${CLICKHOUSE_DATABASE}"
 role="r_05978_${CLICKHOUSE_DATABASE}"
+observer="o_05978_${CLICKHOUSE_DATABASE}"
 db="${CLICKHOUSE_DATABASE}"
 t="$db.t"
 
 $CLICKHOUSE_CLIENT -q "
 DROP USER IF EXISTS $user;
+DROP USER IF EXISTS $observer;
 DROP ROLE IF EXISTS $role;
 CREATE TABLE t (p Tuple(a Tuple(secret UInt64, visible UInt64), outside UInt64), v Variant(Tuple(a UInt64), String), j JSON,
     k JSON(a Tuple(b UInt64)), m Map(String, UInt64), n Array(Tuple(x UInt64, y UInt64)), x Nullable(UInt64))
@@ -30,6 +32,7 @@ INSERT INTO t_set VALUES ((1, 2));
 CREATE VIEW t_view SQL SECURITY INVOKER AS SELECT p FROM t;
 CREATE TABLE t_dot (a UInt64, \`a.b\` UInt64, \`a.c\` Tuple(d UInt64)) ENGINE = MergeTree ORDER BY tuple();
 CREATE USER $user;
+CREATE USER $observer;
 CREATE ROLE $role;
 "
 
@@ -75,6 +78,19 @@ run_grant()
         echo "$label: OK"
     else
         echo "$label: $(echo "$out" | grep -o 'INVALID_GRANT' | head -1)"
+    fi
+    $CLICKHOUSE_CLIENT -q "SELECT access_type, column, is_partial_revoke FROM system.grants WHERE user_name = '$user' AND column IS NOT NULL ORDER BY column FORMAT CSV"
+}
+
+# Like `run_grant`, for a REVOKE query run by a user without the grant option.
+run_revoke_as_observer()
+{
+    local out label="${1//"$db."/}"
+    label="observer: ${label//"$user"/u}"
+    if out=$($CLICKHOUSE_CLIENT --user "$observer" -q "$1" 2>&1); then
+        echo "$label: OK"
+    else
+        echo "$label: $(echo "$out" | grep -oE 'INVALID_GRANT|ACCESS_DENIED' | head -1)"
     fi
     $CLICKHOUSE_CLIENT -q "SELECT access_type, column, is_partial_revoke FROM system.grants WHERE user_name = '$user' AND column IS NOT NULL ORDER BY column FORMAT CSV"
 }
@@ -204,8 +220,17 @@ run_grant "REVOKE SELECT(\`n.y\`) ON $t FROM $user"
 reset; run_grant "GRANT SELECT(\`p.a.visible\`) ON $t TO $user"
 run_grant "REVOKE SELECT(\`p.a.secret\`) ON $t FROM $user"
 
+# A user without the grant option revokes only what the grantee has: nothing else is checked or named.
+reset; run_grant "GRANT SELECT(p) ON $t TO $user"
+run_revoke_as_observer "REVOKE SELECT(\`p.a.secret\`) ON $t FROM $user"
+reset; run_grant "GRANT SELECT(\`n.x\`) ON $t TO $user"
+run_revoke_as_observer "REVOKE SELECT(\`n.y\`) ON $t FROM $user"
+reset; run_grant "GRANT SELECT(\`p.a.secret\`) ON $t TO $user"
+run_revoke_as_observer "REVOKE SELECT(\`p.a.secret\`) ON $t FROM $user"
+
 $CLICKHOUSE_CLIENT -q "
 DROP USER $user;
+DROP USER $observer;
 DROP ROLE $role;
 DROP VIEW t_view;
 DROP TABLE t_merge;
