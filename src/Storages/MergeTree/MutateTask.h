@@ -27,7 +27,8 @@ namespace MutationHelpers
 /// instead of hardlinking the files it does not touch. Shared by splitAndModifyMutationCommands, by
 /// rewritesAllPartColumns (which adds the interpreter-dependent condition) and by
 /// isHardlinkOnlyMutation below, so the shape conditions cannot drift apart between them.
-bool mutationRequiresFullPartRewrite(const MergeTreeData::DataPartPtr & part, const MutationCommands & commands);
+bool mutationRequiresFullPartRewrite(
+    const MergeTreeData::DataPartPtr & part, const MutationCommands & commands, const ColumnsDescription & table_columns);
 
 /// The conditions of isHardlinkOnlyMutation that do not depend on the commands, so a caller can skip
 /// looking the commands up for a part that cannot qualify. Necessary, not sufficient.
@@ -81,6 +82,9 @@ public:
     MergeTreeData::MutableDataPartPtr takeResultPart() { return std::exchange(result_part, nullptr); }
 
     [[nodiscard]] const HardlinkedFiles & getHardlinkedFiles() const;
+
+    /// Get the number of affected rows by each delete and update command.
+    [[nodiscard]] AffectedRowsByMutationCommandsMap getAffectedRows() const;
 
 private:
 

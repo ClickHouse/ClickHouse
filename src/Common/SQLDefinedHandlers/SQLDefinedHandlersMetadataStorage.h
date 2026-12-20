@@ -43,6 +43,8 @@ public:
     /// Return true if an update was made (for replicated storage).
     bool waitUpdate();
     [[nodiscard]] bool isReplicated() const;
+    /// Identifies the replicated storage shared by the replicas (its path in Keeper). Empty for non-replicated storage.
+    [[nodiscard]] String getReplicationID() const;
 
     /// Mark the snapshot last read by `getAll()` as successfully loaded, so the background update check
     /// stops requesting a retry for it. Must be called only after the returned handlers have been fully
