@@ -45,6 +45,9 @@ is_nan on=1 off=1
 self_inequality on=1 off=1
 in_finite_and_null on=2 off=2
 is_null on=1 off=1
+-- a later query must not skip the file on the statistics an earlier one kept
+kept_1=1
+kept_2=1
 -- pruning is preserved: nothing below may read a row
 {"label":"float_above_max","result":[{"count()":0}],"rows_read":0}
 {"label":"float_above_max_pages","result":[{"count()":0}],"rows_read":0}

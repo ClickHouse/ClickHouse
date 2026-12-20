@@ -22,7 +22,10 @@ MANY="${PREFIX}_many.parquet"
 
 # A float column holding a NaN next to finite values advertises min = max = 5, because Parquet
 # statistics are computed from non-NaN values only.
+# The test runner randomizes the writer settings, and the page checks below need a page index.
 ${CLICKHOUSE_CLIENT} --query "
+    SET output_format_parquet_write_page_index = 1;
+
     INSERT INTO FUNCTION file('${NAN}', Parquet, 'val Float64')
     SELECT arrayJoin([toFloat64(5), toFloat64(5), nan]) SETTINGS engine_file_truncate_on_insert = 1;
 
@@ -69,12 +72,12 @@ echo '-- statistics: min and max exclude the NaN'
 ${CLICKHOUSE_CLIENT} --query "
     SELECT row_groups[1].columns[1].statistics FROM file('${NAN}', ParquetMetadata)"
 
-# Both arms of every correctness check are printed. Pushdown off is the oracle, so a fixture that
+# Both sides of every correctness check are printed. Pushdown off is the oracle, so a fixture that
 # stopped holding a readable NaN would change the reference instead of silently passing.
 # input_format_parquet_dictionary_filter_push_down is pinned because the test runner randomizes it.
 SQL=""
 
-arm() {
+check() {
     local label="$1"
     local file="$2"
     local predicate="$3"
@@ -95,7 +98,7 @@ arm() {
 }
 
 # Same, with row group pushdown disabled, so only the page statistics can prune.
-arm_page_only() {
+check_page_only() {
     local label="$1"
     local file="$2"
     local predicate="$3"
@@ -109,91 +112,102 @@ arm_page_only() {
                  input_format_parquet_page_filter_push_down = 0;"
 }
 
-# Each arm queues exactly two statements, on before off, and the batch keeps that order, so the two
-# counts rejoined into one line are always the two arms of the same check.
-run_arms() {
+# Each check queues exactly two statements, on before off, and the batch keeps that order, so the two
+# counts rejoined into one line are always the two sides of the same check.
+run_checks() {
     ${CLICKHOUSE_CLIENT} --query "${SQL}" | paste -d' ' - -
     SQL=""
 }
 
 echo '-- a negated range predicate must still see the NaN row'
-arm not_equals "${NAN}" 'val != 5.'
-arm not_equals_negated "${NAN}" 'NOT (val = 5.)'
-arm not_equals_float32 "${NAN_F32}" 'val != 5.'
-arm not_equals_nullable "${NAN_NULLABLE}" 'val != 5.'
-arm not_equals_low_cardinality "${NAN}" 'val != 5.' 'allow_suspicious_low_cardinality_types = 1' 'val LowCardinality(Float64)'
+check not_equals "${NAN}" 'val != 5.'
+check not_equals_negated "${NAN}" 'NOT (val = 5.)'
+check not_equals_float32 "${NAN_F32}" 'val != 5.'
+check not_equals_nullable "${NAN_NULLABLE}" 'val != 5.'
+check not_equals_low_cardinality "${NAN}" 'val != 5.' 'allow_suspicious_low_cardinality_types = 1' 'val LowCardinality(Float64)'
 # LowCardinality(Nullable(Float64)) is the only structure that needs both wrappers stripped, and in
 # that order: removeNullable alone cannot see through LowCardinality.
-arm not_equals_lc_nullable "${NAN_NULLABLE}" 'val != 5.' 'allow_suspicious_low_cardinality_types = 1' 'val LowCardinality(Nullable(Float64))'
-# The three absent_ arms below carry the same bounds as ${NAN_NEG} in a different statistics state:
+check not_equals_lc_nullable "${NAN_NULLABLE}" 'val != 5.' 'allow_suspicious_low_cardinality_types = 1' 'val LowCardinality(Nullable(Float64))'
+# The three absent_ checks below carry the same bounds as ${NAN_NEG} in a different statistics state:
 # nan_count absent rather than present and non-zero, which is how a reader must treat any file whose
 # writer did not report the count.
-arm absent_not_equals "${LEGACY}" 'val != -5.'
-run_arms
+check absent_not_equals "${LEGACY}" 'val != -5.'
+run_checks
 
 echo '-- and so must a negated set predicate'
-arm not_in_one "${NAN}" 'val NOT IN (5.)'
-arm not_in_two "${NAN}" 'val NOT IN (5., 6.)'
-run_arms
+check not_in_one "${NAN}" 'val NOT IN (5.)'
+check not_in_two "${NAN}" 'val NOT IN (5., 6.)'
+run_checks
 
 # Set membership treats NaN as equal to NaN (nan IN (nan) is 1 while nan = nan is 0), so a NaN
 # outside the bounds can match the set. This is the direction that needs can_be_true, not can_be_false.
 echo '-- a set holding a NaN must match the NaN row the bounds hide'
-arm in_nan "${NAN}" 'val IN (nan)'
-arm in_finite_and_nan "${NAN}" 'val IN (1., nan)'
-arm in_nan_float32 "${NAN_F32}" 'val IN (toFloat32(nan))'
-arm in_nan_and_null "${NAN}" 'val IN (nan, NULL)'
-arm in_nan_and_null_nullable "${NAN_WITH_NULL}" 'val IN (nan, NULL)'
-arm in_null_and_nan_nullable "${NAN_WITH_NULL}" 'val IN (NULL, nan)'
-arm in_nan_lc_nullable "${NAN_NULLABLE}" 'val IN (nan)' 'allow_suspicious_low_cardinality_types = 1' 'val LowCardinality(Nullable(Float64))'
-run_arms
+check in_nan "${NAN}" 'val IN (nan)'
+check in_finite_and_nan "${NAN}" 'val IN (1., nan)'
+check in_nan_float32 "${NAN_F32}" 'val IN (toFloat32(nan))'
+check in_nan_and_null "${NAN}" 'val IN (nan, NULL)'
+check in_nan_and_null_nullable "${NAN_WITH_NULL}" 'val IN (nan, NULL)'
+check in_null_and_nan_nullable "${NAN_WITH_NULL}" 'val IN (NULL, nan)'
+check in_nan_lc_nullable "${NAN_NULLABLE}" 'val IN (nan)' 'allow_suspicious_low_cardinality_types = 1' 'val LowCardinality(Nullable(Float64))'
+run_checks
 
 # A tuple set is ordered lexicographically, so a NaN in a non-leading position is not the last
 # element of its own column: here the val column of the set sorts to [nan, 7].
 echo '-- a NaN in a non-leading tuple position must match too'
-arm in_tuple_nan "${NAN_TUPLE}" '(i, val) IN ((1, nan), (2, 7.))'
-run_arms
+check in_tuple_nan "${NAN_TUPLE}" '(i, val) IN ((1, nan), (2, 7.))'
+run_checks
 
 # With transform_null_in the NULL stays in the set and sorts after the NaN, so finding the NaN
 # means looking past it.
 echo '-- a set ending in NULL still has to find the NaN'
-arm in_nan_null_transform "${NAN_WITH_NULL}" 'val IN (nan, NULL)' 'transform_null_in = 1'
-arm in_null_nan_transform "${NAN_WITH_NULL}" 'val IN (NULL, nan)' 'transform_null_in = 1'
-run_arms
+check in_nan_null_transform "${NAN_WITH_NULL}" 'val IN (nan, NULL)' 'transform_null_in = 1'
+check in_null_nan_transform "${NAN_WITH_NULL}" 'val IN (NULL, nan)' 'transform_null_in = 1'
+run_checks
 
 # A monotonic function is applied to the bounds, and the atom is then compared against that image.
 # The hidden NaN is not described by the bounds, so its own image is not described by theirs either:
-# sign maps -5 to -1 and NaN to 1. The last arm reaches the same row through bounds whose image is
+# sign maps -5 to -1 and NaN to 1. The last check reaches the same row through bounds whose image is
 # NaN itself (-1 * inf is -inf, -inf + inf is NaN) while the row's image is +inf.
 echo '-- a monotonic chain must not map the hidden NaN out of the atom range'
-arm chain_sign "${NAN_NEG}" 'sign(val) = 1'
-arm chain_sign_float32 "${NAN_NEG_F32}" 'sign(val) = 1'
-arm chain_nan_bound "${NAN_NEG}" 'sign(val) * inf + inf > 0'
-arm absent_chain_sign "${LEGACY}" 'sign(val) = 1'
-run_arms
+check chain_sign "${NAN_NEG}" 'sign(val) = 1'
+check chain_sign_float32 "${NAN_NEG_F32}" 'sign(val) = 1'
+check chain_nan_bound "${NAN_NEG}" 'sign(val) * inf + inf > 0'
+check absent_chain_sign "${LEGACY}" 'sign(val) = 1'
+run_checks
 
 echo '-- page statistics prune the same way, with row group pushdown disabled'
-arm_page_only page_not_equals "${NAN}" 'val != 5.'
-arm_page_only page_not_in "${NAN}" 'val NOT IN (5.)'
-arm_page_only page_in_nan "${NAN}" 'val IN (nan)'
-arm_page_only page_chain_sign "${NAN_NEG}" 'sign(val) = 1'
-arm_page_only page_absent_chain_sign "${LEGACY}" 'sign(val) = 1'
-run_arms
+check_page_only page_not_equals "${NAN}" 'val != 5.'
+check_page_only page_not_in "${NAN}" 'val NOT IN (5.)'
+check_page_only page_in_nan "${NAN}" 'val IN (nan)'
+check_page_only page_chain_sign "${NAN_NEG}" 'sign(val) = 1'
+check_page_only page_absent_chain_sign "${LEGACY}" 'sign(val) = 1'
+run_checks
 
 echo '-- already correct before, must stay correct'
-arm equals "${NAN}" 'val = 5.'
-arm in_finite "${NAN}" 'val IN (5., 6.)'
-arm in_nan_and_present_finite "${NAN}" 'val IN (nan, 5.)'
-arm not_in_finite_and_nan "${NAN}" 'val NOT IN (1., nan)'
-arm equals_nan "${NAN}" 'val = nan'
-arm is_nan "${NAN}" 'isNaN(val)'
-arm self_inequality "${NAN}" 'val != val'
-arm in_finite_and_null "${NAN_WITH_NULL}" 'val IN (5., NULL)'
-arm is_null "${NAN_WITH_NULL}" 'val IS NULL'
-run_arms
+check equals "${NAN}" 'val = 5.'
+check in_finite "${NAN}" 'val IN (5., 6.)'
+check in_nan_and_present_finite "${NAN}" 'val IN (nan, 5.)'
+check not_in_finite_and_nan "${NAN}" 'val NOT IN (1., nan)'
+check equals_nan "${NAN}" 'val = nan'
+check is_nan "${NAN}" 'isNaN(val)'
+check self_inequality "${NAN}" 'val != val'
+check in_finite_and_null "${NAN_WITH_NULL}" 'val IN (5., NULL)'
+check is_null "${NAN_WITH_NULL}" 'val IS NULL'
+run_checks
+
+# The statistics kept with the cached footer let a later query skip a file, but only a file whose
+# mtime is at least a few seconds old, so the fixture is backdated instead of waiting.
+echo '-- a later query must not skip the file on the statistics an earlier one kept'
+touch -d '1 minute ago' "${USER_FILES_PATH}/${NAN}"
+for i in 1 2; do
+    ${CLICKHOUSE_CLIENT} --query "
+        SELECT 'kept_${i}=' || toString(count()) FROM file('${NAN}', Parquet) WHERE val != 5.
+        SETTINGS use_parquet_metadata_cache = 1, input_format_parquet_filter_push_down = 1,
+                 max_threads = 4, input_format_parquet_preserve_order = 0"
+done
 
 # rows_read is the pruning oracle: a pruned row group or page is never read, so a file that is
-# still pruned reports fewer rows than it holds. Every arm below must keep pruning everything,
+# still pruned reports fewer rows than it holds. Every check below must keep pruning everything,
 # which is what makes this a check on lost pruning rather than on wrong results.
 # input_format_parquet_dictionary_filter_push_down is pinned because the test runner randomizes it.
 PRUNE_SQL=""
@@ -232,7 +246,7 @@ prune integer_not_equals "${INTEGER}" 'i != 5'
 prune integer_not_in "${INTEGER}" 'i NOT IN (5, 6)'
 prune chain_integer "${INTEGER}" 'sign(i) = -1'
 # A float column that declares no NaNs keeps chain-based pruning, because the count says the bounds
-# describe every row: sign maps them to 0, 1 and the atom asks for -1. The second arm has row group
+# describe every row: sign maps them to 0, 1 and the atom asks for -1. The second check has row group
 # pushdown off, so it reads the same count from the page index instead of the column chunk.
 prune chain_finite_float "${MANY}" 'sign(val) = -1'
 prune chain_finite_float_pages "${MANY}" 'sign(val) = -1' 0
