@@ -92,6 +92,8 @@ public:
     [[nodiscard]] size_t getLastStringOffset() const { return last_string_offset; }
     /// Whether the block has `Field` slots, which a state destroys.
     [[nodiscard]] bool hasDestructor() const { return has_destructor; }
+    /// Whether a `Field` slot can hold strings (see `singleValueTypeHoldsStrings`).
+    [[nodiscard]] bool fieldsHoldStrings() const { return fields_hold_strings; }
 
 private:
     /// Private, because it gives every element that is not `Fixed` or `String` a `Field` slot, and only
@@ -105,6 +107,7 @@ private:
     size_t last_string_offset = 0;
     bool has_strings = false;
     bool has_destructor = false;
+    bool fields_hold_strings = false;
 };
 
 /// The selected value of `argMin` and `argMax` when it is a `Tuple` with a layout (see
