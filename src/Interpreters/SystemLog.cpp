@@ -642,6 +642,9 @@ SystemLogs::SystemLogs(ContextPtr global_context, const Poco::Util::AbstractConf
         aggregated_zookeeper_log->startCollect(ThreadName::AGGREGATED_ZOOKEEPER_LOG, collect_interval_milliseconds);
     }
 
+    if (query_metric_log)
+        query_metric_log->setCollectIntervalMilliseconds(QueryMetricLog::parseCollectIntervalMilliseconds(config));
+
     if (background_schedule_pool_log)
     {
         size_t duration_threshold_milliseconds = config.getUInt64("background_schedule_pool_log.duration_threshold_milliseconds", 30);
@@ -710,7 +713,7 @@ constexpr String getLowerCaseAndRemoveUnderscores(const String & name)
 }
 }
 
-void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors)
+void SystemLogs::flushImpl(const VectorWithMemoryTracking<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors)
 {
     std::vector<std::pair<ISystemLog *, ISystemLog::Index>> logs_to_wait;
 
@@ -819,7 +822,7 @@ void SystemLogs::flushImpl(const std::vector<std::pair<String, String>> & names,
     }
 }
 
-void SystemLogs::flush(const std::vector<std::pair<String, String>> & names)
+void SystemLogs::flush(const VectorWithMemoryTracking<std::pair<String, String>> & names)
 {
     flushImpl(names, /*should_prepare_tables_anyway=*/ true, /*ignore_errors=*/ false);
 }
@@ -899,10 +902,14 @@ SystemLogImpl::SystemLogImpl(
     , union_table_cluster(settings_.union_table_cluster)
     , flush_overcommit_wait_time_microseconds(settings_.flush_overcommit_wait_time_microseconds)
     , flush_memory_tracker_description("System log flush of " + table_id.getFullTableName())
-    , flush_policy(std::make_unique<DefaultSystemLogFlushPolicy>(getSystemTableSkipAliasColumnsOption(context_->getConfigRef())))
+    , flush_policy(std::make_unique<DefaultSystemLogFlushPolicy>(getSystemTableSkipAliasColumnsOption(context_->getConfigRefSlow())))
 {
+    /// The columns are taken once, not in every iteration of the loop: with `-fstrict-vtable-pointers`, clang deletes
+    /// the second iteration of a loop that creates an object with a vtable in every iteration,
+    /// see https://github.com/llvm/llvm-project/issues/247718
+    const ColumnsDescription columns = log_element.getColumnsDescription();
     for (const auto * column : {"clickhouse_version", "system_processor"})
-        if (!log_element.getColumnsDescription().has(column))
+        if (!columns.has(column))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "System log {} does not declare the common column {}", table_id.getNameForLogs(), column);
 
     create_query = getCreateTableQuery()->formatWithSecretsOneLine();
@@ -1306,6 +1313,7 @@ void SystemLogImpl::prepareTable()
         auto create_query_ast = getCreateTableQuery();
         InterpreterCreateQuery interpreter(create_query_ast, query_context);
         interpreter.setInternal(true);
+        interpreter.setIsSystemLogTable(true);
         interpreter.execute();
 
         table = DatabaseCatalog::instance().getTable(table_id, getContext());
@@ -1655,8 +1663,8 @@ ASTPtr SystemLogImpl::getCreateUnionTableQuery()
         ordinary_columns.modify("metrics", [](ColumnDescription & column)
         {
             const auto & map_type = typeid_cast<const DataTypeMap &>(*column.type);
-            column.type = std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), map_type.getValueType());
+            column.type = make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), map_type.getValueType());
         });
 
         /// The per-metric columns of the `bucketed` schema are `ALIAS metrics['...']`, while the rotated

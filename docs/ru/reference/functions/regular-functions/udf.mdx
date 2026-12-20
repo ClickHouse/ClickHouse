@@ -13,8 +13,12 @@ ClickHouse поддерживает несколько типов пользов
 
 * [исполняемые UDF](#executable-user-defined-functions) запускают внешнюю программу или скрипт (Python, Bash и т. д.) и потоково передают им блоки данных через STDIN / STDOUT. Используйте их для интеграции существующего кода или инструментов без перекомпиляции ClickHouse. По сравнению с внутрипроцессными вариантами у них выше накладные расходы на каждый вызов, поэтому они лучше подходят для более сложной логики или случаев, когда нужна другая среда выполнения.
 * [пользовательские функции SQL](#sql-user-defined-functions) определяются с помощью `CREATE FUNCTION` исключительно на SQL. Они подставляются/разворачиваются в план запроса (без отдельного процесса), что делает их лёгкими и идеально подходящими для повторного использования логики выражений или упрощения сложных вычисляемых столбцов.
-* [Экспериментальные пользовательские функции WebAssembly](#webassembly-user-defined-functions) выполняют код, скомпилированный в WebAssembly, внутри песочницы в процессе сервера. Они обеспечивают меньшие накладные расходы на каждый вызов, чем внешние исполняемые файлы, и лучшую изоляцию, чем нативные расширения, что делает их подходящими для пользовательских алгоритмов, написанных на языках, которые можно компилировать в WASM (например, C/C++/Rust).
+* [Экспериментальные WebAssembly UDF](#webassembly-user-defined-functions) выполняют код, скомпилированный в WebAssembly, внутри песочницы в процессе сервера. Они обеспечивают меньшие накладные расходы на каждый вызов, чем внешние исполняемые файлы, и лучшую изоляцию, чем нативные расширения, что делает их подходящими для пользовательских алгоритмов, написанных на языках, которые можно компилировать в WASM (например, C/C++/Rust).
 * [Экспериментальные исполняемые UDF на базе драйверов](#driver-based-executable-user-defined-functions) позволяют предоставляемому оператором &quot;драйверу&quot; преобразовывать фрагмент кода, указанный в `CREATE FUNCTION ... ENGINE = DriverName(...) AS '...'`, в исполняемый UDF при создании функции (например, путём компиляции). Они основаны на исполняемых UDF и требуют серверной конфигурации драйвера.
+
+<Note>
+  В конфигурации, устанавливаемой пакетами, сервер изолирован от файловой системы хоста (см. [`filesystem_isolation`](/ru/reference/settings/server-settings/settings/other#filesystem_isolation)), а в Docker-образе по умолчанию нет ни командной оболочки, ни интерпретатора. Для исполняемых UDF, запускающих скрипты, и UDF на базе драйверов требуется дополнительная настройка. См. раздел [Исполняемые UDF при изоляции файловой системы](#filesystem-isolation).
+</Note>
 
 ## Исполняемые пользовательские функции {#executable-user-defined-functions}
 
@@ -417,6 +421,104 @@ SELECT test_shell(number) FROM numbers(10);
     └────────────────────┘
 ```
 
+## Исполняемые UDF с изоляцией файловой системы {#filesystem-isolation}
+
+Настройка сервера [`filesystem_isolation`](/ru/reference/settings/server-settings/settings/other#filesystem_isolation) заставляет сервер при запуске изолироваться от файловой системы хоста. Видимыми для него остаются только те пути, которые ему необходимы. В файле `config.xml`, устанавливаемом пакетами, для неё задано значение `best_effort`, поэтому изоляция применяется везде, где это позволяет ядро.
+
+Программы, запускаемые сервером, работают в той же изолированной файловой системе. Это касается исполняемых UDF, табличной функции [`executable`](/ru/reference/functions/table-functions/executable), движков таблиц [`Executable` и `ExecutablePool`](/ru/reference/engines/table-engines/special/executable), а также источников для словарей [`executable`](/ru/reference/statements/create/dictionary/sources/executable-file) и [`executable_pool`](/ru/reference/statements/create/dictionary/sources/executable-pool). Для этих программ:
+
+* Каталог [`user_scripts_path`](/ru/reference/settings/server-settings/settings/user#user_scripts_path) виден, доступен только для чтения и допускает исполнение. Он монтируется целиком, поэтому скрипты, добавленные в него или изменённые на хосте после запуска, тоже видны. Сам сервер изменять их не может.
+* Все остальные пути, в которые сервер может записывать данные, монтируются с `noexec`. Программу, размещённую там, запустить невозможно.
+* Нет ни командной оболочки, ни интерпретатора, ни разделяемых библиотек, кроме библиотек самого сервера. Скрипт с `#!/usr/bin/python3` или `#!/bin/bash` запустить нельзя, как и команду с `execute_direct` = `0`, поскольку она выполняется через `/bin/sh -c`.
+* `/tmp` — частный пустой каталог.
+* Файлы, которые программа читает за пределами видимых путей, например модель, эталонный набор данных, виртуальное окружение или файл конфигурации в `/etc`, не видны.
+
+Если программу не удаётся запустить, запрос завершается ошибкой наподобие приведённой ниже, где код возврата `88` означает сбой запуска программы:
+
+```text
+Code: 754. DB::Exception: User defined function 'test_function_python' failed. Command: 'test_function.py', Arguments: [].
+Original error: Code: 302. DB::Exception: Child process was exited with return code 88. (CHILD_WAS_NOT_EXITED_NORMALLY),. (UDF_EXECUTION_FAILED)
+```
+
+Чтобы проверить, включена ли изоляция, выполните следующий запрос. Значение `disabled` означает, что сервер работает без изоляции:
+
+```sql
+SELECT value FROM system.server_settings WHERE name = 'filesystem_isolation'
+```
+
+При запуске сервер также записывает в журнал список видимых путей — в сообщении, начинающемся с `Isolated the filesystem of this process`.
+
+### Как сделать интерпретаторы и данные видимыми {#filesystem-isolation-paths}
+
+Чтобы интерпретатор скриптов, необходимые ему библиотеки и файлы, которые читают скрипты, были видимы, укажите их в разделе [`filesystem_isolation_paths`](/ru/reference/settings/server-settings/settings/other#filesystem_isolation) конфигурации сервера. Например, для скриптов на Python и скриптов командной оболочки в Debian или Ubuntu:
+
+```xml title="/etc/clickhouse-server/config.d/udf_isolation.xml"
+<clickhouse>
+    <filesystem_isolation_paths>
+        <!-- The interpreters (`/bin/sh`, `/bin/bash`, `/usr/bin/python3`, `/usr/bin/env`) and the programs the scripts run. -->
+        <read_only>/bin</read_only>
+        <read_only>/usr/bin</read_only>
+        <!-- The dynamic loader and the shared libraries, and the standard library and packages of Python. -->
+        <read_only>/lib</read_only>
+        <read_only>/lib64</read_only>
+        <read_only>/usr/lib</read_only>
+        <!-- The Python packages installed with `pip`. -->
+        <read_only>/usr/local/lib</read_only>
+        <!-- Data that the scripts read. -->
+        <read_only>/opt/models</read_only>
+        <!-- A directory that the scripts write to. -->
+        <read_write>/mnt/exchange</read_write>
+    </filesystem_isolation_paths>
+</clickhouse>
+```
+
+* Несуществующие пути, например `/lib64` на AArch64, пропускаются.
+* Символические ссылки, встречающиеся на пути к указанному пути, например `/bin -> usr/bin`, повторно создаются внутри изолированного окружения, а их цели также становятся видимыми.
+* Путь `<read_write>` монтируется с `noexec`, как и другие пути, доступные для записи. Размещайте программы в `user_scripts_path` или в пути `<read_only>`.
+* Изоляция применяется один раз, при запуске. Изменение `filesystem_isolation_paths` вступает в силу после перезапуска сервера.
+
+Каждый видимый путь также становится доступен злоумышленнику, которому удастся выполнить код внутри сервера. Указывайте максимально узкие пути, достаточные для работы. Например, укажите каталог одного виртуального окружения вместо `/usr` или `/opt`.
+
+Статически скомпонованной программе, например написанной на Go, на Rust с целевой платформой `musl` или на C с флагом компоновки `-static`, не нужны ни интерпретатор, ни разделяемые библиотеки. Она работает в `user_scripts_path` без каких-либо дополнительных путей, а также в [Docker-образе](#executable-udfs-in-docker) без командной оболочки. [WebAssembly UDF](#webassembly-user-defined-functions) выполняются внутри процесса сервера, поэтому изоляция на них никак не влияет.
+
+Если ни один из этих вариантов не подходит, отключите изоляцию. В этом случае сервер лишается защиты, описанной в [`filesystem_isolation`](/ru/reference/settings/server-settings/settings/other#filesystem_isolation):
+
+```xml title="/etc/clickhouse-server/config.d/filesystem_isolation.xml"
+<clickhouse>
+    <filesystem_isolation>disabled</filesystem_isolation>
+</clickhouse>
+```
+
+### Исполняемые UDF в Docker {#executable-udfs-in-docker}
+
+Образ `clickhouse/clickhouse-server` по умолчанию (теги без суффикса) собирается `FROM scratch`. Он содержит только статически скомпонованный бинарный файл `clickhouse`, его конфигурацию и несколько системных файлов. В нём нет командной оболочки, библиотеки C, Python и каких-либо других программ, поэтому скрипт не сможет выполняться в этом образе независимо от изоляции.
+
+Образ использует тот же `config.xml`, что и пакеты, со значением `best_effort` для `filesystem_isolation`. Среды выполнения контейнеров, такие как Docker, не позволяют процессу создавать пространство имён пользователей без `CAP_SYS_ADMIN`. Поэтому по умолчанию сервер в контейнере работает без изоляции и записывает в журнал предупреждение с указанием причины. Если у контейнера есть `CAP_SYS_ADMIN` (`--cap-add=SYS_ADMIN`), а его профиль безопасности разрешает создавать пространства имён и монтировать файловые системы, сервер применяет изоляцию, и программам также требуются пути из предыдущего раздела.
+
+Чтобы запускать исполняемые UDF в контейнере, выберите один из следующих вариантов:
+
+* Используйте статически скомпонованные программы. Они работают в образе по умолчанию. Смонтируйте их в `user_scripts_path` (в образе это `/var/lib/clickhouse/user_scripts/`), а конфигурацию функций — в `/etc/clickhouse-server/`. Имя файла конфигурации должно соответствовать шаблону `*_function.*ml` из [`user_defined_executable_functions_config`](/ru/reference/settings/server-settings/settings/user-defined#user_defined_executable_functions_config):
+
+  ```bash
+  docker run -d --name clickhouse-server \
+      -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+      -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+      --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+  ```
+
+* Для скриптов соберите образ на основе образа с суффиксом `-ubuntu`, в котором есть командная оболочка, и установите нужный скриптам интерпретатор:
+
+  ```dockerfile
+  FROM clickhouse/clickhouse-server:latest-ubuntu
+  RUN apt-get update \
+      && apt-get install --yes --no-install-recommends python3 \
+      && rm -rf /var/lib/apt/lists/*
+  ```
+
+  Затем запустите его с теми же параметрами `-v`, что и выше.
+
+* Для скриптов, которым нужны только `/bin/sh` и его встроенные команды, смонтируйте в образ по умолчанию статически скомпонованную командную оболочку, например `busybox` из пакета `busybox-static` в Debian и Ubuntu, с помощью `-v /bin/busybox:/bin/sh:ro`.
+
 ## Обработка ошибок {#error-handling}
 
 Некоторые функции могут сгенерировать исключение, если данные некорректны.
@@ -533,6 +635,40 @@ SELECT my_function(10, 20);
 
 Реестр драйверов загружается при запуске сервера и обновляется командой `SYSTEM RELOAD CONFIG`, поэтому драйверы можно добавлять, изменять или удалять без перезапуска сервера.
 
+### Драйверы и изоляция файловой системы {#drivers-and-filesystem-isolation}
+
+Драйвер генерирует программу функции в её рабочем каталоге внутри [`dynamic_user_defined_executable_functions_path`](/ru/reference/settings/server-settings/settings/other#dynamic_user_defined_executable_functions_path). При включённой настройке [`filesystem_isolation`](/ru/reference/settings/server-settings/settings/other#filesystem_isolation) каждый путь, в который сервер выполняет запись, монтируется с `noexec`, поэтому по умолчанию эту программу запустить невозможно. Пока динамический каталог не является исполняемым:
+
+* `CREATE FUNCTION ... ENGINE = DriverName(...)` завершается с ошибкой `SUPPORT_IS_DISABLED`.
+* При запуске сервера сохранённый `ATTACH FUNCTION`, у которого отсутствует сгенерированная конфигурация, невозможно создать повторно, поскольку для этого потребовалось бы запустить драйвер.
+* Функции, созданные до включения изоляции, по-прежнему загружаются из своих сгенерированных конфигураций, но их вызов завершается ошибкой, поскольку их программы невозможно запустить.
+
+Чтобы использовать драйверы при включённой изоляции, объявите динамический каталог доступным для записи и исполняемым с помощью `<read_write_executable>` в `filesystem_isolation_paths` и сделайте среду выполнения драйверов видимой. Драйверы запускаются через `/usr/bin/env`, а драйверу, написанному в виде скрипта командной оболочки, требуется `/bin/sh`:
+
+```xml title="/etc/clickhouse-server/config.d/udf_drivers_isolation.xml"
+<clickhouse>
+    <filesystem_isolation_paths>
+        <read_write_executable>/var/lib/clickhouse/dynamic_user_defined_executable_functions</read_write_executable>
+        <!-- The runtime of the drivers and of the programs they generate. -->
+        <read_only>/bin</read_only>
+        <read_only>/usr/bin</read_only>
+        <read_only>/lib</read_only>
+        <read_only>/lib64</read_only>
+        <read_only>/usr/lib</read_only>
+    </filesystem_isolation_paths>
+</clickhouse>
+```
+
+Путь должен совпадать с указанным в `dynamic_user_defined_executable_functions_path`; изменение вступает в силу после перезапуска. Путь `<read_write_executable>` позволяет серверу запускать записанные им туда файлы, что иначе запрещено изоляцией. Объявляйте так только динамический каталог, а не более широкий путь. Чтобы использовать драйверы без этой настройки, отключите изоляцию:
+
+```xml title="/etc/clickhouse-server/config.d/filesystem_isolation.xml"
+<clickhouse>
+    <filesystem_isolation>disabled</filesystem_isolation>
+</clickhouse>
+```
+
+Сами драйверы — это программы, которым нужна среда выполнения. [Примеры драйверов на C](#example-c-drivers) представляют собой скрипты командной оболочки и Python 3, которые запускают `docker`, `runsc` или `cc`. Ни одной из этих программ нет в стандартном Docker-образе, который собирается `FROM scratch`. Чтобы использовать драйверы в контейнере, соберите образ на основе образа с суффиксом `-ubuntu` и установите инструменты, необходимые драйверам (см. [Исполняемые UDF в Docker](#executable-udfs-in-docker)).
+
 ### Конфигурация драйвера {#driver-configuration}
 
 Драйвер описывается XML- или YAML-файлом с корневым элементом `<driver>`. Поддерживаются следующие поля:
@@ -603,6 +739,7 @@ DROP FUNCTION [IF EXISTS] name [ON CLUSTER cluster]
 ### Ограничения {#driver-limitations}
 
 * Эта возможность экспериментальная и доступна только при включении `allow_experimental_executable_udf_drivers`.
+* Если включена [`filesystem_isolation`](/ru/reference/settings/server-settings/settings/other#filesystem_isolation) (её включает `config.xml` из пакетов), драйверам требуется, чтобы `dynamic_user_defined_executable_functions_path` был объявлен как `<read_write_executable>`. См. раздел [Драйверы и изоляция файловой системы](#drivers-and-filesystem-isolation).
 * Исполняемые UDF на базе драйверов не поддерживаются с реплицируемым хранилищем пользовательских функций (`ON CLUSTER` и `<user_defined_zookeeper_path>`), поскольку реплицируется только исходный запрос, а не сгенерированные артефакты.
 * `RESTORE` исполняемого UDF на базе драйверов из резервной копии сохраняет запрос, но не запускает драйвер повторно; сгенерированная конфигурация материализуется позже в процессе восстановления при перезапуске.
 

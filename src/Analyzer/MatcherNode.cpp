@@ -95,7 +95,7 @@ MatcherNode::MatcherNode(MatcherNodeType matcher_type_,
     Identifiers columns_identifiers_,
     std::optional<String> pattern_,
     ColumnTransformersNodes column_transformers_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::MATCHER, children_size)
     , matcher_type(matcher_type_)
     , qualified_identifier(qualified_identifier_)
     , columns_identifiers(columns_identifiers_)
@@ -133,6 +133,26 @@ bool MatcherNode::isMatchingColumn(const std::string & column_name)
         return RE2::PartialMatch(column_name, *columns_matcher);
 
     return columns_identifiers_set.contains(column_name);
+}
+
+bool MatcherNode::isColumnDiscardedByTransformers(const std::string & column_name) const
+{
+    for (const auto & transformer : getColumnTransformers().getNodes())
+    {
+        if (transformer->as<ApplyColumnTransformerNode>())
+            return false;
+        if (auto * except_transformer = transformer->as<ExceptColumnTransformerNode>())
+        {
+            if (except_transformer->isColumnMatching(column_name))
+                return true;
+        }
+        else if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
+        {
+            if (replace_transformer->findReplacementExpression(column_name))
+                return true;
+        }
+    }
+    return false;
 }
 
 void MatcherNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const
