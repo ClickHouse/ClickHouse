@@ -28,6 +28,7 @@ StorageFromMergeTreeProjection::StorageFromMergeTreeProjection(
     StorageID storage_id_, StoragePtr parent_storage_, StorageMetadataPtr parent_metadata_, ProjectionDescriptionRawPtr projection_)
     : IStorage(storage_id_)
     , parent_storage(std::move(parent_storage_))
+    /// NOLINT(storage-cast): the table function resolves the source table before building this.
     , merge_tree(dynamic_cast<const MergeTreeData &>(*parent_storage))
     , parent_metadata(std::move(parent_metadata_))
     , projection(projection_)
@@ -76,8 +77,15 @@ void StorageFromMergeTreeProjection::read(
         try
         {
             /// resolve against the projection's own columns; anything it can't provide throws below
-            filter_info = buildFilterInfo(
-                row_policy_filter->expression->clone(), query_info.table_expression, query_info.planner_context);
+            /// a row policy is a stored definition: read table names in it as written
+            auto filter_query_tree = buildFilterQueryTree(
+                row_policy_filter->expression->clone(),
+                query_info.table_expression,
+                query_info.planner_context->getQueryContext(),
+                query_info.planner_context->isViewSourceInSubqueries(),
+                /*check_access_rights=*/ false,
+                /*allow_compound_table_identifier_qualification=*/ false);
+            filter_info = buildFilterInfo(std::move(filter_query_tree), query_info.table_expression, query_info.planner_context);
         }
         catch (const Exception & e)
         {
@@ -141,6 +149,15 @@ void StorageFromMergeTreeProjection::read(
         auto it = created_projections.find(projection->name);
         if (it != created_projections.end())
         {
+            /// likewise for pending alter and metadata mutations (e.g. `MODIFY COLUMN`, `DROP COLUMN`, `RENAME COLUMN`),
+            /// which the parent read applies on the fly via `AlterConversions` but the projection read does not.
+            /// The snapshot counters also include already finished mutations, so check the commands for this part.
+            if (has_row_policy && !snapshot_data.mutations_snapshot->getOnFlyMutationCommandsForPart(part.data_part).empty())
+                throw Exception(ErrorCodes::ACCESS_DENIED,
+                    "Cannot read from projection `{}` of table {} under a row policy while part {} has unmaterialized "
+                    "mutations, since the projection may show stale values the policy would hide",
+                    projection->name, parent_storage_id.getNameForLogs(), part.data_part->name);
+
             projection_parts.push_back(
                 RangesInDataPart(it->second, part.data_part, part.part_index_in_query, part.part_starting_offset_in_query));
         }
@@ -172,7 +189,8 @@ void StorageFromMergeTreeProjection::read(
 StorageSnapshotPtr
 StorageFromMergeTreeProjection::getStorageSnapshot(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const
 {
-    auto parent_storage_snapshot = merge_tree.getStorageSnapshot(metadata_snapshot, query_context);
+    /// The parent's snapshot is shared by every read of the parent table in the query, so it must carry the parent's metadata.
+    auto parent_storage_snapshot = merge_tree.getStorageSnapshot(parent_metadata, query_context);
     const auto & parent_snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*parent_storage_snapshot->data);
 
     auto data = std::make_unique<MergeTreeData::SnapshotData>();

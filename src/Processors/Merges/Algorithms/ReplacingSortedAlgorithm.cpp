@@ -5,8 +5,8 @@
 #include <Core/Block.h>
 #include <IO/WriteBuffer.h>
 #include <Columns/IColumn.h>
-#include <DataTypes/IDataType.h>
 #include <Processors/Merges/Algorithms/RowRef.h>
+#include <IO/WriteHelpers.h>
 
 namespace DB
 {
@@ -61,11 +61,13 @@ ReplacingSortedAlgorithm::ReplacingSortedAlgorithm(
     /// last one, so the fast-forward to the last row of the run does not apply either.
     can_skip_to_run_end = version_column_number == -1 && is_deleted_column_number == -1
         && out_row_sources_buf == nullptr && !enable_vertical_final && !read_in_reverse;
+    nonzero_level_parts_have_unique_keys = true;
     uses_runs_of_equal_keys = can_skip_to_run_end;
 }
 
 void ReplacingSortedAlgorithm::initialize(Inputs inputs)
 {
+    merged_data->setMayHaveReplicatedColumns(MergedData::hasReplicatedColumns(inputs));
     IMergingAlgorithmWithSharedChunks::initialize(std::move(inputs));
 
     /// Skipping runs needs the queue to actually detect batches. A batch longer than one row is
@@ -77,17 +79,25 @@ void ReplacingSortedAlgorithm::initialize(Inputs inputs)
     /// that block holds no runs of equal keys, the detection is disabled and the merge has to
     /// cost exactly what it costs with the plain heap.
     skip_runs_of_equal_keys = can_skip_to_run_end && batch_detection_enabled;
+    source_key_runs.assign(sources.size(), {});
 }
 
-/// True when the group's winning row must not reach the output: a `CLEANUP` tombstone, or a row
-/// the filter rejects.
+void ReplacingSortedAlgorithm::consume(Input & input, size_t source_num)
+{
+    /// The deferred rows of the merged data can refer to the chunk that is replaced.
+    merged_data->flushRows();
+    if (!merged_data->mayHaveReplicatedColumns() && MergedData::hasReplicatedColumns(input.chunk))
+        merged_data->setMayHaveReplicatedColumns(true);
+
+    source_key_runs[source_num].end = 0;
+    IMergingAlgorithmWithSharedChunks::consume(input, source_num);
+}
+
+/// True when the group's winning row must not reach the output: a `CLEANUP` tombstone.
 bool ReplacingSortedAlgorithm::isSelectedRowSkipped() const
 {
-    if (cleanup && is_deleted_column_number != -1
-        && assert_cast<const ColumnUInt8 &>(*(*selected_row.all_columns)[is_deleted_column_number]).getData()[selected_row.row_num])
-        return true;
-
-    return isRowFiltered(selected_row);
+    return cleanup && is_deleted_column_number != -1
+        && assert_cast<const ColumnUInt8 &>(*(*selected_row.all_columns)[is_deleted_column_number]).getData()[selected_row.row_num];
 }
 
 /// One row source per input row, so a skipped group is still written out in full: the file tracks
@@ -135,38 +145,26 @@ void ReplacingSortedAlgorithm::insertRowImpl()
     }
     else
     {
-        merged_data->insertRow(*selected_row.all_columns, selected_row.row_num, selected_row.owned_chunk->getNumRows());
+        merged_data->insertRowsDeferred(*selected_row.all_columns, selected_row.row_num, 1, selected_row.owned_chunk->getNumRows());
     }
 
     selected_row.clear();
 }
 
-/// Emit a chunk already known to be free of duplicate keys; the filter still applies per row.
+/// Emit a chunk already known to be free of duplicate keys.
 /// Reachable only while the source chunks carry their part level, else the merge takes the slower
 /// per-row path for the same rows.
 void ReplacingSortedAlgorithm::insertChunk(size_t source_num, Chunk chunk)
 {
     const size_t num_rows = chunk.getNumRows();
-    const auto * mask = getRowFilterMask(chunk);
 
     if (out_row_sources_buf)
     {
         for (size_t i = 0; i < num_rows; ++i)
-            out_row_sources_buf->write(RowSourcePart(source_num, /*skip_flag=*/ mask && !(*mask)[i]).data);
+            out_row_sources_buf->write(RowSourcePart(source_num).data);
     }
 
-    if (!mask)
-    {
-        merged_data->insertChunk(std::move(chunk), num_rows);
-        return;
-    }
-
-    auto columns = chunk.detachColumns();
-    for (auto & column : columns)
-        column = column->filter(*mask, -1);
-
-    const size_t num_kept_rows = columns.empty() ? 0 : columns.front()->size();
-    merged_data->insertChunk(Chunk(std::move(columns), num_kept_rows), num_kept_rows);
+    merged_data->insertChunk(std::move(chunk), num_rows);
 }
 
 IMergingAlgorithm::Status ReplacingSortedAlgorithm::merge()
@@ -318,7 +316,13 @@ IMergingAlgorithm::Status ReplacingSortedAlgorithm::merge()
 
             if (run_begin + 1 < run_bound)
             {
-                size_t run_end = getEqualRangeEndAssumeSorted(current->sort_columns, current->desc, run_begin, run_bound);
+                auto & key_runs = source_key_runs[current->order];
+                if (key_runs.end != run_bound)
+                {
+                    key_runs.runs.reset(current->desc.size());
+                    key_runs.end = run_bound;
+                }
+                size_t run_end = getEqualRangeEndAssumeSorted(key_runs.runs, current->sort_columns, current->desc, run_begin, run_bound);
                 if (run_end > run_begin + 1)
                 {
                     /// Jump to the last row of the run; the loop processes it as usual.

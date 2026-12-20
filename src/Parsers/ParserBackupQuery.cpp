@@ -2,16 +2,21 @@
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier_fwd.h>
+#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Parsers/FieldFromAST.h>
 #include <Parsers/ParserPartition.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/parseDatabaseAndTableName.h>
+#include <Parsers/stripQuerySettings.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/quoteString.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -50,14 +55,14 @@ namespace
         return true;
     }
 
-    bool parseExceptDatabases(IParser::Pos & pos, Expected & expected, std::set<String> & except_databases)
+    bool parseExceptDatabases(IParser::Pos & pos, Expected & expected, ExceptDatabaseNames & except_databases)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
             if (!ParserKeyword(Keyword::EXCEPT_DATABASE).ignore(pos, expected) && !ParserKeyword(Keyword::EXCEPT_DATABASES).ignore(pos, expected))
                 return false;
 
-            std::set<String> result;
+            ExceptDatabaseNames result;
             auto parse_list_element = [&]
             {
                 ASTPtr ast;
@@ -74,14 +79,14 @@ namespace
         });
     }
 
-    bool parseExceptTables(IParser::Pos & pos, Expected & expected, const std::optional<String> & database_name, std::set<DatabaseAndTableName> & except_tables)
+    bool parseExceptTables(IParser::Pos & pos, Expected & expected, const std::optional<String> & database_name, ExceptTableNames & except_tables)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
             if (!ParserKeyword(Keyword::EXCEPT_TABLE).ignore(pos, expected) && !ParserKeyword(Keyword::EXCEPT_TABLES).ignore(pos, expected))
                 return false;
 
-            std::set<DatabaseAndTableName> result;
+            ExceptTableNames result;
             auto parse_list_element = [&]
             {
                 DatabaseAndTableName table_name;
@@ -126,14 +131,14 @@ namespace
             || ParserKeyword(Keyword::ALL).checkWithoutMoving(pos, expected);
     }
 
-    bool parseExceptDataTables(IParser::Pos & pos, Expected & expected, const std::optional<String> & database_name, std::set<DatabaseAndTableName> & except_data_tables)
+    bool parseExceptDataTables(IParser::Pos & pos, Expected & expected, const std::optional<String> & database_name, ExceptTableNames & except_data_tables)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
             if (!ParserKeyword(Keyword::EXCEPT_DATA_FROM_TABLE).ignore(pos, expected) && !ParserKeyword(Keyword::EXCEPT_DATA_FROM_TABLES).ignore(pos, expected))
                 return false;
 
-            std::set<DatabaseAndTableName> result;
+            ExceptTableNames result;
             bool at_first_name = true;
             auto parse_list_element = [&]
             {
@@ -197,7 +202,7 @@ namespace
         /// Parse with no expected database name: the comparison against the element's own database is done
         /// below, because it may have to be deferred - which `parseExceptDataTables` (shared with the DATABASE
         /// and ALL elements, whose database is always known at parse time) cannot do.
-        std::set<DatabaseAndTableName> except_data_tables;
+        ExceptTableNames except_data_tables;
         if (!parseExceptDataTables(pos, expected, /*database_name=*/ {}, except_data_tables))
             return false;
 
@@ -374,11 +379,11 @@ namespace
         });
     }
 
-    bool parseElements(IParser::Pos & pos, Expected & expected, std::vector<Element> & elements, Kind kind)
+    bool parseElements(IParser::Pos & pos, Expected & expected, VectorWithMemoryTracking<Element> & elements, Kind kind)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
-            std::vector<Element> result;
+            VectorWithMemoryTracking<Element> result;
 
             auto parse_element = [&]
             {
@@ -418,6 +423,15 @@ namespace
         });
     }
 
+    /// Whether the next item is `<name> = DEFAULT`, matched as the pair parser matches it. `pos` is taken by
+    /// value, so this only looks ahead.
+    bool isDefaultedSetting(IParser::Pos pos, Expected & expected)
+    {
+        ASTPtr name;
+        return ParserCompoundIdentifier{}.parse(pos, name, expected) && ParserToken(TokenType::Equals).ignore(pos, expected)
+            && ParserKeyword(Keyword::DEFAULT).ignore(pos, expected);
+    }
+
     bool parseClusterHostIDs(IParser::Pos & pos, Expected & expected, ASTPtr & cluster_host_ids)
     {
         /// Accept both [...] and array(...) syntax for formatting roundtrip consistency.
@@ -446,6 +460,121 @@ namespace
         });
     }
 
+    /// One parsed SETTINGS clause of a BACKUP/RESTORE query.
+    struct ParsedSettings
+    {
+        SettingsChanges changes;
+        Strings default_settings;
+        /// A `param_x = value` item. The clause is never accepted with one (see parseSettings).
+        bool has_parameter = false;
+        ASTPtr base_backup_name;
+        ASTPtr cluster_host_ids;
+    };
+
+    /// True if a change has a `{name:Type}` substitution as its value (wrapped into a Field like `disk(...)`).
+    bool hasQueryParameterValue(const SettingsChanges & changes)
+    {
+        for (const auto & change : changes)
+        {
+            CustomType custom;
+            if (!change.value.tryGet<CustomType>(custom) || std::string_view(custom.getTypeName()) != FieldFromASTImpl::name)
+                continue;
+
+            if (dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast->as<ASTQueryParameter>())
+                return true;
+        }
+        return false;
+    }
+
+    /// A comma here means ParserList stopped mid-list: nothing that may follow a BACKUP/RESTORE SETTINGS
+    /// clause starts with one.
+    bool isAtListSeparator(IParser::Pos pos)
+    {
+        return pos->type == TokenType::Comma;
+    }
+
+    /// `default_aware` selects the pair parser that also accepts `name = DEFAULT` and `param_x = value`.
+    bool parseSettingsList(IParser::Pos & pos, Expected & expected, ParsedSettings & res, bool default_aware)
+    {
+        auto parse_setting = [&]
+        {
+            /// A backup name may be the bare identifier `DEFAULT`; here such an item is a reset, which
+            /// `resolveDefaultedSubSettings` applies.
+            const bool defaulted = default_aware && isDefaultedSetting(pos, expected);
+
+            if (!defaulted && !res.base_backup_name && parseBaseBackupSetting(pos, expected, res.base_backup_name))
+                return true;
+
+            if (!defaulted && !res.cluster_host_ids && parseClusterHostIDsSetting(pos, expected, res.cluster_host_ids))
+                return true;
+
+            SettingChange setting;
+
+            if (!default_aware)
+            {
+                if (!ParserSetQuery::parseNameValuePair(setting, pos, expected))
+                    return false;
+
+                res.changes.push_back(std::move(setting));
+                return true;
+            }
+
+            String name_of_default_setting;
+            ParserSetQuery::Parameter parameter;
+            /// No shorthand (`SETTINGS name` for `name = true`): the BACKUP grammar never accepted it.
+            if (!ParserSetQuery::parseNameValuePairWithParameterOrDefault(
+                    setting, name_of_default_setting, parameter, pos, expected, /* enable_shorthand_syntax= */ false))
+                return false;
+
+            if (!parameter.first.empty())
+                res.has_parameter = true;
+            else if (!name_of_default_setting.empty())
+                res.default_settings.push_back(std::move(name_of_default_setting));
+            else
+                res.changes.push_back(std::move(setting));
+
+            return true;
+        };
+
+        return ParserList::parseUtil(pos, expected, parse_setting, false);
+    }
+
+    /// `base_backup` and `cluster_host_ids` are AST fields, not `changes`, so their reset is resolved here:
+    /// clear the field, drop the name.
+    void resolveDefaultedSubSettings(ParsedSettings & res)
+    {
+        /// Both fields are set through case-insensitive keywords, so their resets are matched the same way.
+        auto is_base_backup = [](const String & name) { return equalsCaseInsensitive(name, "base_backup"); };
+        auto is_cluster_host_ids = [](const String & name) { return equalsCaseInsensitive(name, "cluster_host_ids"); };
+
+        for (const auto & name : res.default_settings)
+        {
+            if (is_base_backup(name))
+                res.base_backup_name = nullptr;
+            else if (is_cluster_host_ids(name))
+                res.cluster_host_ids = nullptr;
+        }
+
+        std::erase_if(res.default_settings, [&](const String & name) { return is_base_backup(name) || is_cluster_host_ids(name); });
+    }
+
+    void moveParsedSettingsOut(ParsedSettings & res, ASTPtr & settings, ASTPtr & base_backup_name, ASTPtr & cluster_host_ids)
+    {
+        ASTPtr res_settings;
+        if (!res.changes.empty() || !res.default_settings.empty())
+        {
+            auto settings_ast = make_intrusive<ASTSetQuery>();
+            settings_ast->changes = std::move(res.changes);
+            settings_ast->default_settings = std::move(res.default_settings);
+            settings_ast->is_standalone = false;
+            res_settings = settings_ast;
+        }
+
+        settings = std::move(res_settings);
+        base_backup_name = std::move(res.base_backup_name);
+        cluster_host_ids = std::move(res.cluster_host_ids);
+    }
+
     bool parseSettings(IParser::Pos & pos, Expected & expected, ASTPtr & settings, ASTPtr & base_backup_name, ASTPtr & cluster_host_ids)
     {
         return IParserBase::wrapParseImpl(pos, [&]
@@ -453,43 +582,37 @@ namespace
             if (!ParserKeyword(Keyword::SETTINGS).ignore(pos, expected))
                 return false;
 
-            SettingsChanges settings_changes;
-            ASTPtr res_base_backup_name;
-            ASTPtr res_cluster_host_ids;
+            const auto list_begin = pos;
 
-            auto parse_setting = [&]
+            /// Run both grammars rather than predict which items the plain one rejects; the plain one wins if
+            /// it reads the whole clause.
+            ParsedSettings plain;
+            const bool plain_ok = parseSettingsList(pos, expected, plain, /* default_aware= */ false);
+            const auto plain_end = pos;
+
+            if (!plain_ok || isAtListSeparator(plain_end))
             {
-                if (!res_base_backup_name && parseBaseBackupSetting(pos, expected, res_base_backup_name))
-                    return true;
+                pos = list_begin;
+                ParsedSettings with_default;
+                const bool with_default_ok = parseSettingsList(pos, expected, with_default, /* default_aware= */ true);
 
-                if (!res_cluster_host_ids && parseClusterHostIDsSetting(pos, expected, res_cluster_host_ids))
-                    return true;
-
-                SettingChange setting;
-                if (ParserSetQuery::parseNameValuePair(setting, pos, expected))
+                /// Take the DEFAULT-aware reading only if it reads the whole clause and reinterprets no
+                /// `param_x` or substitution value.
+                if (with_default_ok && !isAtListSeparator(pos) && !with_default.has_parameter
+                    && !hasQueryParameterValue(with_default.changes))
                 {
-                    settings_changes.push_back(std::move(setting));
+                    resolveDefaultedSubSettings(with_default);
+                    moveParsedSettingsOut(with_default, settings, base_backup_name, cluster_host_ids);
                     return true;
                 }
 
-                return false;
-            };
-
-            if (!ParserList::parseUtil(pos, expected, parse_setting, false))
-                return false;
-
-            ASTPtr res_settings;
-            if (!settings_changes.empty())
-            {
-                auto settings_changes_ast = make_intrusive<ASTSetQuery>();
-                settings_changes_ast->changes = std::move(settings_changes);
-                settings_changes_ast->is_standalone = false;
-                res_settings = settings_changes_ast;
+                pos = plain_end;
             }
 
-            settings = std::move(res_settings);
-            base_backup_name = std::move(res_base_backup_name);
-            cluster_host_ids = std::move(res_cluster_host_ids);
+            if (!plain_ok)
+                return false;
+
+            moveParsedSettingsOut(plain, settings, base_backup_name, cluster_host_ids);
             return true;
         });
     }
@@ -504,17 +627,19 @@ namespace
         else
             return false;
 
-        SettingsChanges changes;
+        auto new_settings = make_intrusive<ASTSetQuery>();
         if (settings)
         {
-            changes = assert_cast<ASTSetQuery *>(settings.get())->changes;
+            const auto & parsed = *assert_cast<ASTSetQuery *>(settings.get());
+            new_settings->changes = parsed.changes;
+            new_settings->default_settings = parsed.default_settings;
         }
 
-        std::erase_if(changes, [](const SettingChange & change) { return change.name == "async"; }); // NOLINT
-        changes.emplace_back("async", async);
+        /// The explicit ASYNC/SYNC keyword wins over an `async` item in the clause, in either carrier.
+        static constexpr std::string_view names_to_strip[] = {"async"};
+        stripNamesFromSetQuery(*new_settings, names_to_strip);
+        new_settings->changes.emplace_back("async", async);
 
-        auto new_settings = make_intrusive<ASTSetQuery>();
-        new_settings->changes = std::move(changes);
         new_settings->is_standalone = false;
         settings = new_settings;
         return true;
@@ -541,7 +666,7 @@ bool ParserBackupQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         return false;
 
     ASTPtr base_snapshot_name = nullptr;
-    std::vector<Element> elements;
+    VectorWithMemoryTracking<Element> elements;
     if (kind == Kind::BACKUP && ParserKeyword(Keyword::FROM_SNAPSHOT).ignore(pos, expected))
     {
         if (!parseBackupName(pos, expected, base_snapshot_name))
@@ -570,20 +695,21 @@ bool ParserBackupQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     node = query;
 
     query->kind = kind;
-    query->elements = std::move(elements);
     query->cluster = std::move(cluster);
 
+    /// `ASTBackupQuery::clone` and `ASTBackupQuery::readJSON` keep this order of the children.
     if (backup_name)
         query->set(query->backup_name, backup_name);
-
-    query->settings = std::move(settings);
-    query->cluster_host_ids = std::move(cluster_host_ids);
 
     if (base_backup_name)
         query->set(query->base_backup_name, base_backup_name);
 
     if (base_snapshot_name)
         query->set(query->base_snapshot_name, base_snapshot_name);
+
+    query->setSettings(std::move(settings));
+    query->setClusterHostIDs(std::move(cluster_host_ids));
+    query->setElements(std::move(elements));
 
     return true;
 }
