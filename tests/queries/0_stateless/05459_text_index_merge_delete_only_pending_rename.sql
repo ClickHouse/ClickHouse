@@ -153,7 +153,9 @@ SELECT 'pending redefinition';
 SELECT groupArray(token) FROM mergeTreeTextIndex(currentDatabase(), t_pending_index_redefine, idx_text);
 SELECT count() FROM t_pending_index_redefine WHERE hasToken(lower(text), 'upper') SETTINGS force_data_skipping_indices = 'idx_text';
 SELECT count() FROM t_pending_index_redefine WHERE hasToken(lower(text), 'upper') SETTINGS use_skip_indexes = 0;
-SELECT id, v FROM t_pending_projection_redefine WHERE id = 17 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+-- The merged part's `p` is still covered by the pending `DROP PROJECTION`, which removes it when it runs,
+-- so the query does not read it, but the result is correct either way.
+SELECT id, v FROM t_pending_projection_redefine WHERE id = 17 SETTINGS optimize_use_projections = 1;
 SELECT id, v FROM t_pending_projection_redefine WHERE id = 17 SETTINGS optimize_use_projections = 0;
 
 SYSTEM DISABLE FAILPOINT mt_select_parts_to_mutate_no_free_threads;
