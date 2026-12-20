@@ -3,6 +3,7 @@
 #include <Common/OSThreadNiceValue.h>
 #include <Common/Jemalloc.h>
 #include <Common/ThreadStatus.h>
+#include <Common/maskURIPassword.h>
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -349,7 +350,7 @@ void ThreadStatus::attachQueryForLog(const String & query_)
     thread_group->attachQueryForLog(local_data.query_for_logs, local_data.normalized_query_hash);
 }
 
-void ThreadGroup::attachQuerySecrets(std::shared_ptr<const Strings> secrets)
+void ThreadGroup::attachQuerySecrets(std::shared_ptr<const QuerySecrets> secrets)
 {
     std::lock_guard lock(mutex);
     shared_data.query_secrets = std::move(secrets);
@@ -361,10 +362,11 @@ void ThreadStatus::attachQuerySecrets(const Strings & secrets)
         return;
 
     /// A nested query adds to the values of the query it runs in, which its messages are part of.
-    auto all_secrets = std::make_shared<Strings>();
+    Strings all_values;
     if (local_data.query_secrets)
-        *all_secrets = *local_data.query_secrets;
-    all_secrets->insert(all_secrets->end(), secrets.begin(), secrets.end());
+        all_values = local_data.query_secrets->getValues();
+    all_values.insert(all_values.end(), secrets.begin(), secrets.end());
+    auto all_secrets = std::make_shared<const QuerySecrets>(std::move(all_values));
     local_data.query_secrets = all_secrets;
 
     if (thread_group)

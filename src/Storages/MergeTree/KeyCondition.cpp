@@ -5610,12 +5610,107 @@ bool hasNaNInside(const Field & field)
     return anyFieldBelowTuplesSatisfies(field, isNaNField);
 }
 
+/// `ifNull(x, ...)` or `coalesce(x, ...)` that returns `x` as is: `x` cannot be NULL and has the result type.
+bool isRedundantIfNullOrCoalesce(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.empty())
+        return false;
+
+    const auto & name = node.function_base->getName();
+    if (name != "ifNull" && name != "coalesce")
+        return false;
+
+    const auto & first_argument = *node.children.front();
+    return !canContainNull(*first_argument.result_type) && node.result_type->equals(*first_argument.result_type);
+}
+
+bool hasRedundantIfNullOrCoalesceBelow(const ActionsDAG::Node & node)
+{
+    std::unordered_set<const ActionsDAG::Node *> visited;
+    std::vector<const ActionsDAG::Node *> stack(node.children.begin(), node.children.end());
+    while (!stack.empty())
+    {
+        const auto * current = stack.back();
+        stack.pop_back();
+        if (!visited.insert(current).second)
+            continue;
+
+        if (isRedundantIfNullOrCoalesce(*current))
+            return true;
+
+        stack.insert(stack.end(), current->children.begin(), current->children.end());
+    }
+    return false;
+}
+
+using CopiedNodes = std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *>;
+
+/// Copies `node` to `dag`, replacing every function below it that `isRedundantIfNullOrCoalesce` accepts with its first argument.
+const ActionsDAG::Node & copyWithoutRedundantIfNullOrCoalesce(
+    const ActionsDAG::Node & node, ActionsDAG & dag, CopiedNodes & copies, bool keep_node = false)
+{
+    if (!keep_node)
+    {
+        if (auto it = copies.find(&node); it != copies.end())
+            return *it->second;
+
+        if (isRedundantIfNullOrCoalesce(node))
+        {
+            const auto & copy = copyWithoutRedundantIfNullOrCoalesce(*node.children.front(), dag, copies);
+            copies.emplace(&node, &copy);
+            return copy;
+        }
+    }
+
+    ActionsDAG::NodeRawConstPtrs children;
+    children.reserve(node.children.size());
+    for (const auto * child : node.children)
+        children.push_back(&copyWithoutRedundantIfNullOrCoalesce(*child, dag, copies));
+
+    const ActionsDAG::Node * copy = nullptr;
+    switch (node.type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+            copy = &dag.addInput({node.column, node.result_type, node.result_name});
+            break;
+        case ActionsDAG::ActionType::COLUMN:
+            copy = &dag.addColumn(node.column, node.result_type, node.result_name);
+            break;
+        case ActionsDAG::ActionType::ALIAS:
+            copy = &dag.addAlias(*children.front(), node.result_name);
+            break;
+        case ActionsDAG::ActionType::ARRAY_JOIN:
+            copy = &dag.addArrayJoin(*children.front(), {});
+            break;
+        case ActionsDAG::ActionType::FUNCTION:
+            copy = &dag.addFunction(node.function_base, std::move(children), {});
+            break;
+        case ActionsDAG::ActionType::PLACEHOLDER:
+            copy = &dag.addPlaceholder(node.result_name, node.result_type);
+            break;
+    }
+
+    copies.emplace(&node, copy);
+    return *copy;
+}
+
 }
 
 bool KeyCondition::extractAtomFromTree(const RPNBuilderTreeNode & node, const BuildInfo & info, RPNElement & out)
 {
     AtomGroup group;
     extractAtomsFromTree(node, info, group);
+
+    /// A leaf that does not match the key as it is can match it without `ifNull` and `coalesce` that return their first
+    /// argument as is, e.g. `sipHash64(ifNull(p, 0)) = c` and the key `sipHash64(p)`.
+    if (group.atoms.empty() && node.getContext()->getSettingsRef()[Setting::allow_key_condition_coalesce_rewrite]
+        && hasRedundantIfNullOrCoalesceBelow(*node.getDAGNode()))
+    {
+        ActionsDAG dag;
+        CopiedNodes copies;
+        const auto & leaf = copyWithoutRedundantIfNullOrCoalesce(*node.getDAGNode(), dag, copies, /* keep_node */ true);
+        extractAtomsFromTree(RPNBuilderTreeNode(&leaf, node.getContext()), info, group);
+    }
 
     if (group.atoms.empty())
         return false;
@@ -5999,6 +6094,62 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
+/// Return the prefix if the equality means exactly `startsWith(s, prefix)`.
+static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
+    const RPNBuilderFunctionTreeNode & func, const RPNBuilderTreeNode & rhs)
+{
+    const auto name = func.getFunctionName();
+    const auto num_args = func.getArgumentsSize();
+    auto prefix = rhs;
+    std::optional<RPNBuilderTreeNode> start;
+    std::optional<RPNBuilderTreeNode> slice_length;
+
+    if (name == "left" && num_args == 2)
+    {
+        /// `left(s, n) = 'ab'`
+        slice_length = func.getArgumentAt(1);
+    }
+    else if (name == "substring" && num_args == 3)
+    {
+        /// `substring(s, start, n) = 'ab'`
+        start = func.getArgumentAt(1);
+        slice_length = func.getArgumentAt(2);
+    }
+    else if (name == "position" && num_args == 2)
+    {
+        /// `position(s, 'ab') = start`
+        prefix = func.getArgumentAt(1);
+        start = rhs;
+    }
+    else
+        return {};
+
+    const auto * input = func.getArgumentAt(0).getDAGNode()->getWithoutAlias();
+    if (input->type != ActionsDAG::ActionType::INPUT || !isString(removeLowCardinalityAndNullable(input->result_type)))
+        return {};
+
+    Field value;
+    DataTypePtr type;
+
+    /// Both `substring` and `position` count bytes from one.
+    if (start && (!start->tryGetConstant(value, type) || !isNativeInteger(type) || !accurateEquals(value, 1)))
+        return {};
+
+    /// `FixedString` equality can match a shorter string through zero padding.
+    if (!prefix.tryGetConstant(value, type) || !isString(type))
+        return {};
+
+    const auto prefix_bytes = value.safeGet<String>().size();
+    if (prefix_bytes == 0)
+        return {};
+
+    /// The slice must be exactly as long as the prefix. For example, `left('abc', 3) = 'ab'` is false.
+    if (slice_length && (!slice_length->tryGetConstant(value, type) || !isNativeInteger(type) || !accurateEquals(value, prefix_bytes)))
+        return {};
+
+    return prefix.getConstantColumn();
+}
+
 /// A float and a `Decimal`, `DateTime64` or `Time64` value are compared as `Float64` (see `FunctionsComparison.h`), also as
 /// elements of tuples, which the comparison pairs by position. Returns the type that `constant_type` takes when each such value
 /// compared with a float key value is converted to `Float64`, which a key transform cannot round to the key type, and the
@@ -6191,6 +6342,14 @@ void KeyCondition::extractBinaryComparisonAtoms(
     }
 
     extractComparisonAtomsForKeyArgument(key_arg, info, normalized_func_name, constant, allow_relaxed_pruning, group);
+
+    /// Prefer a key on the full expression. Otherwise use the `startsWith` range for pruning only.
+    if (group.atoms.empty() && normalized_func_name == "equals" && key_arg.isFunction())
+    {
+        const auto inner = key_arg.toFunctionNode();
+        if (auto prefix = getBytePrefixForEquality(inner, func.getArgumentAt(const_arg_pos)))
+            extractComparisonAtomsForKeyArgument(inner.getArgumentAt(0), info, "startsWith", *prefix, /*allow_relaxed_pruning*/ false, group);
+    }
 }
 
 /// `key <=> NULL` is "key IS NULL", so it is analyzed with the `isNull` atom. That atom
