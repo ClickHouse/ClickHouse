@@ -1,5 +1,7 @@
+#include <array>
 #include <cstddef>
 #include <Interpreters/HashJoin/KeyGetter.h>
+#include <Interpreters/RuntimeBloomFilterHash.h>
 
 #include <base/simd.h>
 
@@ -142,6 +144,19 @@ void PackedStringJoinKey::buildRange(
         if (!skip[i])
             keys[i - begin] = build(chars + offsets[ssize_t(i) - 1], offsets[i] - offsets[ssize_t(i) - 1]);
 #endif
+}
+
+void RuntimeBloomFilterHash::ofPackedStrings(const ColumnString & column, size_t begin, size_t count, UInt64 * hashes)
+{
+    chassert(count <= max_packed_strings);
+    /// The first `count` keys are written before they are read.
+    std::array<UInt128, max_packed_strings> keys; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    /// The offsets start at row `begin`, so `buildRange` reads the skip bytes from index 0.
+    static constexpr std::array<UInt8, max_packed_strings> no_skip{};
+    const char * chars = reinterpret_cast<const char *>(column.getChars().data());
+    PackedStringJoinKey::buildRange(chars, column.getOffsets().data() + begin, 0, count, keys.data(), no_skip.data());
+    for (size_t i = 0; i < count; ++i)
+        hashes[i] = ofPackedString(keys[i]);
 }
 
 }

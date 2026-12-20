@@ -313,12 +313,21 @@ IndexDescription IndexDescription::getIndexFromAST(
 
     if (index_type && index_type->arguments)
     {
-        auto arguments = index_type->arguments->clone();
-
         if (result.type == TEXT_INDEX_NAME)
-            expandTextIndexTransformAliases(*arguments, columns);
-
-        result.arguments = std::move(arguments);
+        {
+            /// Persist the bound transform so later changes to `ALIAS` columns cannot reinterpret existing index files.
+            MutableASTPtr definition = result.definition_ast->clone();
+            auto & declaration = definition->as<ASTIndexDeclaration &>();
+            const ASTFunction * type_ptr = declaration.getType().get();
+            auto & type = declaration.mutableChild(type_ptr);
+            expandTextIndexTransformAliases(type.mutableChild(type.arguments), columns);
+            result.arguments = type.arguments->clone();
+            result.definition_ast = std::move(definition);
+        }
+        else
+        {
+            result.arguments = index_type->arguments->clone();
+        }
     }
 
     return result;

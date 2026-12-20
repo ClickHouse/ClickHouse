@@ -207,7 +207,13 @@ void ApplyWithSubqueryVisitor::visitSelectQuery(ASTSelectQuery & ast, const Data
                     /// In the scope of a recursive member the two tables it reads have priority over what the
                     /// member declares itself, so such a declaration is not reachable by its name.
                     if (!isTableOfKeyedRecursiveCTE(keyed_recursive_member_of, ast_with_elem->name))
-                        new_data->subqueries[ast_with_elem->name] = ast_with_elem->key_columns ? nullptr : ast_with_elem->subquery;
+                    {
+                        /// A copy does not carry MATERIALIZED, so marking the copy of a materialized element would bypass
+                        /// the refusal of a materialized recursive CTE: such a copy is left unmarked.
+                        bool recursive_with = ast.recursive_with && !ast_with_elem->is_materialized;
+                        new_data->subqueries[ast_with_elem->name]
+                            = {ast_with_elem->key_columns ? nullptr : ast_with_elem->subquery, recursive_with};
+                    }
                 }
                 else
                 {
@@ -268,8 +274,8 @@ void ApplyWithSubqueryVisitor::visitSetOperationOperands(ASTs & operands, const 
     operand_data.keyed_body_of.clear();
     visit(operands.front(), operand_data);
 
-    operand_data.subqueries[data.keyed_body_of] = nullptr;
-    operand_data.subqueries[data.keyed_body_of + "_settled"] = nullptr;
+    operand_data.subqueries[data.keyed_body_of] = {};
+    operand_data.subqueries[data.keyed_body_of + "_settled"] = {};
     operand_data.keyed_recursive_member_of = data.keyed_body_of;
     for (size_t i = 1; i < operands.size(); ++i)
         visit(operands[i], operand_data);
@@ -283,17 +289,19 @@ void ApplyWithSubqueryVisitor::visit(ASTTableExpression & table, const Data & da
         if (table_id.database_name.empty())
         {
             auto subquery_it = data.subqueries.find(table_id.table_name);
-            if (subquery_it != data.subqueries.end() && subquery_it->second)
+            if (subquery_it != data.subqueries.end() && subquery_it->second.ast)
             {
                 auto old_alias = table.database_and_table_name->tryGetAlias();
                 /// The table name is still part of the query here, as `replace` expects: it may count the query
                 /// for the first time and then refund the table name, which must not be refunded if it was never counted.
-                auto new_subquery = data.budget->replace(table.database_and_table_name, subquery_it->second);
+                auto new_subquery = data.budget->replace(table.database_and_table_name, subquery_it->second.ast);
                 table.children.clear();
                 table.database_and_table_name.reset();
                 table.subquery = new_subquery;
                 auto & subquery = table.subquery->assumeMutableRef();
-                subquery.as<ASTSubquery &>().cte_name = table_id.table_name;
+                auto & subquery_node = subquery.as<ASTSubquery &>();
+                subquery_node.cte_name = table_id.table_name;
+                subquery_node.recursive_with = subquery_it->second.recursive_with;
                 if (!old_alias.empty())
                     subquery.setAlias(old_alias);
                 table.children.emplace_back(table.subquery);
@@ -319,13 +327,15 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
                 if (subquery_it != data.subqueries.end())
                 {
                     /// A null body is a recursive common table expression with `USING KEY`, which is not expanded.
-                    if (!subquery_it->second)
+                    if (!subquery_it->second.ast)
                         return;
                     auto & arguments = func.arguments->assumeMutableRef().children;
                     auto old_alias = arguments[1]->tryGetAlias();
-                    arguments[1] = data.budget->replace(arguments[1], subquery_it->second);
+                    arguments[1] = data.budget->replace(arguments[1], subquery_it->second.ast);
                     auto & subquery = arguments[1]->assumeMutableRef();
-                    subquery.as<ASTSubquery>()->cte_name = name;
+                    auto & subquery_node = subquery.as<ASTSubquery &>();
+                    subquery_node.cte_name = name;
+                    subquery_node.recursive_with = subquery_it->second.recursive_with;
                     if (!old_alias.empty())
                         subquery.setAlias(old_alias);
                 }
