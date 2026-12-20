@@ -188,7 +188,7 @@ namespace Setting
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold;
     extern const SettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const SettingsBool adaptive_aggregator_disable_thaw;
-    extern const SettingsBool adaptive_aggregator_combine_arg_min_max;
+    extern const SettingsBool adaptive_aggregator_combine_rows;
     extern const SettingsBool use_aggregation_memory_tracker;
     extern const SettingsBool use_block_hints_for_aggregation_key_ranges;
     extern const SettingsBool use_block_hints_for_aggregation_key_runs;
@@ -2907,7 +2907,7 @@ static Aggregator::Params getAggregatorParams(
         settings[Setting::adaptive_aggregator_freeze_threshold],
         settings[Setting::adaptive_aggregator_freeze_threshold_bytes],
         settings[Setting::adaptive_aggregator_disable_thaw],
-        settings[Setting::adaptive_aggregator_combine_arg_min_max],
+        settings[Setting::adaptive_aggregator_combine_rows],
         settings[Setting::use_aggregation_memory_tracker]};
 
     params.use_key_range_hints = settings[Setting::use_block_hints_for_aggregation_key_ranges];
@@ -2984,13 +2984,12 @@ void InterpreterSelectQuery::executeMergeAggregated(QueryPlan & query_plan, bool
 
     const bool should_produce_results_in_order_of_bucket_number = options.to_stage == QueryProcessingStage::WithMergeableState
         && (settings[Setting::distributed_aggregation_memory_efficient] || settings[Setting::enable_memory_bound_merging_of_aggregation_results]);
-    const bool parallel_replicas_from_merge_tree = storage->isMergeTree() && context->canUseParallelReplicasOnInitiator();
 
     executeMergeAggregatedImpl(
         query_plan,
         overflow_row,
         final,
-        storage && (storage->isRemote() || parallel_replicas_from_merge_tree),
+        storage && storage->producesMergeableState(context),
         has_grouping_sets,
         *context,
         query_analyzer->aggregationKeys(),
