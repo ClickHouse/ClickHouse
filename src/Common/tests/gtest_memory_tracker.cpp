@@ -148,6 +148,21 @@ void expectMemoryLimitExceededWithQueryUsage(Int64 size, const MemoryTracker & q
     }
 }
 
+void expectMemoryLimitExceededWithoutQueryUsage(Int64 size)
+{
+    try
+    {
+        std::ignore = CurrentMemoryTracker::alloc(size);
+        std::ignore = CurrentMemoryTracker::free(size);
+        FAIL() << "Expected the memory tracker to reject the allocation of " << size;
+    }
+    catch (const DB::Exception & exception)
+    {
+        EXPECT_EQ(exception.code(), DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+        EXPECT_EQ(std::string(exception.what()).find("query: "), std::string::npos);
+    }
+}
+
 TEST(MemoryTracker, ParentLimitFailureRollsBackHierarchy)
 {
     MemoryTrackerHierarchy hierarchy;
@@ -212,6 +227,95 @@ TEST(MemoryTracker, GlobalLimitFailureReportsQueryMemory)
     expectUsage(hierarchy, 0);
 }
 
+TEST(MemoryTracker, UserLimitFailureReportsOnlyFailingQuery)
+{
+    MemoryTrackerHierarchy hierarchy;
+    MemoryTracker other_query{&hierarchy.user, VariableContext::Process, false};
+    runAttachedTo(other_query, [](MemoryTracker &)
+    {
+        std::ignore = CurrentMemoryTracker::alloc(20 * MB);
+    });
+    hierarchy.user.setHardLimit(LIMIT);
+
+    runInThread(hierarchy, [&](MemoryTracker &)
+    {
+        std::ignore = CurrentMemoryTracker::alloc(10 * MB);
+        const auto expected_total = formatReadableSizeWithBinarySuffix(hierarchy.user.get() + 40 * MB);
+        const auto expected_query = formatReadableSizeWithBinarySuffix(hierarchy.process.get() + 40 * MB);
+
+        try
+        {
+            std::ignore = CurrentMemoryTracker::alloc(40 * MB);
+            std::ignore = CurrentMemoryTracker::free(40 * MB);
+            FAIL() << "Expected the shared user limit to reject the allocation";
+        }
+        catch (const DB::Exception & exception)
+        {
+            EXPECT_EQ(exception.code(), DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+            const std::string message = exception.what();
+            EXPECT_NE(message.find("would use " + expected_total + ", query: " + expected_query), std::string::npos);
+        }
+
+        std::ignore = CurrentMemoryTracker::free(10 * MB);
+    });
+
+    runAttachedTo(other_query, [](MemoryTracker &)
+    {
+        std::ignore = CurrentMemoryTracker::free(20 * MB);
+    });
+    expectNear(hierarchy.user.get(), 0);
+    expectNear(hierarchy.process.get(), 0);
+    expectNear(other_query.get(), 0);
+}
+
+TEST(MemoryTracker, UserLimitCheckReportsCurrentQueryMemory)
+{
+    MemoryTrackerHierarchy hierarchy;
+    runInThread(hierarchy, [&](MemoryTracker &)
+    {
+        std::ignore = CurrentMemoryTracker::alloc(40 * MB);
+        hierarchy.user.setHardLimit(30 * MB);
+
+        const auto expected_query = "query: " + formatReadableSizeWithBinarySuffix(hierarchy.process.get());
+        try
+        {
+            CurrentMemoryTracker::check();
+            FAIL() << "Expected the zero-byte check to enforce the user limit";
+        }
+        catch (const DB::Exception & exception)
+        {
+            EXPECT_EQ(exception.code(), DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+            EXPECT_NE(std::string(exception.what()).find(expected_query), std::string::npos);
+        }
+
+        std::ignore = CurrentMemoryTracker::free(40 * MB);
+    });
+
+    expectUsage(hierarchy, 0);
+}
+
+TEST(MemoryTracker, UserLimitWithoutQueryPreservesMessage)
+{
+    MemoryTracker user{&total_memory_tracker, VariableContext::User, false};
+    user.setHardLimit(LIMIT);
+    runAttachedTo(user, [](MemoryTracker &)
+    {
+        expectMemoryLimitExceededWithoutQueryUsage(OVER_LIMIT);
+    });
+    expectNear(user.get(), 0);
+}
+
+TEST(MemoryTracker, ProcessLimitFailureDoesNotReportQueryUsage)
+{
+    MemoryTrackerHierarchy hierarchy;
+    hierarchy.process.setHardLimit(LIMIT);
+    runInThread(hierarchy, [](MemoryTracker &)
+    {
+        expectMemoryLimitExceededWithoutQueryUsage(OVER_LIMIT);
+    });
+    expectUsage(hierarchy, 0);
+}
+
 TEST(MemoryTracker, GlobalLimitWithoutQueryPreservesMessage)
 {
     const Int64 amount_before = total_memory_tracker.get();
@@ -220,19 +324,9 @@ TEST(MemoryTracker, GlobalLimitWithoutQueryPreservesMessage)
     SCOPE_EXIT(total_memory_tracker.setHardLimit(hard_limit_before));
 
     total_memory_tracker.setHardLimit(std::max(amount_before, rss_before) + LIMIT);
-    runAttachedTo(total_memory_tracker, [&](MemoryTracker &)
+    runAttachedTo(total_memory_tracker, [](MemoryTracker &)
     {
-        try
-        {
-            std::ignore = CurrentMemoryTracker::alloc(OVER_LIMIT);
-            std::ignore = CurrentMemoryTracker::free(OVER_LIMIT);
-            FAIL() << "Expected the global memory tracker to reject the allocation";
-        }
-        catch (const DB::Exception & exception)
-        {
-            EXPECT_EQ(exception.code(), DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED);
-            EXPECT_EQ(std::string(exception.what()).find("query: "), std::string::npos);
-        }
+        expectMemoryLimitExceededWithoutQueryUsage(OVER_LIMIT);
     });
 }
 
