@@ -50,6 +50,14 @@ run_all_paths()
          WHERE (a, b) IN t_set_alias
          SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0" 2>&1 \
         | grep -oE "ACCESS_DENIED|^[0-9]+$" | uniq
+    # Here the initiator is the default user and the receiving side runs as the user, so only the
+    # receiving side can refuse.
+    echo "  serialized plan, checked by the receiving side"
+    ${CLICKHOUSE_CLIENT} --query \
+        "SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', currentDatabase(), t_src, '${user}', '')
+         WHERE (a, b) IN t_set_alias
+         SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0" 2>&1 \
+        | grep -oE "ACCESS_DENIED|^[0-9]+$" | uniq
 }
 
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_set_alias TO ${user}"

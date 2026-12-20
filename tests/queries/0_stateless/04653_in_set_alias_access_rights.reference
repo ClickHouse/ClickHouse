@@ -3,40 +3,56 @@ Alias granted, target not granted
 ACCESS_DENIED
   serialized plan
 ACCESS_DENIED
+  serialized plan, checked by the receiving side
+ACCESS_DENIED
 Target granted, alias not granted
   IN
 ACCESS_DENIED
   serialized plan
+ACCESS_DENIED
+  serialized plan, checked by the receiving side
 ACCESS_DENIED
 Both granted
   IN
 1
   serialized plan
 2
+  serialized plan, checked by the receiving side
+1
 Target granted on some columns
   IN
 ACCESS_DENIED
   serialized plan
+ACCESS_DENIED
+  serialized plan, checked by the receiving side
 ACCESS_DENIED
 Target granted on all columns
   IN
 1
   serialized plan
 2
+  serialized plan, checked by the receiving side
+1
 Alias granted on all columns
   IN
 1
   serialized plan
 2
+  serialized plan, checked by the receiving side
+1
 Alias granted on some columns
   IN
 ACCESS_DENIED
   serialized plan
 ACCESS_DENIED
+  serialized plan, checked by the receiving side
+ACCESS_DENIED
 Row policy on the alias
   IN
 ACCESS_DENIED
   serialized plan
+ACCESS_DENIED
+  serialized plan, checked by the receiving side
 ACCESS_DENIED
   mutation
 ACCESS_DENIED
@@ -48,6 +64,8 @@ Row policy on the target
   IN
 ACCESS_DENIED
   serialized plan
+ACCESS_DENIED
+  serialized plan, checked by the receiving side
 ACCESS_DENIED
   mutation
 ACCESS_DENIED

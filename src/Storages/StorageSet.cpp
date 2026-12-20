@@ -280,7 +280,7 @@ std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, c
             return nullptr;
 
         alias_ids.push_back(alias->getStorageID());
-        /// As in `StorageAlias::read`, a user who may not see the target learns nothing about it.
+        /// As in `StorageAlias::read`, the target is looked up only once the user may see it.
         current = context ? alias->getTargetTable(StorageAlias::TargetAccess{context, AccessType::SHOW_TABLES}) : alias->tryGetTargetTable();
     }
 
