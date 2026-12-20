@@ -203,7 +203,7 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
 ColumnPtr createMissingJSONPathColumn(const DataTypePtr & key_expression_type)
 {
     auto column = key_expression_type->createColumn();
-    column->insertDefault();
+    key_expression_type->insertDefaultInto(*column);
     return column;
 }
 

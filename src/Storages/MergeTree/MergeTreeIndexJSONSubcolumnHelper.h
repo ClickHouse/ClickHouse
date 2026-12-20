@@ -83,14 +83,14 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {});
 
 /// A one-row column with what a key expression of a type that cannot contain NULL reads where the JSON path
-/// is missing: the column's default, which is not always the type's default (an `Enum` reads 0, not its first member).
+/// is missing: the default of the type, as a cast of a NULL `Dynamic` produces it (an `Enum` reads its first member, not 0).
 ColumnPtr createMissingJSONPathColumn(const DataTypePtr & key_expression_type);
 
 /// Whether a `JSONAllPaths` index may skip a granule that lacks the path, for an `equals` comparison of
 /// a JSON subcolumn with a constant. The caller has already established that the function is `equals`.
 /// When a JSON path is absent in a granule, the expression evaluates to:
 ///   - NULL if the type is Dynamic or Nullable (always safe — comparisons with NULL are false)
-///   - The key column's default if the type is non-Nullable (safe only if the comparison
+///   - The type's default if the type is non-Nullable (safe only if the comparison
 ///     does not hold against that default)
 ///
 /// @param key_expression_type  the actual result type of the key expression from the DAG node
