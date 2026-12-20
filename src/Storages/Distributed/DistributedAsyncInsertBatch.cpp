@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/Distributed/DistributedAsyncInsertBatch.h>
 #include <Storages/Distributed/DistributedAsyncInsertHelpers.h>
 #include <Storages/Distributed/DistributedAsyncInsertHeader.h>
@@ -18,9 +19,11 @@
 #include <Interpreters/Context.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromFile.h>
+#include <IO/ReadHelpers.h>
 
 #include <fmt/ranges.h>
 #include <filesystem>
+#include <optional>
 #include <ranges>
 
 namespace CurrentMetrics
@@ -160,7 +163,7 @@ void DistributedAsyncInsertBatch::send(const SettingsChanges & settings_changes,
     total_rows = 0;
     total_bytes = 0;
 
-    std::filesystem::resize_file(parent.current_batch_file_path, 0);
+    std::filesystem::resize_file(pathFromString(parent.current_batch_file_path), 0);
 }
 
 void DistributedAsyncInsertBatch::serialize()
@@ -169,14 +172,14 @@ void DistributedAsyncInsertBatch::serialize()
     String tmp_file{parent.current_batch_file_path + ".tmp"};
 
     auto dir_sync_guard = parent.getDirectorySyncGuard(parent.relative_path);
-    if (std::filesystem::exists(tmp_file))
+    if (std::filesystem::exists(pathFromString(tmp_file)))
         LOG_ERROR(parent.log, "Temporary file {} exists. Unclean shutdown?", backQuote(tmp_file));
 
     {
         WriteBufferFromFile out{tmp_file, O_WRONLY | O_TRUNC | O_CREAT};
         for (const auto & file : files)
         {
-            UInt64 file_index = parse<UInt64>(std::filesystem::path(file).stem());
+            UInt64 file_index = parse<UInt64>(pathToGenericString(pathFromString(file).stem()));
             out << file_index << '\n';
         }
 
@@ -185,7 +188,7 @@ void DistributedAsyncInsertBatch::serialize()
             out.sync();
     }
 
-    std::filesystem::rename(tmp_file, parent.current_batch_file_path);
+    std::filesystem::rename(pathFromString(tmp_file), pathFromString(parent.current_batch_file_path));
 }
 
 bool DistributedAsyncInsertBatch::recoverBatch()
@@ -197,7 +200,7 @@ bool DistributedAsyncInsertBatch::recoverBatch()
         {
             UInt64 idx = 0;
             in >> idx >> "\n";
-            files.push_back(std::filesystem::absolute(fmt::format("{}/{}.bin", parent.path, idx)).string());
+            files.push_back(pathToGenericString(std::filesystem::absolute(pathFromString(fmt::format("{}/{}.bin", parent.path, idx)))));
         }
     }
 
@@ -210,17 +213,22 @@ bool DistributedAsyncInsertBatch::recoverBatch()
     /// hold an unsent file in front of a quarantined one. Never finalize a file that
     /// still exists here. Resending it may duplicate rows, deleting it loses them.
     auto first_existing_file = files.begin();
-    while (first_existing_file != files.end() && !fs::exists(*first_existing_file))
+    while (first_existing_file != files.end() && !fs::exists(pathFromString(*first_existing_file)))
     {
         LOG_WARNING(parent.log, "File {} does not exist, likely due abnormal shutdown", *first_existing_file);
         ++first_existing_file;
     }
     files.erase(files.begin(), first_existing_file);
 
+    /// The batch is sent with the `ClientInfo` of its first file. Older servers could put files of different
+    /// users (or originating hosts) into one batch, so a restored batch of mixed identities must not be resent
+    /// as a whole: it is dropped, and its files are batched again by identity like any other pending files.
+    std::optional<std::pair<String, String>> batch_identity;
+
     /// A missing file inside the surviving suffix cannot be recovered safely.
     for (const auto & file : files)
     {
-        if (!fs::exists(file))
+        if (!fs::exists(pathFromString(file)))
         {
             LOG_WARNING(parent.log, "File {} does not exist, likely due abnormal shutdown", file);
             return false;
@@ -234,6 +242,18 @@ bool DistributedAsyncInsertBatch::recoverBatch()
             {
                 total_rows += header.rows;
                 total_bytes += header.bytes;
+            }
+
+            auto identity = getRemoteAuthenticationIdentity(header.client_info);
+            if (!batch_identity)
+            {
+                batch_identity = std::move(identity);
+            }
+            else if (identity != *batch_identity)
+            {
+                LOG_WARNING(parent.log, "File {} has a different user or originating host than the first file of the batch, "
+                    "the files of the batch will be sent in new batches", file);
+                return false;
             }
         }
         catch (Exception & e)

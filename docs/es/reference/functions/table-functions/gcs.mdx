@@ -16,9 +16,7 @@ Este es un alias de la [función de tabla s3](/es/reference/functions/table-func
 
 Si tiene varias réplicas en el cluster, puede usar en su lugar la [función s3Cluster](/es/reference/functions/table-functions/s3Cluster) (que funciona con GCS) para paralelizar los inserts.
 
-<div id="syntax">
-  ## Sintaxis
-</div>
+## Sintaxis {#syntax}
 
 ```sql
 gcs(url [, NOSIGN | hmac_key, hmac_secret] [,format] [,structure] [,compression_method] [,partition_strategy])
@@ -32,19 +30,45 @@ gcs(named_collection[, option=value [,..]])
   Consulta la [documentación de interoperabilidad de Google](https://cloud.google.com/storage/docs/interoperability) para obtener más información sobre el endpoint y las claves HMAC.
 </Tip>
 
-<div id="arguments">
-  ## Argumentos
-</div>
+## Integración nativa con GCS {#native-gcs}
 
-| Argumento                  | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `url`                      | Ruta del bucket al archivo. Admite los siguientes wildcards en modo de solo lectura: `*`, `**`, `?`, `{abc,def}` y `{N..M}`, donde `N` y `M` son números, y `'abc'` y `'def'` son cadenas.                                                                                                                                                                                                                                    |
-| `NOSIGN`                   | Si esta palabra clave se proporciona en lugar de las credenciales, ninguna de las solicitudes se firmará.                                                                                                                                                                                                                                                                                                                     |
-| `hmac_key` y `hmac_secret` | Claves que especifican las credenciales que se usarán con el endpoint indicado. Opcional.                                                                                                                                                                                                                                                                                                                                     |
-| `format`                   | El [formato](/es/reference/formats/index) del archivo.                                                                                                                                                                                                                                                                                                                                                                           |
-| `structure`                | Estructura de la tabla. Formato: `'column1_name column1_type, column2_name column2_type, ...'`.                                                                                                                                                                                                                                                                                                                               |
-| `compression_method`       | El parámetro es opcional. Valores admitidos: `none`, `gzip` o `gz`, `brotli` o `br`, `xz` o `LZMA`, `zstd` o `zst`. De forma predeterminada, el método de compresión se detecta automáticamente por la extensión del archivo.                                                                                                                                                                                                 |
-| `partition_strategy`       | Opcional. Valores admitidos: `wildcard` o `hive`. `wildcard` requiere `{_partition_id}` en la ruta. Sin una estrategia explícita, una ruta con `{_partition_id}` usa `wildcard`. Una ruta con otro glob no usa ninguna estrategia de partición e ignora `PARTITION BY`. Una ruta sin glob usa `hive` cuando `file_like_engine_default_partition_strategy` es `hive`; de lo contrario, no usa ninguna estrategia de partición. |
+<Note>
+  **Funcionalidad experimental**
+
+  La integración nativa con GCS es una funcionalidad experimental (el parámetro de configuración `use_native_gcs` pertenece al nivel experimental y está desactivado de forma predeterminada). Su comportamiento puede cambiar en versiones futuras.
+</Note>
+
+De forma predeterminada, `gcs` se comunica con Google Cloud Storage a través de su API XML S3-compatible (mediante el AWS SDK y claves HMAC). Active el parámetro de configuración [`use_native_gcs`](/es/reference/settings/session-settings/use#use_native_gcs) para utilizar en su lugar el SDK nativo de Google Cloud (`google-cloud-cpp`, la API JSON de GCS):
+
+```sql
+SELECT * FROM gcs('https://storage.googleapis.com/my-bucket/data.parquet')
+SETTINGS use_native_gcs = 1;
+```
+
+En modo nativo, las credenciales se resuelven mediante los mecanismos nativos de Google en lugar de las claves HMAC de S3:
+
+* **Application Default Credentials** (la opción predeterminada cuando no se proporcionan credenciales): `GOOGLE_APPLICATION_CREDENTIALS`, el servidor de metadata de GCE/GKE o la configuración del SDK de `gcloud`.
+* **`NOSIGN`** y **`use_environment_credentials = 0`**: acceso anónimo (buckets públicos y el emulador de GCS). Una colección con nombre que solo especifica una `url` es anónima, porque eso es lo que significa `use_environment_credentials = 0` y las colecciones con nombre lo establecen en `0` de forma predeterminada.
+* **`google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token`**: un trío de token de actualización de «usuario autorizado» de Google. El token de acceso generado a partir de él se renueva cuando se acerca su vencimiento, por lo que también puede utilizarlo un disco de larga duración.
+* Estos son los modos de autenticación compatibles con la interfaz SQL. Las claves de cuentas de servicio son compatibles con los discos GCS configurados en el servidor.
+
+Los argumentos posicionales HMAC `access_key_id`/`secret_access_key` solo se aplican a la ruta predeterminada de compatibilidad con S3; deje `use_native_gcs` sin establecer (el valor predeterminado) para seguir utilizándolos.
+
+El backend nativo sube los objetos con la clase de almacenamiento predeterminada del bucket, por lo que `storage_class_name` se rechaza cuando `use_native_gcs` está habilitado.
+
+GCS nativo también está disponible como disco de almacenamiento de MergeTree mediante `object_storage_type: gcs` (o `type: gcs`). `use_native_gcs` controla la función de tabla `gcs` y las definiciones dinámicas con `disk(...)`, mientras que un disco definido en la configuración del servidor se selecciona únicamente a partir de esa configuración y no requiere ningún ajuste de sesión. El motor de tabla `GCS` siempre se mantiene en el backend S3-compatible, porque la metadata de la tabla debe describir un backend estable entre `ATTACH` y los reinicios del servidor, y la elección del backend todavía no se guarda allí. Por el mismo motivo, no se puede crear una tabla con `CREATE TABLE ... AS gcs(...)` mientras `use_native_gcs` esté habilitado. Un disco de este tipo puede servir de respaldo a una tabla [`Iceberg`](/es/reference/engines/table-engines/integrations/iceberg) mediante el parámetro de configuración `disk`.
+
+## Argumentos {#arguments}
+
+| Argumento                  | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `url`                      | Ruta del bucket al archivo. Admite los siguientes wildcards en modo de solo lectura: `*`, `**`, `?`, `{abc,def}` y `{N..M}`, donde `N` y `M` son números, y `'abc'` y `'def'` son cadenas.                                                                                                                                                                                                                                                             |
+| `NOSIGN`                   | Si esta palabra clave se proporciona en lugar de las credenciales, ninguna de las solicitudes se firmará.                                                                                                                                                                                                                                                                                                                                              |
+| `hmac_key` y `hmac_secret` | Claves que especifican las credenciales que se usarán con el endpoint indicado. Opcional.                                                                                                                                                                                                                                                                                                                                                              |
+| `format`                   | El [formato](/es/reference/formats/index) del archivo.                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `structure`                | Estructura de la tabla. Formato: `'column1_name column1_type, column2_name column2_type, ...'`.                                                                                                                                                                                                                                                                                                                                                        |
+| `compression_method`       | El parámetro es opcional. Valores admitidos: `none`, `gzip` o `gz`, `deflate`, `brotli` o `br`, `xz` o `LZMA`, `zstd` o `zst`, `lz4`, `bz2`, `snappy`. De forma predeterminada, el método de compresión se detecta automáticamente por la extensión del archivo. Para `snappy`, el wire format se selecciona mediante el parámetro de configuración [snappy&#95;mode](/es/reference/settings/session-settings/other#snappy_mode) (`basic` de forma predeterminada). |
+| `partition_strategy`       | Opcional. Valores admitidos: `wildcard` o `hive`. `wildcard` requiere `{_partition_id}` en la ruta. Sin una estrategia explícita, una ruta con `{_partition_id}` usa `wildcard`. Una ruta con otro glob no usa ninguna estrategia de partición e ignora `PARTITION BY`. Una ruta sin glob usa `hive` cuando `file_like_engine_default_partition_strategy` es `hive`; de lo contrario, no usa ninguna estrategia de partición.                          |
 
 <Info>
   **GCS**
@@ -60,24 +84,20 @@ gcs(named_collection[, option=value [,..]])
 
 Los argumentos también pueden pasarse mediante [colecciones con nombre](/es/concepts/features/configuration/server-config/named-collections). En este caso, `url`, `format`, `structure`, `compression_method` y `partition_strategy` funcionan de la misma manera, y se admiten algunos parámetros adicionales:
 
-| Parámetro                     | Descripción                                                                                                                                                                                                                                                  |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `access_key_id`               | `hmac_key`, opcional.                                                                                                                                                                                                                                        |
-| `secret_access_key`           | `hmac_secret`, opcional.                                                                                                                                                                                                                                     |
-| `filename`                    | Se añade a la url si se especifica.                                                                                                                                                                                                                          |
-| `use_environment_credentials` | Habilitado de forma predeterminada, permite pasar parámetros adicionales mediante las variables de entorno `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_EC2_METADATA_DISABLED`. |
-| `no_sign_request`             | Deshabilitado de forma predeterminada.                                                                                                                                                                                                                       |
-| `expiration_window_seconds`   | El valor predeterminado es 120.                                                                                                                                                                                                                              |
+| Parámetro                     | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `access_key_id`               | `hmac_key`, opcional.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `secret_access_key`           | `hmac_secret`, opcional.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `filename`                    | Se añade a la url si se especifica.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `use_environment_credentials` | Indica si una solicitud que no incluye credenciales propias puede recurrir a las del servidor: las variables de entorno `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_EC2_METADATA_DISABLED` en la ruta de compatibilidad con S3, y Application Default Credentials con `use_native_gcs`. **Las colecciones con nombre lo establecen en `0` de forma predeterminada**, por lo que una colección que solo especifica una `url` lee de forma anónima; el valor predeterminado integrado de `1` se aplica a las demás variantes. Si `1` se respeta o no en una consulta de usuario lo determina [`s3_allow_server_credentials_in_user_queries`](/es/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries). |
+| `no_sign_request`             | Deshabilitado de forma predeterminada.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `expiration_window_seconds`   | El valor predeterminado es 120.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
-<div id="returned-value">
-  ## Valor devuelto
-</div>
+## Valor devuelto {#returned-value}
 
 Una tabla con la estructura especificada para leer o escribir datos en el archivo indicado.
 
-<div id="examples">
-  ## Ejemplos
-</div>
+## Ejemplos {#examples}
 
 Selección de las dos primeras filas del archivo de GCS `https://storage.googleapis.com/clickhouse_public_datasets/my-test-bucket-768/data.csv.gz`. El método de compresión se detecta automáticamente a partir de la extensión de archivo `.gz`:
 
@@ -109,9 +129,7 @@ LIMIT 2;
 └─────────┴─────────┴─────────┘
 ```
 
-<div id="usage">
-  ## Uso
-</div>
+## Uso {#usage}
 
 Supongamos que tenemos varios archivos con las siguientes URI en GCS:
 
@@ -204,9 +222,7 @@ SELECT count(*)
 FROM gcs(creds, url='https://s3-object-url.csv')
 ```
 
-<div id="partitioned-write">
-  ## Escritura particionada
-</div>
+## Escritura particionada {#partitioned-write}
 
 Si se especifica la expresión `PARTITION BY` al insertar datos en la tabla `GCS`, se crea un archivo independiente para cada valor de partición. Dividir los datos en archivos independientes ayuda a mejorar la eficiencia de las operaciones de lectura.
 
@@ -234,9 +250,7 @@ INSERT INTO TABLE FUNCTION
 
 Como resultado, los datos se escriben en tres archivos ubicados en distintos buckets: `my_bucket_1/file.csv`, `my_bucket_10/file.csv` y `my_bucket_20/file.csv`.
 
-<div id="related">
-  ## Relacionados
-</div>
+## Relacionados {#related}
 
 * [Función de tabla S3](/es/reference/functions/table-functions/s3)
 * [Motor S3](/es/reference/engines/table-engines/integrations/s3)
