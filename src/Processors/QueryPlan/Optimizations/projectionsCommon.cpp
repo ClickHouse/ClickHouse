@@ -388,6 +388,12 @@ size_t filterPartsByProjection(
 ///   (4) the projection part lacks it, the parent part lacks it too, and it is a parent TABLE column:
 ///       legitimate, the column was added after the part was written, so the default fill is correct
 ///       and identical on either read path (see 04412).
+/// Besides, the parent part may record a frozen default (see `tryGetFrozenColumnDefault`) for a column of
+/// the projection that the projection part neither stores nor records the same default for: the mutation
+/// that recorded it hardlinks the projection part unchanged, so the projection would fill the current
+/// default of the table instead of the frozen one. This is checked for every column of the projection, not
+/// only the required ones, because the `DEFAULT` of a required column may depend on a frozen column, and the
+/// dependencies of defaults are expanded only later by the reader. Read from the parent then.
 static bool projectionPartHasRequiredColumns(
     const IMergeTreeDataPart & projection_part,
     const IMergeTreeDataPart & parent_part,
@@ -400,6 +406,18 @@ static bool projectionPartHasRequiredColumns(
     /// The primary index of the part is read with the key of the projection, so the part must have the columns of that key.
     if (!std::ranges::all_of(projection.metadata->getColumnsRequiredForPrimaryKey(), [&](const auto & name) { return projection_part.tryGetColumn(name).has_value(); }))
         return false;
+
+    /// A frozen default recorded by the parent part must be recorded by the projection part too, unless it stores the column.
+    const auto & projection_part_infos = projection_part.getSerializationInfos();
+    for (const auto & parent_frozen : parent_part.getSerializationInfos().getMissingColumns())
+    {
+        if (!projection.metadata->getColumns().hasPhysical(parent_frozen.name) || projection_part.tryGetColumn(parent_frozen.name))
+            continue;
+
+        const auto * projection_frozen = projection_part_infos.getMissingColumnInfo(parent_frozen.name);
+        if (!projection_frozen || !(*projection_frozen == parent_frozen))
+            return false;
+    }
 
     /// A read that needs no column still reads one column of the part, so the projection must have that column now.
     if (required_column_names.empty())
@@ -422,7 +440,8 @@ static bool projectionPartHasRequiredColumns(
             || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
             return false;
 
-        /// (4) Legitimate late-added table column, missing from both parts; the default fill matches.
+        /// (4) Legitimate late-added table column, missing from both parts; the default fill matches
+        /// (frozen defaults were checked above).
     }
 
     return true;
