@@ -132,7 +132,7 @@ QueryTreeNodePtr makeConstBoolLike(
     const ContextPtr & context)
 {
     QueryTreeNodePtr res = makeConstUInt8(value, is_deterministic, source_expression);
-    if (!target_type || res->getResultType()->equals(*target_type))
+    if (!target_type || isSameType(*res->getResultType(), *target_type))
         return res;
 
     auto col = target_type->createColumnConst(1, Field(static_cast<UInt64>(value ? 1 : 0)));
@@ -162,7 +162,7 @@ bool isDefaultConstantForType(const QueryTreeNodePtr & node, const DataTypePtr &
     const auto * const_node = node ? node->as<ConstantNode>() : nullptr;
     if (!const_node)
         return false;
-    return const_node->getResultType()->equals(*value_type) && const_node->getValue() == value_type->getDefault();
+    return isSameType(*const_node->getResultType(), *value_type) && const_node->getValue() == value_type->getDefault();
 }
 
 bool referencesLambdaParam(const QueryTreeNodePtr & node, const IQueryTreeNode * lambda_args_ptr, const String & param_name)
@@ -183,6 +183,42 @@ bool referencesLambdaParam(const QueryTreeNodePtr & node, const IQueryTreeNode *
             return true;
     }
     return false;
+}
+
+/// The probe can be absent. Only evaluate key-dependent functions that are safe
+/// even for keys on which the original lambda would never have run.
+bool canEvaluateOnMissingKey(const QueryTreeNodePtr & node, const IQueryTreeNode * lambda_args, const String & key_name)
+{
+    if (!referencesLambdaParam(node, lambda_args, key_name))
+        return true;
+
+    const auto * fn = node->as<FunctionNode>();
+    if (!fn)
+        return node->as<ColumnNode>() != nullptr;
+
+    const auto & args = fn->getArguments().getNodes();
+    for (const auto & arg : args)
+        if (!canEvaluateOnMissingKey(arg, lambda_args, key_name))
+            return false;
+
+    /// These operations have no throwing conversion in the following cases,
+    /// but their generic implementations do not advertise that via `canThrow`.
+    const auto & name = fn->getFunctionName();
+    if (name == "and" || name == "or" || name == "not")
+        return true;
+    if (name == "has" && args.size() == 2)
+    {
+        const auto * array = typeid_cast<const DataTypeArray *>(args[0]->getResultType().get());
+        return array && isString(array->getNestedType()) && isString(args[1]->getResultType());
+    }
+    if (name == "if" && args.size() == 3)
+        return args[1]->getResultType()->equals(*args[2]->getResultType());
+
+    DataTypesWithConstInfo types;
+    types.reserve(args.size());
+    for (const auto & arg : args)
+        types.push_back({arg->getResultType(), arg->as<ConstantNode>() != nullptr});
+    return fn->getFunction() && !fn->getFunction()->canThrow(types);
 }
 
 bool isLambdaParamNode(const QueryTreeNodePtr & node, const IQueryTreeNode * lambda_args_ptr, const String & param_name)
@@ -356,7 +392,7 @@ QueryTreeNodePtr castResultIfNeeded(
     const ContextPtr & context,
     const FoldConfig & fold_cfg)
 {
-    if (!expr || !target_type || expr->getResultType()->equals(*target_type))
+    if (!expr || !target_type || isSameType(*expr->getResultType(), *target_type))
         return expr;
     return tryFoldResolvedFunction(buildCastFunction(expr, target_type, context, true), fold_cfg);
 }
@@ -503,7 +539,7 @@ void reresolveAndCastFunctionArgsIfNeeded(
     auto & args = fn.getArguments().getNodes();
     for (size_t i = 0; i < args.size() && i < orig_arg_types.size(); ++i)
     {
-        if (args[i] && orig_arg_types[i] && !args[i]->getResultType()->equals(*orig_arg_types[i]))
+        if (args[i] && orig_arg_types[i] && !isSameType(*args[i]->getResultType(), *orig_arg_types[i]))
             args[i] = castResultIfNeeded(args[i], orig_arg_types[i], context, fold_cfg);
     }
 }
@@ -914,7 +950,7 @@ QueryTreeNodePtr tryPushMapAccess(
             const auto & inner_map = args[1];
 
             /// With duplicate keys a value predicate can discard the first match and keep a later one.
-            if (referencesLambdaParam(pred, lambda_args_ptr, v_name))
+            if (referencesLambdaParam(pred, lambda_args_ptr, v_name) || !canEvaluateOnMissingKey(pred, lambda_args_ptr, k_name))
                 return nullptr;
 
             ctx.applied_rule = true;
@@ -981,6 +1017,9 @@ QueryTreeNodePtr tryPushMapAccess(
                 ctx.applied_rule = true;
                 if (kind == MapAccessKind::ContainsKey)
                     return tryPushMapAccess(inner_map, key_expr, MapAccessKind::ContainsKey, ctx, depth + 1);
+
+                if (!canEvaluateOnMissingKey(out_v, lambda_args_ptr, k_name))
+                    return nullptr;
 
                 QueryTreeNodePtr out_v_k = substituteAndFoldExpr(
                     out_v, lambda_args_ptr, k_name, key_expr, nullptr, {}, nullptr, ctx.query_context, ctx.fold_cfg);
@@ -1395,6 +1434,9 @@ public:
             return;
 
         pushed_expr = castResultIfNeeded(std::move(pushed_expr), original_result_type, getContext(), fold_cfg);
+
+        if (!isSameType(*pushed_expr->getResultType(), *original_result_type))
+            return;
 
         const auto expr_hash = pushed_expr->getTreeHash();
         const String synthetic_name = fmt::format("__alias_pushdown_{}_{:016x}_{:016x}", access_check_col, expr_hash.low64, expr_hash.high64);
