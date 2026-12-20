@@ -152,10 +152,11 @@ void JSONObjectReader::checkParametrisedAlias(const ASTQueryParameter & paramete
     const char * name_end = parameter.name.data() + parameter.name.size();
     Token name_token = Lexer(parameter.name.data(), name_end).nextToken();
     bool name_is_bare_word = name_token.type == TokenType::BareWord && name_token.end == name_end;
-    if (!name_is_bare_word || parameter.type != "Identifier" || !parameter.alias.empty() || parameter.parametrised_alias)
+    if (!name_is_bare_word || ASTQueryParameter::nameCanOpenHeredoc(parameter.name) || parameter.type != "Identifier"
+        || !parameter.alias.empty() || parameter.parametrised_alias)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "'parametrised_alias' must be a query parameter of type Identifier with a bare-word name and without an alias "
-            "during AST JSON deserialization");
+            "'parametrised_alias' must be a query parameter of type Identifier with a bare-word name that does not start "
+            "like a heredoc ($tag$) and without an alias during AST JSON deserialization");
 }
 
 ASTPtr JSONObjectReader::readStringLiteralChild(const char * key) const

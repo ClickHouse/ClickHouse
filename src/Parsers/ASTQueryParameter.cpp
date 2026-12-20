@@ -42,6 +42,11 @@ void ASTQueryParameter::readJSON(const Poco::JSON::Object & json)
     r.readAlias(*this);
 }
 
+bool ASTQueryParameter::nameCanOpenHeredoc(std::string_view name)
+{
+    return name.starts_with('$') && name.find('$', 1) != std::string_view::npos;
+}
+
 void ASTQueryParameter::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSettings &, FormatState &, FormatStateStacked) const
 {
     ostr << '{' << name << ':' << type << '}';

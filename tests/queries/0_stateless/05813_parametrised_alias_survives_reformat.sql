@@ -2,12 +2,15 @@
 
 SELECT formatQuerySingleLine('SELECT number AS {a:Identifier}, (number + 1) AS {b:Identifier} FROM numbers(2) AS {t:Identifier}') AS f, formatQuerySingleLine(f) = f;
 SELECT formatQuerySingleLine('SELECT 1 LIMIT AFTER `settings` = 1 AS {p:Identifier}') AS f, formatQuerySingleLine(f) = f;
--- A JSON AST cannot give an alias parameter a type or a name that the SQL grammar rejects.
+-- A JSON AST cannot give an alias parameter a type or a name that the SQL grammar rejects or can read as a heredoc.
 SELECT formatQueryFromJSON('{"type":"SelectWithUnionQuery","union_mode":"UNION_DEFAULT","is_normalized":false,"list_of_selects":{"type":"ExpressionList","children":[{"type":"SelectQuery","select":{"type":"ExpressionList","children":[{"type":"Literal","value":{"field_type":"UInt64","value":1},"parametrised_alias":{"type":"QueryParameter","name":"a","param_type":"Identifier"}}]}}]}}');
 SELECT formatQueryFromJSON('{"type":"SelectWithUnionQuery","union_mode":"UNION_DEFAULT","is_normalized":false,"list_of_selects":{"type":"ExpressionList","children":[{"type":"SelectQuery","select":{"type":"ExpressionList","children":[{"type":"Literal","value":{"field_type":"UInt64","value":1},"parametrised_alias":{"type":"QueryParameter","name":"a","param_type":"UInt8"}}]}}]}}'); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryFromJSON('{"type":"SelectWithUnionQuery","union_mode":"UNION_DEFAULT","is_normalized":false,"list_of_selects":{"type":"ExpressionList","children":[{"type":"SelectQuery","select":{"type":"ExpressionList","children":[{"type":"Literal","value":{"field_type":"UInt64","value":1},"parametrised_alias":{"type":"QueryParameter","name":"a","param_type":"Identifier","alias":"x"}}]}}]}}'); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryFromJSON('{"type":"SelectWithUnionQuery","union_mode":"UNION_DEFAULT","is_normalized":false,"list_of_selects":{"type":"ExpressionList","children":[{"type":"SelectQuery","select":{"type":"ExpressionList","children":[{"type":"Literal","value":{"field_type":"UInt64","value":1},"parametrised_alias":{"type":"QueryParameter","name":"a b","param_type":"Identifier"}}]}}]}}'); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryFromJSON('{"type":"SelectWithUnionQuery","union_mode":"UNION_DEFAULT","is_normalized":false,"list_of_selects":{"type":"ExpressionList","children":[{"type":"SelectQuery","select":{"type":"ExpressionList","children":[{"type":"Literal","value":{"field_type":"UInt64","value":1},"parametrised_alias":{"type":"QueryParameter","name":"a:b","param_type":"Identifier"}}]}}]}}'); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON('{"type":"SelectWithUnionQuery","union_mode":"UNION_DEFAULT","is_normalized":false,"list_of_selects":{"type":"ExpressionList","children":[{"type":"SelectQuery","select":{"type":"ExpressionList","children":[{"type":"Literal","value":{"field_type":"UInt64","value":1},"parametrised_alias":{"type":"QueryParameter","name":"$p$","param_type":"Identifier"}}]}}]}}'); -- { serverError BAD_ARGUMENTS }
+SELECT parseQueryToJSON('SELECT 1 AS {$p$:Identifier}'); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(parseQueryToJSON('SELECT 1 AS {$p:Identifier}'));
 
 DROP VIEW IF EXISTS v_alias_param;
 DROP VIEW IF EXISTS v_alias_only;

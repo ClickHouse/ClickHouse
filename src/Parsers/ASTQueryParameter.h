@@ -16,6 +16,9 @@ public:
 
     ASTQueryParameter(const String & name_, const String & type_) : name(name_), type(type_) {}
 
+    /// The lexer reads a name that starts with `$tag$` as a heredoc when `$tag$` occurs again later in the query.
+    static bool nameCanOpenHeredoc(std::string_view name);
+
     /** Get the text that identifies this element. */
     String getID(char delim) const override { return String("QueryParameter") + delim + name + ':' + type; }
 
