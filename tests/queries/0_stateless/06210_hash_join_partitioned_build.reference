@@ -1,0 +1,10 @@
+Skewed key in every block
+262144	34359607296	87424
+A full join keeps filtered rows and rows with null keys
+131073	89878	41195	1
+Duplicate string keys across blocks
+16384	134225920
+Null timestamps leave gaps in a time series
+1024	66397696
+Each half matches a different join clause
+1024	523776

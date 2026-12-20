@@ -21,7 +21,7 @@ class ResourceAllocation;
 /// 3) Whenever request is approved by the scheduler, ResourceAllocation::increaseApproved() is called.
 ///
 /// Every ResourceAllocation may have zero or one pending IncreaseRequest.
-/// NOTE: Calling queue methods from `increaseApproved` is not allowed because it is called
+/// NOTE: Calling queue methods from `increaseApproved` or `increaseRefused` is not allowed because they are called
 /// during scheduler hierarchy traversal.
 class IncreaseRequest final
 {
@@ -44,14 +44,21 @@ public:
     /// During this period allocation is pending (i.e. not yet running).
     Kind kind = Kind::Regular;
 
+    /// A limit that the request would cross refuses it instead of evicting an allocation: it sets `refused`, and the queue then
+    /// withdraws the request and calls `ResourceAllocation::increaseRefused`. While a decrease is pending below, the limit waits.
+    bool non_evicting = false;
+    bool refused = false;
+
     explicit IncreaseRequest(ResourceAllocation & allocation_)
         : allocation(allocation_)
     {}
 
-    void prepare(ResourceCost size_, Kind kind_)
+    void prepare(ResourceCost size_, Kind kind_, bool non_evicting_ = false)
     {
         size = size_;
         kind = kind_;
+        non_evicting = non_evicting_;
+        refused = false;
     }
 };
 
