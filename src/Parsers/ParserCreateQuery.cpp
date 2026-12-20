@@ -2220,6 +2220,10 @@ Since version 27.1, a table created `AS url(...)`, `AS s3(...)`, `AS gcs(...)`, 
 
 Since version 27.1, a table created `AS file(...)` is also stored as a table of the `File` engine: `File(format, path[, compression])`. A query with a column list, an array of paths, a file of the `Distributed` format, and a file descriptor (`clickhouse-local`) is stored as written. Such a table works as one created with `ENGINE = File`. It reads and writes with the format settings of the server and of its `SETTINGS` clause, not of the query. Its Hive partition columns follow `use_hive_partitioning` when the table is created or attached.
 
+Since version 27.1, a table created `AS redis(...)`, `AS jdbc(...)`, `AS odbc(...)`, `AS elasticsearch(...)`, `AS arrowFlight(...)` or `AS bigquery(...)` is also stored as a table of the engine: `Redis`, `JDBC`, `ODBC`, `Elasticsearch`, `ArrowFlight` or `BigQuery`. For `redis`, the engine is `Redis(host:port[, db_index[, password[, pool_size]]]) PRIMARY KEY key`. For `jdbc` and `odbc`, it is `JDBC` or `ODBC(datasource, external_database, external_table)`. For `elasticsearch`, `arrowFlight` and `bigquery`, the engine (`Elasticsearch`, `ArrowFlight`, `BigQuery`) takes the same arguments, `elasticsearch` without `structure` and with its `SETTINGS` as the `SETTINGS` of the table.
+
+For these, a query with a column list, `jdbc` and `odbc` over a named collection, and a named collection with a key that is set to an expression is stored as written. Such a table reads with the columns stored when it was created. A `JDBC` or `ODBC` table does not ask the bridge for the structure again.
+
 The server setting `create_table_as_table_function_with_engine` keeps the old behavior.
 
 ### Create a table with a SELECT query {#from-select-query}

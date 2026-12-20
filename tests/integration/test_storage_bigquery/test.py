@@ -637,7 +637,7 @@ def test_table_function_snapshot_is_re_established_after_reload():
     mock_reset()
     node.query("DROP TABLE IF EXISTS bq_tf_reload")
     node.query(
-        f"CREATE TABLE bq_tf_reload AS bigquery('{PROJECT}', '{DATASET}', 'test_types', "
+        f"CREATE TABLE bq_tf_reload (bin Nullable(String)) AS bigquery('{PROJECT}', '{DATASET}', 'test_types', "
         f"base_url = '{BASE_URL}', access_token = '{ACCESS_TOKEN}')",
         settings=settings,
     )
@@ -1264,23 +1264,36 @@ def test_named_collection_dependency_table_function():
         f"project = '{PROJECT}', dataset = '{DATASET}', table = 'test_paging', "
         f"access_token = '{ACCESS_TOKEN}', base_url = '{BASE_URL}'"
     )
-    node.query("CREATE TABLE bq_nc_tf_dep AS bigquery(bq_tf_dep)")
+    # Without a column list the table is stored as a table of the engine, with a column list it keeps the table function.
+    for columns, definition in (
+        ("", "ENGINE = BigQuery(bq_tf_dep)"),
+        ("(i Int64, s Nullable(String)) ", "AS bigquery(bq_tf_dep)"),
+    ):
+        node.query(f"CREATE TABLE bq_nc_tf_dep {columns}AS bigquery(bq_tf_dep)")
+        assert definition in node.query("SHOW CREATE TABLE bq_nc_tf_dep")
 
-    error = node.query_and_get_error("DROP NAMED COLLECTION bq_tf_dep")
-    assert "is used by tables" in error
-    assert "bq_nc_tf_dep" in error
+        error = node.query_and_get_error("DROP NAMED COLLECTION bq_tf_dep")
+        assert "is used by tables" in error
+        assert "bq_nc_tf_dep" in error
 
-    # The dependency survives a DETACH/ATTACH cycle: attaching the stored
-    # `CREATE TABLE ... AS bigquery(...)` definition registers it again.
-    node.query("DETACH TABLE bq_nc_tf_dep")
-    node.query("ATTACH TABLE bq_nc_tf_dep")
-    error = node.query_and_get_error("DROP NAMED COLLECTION bq_tf_dep")
-    assert "is used by tables" in error
-    assert "bq_nc_tf_dep" in error
+        # The dependency survives a DETACH/ATTACH cycle: attaching the stored definition registers it again.
+        node.query("DETACH TABLE bq_nc_tf_dep")
+        node.query("ATTACH TABLE bq_nc_tf_dep")
+        error = node.query_and_get_error("DROP NAMED COLLECTION bq_tf_dep")
+        assert "is used by tables" in error
+        assert "bq_nc_tf_dep" in error
+
+        node.query("DROP TABLE bq_nc_tf_dep")
+
+    # A key that is set to an expression keeps the table function.
+    node.query(
+        "CREATE TABLE bq_nc_expr AS bigquery(bq_tf_dep, table = concat('test_', 'paging'))"
+    )
+    assert "AS bigquery(" in node.query("SHOW CREATE TABLE bq_nc_expr")
+    node.query("DROP TABLE bq_nc_expr")
 
     # The transient use of the table function in a query does not register anything, so after the
-    # table is dropped the collection can be dropped even though it was just queried.
-    node.query("DROP TABLE bq_nc_tf_dep")
+    # tables are dropped the collection can be dropped even though it was just queried.
     assert node.query("SELECT count() FROM bigquery(bq_tf_dep)") == "10\n"
     node.query("DROP NAMED COLLECTION bq_tf_dep")
 
@@ -1385,6 +1398,7 @@ def test_table_function_create_nullable_tuple_setting():
 
     node.query(create_query)
     create = node.query("SHOW CREATE TABLE bq_tf_nullable_tuple")
+    assert "ENGINE = BigQuery(" in create and ACCESS_TOKEN not in create
     assert "`meta` Nullable(Tuple(a Nullable(Int64)))" in create, create
     node.query("DROP TABLE bq_tf_nullable_tuple")
 
@@ -2243,7 +2257,9 @@ def test_storage_read_api_count_without_columns():
         f"ENGINE = BigQuery('{PROJECT}', '{DATASET}', 'test_drift', base_url = '{BASE_URL}', "
         f"access_token = '{ACCESS_TOKEN}', storage_api_url = '{storage_api_url}')"
     )
-    node.query(f"CREATE TABLE bq_count_function AS {bq_storage('test_paging')}")
+    node.query(
+        f"CREATE TABLE bq_count_function (i String, s Nullable(String)) AS {bq_storage('test_paging')}"
+    )
     for name, expected in (("bq_count_engine", "1\n"), ("bq_count_function", "10\n")):
         assert (
             node.query(f"SELECT count() FROM {name}", settings=STORAGE_READ) == expected

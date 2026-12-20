@@ -298,6 +298,53 @@ def test_table_function_with_named_collection_auth():
     node.query("DROP NAMED COLLECTION arrowflight_auth_collection")
 
 
+def test_create_table_as_table_function():
+    """A table created from the table function without a column list is stored as a table of the engine."""
+    table_function = f"arrowFlight('arrowflight1:5006', 'ABC', '{arrowflight_user}', '{arrowflight_pass}')"
+    expected = node.query(f"SELECT * FROM {table_function}")
+
+    node.query(f"CREATE TABLE arrow_tf AS {table_function}")
+    create_statement = node.query("SHOW CREATE TABLE arrow_tf")
+    assert "ENGINE = ArrowFlight(" in create_statement
+    assert "[HIDDEN]" in create_statement
+    assert arrowflight_pass not in create_statement
+    assert node.query("SELECT * FROM arrow_tf") == expected
+
+    node.query("DETACH TABLE arrow_tf")
+    node.query("ATTACH TABLE arrow_tf")
+    assert node.query("SELECT * FROM arrow_tf") == expected
+    node.query("DROP TABLE arrow_tf")
+
+    node.query(f"""
+        CREATE NAMED COLLECTION arrowflight_tf_collection AS
+        host = 'arrowflight1',
+        port = 5006,
+        dataset = 'ABC',
+        username = '{arrowflight_user}',
+        password = '{arrowflight_pass}',
+        use_basic_authentication = True
+    """)
+
+    # The engine table holds its named collection.
+    node.query("CREATE TABLE arrow_nc_tf AS arrowFlight(arrowflight_tf_collection)")
+    assert "ENGINE = ArrowFlight(arrowflight_tf_collection)" in node.query(
+        "SHOW CREATE TABLE arrow_nc_tf"
+    )
+    assert "is used by tables" in node.query_and_get_error(
+        "DROP NAMED COLLECTION arrowflight_tf_collection"
+    )
+
+    # A key that is set to an expression keeps the table function.
+    node.query(
+        "CREATE TABLE arrow_nc_expr AS arrowFlight(arrowflight_tf_collection, dataset = concat('X', 'YZ'))"
+    )
+    assert "AS arrowFlight(" in node.query("SHOW CREATE TABLE arrow_nc_expr")
+
+    node.query("DROP TABLE arrow_nc_tf")
+    node.query("DROP TABLE arrow_nc_expr")
+    node.query("DROP NAMED COLLECTION arrowflight_tf_collection")
+
+
 def test_arrowflight_storage_with_named_collection():
     """Test that ArrowFlight storage engine works with named collections and dataset parameter."""
     dataset1 = uuid.uuid4().hex

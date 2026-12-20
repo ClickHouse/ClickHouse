@@ -248,6 +248,10 @@ protected:
     /// Removes the `name = value` argument, e.g. the `structure` that a table engine does not take.
     static void removeNamedArgument(ASTs & arguments, std::string_view name);
 
+    /// Whether `arguments` name a collection and override one of its keys with an expression. A table engine stores the value
+    /// of such an override (see `tryGetNamedCollectionWithOverrides`), `CREATE TABLE ... AS f(...)` the expression.
+    static bool overridesNamedCollectionWithExpression(const ASTs & arguments);
+
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.
     ASTPtr partition_by;

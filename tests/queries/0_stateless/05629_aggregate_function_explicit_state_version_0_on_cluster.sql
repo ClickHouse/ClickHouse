@@ -9,7 +9,7 @@ CREATE TABLE t_refused ON CLUSTER test_shard_localhost (s AggregateFunction(0, s
 
 -- The initiator of `RESTORE ... ON CLUSTER` resolves a table function as the hosts do, with the setting.
 SET allow_suspicious_aggregate_function_version_0 = 1;
-CREATE TABLE tr AS redis('127.0.0.1:1', 'k', 'k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
+CREATE TABLE tr (k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))) AS redis('127.0.0.1:1', 'k', 'k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
 BACKUP TABLE tr TO Disk('backups', {CLICKHOUSE_DATABASE_1:String}) FORMAT Null;
 SET allow_suspicious_aggregate_function_version_0 = 0;
 RESTORE TABLE tr AS tr_restored ON CLUSTER test_shard_localhost FROM Disk('backups', {CLICKHOUSE_DATABASE_1:String}) FORMAT Null;

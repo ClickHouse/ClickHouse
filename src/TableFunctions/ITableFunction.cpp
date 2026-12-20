@@ -506,4 +506,16 @@ void ITableFunction::removeNamedArgument(ASTs & arguments, std::string_view name
     });
 }
 
+bool ITableFunction::overridesNamedCollectionWithExpression(const ASTs & arguments)
+{
+    if (arguments.empty() || !arguments.front()->as<ASTIdentifier>())
+        return false;
+
+    return std::ranges::any_of(arguments, [](const ASTPtr & argument)
+    {
+        const auto * key_and_value = tryGetKeyAndValue(argument);
+        return key_and_value && !(*key_and_value)[1]->as<ASTLiteral>() && !(*key_and_value)[1]->as<ASTIdentifier>();
+    });
+}
+
 }
