@@ -1,0 +1,28 @@
+-- primary key on an expression of the column
+3	2026-01-04 12:00:00
+3	2026-01-04 12:00:00
+3	2026-01-04 12:00:00
+3	2026-01-04 12:00:00
+3	S3
+3	1
+3	2026-01-04 12:00:00
+-- skip index on an expression of the column
+3	2026-01-04 12:00:00
+-- _part_offset
+1
+3	3
+-- the predicate inferred on the table preserved by the join
+2026-01-04 12:00:00	3
+1
+-- FULL JOIN converted to LEFT
+2026-01-04 12:00:00	3
+-- casts written in the query stay
+3	2026-01-04 12:00:00
+2026-01-04 12:00:00	3
+1
+-- functions that see the Nullable type keep it
+3	2026-01-04 12:00:00
+-- conversions of strings
+1
+-- settings of a subquery
+1

@@ -4,6 +4,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnSparse.h>
+#include <IO/NullWriteBuffer.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
@@ -38,16 +39,18 @@ StatisticsUniqV2::~StatisticsUniqV2()
 void StatisticsUniqV2::build(const ColumnPtr & column)
 {
     const IColumn * raw_column_ptr = nullptr;
+    ColumnPtr used_dictionary;
 
-    /// For sparse and low cardinality columns an extra default
-    /// value may be added. That is ok since the uniq count is an estimation.
+    /// For sparse columns an extra default value may be added. That is ok since the uniq count is an estimation.
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
     {
         raw_column_ptr = &column_sparse->getValuesColumn();
     }
     else if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
     {
-        raw_column_ptr = column_low_cardinality->getDictionary().getNestedColumn().get();
+        /// The dictionary may be shared or keep keys that no row uses anymore, so take only the used ones.
+        used_dictionary = column_low_cardinality->getMinimalDictionary(0, column_low_cardinality->size());
+        raw_column_ptr = used_dictionary.get();
     }
     else
     {
@@ -63,6 +66,18 @@ void StatisticsUniqV2::merge(const StatisticsPtr & other_stats)
     collector->merge(data, other->data, arena.get());
 }
 
+size_t StatisticsUniqV2::allocatedBytes() const
+{
+    /// The aggregate function state keeps its hash table or HyperLogLog counters on the heap, outside of the arena,
+    /// and there is no interface to get their size. A hash table is kept between a quarter and a half full, so its
+    /// buffer is up to four times larger than the serialized elements; the HyperLogLog counters take about as much
+    /// memory as their serialized form. Take the upper bound, so the cache does not grow over its limit.
+    NullWriteBuffer serialized;
+    collector->serialize(data, serialized);
+    serialized.finalize();
+    return sizeof(*this) + sizeof(Arena) + arena->allocatedBytes() + 4 * serialized.count();
+}
+
 bool StatisticsUniqV2::isCompatibleWith(const IStatistics & other) const
 {
     const auto * other_v2 = typeid_cast<const StatisticsUniqV2 *>(&other);
@@ -71,7 +86,7 @@ bool StatisticsUniqV2::isCompatibleWith(const IStatistics & other) const
     return StatisticsUtils::isSame(*collector, *other_v2->collector);
 }
 
-void StatisticsUniqV2::serialize(WriteBuffer & buf)
+void StatisticsUniqV2::serialize(WriteBuffer & buf, StatisticsFileVersion /*version*/)
 {
     if (collector->getNestedFunction())
         writeBinary(true, buf);
@@ -99,20 +114,25 @@ void StatisticsUniqV2::deserialize(ReadBuffer & buf, StatisticsFileVersion /*ver
 
 UInt64 StatisticsUniqV2::estimateCardinality() const
 {
+    if (UInt64 cached = cached_cardinality_plus_one)
+        return cached - 1;
+
     auto column = collector->getResultType()->createColumn();
     collector->insertResultInto(data, *column, nullptr);
     /// When all input values are NULL the null-wrapper returns NULL (no non-null values seen).
     /// That means 0 distinct non-null values.
-    if (column->isNullAt(0))
-        return 0;
-    return column->getUInt(0);
+    const UInt64 cardinality = column->isNullAt(0) ? 0 : column->getUInt(0);
+
+    cached_cardinality_plus_one = cardinality + 1;
+
+    return cardinality;
 }
 
 bool uniqV2StatisticsValidator(const SingleStatisticsDescription & /*description*/, const DataTypePtr & data_type)
 {
     DataTypePtr inner_data_type = removeNullable(data_type);
     inner_data_type = removeLowCardinalityAndNullable(inner_data_type);
-    return inner_data_type->isValueRepresentedByNumber() || isStringOrFixedString(inner_data_type);
+    return inner_data_type->isValueRepresentedByNumber() || isStringOrFixedString(inner_data_type) || isUUID(inner_data_type);
 }
 
 StatisticsPtr uniqV2StatisticsCreator(const SingleStatisticsDescription & description, const DataTypePtr & data_type)
