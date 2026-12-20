@@ -259,7 +259,7 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
 
     /// Use the delegate's own access URI for source-access filtering instead of approximating it
     /// from `filename`. This keeps filtered source grants consistent with calling the delegate
-    /// directly: e.g. `azureBlobStorage` filters on `blob_path.path` (not the full `az://...` URL),
+    /// directly: e.g. `azureBlobStorage` filters on the URL of the blob (not the `az://...` URL as typed),
     /// `file` reports an empty URI, while `s3`/`hdfs` report the full URL as before.
     delegate_function_uri = delegate->getFunctionURI();
 
