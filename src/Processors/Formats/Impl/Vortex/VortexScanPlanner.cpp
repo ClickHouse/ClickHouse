@@ -6,6 +6,7 @@
 #include <DataTypes/NestedUtils.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -112,7 +113,7 @@ public:
     }
 
     /// Null if `node` does not translate.
-    VortexExpressionPtr convert(const ActionsDAG::Node & node, bool allow_widening) const
+    [[nodiscard]] VortexExpressionPtr convert(const ActionsDAG::Node & node, bool allow_widening) const
     {
         return converter.tryConvert(RPNBuilderTreeNode(&node, context), allow_widening);
     }
@@ -169,11 +170,12 @@ void planFilterSteps(
 {
     auto add_step = [&](const ActionsDAG & dag, const String & column_name, bool filter, bool remove_column)
     {
-        const auto & filter_node = dag.findInOutputs(column_name);
+        const auto * filter_node = &dag.findInOutputs(column_name);
         ActionsDAG::NodeRawConstPtrs residual;
+        bool pushed = false;
         if (filter && push_down)
         {
-            for (const auto * atom : ActionsDAG::extractConjunctionAtomsInWrittenOrder(&filter_node))
+            for (const auto * atom : ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter_node))
             {
                 ActionsDAGWithInversionPushDown inverted(atom, converter.context, /* boolean_context */ true);
                 auto expression = inverted.predicate ? converter.convert(*inverted.predicate, /* allow_widening */ false) : nullptr;
@@ -182,26 +184,40 @@ void planFilterSteps(
                     residual.push_back(atom);
                     continue;
                 }
+                pushed = true;
                 ++plan.exact_conjuncts;
                 exact_conjuncts.insert(vortexExpressionToString(expression.get()));
                 addConjunct(plan, std::move(expression));
             }
         }
 
-        /// A step that computes only the filter is left with the conjuncts the scan does not apply.
-        auto computes_nothing_else
-            = [&](const ActionsDAG::Node * output) { return output == &filter_node || output->type == ActionsDAG::ActionType::INPUT; };
-        const bool only_filter = filter && push_down && remove_column && std::ranges::all_of(dag.getOutputs(), computes_nothing_else);
-        if (!only_filter)
+        ActionsDAG::NodeMapping copies;
+        ActionsDAG step_dag = dag.clone(copies);
+        String step_column = column_name;
+        /// The step filters only by the conjuncts the scan does not apply.
+        if (pushed)
         {
-            plan.filter_steps.push_back({std::make_shared<ExpressionActions>(dag.clone()), column_name, filter});
-            return;
+            auto & outputs = step_dag.getOutputs();
+            if (remove_column)
+                std::erase(outputs, copies.at(filter_node));
+            filter = !residual.empty();
+            if (filter)
+            {
+                ActionsDAG::NodeRawConstPtrs children;
+                for (const auto * atom : residual)
+                    children.push_back(copies.at(atom));
+                const auto * node = children.size() == 1
+                    ? children.front()
+                    : &step_dag.addFunction(FunctionFactory::instance().get("and", converter.context), std::move(children), {});
+                if (!std::ranges::contains(outputs, node))
+                    outputs.push_back(node);
+                step_column = node->result_name;
+            }
+            step_dag.removeUnusedActions();
+            if (!filter && std::ranges::all_of(outputs, [](const auto * output) { return output->type == ActionsDAG::ActionType::INPUT; }))
+                return;
         }
-        if (residual.empty())
-            return;
-        auto residual_dag = ActionsDAG::buildFilterActionsDAG(residual);
-        String residual_column = residual_dag->getOutputs().front()->result_name;
-        plan.filter_steps.push_back({std::make_shared<ExpressionActions>(std::move(*residual_dag)), std::move(residual_column), true});
+        plan.filter_steps.push_back({std::make_shared<ExpressionActions>(std::move(step_dag)), std::move(step_column), filter});
     };
 
     if (const auto & row_level_filter = filter_info.row_level_filter)

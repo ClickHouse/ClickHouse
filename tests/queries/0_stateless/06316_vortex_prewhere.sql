@@ -28,6 +28,15 @@ SELECT count() FROM t_06316 WHERE s LIKE 'a%' AND id > 10 AND f = 0 SETTINGS opt
 SELECT id % 2 = 0 AS c, count() FROM t_06316 PREWHERE c GROUP BY c;
 SELECT id % 2 = 0 AS c, count() FROM t_06316 WHERE c GROUP BY c SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
 
+SELECT id < 500 AND lower(s) = 'a3' AS c, count(), sum(id) FROM t_06316 PREWHERE c GROUP BY c;
+SELECT id < 500 AND lower(s) = 'a3' AS c, count(), sum(id) FROM t_06316 WHERE c GROUP BY c SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+
+SELECT lower(s) AS l, count(), sum(id) FROM t_06316 PREWHERE id < 300 AND l = 'b8' GROUP BY l;
+SELECT lower(s) AS l, count(), sum(id) FROM t_06316 WHERE id < 300 AND l = 'b8' GROUP BY l SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+
+SELECT id, id < 5 AS c FROM t_06316 PREWHERE c ORDER BY id;
+SELECT id, id < 5 AS c FROM t_06316 WHERE c ORDER BY id SETTINGS optimize_move_to_prewhere = 0, input_format_vortex_filter_push_down = 0;
+
 -- The rows the filter removes are removed from the marks of the omitted values too, which fill the default column.
 SET engine_file_truncate_on_insert = 1;
 INSERT INTO FUNCTION file(currentDatabase() || '_06316.vortex') SELECT id, s FROM t_06316;
