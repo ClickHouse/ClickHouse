@@ -862,7 +862,9 @@ Rules for scale:
 
 For similar operations between Decimal and integers, the result is Decimal of the same size as an argument.
 
-Operations between Decimal and Float32/Float64 are not defined. If you need them, you can explicitly cast one of argument using toDecimal32, toDecimal64, toDecimal128, toDecimal256, toDecimal512 or toFloat32, toFloat64 builtins. Keep in mind that the result will lose precision and type conversion is a computationally expensive operation.
+Arithmetic operations such as `+`, `-`, `*`, `/` and `%`, as well as `least` and `greatest`, support mixed `Decimal` and `Float32`/`Float64` operands. Both operands are converted to `Float64`, and the result is `Float64`. Standard comparison operators also convert mixed operands to `Float64`.
+
+Converting a `Decimal` to `Float64` may result in a loss of precision. To perform fixed-point arithmetic, explicitly convert the floating-point operand to an appropriate `Decimal` type before the operation. This conversion may itself lose precision.
 
 Some functions on Decimal return result as Float64 (for example, var or stddev). Intermediate calculations might still be performed in Decimal, which might lead to different results between Float64 and Decimal inputs with the same values.
 
