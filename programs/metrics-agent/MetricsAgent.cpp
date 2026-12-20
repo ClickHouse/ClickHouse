@@ -10,7 +10,9 @@
 #include <Common/AsynchronousMetrics.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/config_version.h>
 #include <Common/logger_useful.h>
+#include <Common/randomSeed.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -18,8 +20,12 @@
 #include <IO/readFloatText.h>
 #include <base/clickhouseGetEnv.h>
 #include <base/getFQDNOrHostName.h>
+#include <base/scope_guard.h>
 
 #include <Poco/ConsoleChannel.h>
+#include <Poco/DateTime.h>
+#include <Poco/DateTimeParser.h>
+#include <Poco/Exception.h>
 #include <Poco/Logger.h>
 #include <Poco/Net/HTTPClientBody.h>
 #include <Poco/Net/HTTPClientSession.h>
@@ -35,20 +41,28 @@
 #    include <Poco/Net/HTTPSClientSession.h>
 #endif
 
+#include <zlib.h>
 #include <zstd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <condition_variable>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <random>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <pthread.h>
@@ -63,6 +77,8 @@ namespace ErrorCodes
     extern const int CANNOT_BLOCK_SIGNAL;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int ZLIB_DEFLATE_FAILED;
+    extern const int ZSTD_ENCODER_FAILED;
 }
 
 }
@@ -87,30 +103,49 @@ Options:
     --user <name>           User name (default: `default`, or the CLICKHOUSE_USER environment variable).
     --password <password>   Password (default: the CLICKHOUSE_PASSWORD environment variable).
     --table <name>          Destination table (default: `system_metrics`).
-    --hostname <name>       Value of the `hostname` column (default: FQDN of this host).
+    --hostname <name>       The `hostname` column, or the `host.name` resource attribute (default: FQDN of this host).
     --interval <seconds>    How often to collect the metrics (default: 1).
     --send-interval <sec>   How often to send the collected rows (default: 10).
     --exclude <prefix>      Do not send metrics with this name prefix; can be repeated
                             (default: `jemalloc.`, the allocator statistics of the agent itself).
     --max-pending-bytes <n> How much unsent data to keep while the server is unavailable (default: 64 MiB).
+    --max-request-bytes <n> With `--protocol otlp`: the maximum size of the JSON of a request, before compression
+                            (default: 4 MiB). More data is sent in several requests.
     --ca-file <path>        File with CA certificates for HTTPS (default: the system certificates).
     --log-level <level>     Logging level: `error`, `warning`, `information`, `debug`, `trace` (default: `information`).
     --print-schema          Print the `CREATE TABLE` query for the destination table and exit.
-    --once                  Collect two samples, print the rows in TSV to stdout and exit (for debugging).
+    --once                  Collect two samples, print them to stdout and exit (for debugging): the rows in TSV,
+                            or the OTLP request in JSON with `--protocol otlp`.
     --help                  Print this message.
 
 The rows are: `event_time DateTime, hostname String, metric String, key String, value Float64`.
 
-With `--protocol otlp`, every metric is a gauge with one data point per sample. The host name is the
-`host.name` resource attribute, and the key of a key-value metric is an attribute named by what the key
-means, e.g. `cpu` or `device`. `--user`, `--password`, `--table` and `--print-schema` do not apply. The standard
-OpenTelemetry environment variables are read: OTEL_EXPORTER_OTLP_METRICS_HEADERS or OTEL_EXPORTER_OTLP_HEADERS
-for the request headers (`name=value` pairs separated by commas, e.g. `Authorization=Bearer%20<token>`), and
-OTEL_SERVICE_NAME for the `service.name` resource attribute (default: `clickhouse-metrics-agent`).
-
 If the server is unavailable, the rows are kept and sent again with the next batch. The delivery is at least once:
 if the response to a successful insert is lost, the rows are inserted again. The table printed by --print-schema
 uses `ReplacingMergeTree` that removes such duplicates in background merges; use `FINAL` for exact results.
+
+With `--protocol otlp`:
+- Every metric is a gauge with one data point per sample, described by the documentation of the metric. The values
+  are those of `system.asynchronous_metrics`: mostly current values and rates over the last interval, and a few
+  totals (e.g. `OSUptime`, the `EDAC` error counts). The key of a key-value metric is a data point attribute
+  named by what the key means, e.g. `cpu` or `device`.
+- The resource attributes are `service.name`, `host.name` and those of OTEL_RESOURCE_ATTRIBUTES.
+- `--user`, `--password`, `--table` and `--print-schema` do not apply.
+- A request that the receiver rejects (with an HTTP status other than 408, 429, 502, 503 and 504) is dropped, as the
+  OTLP specification requires. Other failures are retried with an exponential backoff (from 5 to 30 seconds, with
+  jitter), or after the time given in `Retry-After` (at most 5 minutes). The delivery is at least once: if a response
+  is lost, the data is sent again.
+- These OpenTelemetry environment variables are read; the METRICS variant takes precedence over the generic one:
+    OTEL_EXPORTER_OTLP_[METRICS_]ENDPOINT     the URL if --url is not given; `v1/metrics` is appended to the path
+                                              of the generic variable, the METRICS variable is used as it is
+    OTEL_EXPORTER_OTLP_[METRICS_]HEADERS      request headers: `name=value` pairs separated by commas, with
+                                              percent-encoded values, e.g. `Authorization=Bearer%20<token>`
+    OTEL_EXPORTER_OTLP_[METRICS_]COMPRESSION  `gzip` (default), `zstd` or `none`
+    OTEL_EXPORTER_OTLP_[METRICS_]TIMEOUT      the timeout of a request in milliseconds (default: 10000)
+    OTEL_EXPORTER_OTLP_[METRICS_]CERTIFICATE  a file with CA certificates, if --ca-file is not given
+    OTEL_SERVICE_NAME                         the `service.name` resource attribute (default: `clickhouse-metrics-agent`)
+    OTEL_RESOURCE_ATTRIBUTES                  more resource attributes, in the same format as the headers
+  OTEL_EXPORTER_OTLP_PROTOCOL is not read: the encoding is always `http/json`.
 )";
 
 enum class Protocol
@@ -119,13 +154,17 @@ enum class Protocol
     OTLP,
 };
 
+enum class Compression
+{
+    None,
+    Gzip,
+    Zstd,
+};
+
 struct Options
 {
     std::string url;
     Protocol protocol = Protocol::ClickHouse;
-    /// For `Protocol::OTLP`.
-    std::vector<std::pair<std::string, std::string>> otlp_headers;
-    std::string service_name;
     std::string user;
     std::string password;
     std::string table = "system_metrics";
@@ -138,6 +177,16 @@ struct Options
     std::string log_level = "information";
     bool print_schema = false;
     bool once = false;
+    Compression compression = Compression::Zstd;
+    unsigned timeout_ms = 30000;
+
+    /// For `Protocol::OTLP`.
+    /// The URL comes from OTEL_EXPORTER_OTLP_METRICS_ENDPOINT and is used as it is, even with an empty path.
+    bool url_is_exact = false;
+    std::vector<std::pair<std::string, std::string>> otlp_headers;
+    /// `service.name`, `host.name` and the attributes of OTEL_RESOURCE_ATTRIBUTES.
+    std::vector<std::pair<std::string, std::string>> resource_attributes;
+    size_t max_request_bytes = 4 << 20;
 };
 
 std::string getEnv(const char * name)
@@ -146,11 +195,26 @@ std::string getEnv(const char * name)
     return value ? value : "";
 }
 
-/// Parses the value of OTEL_EXPORTER_OTLP_HEADERS: comma-separated `name=value` pairs with percent-encoded values,
-/// as defined by the OpenTelemetry specification.
-std::vector<std::pair<std::string, std::string>> parseOTLPHeaders(const std::string & variable, const std::string & str)
+/// The value of an OpenTelemetry exporter variable: OTEL_EXPORTER_OTLP_METRICS_<suffix> takes precedence over
+/// OTEL_EXPORTER_OTLP_<suffix>. Returns the name of the variable as well.
+std::pair<std::string, std::string> getOTLPEnv(std::string_view suffix)
 {
-    std::vector<std::pair<std::string, std::string>> headers;
+    std::string name = fmt::format("OTEL_EXPORTER_OTLP_METRICS_{}", suffix);
+    std::string value = Poco::trim(getEnv(name.c_str()));
+    if (value.empty())
+    {
+        name = fmt::format("OTEL_EXPORTER_OTLP_{}", suffix);
+        value = Poco::trim(getEnv(name.c_str()));
+    }
+    return {std::move(name), std::move(value)};
+}
+
+/// Parses comma-separated `name=value` pairs with percent-encoded values, the format of OTEL_EXPORTER_OTLP_HEADERS
+/// and OTEL_RESOURCE_ATTRIBUTES, as defined by the OpenTelemetry specification.
+/// The values are never included in the errors: they may be secrets.
+std::vector<std::pair<std::string, std::string>> parseKeyValueList(const std::string & variable, const std::string & str)
+{
+    std::vector<std::pair<std::string, std::string>> result;
     size_t pos = 0;
     while (pos < str.size())
     {
@@ -163,13 +227,187 @@ std::vector<std::pair<std::string, std::string>> parseOTLPHeaders(const std::str
             continue;
 
         size_t eq = pair.find('=');
-        if (eq == std::string::npos || eq == 0)
+        if (eq == std::string::npos || Poco::trim(pair.substr(0, eq)).empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse {}: expected `name=value` pairs separated by commas", variable);
+        std::string name = Poco::trim(pair.substr(0, eq));
         std::string value;
-        Poco::URI::decode(Poco::trim(pair.substr(eq + 1)), value);
-        headers.emplace_back(Poco::trim(pair.substr(0, eq)), std::move(value));
+        try
+        {
+            Poco::URI::decode(Poco::trim(pair.substr(eq + 1)), value);
+        }
+        catch (const Poco::Exception &)
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse {}: invalid percent-encoding in the value of `{}`", variable, name);
+        }
+        result.emplace_back(std::move(name), std::move(value));
     }
-    return headers;
+    return result;
+}
+
+/// The headers must be valid HTTP fields, and must not change how the request is framed or encoded.
+void validateOTLPHeaders(const std::string & variable, const std::vector<std::pair<std::string, std::string>> & headers)
+{
+    static constexpr std::string_view token_punctuation = "!#$%&'*+-.^_`|~";
+    static constexpr std::string_view reserved[] = {"host", "content-length", "content-type", "content-encoding",
+        "transfer-encoding", "connection", "keep-alive", "proxy-connection", "te", "trailer", "upgrade", "expect",
+        "accept-encoding"};
+
+    std::vector<std::string> seen;
+    for (size_t i = 0; i < headers.size(); ++i)
+    {
+        const auto & [name, value] = headers[i];
+        for (char c : name)
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || token_punctuation.contains(c)))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse {}: the name of header {} is not a valid HTTP field name", variable, i + 1);
+        for (char c : value)
+            if ((static_cast<unsigned char>(c) < 0x20 && c != '\t') || c == 0x7F)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse {}: the value of header `{}` contains a control character", variable, name);
+
+        std::string lower = Poco::toLower(name);
+        if (std::find(std::begin(reserved), std::end(reserved), lower) != std::end(reserved))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse {}: header `{}` is set by the agent", variable, name);
+        if (std::find(seen.begin(), seen.end(), lower) != seen.end())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse {}: header `{}` is given more than once", variable, name);
+        seen.push_back(std::move(lower));
+    }
+}
+
+/// The length of the valid UTF-8 sequence of 2 to 4 bytes at the start of `s`, or 0 if there is none
+/// (as defined by RFC 3629: no overlong forms, no surrogates, nothing above U+10FFFF).
+size_t validUTF8SequenceLength(std::string_view s)
+{
+    auto byte = [&](size_t i) { return static_cast<UInt8>(s[i]); };
+    auto continuation = [&](size_t i) { return i < s.size() && (byte(i) & 0xC0) == 0x80; };
+
+    const UInt8 first = byte(0);
+    if (first >= 0xC2 && first <= 0xDF)
+        return continuation(1) ? 2 : 0;
+    if (first >= 0xE0 && first <= 0xEF)
+    {
+        if (!continuation(1) || !continuation(2))
+            return 0;
+        if ((first == 0xE0 && byte(1) < 0xA0) || (first == 0xED && byte(1) > 0x9F))
+            return 0;
+        return 3;
+    }
+    if (first >= 0xF0 && first <= 0xF4)
+    {
+        if (!continuation(1) || !continuation(2) || !continuation(3))
+            return 0;
+        if ((first == 0xF0 && byte(1) < 0x90) || (first == 0xF4 && byte(1) > 0x8F))
+            return 0;
+        return 4;
+    }
+    return 0;
+}
+
+bool isValidUTF8(std::string_view s)
+{
+    size_t i = 0;
+    while (i < s.size())
+    {
+        if (static_cast<UInt8>(s[i]) < 0x80)
+            ++i;
+        else if (size_t length = validUTF8SequenceLength(s.substr(i)))
+            i += length;
+        else
+            return false;
+    }
+    return true;
+}
+
+/// Reads the OpenTelemetry environment variables for `Protocol::OTLP`.
+void parseOTLPEnvironment(Options & options, bool hostname_is_explicit)
+{
+    if (options.url.empty())
+    {
+        if (auto endpoint = Poco::trim(getEnv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")); !endpoint.empty())
+        {
+            options.url = endpoint;
+            options.url_is_exact = true;
+        }
+        else if (auto base = Poco::trim(getEnv("OTEL_EXPORTER_OTLP_ENDPOINT")); !base.empty())
+        {
+            Poco::URI uri(base, /* enable_url_encoding = */ false);
+            std::string path = uri.getPath();
+            if (!path.ends_with('/'))
+                path += '/';
+            uri.setPath(path + "v1/metrics");
+            options.url = uri.toString();
+            options.url_is_exact = true;
+        }
+    }
+
+    if (auto [variable, headers] = getOTLPEnv("HEADERS"); !headers.empty())
+    {
+        options.otlp_headers = parseKeyValueList(variable, headers);
+        validateOTLPHeaders(variable, options.otlp_headers);
+    }
+
+    auto [compression_variable, compression] = getOTLPEnv("COMPRESSION");
+    if (compression.empty() || compression == "gzip")
+        options.compression = Compression::Gzip;
+    else if (compression == "zstd")
+        options.compression = Compression::Zstd;
+    else if (compression == "none")
+        options.compression = Compression::None;
+    else
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown compression '{}' in {}, expected `gzip`, `zstd` or `none`", compression, compression_variable);
+
+    options.timeout_ms = 10000;
+    if (auto [timeout_variable, timeout] = getOTLPEnv("TIMEOUT"); !timeout.empty())
+    {
+        unsigned value = 0;
+        auto [ptr, ec] = std::from_chars(timeout.data(), timeout.data() + timeout.size(), value);
+        if (ec != std::errc{} || ptr != timeout.data() + timeout.size() || value == 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{} must be a positive number of milliseconds, got '{}'", timeout_variable, timeout);
+        options.timeout_ms = value;
+    }
+
+    if (options.ca_file.empty())
+        options.ca_file = getOTLPEnv("CERTIFICATE").second;
+
+    /// OTEL_SERVICE_NAME takes precedence over `service.name` in OTEL_RESOURCE_ATTRIBUTES, and an explicit --hostname
+    /// over `host.name` there, as in the OpenTelemetry SDKs.
+    auto attributes = parseKeyValueList("OTEL_RESOURCE_ATTRIBUTES", getEnv("OTEL_RESOURCE_ATTRIBUTES"));
+    std::string service_name = Poco::trim(getEnv("OTEL_SERVICE_NAME"));
+    std::vector<std::pair<std::string, std::string>> other_attributes;
+    for (auto & [name, value] : attributes)
+    {
+        if (name == "service.name")
+        {
+            if (service_name.empty() && !value.empty())
+                service_name = value;
+            continue;
+        }
+        if (name == "host.name")
+        {
+            if (!hostname_is_explicit && !value.empty())
+                options.hostname = value;
+            continue;
+        }
+        /// The last value of an attribute wins.
+        std::erase_if(other_attributes, [&](const auto & attribute) { return attribute.first == name; });
+        other_attributes.emplace_back(std::move(name), std::move(value));
+    }
+    if (service_name.empty())
+        service_name = "clickhouse-metrics-agent";
+
+    options.resource_attributes.clear();
+    options.resource_attributes.emplace_back("service.name", service_name);
+    options.resource_attributes.emplace_back("host.name", options.hostname);
+    for (auto & attribute : other_attributes)
+        options.resource_attributes.push_back(std::move(attribute));
+
+    /// The strings of OTLP are UTF-8. The names collected from the system are repaired when they are written, but a
+    /// configured value is reported instead.
+    for (const auto & [name, value] : options.resource_attributes)
+    {
+        if (!isValidUTF8(name))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a resource attribute is not valid UTF-8");
+        if (!isValidUTF8(value))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of the resource attribute `{}` is not valid UTF-8", name);
+    }
 }
 
 Options parseOptions(int argc, char ** argv)
@@ -182,6 +420,7 @@ Options parseOptions(int argc, char ** argv)
 
     bool user_excludes = false;
     std::vector<std::string_view> clickhouse_only_options;
+    std::vector<std::string_view> otlp_only_options;
     for (int i = 1; i < argc; ++i)
     {
         std::string_view arg = argv[i];
@@ -191,12 +430,12 @@ Options parseOptions(int argc, char ** argv)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option {} requires a value", arg);
             return argv[++i];
         };
-        auto positive = [&]() -> unsigned
+        auto positive = [&]<typename T>(T max) -> T
         {
             auto str = value();
-            unsigned res = 0;
+            T res = 0;
             auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), res);
-            if (ec != std::errc{} || ptr != str.data() + str.size() || res == 0)
+            if (ec != std::errc{} || ptr != str.data() + str.size() || res == 0 || res > max)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option {} requires a positive integer, got '{}'", arg, str);
             return res;
         };
@@ -236,9 +475,9 @@ Options parseOptions(int argc, char ** argv)
         else if (arg == "--hostname")
             options.hostname = value();
         else if (arg == "--interval")
-            options.interval = positive();
+            options.interval = positive(UINT_MAX);
         else if (arg == "--send-interval")
-            options.send_interval = positive();
+            options.send_interval = positive(UINT_MAX);
         else if (arg == "--exclude")
         {
             if (!user_excludes)
@@ -247,7 +486,12 @@ Options parseOptions(int argc, char ** argv)
             options.exclude.push_back(value());
         }
         else if (arg == "--max-pending-bytes")
-            options.max_pending_bytes = positive();
+            options.max_pending_bytes = positive(SIZE_MAX);
+        else if (arg == "--max-request-bytes")
+        {
+            options.max_request_bytes = positive(SIZE_MAX);
+            otlp_only_options.push_back(arg);
+        }
         else if (arg == "--ca-file")
             options.ca_file = value();
         else if (arg == "--log-level")
@@ -263,26 +507,21 @@ Options parseOptions(int argc, char ** argv)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown option '{}'. Run with --help to see the usage", arg);
     }
 
+    const bool hostname_is_explicit = !options.hostname.empty();
+    if (options.hostname.empty())
+        options.hostname = getFQDNOrHostName();
+
     if (options.protocol == Protocol::OTLP)
     {
         if (!clickhouse_only_options.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option {} does not apply to --protocol otlp", clickhouse_only_options.front());
-
-        /// The signal-specific variable takes precedence, as in the OpenTelemetry SDKs.
-        if (auto headers = getEnv("OTEL_EXPORTER_OTLP_METRICS_HEADERS"); !headers.empty())
-            options.otlp_headers = parseOTLPHeaders("OTEL_EXPORTER_OTLP_METRICS_HEADERS", headers);
-        else
-            options.otlp_headers = parseOTLPHeaders("OTEL_EXPORTER_OTLP_HEADERS", getEnv("OTEL_EXPORTER_OTLP_HEADERS"));
-
-        options.service_name = getEnv("OTEL_SERVICE_NAME");
-        if (options.service_name.empty())
-            options.service_name = "clickhouse-metrics-agent";
+        parseOTLPEnvironment(options, hostname_is_explicit);
     }
+    else if (!otlp_only_options.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option {} applies only to --protocol otlp", otlp_only_options.front());
 
     if (options.url.empty() && !options.print_schema && !options.once)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The --url option is required. Run with --help to see the usage");
-    if (options.hostname.empty())
-        options.hostname = getFQDNOrHostName();
     return options;
 }
 
@@ -327,10 +566,36 @@ private:
 };
 
 
+/// The documentation of the metrics, for the descriptions of the OTLP metrics.
+/// Updated by the collecting thread and read by the sender.
+class MetricDescriptions
+{
+public:
+    void update(const AsynchronousMetricValues & values)
+    {
+        std::lock_guard lock(mutex);
+        for (const auto & [name, value] : values)
+            if (value.documentation && *value.documentation)
+                descriptions.try_emplace(name, value.documentation);
+    }
+
+    std::string get(const std::string & name) const
+    {
+        std::lock_guard lock(mutex);
+        auto it = descriptions.find(name);
+        return it == descriptions.end() ? std::string{} : it->second;
+    }
+
+private:
+    mutable std::mutex mutex;
+    std::unordered_map<std::string, std::string> descriptions;
+};
+
+
 /// Appends the values as TSV rows in the form of `system.asynchronous_metric_log`.
-/// For `Protocol::OTLP` the values are not rounded and the rows are `event_time, metric, key_label, key, value` instead: they are converted
-/// to an OTLP request only when they are sent (see `rowsToOTLP`), so that `Sender` keeps, limits and retries
-/// the pending data in the same way for both protocols.
+/// For `Protocol::OTLP` the values are not rounded and the rows are `event_time, metric, key_label, key, value` instead:
+/// they are converted to OTLP requests only when they are sent (see `rowsToOTLP`), so that `Sender` keeps, limits
+/// and retries the pending data in the same way for both protocols.
 void formatRows(
     WriteBuffer & out, const AsynchronousMetricValues & values, time_t event_time, const Options & options)
 {
@@ -384,27 +649,43 @@ void formatRows(
 }
 
 
-/// Writes a JSON string literal. The names, keys and the host name are ASCII in practice, but they are escaped anyway.
+/// Writes a JSON string literal. The names come from the system (device names, sensor labels) and are
+/// not guaranteed to be UTF-8, while JSON must be: invalid bytes are replaced with U+FFFD.
 void writeJSONStringLiteral(std::string_view s, WriteBuffer & out)
 {
     static constexpr char hex_digits[] = "0123456789abcdef";
     writeChar('"', out);
-    for (char c : s)
+    size_t i = 0;
+    while (i < s.size())
     {
-        auto byte = static_cast<unsigned char>(c);
-        if (c == '"' || c == '\\')
+        const auto byte = static_cast<UInt8>(s[i]);
+        if (byte < 0x80)
         {
-            writeChar('\\', out);
-            writeChar(c, out);
+            if (byte == '"' || byte == '\\')
+            {
+                writeChar('\\', out);
+                writeChar(s[i], out);
+            }
+            else if (byte < 0x20)
+            {
+                writeCString("\\u00", out);
+                writeChar(hex_digits[byte >> 4], out);
+                writeChar(hex_digits[byte & 0xF], out);
+            }
+            else
+                writeChar(s[i], out);
+            ++i;
         }
-        else if (byte < 0x20)
+        else if (size_t length = validUTF8SequenceLength(s.substr(i)))
         {
-            writeCString("\\u00", out);
-            writeChar(hex_digits[byte >> 4], out);
-            writeChar(hex_digits[byte & 0xF], out);
+            out.write(s.data() + i, length);
+            i += length;
         }
         else
-            writeChar(c, out);
+        {
+            writeCString("\\ufffd", out);
+            ++i;
+        }
     }
     writeChar('"', out);
 }
@@ -419,97 +700,270 @@ void writeStringAttribute(std::string_view key, std::string_view value, WriteBuf
     writeCString("}}", out);
 }
 
-/// Converts the rows written by `formatRows` for `Protocol::OTLP` to an OTLP/HTTP request in the JSON encoding
-/// (`ExportMetricsServiceRequest`): one resource with `service.name` and `host.name`, one gauge per metric,
-/// and one data point per row. The key of a key-value metric becomes an attribute named by its label (`cpu`,
-/// `device`, ...), as in the Prometheus endpoint of the server.
-std::string rowsToOTLP(std::string_view rows, const Options & options)
+/// The beginning of every OTLP request, up to the list of the metrics: the resource and the scope.
+std::string makeOTLPRequestHead(const Options & options)
 {
-    struct DataPoint
+    std::string head;
+    WriteBufferFromString out(head);
+    writeCString(R"({"resourceMetrics":[{"resource":{"attributes":[)", out);
+    for (size_t i = 0; i < options.resource_attributes.size(); ++i)
     {
-        Int64 time = 0;
-        std::string key_label;
-        std::string key;
-        double value = 0;
+        if (i)
+            writeChar(',', out);
+        writeStringAttribute(options.resource_attributes[i].first, options.resource_attributes[i].second, out);
+    }
+    writeCString(R"(]},"scopeMetrics":[{"scope":{"name":"clickhouse-metrics-agent","version":)", out);
+    writeJSONStringLiteral(VERSION_STRING, out);
+    writeCString(R"(},"metrics":[)", out);
+    out.finalize();
+    return head;
+}
+
+constexpr std::string_view otlp_request_tail = "]}]}]}";
+
+/// An OTLP/HTTP request in the JSON encoding (`ExportMetricsServiceRequest`) made from the rows of `formatRows`.
+struct OTLPRequest
+{
+    std::string json;
+    /// How many bytes of the rows it covers: always whole rows.
+    size_t rows_bytes = 0;
+    size_t points = 0;
+    /// The rows that were skipped, because a single data point does not fit into the limit of a request.
+    size_t skipped_points = 0;
+};
+
+/// Converts the rows written by `formatRows` for `Protocol::OTLP`, from the start of `rows`, to an OTLP request with
+/// one resource, one gauge per metric and one data point per row. The key of a key-value metric becomes an attribute
+/// named by its label (`cpu`, `device`, ...), as in the Prometheus endpoint of the server. It takes as many whole rows as
+/// fit into `max_bytes` of JSON, so the rest is sent in other requests. A row that does not fit even alone is skipped.
+OTLPRequest rowsToOTLP(std::string_view rows, const Options & options, const MetricDescriptions & descriptions, size_t max_bytes)
+{
+    struct Metric
+    {
+        /// The JSON of the metric up to its data points.
+        std::string head;
+        /// The JSON of the data points, separated by commas.
+        std::string points;
     };
     /// Ordered, so that the output is deterministic.
-    std::map<std::string, std::vector<DataPoint>> metrics;
+    std::map<std::string, Metric> metrics;
 
+    const std::string head = makeOTLPRequestHead(options);
+    static constexpr std::string_view metric_tail = "]}}";
+    size_t size = head.size() + otlp_request_tail.size();
+
+    OTLPRequest request;
     ReadBufferFromString in(rows);
-    std::string metric;
+    std::string metric_name;
+    std::string key_label;
+    std::string key;
+    std::string point;
     while (!in.eof())
     {
-        DataPoint point;
-        readIntText(point.time, in);
+        Int64 time = 0;
+        double value = 0;
+        readIntText(time, in);
         assertChar('\t', in);
-        readEscapedString(metric, in);
+        readEscapedString(metric_name, in);
         assertChar('\t', in);
-        readEscapedString(point.key_label, in);
+        readEscapedString(key_label, in);
         assertChar('\t', in);
-        readEscapedString(point.key, in);
+        readEscapedString(key, in);
         assertChar('\t', in);
-        readFloatTextPrecise(point.value, in);
+        readFloatTextPrecise(value, in);
         assertChar('\n', in);
-        metrics[metric].push_back(std::move(point));
-    }
 
-    std::string request;
-    WriteBufferFromString out(request);
-    writeCString(R"({"resourceMetrics":[{"resource":{"attributes":[)", out);
-    writeStringAttribute("service.name", options.service_name, out);
-    writeChar(',', out);
-    writeStringAttribute("host.name", options.hostname, out);
-    writeCString(R"(]},"scopeMetrics":[{"scope":{"name":"clickhouse-metrics-agent"},"metrics":[)", out);
-
-    bool first_metric = true;
-    for (const auto & [name, points] : metrics)
-    {
-        if (!first_metric)
-            writeChar(',', out);
-        first_metric = false;
-
-        writeCString(R"({"name":)", out);
-        writeJSONStringLiteral(name, out);
-        writeCString(R"(,"gauge":{"dataPoints":[)", out);
-
-        bool first_point = true;
-        for (const auto & point : points)
+        point.clear();
         {
-            if (!first_point)
-                writeChar(',', out);
-            first_point = false;
-
+            WriteBufferFromString out(point);
             /// 64-bit integers are strings in the JSON encoding of OTLP.
             writeCString(R"({"timeUnixNano":")", out);
-            writeIntText(point.time, out);
-            writeCString(R"(000000000","asDouble":)", out);
-            writeFloatText(point.value, out);
-            if (!point.key_label.empty())
+            const UInt64 time_ns = static_cast<UInt64>(std::max<Int64>(time, 0)) * 1'000'000'000;
+            writeIntText(time_ns, out);
+            writeCString(R"(","asDouble":)", out);
+            writeFloatText(value, out);
+            if (!key_label.empty() || !key.empty())
             {
                 writeCString(R"(,"attributes":[)", out);
-                writeStringAttribute(point.key_label, point.key, out);
+                writeStringAttribute(key_label.empty() ? "key" : key_label, key, out);
                 writeChar(']', out);
             }
             writeChar('}', out);
+            out.finalize();
         }
-        writeCString("]}}", out);
+
+        auto it = metrics.find(metric_name);
+        std::string metric_head;
+        size_t added = point.size();
+        if (it == metrics.end())
+        {
+            WriteBufferFromString out(metric_head);
+            writeCString(R"({"name":)", out);
+            writeJSONStringLiteral(metric_name, out);
+            if (auto description = descriptions.get(metric_name); !description.empty())
+            {
+                writeCString(R"(,"description":)", out);
+                writeJSONStringLiteral(description, out);
+            }
+            writeCString(R"(,"gauge":{"dataPoints":[)", out);
+            out.finalize();
+            added += metric_head.size() + metric_tail.size() + (metrics.empty() ? 0 : 1);
+        }
+        else
+            added += 1;
+
+        if (size + added > max_bytes)
+        {
+            /// Leave the row for the next request, unless the request is empty: then the row would never fit.
+            if (request.points)
+                break;
+            ++request.skipped_points;
+            request.rows_bytes = in.count();
+            continue;
+        }
+
+        if (it == metrics.end())
+            it = metrics.emplace(metric_name, Metric{std::move(metric_head), {}}).first;
+        else
+            it->second.points += ',';
+        it->second.points += point;
+        size += added;
+        ++request.points;
+        request.rows_bytes = in.count();
     }
 
-    writeCString("]}]}]}", out);
-    out.finalize();
+    /// Without data points, the request is still valid: `--once` prints it.
+    request.json.reserve(size);
+    request.json += head;
+    bool first_metric = true;
+    for (const auto & [name, metric] : metrics)
+    {
+        if (!first_metric)
+            request.json += ',';
+        first_metric = false;
+        request.json += metric.head;
+        request.json += metric.points;
+        request.json += metric_tail;
+    }
+    request.json += otlp_request_tail;
     return request;
 }
 
+
+/// Reads `partialSuccess` of an OTLP response (`ExportMetricsServiceResponse` in JSON): the number of the rejected data
+/// points and the message. A small scanner instead of a JSON parser: only these two fields of a small object are needed.
+std::pair<UInt64, std::string> parsePartialSuccess(std::string_view body)
+{
+    size_t pos = body.find(R"("partialSuccess")");
+    if (pos == std::string_view::npos)
+        return {};
+    pos = body.find('{', pos);
+    if (pos == std::string_view::npos)
+        return {};
+
+    /// The end of the object, skipping strings.
+    size_t end = pos + 1;
+    for (bool in_string = false; end < body.size(); ++end)
+    {
+        if (in_string && body[end] == '\\')
+            ++end;
+        else if (body[end] == '"')
+            in_string = !in_string;
+        else if (!in_string && body[end] == '}')
+            break;
+    }
+    std::string_view object = body.substr(pos, end - pos);
+
+    /// The position of the value that follows the key and a colon, or npos.
+    auto find_value = [&](std::string_view key) -> size_t
+    {
+        size_t p = object.find(key);
+        if (p == std::string_view::npos)
+            return p;
+        p = object.find_first_not_of(" \t\r\n", p + key.size());
+        if (p == std::string_view::npos || object[p] != ':')
+            return std::string_view::npos;
+        return object.find_first_not_of(" \t\r\n", p + 1);
+    };
+
+    UInt64 rejected = 0;
+    if (size_t p = find_value(R"("rejectedDataPoints")"); p != std::string_view::npos)
+    {
+        /// An int64 is a number or a string in JSON.
+        if (object[p] == '"')
+            ++p;
+        if (std::from_chars(object.data() + p, object.data() + object.size(), rejected).ec != std::errc{})
+            rejected = 0;
+    }
+
+    std::string message;
+    if (size_t p = find_value(R"("errorMessage")"); p != std::string_view::npos && object[p] == '"')
+    {
+        for (++p; p < object.size() && object[p] != '"'; ++p)
+        {
+            if (object[p] == '\\' && p + 1 < object.size())
+                ++p;
+            message += object[p];
+        }
+    }
+    return {rejected, std::move(message)};
+}
+
+/// A part of a response body that is safe to write to the log: bounded, without control characters.
+std::string excerpt(std::string_view body)
+{
+    static constexpr size_t max_size = 1024;
+    std::string result(body.substr(0, max_size));
+    for (char & c : result)
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F)
+            c = ' ';
+    if (body.size() > max_size)
+        result += "...";
+    return result;
+}
+
+/// The delay that `Retry-After` asks for: a number of seconds or an HTTP date.
+std::optional<std::chrono::milliseconds> parseRetryAfter(const std::string & value)
+{
+    std::string str = Poco::trim(value);
+    UInt64 seconds = 0;
+    auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), seconds);
+    if (!str.empty() && ec == std::errc{} && ptr == str.data() + str.size())
+        return std::chrono::seconds(std::min<UInt64>(seconds, 1'000'000));
+
+    Poco::DateTime date;
+    int time_zone = 0;
+    if (Poco::DateTimeParser::tryParse(str, date, time_zone))
+    {
+        date.makeUTC(time_zone);
+        return std::chrono::milliseconds(std::max<Int64>((date - Poco::DateTime()).totalMilliseconds(), 0));
+    }
+    return std::nullopt;
+}
+
+/// The statuses after which an OTLP request may be sent again, as defined by the OTLP specification.
+/// Every other error status means that the request is rejected and must be dropped.
+bool isRetryableOTLPStatus(int status)
+{
+    return status == 408 || status == 429 || status == 502 || status == 503 || status == 504;
+}
 
 /// Sends the collected rows in a background thread, so that a slow or unavailable server does not delay the collection.
 class Sender
 {
 public:
-    explicit Sender(const Options & options_)
-        : options(options_), log(getLogger("Sender")), uri(options.url)
+    Sender(const Options & options_, const MetricDescriptions & descriptions_)
+        : options(options_)
+        , descriptions(descriptions_)
+        , log(getLogger("Sender"))
+        /// The URL of an OTLP receiver is used as it is: `Poco::URI` would decode e.g. `%2F` in the path.
+        , uri(options.url, /* enable_url_encoding = */ options.protocol != Protocol::OTLP)
+        , random(randomSeed())
     {
         if (uri.getScheme() != "http" && uri.getScheme() != "https")
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The URL must start with http:// or https://, got '{}'", options.url);
+        if (uri.getHost().empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The URL must contain a host, got '{}'", options.url);
 #if !USE_SSL
         if (uri.getScheme() == "https")
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS is not supported: the agent is built without SSL");
@@ -517,9 +971,13 @@ public:
 
         if (options.protocol == Protocol::OTLP)
         {
-            /// The standard path of the OTLP/HTTP receivers for metrics.
-            if (uri.getPath().empty() || uri.getPath() == "/")
-                uri.setPath("/v1/metrics");
+            /// The standard path of the OTLP/HTTP receivers for metrics, unless the URL comes from
+            /// OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, which is used as it is.
+            if (uri.getPath().empty() || (uri.getPath() == "/" && !options.url_is_exact))
+                uri.setPath(options.url_is_exact ? "/" : "/v1/metrics");
+
+            if (makeOTLPRequestHead(options).size() + otlp_request_tail.size() + 1024 > options.max_request_bytes)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "--max-request-bytes is too small for the resource attributes");
         }
         else
         {
@@ -561,17 +1019,17 @@ public:
         thread.join();
     }
 
-    /// Adds the rows to send. Rows that do not fit into the limit of the pending data are dropped,
-    /// unless nothing is pending: a single batch is always accepted, even if it is larger than the limit.
+    /// Adds the rows to send. Rows that do not fit into the limit of the pending data are dropped. The limit includes
+    /// the data being sent, which is kept if sending fails. A single batch is always accepted, even if it is larger.
     void push(std::string && rows)
     {
         {
             std::lock_guard lock(mutex);
-            /// Count dropped batches as well: a retry after a failed send waits for the next batch,
-            /// and it must happen even when the pending data is at the limit.
-            ++batches;
-            if (!pending.empty() && pending.size() + rows.size() > options.max_pending_bytes)
-                LOG_WARNING(log, "Dropping {} bytes of metrics: {} bytes are already pending to be sent", rows.size(), pending.size());
+            const size_t kept = pending.size() + in_flight;
+            if (kept && kept + rows.size() > options.max_pending_bytes)
+                LOG_WARNING(log, "Dropping {} bytes of new metrics: {} bytes are already pending to be sent", rows.size(), kept);
+            else if (pending.empty())
+                pending = std::move(rows);
             else
                 pending += rows;
         }
@@ -579,72 +1037,279 @@ public:
     }
 
 private:
+    /// The exponential backoff of OTLP, as the defaults of the exporters of the OpenTelemetry Collector.
+    static constexpr auto initial_backoff = std::chrono::seconds(5);
+    static constexpr auto max_backoff = std::chrono::seconds(30);
+    /// The longest delay that `Retry-After` of a receiver may ask for.
+    static constexpr auto max_retry_after = std::chrono::seconds(300);
+    /// The longest response body that is read: the responses are small, except for an error page of a wrong URL.
+    static constexpr size_t max_response_bytes = 64 << 10;
+
     void run()
     {
         std::string data;
         std::unique_lock lock(mutex);
         while (true)
         {
-            cv.wait(lock, [&] { return quit || !pending.empty(); });
+            /// Wait for data and, after a failure, for the time of the retry. When stopping, the pending data
+            /// gets one last attempt without waiting.
+            while (!quit && (pending.empty() || std::chrono::steady_clock::now() < retry_at))
+            {
+                if (pending.empty())
+                    cv.wait(lock);
+                else
+                    cv.wait_until(lock, retry_at);
+            }
             if (pending.empty())
                 return;
 
             data.swap(pending);
-            pending.clear();
-            bool stopping = quit;
+            in_flight = data.size();
+            const bool stopping = quit;
             lock.unlock();
 
-            /// The data is sent in one or more requests. The requests before a failed one were accepted,
-            /// so only the rest is kept for the next attempt.
-            size_t sent_bytes = 0;
-            try
+            /// The data is sent in one or more requests. The requests before a failed one are done (accepted or
+            /// rejected for good), so only the rest is kept for the next attempt.
+            size_t done = 0;
+            bool failed = false;
+            std::optional<std::chrono::milliseconds> retry_after;
+            while (done < data.size())
             {
-                while (sent_bytes < data.size())
+                try
                 {
-                    std::string_view request_rows = getRequestRows(data, sent_bytes);
-                    send(request_rows);
-                    sent_bytes += request_rows.size();
+                    done += sendRequest(std::string_view(data).substr(done), retry_after);
                 }
+                catch (...)
+                {
+                    LOG_ERROR(log, "Cannot send metrics: {}", getCurrentExceptionMessage(/* with_stacktrace = */ false));
+                    session = nullptr;
+                    failed = true;
+                    break;
+                }
+                std::lock_guard in_flight_lock(mutex);
+                in_flight = data.size() - done;
             }
-            catch (...)
-            {
-                LOG_ERROR(log, "Cannot send metrics, will retry with the next batch: {}", getCurrentExceptionMessage(/* with_stacktrace = */ false));
-                session = nullptr;
-            }
-            const bool sent = sent_bytes == data.size();
-            data.erase(0, sent_bytes);
+            data.erase(0, done);
 
             lock.lock();
-            if (!sent && !stopping)
+            in_flight = 0;
+            if (failed && (stopping || quit))
             {
-                /// Keep the data for the next attempt, before the rows that arrived meanwhile.
-                if (data.size() + pending.size() <= options.max_pending_bytes)
-                    pending.insert(0, data);
-                else
-                    LOG_WARNING(log, "Dropping {} bytes of metrics that could not be sent", data.size());
-                /// Retry on the next batch (even if it was dropped) instead of in a tight loop.
-                const UInt64 batches_before_retry = batches;
-                cv.wait(lock, [&] { return quit || batches != batches_before_retry; });
-            }
-            if (stopping)
+                LOG_ERROR(log, "Dropping {} rows of metrics that could not be sent before stopping",
+                    std::count(data.begin(), data.end(), '\n') + std::count(pending.begin(), pending.end(), '\n'));
                 return;
+            }
+            if (failed)
+            {
+                /// Keep the data for the next attempt, before the rows that arrived meanwhile. It fits into the limit
+                /// of the pending data, because the limit includes the data being sent.
+                data += pending;
+                pending.swap(data);
+                /// The backoff starts again if some of the requests went through.
+                failures = done ? 1 : failures + 1;
+                retry_at = std::chrono::steady_clock::now() + getRetryDelay(retry_after);
+            }
+            else
+            {
+                failures = 0;
+                retry_at = {};
+                /// Release the memory taken by a backlog after an outage.
+                if (data.capacity() > (1 << 20))
+                    std::string{}.swap(data);
+                if (compressed.capacity() > (1 << 20))
+                    std::string{}.swap(compressed);
+            }
+            data.clear();
         }
     }
 
-    /// The rows of the next request, starting at `offset` of the pending data. A ClickHouse server gets all of it
-    /// in one insert. An OTLP request gets at most `max_otlp_request_rows_bytes` of whole rows, so that the backlog
-    /// after an outage is sent in several requests instead of one that the receiver rejects for its size every time.
-    std::string_view getRequestRows(const std::string & data, size_t offset) const
+    /// The delay before the next attempt after a failure. The ClickHouse protocol retries with the next batch, as
+    /// before. OTLP follows its specification: `Retry-After` if the receiver sent it, otherwise an exponential backoff
+    /// with jitter, so that many agents do not retry at the same time.
+    std::chrono::milliseconds getRetryDelay(std::optional<std::chrono::milliseconds> retry_after)
     {
-        std::string_view rows = std::string_view(data).substr(offset);
-        if (options.protocol != Protocol::OTLP || rows.size() <= max_otlp_request_rows_bytes)
-            return rows;
+        using namespace std::chrono;
+        if (options.protocol != Protocol::OTLP)
+            return seconds(options.send_interval);
+        if (retry_after)
+            return std::min<milliseconds>(*retry_after, max_retry_after);
 
-        /// Every row ends with a newline. A row longer than the limit is sent alone.
-        size_t end = rows.rfind('\n', max_otlp_request_rows_bytes - 1);
-        if (end == std::string_view::npos)
-            end = rows.find('\n');
-        return rows.substr(0, end + 1);
+        milliseconds delay = initial_backoff;
+        for (unsigned i = 1; i < failures && delay < max_backoff; ++i)
+            delay *= 2;
+        delay = std::min<milliseconds>(delay, max_backoff);
+        return milliseconds(std::uniform_int_distribution<Int64>(delay.count() / 2, delay.count())(random));
+    }
+
+    /// Sends the first request of the rows and returns how many bytes of the rows are done: sent, or rejected for good.
+    /// Throws if the request can be sent again. For OTLP, `retry_after` is set from the response.
+    size_t sendRequest(std::string_view rows, std::optional<std::chrono::milliseconds> & retry_after)
+    {
+        retry_after.reset();
+        Poco::Net::HTTPResponse response;
+        Stopwatch watch;
+
+        if (options.protocol == Protocol::ClickHouse)
+        {
+            auto body = post(rows, "text/tab-separated-values", response);
+            if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
+                throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
+                    "The server returned HTTP {} {}: {}", static_cast<int>(response.getStatus()), response.getReason(), excerpt(body));
+            /// The server may send the status `200` before the query is finished (e.g. with `send_progress_in_http_headers`),
+            /// and then report an exception in the `X-ClickHouse-Exception-Code` header and the body.
+            if (response.has("X-ClickHouse-Exception-Code") || body.contains("__exception__"))
+                throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
+                    "The server returned an exception (code {}): {}", response.get("X-ClickHouse-Exception-Code", "unknown"), excerpt(body));
+            LOG_DEBUG(log, "Sent {} bytes in {:.3f} sec", rows.size(), watch.elapsedSeconds());
+            return rows.size();
+        }
+
+        auto request = rowsToOTLP(rows, options, descriptions, options.max_request_bytes);
+        if (request.skipped_points)
+            LOG_ERROR(log, "Dropping {} data points: each of them alone is larger than --max-request-bytes", request.skipped_points);
+        if (!request.points)
+            return request.rows_bytes;
+
+        auto body = post(request.json, "application/json", response);
+        const int status = static_cast<int>(response.getStatus());
+        if (status >= 200 && status < 300)
+        {
+            /// A body that is not JSON does not come from an OTLP receiver, but e.g. from a proxy that wants a login.
+            /// A receiver may also accept a request partially. Sending it again would not help: the response does not
+            /// say which data points were rejected.
+            if (auto start = body.find_first_not_of(" \t\r\n"); start != std::string::npos && body[start] != '{')
+                LOG_WARNING(log, "The receiver returned HTTP {} with an invalid OTLP response, the data points may be lost: {}",
+                    status, excerpt(body));
+            else if (auto [rejected, message] = parsePartialSuccess(body); rejected || !message.empty())
+                LOG_WARNING(log, "The receiver rejected {} of {} data points: {}", rejected, request.points, excerpt(message));
+            LOG_DEBUG(log, "Sent {} data points ({} bytes of JSON, {} compressed) in {:.3f} sec",
+                request.points, request.json.size(), compressed_size, watch.elapsedSeconds());
+            return request.rows_bytes;
+        }
+
+        if (isRetryableOTLPStatus(status))
+        {
+            if (response.has("Retry-After"))
+                retry_after = parseRetryAfter(response.get("Retry-After"));
+            throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
+                "The receiver returned HTTP {} {}: {}", status, response.getReason(), excerpt(body));
+        }
+
+        LOG_ERROR(log, "Dropping {} data points: the receiver rejected them with HTTP {} {}: {}",
+            request.points, status, response.getReason(), excerpt(body));
+        return request.rows_bytes;
+    }
+
+    /// Sends a POST request with the payload and returns the beginning of the response body (up to `max_response_bytes`).
+    std::string post(std::string_view payload, const std::string & content_type, Poco::Net::HTTPResponse & response)
+    {
+        std::string_view body = compress(payload);
+
+        Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_POST, uri.getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
+        /// The `Host` header (with the port and the brackets of an IPv6 address) is set by the session.
+        if (options.protocol == Protocol::OTLP)
+        {
+            for (const auto & [name, value] : options.otlp_headers)
+                request.set(name, value);
+        }
+        else
+        {
+            request.set("X-ClickHouse-User", options.user);
+            if (!options.password.empty())
+                request.set("X-ClickHouse-Key", options.password);
+        }
+        request.setContentType(content_type);
+        if (options.compression == Compression::Gzip)
+            request.set("Content-Encoding", "gzip");
+        else if (options.compression == Compression::Zstd)
+            request.set("Content-Encoding", "zstd");
+        request.setContentLength(static_cast<std::streamsize>(body.size()));
+
+        /// A kept-alive connection may have been closed by the server since the last request. Then the request is sent
+        /// once more over a new connection, as nothing was received. A timeout is not retried: the server may be busy.
+        const bool reused = session != nullptr;
+        try
+        {
+            return exchange(request, body, response);
+        }
+        catch (const Poco::TimeoutException &)
+        {
+            throw;
+        }
+        catch (const Poco::Exception & e)
+        {
+            if (!reused)
+                throw;
+            LOG_DEBUG(log, "Sending again over a new connection after an error on a kept-alive one: {}", e.displayText());
+            session = nullptr;
+            response.clear();
+            return exchange(request, body, response);
+        }
+    }
+
+    std::string exchange(Poco::Net::HTTPRequest & request, std::string_view body, Poco::Net::HTTPResponse & response)
+    {
+        auto & http = getSession();
+        Poco::Net::HTTPRequestBodyWriter request_body(http, http.sendRequestHeaders(request));
+        request_body.write(body.data(), body.size());
+        request_body.finish();
+
+        Poco::Net::HTTPResponseBodyReader response_body(http, http.receiveResponseHeaders(response));
+        std::string result;
+        /// A premature end of a chunked or fixed-length body is an exception of the reader.
+        char buffer[8192];
+        while (size_t size = response_body.read(buffer, sizeof(buffer)))
+        {
+            if (result.size() + size > max_response_bytes)
+            {
+                /// The rest of the body is not read, so the connection cannot be used again.
+                LOG_WARNING(log, "The response is larger than the limit of {} bytes, the rest is ignored", max_response_bytes);
+                result.append(buffer, max_response_bytes - result.size());
+                session = nullptr;
+                break;
+            }
+            result.append(buffer, size);
+        }
+        return result;
+    }
+
+    /// Compresses the payload into `compressed`, unless the compression is `none`.
+    std::string_view compress(std::string_view payload)
+    {
+        if (options.compression == Compression::None)
+        {
+            compressed_size = payload.size();
+            return payload;
+        }
+
+        if (options.compression == Compression::Zstd)
+        {
+            compressed.resize(ZSTD_compressBound(payload.size()));
+            size_t size = ZSTD_compress(compressed.data(), compressed.size(), payload.data(), payload.size(), /* compressionLevel = */ 3);
+            if (ZSTD_isError(size))
+                throw Exception(ErrorCodes::ZSTD_ENCODER_FAILED, "Cannot compress the metrics: {}", ZSTD_getErrorName(size));
+            compressed.resize(size);
+        }
+        else
+        {
+            if (payload.size() > UINT_MAX)
+                throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Cannot compress {} bytes with gzip", payload.size());
+            z_stream stream{};
+            /// 15 + 16: the maximum window and the gzip format.
+            if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+                throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Cannot initialize the gzip compression");
+            SCOPE_EXIT({ deflateEnd(&stream); });
+            compressed.resize(deflateBound(&stream, static_cast<uLong>(payload.size())));
+            stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(payload.data()));
+            stream.avail_in = static_cast<uInt>(payload.size());
+            stream.next_out = reinterpret_cast<Bytef *>(compressed.data());
+            stream.avail_out = static_cast<uInt>(compressed.size());
+            if (deflate(&stream, Z_FINISH) != Z_STREAM_END)
+                throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Cannot compress the metrics with gzip");
+            compressed.resize(stream.total_out);
+        }
+        compressed_size = compressed.size();
+        return compressed;
     }
 
     Poco::Net::HTTPClientSession & getSession()
@@ -655,98 +1320,36 @@ private:
 #if USE_SSL
         if (uri.getScheme() == "https")
         {
+            /// Unlike `VERIFY_RELAXED`, `VERIFY_STRICT` checks the host name in the certificate for a loopback address too.
             Poco::Net::Context::Ptr context = new Poco::Net::Context(
-                Poco::Net::Context::CLIENT_USE, options.ca_file, Poco::Net::Context::VERIFY_RELAXED, 9, /* loadDefaultCAs = */ options.ca_file.empty());
+                Poco::Net::Context::CLIENT_USE, options.ca_file, Poco::Net::Context::VERIFY_STRICT, 9, /* loadDefaultCAs = */ options.ca_file.empty());
             session = std::make_unique<Poco::Net::HTTPSClientSession>(uri.getHost(), uri.getPort(), context);
         }
         else
 #endif
             session = std::make_unique<Poco::Net::HTTPClientSession>(uri.getHost(), uri.getPort());
 
-        session->setTimeout(Poco::Timespan(30, 0));
+        session->setTimeout(Poco::Timespan(options.timeout_ms / 1000, (options.timeout_ms % 1000) * 1000));
         session->setKeepAlive(true);
         return *session;
     }
 
-    void send(std::string_view data)
-    {
-        std::string otlp_request;
-        if (options.protocol == Protocol::OTLP)
-            otlp_request = rowsToOTLP(data, options);
-        std::string_view payload = options.protocol == Protocol::OTLP ? std::string_view(otlp_request) : data;
-
-        compressed.resize(ZSTD_compressBound(payload.size()));
-        size_t compressed_size = ZSTD_compress(compressed.data(), compressed.size(), payload.data(), payload.size(), /* compressionLevel = */ 3);
-        if (ZSTD_isError(compressed_size))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot compress the metrics: {}", ZSTD_getErrorName(compressed_size));
-        compressed.resize(compressed_size);
-
-        Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_POST, uri.getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
-        /// The `Host` header (with the port and the brackets of an IPv6 address) is set by the session.
-        if (options.protocol == Protocol::OTLP)
-        {
-            for (const auto & [name, value] : options.otlp_headers)
-                request.set(name, value);
-            request.setContentType("application/json");
-        }
-        else
-        {
-            request.set("X-ClickHouse-User", options.user);
-            if (!options.password.empty())
-                request.set("X-ClickHouse-Key", options.password);
-            request.setContentType("text/tab-separated-values");
-        }
-        request.set("Content-Encoding", "zstd");
-        request.setContentLength(static_cast<std::streamsize>(compressed.size()));
-
-        auto & http = getSession();
-        Stopwatch watch;
-        Poco::Net::HTTPRequestBodyWriter request_body(http, http.sendRequestHeaders(request));
-        request_body.write(compressed.data(), compressed.size());
-        request_body.finish();
-
-        Poco::Net::HTTPResponse response;
-        Poco::Net::HTTPResponseBodyReader response_body(http, http.receiveResponseHeaders(response));
-        std::string body;
-        /// A premature end of a chunked or fixed-length body is an exception of the reader.
-        char buffer[8192];
-        while (size_t size = response_body.read(buffer, sizeof(buffer)))
-            body.append(buffer, size);
-
-        if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
-            throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
-                "The server returned HTTP {} {}: {}", static_cast<int>(response.getStatus()), response.getReason(), body);
-
-        if (options.protocol == Protocol::OTLP)
-        {
-            /// A receiver may accept a request partially: the rejected points are reported in `partialSuccess`.
-            /// Sending them again would not help, so it is only logged.
-            if (body.contains("rejectedDataPoints"))
-                LOG_WARNING(log, "The receiver rejected some data points: {}", body);
-        }
-        /// The server may send the status `200` before the query is finished (e.g. with `send_progress_in_http_headers`),
-        /// and then report an exception in the `X-ClickHouse-Exception-Code` header and the body.
-        else if (response.has("X-ClickHouse-Exception-Code") || body.contains("__exception__"))
-            throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
-                "The server returned an exception (code {}): {}", response.get("X-ClickHouse-Exception-Code", "unknown"), body);
-
-        LOG_DEBUG(log, "Sent {} bytes ({} compressed) in {:.3f} sec", payload.size(), compressed.size(), watch.elapsedSeconds());
-    }
-
-    /// The JSON of a row is 2-3 times longer than its TSV, so a request is a few MiB, well below the limit of 20 MiB
-    /// of the decompressed body that the OpenTelemetry Collector has by default (`max_request_body_size`).
-    static constexpr size_t max_otlp_request_rows_bytes = 2 << 20;
-
     const Options & options;
+    const MetricDescriptions & descriptions;
     LoggerPtr log;
     Poco::URI uri;
     std::unique_ptr<Poco::Net::HTTPClientSession> session;
     std::string compressed;
+    size_t compressed_size = 0;
+    std::mt19937_64 random;
+    unsigned failures = 0;
 
     std::mutex mutex;
     std::condition_variable cv;
     std::string pending;
-    UInt64 batches = 0;
+    /// The size of the data that is being sent.
+    size_t in_flight = 0;
+    std::chrono::steady_clock::time_point retry_at;
     bool quit = false;
     std::thread thread;
 };
@@ -818,31 +1421,43 @@ int run(int argc, char ** argv)
     Poco::Logger::root().setLevel(options.log_level);
     auto log = getLogger("MetricsAgent");
 
+    /// A write to a connection that the server has closed must be an error, not a signal that terminates the agent.
+    struct sigaction ignore_signal{};
+    ignore_signal.sa_handler = SIG_IGN;
+    if (sigaction(SIGPIPE, &ignore_signal, nullptr))
+        ErrnoException::throwWithErrno(ErrorCodes::CANNOT_BLOCK_SIGNAL, errno, "Cannot ignore SIGPIPE");
+
     SignalThread signal_thread;
 
     AgentAsynchronousMetrics metrics(options.interval);
+    MetricDescriptions descriptions;
 
     if (options.once)
     {
         /// The first update only remembers the counters to compute the deltas.
         auto now = std::chrono::system_clock::now();
         metrics.update(now);
-        signal_thread.waitUntil(now + std::chrono::seconds(options.interval));
+        if (signal_thread.waitUntil(now + std::chrono::seconds(options.interval)))
+            return 0;
         now = std::chrono::system_clock::now();
         metrics.update(now);
         std::string rows;
+        auto values = metrics.getValues();
         {
             WriteBufferFromString out(rows);
-            formatRows(out, metrics.getValues(), std::chrono::system_clock::to_time_t(now), options);
+            formatRows(out, values, std::chrono::system_clock::to_time_t(now), options);
         }
         if (options.protocol == Protocol::OTLP)
-            std::cout << rowsToOTLP(rows, options) << '\n';
+        {
+            descriptions.update(values);
+            std::cout << rowsToOTLP(rows, options, descriptions, SIZE_MAX).json << '\n';
+        }
         else
             std::cout << rows;
         return 0;
     }
 
-    Sender sender(options);
+    Sender sender(options, descriptions);
 
     if (options.protocol == Protocol::OTLP)
         LOG_INFO(log, "Sending metrics of host {} over OTLP every {} sec, collected every {} sec",
@@ -866,8 +1481,11 @@ int run(int argc, char ** argv)
 
         metrics.update(next_update);
         {
+            auto values = metrics.getValues();
+            if (options.protocol == Protocol::OTLP)
+                descriptions.update(values);
             WriteBufferFromString out(rows, AppendModeTag{});
-            formatRows(out, metrics.getValues(), std::chrono::system_clock::to_time_t(next_update), options);
+            formatRows(out, values, std::chrono::system_clock::to_time_t(next_update), options);
         }
 
         /// Send earlier if the batch reaches the limit of the pending data, otherwise it would be dropped as a whole.
