@@ -1,6 +1,7 @@
 #pragma once
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Server/StatelessWorker/StatelessWorkerProtocol.h>
+#include <Interpreters/Cache/QueryConditionCacheDelta.h>
 #include <IO/Progress.h>
 #include <Common/ThreadPool.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -47,6 +48,8 @@ public:
         /// Log lines drained on this poll together with the loss counters; set only when the task
         /// collects logs (see `setupTask`).
         std::optional<TaskLogsPayload> logs;
+        /// Skippable marks found by the scans; set only for a finished task that collects them.
+        QueryConditionCacheDelta::EntriesPtr query_condition_cache_entries;
     };
 
     /// The error a task ended with.
@@ -158,6 +161,8 @@ private:
         TaskCollectors collectors;
         /// Filled by the task's setup only when logs are collected; drained by `getStatuses`.
         std::shared_ptr<LogsQueueSlot> logs_queue = std::make_shared<LogsQueueSlot>();
+        /// Created only when the query condition cache is collected; filled by the scans.
+        QueryConditionCacheDeltaPtr query_condition_cache_delta;
         /// Lines handed to status replies so far.
         std::shared_ptr<ForwardedLogsCounter> forwarded_logs = std::make_shared<ForwardedLogsCounter>();
         /// The wake-up of the task's query.
