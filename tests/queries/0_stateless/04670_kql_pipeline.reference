@@ -63,6 +63,11 @@ y	b	x
 -- UDF arg_max / arg_min --
 20	10
 10	20
+-- UDF local bindings --
+20	10
+10	20
+-- UDF in expression --
+4
 -- distinct / count --
 1
 2
