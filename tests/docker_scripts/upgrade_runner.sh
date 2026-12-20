@@ -218,7 +218,10 @@ mkdir tmp_stress_output
 # are ignored and incompatible tests run on an unsupported backend: --s3-storage (object storage is the
 # default MergeTree policy above) covers no-object-storage/no-s3-storage; --encrypted-storage mirrors the
 # coin flip above and covers no-encrypted-storage (stress.py forwards it to clickhouse-test).
-stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
+# 05082 is skipped: on the previous release its `KILL PART_MOVE_TO_SHARD ... ON CLUSTER` can fail with a
+# Keeper error on every retry, and the DDL worker never moves past it, so the `ON CLUSTER` queries queued
+# behind it would run only on the upgraded server, after their initiators are gone.
+stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip 05082_kill_and_system_on_cluster_access_types" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
     && echo -e "Test script exit code$OK" >> /test_output/test_results.tsv \
     || echo -e "Test script failed$FAIL script exit code: $?" >> /test_output/test_results.tsv
 
@@ -252,8 +255,8 @@ timeout 2m clickhouse-client --query "KILL QUERY WHERE 1 SYNC" ||:
 #
 # Restarting the old server loads the same set of objects that the upgraded server is going to load, which
 # attaching them one by one does not: the server tolerates at startup a table that it refuses in a query.
-# Restart only when something is detached, so the other runs still upgrade a server exactly as the stress
-# phase left it.
+# Every run restarts the old server once more right before the upgrade (below), so this restart, before the
+# kill, is needed only when something is detached.
 #
 # The metadata files of the databases are listed from the default metadata disk, because a detached database
 # is not known to the server. Their names are the database names escaped for the file system, which
@@ -553,19 +556,19 @@ fi
 # one, known to be valid. It is created after the kill loop, so that loop does not kill it.
 #
 # `SYSTEM STOP MERGES` holds the mutation unfinished without making it broken, and it is in-memory state,
-# so the upgraded server starts with merges enabled and has to pick the mutation up on its own.
-echo "Submit a mutation that the upgraded server has to finish"
+# so the upgraded server starts with merges enabled and has to pick the mutation up on its own. A restart of
+# the old server lifts it as well, so only the table is created here, where the row-policy step below covers
+# it, and the mutation is submitted after the last restart of the old server.
+echo "Create the table of the mutation that the upgraded server has to finish"
 
-mutation_across_upgrade_submitted=0
+mutation_across_upgrade_created=0
 
 if timeout 1m clickhouse-client --query "
     DROP TABLE IF EXISTS default.mutation_across_upgrade SYNC;
     CREATE TABLE default.mutation_across_upgrade (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
-    INSERT INTO default.mutation_across_upgrade SELECT number, number FROM numbers(1000);
-    SYSTEM STOP MERGES default.mutation_across_upgrade;
-    ALTER TABLE default.mutation_across_upgrade UPDATE v = v + 1 WHERE 1 SETTINGS mutations_sync = 0, alter_sync = 0;"
+    INSERT INTO default.mutation_across_upgrade SELECT number, number FROM numbers(1000);"
 then
-    mutation_across_upgrade_submitted=1
+    mutation_across_upgrade_created=1
 else
     echo -e "Cannot submit the mutation that has to survive the upgrade$FAIL" >> /test_output/test_results.tsv
 fi
@@ -619,9 +622,9 @@ then
         # The run stops at the first table that fails. When that can be the table's own failure, check the tables one by
         # one: a table that fails the same way without the filter, because it cannot be analyzed or its files are gone
         # (107 for Iceberg, 742 for Delta Lake) like those of a data lake table its test deleted, or its object storage
-        # cannot be listed (499) like the bucket of an `S3` table its test created without credentials, tells nothing
-        # about the filter.
-        if grep -qE "^Code: ($analysis_errors|107|499|742)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
+        # cannot be listed (499 for `S3`, 1000 for HTTP) like the bucket of an `S3` table its test created without
+        # credentials or the host of a `URL` table with a glob that nothing listens on, tells nothing about the filter.
+        if grep -qE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
         then
             row_policy_verdict=keep
             row_policy_check_deadline=$((SECONDS + 300))
@@ -642,7 +645,7 @@ then
                     row_policy_verdict=judge
                     break
                 fi
-                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|499|742)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
+                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
                 if [ -z "$table_check_error" ] || [ "$table_check_error" != "$(grep -m1 -oE '^Code: [0-9]+\. DB::Exception: Received from ' /tmp/row_policy_check_errors.txt ||:)" ]
                 then
                     cat /tmp/table_check_errors.txt >> /tmp/row_policy_check_errors.txt
@@ -696,9 +699,34 @@ fi
 [ -s /test_output/undropped_row_policy_errors.txt ] || rm -f /test_output/undropped_row_policy_errors.txt
 [ -s /test_output/unreadable_row_policy_tables.txt ] || rm -f /test_output/unreadable_row_policy_tables.txt
 
-# Use bigger timeout for previous version and disable additional hang check
+# The errors that the previous release logs after this restart are the reference of the error scan at the end, so
+# this restart comes after every step that changes the state the upgraded server loads. Only the mutation below is
+# submitted after it, because a restart lifts its `SYSTEM STOP MERGES`. 60 s, as for the upgraded server.
+echo "Restart the previous release to record the errors it logs before the upgrade"
 stop_server 300 false || (echo "Failed to stop server" && exit 1)
 mv /var/log/clickhouse-server/clickhouse-server.log /var/log/clickhouse-server/clickhouse-server.stress.log
+start_server || (echo "Failed to start server" && exit 1)
+sleep 60
+
+echo "Submit a mutation that the upgraded server has to finish"
+
+mutation_across_upgrade_submitted=0
+
+if [ "$mutation_across_upgrade_created" = 1 ]
+then
+    if timeout 1m clickhouse-client --query "
+        SYSTEM STOP MERGES default.mutation_across_upgrade;
+        ALTER TABLE default.mutation_across_upgrade UPDATE v = v + 1 WHERE 1 SETTINGS mutations_sync = 0, alter_sync = 0;"
+    then
+        mutation_across_upgrade_submitted=1
+    else
+        echo -e "Cannot submit the mutation that has to survive the upgrade$FAIL" >> /test_output/test_results.tsv
+    fi
+fi
+
+# Use bigger timeout for previous version and disable additional hang check
+stop_server 300 false || (echo "Failed to stop server" && exit 1)
+mv /var/log/clickhouse-server/clickhouse-server.log /var/log/clickhouse-server/clickhouse-server.before_upgrade.log
 
 # Profiles of the previous release can only be symbolized with its binary; keep them apart so
 # collect_jemalloc_profiles renders a profile of the new server with the new binary.
@@ -953,15 +981,21 @@ mv /var/log/clickhouse-server/clickhouse-server.log /var/log/clickhouse-server/c
 cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickhouse-server.upgrade.log
 
 # Error messages (we should ignore some errors)
+# A line whose message the previous release also logs after its last restart (`clickhouse-server.before_upgrade.log`)
+#       needs no entry here: it is moved to `preexisting_error_messages.txt` below. An entry is only for an error that
+#       the previous release does not log with the same text.
 # FIXME Not sure if it's expected, but some tests from stress test may not be finished yet when we restarting server.
 #       Let's just ignore all errors from queries ("} <Error> TCPHandler: Code:", "} <Error> executeQuery: Code:")
 # Mutation errors are deliberately absent from this list: the mutations left unfinished by the stress
 #       phase are killed before the upgrade (the `KILL MUTATION` loop above), so the upgraded server has
 #       none to resume and a mutation error here is a real finding. Do not allow-list a new one - when a
 #       test's intentionally broken mutation reaches this scan again, it is that kill step that is wrong.
+#       A mutation error that the previous release also logs is moved like any other line; the kill step
+#       reports the mutations it cannot kill on its own row.
 # Row-policy errors are absent for the same reason: the row policies whose filter cannot be applied to a table they
 #       cover are dropped before the upgrade. When a leftover policy's error reaches this scan, it is that drop step
-#       that is wrong.
+#       that is wrong. Here too, an error that the previous release also logs is moved, and the drop step reports its
+#       own failures.
 # `drop_until <release>` is an entry for what the previous release's tests leave behind that a later release fixes: it applies while
 #       the previous release is that release or older, and when it stops applying the job log says `Expired special case`, to delete
 #       it. An entry without a release is needed with every previous release, and its comment says why. When the cause of an entry
@@ -1181,6 +1215,15 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "\({[0-9a-f-]*::1_1_1_0_3} <Error> MutatePlainMergeTreeTask\|{[0-9a-f-]*::1_1_1_0_3} <Error> virtual bool DB::MutatePlainMergeTreeTask::executeStep()\|<Error> MergeTreeBackgroundExecutor: Exception while executing background task {[0-9a-f-]*::1_1_1_0_3}\): Code: 395\. DB::Exception: Value passed to 'throwIf' function is non-zero: while executing 'FUNCTION or(equals(__table1\.k, 2_UInt8) :: 3, throwIf(equals(__table1\.k, 1_UInt8)) :: 2) -> .*(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.already_exists_[12] (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 220\. DB::Exception: Duplicate interserver IO endpoint: DataPartsExchange:default:/clickhouse/tables/[0-9a-f-]*/s1/replicas/r1\. (DUPLICATE_INTERSERVER_IO_ENDPOINT)" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
+
+if [ -s /test_output/upgrade_error_messages.txt ] \
+    && ! python3 /repo/tests/docker_scripts/split_preexisting_errors.py \
+        /var/log/clickhouse-server/clickhouse-server.before_upgrade.log \
+        /test_output/upgrade_error_messages.txt /test_output/preexisting_error_messages.txt
+then
+    echo -e "Cannot compare the error messages with those of the previous release$FAIL" >> /test_output/test_results.tsv
+fi
+[ -s /test_output/preexisting_error_messages.txt ] || rm -f /test_output/preexisting_error_messages.txt
 
 if [ -s /test_output/upgrade_error_messages.txt ]; then
     printf "Error message in clickhouse-server.log (see upgrade_error_messages.txt)$FAIL%s\n" "$(head_escaped /test_output/upgrade_error_messages.txt)" >> /test_output/test_results.tsv
