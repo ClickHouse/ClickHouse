@@ -1,6 +1,8 @@
 # docker build -t clickhouse/stateless-test .
+ARG CCTOOLS_TAG
 ARG FROM_TAG=latest
 ARG REDPANDA_VERSION=v25.1.3
+FROM clickhouse/cctools:${CCTOOLS_TAG} AS cctools
 FROM redpandadata/redpanda:${REDPANDA_VERSION} AS redpanda
 
 FROM clickhouse/test-base:$FROM_TAG
@@ -72,16 +74,28 @@ RUN arch="$(uname -m)" \
     && rm -rf awscliv2.zip aws
 
 ARG PROTOC_VERSION=25.1
-RUN curl -OL https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip \
-    && unzip protoc-${PROTOC_VERSION}-linux-x86_64.zip -d /usr/local \
-    && rm protoc-${PROTOC_VERSION}-linux-x86_64.zip
+# GitHub's release CDN sometimes returns a short error page with a 2xx status, which curl --fail
+# does not catch, so the GitHub downloads below are retried until the archive unpacks.
+RUN for attempt in 1 2 3 4 5; do \
+        curl -fsSL --connect-timeout 60 --max-time 600 -o /tmp/protoc.zip \
+            "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip" \
+        && unzip -q -o /tmp/protoc.zip -d /usr/local && break; \
+        [ "$attempt" -lt 5 ] || exit 1; \
+        sleep 15; \
+    done \
+    && rm /tmp/protoc.zip
 
 COPY requirements.txt /
 RUN python3.13 -m pip install --no-cache-dir -r /requirements.txt
 
 RUN mkdir -p /tmp/clickhouse-odbc-tmp \
   && cd /tmp/clickhouse-odbc-tmp \
-  && curl -L ${odbc_driver_url} | tar --strip-components=1 -xz clickhouse-odbc-1.1.6-Linux \
+  && for attempt in 1 2 3 4 5; do \
+        curl -fsSL --connect-timeout 60 --max-time 600 ${odbc_driver_url} -o driver.tar.gz \
+        && tar --strip-components=1 -xzf driver.tar.gz clickhouse-odbc-1.1.6-Linux && break; \
+        [ "$attempt" -lt 5 ] || exit 1; \
+        sleep 15; \
+    done \
   && mkdir /usr/local/lib64 -p \
   && cp /tmp/clickhouse-odbc-tmp/lib64/*.so /usr/local/lib64/ \
   && odbcinst -i -d -f /tmp/clickhouse-odbc-tmp/share/doc/clickhouse-odbc/config/odbcinst.ini.sample \
@@ -93,7 +107,7 @@ ENV NUM_TRIES=1
 
 # Keep SEAWEEDFS_VERSION in sync with the default in setup_seaweedfs.sh
 # to have the same binaries for local running scenario
-ARG SEAWEEDFS_VERSION=4.42
+ARG SEAWEEDFS_VERSION=4.48
 ARG TARGETARCH
 
 # Download SeaweedFS (the S3 server for stateless tests); the weed binary is a
@@ -104,9 +118,13 @@ ARG TARGETARCH
 # the image is never pushed, breaking every downstream stateless job with
 # "image not found".
 RUN arch=${TARGETARCH:-amd64} \
-    && curl -fL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 60 --max-time 600 \
-        "https://github.com/seaweedfs/seaweedfs/releases/download/${SEAWEEDFS_VERSION}/linux_${arch}.tar.gz" -o /tmp/seaweedfs.tar.gz \
-    && tar -xzf /tmp/seaweedfs.tar.gz -C / weed \
+    && for attempt in 1 2 3 4 5; do \
+        curl -fL --connect-timeout 60 --max-time 600 \
+            "https://github.com/seaweedfs/seaweedfs/releases/download/${SEAWEEDFS_VERSION}/linux_${arch}.tar.gz" -o /tmp/seaweedfs.tar.gz \
+        && tar -xzf /tmp/seaweedfs.tar.gz -C / weed && break; \
+        [ "$attempt" -lt 5 ] || exit 1; \
+        sleep 15; \
+    done \
     && rm /tmp/seaweedfs.tar.gz \
     && chmod +x /weed
 
@@ -144,9 +162,16 @@ ENV HOME="/home"
 
 # Download azurite-rs (Azure Blob Storage emulator in Rust)
 # https://github.com/ClickHouse/azurite-rs
-ARG AZURITE_RS_VERSION=v0.1.0-1bc0ba9
+ARG AZURITE_RS_VERSION=v0.1.0-1d92c4f
 RUN arch=${TARGETARCH:-amd64} \
-    && curl -fsSL "https://github.com/ClickHouse/azurite-rs/releases/download/${AZURITE_RS_VERSION}/azurite-rs-linux-${arch}.tar.gz" | tar -xz -C /usr/local/bin/ \
+    && for attempt in 1 2 3 4 5; do \
+        curl -fsSL --connect-timeout 60 --max-time 600 \
+            "https://github.com/ClickHouse/azurite-rs/releases/download/${AZURITE_RS_VERSION}/azurite-rs-linux-${arch}.tar.gz" -o /tmp/azurite-rs.tar.gz \
+        && tar -xzf /tmp/azurite-rs.tar.gz -C /usr/local/bin/ && break; \
+        [ "$attempt" -lt 5 ] || exit 1; \
+        sleep 15; \
+    done \
+    && rm /tmp/azurite-rs.tar.gz \
     && mv /usr/local/bin/azurite-rs-linux-${arch} /usr/local/bin/azurite-rs \
     && chmod +x /usr/local/bin/azurite-rs
 
@@ -161,10 +186,10 @@ ENV PYTHONPATH=".:./ci"
 # A directory for cache
 RUN mkdir /dev/shm/clickhouse
 
-COPY --from=clickhouse/cctools:859fb360308eb8ac47ad /opt/gdb /opt/gdb
+COPY --from=cctools /opt/gdb /opt/gdb
 ENV PATH="/opt/gdb/bin:${PATH}"
 
-COPY --from=clickhouse/cctools:859fb360308eb8ac47ad \
+COPY --from=cctools \
   /opt/openssl-fips/openssl.cnf \
   /opt/openssl-fips/fipsmodule.cnf \
   /opt/openssl-fips/fips.so \

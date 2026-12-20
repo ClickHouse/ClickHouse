@@ -52,6 +52,8 @@ struct MergeInfo
     UInt64 columns_written{};
     UInt64 memory_usage{};
     UInt64 thread_id{};
+    bool is_waiting_for_pool_slot{};
+    bool is_execution_started{};
     std::string merge_type;
     std::string merge_algorithm;
 
@@ -93,9 +95,14 @@ struct MergeListElement : boost::noncopyable
     Names source_part_paths;
     Int64 source_data_version{};
 
-    Stopwatch watch;
+    /// Restarted when the execution starts (see `onExecutionStart`), while `system.merges` may be reading it.
+    AtomicStopwatch watch;
     std::atomic<Float64> progress{};
     std::atomic<bool> is_cancelled{};
+
+    /// Set once `MergeTask::prepare` has settled it: a regular merge that removes expired values is
+    /// cancellable by `SYSTEM STOP TTL MERGES`, one that had removal disabled up front is not.
+    std::atomic<bool> is_removing_expired_values{};
 
     UInt64 total_size_bytes_compressed{};
     UInt64 total_size_bytes_uncompressed{};
@@ -111,7 +118,20 @@ struct MergeListElement : boost::noncopyable
     /// Updated only for Vertical algorithm
     std::atomic<UInt64> columns_written{};
 
-    UInt64 thread_id;
+    /// The thread that executes the merge or mutation. Zero while it waits for a free slot of the background pool.
+    std::atomic<UInt64> thread_id;
+
+    /// The merge or mutation is not being executed at the moment, because it waits for a free slot of the background pool:
+    /// - it has been assigned and waits in the queue of the pool for a free thread, before its first step or between
+    ///   its steps (the pool accepts more tasks than it has threads, see `background_merges_mutations_concurrency_ratio`);
+    /// - or an `OPTIMIZE` query is going to execute it and waits for the pool to have a free slot.
+    /// Shown as `state` in `system.merges`.
+    std::atomic<bool> is_waiting_for_pool_slot{false};
+
+    /// False for a merge or mutation that is listed from the moment it is assigned (see `setAssigned`),
+    /// until a thread starts to execute it (see `onExecutionStart`).
+    std::atomic<bool> is_execution_started{true};
+
     MergeType merge_type;
     /// Detected after merge already started
     std::atomic<MergeAlgorithm> merge_algorithm;
@@ -135,14 +155,28 @@ struct MergeListElement : boost::noncopyable
     std::atomic<Float64> * parent_progress{nullptr};
 
     ThreadGroupPtr thread_group;
-    CurrentMetrics::Increment num_parts_metric_increment;
 
+    /// `thread_group_` is the group of the task that runs the merge or mutation. If it is null, a new group is created.
     MergeListElement(
         const StorageID & table_id_,
         FutureMergedMutatedPartPtr future_part,
-        const ContextPtr & context);
+        const ContextPtr & context,
+        ThreadGroupPtr thread_group_ = nullptr);
 
     MergeInfo getInfo() const;
+
+    /// Called by the task of the merge or mutation when the background pool puts it into its queue (`true`)
+    /// and when a thread of the pool takes it from there to execute its next step (`false`).
+    /// Does not allocate memory: the pool calls it where allocations are denied.
+    void setWaitingForPoolSlot(bool waiting) noexcept;
+
+    /// Called for a merge or mutation that is listed when it is assigned, before a thread starts to execute it.
+    /// No thread executes it yet, and `elapsed` in `system.merges` is the time since it was assigned.
+    void setAssigned() noexcept;
+
+    /// Called by the thread that starts to execute a merge or mutation that was listed when it was assigned:
+    /// `elapsed` in `system.merges` is counted from this moment.
+    void onExecutionStart() noexcept;
 
     const MemoryTracker & getMemoryTracker() const;
 
@@ -181,14 +215,20 @@ public:
         }
     }
 
-    /// Cancel all current merges and mutations, and also all inserted later.
+    /// Cancel all current and future merges and mutations.
     /// Used on server shutdown, when their results would be discarded anyway.
     void cancelAll()
     {
-        /// The flag is set before iterating the list, and `insert` checks it after linking
-        /// the new entry into the list under the mutex, so an entry is either cancelled by
-        /// the loop below or observes the flag in `insert` - none can escape.
+        /// The flag is set before cancelCurrent(); insert checks it after linking
+        /// a new entry, so none can escape.
         all_cancelled = true;
+        cancelCurrent();
+    }
+
+    /// Cancel all current merges and mutations.
+    /// Used by the OOM canary to free resources (does not reject future merges).
+    void cancelCurrent()
+    {
         std::lock_guard lock{mutex};
         for (auto & merge_element : entries)
             merge_element.is_cancelled = true;
@@ -202,6 +242,10 @@ public:
             (*entry)->is_cancelled = true;
         return entry;
     }
+
+    /// The `MergeParts` metric counts the source parts of the listed merges only (those shown in `system.merges`).
+    void onEntryCreate(const Entry & entry) override;
+    void onEntryDestroy(const Entry & entry) override;
 
     void cancelInPartition(const StorageID & table_id, const String & partition_id, Int64 delimiting_block_number)
     {
