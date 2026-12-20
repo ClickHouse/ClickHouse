@@ -963,10 +963,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
         return DecimalField<Time64>(Time64(local_seconds * to_scale_multiplier + fraction_to), time64_type.getScale());
     }
-    if (!strict && (which_type.isTime() || which_type.isTime64()) && (which_from_type.isDate() || which_from_type.isDate32()))
+    if (!strict && convert_inexact_floats && which_type.isTimeOrTime64() && which_from_type.isDateOrDate32())
     {
-        /// A date has no time of day, so it becomes midnight, as `CAST` gives. `strict` (`IN` sets) keeps the branches
-        /// below to agree with a set from a subquery, which converts `Time` to `Date` and reads `24:00:00` as `1970-01-02`.
+        /// Materialization callers set `convert_inexact_floats` and take midnight, as `CAST` does.
+        /// Even a non-strict `IN` lookup needs the exact key `24:00:00` for `1970-01-02` in UTC.
         if (which_type.isTime())
             return static_cast<Int64>(0);
         return DecimalField<Time64>(Time64(0), static_cast<const DataTypeTime64 &>(type).getScale());
