@@ -6,6 +6,7 @@
 #include <Parsers/ASTBackupQuery.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 
 #include <filesystem>
@@ -162,7 +163,7 @@ private:
     /// and restore_replace_external_engines_to_null is set.
     std::unordered_set<String> skipped_databases TSA_GUARDED_BY(mutex);
 
-    std::unordered_set<const IStorage *> tables_with_same_definition TSA_GUARDED_BY(mutex);
+    UnorderedSetWithMemoryTracking<const IStorage *> tables_with_same_definition TSA_GUARDED_BY(mutex);
 };
 
 }
