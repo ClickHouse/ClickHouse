@@ -823,6 +823,9 @@ public:
 
     bool isMergeTree() const override { return true; }
 
+    /// True when parallel replicas are used.
+    bool producesMergeableState(const ContextPtr & query_context) const override;
+
     bool supportsPrewhere() const override { return true; }
 
     /// The contract is std::nullopt here, so this only matters when a wrapper (`Merge`,
@@ -1365,7 +1368,7 @@ public:
 
     static void validateDetachedPartName(const String & name);
 
-    void dropDetached(const ASTPtr & partition, bool part, ContextPtr context, std::optional<UInt64> admission_epoch = {});
+    void dropDetached(const ASTPtr & partition, bool part, bool part_like, ContextPtr context, std::optional<UInt64> admission_epoch = {});
 
     /// Under `leader_election`, throws `TABLE_IS_READ_ONLY` if the leader lease is no longer
     /// fresh (`mayMutateSharedStorage`). `DROP DETACHED` and `ATTACH` mutate the shared
@@ -2044,6 +2047,10 @@ public:
     /// returns pointer to the disk where part is found or nullptr (the second function throws an exception)
     DiskPtr tryGetDiskForDetachedPart(const String & part_name) const;
     DiskPtr getDiskForDetachedPart(const String & part_name) const;
+
+    /// True if detached/<dir_name> exists on one of the disks getDetachedParts() enumerates, i.e. the
+    /// name is already taken in the namespace ATTACH PARTITION resolves against.
+    bool isDetachedNameTakenOnEnumerableDisk(const String & dir_name) const;
 
     bool storesDataOnDisk() const override { return !isStaticStorage(); }
     Strings getDataPaths() const override;

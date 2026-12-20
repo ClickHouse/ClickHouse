@@ -668,6 +668,10 @@ public:
     /// all. Empty when the part looks like it has already been cloned there (only for `broken`).
     std::optional<String> getRelativePathForDetachedPart(const String & prefix, bool broken) const;
 
+    /// Throws `DIRECTORY_ALREADY_EXISTS` if `renameToDetached`, or `makeCloneInDetached` without a prefix, could
+    /// not pick a free directory name in `detached/` right now. Lets a caller fail before an irreversible step.
+    void checkCanPickNameInDetached(const String & prefix) const { (void)getRelativePathForDetachedPart(prefix, /* broken */ false); }
+
     /// Makes full clone of part in specified subdirectory (relative to storage data directory, e.g. "detached") on another disk
     MutableDataPartStoragePtr makeCloneOnDisk(
         const DiskPtr & disk,

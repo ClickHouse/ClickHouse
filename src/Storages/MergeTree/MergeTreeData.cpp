@@ -15,8 +15,10 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/PartitionCommands.h>
 #include <Common/CurrentThread.h>
+#include <Common/OptimizedRegularExpression.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
+#include <Common/likePatternToRegexp.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 
@@ -1657,6 +1659,11 @@ bool MergeTreeData::hasBucketedMapSerialization() const
     auto settings = getSettings();
     return (*settings)[MergeTreeSetting::map_serialization_version] == MergeTreeMapSerializationVersion::WITH_BUCKETS
         || (*settings)[MergeTreeSetting::map_serialization_version_for_zero_level_parts] == MergeTreeMapSerializationVersion::WITH_BUCKETS;
+}
+
+bool MergeTreeData::producesMergeableState(const ContextPtr & query_context) const
+{
+    return query_context->canUseParallelReplicasOnInitiator();
 }
 
 static void checkKeyExpression(const ExpressionActions & expr, const Block & sample_block, const String & key_name, bool allow_nullable_key)
@@ -11362,6 +11369,9 @@ void MergeTreeData::forcefullyMovePartToDetachedAndRemoveFromMemory(const MergeT
     /// few lines below.
     DataPartPtr part = *it_part; // NOLINT
 
+    /// Below, a detach skipped for lack of a free name would still erase the part from memory.
+    part->checkCanPickNameInDetached(prefix);
+
     if (part->getState() == DataPartState::Active)
     {
         removePartContributionToDataVolume(part);
@@ -13164,7 +13174,7 @@ Pipe MergeTreeData::alterPartition(
                 /// `detached/` (both take arbitrary time), so that every permanent change of the
                 /// shared detached namespace below is fenced against the epoch that admitted this
                 /// command, not merely against the current lease freshness.
-                dropDetached(command.partition, command.part, query_context, currentLeadershipEpoch());
+                dropDetached(command.partition, command.part, command.part_like, query_context, currentLeadershipEpoch());
                 break;
 
             case PartitionCommand::FORGET_PARTITION:
@@ -15281,14 +15291,32 @@ void MergeTreeData::assertLeaseFreshForDetachedOperation(
         assertWritableLeaderAtEpoch(*admission_epoch);
 }
 
-void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, ContextPtr local_context, std::optional<UInt64> admission_epoch)
+void MergeTreeData::dropDetached(
+    const ASTPtr & partition, bool part, bool part_like, ContextPtr local_context, std::optional<UInt64> admission_epoch)
 {
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
     /// The `deleting_` renames are taken back only while this node holds the lease in the epoch of the command.
     if (admission_epoch)
         renamed_parts.fenceRollbackByEpoch(*admission_epoch);
 
-    if (part)
+    if (part_like)
+    {
+        const auto pattern = getPartNameFromAST(partition);
+        const OptimizedRegularExpression regexp(
+            likePatternToRegexp(pattern), OptimizedRegularExpression::RE_NO_CAPTURE | OptimizedRegularExpression::RE_DOT_NL);
+        for (const auto & part_info : getDetachedParts())
+        {
+            /// Do not interfere with concurrent ATTACH or DROP operations, even for LIKE '%'.
+            if (startsWith(part_info.dir_name, "attaching_") || startsWith(part_info.dir_name, "deleting_"))
+                continue;
+            if (regexp.match(part_info.dir_name))
+            {
+                validateDetachedPartName(part_info.dir_name);
+                renamed_parts.addPart(part_info.dir_name, part_info.dir_name, "deleting_" + part_info.dir_name, part_info.disk);
+            }
+        }
+    }
+    else if (part)
     {
         String part_name = getPartNameFromAST(partition);
         validateDetachedPartName(part_name);
@@ -15604,6 +15632,8 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
         }
 
         ActiveDataPartSet active_parts(format_version);
+        /// (disk name, directory name): the same directory name can exist on several disks.
+        SetWithMemoryTracking<std::pair<String, String>> ignored_parts;
 
         auto detached_parts = getDetachedParts();
         std::erase_if(detached_parts, [&partition_id](const DetachedPartInfo & part_info)
@@ -15634,6 +15664,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
                 /// the lease — and the admitting leadership epoch — before each one, and record it
                 /// so that a rejection later undoes it.
                 assertLeaseFreshForDetachedOperation("rename to ignored_", part_info.dir_name, admission_epoch, detached_rollback);
+                ignored_parts.emplace(part_info.disk->getName(), part_info.dir_name);
                 detached_changes.renameDirectory(part_info.disk,
                     pathToGenericString(fs::path(relative_data_path) / source_dir / part_info.dir_name),
                     pathToGenericString(fs::path(relative_data_path) / source_dir / ("ignored_" + part_info.dir_name)));
@@ -15645,6 +15676,8 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
         /// Take care to process parts in the correct order. This is needed for Replacing and other special MergeTree variants.
         std::erase_if(detached_parts, [&](const auto & part_info)
         {
+            if (ignored_parts.contains({part_info.disk->getName(), part_info.dir_name}))
+                return true;
             String containing_part = active_parts.getContainingPart(part_info.dir_name);
             return containing_part.empty();
         });
@@ -17860,6 +17893,23 @@ DiskPtr MergeTreeData::getDiskForDetachedPart(const String & part_name) const
     throw DB::Exception(ErrorCodes::BAD_DATA_PART_NAME, "Detached part \"{}\" not found", part_name);
 }
 
+bool MergeTreeData::isDetachedNameTakenOnEnumerableDisk(const String & dir_name) const
+{
+    for (const auto & disk : getDisks())
+    {
+        /// Deliberately the same disks getDetachedParts() enumerates. A name occupied only on a disk
+        /// it skips is not a name that ATTACH PARTITION can ever offer, so treating it as taken would
+        /// push a live part to a '_tryN' directory that the very same enumeration then filters out.
+        if (disk->isBroken() || disk->isReadOnly() || disk->isWriteOnce())
+            continue;
+
+        if (disk->existsDirectory(pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME / dir_name)))
+            return true;
+    }
+
+    return false;
+}
+
 
 Strings MergeTreeData::getDataPaths() const
 {
@@ -18427,6 +18477,12 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::selectPartsForMove()
             *reason = "part is already moving.";
             return false;
         }
+        /// The commit stamps the part that the transaction holds: a copy that replaced it before would stay unstamped
+        if (!part->version->getInfo().isCreated())
+        {
+            *reason = "part is created by a transaction that has not committed yet.";
+            return false;
+        }
 
         return true;
     };
@@ -18457,6 +18513,11 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::checkPartsForMove(co
         if (currently_moving_parts.contains(part) || partIsAssignedToBackgroundOperation(part))
             throw Exception(ErrorCodes::PART_IS_TEMPORARILY_LOCKED,
                             "Cannot move part '{}' because it's participating in background process", part->name);
+
+        if (!part->version->getInfo().isCreated())
+            throw Exception(ErrorCodes::SERIALIZATION_ERROR,
+                            "Cannot move part '{}' whose creation_tid {} has not committed yet",
+                            part->name, part->version->getInfo().creation_tid);
 
         parts_to_move.emplace_back(part, std::move(reservation));
     }
