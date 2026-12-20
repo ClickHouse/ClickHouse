@@ -88,7 +88,7 @@ bool canFillDefault(
 
     for (const auto & identifier : columns_context.requiredColumns())
     {
-        if (projection_part.tryGetColumn(identifier)
+        if (projection_part.tryGetColumnForTable(identifier, parent_table_columns)
             && projection_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, identifier))
             continue;
 
@@ -114,7 +114,7 @@ bool canFillDefault(
 
 bool partStoresColumn(const IMergeTreeDataPart & part, const ColumnsDescription & table_columns, const String & column_name)
 {
-    if (part.tryGetColumn(column_name))
+    if (part.tryGetColumnForTable(column_name, table_columns))
         return true;
 
     auto column = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);

@@ -1090,3 +1090,35 @@ SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 DROP TABLE t_proj_nested_late_add_stored;
 DROP TABLE t_proj_nested_late_add_unshared;
+
+-- a stored column `arr.size0` next to an Array `arr`: the projection part stores only `arr`, whose size
+-- subcolumn of the same name is not that column, so a default over `arr.size0` is not fillable there
+DROP TABLE IF EXISTS t_proj_shadowing_subcolumn_dep;
+
+CREATE TABLE t_proj_shadowing_subcolumn_dep
+(
+    a UInt64,
+    arr Array(UInt64),
+    `arr.size0` UInt64,
+    c UInt64 ALIAS a + 1,
+    PROJECTION p (SELECT a, arr, c ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a;
+
+INSERT INTO t_proj_shadowing_subcolumn_dep (a, arr, `arr.size0`) VALUES (1, [1, 2, 3], 100), (2, [1], 200);
+
+ALTER TABLE t_proj_shadowing_subcolumn_dep ADD COLUMN d UInt64 DEFAULT `arr.size0` + 1;
+ALTER TABLE t_proj_shadowing_subcolumn_dep MODIFY COLUMN c UInt64 ALIAS d;
+
+-- c = 101, 201 from the stored `arr.size0`, never 4, 2 from the sizes of `arr`
+SELECT 'shadowing-subcolumn-dep read', a, c FROM t_proj_shadowing_subcolumn_dep ORDER BY a;
+
+SELECT a, c FROM t_proj_shadowing_subcolumn_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+OPTIMIZE TABLE t_proj_shadowing_subcolumn_dep FINAL;
+
+SELECT 'shadowing-subcolumn-dep forced after merge', a, c FROM t_proj_shadowing_subcolumn_dep ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+DROP TABLE t_proj_shadowing_subcolumn_dep;
