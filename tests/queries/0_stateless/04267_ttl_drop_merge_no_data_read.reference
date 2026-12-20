@@ -18,7 +18,7 @@ TTLDeleteMerge	0	200
 TTLDropMerge	0	1
 0
 -- Case 7: Rows TTL + GROUP BY TTL is not short-circuited
-TTLDeleteMerge	100	200
+TTLGroupByMerge	100	200
 100
 -- Case 8: Rows TTL + move TTL is short-circuited
 TTLDropMerge	0	0

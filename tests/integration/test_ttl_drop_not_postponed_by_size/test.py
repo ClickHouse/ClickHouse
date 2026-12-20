@@ -236,10 +236,10 @@ def test_fully_expired_drop_is_not_postponed_by_source_size(started_cluster):
 
 
 def test_group_by_ttl_is_not_a_drop(started_cluster):
-    """A GROUP BY TTL that has expired for a whole part is applied by a TTL delete merge.
+    """A GROUP BY TTL that has expired for a whole part is applied by a TTL GROUP BY merge.
 
     The rollup writes the rows back, so it is not a whole-part drop: it must be selected as
-    a TTL delete merge and reserve at least what the part holds.
+    a TTL GROUP BY merge and reserve at least what the part holds.
     """
     node.query("DROP TABLE IF EXISTS t_b SYNC")
     node.query(
@@ -265,8 +265,8 @@ def test_group_by_ttl_is_not_a_drop(started_cluster):
     node.query("SYSTEM START TTL MERGES t_b")
     wait_for_part_log("t_b", "event_type = 'MergeParts' AND error = 0")
     merges = part_log_rows("t_b", "event_type = 'MergeParts'")
-    assert "TTLDeleteMerge" in merges and "TTLDropMerge" not in merges, (
-        f"the rollup of t_b was not a TTL delete merge:\n{merges}"
+    assert "TTLGroupByMerge" in merges and "TTLDropMerge" not in merges, (
+        f"the rollup of t_b was not a TTL GROUP BY merge:\n{merges}"
     )
     reserved = max_reserved_bytes_since("gate_b", since)
     assert reserved >= bytes_before, (
@@ -293,7 +293,7 @@ def test_group_by_ttl_does_not_drop_on_full_disk(started_cluster, ttl, ttl_only_
     Same GROUP BY TTL as above on a non-replicated table, also next to a DELETE TTL that has no
     value for any row. With less free space than the expired part holds, no merge must be
     attempted: neither started, nor selected and then refused for lack of space, and a dry run
-    of it is refused. Without `ttl_only_drop_parts`, the rollup runs as a TTL delete merge once
+    of it is refused. Without `ttl_only_drop_parts`, the rollup runs as a TTL GROUP BY merge once
     there is room, and reserves at least what the part holds.
     """
     node.query("DROP TABLE IF EXISTS t_c SYNC")
@@ -349,7 +349,7 @@ def test_group_by_ttl_does_not_drop_on_full_disk(started_cluster, ttl, ttl_only_
     if not ttl_only_drop_parts:
         wait_for_part_log(
             "t_c",
-            "event_type = 'MergeParts' AND merge_reason = 'TTLDeleteMerge' AND error = 0",
+            "event_type = 'MergeParts' AND merge_reason = 'TTLGroupByMerge' AND error = 0",
         )
         reserved = max_reserved_bytes_since("gate_c", since)
         assert reserved >= bytes_before, (

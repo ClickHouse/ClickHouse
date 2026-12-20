@@ -9,7 +9,7 @@ R	['RegularMerge']
 W	200	1
 W	['TTLDeleteMerge']
 G	200	1
-G	['TTLDeleteMerge']
+G	['RegularMerge']
 U-h	100	1
 U-h	Horizontal
 U-v	100	1

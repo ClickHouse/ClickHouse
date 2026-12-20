@@ -353,7 +353,7 @@ ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_ttl_col;"
 # -------------------------------------------------------------------
 # Case 7: Rows TTL + GROUP BY TTL — not short-circuited
 # A GROUP BY TTL writes the aggregated rows back, so the part is not dropped:
-# a TTL delete merge reads the data. Filter by length(merged_from) > 1 to only
+# a TTL GROUP BY merge reads the data. Filter by length(merged_from) > 1 to only
 # look at the merge that actually combined two source parts.
 # -------------------------------------------------------------------
 echo "-- Case 7: Rows TTL + GROUP BY TTL is not short-circuited"

@@ -113,9 +113,9 @@ for t in t_a t_m t_b t_r t_w t_g; do
 done
 $CLICKHOUSE_CLIENT -q "SYSTEM START TTL MERGES t_r"
 
-# Only a DELETE TTL that has expired for every row drops a part, so no TTL merge takes the parts of A, B and R,
+# Only a DELETE TTL that has expired for every row drops a part, so no TTL merge takes the parts of A, B, R and G,
 # and the TTL drop of M takes only its native part.
-$CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE t_a FINAL; OPTIMIZE TABLE t_b FINAL; OPTIMIZE TABLE t_r FINAL;"
+$CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE t_a FINAL; OPTIMIZE TABLE t_b FINAL; OPTIMIZE TABLE t_r FINAL; OPTIMIZE TABLE t_g FINAL;"
 
 report A t_a
 report M t_m 2
